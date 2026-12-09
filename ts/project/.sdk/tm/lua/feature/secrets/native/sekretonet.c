@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/native/sekretonet.c)
--- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+-- VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (lua/native/sekretonet.c)
+-- Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /*
  * sekreto-net: the transport this port does not have.
@@ -501,14 +501,11 @@ static void dofetch(void) {
     at += (size_t)wrote;
   }
 
-  if (!usetls) {
-    shutdown(sock, SHUT_WR);
-  }
-
-  /* Read to EOF. The request always carries `Connection: close`, so the
-   * server closing is the end of the body. One byte over the cap is
-   * enough to know it was exceeded; the Lua side decides what that
-   * means. */
+  /* Read to EOF: the request carries `Connection: close`, so the server
+   * closing ends the body. The write side stays open: Go's net/http
+   * cancels a request when its client half-closes, and a Node server may
+   * close before answering. One byte over the cap is enough to know it
+   * was exceeded; the Lua side decides what that means. */
   bufinit(&answer);
 
   for (;;) {

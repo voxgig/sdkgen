@@ -23,7 +23,7 @@ public final class Utility {
   public var makePoint: ((Context) throws -> VMap?)!
   public var makeSpec: ((Context) throws -> Spec)!
   public var makeUrl: ((Context) throws -> String)!
-  public var param: ((Context, Value) -> Value)!
+  public var param: ((Context, ParamDef) -> Value)!
   public var prepareAuth: ((Context) throws -> Spec)!
   public var prepareBody: ((Context) throws -> Value)!
   public var prepareHeaders: ((Context) -> VMap)!

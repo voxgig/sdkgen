@@ -117,6 +117,61 @@ the call fails with: its message is prefixed, then cleaned in place.
 the JVM, C# and Rust SDK errors no cause, so `errors.Is` and `errors.As`
 on an SDK error now also match the caller's fetcher error.
 
+## A 401 or 403 to a request without a credential
+
+The server decides whether a request needs a credential, so the client
+sends every request it is asked to send and reports the server's answer.
+The auth step runs while the spec is built and puts the credential on the
+request under the scheme's name, from the `apikey` option or a header the
+call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
+feature's mark uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
+`ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
+the options the scheme takes, read from the scheme's facts in the generated
+config; `unset`, those of them that are not set on the client as a non-empty
+string; and `off`, true when the client has auth switched off.
+
+When the response is a `401` or a `403` and the mark says nothing was sent,
+the `request_status` error's message gains an ending, unless auth is on and
+`unset` is empty. With auth on, it names the options in `unset`, and with
+auth switched off it says so:
+
+```text
+request: 401: Unauthorized: the apikey option is not set
+request: 403: Forbidden: the apikey and secret options are not set
+request: 401: Unauthorized: auth is switched off for this client
+```
+
+The ending states a fact about the client's options, not about what reached
+the server. A credential the caller puts on the request another way, such as
+another header, a cookie or a transport of its own, does not change it.
+
+The error keeps its code, its status, and its leading text. A call with no
+mark reads as before. The auth step leaves none for an API with no scheme,
+and for a spec that a `PreSpec` hook supplied. A scheme that signs gets no
+ending: the `hmac` feature writes the signature on each attempt, after the
+auth step, so that step places nothing and decides nothing. The auth step
+leaves no mark for a client whose `secrets` feature is active either: the feature places the
+credential after the auth step, at the transport in most targets, and a
+mark written there could be wrong, since an attempt the `timeout` feature
+abandons can keep running with the caller's context on another thread. A
+scheme that takes no option from the caller, such as a cookie the API sets
+itself or an `oauth2` scheme, reads as before too. `direct()` returns a
+`401` as a status with no error, so it carries no ending. Nor does the failure of a
+binary handle's transfer, which its own step reports.
+
+The mark is what the auth step did, and the request can change after it. A
+credential that a hook of the project's own or a transport the caller
+supplies adds later is not in it, so a `401` still names the options that
+are not set. The request the `paging` feature sends to follow a `next` link,
+under a scheme that places the credential in the query, carries the mark of
+the call's first request. So does a request the transport redirects to
+another origin, which may not carry the credential header.
+
+A credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still gets the ending. Under the scheme's own
+header name, in any spelling, the message is bare: the auth step leaves no
+mark where the request already carries that header.
+
 ## Beyond the pipeline: lifecycle and state hooks
 
 Features can also hook points that are not part of a single request:
@@ -218,6 +273,12 @@ text, leaves `text` unset. `graphql()` returns the same `text`.
 **Migration.** Before this release a `direct()` result carried no
 `text`. The field is new, and nothing that read the other fields
 changes.
+
+A file transfer is not a separate path. Each call of an entity's binary
+handle is one run of this pipeline, on the slot's own operation and
+endpoint, so it fires each hook once like any other call;
+[Files in the entity model](./files-in-the-entity-model.md) shows where the
+bytes move inside it.
 
 ## See also
 

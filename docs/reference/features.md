@@ -6,11 +6,11 @@ tracing, an offline mock transport, and so on. Features are the answer to
 "the SDK needs to do X on every call" that does not involve forking
 generated code.
 
-Eighteen features ship with `@voxgig/sdkgen`. Every one of them is
-implemented for **every bundled language target**, so `retry` means the
-same thing in Go as it does in TypeScript. A consumer target such as
-`seneca-provider` is the exception: it delegates to the SDK it wraps
-rather than implementing features itself.
+Twenty-two features ship with `@voxgig/sdkgen`. Each is implemented for
+**every bundled language target**, so `retry` means the same thing in Go
+as it does in TypeScript. A consumer target such as `seneca-provider` is
+the exception: it delegates to the SDK it wraps rather than implementing
+features itself.
 
 Everything below is generated into *your* repo, under your license. There
 is no runtime to install and no service to call.
@@ -47,13 +47,16 @@ is no runtime to install and no service to call.
 | [`clienttrack`](#clienttrack) | Stamps `User-Agent`, client-session and per-request ids | `PostConstruct`, `PreRequest` |
 | [`log`](#log) | Structured logging at every pipeline stage | every stage |
 | [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token or client credentials for short-lived access tokens | `PreSpec` + transport |
+| [`hmac`](#hmac) | Signs each attempt with the API's HMAC scheme, a fresh nonce and timestamp each time | transport (sign) |
 | [`validate`](#validate) | Checks payloads against the entity field types the model already carries | `PreSpec`, `PreDone` |
+| [`binary`](#binary) | Moves an entity's file content through its binary handle: ranges, conditional requests, verified downloads, streams and files | `PreRequest`, `PreDone` |
 
 Loosely, they group as **resilience** (`retry`, `timeout`, `ratelimit`,
 `cache`), **correctness under retry** (`idempotency`), **large result sets**
 (`paging`, `streaming`), **observability** (`telemetry`, `metrics`, `audit`,
-`debug`, `log`, `clienttrack`), **governance** (`rbac`, `proxy`, `cost`), and
-**testing** (`test`, `netsim`, `validate`), and **credentials** (`secrets`).
+`debug`, `log`, `clienttrack`), **governance** (`rbac`, `proxy`, `cost`),
+**testing** (`test`, `netsim`, `validate`), **credentials** (`secrets`,
+`hmac`), and **files** (`binary`).
 
 ---
 
@@ -141,6 +144,10 @@ call ──▶ timeout ──▶ retry ──▶ ratelimit ──▶ proxy ─�
 Read that as: with the default order, one `timeout` deadline covers the
 *whole* retry sequence, not each attempt.
 
+A signer is the exception: [`hmac`](#hmac) sits between the wrappers and
+the transport whatever its position, so no order puts a wrapper inside it.
+See [The signer](#the-signer-transport-sign).
+
 To choose a different chain, pass `feature` as an **ordered array** instead
 of a map. Array position is init order, so a per-attempt timeout looks like
 this:
@@ -227,6 +234,16 @@ a budget and attribute the spend to one operation.
 `test` is the special case, `transport: 'base'`: it *replaces* the
 transport rather than wrapping one, so it belongs at the bottom of the
 chain.
+
+### The signer (`transport: 'sign'`)
+
+A feature in the `sign` role wraps the transport too, but its place does
+not follow the order: the constructor initialises it after the last `base`
+feature and before every `wrap` feature. It therefore signs each attempt
+as the transport sends it, and no wrapper changes a request after it is
+signed. A retry is signed afresh, and a response the cache serves, which
+never reaches the transport, is never signed. [`hmac`](#hmac) is the one
+feature in this role.
 
 ### Pipeline hooks (`transport: 'none'`)
 
@@ -341,6 +358,47 @@ its own rules.
 A fetch definition whose `redirect` is `manual`, which a transport feature
 sets under a hosts policy, is answered by the redirect response itself in
 every target.
+
+#### A file transfer and other origins
+
+In `ts` and `js` a request that moves a binary slot's bytes is a file
+transfer, and a redirect that answers it follows a stricter rule. An upload
+never follows a redirect to another origin, whatever its status: the call
+fails with `binary_redirect_refused` and the other origin receives nothing.
+On its own origin an upload follows a redirect that keeps its body only
+when the body can be sent again: bytes are sent as they are, and a stream
+only from a fresh copy the body plan supplies. A stream is never buffered
+to make it re-sendable. A download may follow a redirect to another origin
+over `https`, without any credential, as any request does. No hop of a file
+transfer goes from `https` to `http`, and a hop to another origin over
+`http` is followed only between two loopback hosts, such as `127.0.0.1` and
+`localhost`, which is what a local test server needs.
+
+The `hosts` option of the `binary` feature, a list of host names, narrows
+this: when it names any, a download follows a redirect to another origin
+only on those hosts, and an upload may follow one to them. A host is matched
+by its name, or by its name and port.
+
+A `Location` on another origin, such as a signed storage link, is a secret
+from the moment the SDK reads it: the whole URL and each value its query
+carries are masked in every error, explain record and log, as any
+credential is. A request that is not a file transfer keeps the earlier
+rule unchanged.
+
+The rule holds whatever fetch sends the transfer. With a supplied
+`system.fetch` the SDK asks it not to follow redirects, `redirect:
+'manual'`, and decides each hop by the same rule; an answer that shows the
+fetch followed a redirect itself, by its `redirected` flag or a final URL on
+another origin, fails with `binary_redirect_refused`. A request whose body
+was built from a binary source, a raw body or a multipart body with a file
+part, never loses that body to a redirect: a `301` or `302` that would turn
+it into a `GET` fails with `binary_redirect_refused`, and a `303` is
+followed as before. A `307` or `308` that answers such a request follows the
+upload rule: on its own origin, or to a host `hosts` names, the body is sent
+again where it can be, and otherwise the call fails with
+`binary_redirect_refused`. A redirect it does not follow, for want of a
+usable `Location` or past the redirect limit, fails the same way, and is
+never the call's answer.
 
 The token exchange of the [`secrets`](#secrets) feature makes its own
 request and follows no redirect: a redirect that answers it is a failed
@@ -459,6 +517,7 @@ of the way of your API's own surface.
 | `debug` | `client._debug` | `{ entries: [...] }` |
 | `clienttrack` | `client._clienttrack` | `{ session, requests, clientName, lastRequestId }` |
 | `cost` | `client._cost` | `{ currency, total, ops, actors, budget, last }` |
+| `hmac` | `client._hmac` | `{ signed, refused }` |
 
 `audit`, `debug`, `telemetry` and `metrics` also take a callback (`sink`,
 `onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
@@ -476,6 +535,10 @@ rather than sleeping. The conventional names:
 | `sleep(ms)` | the wait | `retry`, `ratelimit`, `netsim`, `streaming` |
 | `idgen(kind)` / `keygen()` | id generation | `clienttrack`, `telemetry`, `idempotency` |
 | `setTimer` / `clearTimer` | timer scheduling | `timeout` |
+
+The `hmac` signer reads its clock and nonce from client options instead,
+as plain data: `system.now` in seconds since the epoch and `system.nonce`
+as a string, read in test mode only. See [`hmac`](#hmac).
 
 Combined with `netsim` for the failure side, a resilience test needs no
 network and no wall clock:
@@ -545,6 +608,15 @@ before retrying writes. A request whose signal has cancelled is not
 retried, and a cancel ends the backoff at once, in every target: see
 [Cancelling a request](#cancelling-a-request).
 
+In `ts` and `js` a request whose body is a stream is sent again only from
+a fresh copy its body plan supplies, and only on a method that may be
+repeated: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any
+method whose request carries the idempotency key. Without a fresh copy the
+first failure is final, and the call fails with `binary_source_spent`, its
+cause the failure itself. Nothing buffers a stream to make it re-sendable.
+`retry` owns an attempt that failed before the response body; a download
+that fails inside its body is not requested again.
+
 ## `timeout`
 
 > Per-request timeout with transport abort
@@ -576,6 +648,29 @@ feature: { timeout: { active: true, ms: 10000 } }
 sequence is a question of [ordering](#ordering-and-why-it-matters). With
 the default map ordering `timeout` sits outside `retry` and bounds the
 lot; put it first in the array form for a per-attempt deadline.
+
+**A file transfer has no deadline.** In `ts` and `js` a request that moves
+a binary slot's bytes is bounded instead by two limits, whether `timeout`
+is active or not: `connect`, from the start of the request to the first
+byte moved either way, which is the request body starting to send or the
+response headers arriving; and `idle`, the longest time between two bytes
+moved. While a download is read, `idle` runs only when a read waits on the
+network: a reader that has not asked for more, such as a slow `pipe()` sink
+or a `stream()` not yet read, is not an idle network, and a server that has
+sent everything is never timed out for it. Each limit fails the call with the
+`timeout` code, and the error's `timeout` field names which one,
+`{ kind: 'connect' | 'idle', ms }`. The limits are options of the `binary`
+feature, `connect` and `idle`, 10 and 30 seconds by default, `0` to switch
+one off. A transfer that keeps moving runs as long as it needs.
+
+In `ts` and `js` under Node.js, a file transfer through the SDK's own
+transport is sent by `node:http` or `node:https` rather than the platform's
+`fetch`. A server that closes a body early, while the reader is behind,
+could otherwise end the process from inside `fetch`; here it fails the call
+with `binary_truncated`, and a `save()` with the `resume` plugin asks again
+from where it stopped. A `system.fetch` the caller supplies, a request
+through a proxy, and every request that is not a file transfer are sent as
+before. A `Blob` sent as a file is streamed, never read whole first.
 
 ## `ratelimit`
 
@@ -778,6 +873,19 @@ call.
 | `retryAfter` | `0` | Seconds advertised in that header. |
 | `offline` | `false` | Hard outage: every call fails (`netsim_offline`). |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
+| `body` | none | Faults inside a body: `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at, times } }`. |
+
+**Faults inside a body.** `body` breaks an answer after its headers, which
+is where a download fails in practice. `cut` ends the body with a
+`netsim_cut` error after `after` bytes; `stall` waits `ms` after `after`
+bytes, through `sleep` when it is given; `corrupt` flips the byte at offset
+`at`. Each applies to the next `times` answers to a file transfer, one by
+default, that have a `2xx` status and a body; any other answer, such as a
+JSON call's, passes untouched and leaves the count as it was. A value that
+is not a whole number of zero or more takes its default, and each fault
+composes with `retry`, `timeout` and a resumed `save()` like the other
+faults. The `test` feature's `net` block
+takes the same `body`, so a resume can be tested offline.
 
 ```ts
 feature: {
@@ -838,7 +946,8 @@ calling production.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `entity` | `{}` | Seed data: `{ <entity>: { <id>: { ...fields } } }`. |
-| `net` | none | Inline network simulation: `{ latency, failTimes, failStatus, errorTimes, offline, sleep }`. |
+| `net` | none | Inline network simulation: `{ latency, failTimes, failStatus, errorTimes, offline, sleep, body }`, `body` as in [`netsim`](#netsim). |
+| `binary` | none | Seed bytes for binary slots: `{ <entity>: { <id>: { <slot>: content } } }`. |
 
 Every generated SDK also exposes a static `test()` shortcut that switches
 the feature on for you, so a test does not have to spell out the options
@@ -864,6 +973,45 @@ const client = new MyapiSDK({
   },
 })
 ```
+
+**Binary slots.** The mock keeps the bytes of each entity's binary slots in
+a store of its own, per entity, record and slot, beside the records and
+never in one. A raw write to a slot stores the bytes with the media
+type the request declares, and so does a binary field of a multipart
+`create` or `update`, under the field's name. A read of the slot answers
+them with `content-type`, `content-length`, a strong `etag` derived from the
+content, `accept-ranges: bytes` and a SHA-256 `repr-digest`, as a stream in
+chunks. It honours one `Range` of the form `bytes=a-b`, `bytes=a-` or
+`bytes=-n` with a `206` and its `content-range`, answers an unsatisfiable
+range with `416`, ignores any other range, and drops a range whose
+`If-Range` names another `etag`. `If-None-Match` answers a read with `304`
+and refuses a write with `412`; `If-Match` that does not match refuses
+either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
+that does not match its bytes is answered with `400`. A slot never written,
+or of a missing record, answers `404`. A text raw point is unchanged: it
+travels as a string under `$body`. A binary raw body that is not a slot's,
+on an entity whose own `load` answers a record, is answered as the
+operation it is: a `create` makes a record, an `update` or `patch` changes
+one, and the bytes are not kept.
+
+A seeded slot's content is a string, sent as its UTF-8, bytes, a list of
+byte values, or `{ data, type }`; the entity's unnamed slot is seeded under
+`$body`. The feature's `slots()` describes what the store holds,
+`{ <entity>: { <id>: { <slot>: { size, type, etag } } } }`, and an explain
+record of a slot read or write carries the same description under
+`test.slot`. Neither ever holds the bytes.
+
+```ts
+const client = MyapiSDK.test({
+  entity: { episode: { e01: { title: 'Pilot' } } },
+  binary: { episode: { e01: { audio: { data: 'RIFF', type: 'audio/wav' } } } },
+})
+```
+
+A seed's `digest`, such as `{ data, type, digest }`, is answered as given
+rather than computed, so a test can serve a file whose digest does not
+match. A record that a `create` adds where nothing was seeded is kept, and
+a following `load` in the same test finds it.
 
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
@@ -1312,7 +1460,9 @@ Counts every call and times it from endpoint resolution to return: a
 total, plus a breakdown keyed by the most specific
 [operation key](#operation-keys): `<entity>.<op>`, or
 `<entity>.<op>:<action>` for a custom action. Each bucket is
-`{ count, ok, err, totalMs, maxMs }`.
+`{ count, ok, err, totalMs, maxMs }`. In `ts` and `js`, once a file
+transfer has been recorded in a bucket, it also holds
+`bytes: { read, written }`, the bytes moved by the transfers counted there.
 
 **Seam:** `PrePoint`, `PreDone`, `PreUnexpected`.
 
@@ -1372,7 +1522,10 @@ await client.Invoice().remove({ id: 'i1' }, { actor: 'user:42' })
 
 A record is
 `{ seq, ts, actor, entity, op, outcome, status, correlationId }`, plus
-`action` when the call named a [custom action](#operation-keys).
+`action` when the call named a [custom action](#operation-keys). In `ts`
+and `js` the record of a file transfer also holds `slot`, the slot's name,
+and `bytes`, the count of bytes it moved; a plain operation's record holds
+neither, and no record ever holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
 `PreUnexpected` on a non-2xx does not double-log. The mark that says so is
@@ -1629,6 +1782,13 @@ no authentication, unless the project switches auth on. Where auth is off,
 the feature asks the chain for nothing, buys no access token, and retries no
 refusal; `sdk.secrets()` still answers arbitrary lookups.
 
+**The message of a refusal.** Where the feature is active, a `401` or `403`
+reads as the server sent it, with no ending added to the message. The
+feature places the credential after the auth step, at the transport in most
+targets, so the auth step leaves no mark of whether one went out, and a
+mark written later could be wrong, since an attempt the `timeout` feature
+abandons can keep running with the caller's context on another thread.
+
 **HTTP Basic.** The value the chain resolves, or the access token the
 exchange buys, is the key half of the pair, as `apikey` is. The feature
 writes the header `prepareAuth` writes for it: `Basic` and the base64 of
@@ -1831,6 +1991,16 @@ check reads a copy, so neither the caller's data nor the request it sends
 changes. A point whose transform has another shape is checked by the
 canonical names alone.
 
+**A binary field is file content.** In `ts` and `js` the value of a field
+the operation declares binary has left the data before this check, so it is
+checked as file content: a binary source, bytes or a string, or a list of
+them for a list field. Anything else fails as `validate_failed`. The field's
+declared type is not applied to it, and a required binary field left out
+still fails. What `onInvalid` receives describes the content by its kind,
+size and type, never its bytes. A binary source in a field that is not
+binary never reaches this check: the call is refused with
+`binary_source_refused` first.
+
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a
 missing key cannot be told apart here, and a nullable field that rejects
@@ -1861,6 +2031,514 @@ this feature reads is emitted everywhere — it is what each SDK validates its
 own options against — and each target now carries an implementation of the
 feature beside it.
 
+## `binary`
+
+> Files in the entity model
+
+An entity whose model has a binary slot reaches its bytes through
+`entity.binary(slot)`, never through its data. Without this feature the
+handle answers `bytes()` and a `put()` of content held in memory, and refuses
+everything else with `binary_feature_inactive`. That `bytes()` still asks for
+the bytes as stored and refuses a compressed answer, a media type the
+operation does not declare and a body that is not its declared length, with
+the codes the feature uses. With it on, every handle
+call is still one run of the entity's own operation on the slot's endpoint,
+so every hook fires and every other feature applies, and the call gains
+ranges, conditional requests, progress, cancellation, and a verified
+download.
+
+The feature ships in the TypeScript and JavaScript SDKs, the targets at the
+`streamed` codec tier. Its optional parts are plugins, each trimmed from an
+SDK that does not turn it on:
+
+| Plugin | Adds | Needs |
+| --- | --- | --- |
+| (none) | `bytes()` with a range, `put()`, `info()`, progress, cancellation, verification | `fetch` |
+| `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
+| `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | `fs` |
+| `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | `crypto` |
+| `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
+| `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
+| `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 15 | nothing more |
+
+A method or source constructor whose plugin the SDK lacks fails with
+`binary_feature_inactive`, and the message names the plugin. A project turns
+a plugin on in its model:
+
+```aontu
+main: kit: feature: binary: plugin: { stream: active: true, fs: active: true }
+```
+
+**Seam:** `PreRequest` (the headers of a transfer, and the read and write
+switches for every operation that moves bytes), `PreDone` (what
+the answer to an upload says of the new version). The response body is copied to its sink
+inside the response step, so `PreResult` and `PreDone` see final counts,
+except for `stream()` and `open()`, whose body is read after the operation
+completes.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `active` | `false` | Enable the feature. |
+| `read` | `true` | `false` refuses every download of bytes with `binary_denied`, before any request. |
+| `write` | `true` | `false` refuses every upload of bytes with `binary_denied`, before any request. |
+| `maxBytes` | `1073741824` | The cap on a download whose length the server does not declare. |
+| `requireDigest` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
+| `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
+| `hosts` | `[]` | Hosts a file transfer may reach by a redirect to another origin: when it names any, a download goes only to those, and an upload may go to them. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
+| `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
+| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). |
+| `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. |
+| `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
+| `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it. |
+| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up, and times the server may move its offset back in one `send()`. |
+
+```ts
+const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
+const episode = await client.Episode().load({ show_id, id })
+const audio = episode.binary('audio')
+
+const head = await audio.bytes({ range: { start: 0, length: 44 } })
+await audio.save('./pilot.wav')                       // fs plugin
+for await (const chunk of await audio.stream()) { }   // stream plugin
+await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.etag })
+```
+
+### The handle
+
+| Method | Resolves to | Options |
+| --- | --- | --- |
+| `bytes(opts, ctrl)` | the bytes, within `maxBuffer` | `range`, `acceptWhole`, `ifMatch` |
+| `stream(opts, ctrl)` | a stream of chunks for `for await`, with `info` and `cancel()` | as `bytes` |
+| `open(opts, ctrl)` | the same stream as `stream()` | as `bytes` |
+| `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
+| `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite`; with the `resume` plugin, `keepPartial` and `resume` |
+| `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
+| `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest` |
+| `info()` | what the server said of the last transfer of this slot | |
+| `token()` | the resume token of this slot's last kept partial, if any | |
+
+A `range` is `{ start, length }` or `{ last }`, one per call. A range the
+server answers with the whole file fails with `binary_range_ignored` unless
+`acceptWhole` is set. The control (`ctrl`) takes the caller's `signal`, and a
+`progress` callback called with `{ slot, direction, count, total, attempt,
+restarted }` at most every 100 ms and once at the end. The callback reports
+on the transfer and never changes it: one that throws, or returns a promise
+that rejects, is ignored, and the transfer goes on and ends as it would
+have. The SDK never awaits it, and a transfer is cancelled only through the
+`signal`. The last report comes after `info()` holds the transfer's answer.
+`send()` on an upload session takes the same callback by the same rule. A
+cancelled or failed `save` removes its partial file.
+
+`stream()` and `open()` complete the operation when the headers arrive and
+hand the body to the caller: `audit`, `metrics` and the explain record see
+the exchange, not the reading. The transfer record says the bytes were
+handed over (`streamed: true`) and carries no byte count, so `metrics` adds
+nothing to its byte totals for it and an `audit` entry has `streamed: true`
+in place of `bytes`. The length and the digest are verified on the last
+read; a failure there is the SDK's error, with its code and the operation's
+message prefix, and reaches no hook. A stream does not resume. Its
+`cancel()` lets the response go whether or not a chunk was read, and a
+second `cancel()` does nothing more.
+
+A source is built in the caller's code: `client.binary.bytes(data)`, a
+`Blob` or `File`, `client.binary.stream(readable, { size })`, or
+`client.binary.path(file)`. A string is always content and never read as a
+path. A stream source is read once, and sending it again fails with
+`binary_source_spent`; nothing buffers it to make it repeatable.
+
+### Upload sessions
+
+An entity the model marks as a session (its `session` fact names a dialect,
+the operation that appends and the one that reads the offset) is an ordinary
+entity: `create` opens it, `load` reads it and `remove` abandons it. It also
+gains three methods:
+
+```ts
+const up = await client.Upload().create({ show_id, episode_id, slot: 'audio', size })
+await up.send(client.binary.path('./big.wav'), undefined, { progress })
+const token = up.token()
+await client.Upload().resume(token).send(client.binary.path('./big.wav'))
+```
+
+`send(source, opts, ctrl)` reads the offset the server holds, appends from it
+in chunks, and after a failed append reads the offset again and carries on,
+until the session holds the whole source; it resolves to the entity. Each
+offset read and each append is one run of the entity's own operation, so
+every hook and feature applies. The dialect's own headers are the plugin's
+to send: a caller never supplies them. A `409` answer is a failed append:
+the next append starts from the offset an offset read then states, never
+from the `409`'s own header. Every offset the server states is checked: a
+whole number, no larger than the size and no larger than what this call has
+sent, else `send()` fails with `binary_session_conflict` (`err.status` is
+`409`) and never takes the claim. An append answer must state the offset it
+reached; with `tus` it always must, and with the IETF dialect it may leave
+it out only on the answer to the final append. An offset short of what was
+sent is taken as stated: the next append starts from it, and an append the
+server takes no bytes of counts as a failure. An answer of `404` or `410`
+ends the call with `binary_session_expired`. Bytes, a `Blob`, a string, and a file
+source are sent again from any offset; a stream source is read once, so an
+append that fails after its bytes left ends the call with
+`binary_source_spent`.
+
+`send()` resolves only when the server confirms the upload complete: with
+`tus`, an answered `Upload-Offset` equal to the size; with the IETF dialect,
+the answer to the final append, which carries `Upload-Complete: ?1`, when
+it confirms completion or states the size as its offset without denying
+it, and else an offset read that says the upload is complete at the size. `session.attempts`
+bounds the whole call as well as the failures in a row: each time the
+server moves its offset back behind bytes it acknowledged counts against
+it, a later success does not clear it, and the call fails with
+`binary_session_conflict` when the count reaches `attempts`. A server's
+`max-append-size` below 1024 bytes, while more than that is left to send,
+fails the call before any append with `binary_session_conflict`, naming the
+limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
+source go on every exit, success included: a stream is returned or
+cancelled, and a file's handle closed.
+
+`token()` returns plain data: the entity, its match, the offset, the size,
+the session URL where the server gave one, and `sha256`, the base64 SHA-256
+of the bytes the server has acknowledged, where the runtime has SHA-256 and
+the source could be hashed from its start. It is a capability, registered as
+a secret when it is made, and the SDK writes it nowhere. `resume(token)`
+returns a new instance of the entity, ready to send; a token for another
+entity or dialect, or one that is malformed, fails with
+`binary_resume_invalid`. So does a token whose URL carries a user name or
+password, is not `http` or `https`, or is on an origin that is neither the
+API's own nor a host in `hosts`, and one whose offset is past its size.
+
+A resumed session takes the same file or refuses it: when the source's
+size, the `size` option, the token's size and the size the server states
+disagree, `send()` fails with `binary_resume_invalid` before any append,
+and a source that can be read from its start is hashed up to the token's
+offset and compared with its `sha256`. A stream source cannot be read
+again, so a stream resumed at an offset is taken on the caller's word. On a
+session that was not resumed, a size disagreement fails with
+`binary_source_refused`. Every request of a session goes to the route the
+API's definition gives for it, and none goes to the session URL: that URL is
+checked and kept in the token, and never followed. A session whose URL is on
+another origin is refused before any append unless its host is in `hosts`
+(`binary_redirect_refused`), and a `Location` an answer gives on another
+origin is registered as a secret as the answer arrives. Without the
+dialect's plugin, `send()` fails with `binary_feature_inactive`, naming the
+plugin.
+
+### What a download must be
+
+A download is refused when its media type is not the one the operation
+declares (`binary_type_unexpected`), when it arrives compressed with
+`identity` on (`binary_type_unexpected`), when a partial answer is not the
+range asked for or the body is not the length declared
+(`binary_truncated`), when it passes `maxBuffer` in memory or `maxBytes`
+undeclared (`binary_too_large`), and when an offered SHA-256 or SHA-512
+digest does not match (`binary_digest_mismatch`). MD5 and an `ETag` are
+never treated as digests.
+
+Only a `200`, or a `206` to a range, carries a file. Any other answer below
+`400`, a `304` to a read that sent `ifNoneMatch`, a `204`, a `300` or a
+redirect left after the hop limit, fails as the ordinary status error,
+`request_status` with `err.status`, before a sink exists, so a `304` to
+`save(path, { overwrite: true })` leaves the existing file whole. A
+`Content-Range` is read digits only, within a safe integer, and must be the
+range asked for: a suffix range needs the total, and no range may end at or
+past it. A `{ last }` range is answered by the file's last bytes, all of
+them, or by the whole file when it is shorter: a partial answer that holds
+fewer of the last bytes than were asked for fails with `binary_truncated`.
+A `Content-Length` that is not all digits is undeclared, and one
+too large for a safe integer fails with `binary_too_large`. A `Repr-Digest`
+or `Content-Digest` that offers SHA-256 or SHA-512 with a value that is not
+base64 fails with `binary_digest_mismatch`; of a key given twice, the last
+counts. A body that stops before its declared length fails with
+`binary_truncated`, the transport's own failure kept as an unseen cause. An
+error answer to a file point is read to 64 KiB for its preview, and the
+rest is never read.
+
+With `identity: false`, an answer whose `Content-Encoding` names a coding
+other than `identity` is taken decoded, and no digest is compared: both
+digest fields cover the coded bytes, and the SDK receives them decoded.
+`info().digest` then says `{ algorithm, verified: false, reason: 'coded' }`,
+and under `requireDigest: true` the transfer fails with
+`binary_digest_required` before anything is placed. A `Content-Encoding`
+listing only `identity`, in any case and any number of times, is no coding.
+
+Two bounds are as follows today, and are open questions. `maxBytes` bounds a
+download of undeclared length only: a declared length, however large, is
+taken at its word and checked byte for byte. A transfer that keeps moving,
+even one byte inside each `idle` window, runs as long as the server sends:
+there is neither a floor on its rate nor a ceiling on its whole duration.
+
+`save` writes a temporary file beside the destination, created afresh with
+owner-only permissions, and moves it into place only when the download is
+whole. The temporary file's name holds the destination's base name cut to
+232 bytes at a character, so every name a destination may have fits. The saved file keeps the temporary file's owner-only mode, also
+when it replaces an existing file under `overwrite: true`. It does not
+replace an existing file without `overwrite: true` (`binary_exists`), and
+never writes through a link or onto a directory (`binary_path_refused`).
+`saveInto` uses the server's `Content-Disposition` name only after reducing
+it to a base name without control or reserved characters, and refuses one
+that is empty, `.` or `..` unless the call gives `name`. `overwrite` applies
+only to a name the caller chose: under a name the server gave, `saveInto`
+never replaces a file, and fails with `binary_exists` naming that name and
+saying it came from the server. The SDK never unpacks, renames by extension or
+marks executable what it saves.
+
+The destination's directory must exist and the destination must be absent,
+or a regular file with `overwrite`: a link, a directory or a special file,
+such as a pipe or a device, is refused before any request. `saveInto` also
+removes the line and paragraph separators, every format character (the
+bidirectional controls, the zero-width space and the byte order mark among
+them) and the dots a name starts with, refuses a name that is only white
+space, reads the header parameter by parameter, so that a `filename*` inside
+a quoted `filename` value is part of that value and `xfilename` is not
+`filename`, reads an extended `filename*` only in UTF-8, and cuts a long
+name at a character
+so that it fits beside the temporary file's suffix. A failure on the file
+system fails with the SDK's code, `binary_path_refused` for the destination
+and `binary_source_refused` for a path source, naming the failure's kind
+and never a path; so does a caller's stream source that fails while it is
+sent, whose own message is not repeated.
+
+### Resuming a download
+
+With the `resume` plugin, `save()` survives a body that breaks after its
+first byte. It asks again for the rest, with `Range` from the offset written
+so far and `If-Range` naming the file's `ETag`, and appends the answer when
+it is the rest of the same version. It does so up to `attempts` times in
+all, each request passing through `retry`, `timeout` and the other transport
+wrappers like the first; `retry` answers a request that fails before its
+body, and the resume answers one that fails inside it.
+
+A resume never joins two versions of a file. An answer of the whole file,
+because the file changed or the server ignored the range, restarts the
+download from zero, truncating what was written, and progress reports
+`restarted: true`; with `restart: false` it fails with `binary_changed`
+instead. Within one `save()`, a partial answer that is not the rest of the
+same version (another or a missing `ETag`, another first byte, another
+total, or a range that stops before the end) fails with `binary_truncated`.
+Where the first answer declared no length, the file's length is the total
+the partial answer declares, or the end of its range where it declares
+none, and the body is held to that length. Every partial answer is held to the
+checks the first answer passes: a media type the operation does not
+declare, or a compressed answer with `identity` on, fails with
+`binary_type_unexpected`, and nothing of it is written. A file whose
+`ETag` is weak, or that has none, is not resumed: the first failure is
+final. The declared length is checked over the whole file.
+
+A `Content-Digest` on a partial answer covers that part: it is compared
+with the part's bytes, a mismatch fails with `binary_digest_mismatch`, and
+it never marks the file verified. `info().digest.verified` is `true` only
+when a digest of the whole file was verified over the whole file: within
+one `save()`, the first answer's digest, its state carried across
+attempts; from a token, the partial answer's `Repr-Digest`, over the
+partial's bytes and the rest. Under `requireDigest`, a resume from a token
+whose answer offers no digest of the whole file fails with
+`binary_digest_required` before anything is placed, and the partial is left
+as it was.
+
+On a final failure the partial file is removed, unless the call passed
+`keepPartial: true`. Then the call's error carries plain data that resumes
+it later, in another client or another process, as `err.resume`:
+`{ binary$: 'resume', entity, match, slot, part, offset, size, etag,
+sha256 }`, where `part` is the base name of the partial beside the
+destination and `sha256` the SHA-256 of the bytes it holds, kept as they
+were written. It holds no bytes and no path. `handle.token()` returns the
+slot's last one only as a convenience, and a later transfer of the slot
+does not clear it unless it resumed that partial. Pass it back as
+`save(path, { resume: token })`: a token for another slot, entity or
+record, or one without a strong `ETag`, fails with `binary_resume_invalid`
+before any request. The SDK
+writes no state file of its own.
+
+A resume from a token opens the partial before any request, never through
+a link, and checks the open file: a regular file with one name, of the
+process's user where the platform reports one, of the token's offset in
+size and with the bytes the token binds. Its `part` must be a partial of
+that destination. Anything else fails with `binary_resume_invalid`, and
+nothing is written or truncated. The answer is taken only as the
+continuation: a partial answer with the token's strong `ETag`, from its
+offset, to the end of its size. Any other partial answer fails with
+`binary_resume_invalid`, and a whole answer restarts the file only where
+`restart` is on; with `restart: false` it fails with `binary_changed` for
+another version and `binary_resume_invalid` for the same one. Either way
+the partial is left as it was. The file moved into place is checked to be the partial
+that was written: one replaced meanwhile is refused and never moved. On a
+platform without file identities or a no-follow open, the content hash is
+what binds the partial. `stream()`, `pipe()` and `bytes()` do not resume,
+and without the plugin a `resume` option fails with `binary_feature_inactive`.
+
+**Recorded state.** `handle.info()` returns `{ status, name, size, type,
+etag, digest: { algorithm, verified, reason }, range }`, each where the
+answer stated it, for the slot's last completed transfer: a convenience, as
+the token is. After a `put()` from memory, `size` is the bytes sent.
+`info()` and `token()` on a slot the entity does not have fail with
+`binary_slot_unknown`. During the call the context carries `ctx.transfer`, with the
+slot, the direction and the counts, for any hook to read.
+
+**Ordering.** The feature has no transport role: it runs inside the
+pipeline, so `retry`, `timeout` and the other transport wrappers wrap the
+requests it makes. The fetch definition carries the transfer as
+`fetchdef.transfer`, and a body streamed from a source carries
+`fetchdef.reopen` only when every source can be read again.
+
+### Errors
+
+Each refusal has a code of its own, the same in every target that carries
+the feature; the HTTP status of an answer the server refused stays on
+`err.status`, as for any operation.
+
+| `err.code` | Raised when |
+| --- | --- |
+| `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `requireDigest` without the `digest` plugin. |
+| `binary_denied` | `read: false` or `write: false` refuses a download or an upload of bytes, by the handle or by a plain operation, before any request. |
+| `binary_range_invalid` | A `range` that is neither `{ start, length }` nor `{ last }` in whole bytes, before any request. |
+| `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
+| `binary_truncated` | The body is not the length declared, or a partial answer is not the range asked for, or answers a request for the whole file. |
+| `binary_type_unexpected` | A media type the operation does not declare, or a compressed answer with `identity` on. |
+| `binary_digest_mismatch` | An offered SHA-256 or SHA-512 digest does not match. |
+| `binary_digest_required` | `requireDigest` is set and no SHA-256 or SHA-512 digest is offered. |
+| `binary_too_large` | Past `maxBuffer` in memory, or past `maxBytes` with no declared length. |
+| `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
+| `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
+| `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
+| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, or a size that disagrees with an upload session's. |
+| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, dialect or origin, or a source that is not the file the session holds. |
+| `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
+| `binary_session_expired` | The upload session answered `404` or `410`. |
+| `binary_sink_required` | `pipe()` given neither a `WritableStream` nor a function. |
+| `binary_redirect_refused` | A redirect the transfer may not follow; see [A file transfer and other origins](#a-file-transfer-and-other-origins). |
+| `request_aborted` | The caller's signal cancelled the transfer; a `save` removes its partial file. |
+
+The binary suite each generated `ts` and `js` SDK ships,
+`test/feature/binary/Binary.test.ts`, drives most of these refusals case by
+case. The guide
+[Move files with a generated SDK](../how-to/move-files.md) shows each
+method in use, and [Files in the entity model](../explanation/files-in-the-entity-model.md)
+explains the rules behind them.
+
+## `hmac`
+
+> Request signing: each attempt carries an HMAC of the request, keyed by
+> the client's secret
+
+Some APIs authenticate each request by a signature rather than by a
+credential sent as it is. The client hashes parts of the request, among
+them a nonce, a timestamp and a hash of the body, keyed by a shared secret,
+and sends the result in a header. The API recomputes it, and refuses a
+request whose signature does not match or whose nonce it has seen.
+
+**Where the scheme comes from.** The format is part of the API, not of
+the feature. The project's apidef guide declares the scheme, apidef
+records it in the model as `main.kit.info.security`, or among its
+`alternatives`, with an `hmac` block, and the generator compiles that block
+once into the generated config. The feature has no format of its own.
+
+| `hmac` key | Values | Meaning |
+| --- | --- | --- |
+| `header` | a header name | Where the signature is sent. |
+| `value` | a template | The header's value. It must name `{signature}`. |
+| `sign` | a template | The text that is signed. It must not name `{signature}`. |
+| `digest` | `sha256`, `sha512` | The hash the HMAC uses. |
+| `key` | `utf8`, `hex`, `base64` | How the `secret` option is read as the key. |
+| `output` | `hex`, `base64`, `base64url` | How the signature is written. |
+| `body` | `{ digest, output }` | The hash of the body, and how it is written. |
+| `nonce` | `{ bytes, output }` | How many random bytes a nonce has, and how they are written. |
+| `time` | `unix`, `unixms`, `iso` | How the timestamp is written. |
+| `path` | `path`, `path+query` | What `{path}` stands for. |
+
+A template's tokens are `{method}`, `{path}`, `{query}`, `{host}`,
+`{contenttype}`, `{nonce}`, `{timestamp}`, `{bodyhash}`, `{id}` and
+`{signature}`. Generation fails, naming the scheme, on a token outside that
+set, on braces that do not pair, and on a value the table does not list.
+
+**Credentials.** The `apikey` option is the key id, which `{id}` sends, and
+the `secret` option is the key. A live request without both fails with
+`hmac_credential`. Where the project sets `main.kit.config.auth.required`,
+a client built outside test mode without both is refused at construction
+instead, as any client of a credential scheme is there. With
+[`secrets`](#secrets) active, the credential it resolves is the key id; the
+key is still the `secret` option.
+
+**Choosing the scheme.** The `auth.scheme` client option names one of the
+API's schemes, as the API declares it, or a kind that only one of them has:
+`basic`, `key` or `hmac`. Without it, the scheme of the server the client
+chose decides, the first server's when the client gives neither a `server`
+nor a `base`, and else the API's primary scheme. A name the API does not
+declare is refused at construction, listing the names it does, and so is a
+kind that several schemes share, naming them. A client whose scheme signs is
+refused at construction unless the feature is active, outside test mode.
+
+**The message of a refusal.** A `401` or `403` to a signed request reads as
+the server sent it: the feature writes the signature on each attempt, after
+the auth step, so that step places nothing and decides nothing.
+
+**Seam:** transport, in the `sign` role (see
+[The signer](#the-signer-transport-sign)). Each attempt that reaches the
+transport is signed with its own nonce and timestamp, onto a copy of the
+request that no diagnostic reads.
+
+**Bodies.** A JSON, form, text or byte body is hashed as the transport sends
+it, after the SDK has serialised it. A stream or a multipart body is
+refused with `hmac_body`, naming its kind, because hashing it would mean
+buffering it; the request is not sent. A file is no exception: one given as
+bytes is hashed as it is sent, and one the SDK reads while it sends, from a
+stream or a path source of the [`binary`](#binary) feature, is a stream body
+and is refused. So is every part of an upload session, whatever the part is
+cut from.
+
+**The body's type.** Where a template names `{contenttype}` and the
+request sets no `Content-Type`, the signer sets the type the target's HTTP
+client would send with the body, then signs it, so the request carries the
+type its signature covers. In `ts` and `js` that is a `Blob`'s own type,
+`text/plain;charset=UTF-8` for a string, and
+`application/x-www-form-urlencoded;charset=UTF-8` for `URLSearchParams`; in
+`csharp`, `application/json; charset=utf-8` for a string; in `rb` and `php`,
+`application/x-www-form-urlencoded` for a string; in `perl`,
+`application/octet-stream` for a body that is not empty; in `elixir`,
+`application/json` for a body sent with `POST`, `PUT`, `PATCH`, or `DELETE`;
+in `swift`, `application/json` for a string and
+`application/x-www-form-urlencoded` for bytes sent with `POST`. The clients
+of the other targets add no type, so there a body without one is signed
+with none.
+
+**Pinning a signature in a test.** In test mode the client options
+`system.now`, in seconds since the epoch, and `system.nonce`, a string,
+replace the clock and the nonce, so a test can assert an exact header. Outside test
+mode both are ignored. A test client without its credentials sends its
+requests unsigned.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `active` | `false` | Enable the feature. |
+
+| Error | When |
+| --- | --- |
+| `hmac_credential` | A live request has no key id or no key, as with `secrets` active and no `secret` option. |
+| `hmac_secret` | The `secret` option does not decode as the scheme's `key` says. |
+| `hmac_body` | The request's body is a stream or multipart. |
+
+Each is the operation's error, counted under `refused` in `client._hmac`.
+The signature's header is masked by name in everything the SDK emits, as a
+credential header is. One refusal comes at construction instead:
+`hmac_digest`, when the target's signer does not carry the digest the chosen
+scheme uses, which `rust`, `c`, `cpp`, `swift`, `ocaml`, and `lua` can
+meet, since they sign with SHA-256 alone.
+
+**Redirects.** Where the SDK follows a redirect itself, a hop on the same
+origin is signed again, with a new nonce and timestamp, over its own
+method, path, and body. A hop to another origin goes unsigned, since it
+goes without every credential; `go` signs a hop only while the chain stays
+on its first origin, which is its rule for every credential. Where the hop
+never reaches the SDK, nothing signs it again: it is sent with the
+signature of the request that drew it, and an API that verifies it refuses
+the hop. That is so in a browser, which follows a redirect without showing
+it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go through
+the fetch the client is given, which follows redirects on its own.
+
+**Applicability:** `needs: { sign: true }`. Every bundled target provides
+`sign`; the language pack's targets gain it when the pack is updated, and
+a client of a signing scheme in a target without `sign` sends its key id as
+a bearer credential.
+
 ## Combining features
 
 The features are designed to compose, and a few combinations are worth
@@ -1876,22 +2554,24 @@ naming.
 | Enterprise deployment | `proxy` + `clienttrack` + `rbac` | Egress through the corporate proxy, identifiable traffic, local policy. |
 | Know what it costs | `cost` + `audit` | Spend per operation and per actor, with an audit record beside it. |
 | Stop a runaway agent | `cost` + `retry` + `timeout` | A spend cutoff around bounded, bounded-wait attempts. |
+| Retry a signed write | `idempotency` + `retry` + `hmac` | One idempotency key across the attempts, and a fresh signature on each. |
 
 Two ordering rules cover most of it: `test` first, because it is the base
 transport, and the wrapping features in the order you want them to nest.
 
 ## Language parity
 
-Every bundled language target implements every feature. The behaviour,
-option names and recorded state are the same across languages; only
-syntax and idiom differ, including how an error reaches the caller (see
+Every bundled language target implements every feature. The behaviour, the
+option names, and the recorded state are the same across languages; only
+syntax and idiom differ,
+including how an error reaches the caller (see
 [Idiomatic error returns](./hooks.md#idiomatic-error-returns)).
 
 Each target also ships a cross-feature test suite exercising the features
 its project selected, so parity is enforced by tests rather than asserted
 in prose. `target add` copies source only for features the model selected,
 so a project that asked for `retry` alone does not carry the other
-seventeen. See
+twenty-one. See
 [Trimming the feature set](../how-to/add-a-feature.md#trimming-the-feature-set).
 
 ### How parity is proved
@@ -1909,9 +2589,10 @@ source, built through the generated config, installed by the generated
 constructor, and driven by a real entity operation. What is asserted is
 what ships.
 
-A case is entirely data — the ordered feature list, the options, the
-scripted transport responses, the operations to run, and the expected
-subset of `client._<name>`. The one thing each language writes for itself
+A case is entirely data. It names the ordered feature list, the options of
+each feature, the client's own options, the scripted transport responses,
+the operations to run, any raw request to send in place of one, what the
+transport must receive, and the expected subset of `client._<name>`. The one thing each language writes for itself
 is the few lines that turn scripted responses into a fetcher, and the
 function it passes where a case writes `#SINK` for a callback option, which
 keeps every value the feature hands it so the case can list them. Two

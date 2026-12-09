@@ -52,6 +52,45 @@ function pluginDefinitions(model: Model, target: any):
 }
 
 
+// A feature whose plugins are its own headers: one translation unit
+// includes the plugin folders that shipped, and the table names their objects.
+function FeatureTable(fname: string, symnames: string[], headers: string[]) {
+  File({ name: 'kinds.mk' }, () => {
+    Content(`# Generated beside kinds.cpp: what the \`${fname}\` feature needs from the
+# build, read by the Makefile through \`-include $(wildcard feature/*/kinds.mk)\`.
+# Do not hand-edit - change the model and regenerate.
+
+FEATURE_SRCS += feature/${fname}/kinds.cpp
+FEATURE_TEST_SRCS += $(wildcard test/feature/${fname}/*.cpp)
+`)
+  })
+
+  File({ name: 'kinds.cpp' }, () => {
+    Content(`// Generated: the plugin objects the model selected for the \`${fname}\`
+// feature, read back by core/config.hpp's featurePlugins("${fname}").
+// Do not hand-edit - change the model's plugins and regenerate.
+
+#include "../../core/sdk.hpp"
+
+#include <memory>
+#include <vector>
+
+${headers.map((h) => `#include "${h}"
+`).join('')}
+namespace sdk {
+
+std::vector<std::shared_ptr<void>> ${fname}_plugins() {
+  return {
+${symnames.map((sym) => `    std::static_pointer_cast<void>(${sym}()),
+`).join('')}  };
+}
+
+} // namespace sdk
+`)
+  })
+}
+
+
 const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -71,6 +110,11 @@ const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
           .replace(/\.cpp$/, '.hpp')))).sort()
 
       Folder({ name: fname }, () => {
+        if ('secrets' !== fname) {
+          FeatureTable(fname, symnames, headers)
+          return
+        }
+
         // The build wiring (see above). Paths are SDK-root-relative, as the
         // Makefile's own globs are. kinds.cpp itself is listed: the
         // Makefile's own glob reaches utility/*.cpp alone.

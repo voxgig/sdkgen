@@ -8,9 +8,18 @@ public static partial class SdkUtility
 {
     internal static Response MakeRequestUtil(Context ctx)
     {
-        if (ctx.Out.TryGetValue("request", out var outReq) && outReq is Response cached)
+        if (ctx.Out.TryGetValue("request", out var outReq))
         {
-            return cached;
+            // A PreRequest hook (the binary feature's switches) refuses the
+            // request by placing its error here.
+            if (outReq is Exception refused)
+            {
+                throw refused;
+            }
+            if (outReq is Response cached)
+            {
+                return cached;
+            }
         }
 
         var spec = ctx.Spec;
@@ -39,9 +48,13 @@ public static partial class SdkUtility
             return response;
         }
 
+        // The transfer record comes to hold a download's bytes.
         if (ctx.Ctrl.Explain != null)
         {
-            ctx.Ctrl.Explain["fetchdef"] = fetchdef;
+            var shown = new Dictionary<string, object?>(fetchdef);
+            shown.Remove("transfer");
+            shown.Remove("reopen");
+            ctx.Ctrl.Explain["fetchdef"] = shown;
         }
 
         // What the transport is handed, for the hooks after this step.
@@ -85,11 +98,25 @@ public static partial class SdkUtility
         }
         else if (fetched is Dictionary<string, object?> fm)
         {
+            RegisterLocation(ctx, url, fm.GetValueOrDefault("headers"));
             response = new Response(fm);
         }
         else
         {
             response.Err = ctx.MakeError("request_invalid_response", "response: invalid type");
+        }
+
+        // A source that failed while the transport read it says why; the
+        // transport's own report names only itself.
+        if (spec.Body is BodyPlan plan && plan.Failure != null && response.Err != null &&
+            !ctx.Ctrl.Cancelled)
+        {
+            response.Err = plan.Failure;
+        }
+
+        if (spec.Body is BodyPlan ended)
+        {
+            ended.Release();
         }
 
         spec.Step = "postrequest";

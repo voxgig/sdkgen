@@ -155,6 +155,20 @@ is not promised an MCP server, and a project with one target gets no note. A
 per-language file that exports a whole `ReadmeIntro` instead writes the
 introduction itself, unframed.
 
+#### `ReadmeRefFiles` and `ReadmeEntityFiles`
+
+An entity's binary slots in a target's documents. A per-language `ReadmeRef`
+calls `ReadmeRefFiles({ target, entity, lang })` inside the entity's section
+of `REFERENCE.md`: the slot table, the handle's methods and a read and a
+write example. A per-language `ReadmeEntity` calls
+`ReadmeEntityFiles({ target, entity, lang })` for the first entity with a
+slot: the slots and one example. `lang` holds the target's own spelling: its
+code fence, the handle expression, a row per handle method, and the two
+examples. Both write nothing for an entity with no slot.
+`fileMethods(model, target)` answers which handle methods the target's SDK
+carries, as `{ feature, plugins, methods }`: the two of core, then what the
+`binary` feature and its active plugins add.
+
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language
@@ -248,6 +262,21 @@ that reads facts from a model `generate()` did not prepare, such as docgen
 running alone over `sdk.json`, applies both in that order. Applying it to a
 prepared model changes nothing.
 
+### `unsignedDigests(model) → UnsignedDigest[]`
+
+List each digest a declared signing scheme needs that an active target's
+signer lacks, as `{ target, scheme, digest }`. A target declares the digests
+its signer carries in its model, as `sign: digest: [...]` beside
+`provides: sign`; one that declares none is left out. The generated client of
+a listed target refuses that scheme at construction with `hmac_digest`,
+naming the digest.
+
+### `warnUnsignedDigests(model, log) → UnsignedDigest[]`
+
+Report what `unsignedDigests(model)` finds as one warning on `log`, naming
+each target and the digest it lacks, and return the list. `generate()` calls
+it once per run, after the fact pass.
+
 ### `sourceString(lang, text) → string`
 
 The inside of a double-quoted string literal in the language `lang` that
@@ -300,14 +329,28 @@ own `deps` block, applying the active-flag rules:
 - **feature deps** are included when `dep.active === true` (default off);
 - **target deps** are included when `dep.active !== false` (default on).
 
+A feature dependency that says `optional: true` is left out: the SDK can
+use it and does not require it, so a manifest built from this list does
+not make the SDK's install resolve it.
+
 ```ts
 type DepEntry = {
   name: string
   version: string
   source: 'feature' | 'target'
+  owner: string      // the feature, feature.plugin or target that declared it
+  optional: boolean
   raw: ModelDep      // original dep object (for replace/kind/etc.)
 }
 ```
+
+### `optionalDeps(model, targetName, targetDeps) → DepEntry[]`
+
+The feature dependencies that `collectDeps` leaves out because they say
+`optional: true`, under the same active-flag rules, for a manifest that
+can name a dependency without requiring it: Composer's `suggest`. A name
+that another declaration requires is not optional, and is in
+`collectDeps` instead.
 
 ### `stationLibrary(model, targetName) → string | undefined`
 
@@ -317,9 +360,11 @@ self-registration with [voxgig/station](https://github.com/voxgig/station)
 which imports it outright. Defined only when the model carries an
 **active** `station` feature (installed via
 `package add @voxgig/sdkgen-station`) that declares an **active** dep for
-`targetName` in its `deps.<target>` block — the same entry `collectDeps`
-flows into the generated manifest, so the manifest dependency and the
-emitted require cannot disagree. `undefined` means: emit no registration.
+`targetName` in its `deps.<target>` block — the entry that gives the
+generated manifest its station dependency, so the two cannot name
+different libraries. It counts when it says `optional: true` as well,
+though the manifest then names it without requiring it, or not at all.
+`undefined` means: emit no registration.
 Perl is the exception: its station feature carries the library in its own
 source rather than declaring a dep, so a perl main registers whenever that
 feature applies to the target.
@@ -433,14 +478,21 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   slot.
 - **`codecsUsed(model)`** — the same answer keyed by codec name, with
   `handle` standing for the slots.
+- **`codecSuite(model) → boolean`** — whether the SDK ships its codec
+  suite: the model uses a codec, or an active point sends or answers a raw
+  body. A raw request body needs no codec source, so a suite shipped for one
+  alone finds none of them.
 - **`codecExcludes(model) → RegExp[]`** — the patterns a target's `Copy`
   excludes: the source of each codec the model does not use, and the codec
-  suite when it uses none.
+  suite when `codecSuite` says no.
 - **`entitySlots(entity)`** — the entity's binary slots, sorted by name. A
   slot is an action whose points answer or take bytes, and the entity's own
   bytes are the slot with the empty name. Each holds its `name`, the
   operation that reads it as `read`, and the one that writes it as `write`,
   where it has one.
+- **`slotMedia(entity, slot)`** — what a slot's points declare, as
+  `{ read?, write?, max? }`: the media type it answers, the one it takes,
+  and the smallest declared size bound.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.
@@ -505,6 +557,19 @@ The typed-model subsystem (full picture:
   parameters in the `params` option under the model's names, because no other
   of them stands for the same placeholder on any route of the model; else an
   empty string.
+- **`opReachableAt(op, given, action) → boolean`** — whether a call that
+  gives these parameter names and names this action reaches a route of the
+  op; `''` is the plain route. A file flow's step is reached this way, since
+  its content travels through a slot or an action.
+  **`fileContentDigest(content, size, seed) → string`** — the SHA-256, as
+  hex, of the content a file flow step describes (`bytes` or `text`), by the
+  rule the model states. A generated test compares what it read with this.
+- **`activeArgs(g) → object`** — a point's arguments by kind, without those
+  the model switches off (`a: false`), such as the headers an upload
+  session's dialect sends itself. **`entitySession(entity)`** — the upload
+  session an entity is, by its model fact (`dialect`, the `append`
+  operation and the `offset` one), or `undefined` when it is none the
+  bundled plugins speak.
 
 ---
 

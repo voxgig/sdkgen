@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (swift/Sources/VoxgigStruct/Value.swift)
-// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/struct 0.3.0 (swift/Sources/VoxgigStruct/Value.swift)
+// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 // Voxgig Struct — Swift port of the canonical TypeScript implementation.
@@ -27,9 +27,12 @@ public final class Sentinel: @unchecked Sendable {
 public let SKIP = Sentinel(tag: "SKIP", marker: "`$SKIP`")
 public let DELETE = Sentinel(tag: "DELETE", marker: "`$DELETE`")
 
-// PATCH (the SDK's opaque native case, pending upstream fix): a `.native`
-// Value carries a runtime value that is not JSON data, such as an SDK
-// closure. It compares by reference and clones by sharing the reference.
+// MARK: - Native
+//
+// A runtime value that is not JSON data, such as an SDK's transport or a
+// closure of another shape. struct never reads it: a `.native` Value compares
+// by reference and clones by sharing the reference.
+
 public final class NativeRef: @unchecked Sendable {
   public let value: Any
   public init(_ value: Any) { self.value = value }
@@ -73,7 +76,8 @@ public typealias Modify = (Value, Value, Value, Injection, Value) -> Void
 // One JSON-shaped node plus the language-runtime extras the canonical
 // inject machinery needs: a `.noval` case for "absent" (TS undefined,
 // distinct from JSON null), a `.function` case for transform command
-// handlers, and a `.sentinel` case for the SKIP/DELETE markers.
+// handlers, a `.sentinel` case for the SKIP/DELETE markers, and a `.native`
+// case for an opaque runtime value, which reads as a function.
 
 public indirect enum Value: @unchecked Sendable {
   case noval
@@ -86,7 +90,7 @@ public indirect enum Value: @unchecked Sendable {
   case map(VMap)
   case function(Injector)
   case sentinel(Sentinel)
-  case native(NativeRef)  // PATCH (the SDK's opaque native case, pending upstream fix)
+  case native(NativeRef)
 
   // MARK: Convenience constructors
 
@@ -108,7 +112,7 @@ public indirect enum Value: @unchecked Sendable {
   public var isString: Bool { if case .string = self { return true } else { return false } }
   public var isList: Bool { if case .list = self { return true } else { return false } }
   public var isMap: Bool { if case .map = self { return true } else { return false } }
-  public var isFunction: Bool {  // PATCH (the SDK's opaque native case, pending upstream fix)
+  public var isFunction: Bool {
     if case .function = self { return true }
     if case .native = self { return true }
     return false
@@ -137,7 +141,7 @@ public indirect enum Value: @unchecked Sendable {
   public var asSentinel: Sentinel? {
     if case .sentinel(let s) = self { return s } else { return nil }
   }
-  public var asNative: Any? {  // PATCH (the SDK's opaque native case, pending upstream fix)
+  public var asNative: Any? {
     if case .native(let n) = self { return n.value } else { return nil }
   }
 
@@ -156,8 +160,9 @@ public indirect enum Value: @unchecked Sendable {
 // MARK: - Equatable
 //
 // Structural equality. `.noval` and `.null` are distinct; numeric values
-// compare by value across `int`/`double` so `1 == 1.0`; sentinels match by
-// pointer identity; function values are never equal (no callable identity).
+// compare by value across `int`/`double` so `1 == 1.0`; sentinels and natives
+// match by pointer identity; function values are never equal (no callable
+// identity).
 
 extension Value: Equatable {
   public static func == (lhs: Value, rhs: Value) -> Bool {
@@ -182,7 +187,7 @@ extension Value: Equatable {
       }
       return true
     case (.sentinel(let a), .sentinel(let b)): return a === b
-    case (.native(let a), .native(let b)): return a === b  // PATCH (the SDK's opaque native case, pending upstream fix)
+    case (.native(let a), .native(let b)): return a === b
     case (.function, .function): return false
     default: return false
     }

@@ -6,6 +6,7 @@
 
 local json = require("dkjson")
 local media = require("utility.media")
+local binary = require("utility.binary")
 
 local MAXDEPTH = 32
 local CIRCULAR = "[circular]"
@@ -128,6 +129,8 @@ local function count(val, dflt)
 end
 
 
+---@param cleanopts table?
+---@return table
 local function make_clean_config(cleanopts)
   local opts = type(cleanopts) == "table" and cleanopts or {}
   return {
@@ -181,6 +184,8 @@ local function forms(value)
 end
 
 
+---@param ctx ProjectNameContext?
+---@param value any
 local function clean_add_util(ctx, value)
   local cfg = clean_config(ctx)
   if type(value) ~= "string" or #value < cfg.min then
@@ -319,7 +324,7 @@ local function binary_bodies(ctx, cfg)
       raw = ctx.reqdata[media.RAW_BODY]
     end
     add(type(body.media) == "string" and body.media or nil, true, spec_body,
-      type(raw) == "string" and raw or nil, type(raw) == "table" and raw.data or nil)
+      type(raw) == "string" and raw or nil, binary.in_memory(raw) and raw.data or nil)
   end
 
   -- An encoded multipart body, and a form body that carries a file: a string
@@ -424,6 +429,9 @@ end
 
 
 -- An SDK error is cleaned in place, since it is about to be returned.
+---@param ctx ProjectNameContext?
+---@param val any
+---@return any
 local function clean_util(ctx, val)
   local cfg = clean_config(ctx)
 
@@ -463,6 +471,9 @@ local function clean_util(ctx, val)
 end
 
 
+---@param ctx ProjectNameContext?
+---@param key any
+---@return boolean
 local function clean_key_util(ctx, key)
   return sensitive_key(clean_config(ctx), key)
 end
@@ -471,6 +482,11 @@ end
 -- Every scalar under a sensitive name, at any depth and of any shape: a
 -- credential mistyped as a table or a number is still a credential, and
 -- the validation error that rejects it quotes it.
+---@param ctx ProjectNameContext?
+---@param val any
+---@param under string?
+---@param depth integer?
+---@param seen table?
 local function clean_add_sensitive_util(ctx, val, under, depth, seen)
   depth = depth or 0
   seen = seen or {}
@@ -500,6 +516,10 @@ end
 
 -- Whether a named value is a secret: by its name, or by a registered value
 -- it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+---@param ctx ProjectNameContext?
+---@param key any
+---@param value any
+---@return boolean
 local function clean_secret_util(ctx, key, value)
   local cfg = clean_config(ctx)
   if sensitive_key(cfg, key) then

@@ -1,0 +1,950 @@
+// ProjectName SDK utility: transfer - what a file transfer is held to on the
+// wire: the hop rule for a redirect, connect and idle limits instead of a
+// deadline, a retry that never replays a spent stream, and the bytes it moved.
+
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
+
+using Voxgig.Struct;
+
+namespace ProjectNameSdk.Util;
+
+public static partial class SdkUtility
+{
+    internal const int TransferConnect = 10000;
+    internal const int TransferIdle = 30000;
+
+    private static readonly string[] Loopback = { "127.0.0.1", "[::1]", "::1", "localhost" };
+
+    private static readonly string[] Idempotent = { "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE" };
+
+    private static readonly int[] NullBodyStatus = { 101, 103, 204, 205, 304 };
+
+    private static readonly ConditionalWeakTable<Dictionary<string, object?>, object> Timed = new();
+
+    // The transfer record a request carries: the fetch definition's mark, else
+    // the call's own.
+    internal static Dictionary<string, object?>? TransferOf(Context? ctx,
+        Dictionary<string, object?>? fetchdef = null)
+    {
+        return fetchdef?.GetValueOrDefault("transfer") as Dictionary<string, object?> ??
+            ctx?.Transfer ?? ctx?.Ctrl?.Transfer;
+    }
+
+    private static object? BinaryOption(Context? ctx, string name)
+    {
+        var options = ctx?.Options ?? ctx?.Client?.OptionsMap();
+        return StructUtils.GetPath(options, StructUtils.Jt("feature", "binary", name));
+    }
+
+    // A timer holds no more than int milliseconds.
+    private static int Limit(object? value, int fallback)
+    {
+        var n = NumericOption(value, fallback);
+        return n <= int.MaxValue ? (int)n : fallback;
+    }
+
+    // Zero switches a limit off.
+    internal static (int Connect, int Idle) TransferLimits(Context? ctx)
+    {
+        return (Limit(BinaryOption(ctx, "connect"), TransferConnect),
+            Limit(BinaryOption(ctx, "idle"), TransferIdle));
+    }
+
+    internal static List<string> TransferHosts(Context? ctx)
+    {
+        var hosts = new List<string>();
+        if (BinaryOption(ctx, "hosts") is IEnumerable<object?> given)
+        {
+            foreach (var host in given)
+            {
+                if (host is string name && name.Trim() != "")
+                {
+                    hosts.Add(name.Trim().ToLowerInvariant());
+                }
+            }
+        }
+        return hosts;
+    }
+
+    internal static bool IsUpload(Dictionary<string, object?>? transfer, Dictionary<string, object?>? fetchdef)
+    {
+        return "write".Equals(transfer?.GetValueOrDefault("direction")) ||
+            fetchdef?.GetValueOrDefault("body") != null;
+    }
+
+    // The largest whole number every target holds exactly: no length, offset
+    // or range past it is taken.
+    internal const long MaxSafeInteger = 9007199254740991L;
+
+    private static readonly Regex DigitsOnly = new("^[0-9]+$");
+
+    private static readonly Regex ContentRangeForm = new("^bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)$");
+
+    // A whole number within MaxSafeInteger, at least min; anything else, a
+    // string included, takes the default and never "no limit".
+    internal static long NumericOption(object? value, long fallback, long min = 0)
+    {
+        long n;
+        switch (value)
+        {
+            case int i:
+                n = i;
+                break;
+            case long l:
+                n = l;
+                break;
+            case short s:
+                n = s;
+                break;
+            case double d when double.IsFinite(d) && d == Math.Truncate(d) && Math.Abs(d) <= MaxSafeInteger:
+                n = (long)d;
+                break;
+            case float f when float.IsFinite(f) && f == MathF.Truncate(f) && Math.Abs(f) <= MaxSafeInteger:
+                n = (long)f;
+                break;
+            case decimal m when m == decimal.Truncate(m) && Math.Abs(m) <= MaxSafeInteger:
+                n = (long)m;
+                break;
+            default:
+                return fallback;
+        }
+        return n < min || MaxSafeInteger < n ? fallback : n;
+    }
+
+    // A numeric header, digits only: Value null where it is absent or not all
+    // digits; Fits false where it is digits past MaxSafeInteger.
+    internal static (long? Value, bool Fits) HeaderInteger(object? headers, string name)
+    {
+        var text = Response.HeaderValue(headers, name).Trim();
+        if (!DigitsOnly.IsMatch(text))
+        {
+            return (null, true);
+        }
+        return long.TryParse(text, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var n) && n <= MaxSafeInteger
+            ? (n, true) : (null, false);
+    }
+
+    internal sealed record ContentRangeOf(long First, long Last, long? Total);
+
+    // `bytes <first>-<last>/<total or *>`, digits only and within a safe
+    // integer, first <= last < total; null for anything else.
+    internal static ContentRangeOf? ContentRange(string header)
+    {
+        var m = ContentRangeForm.Match(header.Trim());
+        if (!m.Success)
+        {
+            return null;
+        }
+        static long? Safe(string text) =>
+            long.TryParse(text, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var n) && n <= MaxSafeInteger ? n : null;
+        var first = Safe(m.Groups[1].Value);
+        var last = Safe(m.Groups[2].Value);
+        if (first == null || last == null || last < first)
+        {
+            return null;
+        }
+        if ("*" == m.Groups[3].Value)
+        {
+            return new ContentRangeOf(first.Value, last.Value, null);
+        }
+        var total = Safe(m.Groups[3].Value);
+        return total == null || total <= last ? null : new ContentRangeOf(first.Value, last.Value, total);
+    }
+
+    // A 206's range is the one asked for: { start, length } from its start to
+    // its end, or the file's end; { last } the file's last bytes, all of them.
+    internal static bool RangeAnswered(Dictionary<string, object?>? asked, ContentRangeOf? answered)
+    {
+        if (asked == null || answered == null)
+        {
+            return false;
+        }
+        if (asked.GetValueOrDefault("last") is { } lastv)
+        {
+            var last = Convert.ToInt64(lastv);
+            return answered.Total is long total && answered.Last == total - 1 &&
+                answered.First == Math.Max(0, total - last);
+        }
+        var start = Convert.ToInt64(asked["start"]);
+        var end = start + Convert.ToInt64(asked["length"]) - 1;
+        if (answered.Total is long whole && whole - 1 < end)
+        {
+            end = whole - 1;
+        }
+        return answered.First == start && answered.Last == end;
+    }
+
+    // A failure while a body was read, as the SDK's own: one it already coded
+    // stands; anything else is a truncated transfer, the cause kept unseen.
+    internal static ProjectNameError BodyFailure(Context ctx, Exception err, long count, long? total)
+    {
+        if (err is ProjectNameError coded && (coded.Code.StartsWith("binary_") ||
+            "timeout" == coded.Code || "request_aborted" == coded.Code))
+        {
+            return coded;
+        }
+        var failed = ctx.MakeError("binary_truncated", "The transfer stopped after " + count +
+            (total == null ? "" : " of " + total) + " bytes.");
+        failed.Cause = err;
+        return failed;
+    }
+
+    internal static string Essence(string? type)
+    {
+        return (type ?? "").Split(';')[0].Trim().ToLowerInvariant();
+    }
+
+    // The codings an answer lists, "" where it lists none but identity.
+    internal static string ContentCoding(object? headers)
+    {
+        return string.Join(", ", Response.HeaderValue(headers, "content-encoding").Split(',')
+            .Select(coding => coding.Trim().ToLowerInvariant())
+            .Where(coding => "" != coding && "identity" != coding));
+    }
+
+    // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+    internal static bool DeclaredType(object? point, string answered)
+    {
+        var res = StructUtils.GetProp(point, "response");
+        var declared = new List<string> { Essence(StructUtils.GetProp(res, "media") as string) };
+        if (StructUtils.GetProp(res, "alternatives") is List<object?> alts)
+        {
+            declared.AddRange(alts.Select(alt => Essence(StructUtils.GetProp(alt, "media") as string)));
+        }
+        return "" != answered && declared.Where(m => "" != m).Any(media => media == answered ||
+            "*/*" == media || (media.EndsWith("/*") && answered.StartsWith(media.Substring(0, media.Length - 1))));
+    }
+
+    // What a file answer must be before a byte of it is taken: uncoded where
+    // identity holds, and of a type the operation declares. Its essence.
+    internal static string AnsweredFile(Context ctx, object? headers, bool identity)
+    {
+        var coding = ContentCoding(headers);
+        if ("" != coding && identity)
+        {
+            throw ctx.MakeError("binary_type_unexpected", "The server answered a file compressed (" +
+                "content-encoding " + coding + "), which a file transfer never decodes.");
+        }
+        var type = Essence(Response.HeaderValue(headers, "content-type"));
+        if (!DeclaredType(ctx.Point, type))
+        {
+            throw ctx.MakeError("binary_type_unexpected", "The server answered " +
+                ("" == type ? "no media type" : type) + " where the operation declares " +
+                Essence(StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") as string) + ".");
+        }
+        return type;
+    }
+
+    // A body's count against its declared length: past it as it arrives,
+    // short of it at the end.
+    internal static ProjectNameError? LengthFailure(Context ctx, long count, long? length, bool ended)
+    {
+        if (length == null)
+        {
+            return null;
+        }
+        if (length < count)
+        {
+            return ctx.MakeError("binary_truncated", "The server sent more than the " + length +
+                " bytes it declared.");
+        }
+        return ended && count != length
+            ? ctx.MakeError("binary_truncated", "The server sent " + count + " of the " + length +
+                " bytes it declared.")
+            : null;
+    }
+
+    // The longest prefix of text within max bytes of UTF-8, never inside a character.
+    internal static string CutUtf8(string text, int max)
+    {
+        var out_ = new System.Text.StringBuilder();
+        var size = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            size += rune.Utf8SequenceLength;
+            if (max < size)
+            {
+                break;
+            }
+            out_.Append(rune.ToString());
+        }
+        return out_.ToString();
+    }
+
+    private static readonly Dictionary<int, string> Errnos = new()
+    {
+        [1] = "EPERM", [2] = "ENOENT", [5] = "EIO", [6] = "ENXIO", [13] = "EACCES", [16] = "EBUSY",
+        [17] = "EEXIST", [18] = "EXDEV", [20] = "ENOTDIR", [21] = "EISDIR", [22] = "EINVAL",
+        [24] = "EMFILE", [28] = "ENOSPC", [30] = "EROFS", [31] = "EMLINK",
+    };
+
+    // An errno by its name; ENAMETOOLONG and ELOOP differ between Linux and the BSDs.
+    internal static string ErrnoName(int errno)
+    {
+        if (Errnos.TryGetValue(errno, out var name))
+        {
+            return name;
+        }
+        var linux = OperatingSystem.IsLinux();
+        return errno == (linux ? 36 : 63) ? "ENAMETOOLONG" : errno == (linux ? 40 : 62) ? "ELOOP" : "E" + errno;
+    }
+
+    // A platform error named by its errno, else by its kind: never by its
+    // text, which holds the path.
+    internal static string ErrorName(Exception? err)
+    {
+        return err switch
+        {
+            null => "Error",
+            FileNotFoundException or DirectoryNotFoundException => "ENOENT",
+            PathTooLongException => "ENAMETOOLONG",
+            UnauthorizedAccessException => "EACCES",
+            IOException io when 0 < io.HResult && io.HResult < 256 => ErrnoName(io.HResult),
+            _ => err.GetType().Name,
+        };
+    }
+
+    // An error answer to a file point is read this far for its message.
+    internal const int ErrorBodyMax = 65536;
+
+    internal static bool IsBinaryPoint(Context? ctx)
+    {
+        var response = StructUtils.GetProp(ctx?.Point, "response");
+        return "raw".Equals(StructUtils.GetProp(response, "kind")) && StructUtils.GetProp(response, "binary") is true;
+    }
+
+    // At most max bytes of a body as text; the rest is never read.
+    internal static string BoundedText(Stream body, int max)
+    {
+        try
+        {
+            var buf = new byte[max];
+            var got = 0;
+            while (got < max)
+            {
+                var n = body.Read(buf, got, max - got);
+                if (n <= 0)
+                {
+                    break;
+                }
+                got += n;
+            }
+            return System.Text.Encoding.UTF8.GetString(buf, 0, got);
+        }
+        catch (Exception)
+        {
+            return "";
+        }
+        finally
+        {
+            try
+            {
+                body.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    // The bytes a transfer moved, for a record of it; never the bytes
+    // themselves. A stream() hands the body over and counts nothing.
+    internal static (string Slot, string Direction, long? Bytes, bool Streamed)? TransferMoved(Context ctx)
+    {
+        var transfer = TransferOf(ctx);
+        if (transfer == null)
+        {
+            return null;
+        }
+        var direction = transfer.GetValueOrDefault("direction") as string ?? "";
+        if (transfer.GetValueOrDefault("streamed") is true)
+        {
+            return (transfer.GetValueOrDefault("slot") as string ?? "", direction, null, true);
+        }
+        long bytes;
+        var count = transfer.GetValueOrDefault("count");
+        if (count is long or int)
+        {
+            bytes = Convert.ToInt64(count);
+        }
+        else
+        {
+            var body = "read" == direction ? transfer.GetValueOrDefault("bytes") : ctx.Spec?.Body;
+            bytes = body switch
+            {
+                string text => System.Text.Encoding.UTF8.GetByteCount(text),
+                byte[] data => data.LongLength,
+                ReadOnlyMemory<byte> data => data.Length,
+                _ => 0,
+            };
+        }
+        return (transfer.GetValueOrDefault("slot") as string ?? "", direction, bytes, false);
+    }
+
+    // A capability URL on another origin is a secret from the moment it is
+    // seen: the whole of it, and what its query carries.
+    internal static void RegisterCapability(Context? ctx, Uri url)
+    {
+        if (ctx?.Utility?.CleanAdd is not { } add)
+        {
+            return;
+        }
+        add(ctx, url.AbsoluteUri);
+        add(ctx, url.Authority + url.AbsolutePath + url.Query);
+        if (url.Query.Length > 1)
+        {
+            var query = url.Query.Substring(1);
+            add(ctx, query);
+            foreach (var pair in query.Split('&'))
+            {
+                var at = pair.IndexOf('=');
+                if (0 <= at && at + 1 < pair.Length)
+                {
+                    add(ctx, Uri.UnescapeDataString(pair.Substring(at + 1).Replace('+', ' ')));
+                }
+            }
+        }
+    }
+
+    // A Location an answer gives on another origin than the request's names a
+    // resource there, such as an upload session: a capability from the moment
+    // the answer arrives.
+    internal static void RegisterLocation(Context? ctx, string requested, object? headers)
+    {
+        var location = Response.HeaderValue(headers, "location");
+        if ("" == location || !Uri.TryCreate(requested, UriKind.Absolute, out var from) ||
+            !Uri.TryCreate(from, location, out var to))
+        {
+            return;
+        }
+        if (from.Scheme + "://" + from.Authority != to.Scheme + "://" + to.Authority)
+        {
+            RegisterCapability(ctx, to);
+        }
+    }
+
+    private static bool IsLoopback(Uri url)
+    {
+        return Loopback.Contains(url.Host.ToLowerInvariant());
+    }
+
+    // Why a file transfer may not take a redirect hop, or null.
+    internal static string? HopRefusal(Context? ctx, Dictionary<string, object?>? transfer,
+        Dictionary<string, object?>? fetchdef, Uri from, Uri to)
+    {
+        if (to.Scheme != Uri.UriSchemeHttp && to.Scheme != Uri.UriSchemeHttps)
+        {
+            return "it leaves http and https";
+        }
+        if (from.Scheme == Uri.UriSchemeHttps && to.Scheme == Uri.UriSchemeHttp)
+        {
+            return "it leaves https for http";
+        }
+        if (SameOrigin(from, to))
+        {
+            return null;
+        }
+        var hosts = TransferHosts(ctx);
+        var listed = hosts.Contains(to.Host.ToLowerInvariant()) ||
+            hosts.Contains(to.Authority.ToLowerInvariant());
+        if (IsUpload(transfer, fetchdef) && !listed)
+        {
+            return "an upload never follows a redirect to another origin";
+        }
+        if (0 < hosts.Count && !listed)
+        {
+            return "its host is not one the binary feature's hosts option names";
+        }
+        if (to.Scheme == Uri.UriSchemeHttp && !listed && !(IsLoopback(from) && IsLoopback(to)))
+        {
+            return "another origin is reached only over https";
+        }
+        return null;
+    }
+
+    internal static ProjectNameError RedirectRefused(Context? ctx, int status, string why)
+    {
+        var message = "The file transfer was answered by a redirect (" + status +
+            ") that it does not follow: " + why + ".";
+        return ctx?.MakeError("binary_redirect_refused", message) ??
+            new ProjectNameError("binary_redirect_refused", message, null);
+    }
+
+    // A method whose request may be sent again with the same effect, or one the
+    // idempotency feature keyed.
+    internal static bool IsIdempotent(Context? ctx, Dictionary<string, object?>? fetchdef)
+    {
+        var method = (fetchdef?.GetValueOrDefault("method") as string ?? "GET").ToUpperInvariant();
+        if (Idempotent.Contains(method == "" ? "GET" : method))
+        {
+            return true;
+        }
+        var options = ctx?.Options ?? ctx?.Client?.OptionsMap();
+        var name = (StructUtils.GetPath(options, StructUtils.Jt("feature", "idempotency", "header")) as string
+            is { Length: > 0 } header ? header : "idempotency-key").ToLowerInvariant();
+        return fetchdef?.GetValueOrDefault("headers") is Dictionary<string, object?> headers &&
+            headers.Keys.Any(key => name == key.ToLowerInvariant());
+    }
+
+    // The body for another attempt: a stream only from its reopen, never a
+    // stream read twice and never one buffered to make it re-sendable.
+    internal static (object? Body, bool Spent) ResendBody(Dictionary<string, object?>? fetchdef)
+    {
+        var body = fetchdef?.GetValueOrDefault("body");
+        if (body is not Stream)
+        {
+            return (body, false);
+        }
+        if (fetchdef!.GetValueOrDefault("reopen") is Func<Stream> reopen)
+        {
+            return (reopen(), false);
+        }
+        return (null, true);
+    }
+
+    internal static ProjectNameError TransferTimeout(Context? ctx, string kind, int ms)
+    {
+        var message = "File transfer " + ("connect" == kind
+            ? "did not start within its connect timeout"
+            : "moved no byte within its idle timeout") + " of " + ms + "ms";
+        var err = ctx?.MakeError("timeout", message) ?? new ProjectNameError("timeout", message, null);
+        err.Timeout = new Dictionary<string, object?> { ["kind"] = kind, ["ms"] = ms };
+        return err;
+    }
+
+    // Runs one exchange of a file transfer under its connect and idle limits:
+    // connect until the first byte moves either way (a request body chunk
+    // pulled or the response headers read: HttpClient does not show the
+    // connection itself), then idle between bytes, the response body
+    // included. An expiry cancels the exchange and fails it with `timeout`.
+    // HttpClient's own deadline is not used for a transfer.
+    internal static object? TimedTransfer(Context ctx, Dictionary<string, object?> fetchdef,
+        Func<Dictionary<string, object?>, object?> send)
+    {
+        var (connect, idle) = TransferLimits(ctx);
+        if (Timed.TryGetValue(fetchdef, out _) || (0 >= connect && 0 >= idle))
+        {
+            return send(fetchdef);
+        }
+
+        var watch = new TransferWatch(ctx, connect, idle,
+            fetchdef.GetValueOrDefault("signal") is CancellationToken caller ? caller : CancellationToken.None);
+
+        var def = new Dictionary<string, object?>(fetchdef)
+        {
+            ["signal"] = watch.Token,
+        };
+        if (def.GetValueOrDefault("body") is Stream body)
+        {
+            def["body"] = new TickingStream(body, watch, false);
+        }
+        if (fetchdef.GetValueOrDefault("reopen") is Func<Stream> reopen)
+        {
+            def["reopen"] = (Func<Stream>)(() => new TickingStream(reopen(), watch, false));
+        }
+        Timed.AddOrUpdate(def, true);
+
+        watch.Arm("connect");
+        object? res;
+        try
+        {
+            var task = Task.Run(() => send(def));
+            Task.WaitAny(task, watch.Lapse);
+            if (watch.Expired != null)
+            {
+                watch.Settle();
+                throw watch.Expired;
+            }
+            res = task.GetAwaiter().GetResult();
+        }
+        catch (Exception) when (watch.Expired != null)
+        {
+            watch.Settle();
+            throw watch.Expired;
+        }
+        catch
+        {
+            watch.Settle();
+            throw;
+        }
+
+        if (res is not Dictionary<string, object?> answer)
+        {
+            watch.Settle();
+            return res;
+        }
+        // From the answer's headers on, the idle limit runs only while a read
+        // of its body waits on the network.
+        watch.Disarm();
+
+        var key = answer.GetValueOrDefault("stream") is Stream ? "stream" : "body";
+        if (answer.GetValueOrDefault(key) is not Stream raw ||
+            (answer.GetValueOrDefault("status") is int status && NullBodyStatus.Contains(status)))
+        {
+            watch.Settle();
+            return answer;
+        }
+
+        return new Dictionary<string, object?>(answer)
+        {
+            [key] = new TickingStream(raw, watch, true),
+        };
+    }
+
+    // The timer behind one timed exchange.
+    private sealed class TransferWatch
+    {
+        private readonly Context _ctx;
+        private readonly int _connect;
+        private readonly int _idle;
+        private readonly CancellationTokenSource _cancel = new();
+        private readonly CancellationTokenRegistration _follow;
+        private readonly TaskCompletionSource<bool> _lapse =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly object _lock = new();
+        private Timer? _timer;
+        private bool _settled;
+
+        public volatile ProjectNameError? Expired;
+
+        public TransferWatch(Context ctx, int connect, int idle, CancellationToken caller)
+        {
+            _ctx = ctx;
+            _connect = connect;
+            _idle = idle;
+            _follow = caller.Register(() => _cancel.Cancel());
+        }
+
+        public CancellationToken Token => _cancel.Token;
+
+        public Task Lapse => _lapse.Task;
+
+        public void Arm(string kind)
+        {
+            lock (_lock)
+            {
+                var ms = "connect" == kind ? _connect : _idle;
+                _timer?.Dispose();
+                _timer = null;
+                if (Expired != null || _settled || 0 >= ms)
+                {
+                    return;
+                }
+                _timer = new Timer(_ => Expire(kind, ms), null, ms, Timeout.Infinite);
+            }
+        }
+
+        public void Moved() => Arm("idle");
+
+        public void Disarm()
+        {
+            lock (_lock)
+            {
+                _timer?.Dispose();
+                _timer = null;
+            }
+        }
+
+        private void Expire(string kind, int ms)
+        {
+            lock (_lock)
+            {
+                if (Expired != null || _settled)
+                {
+                    return;
+                }
+                Expired = TransferTimeout(_ctx, kind, ms);
+            }
+            _cancel.Cancel();
+            _lapse.TrySetResult(true);
+        }
+
+        public void Settle()
+        {
+            lock (_lock)
+            {
+                _settled = true;
+                _timer?.Dispose();
+                _timer = null;
+            }
+            _follow.Dispose();
+        }
+    }
+
+    // A request body re-arms the idle limit on each chunk that passes; a
+    // response body arms it for each read and clears it when the read
+    // returns. A lapse fails the read waiting on it, and once lapsed the
+    // stream reads nothing more.
+    private sealed class TickingStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly TransferWatch _watch;
+        private readonly bool _settles;
+        private bool _done;
+
+        public TickingStream(Stream inner, TransferWatch watch, bool settles)
+        {
+            _inner = inner;
+            _watch = watch;
+            _settles = settles;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_watch.Expired != null)
+            {
+                throw _watch.Expired;
+            }
+            if (_done)
+            {
+                return 0;
+            }
+            int n;
+            try
+            {
+                if (_settles)
+                {
+                    _watch.Arm("idle");
+                }
+                var pending = _inner.ReadAsync(buffer, offset, count, _watch.Token);
+                Task.WaitAny(pending, _watch.Lapse);
+                if (_watch.Expired != null)
+                {
+                    throw _watch.Expired;
+                }
+                n = pending.GetAwaiter().GetResult();
+            }
+            catch (Exception) when (_watch.Expired != null)
+            {
+                Finish();
+                throw _watch.Expired;
+            }
+            catch
+            {
+                Finish();
+                throw;
+            }
+            if (0 == n)
+            {
+                if (_settles)
+                {
+                    _watch.Settle();
+                }
+                _done = true;
+                return 0;
+            }
+            if (_settles)
+            {
+                _watch.Disarm();
+            }
+            else
+            {
+                _watch.Moved();
+            }
+            return n;
+        }
+
+        private void Finish()
+        {
+            _done = true;
+            if (_settles)
+            {
+                _watch.Settle();
+            }
+            try
+            {
+                _inner.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_settles)
+                {
+                    _watch.Settle();
+                }
+                _inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    // Faults inside an answer's body, for a simulated network: the body fails
+    // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+    // applies to the next `times` answers (default 1) to a file transfer that
+    // have a 2xx status and a body of bytes or a stream; any other answer passes
+    // untouched and leaves the count as it was.
+    internal static Func<Context, object?, Dictionary<string, object?>?, object?> BodyFaults(object? spec,
+        Action<int> sleep)
+    {
+        var faults = spec as Dictionary<string, object?>;
+        var left = new Dictionary<string, long>();
+        foreach (var kind in new[] { "cut", "stall", "corrupt" })
+        {
+            left[kind] = faults?.GetValueOrDefault(kind) is Dictionary<string, object?> fault
+                ? NumericOption(fault.GetValueOrDefault("times"), 1, 1) : 0;
+        }
+
+        return (ctx, res, fetchdef) =>
+        {
+            if (faults == null || TransferOf(ctx, fetchdef) == null || res is not Dictionary<string, object?> answer)
+            {
+                return res;
+            }
+            var key = answer.GetValueOrDefault("stream") != null ? "stream" : "body";
+            var raw = answer.GetValueOrDefault(key);
+            var status = answer.GetValueOrDefault("status") is int code ? code : -1;
+            if (raw is not (Stream or byte[]) || status < 200 || 300 <= status)
+            {
+                return res;
+            }
+            var apply = new Dictionary<string, Dictionary<string, object?>>();
+            lock (left)
+            {
+                foreach (var kind in left.Keys.ToList())
+                {
+                    if (0 < left[kind])
+                    {
+                        left[kind]--;
+                        apply[kind] = (Dictionary<string, object?>)faults[kind]!;
+                    }
+                }
+            }
+            if (0 == apply.Count)
+            {
+                return res;
+            }
+            var body = new FaultyBody(ctx, raw as Stream ?? new MemoryStream((byte[])raw, false), apply, sleep);
+            return new Dictionary<string, object?>(answer)
+            {
+                ["body"] = body,
+                [key] = body,
+            };
+        };
+    }
+
+    // A body read up to each mark and no further in one read, so a cut or a
+    // stall falls on its byte whatever the chunking.
+    private sealed class FaultyBody : Stream
+    {
+        private readonly Context? _ctx;
+        private readonly Stream _source;
+        private readonly Action<int> _sleep;
+        private readonly long? _cut;
+        private readonly long? _stall;
+        private readonly long _stallMs;
+        private readonly long? _corrupt;
+        private bool _stalled;
+        private long _at;
+
+        public FaultyBody(Context? ctx, Stream source, Dictionary<string, Dictionary<string, object?>> apply,
+            Action<int> sleep)
+        {
+            _ctx = ctx;
+            _source = source;
+            _sleep = sleep;
+            _cut = Mark(apply.GetValueOrDefault("cut"), "after");
+            _stall = Mark(apply.GetValueOrDefault("stall"), "after");
+            _stallMs = NumericOption(apply.GetValueOrDefault("stall")?.GetValueOrDefault("ms"), 0);
+            _corrupt = Mark(apply.GetValueOrDefault("corrupt"), "at");
+        }
+
+        private static long? Mark(Dictionary<string, object?>? fault, string key)
+        {
+            return fault == null ? null : NumericOption(fault.GetValueOrDefault(key), 0);
+        }
+
+        private Exception Cut()
+        {
+            var msg = "Simulated connection cut after " + _cut + " bytes";
+            return _ctx != null ? _ctx.MakeError("netsim_cut", msg) : new IOException(msg);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => _at;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (0 == count)
+            {
+                return 0;
+            }
+            if (_cut <= _at)
+            {
+                throw Cut();
+            }
+            if (_stall <= _at && !_stalled)
+            {
+                _stalled = true;
+                _sleep((int)Math.Min(int.MaxValue, _stallMs));
+            }
+            var limit = count;
+            foreach (var mark in new[] { _cut, _stall })
+            {
+                if (mark is { } m && _at < m)
+                {
+                    limit = (int)Math.Min(limit, m - _at);
+                }
+            }
+            var n = _source.Read(buffer, offset, limit);
+            if (n <= 0)
+            {
+                if (_cut <= _at)
+                {
+                    throw Cut();
+                }
+                return 0;
+            }
+            if (_corrupt is { } c && _at <= c && c < _at + n)
+            {
+                buffer[offset + (int)(c - _at)] ^= 0xff;
+            }
+            _at += n;
+            return n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _source.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

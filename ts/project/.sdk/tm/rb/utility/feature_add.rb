@@ -4,6 +4,9 @@ module ProjectNameUtilities
   # via `_options` ("__before__" / "__after__" / "__replace__"), set by the
   # caller on `extend` feature instances — mirrors the ts featureAdd. The
   # first match wins; with no match the feature is appended.
+  # @param ctx [ProjectNameContext]
+  # @param f [ProjectNameBaseFeature]
+  # @return [void]
   FeatureAdd = ->(ctx, f) {
     features = ctx.client.features
 

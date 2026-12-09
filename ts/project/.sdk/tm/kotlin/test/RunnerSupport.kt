@@ -15,6 +15,7 @@ import java.nio.file.Paths
 import java.util.TreeMap
 import java.util.function.Supplier
 
+import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Helpers
@@ -25,6 +26,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.struct.Struct
 
 @Suppress("UNCHECKED_CAST")
 object RunnerSupport {
@@ -36,6 +38,16 @@ object RunnerSupport {
   private var cachedTestSpec: Map<String, Any?>? = null
 
   // loadEnvLocal reads SDKREL/.env.local (if present) into an overlay map.
+  // A file flow's content: k = (seed + 7 * floor(i / 2)) mod n; bytes take
+  // k (n = 256), text takes the character 32 + k, or a line feed at k = 95 (n = 96).
+  fun fileContent(content: String, size: Int, seed: Int): Any {
+    val text = "text" == content
+    val n = if (text) 96 else 256
+    val ks = IntArray(size) { i -> (seed + 7 * (i / 2)) % n }
+    return if (text) String(CharArray(size) { i -> if (95 == ks[i]) '\n' else (32 + ks[i]).toChar() })
+    else ByteArray(size) { i -> ks[i].toByte() }
+  }
+
   @Synchronized
   fun loadEnvLocal() {
     if (envLocalLoaded) {
@@ -451,4 +463,32 @@ object RunnerSupport {
     }
     return out
   }
+
+  const val UNKEYED = "a client of these options signs, and this SDK declares" +
+    " no scheme placing a credential where its primary does"
+
+  // A test of where the credential goes needs a scheme that places one. Where
+  // a client of these options would sign, they are pinned to the first
+  // declared scheme placing a key where the primary does; null where there is
+  // none.
+  fun keyed(opts: Map<String, Any?>?): MutableMap<String, Any?>? {
+    val given = LinkedHashMap<String, Any?>(opts ?: mapOf())
+    val scope = linkedMapOf<String, Any?>()
+    for (key in listOf("auth", "server", "base")) {
+      if (given.containsKey(key)) scope[key] = given[key]
+    }
+    val config = Config.sharedConfig()
+    val schemes = (config["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
+    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), listOf("auth", "scheme"))
+    if ("hmac" != schemes.firstOrNull { name == it["name"] }?.get("kind")) return given
+    val primary = placement(Struct.getpath(config, listOf("options", "auth")))
+    val scheme = schemes.firstOrNull { "hmac" != it["kind"] && primary == placement(it["auth"]) }
+      ?: return null
+    val auth = LinkedHashMap<String, Any?>(Helpers.toMapAny(given["auth"]) ?: mapOf())
+    auth["scheme"] = scheme["name"]
+    given["auth"] = auth
+    return given
+  }
+
+  private fun placement(auth: Any?): Any = (auth as? Map<*, *>)?.get("in") ?: "header"
 }

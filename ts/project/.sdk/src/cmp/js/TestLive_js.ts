@@ -1,4 +1,4 @@
-import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact } from '@voxgig/sdkgen'
+import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact, activeArgs } from '@voxgig/sdkgen'
 import { KIT, nom } from '@voxgig/apidef'
 
 const TestLive = cmp(function TestLive(props: any) {
@@ -21,7 +21,7 @@ const TestLive = cmp(function TestLive(props: any) {
         const same = operation.points.filter((p: any) => JSON.stringify(p.q || {}) === JSON.stringify(point.q || {}))
         plan.push({ entity: entity.name, accessor: nom(entity, 'Name'), op,
           id: point.co?.id || point.m + ' ' + point.o, contractVersion: 1, kind: point.k, graphql: point.gq, path: point.o, method: point.m,
-          action: point.q?.$action, rename: point.r, args: point.g, facts, reachable: same.length === 1 })
+          action: point.q?.$action, rename: point.r, args: activeArgs(point.g), facts, reachable: same.length === 1 })
       }
     }
   }

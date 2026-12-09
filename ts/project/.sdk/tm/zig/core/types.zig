@@ -56,7 +56,14 @@ pub const Entity = struct {
         make: *const fn (*anyopaque) Entity,
         data: *const fn (*anyopaque, ?Value) Value,
         matchv: *const fn (*anyopaque, ?Value) Value,
+        // An upload session entity's record; none on any other entity.
+        session: ?*const fn (*anyopaque) *@import("binary.zig").SessionState = null,
     };
+
+    pub fn sessionState(self: Entity) ?*@import("binary.zig").SessionState {
+        const f = self.vtable.session orelse return null;
+        return f(self.ptr);
+    }
 
     pub fn get_name(self: Entity) []const u8 {
         return self.vtable.get_name(self.ptr);
@@ -95,6 +102,28 @@ pub const OpResult = union(enum) {
 pub const StreamResult = union(enum) {
     ok: []Value,
     err: *err.ProjectNameError,
+};
+
+// One entry of a point's `args.params`, as the model declares it.
+pub const ParamDef = struct {
+    name: []const u8 = "",
+    orig: []const u8 = "",
+    type: []const u8 = "",
+    kind: []const u8 = "",
+    reqd: bool = false,
+    example: ?Value = null,
+
+    pub fn from_value(pd: Value) ParamDef {
+        const example = h.getp(pd, "example");
+        return .{
+            .name = h.get_str(pd, "name") orelse "",
+            .orig = h.get_str(pd, "orig") orelse "",
+            .type = h.get_str(pd, "type") orelse "",
+            .kind = h.get_str(pd, "kind") orelse "",
+            .reqd = h.get_bool(pd, "reqd") orelse false,
+            .example = if (h.is_noval(example)) null else example,
+        };
+    }
 };
 
 // Pipeline stage products staged on ctx.out.

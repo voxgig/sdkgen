@@ -4,9 +4,12 @@
 // block layers deterministic network-behaviour simulation (latency,
 // first-N failures, connection errors, offline) over the mock.
 
+using ProjectNameSdk.Util;
 using System.Text;
 
 using Voxgig.Struct;
+
+using ProjectNameSdk.Util;
 
 using static ProjectNameSdk.Feature.FeatureOptions;
 
@@ -17,6 +20,18 @@ public class TestFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
     private int _netcalls;
+
+    // A slot's bytes, kept beside the records and never inside one.
+    private sealed class StoredSlot
+    {
+        public byte[] Data = Array.Empty<byte>();
+        public string Type = "application/octet-stream";
+        public bool Untyped;
+        public string? Etag;
+        public string? Digest;
+    }
+
+    private readonly Dictionary<(string Entity, string Id, string Slot), StoredSlot> _bytes = new();
 
     public TestFeature()
     {
@@ -34,6 +49,12 @@ public class TestFeature : BaseFeature
             ?? new Dictionary<string, object?>();
 
         _client!.Mode = "test";
+
+        lock (_bytes)
+        {
+            _bytes.Clear();
+        }
+        SeedSlots(StructUtils.GetProp(options, "binary"));
 
         // Ensure entity ids are correct.
         StructUtils.Walk(entity, (key, val, parent, path) =>
@@ -116,8 +137,19 @@ public class TestFeature : BaseFeature
             }
 
             var op = ctx2.Op!;
-            var entmap = Helpers.ToMapAny(StructUtils.GetProp(entity, op.Entity))
-                ?? new Dictionary<string, object?>();
+            // A record created for an entity nothing seeded is kept for the next call.
+            var entmap = Helpers.ToMapAny(StructUtils.GetProp(entity, op.Entity));
+            if (entmap == null)
+            {
+                entmap = new Dictionary<string, object?>();
+                entity[op.Entity] = entmap;
+            }
+
+            var slotkind = SlotKind(ctx2.Config, op.Entity, ctx2.Point, op.Name);
+            if ("read" == slotkind || "write" == slotkind)
+            {
+                return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond);
+            }
 
             if (op.Name == "load")
             {
@@ -172,7 +204,10 @@ public class TestFeature : BaseFeature
                 }
                 StructUtils.DelProp(ent, "$KEY");
                 var outval = StructUtils.Clone(ent);
-                return Respond(200, outval, null);
+                return "parts" == slotkind
+                    ? PartsAnswer(ctx2, op.Entity, StructUtils.GetProp(ent, "id"), _fetchdef,
+                        () => Respond(200, outval, null))
+                    : Respond(200, outval, null);
             }
             else if (op.Name == "remove")
             {
@@ -191,7 +226,7 @@ public class TestFeature : BaseFeature
             else if (op.Name == "create")
             {
                 _ = BuildArgs(ctx2, op, ctx2.Reqdata);
-                var id = ctx2.Utility!.Param(ctx2, "id");
+                var id = SdkUtility.ParamValue(ctx2, ctx2.Point, "id");
                 id ??= string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000),
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000));
@@ -211,7 +246,9 @@ public class TestFeature : BaseFeature
                     }
                     StructUtils.DelProp(entm, "$KEY");
                     var outval = StructUtils.Clone(entm);
-                    return Respond(200, outval, null);
+                    return "parts" == slotkind
+                        ? PartsAnswer(ctx2, op.Entity, id, _fetchdef, () => Respond(200, outval, null))
+                        : Respond(200, outval, null);
                 }
                 return Respond(200, ent, null);
             }
@@ -238,6 +275,7 @@ public class TestFeature : BaseFeature
     private FetcherFunc MakeNetsim(Dictionary<string, object?> net, FetcherFunc inner)
     {
         _netcalls = 0;
+        var faults = SdkUtility.BodyFaults(net.GetValueOrDefault("body"), ms => FWait(net, null, ms));
 
         int PickLatency()
         {
@@ -298,8 +336,489 @@ public class TestFeature : BaseFeature
                 };
             }
             SleepMs(ctx, fetchdef, PickLatency());
-            return inner(ctx, url, fetchdef);
+            return faults(ctx, inner(ctx, url, fetchdef), fetchdef);
         };
+    }
+
+    // What a point moves: bytes out of a slot, bytes into one, or a multipart
+    // body whose binary fields each fill a slot. An unnamed raw write is a
+    // slot only where the entity reads an unnamed one; elsewhere its bytes
+    // are a plain body, not kept.
+    private static string? SlotKind(Dictionary<string, object?>? config, string? entityName,
+        Dictionary<string, object?>? point, string opname)
+    {
+        var writes = "create" == opname || "update" == opname || "patch" == opname;
+        var response = StructUtils.GetProp(point, "response");
+        var body = StructUtils.GetProp(point, "body");
+        if ("load" == opname && "raw".Equals(StructUtils.GetProp(response, "kind")) &&
+            true.Equals(StructUtils.GetProp(response, "binary")))
+        {
+            return "read";
+        }
+        if (writes && "raw".Equals(StructUtils.GetProp(body, "kind")) &&
+            true.Equals(StructUtils.GetProp(body, "binary")) &&
+            (StructUtils.GetPath(point, StructUtils.Jt("select", "$action")) is string ||
+                UnnamedRead(config, entityName)))
+        {
+            return "write";
+        }
+        if (writes && "multipart".Equals(StructUtils.GetProp(body, "kind")) &&
+            StructUtils.GetProp(body, "fields") is List<object?> fields &&
+            fields.Any(field => true.Equals(StructUtils.GetProp(field, "binary"))))
+        {
+            return "parts";
+        }
+        return null;
+    }
+
+    private static bool UnnamedRead(Dictionary<string, object?>? config, string? entityName)
+    {
+        var points = StructUtils.GetPath(config, StructUtils.Jt("entity", entityName ?? "", "op", "load", "points"));
+        return points is List<object?> list && list.Any(p =>
+            StructUtils.GetPath(p, StructUtils.Jt("select", "$action")) is not string &&
+            "raw".Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "kind"))) &&
+            true.Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "binary"))));
+    }
+
+    private static List<string> PathParams(Dictionary<string, object?>? point)
+    {
+        var names = new List<string>();
+        if (StructUtils.GetProp(point, "parts") is List<object?> parts)
+        {
+            foreach (var part in parts)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(part as string ?? "", "^\\{([^{}/]+)\\}$");
+                if (m.Success)
+                {
+                    names.Add(m.Groups[1].Value);
+                }
+            }
+        }
+        return names;
+    }
+
+    private static byte[] SeedBytes(object? value)
+    {
+        return value switch
+        {
+            string text => System.Text.Encoding.UTF8.GetBytes(text),
+            byte[] bytes => (byte[])bytes.Clone(),
+            ReadOnlyMemory<byte> memory => memory.ToArray(),
+            System.Collections.IList list => list.Cast<object?>()
+                .Select(b => Convert.ToByte(b, System.Globalization.CultureInfo.InvariantCulture)).ToArray(),
+            _ => Array.Empty<byte>(),
+        };
+    }
+
+    // The whole request body as bytes, copied: the caller keeps its own buffer.
+    private static byte[] BodyBytes(object? body)
+    {
+        if (body is Stream stream)
+        {
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            return buffer.ToArray();
+        }
+        return body == null ? Array.Empty<byte>() : SeedBytes(body is string or byte[] or
+            ReadOnlyMemory<byte> ? body : body.ToString());
+    }
+
+    private static string Header(object? headers, string name)
+    {
+        if (headers is Dictionary<string, object?> map)
+        {
+            foreach (var kv in map)
+            {
+                if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return kv.Value?.ToString() ?? "";
+                }
+            }
+        }
+        return "";
+    }
+
+    private static List<string> EtagList(string header)
+    {
+        return header.Split(',').Select(tag => tag.Trim()).Where(tag => tag != "").ToList();
+    }
+
+    private static string Strong(string tag)
+    {
+        return tag.StartsWith("W/", StringComparison.Ordinal) ? tag.Substring(2) : tag;
+    }
+
+    // The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), if any.
+    private static int? Precondition(StoredSlot? stored, object? headers, bool read)
+    {
+        var ifMatch = Header(headers, "if-match").Trim();
+        if (ifMatch != "" &&
+            (stored == null || ("*" != ifMatch && !EtagList(ifMatch).Contains(stored.Etag!))))
+        {
+            return 412;
+        }
+        var ifNone = Header(headers, "if-none-match").Trim();
+        if (ifNone != "" && stored != null &&
+            ("*" == ifNone || EtagList(ifNone).Any(tag => Strong(tag) == Strong(stored.Etag!))))
+        {
+            return read ? 304 : 412;
+        }
+        return null;
+    }
+
+    // One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`; (-1, -1) when it
+    // cannot be satisfied. Anything else is ignored, as a server may: the
+    // whole answers.
+    private static (long Start, long End)? RangeOf(string header, long size)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(header,
+            "^\\s*bytes\\s*=\\s*(\\d*)\\s*-\\s*(\\d*)\\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success || (m.Groups[1].Value == "" && m.Groups[2].Value == ""))
+        {
+            return null;
+        }
+        if (m.Groups[1].Value == "")
+        {
+            var last = long.Parse(m.Groups[2].Value);
+            return 0 == last || 0 == size ? (-1, -1) : (Math.Max(0, size - last), size - 1);
+        }
+        var start = long.Parse(m.Groups[1].Value);
+        var end = m.Groups[2].Value == "" ? size - 1 : long.Parse(m.Groups[2].Value);
+        if (size <= start)
+        {
+            return (-1, -1);
+        }
+        return end < start ? null : (start, Math.Min(end, size - 1));
+    }
+
+    // An answer of bytes, as a body the raw codec reads as it arrives.
+    private static Dictionary<string, object?> BytesAnswer(int status, string statusText,
+        Dictionary<string, object?> headers, byte[]? data)
+    {
+        return new Dictionary<string, object?>
+        {
+            ["status"] = status,
+            ["statusText"] = statusText,
+            ["headers"] = headers,
+            ["body"] = data == null ? null : new MemoryStream(data, false),
+            ["json"] = (Func<object?>)(() => null),
+        };
+    }
+
+    private static Dictionary<string, object?> DescribeSlot(StoredSlot stored)
+    {
+        return new Dictionary<string, object?>
+        {
+            ["size"] = stored.Data.LongLength,
+            ["type"] = stored.Type,
+            ["etag"] = stored.Etag,
+        };
+    }
+
+    // An upload's `Repr-Digest` in SHA-256 or SHA-512, where it sends one, must
+    // match what arrived.
+    private static bool DigestHolds(string header, byte[] data)
+    {
+        foreach (var (label, sum) in new (string, Func<byte[], byte[]>)[]
+        {
+            ("sha-256", System.Security.Cryptography.SHA256.HashData),
+            ("sha-512", System.Security.Cryptography.SHA512.HashData),
+        })
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(header,
+                "(?:^|,)\\s*" + label + "\\s*=\\s*:([^:]*):", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                return m.Groups[1].Value == Convert.ToBase64String(sum(data));
+            }
+        }
+        return true;
+    }
+
+    private static StoredSlot Tagged(StoredSlot stored)
+    {
+        if (stored.Etag == null)
+        {
+            var sum = System.Security.Cryptography.SHA256.HashData(stored.Data);
+            stored.Digest ??= "sha-256=:" + Convert.ToBase64String(sum) + ":";
+            stored.Etag = "\"" + Convert.ToHexString(sum, 0, 16).ToLowerInvariant() + "\"";
+        }
+        return stored;
+    }
+
+    // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+    public Dictionary<string, object?> Slots()
+    {
+        var outmap = new Dictionary<string, object?>();
+        lock (_bytes)
+        {
+            foreach (var kv in _bytes)
+            {
+                if (outmap.GetValueOrDefault(kv.Key.Entity) is not Dictionary<string, object?> ids)
+                {
+                    outmap[kv.Key.Entity] = ids = new Dictionary<string, object?>();
+                }
+                if (ids.GetValueOrDefault(kv.Key.Id) is not Dictionary<string, object?> slots)
+                {
+                    ids[kv.Key.Id] = slots = new Dictionary<string, object?>();
+                }
+                slots[kv.Key.Slot] = DescribeSlot(Tagged(kv.Value));
+            }
+        }
+        return outmap;
+    }
+
+    // `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
+    // where content is a string (its UTF-8), bytes, or a list of byte values.
+    // The entity's unnamed slot is seeded as `$body`. A seeded digest is
+    // answered as given, so a test can serve one that does not match.
+    public void SeedSlots(object? seeds)
+    {
+        if (seeds is not Dictionary<string, object?> entities)
+        {
+            return;
+        }
+        lock (_bytes)
+        {
+            foreach (var entity in entities)
+            {
+                if (entity.Value is not Dictionary<string, object?> ids)
+                {
+                    continue;
+                }
+                foreach (var id in ids)
+                {
+                    if (id.Value is not Dictionary<string, object?> slots)
+                    {
+                        continue;
+                    }
+                    foreach (var slot in slots)
+                    {
+                        var plain = slot.Value as Dictionary<string, object?>;
+                        _bytes[(entity.Key, id.Key, SdkUtility.RawBody == slot.Key ? "" : slot.Key)] =
+                            new StoredSlot
+                            {
+                                Data = SeedBytes(plain != null ? plain.GetValueOrDefault("data") : slot.Value),
+                                Type = plain?.GetValueOrDefault("type") as string ?? "application/octet-stream",
+                                Untyped = plain?.GetValueOrDefault("type") is not string,
+                                Digest = plain?.GetValueOrDefault("digest") as string,
+                            };
+                    }
+                }
+            }
+        }
+    }
+
+    // The record a slot point names by its path parameters.
+    private static object? SlotRecord(Context ctx, Operation op, Dictionary<string, object?> entmap)
+    {
+        var names = PathParams(ctx.Point);
+        if (names.Count == 0)
+        {
+            return null;
+        }
+        var args = new Dictionary<string, object?>();
+        foreach (var name in names)
+        {
+            args[name] = SdkUtility.ParamValue(ctx, ctx.Point, name);
+        }
+        var ent = StructUtils.GetElem(StructUtils.Select(entmap, BuildArgs(ctx, op, args)), 0);
+        if (ent != null)
+        {
+            StructUtils.DelProp(ent, "$KEY");
+        }
+        return ent;
+    }
+
+    private Dictionary<string, object?> SlotAnswer(Context ctx, Operation op,
+        Dictionary<string, object?> entmap, Dictionary<string, object?> fetchdef, string way,
+        Func<int, object?, Dictionary<string, object?>?, Dictionary<string, object?>> respond)
+    {
+        var notFound = new Dictionary<string, object?> { ["statusText"] = "Not found" };
+        var ent = SlotRecord(ctx, op, entmap);
+        if (ent == null)
+        {
+            return respond(404, null, notFound);
+        }
+
+        var slot = StructUtils.GetPath(ctx.Point, StructUtils.Jt("select", "$action")) as string ?? "";
+        var key = (op.Entity, Convert.ToString(StructUtils.GetProp(ent, "id"),
+            System.Globalization.CultureInfo.InvariantCulture) ?? "", slot);
+        var headers = fetchdef.GetValueOrDefault("headers");
+        StoredSlot? stored;
+        lock (_bytes)
+        {
+            stored = _bytes.GetValueOrDefault(key);
+            if (stored != null)
+            {
+                Tagged(stored);
+            }
+        }
+
+        if ("write" == way)
+        {
+            var data = BodyBytes(fetchdef.GetValueOrDefault("body"));
+            if (Precondition(stored, headers, false) != null)
+            {
+                return respond(412, null, new Dictionary<string, object?> { ["statusText"] = "Precondition Failed" });
+            }
+            if (!DigestHolds(Header(headers, "repr-digest"), data))
+            {
+                return respond(400, null, new Dictionary<string, object?> { ["statusText"] = "Digest Mismatch" });
+            }
+            var type = Header(headers, "content-type").Trim();
+            stored = Tagged(new StoredSlot { Data = data, Type = type == "" ? "application/octet-stream" : type });
+            lock (_bytes)
+            {
+                _bytes[key] = stored;
+            }
+            ExplainSlot(ctx, stored);
+            return respond(200, StructUtils.Clone(ent), new Dictionary<string, object?>
+            {
+                ["headers"] = new Dictionary<string, object?> { ["etag"] = stored.Etag },
+            });
+        }
+
+        if (stored == null)
+        {
+            return respond(404, null, notFound);
+        }
+        ExplainSlot(ctx, stored);
+
+        var size = stored.Data.LongLength;
+        var failed = Precondition(stored, headers, true);
+        if (412 == failed)
+        {
+            return BytesAnswer(412, "Precondition Failed", new Dictionary<string, object?>(), null);
+        }
+        if (304 == failed)
+        {
+            return BytesAnswer(304, "Not Modified", new Dictionary<string, object?> { ["etag"] = stored.Etag }, null);
+        }
+
+        var tags = new Dictionary<string, object?>
+        {
+            ["etag"] = stored.Etag,
+            ["accept-ranges"] = "bytes",
+            ["repr-digest"] = stored.Digest,
+            // A seed with no type is served as the type the point declares.
+            ["content-type"] = stored.Untyped &&
+                StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") is string declared
+                ? declared : stored.Type,
+        };
+        var ifRange = Header(headers, "if-range").Trim();
+        var range = ifRange == "" || ifRange == stored.Etag ? RangeOf(Header(headers, "range"), size) : null;
+        if (range is { Start: < 0 })
+        {
+            return BytesAnswer(416, "Range Not Satisfiable",
+                new Dictionary<string, object?> { ["content-range"] = "bytes */" + size }, null);
+        }
+        if (range is { } span)
+        {
+            tags["content-length"] = (span.End - span.Start + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            tags["content-range"] = "bytes " + span.Start + "-" + span.End + "/" + size;
+            return BytesAnswer(206, "Partial Content", tags,
+                stored.Data.AsSpan((int)span.Start, (int)(span.End - span.Start + 1)).ToArray());
+        }
+        tags["content-length"] = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return BytesAnswer(200, "OK", tags, (byte[])stored.Data.Clone());
+    }
+
+    // The parts of a multipart body: name, the declared content type, the bytes.
+    private static List<(string Name, string? Type, byte[] Data)>? MultipartParts(byte[] bytes, string type)
+    {
+        var boundary = System.Text.RegularExpressions.Regex.Match(type, "boundary=(?:\"([^\"]+)\"|([^;\\s]+))",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!boundary.Success)
+        {
+            return null;
+        }
+        var delim = "--" + (boundary.Groups[1].Success ? boundary.Groups[1].Value : boundary.Groups[2].Value);
+        var text = System.Text.Encoding.Latin1.GetString(bytes);
+        var parts = new List<(string, string?, byte[])>();
+        var at = text.IndexOf(delim, StringComparison.Ordinal);
+        while (0 <= at)
+        {
+            var start = at + delim.Length;
+            if (string.CompareOrdinal(text, start, "--", 0, 2) == 0)
+            {
+                return parts;
+            }
+            var next = text.IndexOf("\r\n" + delim, start, StringComparison.Ordinal);
+            if (next < 0)
+            {
+                return null;
+            }
+            var part = text.Substring(start + 2, next - start - 2);
+            var split = part.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (split < 0)
+            {
+                return null;
+            }
+            var head = part.Substring(0, split);
+            var name = System.Text.RegularExpressions.Regex.Match(head,
+                "^content-disposition:[^\\r\\n]*;\\s*name=\"([^\"]*)\"",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+            if (name.Success)
+            {
+                var ctype = System.Text.RegularExpressions.Regex.Match(head, "^content-type:\\s*([^\\r\\n]*)$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+                var from = start + 2 + split + 4;
+                parts.Add((name.Groups[1].Value, ctype.Success ? ctype.Groups[1].Value : null, bytes[from..next]));
+            }
+            at = next + 2;
+        }
+        return null;
+    }
+
+    // A multipart write fills a slot per binary field, named for the field.
+    private Dictionary<string, object?> PartsAnswer(Context ctx, string entity, object? id,
+        Dictionary<string, object?> fetchdef, Func<Dictionary<string, object?>> answer)
+    {
+        var binary = (StructUtils.GetPath(ctx.Point, StructUtils.Jt("body", "fields")) as List<object?> ??
+            new List<object?>())
+            .Where(field => true.Equals(StructUtils.GetProp(field, "binary")))
+            .Select(field => StructUtils.GetProp(field, "name") as string)
+            .ToList();
+        var parts = MultipartParts(BodyBytes(fetchdef.GetValueOrDefault("body")),
+            Header(fetchdef.GetValueOrDefault("headers"), "content-type"));
+        if (parts == null)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["status"] = 400,
+                ["statusText"] = "Bad Request",
+                ["body"] = "not-used",
+                ["json"] = (Func<object?>)(() => null),
+            };
+        }
+        var idText = Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        foreach (var part in parts)
+        {
+            if (binary.Contains(part.Name))
+            {
+                lock (_bytes)
+                {
+                    _bytes[(entity, idText, part.Name)] = Tagged(new StoredSlot
+                    {
+                        Data = part.Data,
+                        Type = string.IsNullOrEmpty(part.Type) ? "application/octet-stream" : part.Type,
+                    });
+                }
+            }
+        }
+        return answer();
+    }
+
+    private static void ExplainSlot(Context ctx, StoredSlot stored)
+    {
+        if (ctx.Ctrl?.Explain is { } explain)
+        {
+            var test = explain.GetValueOrDefault("test") as Dictionary<string, object?> ??
+                new Dictionary<string, object?>();
+            test["slot"] = DescribeSlot(stored);
+            explain["test"] = test;
+        }
     }
 
     // The entity's declared identity field (`entity.id.field`), where it names
@@ -430,7 +949,7 @@ public class TestFeature : BaseFeature
 
             if (isId || isReqd)
             {
-                var v = ctx.Utility!.Param(ctx, key);
+                var v = SdkUtility.ParamValue(ctx, ctx.Point, key);
                 var ka = StructUtils.GetProp(op.Alias, key);
 
                 var qor = new List<object?>

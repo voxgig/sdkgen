@@ -53,7 +53,7 @@ const Config = cmp(async function Config(props: any) {
     each(f.plugin, (plugin: any) => {
       if (false === plugin.active || null == plugin.active) return
       for (const sym of Object.keys(plugin.def?.elixir || {})) {
-        syms.push(sym)
+        syms.push(sym.replace(/^ProjectName\./, Name + '.'))
       }
     })
     if (0 < syms.length) {
@@ -232,12 +232,18 @@ ${featurePluginsBlock}end
 
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options a client is refused without, the
+// options that set its credential, and the security schemes it can choose
+// between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `,\n      "servers" => ${templateSafe('elixir', formatElixir(configDef.servers, 3))}`) +
     (null == configDef.credential ? '' :
-      `,\n      "credential" => ${formatElixir(configDef.credential, 3)}`)
+      `,\n      "credential" => ${formatElixir(configDef.credential, 3)}`) +
+    (null == configDef.needs ? '' :
+      `,\n      "needs" => ${formatElixir(configDef.needs, 3)}`) +
+    (null == configDef.schemes ? '' :
+      `,\n      "schemes" => ${templateSafe('elixir', formatElixir(configDef.schemes, 3))}`)
 }
 
 

@@ -209,6 +209,8 @@ return make_config
 -- a provider kind not listed here is unknown to this SDK - the four
 -- built-in kinds (env, memory, dotenv, file) come with the core and never
 -- appear here.
+-- The binary feature reads its plugins (stream, fs, digest) from the same
+-- table.
 ${0 < plugins.locals.length ? '\n' + plugins.locals.join('\n') + '\n' : ''}
 
 local FEATURE_PLUGINS = {
@@ -255,12 +257,17 @@ end
 
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options a client is refused without, the
+// options that set its credential, and the schemes it may choose among.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `    servers = ${templateSafe('lua', formatLuaTable(configDef.servers, 2))},\n`) +
     (null == configDef.credential ? '' :
-      `    credential = ${formatLuaTable(configDef.credential, 2)},\n`)
+      `    credential = ${formatLuaTable(configDef.credential, 2)},\n`) +
+    (null == configDef.needs ? '' :
+      `    needs = ${formatLuaTable(configDef.needs, 2)},\n`) +
+    (null == configDef.schemes ? '' :
+      `    schemes = ${templateSafe('lua', formatLuaTable(configDef.schemes, 2))},\n`)
 }
 
 

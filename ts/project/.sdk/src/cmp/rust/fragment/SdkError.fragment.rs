@@ -11,8 +11,11 @@ pub struct ProjectNameError {
     pub result: Value,
     pub spec: Value,
     pub status: i64,
-    // An error the caller's own fetcher made, kept raw as the source.
+    // The caller's fetcher error or a refused retry's failure; `timeout` is a lapsed transfer limit.
     pub cause: Option<std::rc::Rc<dyn std::error::Error>>,
+    pub timeout: Value,
+    // A failed save's resume token, where it kept its partial.
+    pub resume: Option<crate::core::control::ResumeToken>,
 }
 
 impl ProjectNameError {
@@ -25,6 +28,8 @@ impl ProjectNameError {
             spec: Value::Noval,
             status: -1,
             cause: None,
+            timeout: Value::Noval,
+            resume: None,
         }
     }
 
@@ -43,14 +48,21 @@ impl ProjectNameError {
     /// The error as a record. What makeError attached is already cleaned;
     /// the error carries no context.
     pub fn to_value(&self) -> Value {
-        jo(vec![
+        let out = jo(vec![
             ("sdk", Value::str(self.sdk.clone())),
             ("code", Value::str(self.code.clone())),
             ("message", Value::str(self.msg.clone())),
             ("status", Value::Num(self.status as f64)),
             ("result", self.result.clone()),
             ("spec", self.spec.clone()),
-        ])
+        ]);
+        if !self.timeout.is_noval() {
+            crate::core::helpers::setp(&out, "timeout", self.timeout.clone());
+        }
+        if let Some(token) = &self.resume {
+            crate::core::helpers::setp(&out, "resume", token.to_value());
+        }
+        out
     }
 
     pub fn to_json(&self) -> String {
@@ -68,6 +80,7 @@ impl std::fmt::Debug for ProjectNameError {
             .field("status", &self.status)
             .field("result", &self.result)
             .field("spec", &self.spec)
+            .field("resume", &self.resume)
             .finish()
     }
 }

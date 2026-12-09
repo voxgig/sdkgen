@@ -384,15 +384,61 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
     fetchdef.entries["signal"] = .nat(signal)
   }
 
-  if !isNil(spec.body) {
+  if let transfer = ctx.transfer {
+    fetchdef.entries["transfer"] = .map(transfer)
+
+    // The core read, without the binary feature, asks for the bytes as stored.
+    if transfer.entries["direction"]?.asString == "read",
+      !(transfer.entries["receive"]?.asNative is (Context, Response) throws -> Void)
+    {
+      let headers = VMap()
+      for (key, value) in spec.headers.entries where key.lowercased() != "accept-encoding" {
+        headers.entries[key] = value
+      }
+      headers.entries["accept-encoding"] = .string("identity")
+      fetchdef.entries["headers"] = .map(headers)
+    }
+  }
+
+  if let plan = spec.body.asNative as? BodyPlan {
+    if plan.spent {
+      throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
+        "has been: build a new one to send it again.")
+    }
+    planBody(ctx, plan, fetchdef)
+  } else if !isNil(spec.body) {
     fetchdef.entries["body"] = requestBody(ctx.point, spec.body)
   }
 
   return fetchdef
 }
 
+// A body streamed from its sources: sized where every part is, and opened
+// again for another attempt only where every source can be read again.
+private func planBody(_ ctx: Context, _ plan: BodyPlan, _ fetchdef: VMap) {
+  let reader: () throws -> Data? = plan.reader(ctx)
+  fetchdef.entries["body"] = .nat(reader)
+  let headers = VMap()
+  for (key, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] where key.lowercased() != "content-length" {
+    headers.entries[key] = value
+  }
+  if let size = plan.size {
+    headers.entries["content-length"] = .string(String(size))
+  }
+  fetchdef.entries["headers"] = .map(headers)
+  if plan.replayable {
+    let reopen: () -> (() throws -> Data?) = { plan.reader(ctx) }
+    fetchdef.entries["reopen"] = .nat(reopen)
+  }
+}
+
 func makeRequestUtil(_ ctx: Context) throws -> Response {
-  if let cached = ctx.out["request"] as? Response { return cached }
+  if let stored = ctx.out["request"], let sp = stored {
+    // A PreRequest feature hook (the binary feature's switches) refuses the
+    // request by storing its error here.
+    if let err = sp as? Error { throw err }
+    if let cached = sp as? Response { return cached }
+  }
 
   let utility = ctx.utility!
 
@@ -414,8 +460,12 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     return response
   }
 
+  // Not the transfer record, which later holds an in-memory read's bytes.
   if let explain = ctx.ctrl.explain {
-    explain.entries["fetchdef"] = .map(fetchdef)
+    let shown = VMap(fetchdef.entries)
+    _ = shown.entries.removeValue(forKey: "transfer")
+    _ = shown.entries.removeValue(forKey: "reopen")
+    explain.entries["fetchdef"] = .map(shown)
   }
 
   // What the transport is handed, for the hooks after this step.
@@ -447,10 +497,22 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     m.entries["err"] = .nat(ctx.makeError("request_no_response", "response: undefined"))
     response = Response(m)
   } else if let fm = fetched.asMap {
+    registerLocation(ctx, url, fetched)
     response = Response(fm)
   } else {
     response.err = ctx.makeError("request_invalid_response", "response: invalid type")
   }
+
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  if let plan = spec.body.asNative as? BodyPlan, let failure = plan.failure, response.err != nil,
+    ctx.ctrl.signal?() != true
+  {
+    response.err = failure
+  }
+
+  // Whatever the request ended with, the sources it did not read are let go.
+  (spec.body.asNative as? BodyPlan)?.release()
 
   spec.step = "postrequest"
   ctx.response = response

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -51,6 +51,7 @@ const Entity = cmp(function Entity(props: any) {
 
       // The entity's binary slots, by name; '' is its own bytes, reached with no name.
       const slots = entitySlots(entity)
+      const session = entitySession(entity)
       const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
         action: slot.action,
         ...(null == slot.read ? {} : { read: slot.read }),
@@ -90,6 +91,8 @@ ${slotDoc}     */
         return new ${model.const.Name}BinaryHandle($this, self::BINARY_SLOTS${'' === param ? '' : ', $slot'});
     }`,
 
+          '// #SessionDriver': null == session ? '' : sessionDriver(entity, session),
+
           ...opfrags,
         }
       })
@@ -97,6 +100,39 @@ ${slotDoc}     */
     })
   })
 })
+
+
+// A plain PHP object has no send of its own to meet.
+function sessionDriver(entity: any, session: any): string {
+  return `private const BINARY_SESSION = ${phpArray(session, '    ')};
+
+    // An upload session: send() moves a whole source, from the offset the server holds.
+    public function send(mixed $source, ?array $opts = null, ?array $ctrl = null): self
+    {
+        return ($this->_binary_session()['send'])($source, $opts, $ctrl);
+    }
+
+    // What resumes this session in another process: plain data, and a capability.
+    public function token(): array
+    {
+        return ($this->_binary_session()['token'])();
+    }
+
+    public function resume(mixed $token): self
+    {
+        return ($this->_binary_session()['resume'])($token);
+    }
+
+    private function _binary_session(): array
+    {
+        $feature = $this->_client->_binary ?? null;
+        if (null === $feature) {
+            throw $this->_entctx->make_error('binary_feature_inactive', ${phpString('Entity "' + entity.name +
+              '" is an upload session: send(), token() and resume() need the binary feature.')});
+        }
+        return $feature->session($this, self::BINARY_SESSION);
+    }`
+}
 
 
 function phpString(text: string): string {

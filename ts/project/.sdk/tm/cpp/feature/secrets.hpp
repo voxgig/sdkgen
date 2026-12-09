@@ -219,10 +219,15 @@ public:
     liveopts_ = (nullptr != client && client->options.is_map()) ? client->options : ctx->options;
 
     // What prepareAuth was generated from: the config declares auth only
-    // where it places a credential, and Basic only where it composes one.
+    // where it places a credential, and composes Basic where the primary or
+    // a scheme the caller may choose is Basic.
     Value declared = Struct::getpath(ctx->config, {"options", "auth"});
     declared_ = declared.is_map();
     basic_ = declared_ && is_true(mapget(declared, "basic"));
+    Value schemes = Struct::getpath(ctx->config, {"schemes"});
+    for (size_t i = 0; schemes.is_list() && i < schemes.as_list()->size(); i++) {
+      if ("basic" == as_str(getp((*schemes.as_list())[i], "kind"))) basic_ = true;
+    }
 
     // WRAP FIRST. The fail-closed gate needs the seam whatever happens
     // below - a chain that fails to build must still refuse to send - so

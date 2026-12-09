@@ -34,6 +34,8 @@ Response* response_new(voxgig_value* resmap) {
   r->unreadable = get_bool(resmap, "unreadable", &unreadable) && unreadable;
   bool overflow = false;
   r->overflow = get_bool(resmap, "overflow", &overflow) && overflow;
+  voxgig_value* stream = getp(resmap, "stream");
+  r->stream = voxgig_is_func(stream) ? stream : voxgig_new_undef();
   return r;
 }
 

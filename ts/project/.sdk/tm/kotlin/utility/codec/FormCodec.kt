@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility.codec
 
 import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.struct.Struct
@@ -31,7 +32,7 @@ object FormCodec {
 
   private fun formValue(ctx: Context, name: String, value: Any?): ByteArray {
     val content = if (value is BinarySource) value.data else value
-    if (Sources.isStream(content)) {
+    if (Sources.isStream(content) || content is BinarySourceBase) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + name +
         "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     }

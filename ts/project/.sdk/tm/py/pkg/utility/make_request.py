@@ -1,12 +1,18 @@
 # ProjectName SDK utility: make_request
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
+from projectname_sdk.core.binary_source import BodyPlan
+from projectname_sdk.utility.transfer import register_location
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
 
-def make_request_util(ctx):
+def make_request_util(ctx: ProjectNameContext) -> tuple[ProjectNameResponse | None, Any]:
     pre = ctx.out.get("request")
     if pre is not None:
         # A feature hook may short-circuit with an error (see make_point).
@@ -32,8 +38,10 @@ def make_request_util(ctx):
         spec.step = "postrequest"
         return response, None
 
+    # The transfer record later holds a read's bytes: the record never has it.
     if ctx.ctrl.explain is not None:
-        ctx.ctrl.explain["fetchdef"] = fetchdef
+        ctx.ctrl.explain["fetchdef"] = {k: v for k, v in fetchdef.items()
+                                        if k not in ("transfer", "reopen")}
 
     # What the transport is handed, for the hooks after this step.
     ctx.out["fetchdef"] = fetchdef
@@ -58,9 +66,20 @@ def make_request_util(ctx):
             "err": ctx.make_error("request_no_response", "response: undefined"),
         })
     elif isinstance(fetched, dict):
+        register_location(ctx, url, fetched)
         response = ProjectNameResponse(fetched)
     else:
         response.err = ctx.make_error("request_invalid_response", "response: invalid type")
+
+    # A source that failed while the transport read it says why; the
+    # transport's own report names only itself.
+    failure = getattr(spec.body, "failure", None) if isinstance(spec.body, BodyPlan) else None
+    if failure is not None and response.err is not None and not signal_set(signal):
+        response.err = failure
+
+    # A source the request did not take to its end is let go.
+    if isinstance(spec.body, BodyPlan):
+        spec.body.release()
 
     spec.step = "postrequest"
     ctx.response = response

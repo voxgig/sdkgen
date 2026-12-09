@@ -4,7 +4,7 @@ import { Context } from '../types'
 import { callArgs, paramDefault } from './ParamUtility'
 
 
-function prepareQuery(ctx: Context) {
+function prepareQuery(ctx: Context): Record<string, any> {
   const utility = ctx.utility
   const struct = utility.struct
   const items = struct.items
@@ -41,7 +41,7 @@ function prepareQuery(ctx: Context) {
     .concat(Array.isArray(point.fields) ? point.fields : [])
     .filter((name: string) => !declared.includes(name))
 
-  const out: any = {}
+  const out: Record<string, any> = {}
   for (let [key, val] of items(reqmatch)) {
     if (null != val && '$action' !== key && !inpath.includes(key) && !elsewhere.includes(key)) {
       out[wire[key] ?? key] = val

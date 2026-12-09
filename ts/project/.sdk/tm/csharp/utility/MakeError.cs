@@ -45,6 +45,13 @@ public static partial class SdkUtility
 
         CleanUtil(ctx, sdkErr);
 
+        if (err is ProjectNameError raised)
+        {
+            sdkErr.Timeout = raised.Timeout;
+            sdkErr.Cause = raised.Cause;
+            sdkErr.Resume = CleanUtil(ctx, raised.Resume) as Dictionary<string, object?>;
+        }
+
         // Promote the HTTP status to the top level, so a consumer can branch on
         // err.Status instead of reaching into err.ResultVal.
         sdkErr.Status = result.Status;

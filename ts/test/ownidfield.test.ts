@@ -37,10 +37,15 @@ function loadTemplate(rel: string, shims: Record<string, any> = {}): any {
 }
 
 
+const paramUtility = loadTemplate('ts/src/utility/ParamUtility.ts', { '../types': {} })
+
 const { ownIdField, ownIdFields } = loadTemplate('ts/src/feature/test/TestFeature.ts', {
   '../../types': {},
   '../../ProjectNameSDK': {},
   '../base/BaseFeature': { BaseFeature: class { } },
+  '../../utility/MediaUtility': {},
+  '../../utility/TransferUtility': {},
+  '../../utility/ParamUtility': paramUtility,
 })
 
 

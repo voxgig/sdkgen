@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, javaMap, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, javaMap, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, fact, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, javaListMatch, javaLit } from './utility_java'
+import { fileLang } from './fileexample_java'
 
 
 // Type names come from the shared canonToType 'java' column (single source of truth).
@@ -41,6 +42,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 ## Entities
 
 `)
+
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
@@ -153,6 +157,10 @@ Object ${eVar} = client.${accessor}(null).create(${createMap.open}
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

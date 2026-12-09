@@ -52,8 +52,7 @@ pub fn build(b: *std.Build) void {
     // #FeatureModules
 
     const test_step = b.step("test", "Run all tests");
-    const test_filters = b.option([]const []const u8, "test-filter",
-        "Run only the tests whose name contains this text") orelse &.{};
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{};
 
     // Every test file: gets the struct, sdk and omni modules.
     const test_files = [_][]const u8{

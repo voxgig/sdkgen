@@ -93,10 +93,39 @@ object Media {
     return headers
   }
 
-  // Bytes, an InputStream or a String, sent as they are. An InputStream can be
-  // read once, so it is read here, before the first attempt, and a retry sends
-  // the same bytes again.
-  fun rawBody(body: Any?): Any? {
-    return if (body is InputStream) body.readBytes() else body
+  // Bytes, an InputStream or a String, sent as they are. A caller's bare
+  // InputStream is read once, so it is read here, before the first attempt,
+  // within maxBuffer, and a retry sends the same bytes again. Past the bound
+  // the read stops and the call fails before any request.
+  fun rawBody(ctx: KOTLINPACKAGE.core.Context?, body: Any?): Any? {
+    if (body !is InputStream) {
+      return body
+    }
+    val max = maxBuffer(ctx)
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    try {
+      var n = body.read(buf)
+      while (0 <= n) {
+        if (max < out.size().toLong() + n) {
+          body.close()
+          val msg = "A stream given as the body is read into memory before it is sent, and " +
+            "this one is longer than maxBuffer ($max bytes): send it as " +
+            "client.binary.stream(...), which the binary feature streams."
+          throw ctx?.makeError("binary_too_large", msg)
+            ?: KOTLINPACKAGE.core.SdkError("binary_too_large", msg, null)
+        }
+        out.write(buf, 0, n)
+        n = body.read(buf)
+      }
+    } catch (e: java.io.IOException) {
+      throw java.io.UncheckedIOException(e)
+    }
+    return out.toByteArray()
+  }
+
+  internal fun maxBuffer(ctx: KOTLINPACKAGE.core.Context?): Long {
+    val fallback = Transfer.numericOption(KOTLINPACKAGE.core.Schema.optspec["maxBuffer"], 16777216L)
+    return Transfer.numericOption(ctx?.options?.get("maxBuffer"), fallback)
   }
 }

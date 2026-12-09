@@ -150,7 +150,27 @@ function zigListMatch(entity: any): string {
 }
 
 
+// jostraca's indent pads blank lines too, and zig fmt refuses them.
+function zigIndent(text: string, indent: any): string {
+  const pad = 'number' === typeof indent ? ' '.repeat(indent) : (indent ?? '')
+  return text.replace(/^(?=.)/gm, pad)
+}
+
+// zig fmt writes a lone array element tight against its braces.
+function zigElems(items: string[]): string {
+  if (0 === items.length) {
+    return '{}'
+  }
+  if (1 === items.length) {
+    return '{' + items[0] + '}'
+  }
+  return '{ ' + items.join(', ') + ' }'
+}
+
+
 export {
+  zigElems,
+  zigIndent,
   zigListMatch,
   clean,
   formatZigValue,

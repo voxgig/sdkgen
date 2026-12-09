@@ -5,6 +5,7 @@ type Init = Omit<RequestInit, 'body'> & {
 };
 export interface Running extends PodcastApp {
     base: string;
+    secondBase?: string;
     call(path: string, init?: Init): Promise<Response>;
     close(): Promise<void>;
 }
@@ -20,4 +21,17 @@ export declare function multipart(parts: {
     body: Buffer<ArrayBuffer>;
     contentType: string;
 };
+export interface RawResult {
+    status: number;
+    headers: Record<string, string>;
+    body: Buffer;
+    closed: boolean;
+}
+export declare function rawRequest(base: string, request: {
+    method: string;
+    path: string;
+    headers?: Record<string, string>;
+    body?: Buffer;
+}, waitMs?: number): Promise<RawResult>;
+export declare function arm(app: Running, body: Record<string, unknown>): Promise<Response>;
 export {};

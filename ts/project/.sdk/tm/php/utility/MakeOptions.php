@@ -7,6 +7,13 @@ require_once __DIR__ . '/../core/Helpers.php';
 
 class ProjectNameMakeOptions
 {
+    // The secrets feature supplies the credential at the transport, after the
+    // construction check and the auth step.
+    public static function secrets_active(mixed $options): bool
+    {
+        return \Voxgig\Struct\Struct::getpath($options, 'feature.secrets.active') === true;
+    }
+
     private static function to_array_deep(mixed $val): mixed
     {
         if ($val instanceof \Closure) {
@@ -43,6 +50,84 @@ class ProjectNameMakeOptions
             $out[$name] = array_merge(self::to_array_deep(\Voxgig\Struct\Struct::clone($dflt)), $given ?? []);
         }
         return $out;
+    }
+
+    // The caller's scheme, else the named server's, else the default server's
+    // where the caller gave no base, else the primary.
+    private static function auth_scheme(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
+        array $config, array $given, bool $authsuppressed, string $sdkname): ?array
+    {
+        $maps = function (mixed $list): array {
+            $list = self::to_array_deep($list);
+            return array_values(array_filter(is_array($list) ? $list : [], 'is_array'));
+        };
+        $schemes = $maps($config['schemes'] ?? null);
+        if ($authsuppressed || empty($schemes)) {
+            return null;
+        }
+
+        $servers = $maps($config['servers'] ?? null);
+        $server = null;
+        if (is_string($given['server'] ?? null)) {
+            foreach ($servers as $s) {
+                if ($given['server'] === ($s['name'] ?? null)) {
+                    $server = $s;
+                    break;
+                }
+            }
+        } elseif (!is_string($given['base'] ?? null) || '' === $given['base']) {
+            $server = $servers[0] ?? null;
+        }
+        $asked = \Voxgig\Struct\Struct::getpath($given, 'auth.scheme');
+        $name = is_string($asked) && '' !== $asked ? $asked : ($server['scheme'] ?? null);
+        if (!is_string($name) || '' === $name) {
+            return $schemes[0];
+        }
+
+        // A declared name, else a kind exactly one scheme has.
+        $found = null;
+        $kinded = [];
+        $names = [];
+        foreach ($schemes as $s) {
+            if (null === $found && $name === ($s['name'] ?? null)) {
+                $found = $s;
+            }
+            if ($name === ($s['kind'] ?? null)) {
+                $kinded[] = $s;
+            }
+            if ('' !== (string)($s['name'] ?? '')) {
+                $names[] = (string)$s['name'];
+            }
+        }
+        if (null === $found && 1 === count($kinded)) {
+            $found = $kinded[0];
+        }
+        if (null === $found && 1 < count($kinded)) {
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_ambiguous',
+                $sdkname . ': the API declares ' . count($kinded) . " '" . $name .
+                "' schemes: name one of " . implode(', ', array_map(
+                    fn ($s) => (string)($s['name'] ?? ''), $kinded))));
+        }
+        if (null === $found) {
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
+                $sdkname . ": no auth scheme is named '" . $name . "': the API declares " .
+                (empty($names) ? 'none' : implode(', ', $names))));
+        }
+
+        // prepareAuth places a credential where the primary scheme does, and nowhere else.
+        $where = function (mixed $auth): string {
+            $in = is_array($auth) ? ($auth['in'] ?? null) : null;
+            return is_string($in) && '' !== $in ? $in : 'header';
+        };
+        $cfgauth = self::to_array_deep(\Voxgig\Struct\Struct::getpath($config, 'options.auth'));
+        if ('hmac' !== ($found['kind'] ?? null) && $where($found['auth'] ?? null) !== $where($cfgauth)) {
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_placement',
+                $sdkname . ": the auth scheme '" . $name . "' sends its credential in the " .
+                $where($found['auth'] ?? null) . ', and this client places one in the ' .
+                $where($cfgauth)));
+        }
+
+        return $found;
     }
 
     // The spec less the optional entries the options leave out, one per set:
@@ -110,6 +195,10 @@ class ProjectNameMakeOptions
             && (1 === $least || 1.0 === $least);
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<string, mixed>
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $options = $ctx->options ?? [];
@@ -284,6 +373,18 @@ class ProjectNameMakeOptions
             $opts['feature'] = $fdefaults;
         }
 
+        $sdkname = \Voxgig\Struct\Struct::getpath($config, 'main.name');
+        if (!is_string($sdkname) || $sdkname === '') {
+            $sdkname = 'SDK';
+        }
+
+        // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+        $scheme = self::auth_scheme($ctx, $cleanctx, is_array($config) ? $config : [],
+            $rawopts, $authsuppressed, $sdkname);
+        if (is_array($scheme['auth'] ?? null)) {
+            $cfgopts['auth'] = $scheme['auth'];
+        }
+
         // Empty [] would be treated as a list and clobber the map under merge;
         // substitute an empty stdClass to preserve map semantics.
         $cfgopts = ProjectNameHelpers::empty_maps($cfgopts, $optspec);
@@ -334,10 +435,6 @@ class ProjectNameMakeOptions
         $testmode =
             \Voxgig\Struct\Struct::getpath($opts, 'test.active') === true
             || \Voxgig\Struct\Struct::getpath($opts, 'feature.test.active') === true;
-        $sdkname = \Voxgig\Struct\Struct::getpath($config, 'main.name');
-        if (!is_string($sdkname) || $sdkname === '') {
-            $sdkname = 'SDK';
-        }
 
         // A server named by the caller gives the base URL, unless the caller
         // gave one, and its own variables' defaults.
@@ -413,23 +510,37 @@ class ProjectNameMakeOptions
             }
         }
 
-        // Refused without the credential the API's scheme needs, unless auth
-        // is off, the client is in test mode, or the secrets feature supplies
-        // it later.
+        // Refused without the credential the scheme needs, unless auth is off,
+        // the client is in test mode, or the secrets feature supplies it later.
         $missing = [];
-        $credential = \Voxgig\Struct\Struct::getprop($config, 'credential');
+        $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
+            : \Voxgig\Struct\Struct::getprop($config, 'credential');
         foreach (is_array($credential) ? $credential : [] as $name) {
             $val = $opts[$name] ?? null;
             if (!is_string($val) || $val === '') {
                 $missing[] = $name;
             }
         }
-        if (!empty($missing) && !$authsuppressed && !$testmode
-            && \Voxgig\Struct\Struct::getpath($opts, 'feature.secrets.active') !== true) {
+        if (!empty($missing) && !$authsuppressed && !$testmode && !self::secrets_active($opts)) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('auth_required',
                 $sdkname . ': the API requires a credential: set the ' . implode(' and ', $missing) .
                 ' option' . (1 < count($missing) ? 's' : '') . ', or, for a client that calls ' .
                 "only endpoints needing no credential, pass 'auth' => null"));
+        }
+
+        if (null !== $scheme) {
+            if (is_array($opts['auth'] ?? null)) {
+                $opts['auth']['scheme'] = $scheme['name'] ?? null;
+            }
+            if ('hmac' === ($scheme['kind'] ?? null) && !$testmode
+                && \Voxgig\Struct\Struct::getpath($opts, 'feature.hmac.active') !== true) {
+                $which = in_array('hmac', $generated, true)
+                    ? 'is not active: set feature.hmac.active, or' : 'is not in this SDK:';
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('hmac_inactive',
+                    $sdkname . ": the auth scheme '" . ($scheme['name'] ?? '') . "' signs every " .
+                    'request, and the hmac feature that signs ' . $which .
+                    ' choose another scheme with auth.scheme'));
+            }
         }
 
         if ($sys_fetch) {
@@ -477,7 +588,9 @@ class ProjectNameMakeOptions
         unset($merged['clean']);
         ProjectNameClean::add_options($cleanctx, $merged);
 
-        $opts['__derived__'] = ['featureorder' => $featureorder];
+        $opts['__derived__'] = [
+            'featureorder' => $featureorder, 'testmode' => $testmode, 'scheme' => $scheme,
+        ];
 
         // Beside the options, not in them: options_map hands them to callers.
         $ctx->cleancfg = $cleancfg;

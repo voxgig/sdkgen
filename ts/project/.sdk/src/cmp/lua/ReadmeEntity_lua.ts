@@ -1,10 +1,12 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, luaKey, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, luaKey, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileLang } from './fileexample_lua'
 
 
 // A type-correct, executable Lua literal for a param: numeric/boolean/table
@@ -50,6 +52,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 ## Entities
 
 `)
+
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
@@ -158,6 +163,10 @@ local ${eVar}, err = client:${entity.Name}():create({
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

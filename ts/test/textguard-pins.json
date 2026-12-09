@@ -64,28 +64,8 @@
     {
       "relation": "parity",
       "chain": "ReadmeHowto@clojure",
-      "cause": "auth",
-      "reason": "clojure has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients from an explicit base URL.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@clojure",
       "cause": "servers",
       "reason": "clojure's how-to has no live-test environment to name a server variable in, and its tests build no live client.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@c",
-      "cause": "auth",
-      "reason": "c has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients in test mode or from an explicit base URL.",
       "line": "",
       "variations": [
         "baseline"
@@ -104,28 +84,8 @@
     {
       "relation": "parity",
       "chain": "ReadmeHowto@elixir",
-      "cause": "auth",
-      "reason": "elixir has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients in test mode or from an explicit base URL.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@elixir",
       "cause": "servers",
       "reason": "elixir has no live test suite, so its how-to has no live-test environment to name a server variable in; its examples build their clients in test mode or from an explicit base URL.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@ocaml",
-      "cause": "auth",
-      "reason": "ocaml has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients in test mode or from an explicit base URL.",
       "line": "",
       "variations": [
         "baseline"
@@ -144,16 +104,6 @@
     {
       "relation": "parity",
       "chain": "ReadmeHowto@scala",
-      "cause": "auth",
-      "reason": "scala has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients in test mode or from an explicit base URL.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@scala",
       "cause": "servers",
       "reason": "scala has no live test suite, so its how-to has no live-test environment to name a server variable in; its examples build their clients in test mode or from an explicit base URL.",
       "line": "",
@@ -164,28 +114,8 @@
     {
       "relation": "parity",
       "chain": "ReadmeHowto@swift",
-      "cause": "auth",
-      "reason": "swift has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients in test mode or from an explicit base URL.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@swift",
       "cause": "servers",
       "reason": "swift has no live test suite, so its how-to has no live-test environment to name a server variable in; its examples build their clients in test mode or from an explicit base URL.",
-      "line": "",
-      "variations": [
-        "baseline"
-      ]
-    },
-    {
-      "relation": "parity",
-      "chain": "ReadmeHowto@zig",
-      "cause": "auth",
-      "reason": "zig has no live test suite, so its how-to has no live-test environment to name the credential's variables in; its examples build their clients in test mode or from an explicit base URL.",
       "line": "",
       "variations": [
         "baseline"
@@ -205,7 +135,7 @@
       "relation": "reaction",
       "chain": "AgentGuide > AgentGuideFeatureTable",
       "cause": "empty",
-      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
+      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets and binary alone, so without both their tables drop the column while their siblings keep it.",
       "line": "| Feature | Template | Active hooks |",
       "variations": [
         "features-empty"
@@ -214,18 +144,8 @@
     {
       "relation": "reaction",
       "chain": "AgentGuide > AgentGuideFeatureTable",
-      "cause": "feature",
-      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
-      "line": "| Feature | Template | Active hooks |",
-      "variations": [
-        "feature-secrets"
-      ]
-    },
-    {
-      "relation": "reaction",
-      "chain": "AgentGuide > AgentGuideFeatureTable",
       "cause": "lone",
-      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
+      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets and binary alone, so without both their tables drop the column while their siblings keep it.",
       "line": "| Feature | Template | Active hooks |",
       "variations": [
         "features-lone"

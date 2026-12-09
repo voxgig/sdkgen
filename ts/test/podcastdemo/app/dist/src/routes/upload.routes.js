@@ -20,6 +20,21 @@ const createBody = {
     },
     additionalProperties: false,
 };
+export const TUS_EXTENSIONS = 'creation,expiration,termination';
+const httpDate = (iso) => new Date(iso).toUTCString();
+// tus Upload-Metadata: comma-separated pairs of a key and a base64 value.
+export function parseMetadata(header) {
+    const out = {};
+    if ('string' !== typeof header || '' === header.trim())
+        return out;
+    for (const pair of header.split(',')) {
+        const m = /^\s*([^\s,]+)(?:\s+([A-Za-z0-9+/]*={0,2}))?\s*$/.exec(pair);
+        if (!m)
+            throw badRequest('Upload-Metadata is malformed');
+        out[m[1]] = Buffer.from(m[2] ?? '', 'base64').toString('utf-8');
+    }
+    return out;
+}
 async function requireTus(request, reply) {
     reply.header('tus-resumable', TUS_VERSION);
     if (TUS_VERSION !== request.headers['tus-resumable']) {
@@ -37,30 +52,82 @@ export default function uploadRoutes(ctx) {
             throw notFound('Upload', id);
         return upload;
     };
+    const open = (spec) => {
+        const slot = spec.slot ?? 'audio';
+        findEpisode(ctx, spec.show_id, spec.episode_id);
+        const type = spec.type ?? SLOT_TYPE[slot];
+        if (type !== SLOT_TYPE[slot]) {
+            throw badRequest(`The ${slot} slot takes ${SLOT_TYPE[slot]}, not ${type}`);
+        }
+        if (undefined !== spec.digest && null == parseDigestField(spec.digest)) {
+            throw badRequest('digest is malformed');
+        }
+        if (spec.size > slotLimit(slot)) {
+            throw tooLarge(`The ${slot} slot takes at most ${slotLimit(slot)} bytes`);
+        }
+        if (ctx.uploads.count() >= limits.sessions) {
+            throw new HttpError(429, 'TooManyRequests', 'Too many open upload sessions');
+        }
+        return ctx.uploads.create({
+            show_id: spec.show_id,
+            episode_id: spec.episode_id,
+            size: spec.size,
+            slot,
+            type,
+            ...(undefined === spec.digest ? {} : { digest: spec.digest }),
+        });
+    };
     return async (fastify) => {
-        fastify.post('/api/upload', { schema: { body: createBody } }, async (request, reply) => {
-            const body = request.body;
-            const slot = body.slot ?? 'audio';
-            findEpisode(ctx, body.show_id, body.episode_id);
-            const type = body.type ?? SLOT_TYPE[slot];
-            if (type !== SLOT_TYPE[slot]) {
-                throw badRequest(`The ${slot} slot takes ${SLOT_TYPE[slot]}, not ${type}`);
+        // tus creation: an empty POST carrying Upload-Length and Upload-Metadata.
+        const tusCreate = async (request, reply) => {
+            const length = request.headers['upload-length'];
+            if (undefined === length)
+                return;
+            await requireTus(request, reply);
+            if ('string' !== typeof length || !/^\d{1,15}$/.test(length)) {
+                throw badRequest('Upload-Length must be a non-negative integer');
             }
-            if (undefined !== body.digest && null == parseDigestField(body.digest)) {
-                throw badRequest('digest is malformed');
+            const meta = parseMetadata(request.headers['upload-metadata']);
+            if (!meta.show_id || !meta.episode_id) {
+                throw badRequest('Upload-Metadata must name show_id and episode_id');
             }
-            if (body.size > slotLimit(slot)) {
-                throw tooLarge(`The ${slot} slot takes at most ${slotLimit(slot)} bytes`);
+            if (undefined !== meta.slot && !(meta.slot in SLOT_TYPE)) {
+                throw badRequest('Upload-Metadata slot must be audio or transcript');
             }
-            if (ctx.uploads.count() >= limits.sessions) {
-                throw new HttpError(429, 'TooManyRequests', 'Too many open upload sessions');
-            }
-            const upload = ctx.uploads.create({ ...body, slot, type });
+            const size = Number(length);
+            if (size < 1)
+                throw badRequest('Upload-Length must be at least 1');
+            const upload = open({
+                show_id: meta.show_id,
+                episode_id: meta.episode_id,
+                size,
+                slot: meta.slot,
+                type: meta.type,
+                digest: meta.digest,
+            });
+            return reply
+                .code(201)
+                .headers({ location: `/api/upload/${upload.id}`, 'upload-expires': httpDate(upload.expires) })
+                .send();
+        };
+        fastify.post('/api/upload', { schema: { body: createBody }, onRequest: tusCreate }, async (request, reply) => {
+            const upload = open(request.body);
             return reply
                 .code(201)
                 .header('location', `/api/upload/${upload.id}`)
                 .send(upload);
         });
+        const capabilities = async (_request, reply) => reply
+            .code(204)
+            .headers({
+            'tus-resumable': TUS_VERSION,
+            'tus-version': TUS_VERSION,
+            'tus-extension': TUS_EXTENSIONS,
+            'tus-max-size': String(Math.max(limits.audio, limits.transcript)),
+        })
+            .send();
+        fastify.options('/api/upload', capabilities);
+        fastify.options('/api/upload/:upload_id', capabilities);
         fastify.get('/api/upload/:upload_id', async (request) => findUpload(request.params.upload_id));
         fastify.head('/api/upload/:upload_id', { onRequest: requireTus }, async (request, reply) => {
             const upload = findUpload(request.params.upload_id);
@@ -68,6 +135,7 @@ export default function uploadRoutes(ctx) {
                 .headers({
                 'upload-offset': String(upload.offset),
                 'upload-length': String(upload.size),
+                'upload-expires': httpDate(upload.expires),
                 'cache-control': 'no-store',
             })
                 .send();
@@ -104,10 +172,15 @@ export default function uploadRoutes(ctx) {
             }
             return reply
                 .code(204)
-                .header('upload-offset', String(result.upload.offset))
+                .headers({
+                'upload-offset': String(result.upload.offset),
+                'upload-expires': httpDate(result.upload.expires),
+            })
                 .send();
         });
         fastify.delete('/api/upload/:upload_id', async (request, reply) => {
+            if (undefined !== request.headers['tus-resumable'])
+                reply.header('tus-resumable', TUS_VERSION);
             if (!ctx.uploads.delete(findUpload(request.params.upload_id).id)) {
                 throw notFound('Upload', request.params.upload_id);
             }

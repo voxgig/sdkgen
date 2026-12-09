@@ -115,7 +115,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private array $liveopts = [];
 
     // What prepare_auth was generated from: the config declares auth only
-    // where it places a credential, and Basic only where it composes one.
+    // where it places a credential, and composes Basic where the primary or a
+    // scheme the caller may choose is Basic.
     private bool $declared = false;
     private bool $basic = false;
 
@@ -181,7 +182,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $declared = \Voxgig\Struct\Struct::getpath($ctx->config, 'options.auth');
         $this->declared = is_array($declared);
-        $this->basic = $this->declared && true === ($declared['basic'] ?? null);
+        $schemes = \Voxgig\Struct\Struct::getpath($ctx->config, 'schemes');
+        $this->basic = ($this->declared && true === ($declared['basic'] ?? null))
+            || (is_array($schemes) && [] !== array_filter($schemes,
+                fn ($s) => is_array($s) && 'basic' === ($s['kind'] ?? null)));
 
         if (!$this->active) {
             return;

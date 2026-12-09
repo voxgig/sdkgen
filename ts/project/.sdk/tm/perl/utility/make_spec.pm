@@ -19,6 +19,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> (ProjectNameSpec|undef, ProjectNameError|undef)
 $REGISTRY{make_spec} = sub {
   my ($ctx) = @_;
 

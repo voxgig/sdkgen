@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 
 	vs "github.com/voxgig/struct"
 )
@@ -864,7 +865,11 @@ func TestPrimaryUtility(t *testing.T) {
 			}
 
 			ctx := omniCtx(args[0], client, utility)
-			paramdef := args[1]
+			// The corpus names the parameter; param takes its record.
+			paramdef := core.ToParamDef(args[1])
+			if name, ok := args[1].(string); ok {
+				paramdef = &core.ParamDef{Name: name}
+			}
 
 			result := utility.Param(ctx, paramdef)
 
@@ -881,15 +886,18 @@ func TestPrimaryUtility(t *testing.T) {
 			t.Skip("this SDK's config declares no auth, so it places no credential")
 		}
 
-		setupOpts := getSpec(primary, "prepareAuth", "DEF", "setup", "a")
+		setupOpts := keyed(getSpec(primary, "prepareAuth", "DEF", "setup", "a"))
+		if nil == setupOpts {
+			t.Skip(unkeyed)
+		}
 		authClient := sdk.TestSDK(nil, setupOpts)
 		authUtility := authClient.GetUtility()
 
 		// The corpus writes the credential as `headers.authorization`: a
 		// PLACEHOLDER each runner points at the container and name this API
-		// actually uses. plAuthCredential (pipeline_test.go, same package)
+		// actually uses. plAuthProbe (pipeline_test.go, same package)
 		// discovers both by running PrepareAuth once.
-		cred := plAuthCredential(t)
+		cred := plAuthProbe(t, keyed(map[string]any{"apikey": "K", "auth": plAuth("Bearer")}))
 		if cred == nil {
 			t.Fatal("prepareAuth placed no credential in headers or query")
 		}

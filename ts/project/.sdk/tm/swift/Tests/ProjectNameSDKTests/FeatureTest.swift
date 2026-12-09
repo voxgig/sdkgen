@@ -1648,3 +1648,224 @@ final class FeatureCompositionTest: XCTestCase {
     XCTAssertEqual(nf.calls, 1)
   }
 }
+
+// --- file transfers ------------------------------------------------------------------
+// What retry, metrics, audit and validate do around a file transfer.
+
+final class FeatureFileTransferTest: XCTestCase {
+  static let abc = Data("abc".utf8)
+
+  // A transport answering each call in turn, keeping the body each one sent.
+  final class Answers {
+    var bodies: [Data] = []
+    let statuses: [Int]
+
+    init(_ statuses: Int...) {
+      self.statuses = statuses
+    }
+
+    func fetch(_ ctx: Context, _ url: String, _ def: VMap) throws -> Value {
+      let body = gp(def, "body")
+      if let reader = body.asNative as? () throws -> Data? {
+        var all = Data()
+        while let chunk = try reader() {
+          all.append(chunk)
+        }
+        bodies.append(all)
+      } else {
+        bodies.append(bytesOf(body) ?? Data())
+      }
+      return Fh.response(statuses[Swift.min(bodies.count - 1, statuses.count - 1)], .noval, nil)
+    }
+  }
+
+  static func reader(_ data: Data) -> () throws -> Data? {
+    var sent = false
+    return {
+      if sent {
+        return nil
+      }
+      sent = true
+      return data
+    }
+  }
+
+  static func retrying(_ answers: Answers) -> FhHarness {
+    return Fh.make(answers.fetch, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(0)),
+      ("jitter", .bool(false)), ("sleep", .nat({ (_: Int) in })))))
+  }
+
+  static func def(_ method: String, _ body: Value, _ reopen: (() -> (() throws -> Data?))? = nil,
+    _ headers: VMap = VMap()) -> VMap
+  {
+    let out = vm(("method", .string(method)), ("headers", .map(headers)), ("body", body))
+    if let reopen = reopen {
+      out.entries["reopen"] = .nat(reopen)
+    }
+    return out
+  }
+
+  func testAStreamIsSentAgainOnlyFromItsReopen() throws {
+    if Fh.skipWithout("retry") { return }
+    let answers = Answers(503, 503, 200)
+    let h = FeatureFileTransferTest.retrying(answers)
+    var reopened = 0
+    let res = try h.utility.fetcher(h.rootctx, "http://api.test/x", FeatureFileTransferTest.def("PUT",
+      .nat(FeatureFileTransferTest.reader(FeatureFileTransferTest.abc)), {
+        reopened += 1
+        return FeatureFileTransferTest.reader(FeatureFileTransferTest.abc)
+      }))
+    XCTAssertEqual(gp(res, "status").asInt, 200)
+    XCTAssertEqual(reopened, 2)
+    XCTAssertEqual(answers.bodies, [FeatureFileTransferTest.abc, FeatureFileTransferTest.abc, FeatureFileTransferTest.abc])
+  }
+
+  func testAStreamWithNoReopenIsSpent() {
+    if Fh.skipWithout("retry") { return }
+    let answers = Answers(503)
+    let h = FeatureFileTransferTest.retrying(answers)
+    var spent: ProjectNameError? = nil
+    do {
+      _ = try h.utility.fetcher(h.rootctx, "http://api.test/x",
+        FeatureFileTransferTest.def("PUT", .nat(FeatureFileTransferTest.reader(FeatureFileTransferTest.abc))))
+    } catch let err as ProjectNameError {
+      spent = err
+    } catch {
+    }
+    XCTAssertEqual(answers.bodies.count, 1)
+    XCTAssertEqual(spent?.code, "binary_source_spent")
+    XCTAssertTrue(spent?.message.contains("status 503") == true)
+    XCTAssertTrue(spent?.message.contains("cannot be sent again") == true)
+    XCTAssertEqual(gp((spent?.cause as? Value) ?? .noval, "status").asInt, 503)
+  }
+
+  func testAStreamIsRetriedOnlyWhereTheMethodMayBeRepeated() throws {
+    if Fh.skipWithout("retry") { return }
+    let reopen = { FeatureFileTransferTest.reader(FeatureFileTransferTest.abc) }
+    let once = Answers(503, 200)
+    var h = FeatureFileTransferTest.retrying(once)
+    var res = try h.utility.fetcher(h.rootctx, "http://api.test/x",
+      FeatureFileTransferTest.def("POST", .nat(reopen()), reopen))
+    XCTAssertEqual(gp(res, "status").asInt, 503)
+    XCTAssertEqual(once.bodies.count, 1)
+
+    let keyed = Answers(503, 200)
+    h = FeatureFileTransferTest.retrying(keyed)
+    res = try h.utility.fetcher(h.rootctx, "http://api.test/x",
+      FeatureFileTransferTest.def("POST", .nat(reopen()), reopen, vm(("Idempotency-Key", .string("k1")))))
+    XCTAssertEqual(gp(res, "status").asInt, 200)
+    XCTAssertEqual(keyed.bodies.count, 2)
+  }
+
+  func testBytesAreRetriedAsEver() throws {
+    if Fh.skipWithout("retry") { return }
+    let answers = Answers(503, 503, 200)
+    let h = FeatureFileTransferTest.retrying(answers)
+    let res = try h.utility.fetcher(h.rootctx, "http://api.test/x",
+      FeatureFileTransferTest.def("POST", .nat(FeatureFileTransferTest.abc)))
+    XCTAssertEqual(gp(res, "status").asInt, 200)
+    XCTAssertEqual(answers.bodies.count, 3)
+  }
+
+  func testADownloadThatFailsInsideItsBodyIsNotRequestedAgain() throws {
+    if Fh.skipWithout("retry") { return }
+    var calls = 0
+    let server: FetcherFunc = { _, _, _ in
+      calls += 1
+      var sent = false
+      let breaking: () throws -> Data? = {
+        if sent {
+          throw ProjectNameError("broken", "the body broke", nil)
+        }
+        sent = true
+        return Data("half".utf8)
+      }
+      let res = Fh.response(200, .noval, nil).asMap!
+      res.entries["stream"] = .nat(breaking)
+      return .map(res)
+    }
+    let h = Fh.make(server, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(0)))))
+    let got = try h.utility.fetcher(h.rootctx, "http://api.test/x", FeatureFileTransferTest.def("GET", .noval))
+    XCTAssertEqual(calls, 1)
+    let stream = gp(got, "stream").asNative as? () throws -> Data?
+    XCTAssertNotNil(try stream?())
+    XCTAssertThrowsError(try stream?())
+  }
+
+  static func transfers(_ h: FhHarness) {
+    func ctrl(_ pairs: (String, Value)...) -> VMap {
+      let transfer = VMap()
+      for (key, value) in pairs {
+        transfer.entries[key] = value
+      }
+      return vm(("transfer", .map(transfer)))
+    }
+    let audio = vm(("$action", .string("audio")))
+    _ = h.op(FhOpSpec(entity: "episode", op: "load", ctrl: ctrl(("slot", .string("audio")),
+      ("direction", .string("read")), ("count", .int(5))), reqmatch: audio))
+    _ = h.op(FhOpSpec(entity: "episode", op: "load", ctrl: ctrl(("slot", .string("audio")),
+      ("direction", .string("read")), ("bytes", .nat(Data(count: 3)))), reqmatch: audio))
+    _ = h.op(FhOpSpec(entity: "episode", op: "update", body: .string("abcd"), ctrl: ctrl(("slot", .string("audio")),
+      ("direction", .string("write"))), reqdata: audio))
+    _ = h.op(FhOpSpec(entity: "episode", op: "list"))
+  }
+
+  func testMetricsCountTheBytesATransferMoved() {
+    if Fh.skipWithout("metrics") { return }
+    let f = MetricsFeature()
+    FeatureFileTransferTest.transfers(Fh.make(nil, (f, nil)))
+    XCTAssertEqual(f.total.bytes?.read, 8)
+    XCTAssertEqual(f.total.bytes?.written, 4)
+    XCTAssertEqual(f.ops["episode.load:audio"]?.bytes?.read, 8)
+    XCTAssertEqual(f.ops["episode.load:audio"]?.bytes?.written, 0)
+    XCTAssertNil(f.ops["episode.list"]?.bytes)
+  }
+
+  func testAuditRecordsTheSlotAndBytesOfATransfer() {
+    if Fh.skipWithout("audit") { return }
+    let f = AuditFeature()
+    FeatureFileTransferTest.transfers(Fh.make(nil, (f, nil)))
+    let seen = f.records.map { [gp($0, "op").asString ?? "", gp($0, "slot").asString ?? "-",
+      String(gp($0, "bytes").asInt ?? -1)] }
+    XCTAssertEqual(seen, [["load", "audio", "5"], ["load", "audio", "3"], ["update", "audio", "4"], ["list", "-", "-1"]])
+  }
+
+  static let str = String(UnicodeScalar(96)) + "$STRING" + String(UnicodeScalar(96))
+  static let open = String(UnicodeScalar(96)) + "$OPEN" + String(UnicodeScalar(96))
+
+  // validate's verdict on a create whose `audio` field was lifted.
+  static func validated(_ audio: Value?, strict: Bool = false) -> (err: ProjectNameError?, invalid: [VMap]) {
+    final class Seen {
+      var all: [VMap] = []
+    }
+    let seen = Seen()
+    let f = ValidateFeature()
+    let h = Fh.make(nil, (f, vm(("strict", .bool(strict)),
+      ("onInvalid", .nat({ (report: VMap) in seen.all.append(report) })))))
+    let create = vm(("title", .string(str)), ("audio", .string(str)))
+    if !strict {
+      create.entries[open] = .bool(true)
+    }
+    f.spec = .map(vm(("doc", .map(vm(("op", .map(vm(("create", .map(create))))))))))
+    let ctx = h.utility.makeContext(["opname": "create"], h.rootctx)
+    ctx.op = Operation(vm(("entity", .string("doc")), ("name", .string("create"))))
+    ctx.reqdata = vm(("title", .string("t")))
+    ctx.sources = audio.map { vm(("audio", $0)) } ?? VMap()
+    f.preSpec(ctx)
+    return (err: ctx.out["spec"].flatMap { $0 as? ProjectNameError }, invalid: seen.all)
+  }
+
+  func testValidateChecksABinaryFieldAsFileContent() {
+    if Fh.skipWithout("validate") { return }
+    XCTAssertNil(FeatureFileTransferTest.validated(.nat(BinarySource.bytes("x"))).err)
+    XCTAssertNil(FeatureFileTransferTest.validated(.nat(BinarySource.bytes("x")), strict: true).err)
+    XCTAssertNil(FeatureFileTransferTest.validated(.list([.nat(BinarySource.bytes("x")),
+      .nat(Data([1])), .string("text")])).err)
+    let wrong = FeatureFileTransferTest.validated(.int(7)).err
+    XCTAssertEqual(wrong?.code, "validate_failed")
+    XCTAssertTrue(wrong?.message.contains("audio to be file content") == true)
+    XCTAssertTrue(FeatureFileTransferTest.validated(nil).err?.message.contains("audio") == true)
+    let invalid = FeatureFileTransferTest.validated(.nat(BinarySource.bytes("SECRET-CONTENT-x1y2")), strict: true).invalid
+    XCTAssertFalse(invalid.contains { jsonify(.map($0), indent: 0).contains("SECRET-CONTENT") })
+  }
+}

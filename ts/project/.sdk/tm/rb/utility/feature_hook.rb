@@ -1,5 +1,8 @@
 # ProjectName SDK utility: feature_hook
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @return [void]
   FeatureHook = ->(ctx, name) {
     return unless ctx.client
     features = ctx.client.features

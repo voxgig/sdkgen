@@ -5,6 +5,10 @@ declare(strict_types=1);
 
 class ProjectNamePrepareParams
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<string, mixed>
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $utility = $ctx->utility;
@@ -21,12 +25,13 @@ class ProjectNamePrepareParams
         }
         $out = [];
         foreach ($params as $pd) {
+            $name = is_array($pd) ? ($pd['name'] ?? null) : null;
+            if (!is_string($name) || $name === '') {
+                continue;
+            }
             $val = ($utility->param)($ctx, $pd);
-            if ($val !== null && is_array($pd)) {
-                $name = \Voxgig\Struct\Struct::getprop($pd, 'name');
-                if (is_string($name) && $name !== '') {
-                    $out[$name] = $val;
-                }
+            if ($val !== null) {
+                $out[$name] = $val;
             }
         }
         return $out;

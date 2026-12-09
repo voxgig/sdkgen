@@ -6,6 +6,8 @@ module ProjectNameUtilities
   # The API definition is authoritative: a POST-only or PATCH-based API
   # exposes `update` as POST or PATCH, not the PUT the op name implies.
   # Only fall back to the op-name convention when the point has no method.
+  # @param ctx [ProjectNameContext]
+  # @return [String, nil]
   PrepareMethod = ->(ctx) {
     method = ProjectNameStruct.getprop(ctx.point, "method")
     next method.upcase if method.is_a?(String) && "" != method
@@ -17,6 +19,9 @@ module ProjectNameUtilities
   }
 
   # Whether a comma-separated allow option names the item: whole names, any case.
+  # @param names [String, nil]
+  # @param item [String, nil]
+  # @return [Boolean]
   def self.allowed(names, item)
     want = item.is_a?(String) ? item.upcase : ""
     "" != want && names.is_a?(String) && names.split(",").any? { |name| name.strip.upcase == want }

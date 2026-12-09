@@ -23,6 +23,7 @@ const { ok, deepStrictEqual } = require('node:assert')
 
 const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
+const { isDeepStrictEqual } = require('node:util')
 
 const { SDK, TEST_JSON_FILE } = require('../utility/index')
 
@@ -46,18 +47,21 @@ const FEATURES = Object.keys((() => {
 // { key, accessor, entity, op }: `key` is '<entity>.<op>', how features
 // attribute spend, and `accessor` is the client method returning the entity.
 
+const DIRECT = { key: 'direct', accessor: '', entity: '', op: 'direct' }
+
 
 // A scripted transport built from a case's `res` list. Responses are consumed
 // in order and the last one repeats, so a case that does not care how many
 // attempts happen need only declare one. Each URL it is sent is kept in `sent`,
-// and the time it was sent in `at`; a `cut` response is one whose body stops
-// before its end.
-function scriptedFetcher(res, sent = [], at = []) {
+// the time it was sent in `at`, and its headers and body in `got`; a `cut`
+// response is one whose body stops before its end.
+function scriptedFetcher(res, sent = [], at = [], got = []) {
   let n = -1
   return async function (_ctx, url, fetchdef) {
     n++
     sent.push(url)
     at.push(Date.now())
+    got.push({ headers: fetchdef?.headers || {}, body: fetchdef?.body })
     const spec = res[n < res.length ? n : res.length - 1] || {}
 
     // A delay ends early when the signal aborts, as the platform's fetch does.
@@ -101,7 +105,7 @@ function scriptedFetcher(res, sent = [], at = []) {
 }
 
 
-function makeClient(kase, sent = [], at = []) {
+function makeClient(kase, sent = [], at = [], got = []) {
   // `test: { active: true }` is the OPTION, not the `test` FEATURE.
   //
   // It says "this client is not live", which is what makes a REQUIRED
@@ -109,11 +113,13 @@ function makeClient(kase, sent = [], at = []) {
   // rather than refuse to construct (see makeOptions). It installs no
   // transport, so the scripted fetcher below still stands — the FEATURE
   // is transport: 'base' and would shadow it, which is why this cannot
-  // just turn the feature on.
+  // just turn the feature on. A case's `options` are client options beside
+  // its features: a credential, a seam, even `test` itself.
   return new SDK({
     test: { active: true },
+    ...(kase.options || {}),
     feature: kase.feature,
-    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at) },
+    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) },
   })
 }
 
@@ -253,6 +259,14 @@ async function usableAlt() {
 }
 
 
+// #HMAC: the name of a declared scheme that signs; where the case carries
+// `format`, one that signs with exactly that compiled format.
+function signingScheme(client, format) {
+  return (client._rootctx.config.schemes || []).find((s) =>
+    'hmac' === s.kind && (null == format || isDeepStrictEqual(s.hmac, format)))
+}
+
+
 // Each option written #SINK or #FAILSINK becomes a function keeping what it
 // is called with in `sunk`; #FAILSINK then throws.
 function sinks(node, sunk) {
@@ -282,7 +296,7 @@ function sinks(node, sunk) {
 function refusal(kase) {
   let client
   try {
-    client = makeClient({ feature: sinks(kase.feature, []) })
+    client = makeClient({ feature: sinks(kase.feature, []), options: kase.options })
   }
   catch (err) {
     const msg = String(err?.message ?? err)
@@ -298,6 +312,7 @@ function refusal(kase) {
 // cancel its call `cancel` ms after it starts, and may pass `args` as the
 // operation's first argument. A `stream` step reads the
 // operation through the entity's stream(), and `items` is how many it yields.
+// A `direct` step is a raw request, which fails unless it answers 2xx.
 async function runStep(client, ref, step, ctrl) {
   if (null != step.wait) {
     await new Promise((resolve) => setTimeout(resolve, step.wait))
@@ -314,7 +329,13 @@ async function runStep(client, ref, step, ctrl) {
     options.headers = { ...(prior || {}), ...step.headers }
   }
   try {
-    if (true === step.stream) {
+    if (null != step.direct) {
+      const res = await client.direct({ ...step.direct, ctrl })
+      if (true !== res.ok) {
+        throw res.err ?? new Error('direct: ' + res.status)
+      }
+    }
+    else if (true === step.stream) {
       let items = 0
       for await (const _item of client[ref.accessor]().stream(ref.op, { ...(step.args || {}) }, { ctrl })) {
         items++
@@ -349,9 +370,11 @@ async function runCalls(client, ref, step, ctrl) {
 }
 
 
-// Each request a case expects, in order: its path, and its whole query. A
-// path is compared without its leading slash, which an SDK with no base omits.
-function checkSent(sent, expect, label) {
+// Each request a case expects, in order: its path, its whole query, the
+// headers it names, matched in any case and null where one must be absent,
+// and its body as the text sent. A path is compared without its leading
+// slash, which an SDK with no base omits.
+function checkSent(sent, got, expect, label) {
   deepStrictEqual(sent.length, expect.length, `${label}: requests sent: ${sent.join(' | ')}`)
   expect.forEach((want, i) => {
     const url = new URL(sent[i], 'http://corpus.invalid')
@@ -363,6 +386,15 @@ function checkSent(sent, expect, label) {
       const query = {}
       url.searchParams.forEach((v, k) => { query[k] = v })
       deepStrictEqual(query, want.query, `${label}: request ${i} query`)
+    }
+    for (const name of Object.keys(want.headers || {})) {
+      const headers = got[i].headers
+      const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase())
+      deepStrictEqual(null == key ? null : headers[key], want.headers[name],
+        `${label}: request ${i} header ${name}`)
+    }
+    if (null != want.body) {
+      deepStrictEqual(got[i].body, want.body, `${label}: request ${i} body`)
     }
   })
 }
@@ -414,6 +446,131 @@ function missingFeature(probe, kase) {
   const named = Array.isArray(kase.feature) ? kase.feature.map((f) => f?.name) :
     Object.keys(kase.feature || {})
   return named.find((n) => 'string' === typeof n && !probe._rootctx.config.hasFeature(n))
+}
+
+
+// A binary slot the corpus can drive: the first read slot, by entity then
+// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+// is the media type its read declares.
+function slotFor(client) {
+  const entities = client._rootctx.config.entity || {}
+  const accessor = {}
+  for (const op of candidates(client)) { accessor[op.entity] = op.accessor }
+  const slotOf = (point) => null == point.select?.$action ? '' : String(point.select.$action)
+  for (const entity of Object.keys(entities).sort()) {
+    if (null == accessor[entity]) { continue }
+    const ops = entities[entity].op || {}
+    const points = (name) => (ops[name]?.points || [])
+    const reads = points('load').filter((pt) => 'raw' === pt.response?.kind && true === pt.response.binary)
+    const writes = ['update', 'patch', 'create'].flatMap(points)
+      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary).map(slotOf)
+    const read = reads.sort((a, b) => slotOf(a).localeCompare(slotOf(b)))
+      .find((pt) => writes.includes(slotOf(pt)))
+    if (null != read) {
+      const params = {}
+      for (const part of read.parts || []) {
+        const m = /^\{(.+)\}$/.exec(String(part))
+        if (null != m) { params[m[1]] = 'p1' }
+      }
+      return { accessor: accessor[entity], slot: slotOf(read), media: String(read.response.media), params }
+    }
+  }
+  return undefined
+}
+
+
+// The text a case states as a string or as a repeat rule.
+function caseText(body) {
+  return 'string' === typeof body ? body :
+    null != body?.repeat ? String(body.repeat).repeat(Number(body.times) || 0) : ''
+}
+
+
+// A scripted transport for byte bodies: each answer's body is the case's
+// text as bytes, and every request is kept as it was sent.
+function bytesFetcher(res, sent) {
+  let n = -1
+  return async function (_ctx, _url, fetchdef) {
+    n++
+    const headers = {}
+    for (const k of Object.keys(fetchdef?.headers || {})) {
+      headers[k.toLowerCase()] = String(fetchdef.headers[k])
+    }
+    const body = fetchdef?.body
+    sent.push({ headers, body: null == body ? '' : 'string' === typeof body ? body :
+      Buffer.from(body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer()))
+        .toString('utf8') })
+    const spec = res[n < res.length ? n : res.length - 1] || {}
+    const answer = new Map(Object.entries(spec.headers || {})
+      .map(([k, v]) => [k.toLowerCase(), String(v)]))
+    const status = null == spec.status ? 200 : spec.status
+    return {
+      status,
+      statusText: status < 400 ? 'OK' : 'ERR',
+      body: new TextEncoder().encode(caseText(spec.body)),
+      json: async () => JSON.parse(caseText(spec.body) || '{}'),
+      headers: {
+        get: (key) => answer.get(String(key).toLowerCase()),
+        forEach(cb) { answer.forEach((v, k) => cb(v, k, this)) },
+      },
+    }
+  }
+}
+
+
+// A feature.binary case: one handle call on #SLOT1, and what it resolved to,
+// what it refused with, what the handle records, and what was sent.
+async function runBinaryCase(kase, ref) {
+  const sent = []
+  const client = new SDK({
+    ...(kase.options || {}),
+    test: { active: true },
+    feature: kase.feature,
+    utility: { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) },
+  })
+  const ent = client[ref.accessor]()
+  ent.data(ref.params)
+  ent.match(ref.params)
+  const handle = '' === ref.slot ? ent.binary() : ent.binary(ref.slot)
+  const call = kase.slot || {}
+
+  let got = undefined
+  let err = undefined
+  try {
+    got = 'put' === call.call ? await handle.put(call.source, call.opts, call.ctrl) :
+      await handle.bytes(call.opts, call.ctrl)
+  }
+  catch (e) {
+    err = e
+  }
+
+  const out = kase.out || {}
+  if (null == out.err) {
+    ok(undefined === err, `${kase.name}: failed unexpectedly: ${err?.code} ${err?.message}`)
+  }
+  else {
+    ok(undefined !== err, `${kase.name}: was expected to fail, and did not`)
+    const status = /^status:(\d+)$/.exec(out.err)
+    if (null != status) {
+      deepStrictEqual(err.status, Number(status[1]), `${kase.name}: wrong status`)
+    }
+    else {
+      deepStrictEqual(err.code, out.err, `${kase.name}: wrong error code`)
+    }
+  }
+  if (null != out.bytes) {
+    deepStrictEqual(Buffer.from(got).toString('utf8'), caseText(out.bytes), `${kase.name}: bytes`)
+  }
+  if (null != out.info) {
+    subset(handle.info(), out.info, `${kase.name}: info`)
+  }
+  if ('number' === typeof out.sent) {
+    deepStrictEqual(sent.length, out.sent, `${kase.name}: requests sent`)
+  }
+  else if (null != out.sent) {
+    ok(0 < sent.length, `${kase.name}: nothing was sent`)
+    subset(sent[sent.length - 1], out.sent, `${kase.name}: sent`)
+  }
 }
 
 
@@ -526,6 +683,30 @@ describe('FeatureCorpus', () => {
 
       let ran = 0
       const failed = []
+      if ('binary' === name) {
+        const ref = slotFor(probe)
+        if (null == ref) {
+          t.diagnostic('feature.binary: this SDK has no binary slot to drive')
+          return t.skip('this SDK has no binary slot the corpus can drive')
+        }
+        for (const raw of cases) {
+          const kase = resolve(raw, { '#SLOT1': ref.slot, '#MEDIA': ref.media })
+          ran++
+          try {
+            await runBinaryCase(kase, ref)
+          }
+          catch (err) {
+            const msg = String(err?.message ?? err)
+            failed.push(msg.startsWith(kase.name) ? msg : kase.name + ': ' + msg)
+          }
+        }
+        t.diagnostic(`feature.binary: ran ${ran} of ${cases.length} case(s) against slot ` +
+          JSON.stringify(ref.slot))
+        ok(0 < ran, 'every feature.binary case was skipped')
+        deepStrictEqual(failed, [], `feature.binary: ${failed.length} case(s) failed`)
+        return
+      }
+
       for (const raw of cases) {
         const need = tokensUsed(raw)
         if (ops.length < need) {
@@ -540,9 +721,11 @@ describe('FeatureCorpus', () => {
         }
         const other = null == pair ? undefined :
           ops.find((o) => o.entity !== pair.read.entity)
+        const signing = signingScheme(probe, raw.format)
         const lacking = [['#ITEM', pair?.item], ['#OTHER', other],
-          ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op]]
-          .find(([tok, op]) => null == op && new RegExp(tok + '\\b').test(JSON.stringify(raw)))
+          ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op],
+          ['#HMAC', signing]]
+          .find(([tok, have]) => null == have && new RegExp(tok + '\\b').test(JSON.stringify(raw)))
         if (null != lacking) {
           t.diagnostic(`skip "${raw.name}": needs ${lacking[0]}, which this SDK cannot drive`)
           continue
@@ -571,6 +754,9 @@ describe('FeatureCorpus', () => {
           tokens['#ALT'] = alt.op.key
           tokens['#ACCEPT'] = alt.accept
         }
+        if (null != signing) {
+          tokens['#HMAC'] = signing.name
+        }
 
         const kase = resolve(raw, tokens)
         ran++
@@ -584,12 +770,14 @@ describe('FeatureCorpus', () => {
 
           const sent = []
           const at = []
+          const got = []
           const sunk = []
-          const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk) }, sent, at)
+          const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk),
+            options: kase.options }, sent, at, got)
 
           // A case-level ctrl is one control object every step shares.
           for (const step of (kase.op || [])) {
-            const ref = byKey[step.op]
+            const ref = null == step.direct ? byKey[step.op] : DIRECT
             ok(null != ref, `${kase.name}: no operation ${step.op}`)
             for (const err of await runCalls(client, ref, step, step.ctrl || kase.ctrl || {})) {
               if (null == step.err) {
@@ -611,7 +799,7 @@ describe('FeatureCorpus', () => {
           }
 
           if (null != kase.sent) {
-            checkSent(sent, kase.sent, kase.name)
+            checkSent(sent, got, kase.sent, kase.name)
           }
           if (null != kase.sink) {
             subset(sunk, kase.sink, `${kase.name}: sink`)

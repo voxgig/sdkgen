@@ -5,11 +5,21 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Response.php';
 require_once __DIR__ . '/../core/Result.php';
+require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/Fetcher.php';
 
 class ProjectNameMakeRequest
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: mixed, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
+        // A PreRequest hook refuses the operation by placing its error here.
+        if (($ctx->out['request'] ?? null) instanceof ProjectNameError) {
+            return [null, $ctx->out['request']];
+        }
         if (isset($ctx->out['request'])) {
             return [$ctx->out['request'], null];
         }
@@ -33,7 +43,10 @@ class ProjectNameMakeRequest
         }
 
         if ($ctx->ctrl->explain) {
-            $ctx->ctrl->explain['fetchdef'] = $fetchdef;
+            // The transfer record can come to hold the bytes it read: never shown.
+            $shown = $fetchdef;
+            unset($shown['transfer'], $shown['reopen']);
+            $ctx->ctrl->explain['fetchdef'] = $shown;
         }
 
         // What the transport is handed, for the hooks after this step.
@@ -57,9 +70,20 @@ class ProjectNameMakeRequest
         } elseif ($fetched === null) {
             $response = new ProjectNameResponse(['err' => $ctx->make_error('request_no_response', 'response: undefined')]);
         } elseif (is_array($fetched)) {
+            ProjectNameTransfer::registerLocation($ctx, $url, $fetched);
             $response = new ProjectNameResponse($fetched);
         } else {
             $response->err = $ctx->make_error('request_invalid_response', 'response: invalid type');
+        }
+
+        // A source that failed while the transport read it says why; the
+        // transport's own report names only itself.
+        $failure = $spec->body instanceof ProjectNameBodyPlan ? $spec->body->failure : null;
+        if ($spec->body instanceof ProjectNameBodyPlan) {
+            $spec->body->release();
+        }
+        if (null !== $failure && null !== $response->err) {
+            $response->err = $failure;
         }
 
         $spec->step = 'postrequest';

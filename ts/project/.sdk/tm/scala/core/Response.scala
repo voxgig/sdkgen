@@ -12,6 +12,8 @@ class Response(resmap: JMap[String, Object]) {
   var headers: Object = null
   var jsonFunc: Supplier[Object] = null
   var body: Object = null
+  // A reader of the body, its headers readable before the first byte.
+  var stream: Object = null
   var err: RuntimeException = null
   // Set by a transport that could not read a non-blank body as JSON.
   var unreadable: Boolean = false
@@ -30,6 +32,11 @@ class Response(resmap: JMap[String, Object]) {
     }
 
     body = Struct.getprop(resmap, "body", null)
+
+    stream = Struct.getprop(resmap, "stream", null) match {
+      case null => if (body.isInstanceOf[java.io.InputStream]) body else null
+      case s => s
+    }
 
     Struct.getprop(resmap, "err") match {
       case e: RuntimeException => err = e

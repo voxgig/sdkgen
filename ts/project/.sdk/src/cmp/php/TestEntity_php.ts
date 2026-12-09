@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -127,8 +127,13 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const hasList = opReachable((entity.op as any)?.list, [])
 
   const basicflow: ModelEntityFlow | undefined =
-    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`, { required: false })
+  const fileflow: any =
+    getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
+  const dobasic = null != basicflow && true === basicflow.active
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
+  if (!dobasic && !dofile) {
     return
   }
 
@@ -160,16 +165,18 @@ const TestEntity = cmp(function TestEntity(props: any) {
                     "${v.name}" => $env["${ENVVAR.server[v.name]}"],`).join('')}
                 ],`
 
-  const idnames = buildIdNames(entity, basicflow)
+  const idnames = [...new Set([...(dobasic ? buildIdNames(entity, basicflow as any) : []),
+    ...(dofile ? buildIdNames(entity, fileflow) : [])])]
   const idnamesStr = idnames.map(n => `"${n}"`).join(', ')
 
-  const allSteps = Object.values(flowSteps(basicflow)) as any[]
+  const allSteps = (dobasic ? Object.values(flowSteps(basicflow as any)) : []) as any[]
   const updateData = Object.entries(Object.assign({}, ...allSteps
     .filter((s: any) => 'update' === s.o || 'patch' === s.o).map((s: any) => s.d || {})))
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
   const aliases = updateData.map(([k, v]: any) => [k, v])
 
-  const genCtx: GenCtx = { model, entity, flow: basicflow, PROJUPPER, accessor }
+  const genCtx: GenCtx = { model, entity, flow: basicflow as any, PROJUPPER, accessor }
+  const filetest = dofile ? fileFlowTest(model, entity, fileflow, accessor) : ''
 
   const strict = liveStrict(model, target.name)
   const entidEnv = ENVVAR.entid[entity.name]
@@ -186,12 +193,15 @@ require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\\Framework\\TestCase;
 use Voxgig\\Struct\\Struct as Vs;
-${hasList ? failHookClass(model, entity) : ''}
+${hasList && dobasic ? failHookClass(model, entity) : ''}
 class ${entity.Name}EntityTest extends TestCase
 {
 ${liveStrictNote(strict, '//', '    ')}
     private const LIVE_STRICT = ${strict};
+${dobasic ? '' : filetest + '}\n\n'}`)
 
+    if (dobasic) {
+      Content(`
     public function test_create_instance(): void
     {
         $testsdk = ${model.const.Name}SDK::test(null, null);
@@ -237,7 +247,7 @@ ${hasList ? `
             $this->assertCount(3, $got);
         }
     }
-${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}
+${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}${filetest}
     public function test_basic_flow(): void
     {
         $setup = ${entity.name}_basic_setup(null);
@@ -295,7 +305,7 @@ ${failureTests(model, entity, accessor)}${validateListTest(model, entity, access
 `)
     }
 
-    for (const { getOnly, plan, runs } of liveGates(entity, basicflow)) {
+    for (const { getOnly, plan, runs } of liveGates(entity, basicflow!)) {
       Content(`        if (!empty($setup["live"])${getOnly ? ` && getenv(${formatPhpValue(LIVE_GETONLY_ENV)}) === "TRUE"` : ''}) {
 ${liveExcludedLines(plan).map((line) =>
   '            fwrite(STDOUT, ' + formatPhpValue(line) + ' . "\\n");\n').join('')}`)
@@ -314,12 +324,13 @@ ${liveExcludedLines(plan).map((line) =>
       }
     }
 
-    flowBody(basicflow)
+    flowBody(basicflow!)
 
     Content(`    }
 }
 
 `)
+    }
 
     // Generate setup function
     Content(`function ${entity.name}_basic_setup($extra)
@@ -412,6 +423,151 @@ ${fixtureIdentity(entity)}
 `)
   })
 })
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote. Steps switched off are left
+// out, as in a basic flow. See TestEntity_ts.ts for the reference.
+function fileFlowTest(model: any, entity: any, flow: any, accessor: string): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const recid = `$record[${null == entity.id ? '"id"' : rid(entity)}]`
+  const content = (file: any) =>
+    `Runner::file_content("${file.content}", ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `$client->binary()->bytes(${content(file)})` : content(file)
+  const select = (file: any) => '' === (file.action ?? '') ? '' :
+    `'$action' => ${JSON.stringify(file.action)}, `
+  const phpStr = (v: string) => "'" + v.replace(/[\\']/g, '\\$&') + "'"
+  const handle = (file: any) => '' === (file.action ?? '') ? 'binary()' :
+    `binary(${JSON.stringify(file.action)})`
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const suffix = step.i?.suffix ?? ''
+    const match = '[' + Object.entries(step.m || {})
+      .filter(([k]) => !k.endsWith('$'))
+      .map(([k, v]) => `${JSON.stringify(k)} => ` + ('id' === k && created ? recid :
+        `($setup["idmap"][${JSON.stringify(v)}] ?? $setup["idmap"][${JSON.stringify(k)}] ?? null)`))
+      .join(', ') + ']'
+
+    lines.push(`
+        // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      const data = '$create' + suffix
+      lines.push(`        ${data} = Helpers::to_map(Vs::getprop(Vs::getpath($setup["data"], "new.${entity.name}"), ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')})) ?? [];`)
+      for (const [k, v] of Object.entries(step.m || {})) {
+        if (!k.endsWith('$')) lines.push(`        ${data}[${JSON.stringify(k)}] = $setup["idmap"][${JSON.stringify(v)}] ?? null;`)
+      }
+      for (const file of files) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`        ${data}[${phpStr(key)}] = ${source(file)};`)
+        if ('' !== (file.action ?? '')) lines.push(`        ${data}['$action'] = ${JSON.stringify(file.action)};`)
+      }
+      lines.push(`        $record = Helpers::to_map($client->${accessor}(null)->create(${data}, null)->data_get()) ?? [];
+        $this->assertNotNull(${recid} ?? null);
+        $moved += ${files.length};`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`        $at(${match})->remove(${match}, null);`)
+      continue
+    }
+
+    for (const file of files) {
+      const got = '$got' + suffix
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`        $at(${match})->${handle(file)}->put(${source(file)});`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`        if (!empty($setup["live"])) {
+            $at(${match})->${step.o}(array_merge(${match}, [${select(file)}'$body' => ${source(file)}]), null);
+        }`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`        $at(${match})->${step.o}(array_merge(${match}, [${select(file)}${phpStr(key)} => ${source(file)}]), null);`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`        if (empty($setup["live"])) {
+            $seed(${match}, ${JSON.stringify(file.action ?? '')});
+        }`)
+        }
+        lines.push(`        ${got} = $at(${match})->${handle(file)}->bytes();`)
+        lines.push(null == file.size ? `        $this->assertGreaterThan(0, strlen(${got}));` :
+          `        $this->assertSame(${content(file)}, ${got});
+        $this->assertSame(${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, hash("sha256", ${got}));`)
+      }
+      else {
+        lines.push(`        if (!empty($setup["live"])) {
+            ${got} = Helpers::to_map($at(${match})->load(array_merge(${match}, [${select(file)}]), null)->data_get())['$body'] ?? null;
+            ${null == file.size ? `$this->assertTrue(is_string(${got}) && '' !== ${got});` :
+          `$this->assertSame(${content(file)}, ${got});
+            $this->assertSame(${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, hash("sha256", (string)${got}));`}
+        }`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? `        if (!empty($setup["live"])) {
+            $moved++;
+        } else {
+            $offline++;
+        }` : '        $moved++;')
+    }
+  }
+
+  return `
+    public function test_file(): void
+    {
+        $setup = ${entity.name}_basic_setup(null);
+        $_live = !empty($setup["live"]);
+        foreach ([${ops.map((o) => JSON.stringify(o)).join(', ')}] as $_op) {
+            [$_shouldSkip, $_reason] = Runner::is_control_skipped("entityOp", "${entity.name}." . $_op, $_live ? "live" : "unit");
+            if ($_shouldSkip) {
+                $this->markTestSkipped($_reason ?? "skipped via sdk-test-control.json");
+                return;
+            }
+        }
+${writes ? `        if ($_live && getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) === "TRUE") {
+            $this->markTestSkipped("GET-only live run: the ${flow.name} flow writes");
+            return;
+        }
+` : ''}        $client = $setup["client"];
+        $record = [];
+        $moved = 0;
+        $offline = 0;
+
+        // Each step addresses its record afresh: a read of text replaces an entity's data.
+        $at = function (array $match) use ($client, &$record) {
+            $ent = $client->${accessor}(null);
+            $ent->data_set(array_merge($record, $match));
+            $ent->match_set($match);
+            return $ent;
+        };
+
+        // Offline, a read of content the flow did not write reads what the mock is seeded with.
+        $seed = function (array $match, string $slot) use ($client): void {
+            foreach ($client->features as $mock) {
+                if ("test" === $mock->get_name()) {
+                    $mock->seedSlots([${JSON.stringify(entity.name)} => [(string)$match["id"] =>
+                        ["" === $slot ? '$body' : $slot => Runner::file_content("bytes", 64, 0)]]]);
+                }
+            }
+        };
+${lines.join('\n')}
+
+        fwrite(STDOUT, "file: ${flow.name} moved {$moved} transfer(s), {$offline} left to a live run\\n");
+    }
+`
+}
 
 
 const generateCreate: OpGen = (ctx, step, index) => {

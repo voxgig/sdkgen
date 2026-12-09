@@ -24,6 +24,7 @@ const sdk = @import("sdk.zig");
 // (it imports only helpers and jsonparse), so this closes no cycle.
 const schema = @import("schema.zig");
 const binary = @import("binary.zig");
+const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
 
 const Value = h.Value;
@@ -35,6 +36,7 @@ const SdkResult = result_mod.SdkResult;
 const OutVal = types.OutVal;
 const Feature = types.Feature;
 const Fetcher = types.Fetcher;
+const ParamDef = types.ParamDef;
 const E = err.E;
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {
@@ -169,7 +171,7 @@ pub const Utility = struct {
         _ = self;
         return make_url_util(ctx);
     }
-    pub fn param(self: *Utility, ctx: *Context, paramdef: Value) Value {
+    pub fn param(self: *Utility, ctx: *Context, paramdef: ParamDef) Value {
         _ = self;
         return param_util(ctx, paramdef);
     }
@@ -647,6 +649,9 @@ pub fn make_error_util(ctx: *Context) E!Value {
     sdk_err.result = clean_util(ctx, result.to_value());
     sdk_err.spec = clean_util(ctx, spec_val);
     sdk_err.status = result.status;
+    sdk_err.timeout = the_err.timeout;
+    sdk_err.cause = clean_util(ctx, the_err.cause);
+    if (the_err.@"resume") |token| sdk_err.@"resume" = clean_token(ctx, token);
 
     c.err = sdk_err;
 
@@ -661,6 +666,21 @@ pub fn make_error_util(ctx: *Context) E!Value {
     }
 
     return ctx.fail_err(sdk_err);
+}
+
+fn clean_token(ctx: *Context, token: control_mod.ResumeToken) control_mod.ResumeToken {
+    const pairs = h.A().alloc(control_mod.MatchPair, token.match.len) catch unreachable;
+    for (token.match, 0..) |m, i| pairs[i] = .{ .key = clean_str_util(ctx, m.key), .value = clean_str_util(ctx, m.value) };
+    return .{
+        .entity = clean_str_util(ctx, token.entity),
+        .match = pairs,
+        .slot = clean_str_util(ctx, token.slot),
+        .part = clean_str_util(ctx, token.part),
+        .offset = token.offset,
+        .size = token.size,
+        .etag = clean_str_util(ctx, token.etag),
+        .sha256 = clean_str_util(ctx, token.sha256),
+    };
 }
 
 // ============================================================================
@@ -908,9 +928,13 @@ pub fn make_options_util(ctx: *Context) E!Value {
     var opts = h.clone(options);
 
     const config = ctx.config;
-    const cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {
+    var cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {
         .object => h.to_map(h.getp(config, "options")),
         else => h.omap(),
+    };
+    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
+        .string => |s| if (0 < s.len) s else "SDK",
+        else => "SDK",
     };
 
     // The secret registry exists BEFORE validation, fed from the raw input, so
@@ -926,6 +950,16 @@ pub fn make_options_util(ctx: *Context) E!Value {
     clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{"clean"}));
     for (clean_splitvalues(h.getp(cfgclean, "values"))) |raw| clean_add_cfg(cleancfg, raw);
     for (clean_splitvalues(h.getp(rawclean, "values"))) |raw| clean_add_cfg(cleancfg, raw);
+
+    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    const scheme = try auth_scheme(ctx, cleancfg, config, options, sdkname);
+    if (scheme) |sc| {
+        const scheme_auth = h.getp(sc, "auth");
+        if (scheme_auth == .object) {
+            cfgopts = h.clone(cfgopts);
+            h.setp(cfgopts, "auth", h.clone(scheme_auth));
+        }
+    }
 
     if (auth_suppressed) h.del_prop(opts, h.vstr("auth"));
 
@@ -991,10 +1025,6 @@ pub fn make_options_util(ctx: *Context) E!Value {
     const testmode =
         is_true(h.getpath(&.{ "test", "active" }, opts)) or
         is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
-    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
-        .string => |s| if (0 < s.len) s else "SDK",
-        else => "SDK",
-    };
 
     // A server named by the caller gives the base URL, unless the caller gave
     // one, and its own variables' defaults.
@@ -1135,14 +1165,13 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    // Refused without the credential the API's scheme needs, unless auth is
-    // off, the client is in test mode, or the secrets feature supplies it later.
-    if (!auth_suppressed and !testmode and
-        !is_true(h.getpath(&.{ "feature", "secrets", "active" }, opts)))
-    {
+    // Refused without the credential the scheme needs, unless auth is off,
+    // the client is in test mode, or the secrets feature supplies it later.
+    if (!auth_suppressed and !testmode and !h.secrets_active(opts)) {
         var missing: std.ArrayList(u8) = .empty;
         var count: usize = 0;
-        switch (h.getp(config, "credential")) {
+        const credential = if (scheme) |sc| h.getp(sc, "credential") else h.getp(config, "credential");
+        switch (if (credential == .array) credential else h.getp(config, "credential")) {
             .array => |l| {
                 for (l.data.items) |item| {
                     if (item != .string) continue;
@@ -1166,6 +1195,29 @@ pub fn make_options_util(ctx: *Context) E!Value {
                     "client that calls only endpoints needing no credential, pass .auth = null",
                 .{ sdkname, missing.items, plural },
             )));
+        }
+    }
+
+    if (scheme) |sc| {
+        if (!auth_suppressed) {
+            const authv = h.getp(opts, "auth");
+            if (authv == .object) h.setp(authv, "scheme", h.getp(sc, "name"));
+            const signs = switch (h.getp(sc, "kind")) {
+                .string => |k| std.mem.eql(u8, k, "hmac"),
+                else => false,
+            };
+            if (signs and !testmode and !is_true(h.getpath(&.{ "feature", "hmac", "active" }, opts))) {
+                const name = h.scalar_str(h.getp(sc, "name"));
+                const why: []const u8 = if (h.getp(h.getp(config, "feature"), "hmac") == .object)
+                    "is not active: set feature.hmac.active, or"
+                else
+                    "is not in this SDK:";
+                return ctx.fail("hmac_inactive", clean_string(clean_view(cleancfg), fmt(
+                    "{s}: the auth scheme '{s}' signs every request, and the hmac feature " ++
+                        "that signs {s} choose another scheme with auth.scheme",
+                    .{ sdkname, name, why },
+                )));
+            }
         }
     }
 
@@ -1218,9 +1270,14 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    h.setp(opts, "__derived__", h.jo(&.{
+    const derived = h.jo(&.{
         .{ "featureorder", feature_order },
-    }));
+        .{ "testmode", h.vbool(testmode) },
+    });
+    if (scheme) |sc| {
+        if (!auth_suppressed) h.setp(derived, "scheme", h.clone(sc));
+    }
+    h.setp(opts, "__derived__", derived);
 
     // Beside the options, not in them: options_map hands them to callers.
     ctx.cleancfg = cleancfg;
@@ -1229,6 +1286,101 @@ pub fn make_options_util(ctx: *Context) E!Value {
     clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{ "clean", "__derived__" }));
 
     return opts;
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkname: []const u8) E!?Value {
+    const schemes = h.getp(config, "schemes");
+    if (schemes != .array or 0 == schemes.array.data.items.len) return null;
+    const given_auth: ?Value = if (given == .object) given.object.get("auth") else null;
+    if (given_auth) |a| {
+        if (a == .null) return null;
+    }
+
+    var server: Value = h.vnull();
+    const servers = h.getp(config, "servers");
+    const given_server = h.getp(given, "server");
+    const given_base = h.getp(given, "base");
+    if (servers == .array) {
+        if (given_server == .string) {
+            for (servers.array.data.items) |sv| {
+                const sn = h.getp(sv, "name");
+                if (sn == .string and std.mem.eql(u8, sn.string, given_server.string)) {
+                    server = sv;
+                    break;
+                }
+            }
+        } else if (given_base != .string or 0 == given_base.string.len) {
+            if (0 < servers.array.data.items.len) server = servers.array.data.items[0];
+        }
+    }
+
+    const asked = h.getpath(&.{ "auth", "scheme" }, given);
+    const named = h.getp(server, "scheme");
+    const name: []const u8 = if (asked == .string and 0 < asked.string.len)
+        asked.string
+    else if (named == .string)
+        named.string
+    else
+        "";
+    if (0 == name.len) return schemes.array.data.items[0];
+
+    // A declared name, else a kind exactly one scheme has.
+    var found: ?Value = null;
+    var kinded: std.ArrayList(Value) = .empty;
+    var names: std.ArrayList(u8) = .empty;
+    for (schemes.array.data.items) |sc| {
+        const sn = h.getp(sc, "name");
+        const kind = h.getp(sc, "kind");
+        if (null == found and sn == .string and std.mem.eql(u8, sn.string, name)) found = sc;
+        if (kind == .string and std.mem.eql(u8, kind.string, name)) kinded.append(h.A(), sc) catch {};
+        if (sn == .string and 0 < sn.string.len) {
+            if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
+            names.appendSlice(h.A(), sn.string) catch {};
+        }
+    }
+    if (null == found and 1 == kinded.items.len) found = kinded.items[0];
+    if (null == found and 1 < kinded.items.len) {
+        var choices: std.ArrayList(u8) = .empty;
+        for (kinded.items) |sc| {
+            if (0 < choices.items.len) choices.appendSlice(h.A(), ", ") catch {};
+            choices.appendSlice(h.A(), h.scalar_str(h.getp(sc, "name"))) catch {};
+        }
+        return ctx.fail("scheme_ambiguous", clean_string(clean_view(cleancfg), fmt(
+            "{s}: the API declares {d} '{s}' schemes: name one of {s}",
+            .{ sdkname, kinded.items.len, name, choices.items },
+        )));
+    }
+    const sc = found orelse {
+        const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
+        return ctx.fail("scheme_unknown", clean_string(clean_view(cleancfg), fmt(
+            "{s}: no auth scheme is named '{s}': the API declares {s}",
+            .{ sdkname, name, declared },
+        )));
+    };
+
+    // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+    const placed = scheme_where(h.getp(sc, "auth"));
+    const primary = scheme_where(h.getpath(&.{ "options", "auth" }, config));
+    const signs = switch (h.getp(sc, "kind")) {
+        .string => |k| std.mem.eql(u8, k, "hmac"),
+        else => false,
+    };
+    if (!signs and !std.mem.eql(u8, placed, primary)) {
+        return ctx.fail("scheme_placement", clean_string(clean_view(cleancfg), fmt(
+            "{s}: the auth scheme '{s}' sends its credential in the {s}, " ++
+                "and this client places one in the {s}",
+            .{ sdkname, name, placed, primary },
+        )));
+    }
+
+    return sc;
+}
+
+fn scheme_where(auth: Value) []const u8 {
+    const in = h.getp(auth, "in");
+    return if (in == .string and 0 < in.string.len) in.string else "header";
 }
 
 // ============================================================================
@@ -1672,6 +1824,49 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     h.setp(fetchdef, "headers", spec.headers);
     if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
 
+    // The context's transfer record, named so a transport can tell a file
+    // transfer from a record request.
+    if (ctx.transfer()) |t| {
+        h.setp(fetchdef, "transfer", h.jo(&.{ .{ "slot", h.vstr(t.slot) }, .{ "direction", h.vstr(t.direction) } }));
+        // A file read in core asks for the bytes as stored; the feature asks for itself.
+        const sent = h.getp(fetchdef, "headers");
+        if (std.mem.eql(u8, t.direction, "read") and t.receive == null and sent == .object) {
+            while (true) {
+                var kit = sent.object.iterator();
+                const named: ?[]const u8 = while (kit.next()) |kv| {
+                    if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "accept-encoding")) break kv.key_ptr.*;
+                } else null;
+                _ = sent.object.fetchOrderedRemove(named orelse break);
+            }
+            h.setp(sent, "accept-encoding", h.vstr("identity"));
+        }
+    }
+
+    // A body that streams goes to the transport as a reader: `body` is a
+    // function answering the next chunk ("" at the end), and `reopen` one
+    // answering a fresh body, present only when every source can be read again.
+    if (ctx.plan) |plan| {
+        if (plan.spent()) {
+            return ctx.fail("binary_source_spent", "A stream source is read once, and this one has been: build a new one to send it again.");
+        }
+        while (true) {
+            var kit = spec.headers.object.iterator();
+            const named: ?[]const u8 = while (kit.next()) |kv| {
+                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "content-length")) break kv.key_ptr.*;
+            } else null;
+            _ = spec.headers.object.fetchOrderedRemove(named orelse break);
+        }
+        if (plan.size()) |n| h.setp(spec.headers, "content-length", h.vstr(fmt("{d}", .{n})));
+        h.setp(fetchdef, "headers", spec.headers);
+        h.setp(fetchdef, "body", planBody(ctx, plan));
+        if (plan.replayable()) {
+            const again = h.A().create(PlanOpen) catch unreachable;
+            again.* = .{ .ctx = ctx, .plan = plan };
+            h.setp(fetchdef, "reopen", h.callable(@ptrCast(again), PlanOpen.call));
+        }
+        return fetchdef;
+    }
+
     // A map or a list is JSON, and so is a scalar on a point that declares a
     // JSON body. Anything else goes as given.
     const body = spec.body;
@@ -1691,6 +1886,35 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     return fetchdef;
 }
 
+const PlanChunks = struct {
+    reader: binary.Reader,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *PlanChunks = @ptrCast(@alignCast(p));
+        const buf = h.A().alloc(u8, 65536) catch return h.vnull();
+        return switch (self.reader.read(buf)) {
+            .n => |n| h.vstr(buf[0..n]),
+            .err => h.vnull(),
+        };
+    }
+};
+
+const PlanOpen = struct {
+    ctx: *Context,
+    plan: *binary.BodyPlan,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *PlanOpen = @ptrCast(@alignCast(p));
+        return planBody(self.ctx, self.plan);
+    }
+};
+
+// One attempt's body as the transport reads it: the next chunk per call, an
+// empty one at the end, null on a source's failure (the plan records it).
+fn planBody(ctx: *Context, plan: *binary.BodyPlan) Value {
+    const c = h.A().create(PlanChunks) catch unreachable;
+    c.* = .{ .reader = plan.open(ctx.transfer()) };
+    return h.callable(@ptrCast(c), PlanChunks.call);
+}
+
 // ============================================================================
 // make_request / make_response / make_result
 // ============================================================================
@@ -1699,6 +1923,8 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     if (ctx.out_get("request")) |ov| {
         switch (ov) {
             .response => |resp| return resp,
+            // A PreRequest hook (the binary feature's switches) refuses here.
+            .err => |e| return ctx.fail_err(e),
             else => {},
         }
     }
@@ -1715,8 +1941,20 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         return response;
     };
 
+    // A copy without the transfer: what it later holds is never shown.
     const c = ctx.ctrl;
-    if (c.has_explain()) h.setp(c.explain, "fetchdef", fetchdef);
+    if (c.has_explain()) {
+        const shown = h.omap();
+        if (fetchdef == .object) {
+            var it = fetchdef.object.iterator();
+            while (it.next()) |kv| {
+                if (!std.mem.eql(u8, kv.key_ptr.*, "transfer") and !std.mem.eql(u8, kv.key_ptr.*, "reopen")) {
+                    h.setp(shown, kv.key_ptr.*, kv.value_ptr.*);
+                }
+            }
+        }
+        h.setp(c.explain, "fetchdef", shown);
+    }
 
     // What the transport is handed, for the hooks after this step.
     ctx.out_set("fetchdef", .{ .val = fetchdef });
@@ -1729,7 +1967,10 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     var out_resp: *Response = response;
     if (fetched) |fv| {
         switch (fv) {
-            .object => out_resp = Response.make(fv),
+            .object => {
+                transfer_mod.registerLocation(ctx, url, h.getp(fv, "headers"));
+                out_resp = Response.make(fv);
+            },
             .null => {
                 const r = Response.make(h.omap());
                 r.err = ctx.make_error("request_no_response", "response: undefined");
@@ -1748,9 +1989,35 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         out_resp = response;
     }
 
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    if (ctx.plan) |plan| {
+        if (plan.failure) |f| {
+            if (out_resp.err != null) out_resp.err = f;
+        }
+        plan.release();
+    }
+    boundErrorBody(ctx, out_resp);
+
     spec.step = "postrequest";
     ctx.response = out_resp;
     return out_resp;
+}
+
+// A failed answer to a file transfer is read to a small bound for the
+// error's preview; the rest of its body is let go.
+fn boundErrorBody(ctx: *Context, r: *Response) void {
+    if (ctx.transfer() == null or r.status < 400 or r.stream != .function) return;
+    var out: std.ArrayList(u8) = .empty;
+    while (out.items.len < transfer_mod.ERROR_BODY_MAX) {
+        const chunk = h.call_vfn(r.stream, h.vnull());
+        if (chunk != .string or 0 == chunk.string.len) break;
+        const room = transfer_mod.ERROR_BODY_MAX - out.items.len;
+        out.appendSlice(h.A(), chunk.string[0..@min(room, chunk.string.len)]) catch {};
+    }
+    if (r.cancel == .function) _ = h.call_vfn(r.cancel, h.vnull());
+    r.stream = h.vnull();
+    r.body = h.vstr(out.items);
 }
 
 pub fn make_response_util(ctx: *Context) E!*Response {
@@ -1831,16 +2098,8 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
 // param / prepare_* / result_* / transform_*
 // ============================================================================
 
-pub fn param_util(ctx: *Context, paramdef: Value) Value {
-    const pt = h.typify(paramdef);
-
-    const key: []const u8 = if (0 != ((@as(i64, vs.T_string)) & pt))
-        (switch (paramdef) {
-            .string => |s| s,
-            else => "",
-        })
-    else
-        (h.get_str(paramdef, "name") orelse "");
+pub fn param_util(ctx: *Context, paramdef: ParamDef) Value {
+    const key = paramdef.name;
 
     const akey = param_alias(ctx.point, key);
     if (akey.len != 0 and h.is_noval(h.getp(ctx.reqmatch, key)) and h.is_noval(h.getp(ctx.mtch, key))) {
@@ -2170,7 +2429,14 @@ fn lifted_raw_body(ctx: *Context) Value {
     var out: Value = h.vnull();
     for (ctx.sources orelse &.{}) |l| {
         if (!std.mem.eql(u8, l.name, RAW_BODY)) continue;
-        if (l.source) |src| return h.vstr(src.data);
+        if (l.source) |src| {
+            if (!src.streams()) return h.vstr(src.data);
+            const parts = h.A().alloc(binary.PlanPart, 1) catch unreachable;
+            parts[0] = .{ .source = src };
+            const plan = binary.BodyPlan.make(parts, src.ty);
+            ctx.plan = plan;
+            return plan.to_value();
+        }
         out = l.data;
     }
     return out;
@@ -2195,6 +2461,7 @@ fn encode_body(ctx: *Context, kind: []const u8, data: Value) E!Value {
             h.setp(headers, "content-type", h.vstr(encoded.ty));
         }
     }
+    if (encoded.plan) |plan| ctx.plan = plan;
     return encoded.body;
 }
 
@@ -2351,15 +2618,11 @@ pub fn prepare_params_util(ctx: *Context) Value {
 
     const out = h.omap();
     if (params == .array) {
-        for (params.array.data.items) |pd| {
+        for (params.array.data.items) |pv| {
+            if (pv != .object) continue;
+            const pd = ParamDef.from_value(pv);
             const val = param_util(ctx, pd);
-            if (!h.is_noval(val)) {
-                if (pd == .object) {
-                    if (h.get_str(pd, "name")) |name| {
-                        if (name.len != 0) h.setp(out, name, val);
-                    }
-                }
-            }
+            if (!h.is_noval(val) and pd.name.len != 0) h.setp(out, pd.name, val);
         }
     }
     return out;
@@ -2658,6 +2921,27 @@ pub fn graphql_errors_util(ctx: *Context) bool {
 // the generated function is the whole of the binding change.
 pub const prepare_auth_util = @import("prepare_auth.zig").prepare_auth_util;
 
+// A 401 or 403 to a request the auth step marked as sent without a
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
+fn credential_hint(ctx: *Context, status: i64) []const u8 {
+    const mark = ctx.out_val("credential");
+    const needs = h.getp(mark, "needs");
+    const count: usize = if (needs == .array) needs.array.data.items.len else 0;
+    const sent = h.getp(mark, "sent");
+    if ((status != 401 and status != 403) or !(sent == .bool and !sent.bool) or count == 0) return "";
+    const off = h.getp(mark, "off");
+    if (off == .bool and off.bool) return ": auth is switched off for this client";
+    const unset = h.getp(mark, "unset");
+    const left: usize = if (unset == .array) unset.array.data.items.len else 0;
+    if (left == 0) return "";
+    var named: []const u8 = "";
+    for (unset.array.data.items, 0..) |name, i| {
+        named = if (i == 0) h.stringify(name) else fmt("{s} and {s}", .{ named, h.stringify(name) });
+    }
+    return fmt(": the {s} {s} not set", .{ named, if (left > 1) "options are" else "option is" });
+}
+
 pub fn result_basic_util(ctx: *Context) ?*SdkResult {
     const response = ctx.response;
     const result = ctx.result;
@@ -2669,7 +2953,7 @@ pub fn result_basic_util(ctx: *Context) ?*SdkResult {
         res.status_text = resp.status_text;
 
         if (res.status >= 400) {
-            const msg = fmt("request: {d}: {s}", .{ res.status, res.status_text });
+            const msg = fmt("request: {d}: {s}{s}", .{ res.status, res.status_text, credential_hint(ctx, res.status) });
             if (res.err) |prev| {
                 res.err = ctx.make_error("request_status", fmt("{s}: {s}", .{ prev.msg, msg }));
             } else {
@@ -3078,14 +3362,87 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
     }
 
     if (sys_fetch == .function) {
-        const out = h.call_vfn(sys_fetch, h.ja(&.{ h.vstr(fullurl), fetchdef }));
-        if (h.get_str(out, "__err__")) |msg| {
-            return ctx.fail("fetch_system", msg);
-        }
-        return out;
+        if (!transfer_mod.governed(ctx)) return sendOnce(ctx, sys_fetch, fullurl, fetchdef);
+        return suppliedHops(ctx, sys_fetch, fullurl, fetchdef);
     }
 
     return ctx.fail("fetch_invalid", "system.fetch is not a valid function");
+}
+
+fn sendOnce(ctx: *Context, fetch: Value, url: []const u8, def: Value) E!Value {
+    const out = if (ctx.transfer()) |t| transfer_mod.timedFetch(ctx, t, fetch, url, def) else h.call_vfn(fetch, h.ja(&.{ h.vstr(url), def }));
+    if (h.get_str(out, "__lapse__") != null) {
+        return ctx.fail_err(ctx.transfer().?.lapse.?);
+    }
+    if (h.get_str(out, "__err__")) |msg| {
+        return ctx.fail("fetch_system", msg);
+    }
+    return out;
+}
+
+// This target ships no transport, so the hop rule runs around the supplied
+// fetch: it is asked not to follow, a 3xx it returns is decided here, and an
+// answer that shows it followed a redirect itself is refused. A fetch whose
+// answer says nothing of the URL it reached is judged by the hop rule alone.
+fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Value) E!Value {
+    var url = fullurl;
+    var def = h.clone(fetchdef);
+    h.setp(def, "redirect", h.vstr("manual"));
+    var hops: usize = 0;
+    while (true) {
+        const out = try sendOnce(ctx, fetch, url, def);
+        const status: i64 = if (h.getp(out, "status") == .null) 0 else h.to_int(h.getp(out, "status"));
+        const ask: transfer_mod.HopAsk = .{
+            .url = url,
+            .method = h.get_str(def, "method") orelse "GET",
+            .status = status,
+            .location = transfer_mod.header(h.getp(out, "headers"), "location"),
+            .hops = hops,
+            .body = h.getp(def, "body") != .null,
+            .replayable = if (ctx.plan) |p| p.replayable() else true,
+            .redirected = h.get_bool(out, "redirected") orelse false,
+            .final_url = h.get_str(out, "url") orelse "",
+        };
+        switch (transfer_mod.nextHop(ctx, ask)) {
+            .answer => return out,
+            .refuse => |why| {
+                transfer_mod.cancelBody(out);
+                return ctx.fail_err(transfer_mod.redirectRefused(status, why));
+            },
+            .follow => |f| {
+                transfer_mod.cancelBody(out);
+                const headers = h.omap();
+                const given = h.getp(def, "headers");
+                if (given == .object) {
+                    var it = given.object.iterator();
+                    while (it.next()) |kv| {
+                        const name = kv.key_ptr.*;
+                        const drop = (f.toget and std.ascii.startsWithIgnoreCase(name, "content-")) or
+                            (f.cross and transfer_mod.isCredential(ctx, name));
+                        if (!drop) h.setp(headers, name, kv.value_ptr.*);
+                    }
+                }
+                const nextdef = h.clone(def);
+                h.setp(nextdef, "method", h.vstr(f.method));
+                h.setp(nextdef, "headers", headers);
+                if (f.toget) {
+                    _ = nextdef.object.fetchOrderedRemove("body");
+                    _ = nextdef.object.fetchOrderedRemove("reopen");
+                } else if (h.getp(def, "reopen") == .function) {
+                    h.setp(nextdef, "body", h.call_vfn(h.getp(def, "reopen"), h.vnull()));
+                }
+                if (getonly_refusal(f.next, nextdef)) |msg| return ctx.fail("fetch_getonly_block", msg);
+                url = f.next;
+                def = nextdef;
+                // A signature covers one request, so a same-origin hop is
+                // signed afresh; a cross-origin hop has lost it with the
+                // credentials.
+                const signer: ?types.Fetcher = if (ctx.client) |client| client.hopSigner else null;
+                if (!f.cross and signer != null) def = try signer.?.invoke(ctx, url, def);
+                hops += 1;
+            },
+        }
+    }
 }
 
 // A GET-only live run refuses any other method before it is sent. The error

@@ -27,11 +27,15 @@ pub fn form_escape(out: *std.ArrayList(u8), bytes: []const u8) void {
     }
 }
 
-// A source here is bytes alone: zig has no Blob or stream to refuse.
+// A stream or a file source cannot be form-encoded without reading it whole.
 pub fn encode_form(ctx: *Context, data: Value, lifted: []const binary.Lifted) err.E!binary.Encoded {
     const body = h.getp(ctx.point, "body");
     var out: std.ArrayList(u8) = .empty;
     for (binary.body_items(body, data, lifted), 0..) |item, i| {
+        if (item.value == .source and item.value.source.streams()) {
+            return ctx.fail("binary_source_refused", std.fmt.allocPrint(h.A(), "The form field \"{s}\" holds a " ++
+                "Blob or a stream, which a form body cannot carry: pass its bytes.", .{item.name}) catch "");
+        }
         if (0 < i) out.append(h.A(), '&') catch {};
         form_escape(&out, item.name);
         out.append(h.A(), '=') catch {};

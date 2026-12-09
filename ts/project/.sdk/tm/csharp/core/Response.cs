@@ -13,6 +13,8 @@ public class Response
     public object? Headers;
     public Func<object?>? JsonFunc;
     public object? Body;
+    // A reader of the body, its headers readable before the first byte.
+    public System.IO.Stream? Stream;
     public Exception? Err;
 
     // Set by a transport that could not read a non-blank body as JSON.
@@ -43,6 +45,7 @@ public class Response
         }
 
         Body = StructUtils.GetProp(resmap, "body");
+        Stream = StructUtils.GetProp(resmap, "stream") as System.IO.Stream ?? Body as System.IO.Stream;
 
         if (StructUtils.GetProp(resmap, "err") is Exception er)
         {

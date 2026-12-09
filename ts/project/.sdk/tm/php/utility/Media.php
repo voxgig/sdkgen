@@ -11,6 +11,10 @@ class ProjectNameMedia
     // be a declared argument name.
     public const RAW_BODY = '$body';
 
+    /**
+     * @param mixed $media
+     * @return bool
+     */
     public static function isJsonMedia(mixed $media): bool
     {
         $m = strtolower(trim(explode(';', is_string($media) ? $media : '')[0]));
@@ -18,6 +22,10 @@ class ProjectNameMedia
     }
 
     // Text is no declared type, text/*, or a structured text format.
+    /**
+     * @param mixed $type
+     * @return bool
+     */
     public static function isTextMedia(mixed $type): bool
     {
         $media = strtolower(trim(explode(';', is_string($type) ? $type : '', 2)[0]));
@@ -26,6 +34,11 @@ class ProjectNameMedia
     }
 
     // A response whose body is bytes: by the model, or by the type it declares.
+    /**
+     * @param array<string, mixed>|null $point
+     * @param mixed $type
+     * @return bool
+     */
     public static function isBinaryResponse(mixed $point, mixed $type): bool
     {
         $res = is_array($point) ? ($point['response'] ?? null) : null;
@@ -33,6 +46,11 @@ class ProjectNameMedia
     }
 
     // A header's value, from a map in any spelling.
+    /**
+     * @param mixed $headers
+     * @param string $name
+     * @return string
+     */
     public static function headerValue(mixed $headers, string $name): string
     {
         if (!is_array($headers)) {
@@ -49,6 +67,10 @@ class ProjectNameMedia
     // The declared JSON type alone, else every declared type in the model's
     // order; null when no success response declares a body.
     // Every response type a point declares, in model order.
+    /**
+     * @param array<string, mixed>|null $point
+     * @return list<string>
+     */
     public static function declaredMedia(mixed $point): array
     {
         $res = \Voxgig\Struct\Struct::getprop($point, 'response');
@@ -65,6 +87,11 @@ class ProjectNameMedia
     }
 
     // The declared type a call names with ctrl.accept, in its declared spelling.
+    /**
+     * @param array<string, mixed>|null $point
+     * @param string $accept
+     * @return ?string
+     */
     public static function chosenMedia(mixed $point, string $accept): ?string
     {
         $want = strtolower(trim($accept));
@@ -76,6 +103,10 @@ class ProjectNameMedia
         return null;
     }
 
+    /**
+     * @param array<string, mixed>|null $point
+     * @return ?string
+     */
     public static function acceptOf(mixed $point): ?string
     {
         $res = \Voxgig\Struct\Struct::getprop($point, 'response');
@@ -97,11 +128,19 @@ class ProjectNameMedia
         return implode(', ', $types);
     }
 
+    /**
+     * @param array<string, mixed>|null $point
+     * @return bool
+     */
     public static function isRawRequest(mixed $point): bool
     {
         return 'raw' === \Voxgig\Struct\Struct::getprop(\Voxgig\Struct\Struct::getprop($point, 'body'), 'kind');
     }
 
+    /**
+     * @param array<string, mixed>|null $point
+     * @return bool
+     */
     public static function isJsonRequest(mixed $point): bool
     {
         return 'json' === \Voxgig\Struct\Struct::getprop(\Voxgig\Struct\Struct::getprop($point, 'body'), 'kind');
@@ -109,6 +148,11 @@ class ProjectNameMedia
 
     // A stream goes as given. An array or an object is JSON, and so is a
     // scalar on a point that declares a JSON body.
+    /**
+     * @param array<string, mixed>|null $point
+     * @param mixed $body
+     * @return mixed
+     */
     public static function requestBody(mixed $point, mixed $body): mixed
     {
         if (is_resource($body)) {
@@ -132,6 +176,11 @@ class ProjectNameMedia
 
     // A caller's accept wins. A declared request type replaces each JSON
     // content-type, the SDK default, and leaves any other the caller set.
+    /**
+     * @param array<string, mixed>|null $point
+     * @param array<string, mixed> $headers
+     * @return array<string, mixed>
+     */
     public static function headers(mixed $point, array $headers): array
     {
         $accept = self::acceptOf($point);

@@ -1,9 +1,13 @@
 package sdktest
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"regexp"
@@ -14,6 +18,7 @@ import (
 	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 	feat "GOMODULE/feature"
 )
 
@@ -1864,6 +1869,165 @@ func TestFeatureProxy(t *testing.T) {
 	})
 }
 
+// --- faults inside a body ------------------------------------------------------
+
+// A body in chunks, as a transport that streams gives it.
+type fhChunks struct{ parts [][]byte }
+
+func (c *fhChunks) Read(p []byte) (int, error) {
+	if 0 == len(c.parts) {
+		return 0, io.EOF
+	}
+	n := copy(p, c.parts[0])
+	c.parts[0] = c.parts[0][n:]
+	if 0 == len(c.parts[0]) {
+		c.parts = c.parts[1:]
+	}
+	return n, nil
+}
+
+func fhBodyAnswer(status int, body bool) map[string]any {
+	out := map[string]any{"status": status, "statusText": "OK", "headers": map[string]any{}}
+	if body {
+		out["stream"] = &fhChunks{parts: [][]byte{[]byte("abcde"), []byte("fghij")}}
+	}
+	return out
+}
+
+func fhReadAnswer(res any) (string, error) {
+	got := []byte{}
+	stream, _ := res.(map[string]any)["stream"].(io.Reader)
+	if nil == stream {
+		stream, _ = res.(map[string]any)["body"].(io.Reader)
+	}
+	if nil == stream {
+		return "", nil
+	}
+	buf := make([]byte, 3)
+	for {
+		n, err := stream.Read(buf)
+		got = append(got, buf[:n]...)
+		if io.EOF == err {
+			return string(got), nil
+		}
+		if nil != err {
+			return string(got), err
+		}
+	}
+}
+
+// The wrappers that carry the faults: netsim's, and the one function the
+// test feature's net block wraps its transport with.
+func fhFaultWrappers(opts map[string]any, inner sdk.FetcherFunc) map[string]sdk.FetcherFunc {
+	ctx := &core.Context{Utility: &core.Utility{Fetcher: inner}}
+	nf := feat.NewNetsimFeature()
+	options := map[string]any{"active": true}
+	for k, v := range opts {
+		options[k] = v
+	}
+	nf.Init(ctx, options)
+	body, _ := opts["body"].(map[string]any)
+	faults := core.BodyFaults(body, func(ms int) error {
+		if fn, ok := opts["sleep"].(func(int)); ok {
+			fn(ms)
+		}
+		return nil
+	})
+	return map[string]sdk.FetcherFunc{
+		"netsim": ctx.Utility.Fetcher,
+		"test": func(c *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+			res, err := inner(c, url, fetchdef)
+			return faults(c, res, fetchdef), err
+		},
+	}
+}
+
+func TestFeatureBodyFaults(t *testing.T) {
+	moving := map[string]any{"transfer": &core.Transfer{Direction: "read"}}
+	ok := func(c *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+		return fhBodyAnswer(200, true), nil
+	}
+	ectx := &core.Context{}
+	for _, via := range []string{"netsim", "test"} {
+		t.Run(via+": a cut ends the body with an error after N bytes, K times", func(t *testing.T) {
+			f := fhFaultWrappers(map[string]any{"body": map[string]any{
+				"cut": map[string]any{"after": 4, "times": 1}}}, ok)[via]
+			first, _ := f(ectx, "u", moving)
+			if 200 != first.(map[string]any)["status"] {
+				t.Fatalf("status %v", first.(map[string]any)["status"])
+			}
+			got, err := fhReadAnswer(first)
+			if "abcd" != got || "netsim_cut" != fhErrCode(err) {
+				t.Fatalf("got %q, %v", got, err)
+			}
+			second, _ := f(ectx, "u", moving)
+			if got, err := fhReadAnswer(second); "abcdefghij" != got || nil != err {
+				t.Fatalf("second: %q, %v", got, err)
+			}
+		})
+		t.Run(via+": corrupt flips the byte at an offset", func(t *testing.T) {
+			f := fhFaultWrappers(map[string]any{"body": map[string]any{
+				"corrupt": map[string]any{"at": 6, "times": 2}}}, ok)[via]
+			flipped := "abcdef" + string([]byte{'g' ^ 0xff}) + "hij"
+			for i := 0; i < 3; i++ {
+				res, _ := f(ectx, "u", moving)
+				got, err := fhReadAnswer(res)
+				want := flipped
+				if 2 == i {
+					want = "abcdefghij"
+				}
+				if want != got || nil != err {
+					t.Fatalf("answer %d: %q, %v", i, got, err)
+				}
+			}
+		})
+		t.Run(via+": a stall waits through the injected sleep", func(t *testing.T) {
+			slept := []int{}
+			f := fhFaultWrappers(map[string]any{
+				"sleep": func(ms int) { slept = append(slept, ms) },
+				"body":  map[string]any{"stall": map[string]any{"after": 3, "ms": 250}}}, ok)[via]
+			res, _ := f(ectx, "u", moving)
+			if got, err := fhReadAnswer(res); "abcdefghij" != got || nil != err {
+				t.Fatalf("got %q, %v", got, err)
+			}
+			if !reflect.DeepEqual([]int{250}, slept) {
+				t.Fatalf("slept %v", slept)
+			}
+		})
+		t.Run(via+": a failed answer, one with no body, and a record request are untouched", func(t *testing.T) {
+			for _, c := range []struct {
+				status   int
+				body     bool
+				fetchdef map[string]any
+				want     string
+			}{{404, true, moving, "abcdefghij"}, {200, false, moving, ""}, {200, true, map[string]any{}, "abcdefghij"}} {
+				st, bd := c.status, c.body
+				f := fhFaultWrappers(map[string]any{"body": map[string]any{
+					"cut": map[string]any{"after": 1}}}, func(*sdk.Context, string, map[string]any) (any, error) {
+					return fhBodyAnswer(st, bd), nil
+				})[via]
+				res, _ := f(ectx, "u", c.fetchdef)
+				if got, err := fhReadAnswer(res); c.want != got || nil != err {
+					t.Fatalf("%d %v: %q, %v", c.status, c.body, got, err)
+				}
+				// The count is left as it was: the next transfer takes the fault.
+				res, _ = f(ectx, "u", moving)
+				if _, err := fhReadAnswer(res); c.body && 200 == c.status && "netsim_cut" != fhErrCode(err) {
+					t.Fatalf("the fault was spent on an answer it does not touch: %v", err)
+				}
+			}
+		})
+		t.Run(via+": a negative times counts as one", func(t *testing.T) {
+			f := fhFaultWrappers(map[string]any{"body": map[string]any{
+				"cut": map[string]any{"after": 2, "times": -1}}}, ok)[via]
+			res, _ := f(ectx, "u", moving)
+			if got, err := fhReadAnswer(res); "ab" != got || "netsim_cut" != fhErrCode(err) {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
+	}
+}
+
 // --- composition ----------------------------------------------------------------
 
 func TestFeatureComposition(t *testing.T) {
@@ -1883,6 +2047,395 @@ func TestFeatureComposition(t *testing.T) {
 		}
 		if nf.Calls != 1 {
 			t.Errorf("expected 1 simulated call, got %d", nf.Calls)
+		}
+	})
+}
+
+// --- file transfers ---------------------------------------------------------
+
+// A body read whole by the transport, as a server would.
+func fhSent(fetchdef map[string]any) string {
+	switch body := fetchdef["body"].(type) {
+	case io.Reader:
+		all, _ := io.ReadAll(body)
+		return string(all)
+	case []byte:
+		return string(body)
+	case string:
+		return body
+	}
+	return ""
+}
+
+func fhStatuses(statuses ...int) (*fhRecorder, *[]string) {
+	sent := []string{}
+	return &fhRecorder{reply: func(n int, fetchdef map[string]any) (any, error) {
+		sent = append(sent, fhSent(fetchdef))
+		status := statuses[len(statuses)-1]
+		if n <= len(statuses) {
+			status = statuses[n-1]
+		}
+		return fhResponse(status, map[string]any{}, nil), nil
+	}}, &sent
+}
+
+func TestFeatureRetryStream(t *testing.T) {
+	fhSkipWithout(t, "retry")
+	retry := func() fhFeature {
+		return fhF(feat.NewRetryFeature(), map[string]any{"retries": 3, "minDelay": 0, "jitter": false,
+			"sleep": func(int) {}})
+	}
+	reopener := func(count *int) func() io.Reader {
+		return func() io.Reader {
+			*count++
+			return strings.NewReader("STREAM")
+		}
+	}
+
+	t.Run("D1-a-stream-with-reopen-is-sent-again-from-a-fresh-body", func(t *testing.T) {
+		rec, sent := fhStatuses(503, 503, 200)
+		reopened := 0
+		first := strings.NewReader("STREAM")
+		h := fhMake(rec.fetch, retry())
+		res := h.op(fhOpSpec{op: "update", method: "PUT", body: first,
+			fetchdef: map[string]any{"reopen": reopener(&reopened)}})
+		if !res.ok || 2 != reopened || 3 != len(rec.calls) {
+			t.Fatalf("ok %v, reopened %d, calls %d: %v", res.ok, reopened, len(rec.calls), res.err)
+		}
+		if "STREAM,STREAM,STREAM" != strings.Join(*sent, ",") {
+			t.Fatalf("bodies sent %v", *sent)
+		}
+		if rec.fetchdef(0)["body"] == rec.fetchdef(1)["body"] || rec.fetchdef(1)["body"] == rec.fetchdef(2)["body"] {
+			t.Fatal("a stream was sent twice")
+		}
+	})
+
+	t.Run("D2-a-stream-with-no-reopen-is-spent", func(t *testing.T) {
+		rec, _ := fhStatuses(503)
+		h := fhMake(rec.fetch, retry())
+		res := h.op(fhOpSpec{op: "update", method: "PUT", body: strings.NewReader("STREAM")})
+		if 1 != len(rec.calls) || "binary_source_spent" != fhErrCode(res.err) {
+			t.Fatalf("calls %d: %v", len(rec.calls), res.err)
+		}
+		msg := res.err.Error()
+		if !strings.Contains(msg, "status 503") || !strings.Contains(msg, "cannot be sent again") {
+			t.Fatal(msg)
+		}
+		var status interface{ Status() int }
+		if !errors.As(res.err.(*sdk.ProjectNameError).Cause, &status) || 503 != status.Status() {
+			t.Fatalf("the cause is not the 503: %v", res.err.(*sdk.ProjectNameError).Cause)
+		}
+		if strings.Contains(fmt.Sprint(mustJSON(t, res.err)), "Cause") {
+			t.Fatal("the cause is serialised with the error")
+		}
+	})
+
+	t.Run("D3-a-stream-on-a-method-that-may-not-repeat-is-not-retried", func(t *testing.T) {
+		rec, _ := fhStatuses(503)
+		reopened := 0
+		h := fhMake(rec.fetch, retry())
+		res := h.op(fhOpSpec{op: "create", method: "POST", body: strings.NewReader("STREAM"),
+			fetchdef: map[string]any{"reopen": reopener(&reopened)}})
+		if 1 != len(rec.calls) || 0 != reopened || nil == res.result || 503 != res.result.Status {
+			t.Fatalf("calls %d, reopened %d: %v", len(rec.calls), reopened, res.err)
+		}
+	})
+
+	t.Run("D4-an-idempotency-key-makes-a-post-repeatable", func(t *testing.T) {
+		rec, _ := fhStatuses(503, 200)
+		reopened := 0
+		h := fhMake(rec.fetch, retry())
+		res := h.op(fhOpSpec{op: "create", method: "POST", body: strings.NewReader("STREAM"),
+			headers:  map[string]any{"Idempotency-Key": "k1"},
+			fetchdef: map[string]any{"reopen": reopener(&reopened)}})
+		if !res.ok || 2 != len(rec.calls) {
+			t.Fatalf("calls %d: %v", len(rec.calls), res.err)
+		}
+	})
+
+	t.Run("D5-a-body-that-is-not-a-stream-keeps-its-retry", func(t *testing.T) {
+		rec, _ := fhStatuses(503, 503, 200)
+		h := fhMake(rec.fetch, retry())
+		res := h.op(fhOpSpec{op: "create", method: "POST", body: []byte("BYTES")})
+		if !res.ok || 3 != len(rec.calls) {
+			t.Fatalf("calls %d: %v", len(rec.calls), res.err)
+		}
+	})
+
+	t.Run("D6-a-download-failing-inside-its-body-is-not-requested-again", func(t *testing.T) {
+		var body io.Reader
+		rec := &fhRecorder{reply: func(int, map[string]any) (any, error) {
+			body = io.MultiReader(strings.NewReader("half"), &fhBroken{})
+			res := fhResponse(200, nil, nil)
+			res["body"] = body
+			return res, nil
+		}}
+		h := fhMake(rec.fetch, retry())
+		res := h.op(fhOpSpec{op: "load", ctrl: map[string]any{
+			"transfer": &core.Transfer{Slot: "audio", Direction: "read"}}})
+		if !res.ok || 1 != len(rec.calls) {
+			t.Fatalf("calls %d: %v", len(rec.calls), res.err)
+		}
+		if _, err := io.ReadAll(body); nil == err {
+			t.Fatal("the body read whole")
+		}
+	})
+}
+
+type fhBroken struct{}
+
+func (*fhBroken) Read([]byte) (int, error) { return 0, errors.New("the body broke") }
+
+func mustJSON(t *testing.T, value any) string {
+	out, err := json.Marshal(value)
+	if nil != err {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestFeatureTransferBytes(t *testing.T) {
+	audio := map[string]any{"$action": "audio", "id": "e1"}
+	ops := func(h *fhHarness) {
+		h.op(fhOpSpec{entity: "episode", op: "load", reqmatch: audio, ctrl: map[string]any{
+			"transfer": &core.Transfer{Slot: "audio", Direction: "read", Count: 5}}})
+		h.op(fhOpSpec{entity: "episode", op: "load", reqmatch: audio, ctrl: map[string]any{
+			"transfer": &core.Transfer{Slot: "audio", Direction: "read", Bytes: []byte("abc")}}})
+		h.op(fhOpSpec{entity: "episode", op: "update", reqdata: audio, body: []byte("abcd"),
+			ctrl: map[string]any{"transfer": &core.Transfer{Slot: "audio", Direction: "write"}}})
+		h.op(fhOpSpec{entity: "episode", op: "list"})
+	}
+
+	t.Run("E1-metrics-counts-the-bytes-a-transfer-moved", func(t *testing.T) {
+		fhSkipWithout(t, "metrics")
+		f := feat.NewMetricsFeature()
+		ops(fhMake(nil, fhF(f, nil)))
+		if nil == f.Total.Bytes || 8 != f.Total.Bytes.Read || 4 != f.Total.Bytes.Written {
+			t.Fatalf("total %+v", f.Total.Bytes)
+		}
+		if b := f.Ops["episode.load:audio"]; nil == b || nil == b.Bytes || 8 != b.Bytes.Read || 0 != b.Bytes.Written {
+			t.Fatalf("episode.load:audio %+v", b)
+		}
+		if b := f.Ops["episode.list"]; nil == b || nil != b.Bytes {
+			t.Fatalf("episode.list %+v", b)
+		}
+		if strings.Contains(mustJSON(t, f.Ops), "abc") {
+			t.Fatal("the metrics hold the bytes")
+		}
+	})
+
+	t.Run("E1-audit-records-the-slot-and-bytes-of-a-transfer", func(t *testing.T) {
+		fhSkipWithout(t, "audit")
+		f := feat.NewAuditFeature()
+		ops(fhMake(nil, fhF(f, nil)))
+		if 4 != len(f.Records) {
+			t.Fatalf("records %v", f.Records)
+		}
+		for i, want := range [][]any{{"load", "audio", int64(5)}, {"load", "audio", int64(3)},
+			{"update", "audio", int64(4)}} {
+			got := []any{f.Records[i]["op"], f.Records[i]["slot"], f.Records[i]["bytes"]}
+			if fmt.Sprint(want) != fmt.Sprint(got) {
+				t.Fatalf("record %d: %v", i, got)
+			}
+		}
+		_, slot := f.Records[3]["slot"]
+		_, moved := f.Records[3]["bytes"]
+		if "list" != f.Records[3]["op"] || slot || moved {
+			t.Fatalf("a plain record %v", f.Records[3])
+		}
+		if strings.Contains(mustJSON(t, f.Records), "abc") {
+			t.Fatal("the audit holds the bytes")
+		}
+	})
+
+	streamed := func(h *fhHarness) {
+		h.op(fhOpSpec{entity: "episode", op: "load", reqmatch: audio, ctrl: map[string]any{
+			"transfer": &core.Transfer{Slot: "audio", Direction: "read", Streamed: true}}})
+	}
+
+	t.Run("A6-a-streamed-transfer-is-recorded-as-handed-over-with-no-byte-count", func(t *testing.T) {
+		fhSkipWithout(t, "metrics", "audit")
+		{
+			f := feat.NewMetricsFeature()
+			streamed(fhMake(nil, fhF(f, nil)))
+			if nil != f.Total.Bytes {
+				t.Fatalf("total %+v", f.Total.Bytes)
+			}
+		}
+		{
+			f := feat.NewAuditFeature()
+			streamed(fhMake(nil, fhF(f, nil)))
+			_, moved := f.Records[0]["bytes"]
+			if 1 != len(f.Records) || true != f.Records[0]["streamed"] || moved || "audio" != f.Records[0]["slot"] {
+				t.Fatalf("records %v", f.Records)
+			}
+		}
+	})
+}
+
+func TestFeatureValidateContent(t *testing.T) {
+	fhSkipWithout(t, "validate")
+	saved := core.ENTITYSPEC
+	core.ENTITYSPEC = map[string]any{"episode": map[string]any{"op": map[string]any{
+		"create": map[string]any{"`$OPEN`": true, "title": "`$STRING`", "audio": "`$STRING`"}}}}
+	defer func() { core.ENTITYSPEC = saved }()
+
+	client := sdk.TestSDK(nil, nil)
+	source := client.Binary.Bytes("SECRET-CONTENT", nil)
+	create := func(options map[string]any, sources map[string]any) fhOpResult {
+		f := feat.NewValidateFeature()
+		h := fhMake(nil, fhF(f, options))
+		return h.op(fhOpSpec{entity: "episode", op: "create", reqdata: map[string]any{"title": "t"},
+			sources: sources})
+	}
+
+	t.Run("F1-a-lifted-source-is-file-content", func(t *testing.T) {
+		for _, options := range []map[string]any{nil, {"strict": true}} {
+			if res := create(options, map[string]any{"audio": source}); !res.ok {
+				t.Fatalf("%v: %v", options, res.err)
+			}
+		}
+	})
+
+	t.Run("F2-a-list-of-content-is-file-content", func(t *testing.T) {
+		if res := create(nil, map[string]any{"audio": []any{source, []byte{1, 2}, "text"}}); !res.ok {
+			t.Fatal(res.err)
+		}
+	})
+
+	t.Run("F3-anything-else-is-not", func(t *testing.T) {
+		res := create(nil, map[string]any{"audio": 7})
+		if "validate_failed" != fhErrCode(res.err) || !strings.Contains(res.err.Error(), "audio to be file content") {
+			t.Fatal(res.err)
+		}
+	})
+
+	t.Run("F4-a-required-binary-field-left-out-still-fails", func(t *testing.T) {
+		res := create(nil, nil)
+		if "validate_failed" != fhErrCode(res.err) || !strings.Contains(res.err.Error(), "audio") {
+			t.Fatal(res.err)
+		}
+	})
+
+	t.Run("F5-onInvalid-never-receives-the-content", func(t *testing.T) {
+		seen := []map[string]any{}
+		f := feat.NewValidateFeature()
+		h := fhMake(nil, fhF(f, map[string]any{"onInvalid": func(report map[string]any) {
+			seen = append(seen, report)
+		}}))
+		res := h.op(fhOpSpec{entity: "episode", op: "create", reqdata: map[string]any{"title": 5},
+			sources: map[string]any{"audio": []byte("SECRET-CONTENT")}})
+		if res.ok || 1 != len(seen) {
+			t.Fatalf("reports %d: %v", len(seen), res.err)
+		}
+		data, _ := seen[0]["data"].(map[string]any)
+		described, _ := data["audio"].(map[string]any)
+		if nil == described || "bytes" != described["binary$"] || 14 != described["size"] {
+			t.Fatalf("onInvalid received %v for the field, not its description", data["audio"])
+		}
+		if strings.Contains(mustJSON(t, seen), "SECRET") || bytes.Contains([]byte(fmt.Sprint(seen)), []byte("SECRET")) {
+			t.Fatalf("onInvalid received the content: %v", seen)
+		}
+	})
+}
+
+func TestFeatureTimeoutTransfer(t *testing.T) {
+	fhSkipWithout(t, "timeout")
+	quit := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flush := func() {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+		switch r.URL.Path {
+		case "/silent":
+		case "/late":
+			time.Sleep(120 * time.Millisecond)
+			w.Write([]byte("late"))
+			return
+		case "/stall-body":
+			w.WriteHeader(200)
+			w.Write([]byte("abc"))
+			flush()
+		case "/trickle":
+			w.WriteHeader(200)
+			for i := 0; i < 8; i++ {
+				w.Write([]byte("x"))
+				flush()
+				time.Sleep(25 * time.Millisecond)
+			}
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-quit:
+		}
+	}))
+	defer func() {
+		close(quit)
+		server.CloseClientConnections()
+		server.Close()
+	}()
+
+	client, err := sdk.NewProjectNameSDK(map[string]any{"base": server.URL, "auth": nil, "feature": map[string]any{
+		"timeout": map[string]any{"active": true, "ms": 50},
+		// An idle limit well above the trickle's pace, so a loaded machine
+		// cannot read a slow tick as a stall.
+		"binary": map[string]any{"idle": 400}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(path string, transfer bool) (map[string]any, error) {
+		ctx := client.GetUtility().MakeContext(map[string]any{"opname": "load", "ctrl": map[string]any{}},
+			client.GetRootCtx())
+		def := map[string]any{"method": "GET", "headers": map[string]any{}}
+		if transfer {
+			def["transfer"] = &core.Transfer{Slot: "file", Direction: "read"}
+			ctx.Point = map[string]any{"response": map[string]any{"kind": "raw", "binary": true}}
+		}
+		res, err := ctx.Utility.Fetcher(ctx, server.URL+path, def)
+		out, _ := res.(map[string]any)
+		return out, err
+	}
+	readAll := func(res map[string]any) (string, error) {
+		if body, ok := res["body"].(io.Reader); ok {
+			all, err := io.ReadAll(body)
+			return string(all), err
+		}
+		return fmt.Sprint(res["body"]), nil
+	}
+
+	t.Run("L7-a-transfer-is-timed-by-its-limits-not-the-deadline", func(t *testing.T) {
+		res, err := fetch("/trickle", true)
+		if nil != err {
+			t.Fatal(err)
+		}
+		if got, err := readAll(res); nil != err || "xxxxxxxx" != got {
+			t.Fatalf("%q %v", got, err)
+		}
+		res, err = fetch("/late", true)
+		if nil != err {
+			t.Fatalf("the feature's deadline timed a transfer: %v", err)
+		}
+		if got, err := readAll(res); nil != err || "late" != got {
+			t.Fatalf("%q %v", got, err)
+		}
+		res, err = fetch("/stall-body", true)
+		if nil == err {
+			_, err = readAll(res)
+		}
+		perr, _ := err.(*sdk.ProjectNameError)
+		if nil == perr || "timeout" != perr.Code || "idle" != perr.Timeout["kind"] {
+			t.Fatalf("expected an idle timeout, got %v", err)
+		}
+	})
+
+	t.Run("L7-a-record-request-keeps-the-deadline", func(t *testing.T) {
+		_, err := fetch("/silent", false)
+		perr, _ := err.(*sdk.ProjectNameError)
+		if nil == perr || "timeout" != perr.Code || nil != perr.Timeout {
+			t.Fatalf("expected the feature's own timeout, got %v", err)
 		}
 	})
 }

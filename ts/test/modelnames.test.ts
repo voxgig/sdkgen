@@ -102,6 +102,33 @@ describe('guard-model-names', () => {
   })
 
 
+  test('moves the file flow that references it', () => {
+    const model = digitModel()
+    model.main[KIT].flow.File3dsSessionFlow = {
+      name: 'File3dsSessionFlow', entity: '3ds_session', kind: 'file',
+    }
+    guardModelNames(model)
+
+    const flow = model.main[KIT].flow
+    equal(flow.File3dsSessionFlow, undefined, 'old file flow key removed')
+    equal(flow.FileN3dsSessionFlow?.entity, 'n3ds_session')
+    equal(flow.FileN3dsSessionFlow?.name, 'FileN3dsSessionFlow')
+    ok(null != flow.BasicN3dsSessionFlow, 'the basic flow moved too')
+  })
+
+
+  test('refuses a rename onto a file flow key another entity holds', () => {
+    const model = digitModel()
+    model.main[KIT].flow.FileN3dsSessionFlow = {
+      name: 'FileN3dsSessionFlow', entity: 'planet', kind: 'file',
+    }
+    const sink: any[] = []
+    deepEqual(guardModelNames(model, { warn: (e: any) => sink.push(e) }), [])
+    ok(null != model.main[KIT].entity['3ds_session'], 'the entity kept its name')
+    ok(sink.some((e) => 'entity-name-guard-blocked' === e.point), JSON.stringify(sink))
+  })
+
+
   test('rewrites ancestor references', () => {
     const model = digitModel()
     model.main[KIT].entity.planet.relations = {

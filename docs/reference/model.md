@@ -25,8 +25,22 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Arguments use `a`, `k`, `n`, `r`, and `t`; `or`
-preserves the original name and `ex` supplies an example.
+body that declares none. Optional `cr` records what apidef reads of the
+point's credential: `required`, `optional`, `none` or `unspecified`, from the
+operation's `security`, or a guide's `contract.security` for it. It is
+`none` where no scheme is declared, and `unspecified` where one is and
+neither says. A scheme counts as declared where the definition declares one
+or the guide's `security` does, and the model does not record which, so
+over a definition that declares no security, a scheme the guide declares
+makes every operation the guide does not correct `unspecified`. Arguments
+use `a`, `k`, `n`, `r`, and `t`; `or` preserves the original name and `ex`
+supplies an example.
+
+apidef writes `cr` from 8.39.0. `configDefinition` gives each point
+`credential` from it, and a point without `cr` reads as `unspecified`, which
+is not `none`: the definition did not say. Every target's generated config
+carries it, and no generated runtime reads it. The README quick starts read
+it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
@@ -123,7 +137,7 @@ its entity, named for the action. An entity whose own `load` answers bytes
 has an unnamed slot as well. A target at the `encoded` tier gives such an
 entity a `binary(slot)` method, whose handle has two calls: `bytes()` runs
 the slot's `load` and resolves to the body, and `put(source)` runs its
-`update`, or its `create` where that is the only writer, and resolves to the
+`update`, else its `patch`, else its `create`, and resolves to the
 entity. A slot's other methods fail with `binary_feature_inactive`. A plain
 operation on a route that answers bytes is refused with
 `binary_sink_required`, whose message names the handle.
@@ -135,6 +149,19 @@ name there that the point does not declare binary is refused. A target with
 no type for a file's content, such as a `Blob`, builds a source from bytes or
 a string alone.
 
+Every bundled SDK target is also at the `streamed` tier, and carries the
+[`binary` feature](./features.md#binary). With it on, the same handle reads
+a range, streams, saves to a file and uploads from a stream or a file at
+constant memory, and verifies what it downloads. A target below `streamed`
+sends a binary body from memory, and its reference says it does not stream
+a body yet.
+
+Every bundled SDK target is at the `resumable` tier as well:
+with the feature's `resume` plugin, `save()` continues a download
+that broke, and with a session dialect plugin, an upload session's `send()`
+continues an upload from the offset the server holds. Another target
+reaches the tier when it carries both.
+
 | `err.code` | Meaning |
 | --- | --- |
 | `binary_source_refused` | A source outside a binary field, or a part media type with a line break. |
@@ -143,6 +170,38 @@ a string alone.
 | `response_too_large` | A raw text body past `maxBuffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### Files: what a project declares and reads
+
+Everything a generated SDK knows about files comes from these model keys.
+The task-first guide is [Move files with a generated SDK](../how-to/move-files.md).
+
+| Key | Where | Meaning |
+| --- | --- | --- |
+| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity; nothing else declares a slot. `entitySlots(entity)` derives them. |
+| `bn.max` | a binary point | The size bound the definition declares for the bytes. In generated code and documents, only a ts or js REFERENCE reads it, as the slot's size bound. |
+| `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
+| `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
+| `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
+| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on the `stream`, `fs` or `digest` plugin; each is `false` until the project sets it. An inactive plugin's files are not generated. |
+| `plugin.<p>.path` | `main.kit.feature.binary` | The plugin's folders in each target's template tree, which the trim drops when the plugin is inactive. |
+| `plugin.<p>.def.<lang>` | `main.kit.feature.binary` | The exported plugin object and its module, which the generated config lists for the feature. The feature reads its plugins from that list and imports no plugin file. |
+| `plugin.<p>.needs` | `main.kit.feature.binary` | What the plugin's files require of the platform: `fs` for `fs`, `crypto` for `digest`. Recorded; generation gates nothing on it in this release. |
+| `main.kit.flow.File<Name>Flow` | the model | A flow of `kind: file`, which apidef writes beside the basic flow for an entity with file routes. Its steps carry `f`, the content each step moves (`via`, `action`, `field`, `dir`, `content`, `size`, `seed`). |
+| `config.optspec.binary` | `main.kit.feature.test` | The `test` feature's `binary` option: bytes to seed per entity, record and slot. See [the `test` feature](./features.md#test). |
+
+A project turns the feature's plugins on in its own model:
+
+```aontu
+main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, digest: active: true }
+```
+
+The `ts` and `js` targets turn an active file flow into a generated entity
+test named `file`. Each step's content is checked against a SHA-256 the
+generator computes from the same rule, and the test prints
+`file: <FlowName> moved <N> transfer(s), <M> left to a live run`; a step
+that moves text runs live only and is counted in `M`. Pinned by the file
+flow lane of `ts/test/generatedcompile.test.ts`.
 
 ## `.aontu` / aontu syntax primer
 
@@ -217,6 +276,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.publish.version` | The port's own release version. Every manifest emitter used to hardcode `0.0.1`, so a project that had published `0.0.2` got its manifest reset on the next run. |
 | `main.kit.target.<t>.publish.registry.package` | The published package name, when it is not the derived one. |
 | `main.kit.feature.<name>.active` | Which features ship. |
+| `main.kit.config.auth.required` | Whether a client made without its credential is refused at construction, with `auth_required`. Unset, it is created and sends no credential, which suits an API that leaves some operations open (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.info.servers[<i>].name` | The name a client passes as the `server` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
 | `main.kit.target.go-mcp.tool.write` | Whether the MCP server also registers create, update, patch and remove tools. It is off by default, as an agent calling one changes the API's data. |
 
@@ -407,7 +467,7 @@ files in `ts/project/.sdk/model/target/`:
 | `origname` | string | `''` | **Provenance.** The name in the SOURCE, when it differs — i.e. this was installed as `<origname>~<name>`. What makes an alias checkable. |
 | `package` | string | `''` | **Provenance.** The sdkgen package that supplied it, when the source declares a manifest. What `package update` and `package list` act on. |
 | `surface` | string | `''` | What the target is: `sdk`, `cli`, `mcp`, `data` or `seneca-provider`. The bundled `go-cli`, `go-mcp` and `py-data` declare theirs, so a project overlay that declares another word fails to compile. `''` leaves the answer to the origin for a copy or an alias of one of those three made before they declared it, makes a target that generates entities an SDK, and otherwise leaves it unknown, so the documents name the target by its title. A word this release does not know reads as unknown and fails nothing; `package check` warns about it, and notes the release that first reads a known word when `engines.sdkgen` admits older ones, which ignore the slot. |
-| `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them. |
+| `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them, and that a target at `streamed` carries the `binary` feature, every one of its plugins, its suite and its lane, and declares `provides.binary`; a target at `resumable` also carries the `resume` and session dialect plugins, and its suite prints the resume line its lane requires. |
 | `consumes` | string | `''` | The origin of the target this one builds on, such as `go` for `go-cli`. Generation stops when the model has no active target from that origin. When two installed targets come from it, name one by its installed name in this target's own model file. |
 | `srcfeature` | boolean | `true` | Whether per-feature source is copied into `src/feature/`. |
 | `phase.<name>.active` | boolean | `true` | Switch a standard generation phase off (see below). |
@@ -708,7 +768,7 @@ the guide never reaches the model, so the pair no longer collides.
 | `config.strict` | boolean | `true` | Reject an option neither map declares at construction, naming it. `false` passes any key through, for a feature that takes keys of its own choosing. |
 | `hook.<Hook>.active` | boolean | `false` | Enable a pipeline/lifecycle hook. |
 | `hook.<Hook>.await` | boolean | `false` | Whether the hook is awaited. |
-| `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`). |
+| `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`, `optional`). |
 | `target.<lang>.deps.<dep>` | object | — | Target-scoped dep overrides. |
 | `plugin.<name>.active` | boolean | `false` | Enable one of a feature's separately-trimmed parts. |
 | `plugin.<name>.deps.<lang>.<dep>` | object | — | Deps only that plugin's files need. Taken when the PLUGIN is active, not merely the feature. |
@@ -748,6 +808,14 @@ Packages are collapsed by name across every source, first occurrence
 winning, and a second declaration with a different version is reported
 rather than silently dropped — a duplicate key is a hard parse error in
 `go.mod` and `Cargo.toml`, and silently last-wins in `package.json`.
+
+A feature or plugin dep that also says `optional: true` is one the SDK
+uses when the application has installed it, and does without otherwise.
+Installing the SDK does not install it. `package.json` names it under
+`peerDependencies` and marks it optional in `peerDependenciesMeta`, and
+`composer.json` names it under `suggest`; every other manifest leaves it
+out. A name is optional only when every declaration of it says so, and a
+target dep is never optional.
 
 Example (`ts/project/.sdk/model/feature/log.aontu`):
 
@@ -804,9 +872,10 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token or an API key), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic needs both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it there too. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
+| `auth.scheme` | The security scheme the client uses, by the name the API declares it under, or by a kind only one scheme has: `basic`, `key` or `hmac`. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names, and so is a kind several schemes share. See [the `hmac` feature](features.md#hmac). |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
@@ -814,6 +883,7 @@ needs editing.
 | `entity` | Per-entity overrides. |
 | `extend` | Feature instances supplied at construction. |
 | `utility`, `system.fetch` | Platform seams. |
+| `system.now`, `system.nonce` | The clock, in seconds since the epoch, and the nonce a signing scheme uses, as plain data. Read in test mode only, to pin a signature. |
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
@@ -901,11 +971,76 @@ block's default leaves out its credential members.
 
 `apikey` and the `auth` block are listed only where the client takes a
 credential, and `secret` only where it sends one, by rules in
-`ts/model/fact.aontu` over the auth facts. The targets whose options are a
-closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave out `extend`
-and `utility`, since that union holds no feature instance or function.
+`ts/model/fact.aontu` over the auth facts. `auth.scheme` is listed only
+where the API declares more than one named scheme, and `system.now` and
+`system.nonce` only where one of its schemes signs. The targets whose
+options are a closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave
+out `extend` and `utility`, since that union holds no feature instance or
+function.
 `ts/test/generate.test.ts` checks the table in every SDK target's
 `REFERENCE.md`.
+
+## `main.kit.quickdoc`
+
+What a README's quick start says of the credential where the calls it makes
+do not need one, or where the definition does not say whether they do. Each
+entry is one sentence, and `{credential}` in it names the client's options,
+or the environment variables a consumer reads them from.
+
+| Field | Type | Default | Said where |
+| --- | --- | --- | --- |
+| `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
+| `unspecified` | string | `The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but nothing records whether at least one does: neither the definition nor the guide. The scheme may be the definition's or the guide's. |
+
+A project writes its own sentence for either in its own model.
+`ts/test/quickstart.test.ts` pins that.
+
+### What a quick start shows of the credential
+
+The fact `main.kit.fact.quick` decides, once, whether a quick start sets the
+key and which sentence follows it, for each of four sets of calls:
+
+| Scope | The calls | Read by |
+| --- | --- | --- |
+| `top` | The root README's quick starts: the first active entity's `list`, `load` and primary operation, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
+| `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
+| `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
+| `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
+
+A target demonstrates a subset of its scope's calls, so the key shows where
+any call in the scope needs it. `ts/test/quickstart.test.ts` checks, in
+every SDK target and in `py-data`, that no quick start makes a call outside
+its scope. Where `key` is false, the `py-data` notebook writes no placeholder
+key into the environment, and its README shows no assignment of one. Where
+the package has no table, it leaves out the `optional` sentence, which
+speaks of the calls shown.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `calls` | list | Each call's `entity`, `op` and `credential`: the strongest of its active points', in the order `required`, `unspecified`, `optional`, `none`. |
+| `credential` | string | The strongest over `calls` in the same order, `''` with no call. |
+| `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
+| `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
+| `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
+
+`key` is false where the SDK carries no credential code (`fact.auth.apikey`
+is false). It is true, with no sentence, where the client does not take the
+credential as options at construction: a cookie, or a scheme such as
+`oauth2` that is not an API key, a bearer token, HTTP Basic, or HMAC. It is true where
+the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef).
+Otherwise it is false where the scope's `credential` is `optional` or
+`none`, and true where it is `required` or `unspecified`.
+
+`note` is `optional` where the key is hidden and some call takes the
+credential as optional, and `unspecified` where the key shows, no call needs
+it, and a point records `unspecified`. A point with no `cr` reads as
+`unspecified` for `key` and gives no sentence, since its definition may well
+say: a model built before apidef 8.39.0 has quick starts with the key and
+without a sentence, as before. `ts/test/authshape.test.ts` pins each case
+over four public API definitions, in a default project, one that sets
+`required`, and one whose model records no `cr`, and
+`ts/test/quickstart.test.ts` pins a scheme with a secret and calls that
+differ between the scopes.
 
 ## `main.kit.info` (from apidef)
 
@@ -925,12 +1060,41 @@ and digits as one `_`, trimmed of `_` at either end, else its position from
 `_3` and so on that no server holds. Each target's `REFERENCE.md` lists the
 names where the API declares more than one server.
 
+`info.security` is the API's primary security scheme, and its
+`alternatives` the schemes a client may use instead, each with the `scheme`
+name the API declares it under. A server's `scheme` names the one a client
+of that server uses unless its `auth.scheme` option names another, and a
+name the API does not declare fails generation. A scheme of type `hmac`
+carries an `hmac` block that the generator compiles into the config once;
+see [the `hmac` feature](features.md#hmac).
+
 ## `main.kit.config` (from apidef)
 
 Build/runtime configuration. The generator reads `config.auth.active`
 (set `false` to disable auth code, `true` to keep it when the spec
 declares no security scheme), among others. See
 [`isAuthActive`](./api.md#isauthactivemodel--boolean).
+
+`config.auth.required` is the project's to set. Unset, a client is created
+with or without the credential its API's scheme takes, and one made without
+it sends none: no header, query parameter, or cookie carries an empty
+credential. Set `true`, a client made outside test mode without the
+`apikey` option, and the `secret` option under HTTP Basic or an HMAC
+scheme, is refused with `auth_required`, naming each missing option. A
+client built with `auth: null`, one in test mode and one with the `secrets`
+feature active are still made. The generated config lists the options a
+client is refused without in `credential`, and each scheme's in its own
+`credential`; both are empty unless the project sets the key. It lists the
+options that set the credential in `needs`, and each scheme's in its own
+`needs`, whether or not the project sets the key: a `401` or `403` to a
+request that carried no credential names them in its message, except where
+the client's `secrets` feature is active. Set it in the project's own
+model:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
 
 ## Index files
 

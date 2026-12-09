@@ -68,7 +68,13 @@ const Config = cmp(async function Config(props: any) {
   const bypath = pluginsByPath(targetFeatures(model, target))
   const features = Object.keys(bypath).sort()
 
-  const vendorInc = 0 === features.length ? '' : `
+  // The vendored sekreto plugin modules resolve through @INC by package; a
+  // plugin of the SDK's own (the binary feature's) is required by its path,
+  // and names its definition in ${model.const.Name}FeaturePlugins.
+  const vendored = (path: string) => path.startsWith(PLUGIN_ROOT)
+  const anyVendored = features.some((f) => Object.keys(bypath[f]).some(vendored))
+
+  const vendorInc = !anyVendored ? '' : `
 # The vendored sekreto and plugin ports keep their UPSTREAM package layout,
 # so they resolve through @INC rather than a file-path require - the same
 # convention feature/secrets_feature.pm and t/omni.pm use. This BEGIN runs
@@ -89,16 +95,17 @@ BEGIN {
     for (const fname of features) {
       for (const path of Object.keys(bypath[fname]).sort()) {
         const syms = Array.from(new Set(bypath[fname][path])).sort()
-        lines.push(`use ${pluginModule(path)} qw(${syms.join(' ')});`)
+        lines.push(vendored(path) ? `use ${pluginModule(path)} qw(${syms.join(' ')});` :
+          `require(Cwd::abs_path("$__dir/${path}"));`)
       }
     }
     pluginUse = '\n' + Array.from(new Set(lines)).join('\n') + '\n'
 
     const entries = features.map((fname) => {
-      const syms = Array.from(new Set(
-        Object.values(bypath[fname]).reduce(
-          (a: string[], b: string[]) => a.concat(b), []))).sort()
-      return `  '${fname}' => [ ${syms.map((s) => s + '()').join(', ')} ],`
+      const calls = Array.from(new Set(Object.entries(bypath[fname]).flatMap(([path, syms]) =>
+        syms.map((sym) => vendored(path) ? sym + '()' :
+          model.const.Name + 'FeaturePlugins::' + sym + '()')))).sort()
+      return `  '${fname}' => [ ${calls.join(', ')} ],`
     })
 
     pluginTable = `
@@ -108,7 +115,8 @@ BEGIN {
 # nothing else: a kind not passed in here is UNKNOWN to that Sekreto. So
 # this table is what decides which vault, cloud, SaaS or CLI providers a
 # chain in this SDK may name - and an inactive group is not merely
-# unimported, its module is not generated at all.
+# unimported, its module is not generated at all. The binary feature reads
+# its plugins (stream, fs, digest) from the same table.
 our %FEATURE_PLUGINS = (
 ${entries.join('\n')}
 );

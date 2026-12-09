@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <functional>
 
+#include "transfer.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -28,6 +30,64 @@ SdkErrorPtr getOnlyRefusal(CtxPtr ctx, const std::string& fullurl, const Value& 
       "[GET-ONLY GUARD] blocked " + method + " " + (path.empty() ? "/" : path));
 }
 
+namespace {
+
+// This SDK ships no transport, so the hop rule runs around the supplied
+// fetch. An answer that says nothing of the URL it reached is judged by the
+// hop rule alone.
+Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
+                 const std::function<Value(const std::string&, const Value&)>& send) {
+  std::string url = fullurl;
+  Value def = vmap();
+  for (const auto& kv : *fetchdef.as_map()) map_put(def, kv.first, kv.second);
+  map_put(def, "redirect", Value("manual"));
+  for (int hops = 0;; hops++) {
+    Value res = send(url, def);
+    if (!res.is_map()) return res;
+    Hop h = nextHop(ctx, url, def, res, hops);
+    if (Hop::Answer == h.kind) return res;
+    Value stream = getp(res, "stream");
+    if (stream.is_injector()) callValue(stream, Value("cancel"));
+    Value s = getp(res, "status");
+    if (Hop::Refuse == h.kind) {
+      throw redirectRefused(ctx, s.is_number() ? static_cast<int>(s.as_double()) : 0, h.why);
+    }
+    std::string method = as_str(getp(def, "method"));
+    if (method.empty()) method = "GET";
+    Value next = vmap();
+    for (const auto& kv : *def.as_map()) {
+      if ("headers" != kv.first && "body" != kv.first && "reopen" != kv.first) {
+        map_put(next, kv.first, kv.second);
+      }
+    }
+    map_put(next, "method", Value(h.toget ? std::string("GET") : method));
+    Value headers = vmap();
+    Value given = getp(def, "headers");
+    if (given.is_map()) {
+      for (const auto& kv : *given.as_map()) {
+        bool dropped = (h.toget && 0 == lowerOf(kv.first).compare(0, 8, "content-")) ||
+          (h.cross && isCredential(ctx, kv.first, kv.second));
+        if (!dropped) map_put(headers, kv.first, kv.second);
+      }
+    }
+    map_put(next, "headers", headers);
+    Value body = getp(def, "body");
+    Value reopen = getp(def, "reopen");
+    if (!h.toget && !is_nullish(body)) {
+      map_put(next, "body", body.is_injector() ? callValue(reopen, Value::undef()) : body);
+      if (reopen.is_injector()) map_put(next, "reopen", reopen);
+    }
+    if (SdkErrorPtr refused = getOnlyRefusal(ctx, h.next, next)) throw refused;
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    if (!h.cross && ctx->client && ctx->client->signer) next = ctx->client->signer(ctx, h.next, next);
+    url = h.next;
+    def = next;
+  }
+}
+
+}  // namespace
+
 Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef) {
   if (ctx->client->mode != "live") {
     throw ctx->makeError("fetch_mode_block",
@@ -43,9 +103,18 @@ Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef) {
   Value sysFetch = Struct::getpath(options, {"system", "fetch"});
 
   if (sysFetch.is_injector()) {
-    vs::Injection inj(Value::undef(), Value::undef());
-    Value args = vlist({Value(fullurl), fetchdef});
-    return sysFetch.as_injector()(inj, args, std::string(""), Value::undef());
+    // A governed request (a transfer, or one that carries a file) is asked
+    // not to follow, and the hop rule decides each 3xx the fetch returns;
+    // anything else is the fetch's own to decide.
+    auto sendOnce = [&ctx, sysFetch](const std::string& url, const Value& def) -> Value {
+      auto send = [sysFetch, url](const Value& d) -> Value {
+        vs::Injection inj(Value::undef(), Value::undef());
+        return sysFetch.as_injector()(inj, vlist({Value(url), d}), std::string(""), Value::undef());
+      };
+      return transferView(ctx, def).present ? transferTimedFetch(ctx, def, send) : send(def);
+    };
+    if (!governed(ctx, fetchdef)) return sendOnce(fullurl, fetchdef);
+    return supplyHops(ctx, fullurl, fetchdef, sendOnce);
   }
 
   if (is_nullish(sysFetch)) {

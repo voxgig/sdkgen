@@ -14,6 +14,10 @@ use IO::Socket::INET ();
 use JSON::PP ();
 use Scalar::Util ();
 use POSIX ();
+use File::Temp ();
+use Time::HiRes ();
+use Digest::SHA ();
+use MIME::Base64 ();
 
 use ProjectNameSDK;
 
@@ -34,19 +38,53 @@ sub accessors {
   return \%out;
 }
 
-# A value for each path parameter a point names.
+# An upload session's append is its driver's, not a slot.
+sub is_session {
+  my ($accessor) = @_;
+  return $PROBE->$accessor()->can('resume') ? 1 : 0;
+}
+
+# What a call on a point must give: each path parameter, and each field its
+# selector requires.
 sub params {
   my ($point) = @_;
   my %out;
   for my $part (@{ $point->{parts} || [] }) {
     $out{$1} = 'p1' if defined $part && !ref $part && $part =~ /\A\{(.+)\}\z/;
   }
+  my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
+  $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
   return \%out;
 }
 
 sub action_of {
   my ($point) = @_;
   return ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
+}
+
+# Whether a point moves a slot's bytes, as the generator defines a slot: a raw
+# binary load is a read; a raw binary update, patch or create a write, an
+# unnamed one only beside an unnamed read, and by the first of those
+# operations that writes it.
+sub is_slot {
+  my ($ops, $opname, $point) = @_;
+  my $raw = sub {
+    my ($side) = @_;
+    return ref $side eq 'HASH' && 'raw' eq ($side->{kind} // '') && $side->{binary} ? 1 : 0;
+  };
+  my $name = action_of($point) // '';
+  return $raw->($point->{response}) if 'load' eq $opname;
+  return 0 unless $raw->($point->{body});
+  if ('' eq $name) {
+    return 0 unless grep { $raw->($_->{response}) && !defined action_of($_) }
+      @{ ($ops->{load} || {})->{points} || [] };
+  }
+  for my $writer (qw(update patch create)) {
+    for my $p (@{ ($ops->{$writer} || {})->{points} || [] }) {
+      return $writer eq $opname ? 1 : 0 if $raw->($p->{body}) && $name eq (action_of($p) // '');
+    }
+  }
+  return 0;
 }
 
 sub select_of {
@@ -225,8 +263,11 @@ sub cases {
           } };
         }
 
-        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')) {
-          my $binary = truthy($rb->{binary});
+        my $binary = ref $rb eq 'HASH' && truthy($rb->{binary});
+        my $slot = $binary && is_slot($ops, $opname, $point);
+        # Beside no slot, an upload session's append is its driver's.
+        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')
+          && ($slot || !$binary || !is_session($accessor))) {
           push @out, { name => "$label sends a raw " . ($binary ? 'binary' : 'text') . ' body',
             run => sub {
             my $net = serve({ body => '{"id":"p1"}' });
@@ -234,7 +275,7 @@ sub cases {
             my $ent = $client->$accessor();
             $ent->data_set(params($point));
             $ent->match_set(params($point));
-            if ($binary) {
+            if ($slot) {
               my $got = $ent->binary($action)->put(
                 $client->binary->bytes(content($label), { type => $rb->{media} }));
               same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent),
@@ -242,9 +283,41 @@ sub cases {
               same($net->{arrived}->()->{body}, content($label), "$label: the bytes arrive");
             }
             else {
-              $ent->$opname({ %{ select_of($point) }, '$body' => "text \"$label\"\n" });
-              same($net->{arrived}->()->{body}, "text \"$label\"\n", "$label: the text arrives");
+              my $sent = $binary ? $client->binary->bytes(content($label), { type => $rb->{media} })
+                : "text \"$label\"\n";
+              my $got = $ent->$opname({ %{ params($point) }, %{ select_of($point) }, '$body' => $sent });
+              same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent),
+                "$label: the operation answers the entity");
+              my $arrived = $net->{arrived}->();
+              same($arrived->{body}, $binary ? content($label) : "text \"$label\"\n", "$label: the body arrives");
+              same($arrived->{headers}{'content-type'}, $rb->{media}, "$label: content type");
             }
+          } };
+        }
+
+        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')) {
+          push @out, { name => "$label refuses a bare stream past maxBuffer, read no further",
+            run => sub {
+            my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', auth => undef, maxBuffer => 1024 });
+            my $pulled = 0;
+            my $stream = sub { return undef if 64 <= $pulled; $pulled++; "\x00" x 512 };
+            my $ent = $client->$accessor();
+            $ent->data_set(params($point));
+            $ent->match_set(params($point));
+            my $refused = eval { $ent->$opname({ %{ params($point) }, %{ select_of($point) },
+              '$body' => $stream }); 1 } ? undef : $@;
+            same(Scalar::Util::blessed($refused) ? $refused->code : "$refused", 'binary_too_large',
+              "$label: refused");
+            ok("$refused" =~ /binary->stream\(/, "$label: names the stream constructor");
+            ok($pulled <= 4, "$label: read no further than the bound ($pulled)");
+
+            my $net = serve({ body => '{"id":"p1"}' });
+            my $sent = client_for($net)->$accessor();
+            $sent->data_set(params($point));
+            $sent->match_set(params($point));
+            my @once = ("\x01" x 1024);
+            $sent->$opname({ %{ params($point) }, %{ select_of($point) }, '$body' => sub { shift @once } });
+            same(length($net->{arrived}->()->{body}), 1024, "$label: a stream within the bound is sent");
           } };
         }
 
@@ -284,6 +357,286 @@ sub cases {
       }
     }
   }
+  return (@out, store_cases($acc));
+}
+
+
+# A hook that adds request headers and keeps what the mock answered.
+{
+  package ProjectNameCodecStoreHook;
+  our @ISA = ('ProjectNameBaseFeature');
+
+  sub new {
+    my ($class) = @_;
+    my $self = ProjectNameBaseFeature::new($class);
+    $self->{name} = 'storehook';
+    $self->{add} = {};
+    return $self;
+  }
+
+  sub init { }
+
+  sub PreRequest {
+    my ($self, $ctx) = @_;
+    $ctx->{spec}{headers}{$_} = $self->{add}{$_} for keys %{ $self->{add} };
+    return;
+  }
+
+  sub PreResponse {
+    my ($self, $ctx) = @_;
+    my $res = $ctx->{response};
+    # The body as the mock sent it, whatever the core read then takes of it.
+    my $body;
+    if (ref $res->{stream} eq 'CODE') {
+      $body = '';
+      while (defined(my $c = $res->{stream}->())) { $body .= $c }
+      my $again = $body;
+      $res->{stream} = sub { my $c = $again; $again = undef; $c };
+    }
+    $self->{seen} = { status => $res->{status}, headers => { %{ $res->{headers} || {} } },
+      body => $body };
+    return;
+  }
+}
+
+# The mock's byte store answered at the transport, as a server would:
+# ranges, validators and digests on the slot of a seeded record.
+sub mock_store_case {
+  my ($ename, $accessor, $read, $write) = @_;
+  my $slot = action_of($read) // '';
+  return { name => "$ename: the mock answers slot \"$slot\" as a server would", run => sub {
+    my $hook = ProjectNameCodecStoreHook->new;
+    # test() clones its options, which would unbless the hook.
+    my $mock = sub {
+      my ($opts) = @_;
+      my $sdk = ProjectNameSDK->new({ feature => { test => { active => 1, %$opts } }, extend => [$hook] });
+      $sdk->{mode} = 'test';
+      return $sdk;
+    };
+    my $client = $mock->({ entity => { $ename => { d1 => { id => 'd1', %{ params($read) } } } },
+      binary => { $ename => { d1 => { ('' eq $slot ? '$body' : $slot) =>
+        { data => '0123456789', type => $read->{response}{media} } } } } });
+    my $handle = sub {
+      my $ent = $client->$accessor();
+      my %id = map { ($_ => 'd1') } keys %{ params($read) };
+      $ent->data_set({ id => 'd1', %id });
+      $ent->match_set({ id => 'd1', %id });
+      return $ent->binary('' eq $slot ? undef : $slot);
+    };
+    my $get = sub {
+      my (%add) = @_;
+      $hook->{add} = \%add;
+      eval { $handle->()->bytes };
+      my $seen = $hook->{seen};
+      $hook->{add} = {};
+      return $seen;
+    };
+    my $put = sub {
+      my ($source, %add) = @_;
+      $hook->{add} = \%add;
+      my $ok = eval { $handle->()->put($source); 1 };
+      my $seen = $hook->{seen};
+      $hook->{add} = {};
+      return $seen->{status};
+    };
+    my $digest = 'sha-256=:' . MIME::Base64::encode_base64(Digest::SHA::sha256('0123456789'), '') . ':';
+
+    my $whole = $get->();
+    my $etag = $whole->{headers}{etag};
+    same([@$whole{qw(status body)}, @{ $whole->{headers} }{qw(content-length accept-ranges repr-digest)}],
+      [200, '0123456789', 10, 'bytes', $digest], 'GET');
+    ok($etag =~ /\A"[0-9a-f]{32}"\z/, 'a strong etag');
+    for my $r (['bytes=2-4', '234', 'bytes 2-4/10'], ['bytes=7-', '789', 'bytes 7-9/10'],
+      ['bytes=-3', '789', 'bytes 7-9/10'], ['bytes=8-20', '89', 'bytes 8-9/10'],
+      ['bytes=-20', '0123456789', 'bytes 0-9/10']) {
+      my $got = $get->(range => $r->[0]);
+      same([$got->{status}, $got->{body}, $got->{headers}{'content-range'}, $got->{headers}{'content-length'}],
+        [206, $r->[1], $r->[2], length $r->[1]], $r->[0]);
+    }
+    for my $r ('bytes=10-', 'bytes=-0') {
+      my $got = $get->(range => $r);
+      same([$got->{status}, $got->{headers}{'content-range'}], [416, 'bytes */10'], $r);
+    }
+    for my $r ('bytes=4-2', 'bytes=0-1,4-5') {
+      my $got = $get->(range => $r);
+      same([$got->{status}, $got->{body}], [200, '0123456789'], "$r: ignored");
+    }
+    for my $inm ($etag, "\"other\", W/$etag") {
+      my $got = $get->('if-none-match' => $inm);
+      same([$got->{status}, [sort keys %{ $got->{headers} }]], [304, ['etag']], "if-none-match $inm");
+    }
+    same($get->('if-none-match' => '"other"')->{status}, 200, 'if-none-match other');
+    same($get->('if-match' => '"other"')->{status}, 412, 'if-match other');
+    same($get->('if-match' => $etag)->{status}, 200, 'if-match');
+    same($get->('if-match' => "W/$etag")->{status}, 412, 'if-match weak');
+    same($get->(range => 'bytes=0-0', 'if-range' => '"other"')->{status}, 200, 'if-range other');
+    same($get->(range => 'bytes=0-0', 'if-range' => $etag)->{status}, 206, 'if-range');
+
+    if ($write) {
+      my $bytes = sub { $client->binary->bytes(@_) };
+      same($put->($bytes->('x'), 'if-match' => '"other"'), 412, 'PUT if-match other');
+      same($put->($bytes->('x'), 'if-none-match' => '*'), 412, 'PUT if-none-match *');
+      same($put->($bytes->('x'), 'repr-digest' => 'sha-256=:AAAA:'), 400, 'PUT wrong digest');
+      same($put->($bytes->("\x00\xff\x01"), 'if-match' => $etag, 'content-type' => 'image/png'), 200, 'PUT');
+      my $after = $get->();
+      same([$after->{body}, $after->{headers}{'content-type'}], ["\x00\xff\x01", 'image/png'], 'read back');
+      ok($after->{headers}{etag} ne $etag, 'a new etag');
+      my @abc = ('a', 'bc');
+      same($put->(sub { shift @abc }, 'repr-digest' => 'sha-256=:'
+        . MIME::Base64::encode_base64(Digest::SHA::sha256('abc'), '') . ':'), 200, 'PUT a stream');
+      same($get->()->{body}, 'abc', 'the stream read back');
+    }
+
+    my $none = $mock->({ entity => { $ename => { d1 => { id => 'd1', %{ params($read) } } } } });
+    my $ent = $none->$accessor();
+    my %id = map { ($_ => 'd1') } keys %{ params($read) };
+    $ent->match_set({ id => 'd1', %id });
+    for my $add ({}, { 'if-match' => '*' }) {
+      $hook->{add} = $add;
+      eval { $ent->binary('' eq $slot ? undef : $slot)->bytes };
+      same($hook->{seen}{status}, 404, 'never written: 404');
+    }
+    if ($write) {
+      $hook->{add} = {};
+      my $gone = $none->$accessor();
+      $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($read) } });
+      eval { $gone->binary('' eq $slot ? undef : $slot)->put($none->binary->bytes('x')) };
+      same($hook->{seen}{status}, 404, 'PUT to a missing record: 404');
+    }
+    my $text = JSON::PP->new->canonical->allow_blessed->encode($client->{features}[0]->can('slots')
+      ? [map { $_->can('slots') ? $_->slots : () } @{ $client->{features} }] : []);
+    ok($text !~ /0123456789|abc/, 'the store is described, never copied');
+  } };
+}
+
+# The slots of an entity that answer bytes, by name, and the write points of
+# any binary field, so the test feature's byte store is driven offline.
+sub store_cases {
+  my ($acc) = @_;
+  my @out;
+  for my $ename (sort keys %{ $CONFIG->{entity} }) {
+    my $accessor = $acc->{$ename};
+    next unless defined $accessor;
+    my $ops = $CONFIG->{entity}{$ename}{op} || {};
+    my %reads;
+    for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
+      my $rs = $point->{response};
+      $reads{ action_of($point) // '' } = $point
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && truthy($rs->{binary});
+    }
+
+    if (%reads) {
+      push @out, { name => "$ename: data_set() refuses a binary source, and keeps the record it had",
+        run => sub {
+        my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', auth => undef });
+        my $ent = $client->$accessor();
+        $ent->data_set({ title => 'kept' });
+        my $refused = eval { $ent->data_set({ title => 'lost',
+          meta => { file => $client->binary->bytes('x') } }); 1 } ? undef : $@;
+        same(Scalar::Util::blessed($refused) ? $refused->code : "$refused", 'binary_source_refused',
+          "$ename: refused");
+        ok("$refused" =~ /meta\.file/, "$ename: names the path");
+        same($ent->data_get, { title => 'kept' }, "$ename: the record kept");
+      } };
+    }
+
+    my $offline = sub {
+      my ($point, %extra) = @_;
+      my $client = ProjectNameSDK->test({ entity => { $ename => { p1 => { %{ params($point) } } } },
+        %extra });
+      my $ent = $client->$accessor();
+      $ent->data_set(params($point));
+      $ent->match_set(params($point));
+      return ($client, $ent);
+    };
+
+    my %writes;
+    for my $opname (qw(update patch create)) {
+      for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+        my $rb = $point->{body};
+        $writes{ action_of($point) // '' } //= $point if ref $rb eq 'HASH'
+          && 'raw' eq ($rb->{kind} // '') && truthy($rb->{binary});
+      }
+    }
+    push @out, mock_store_case($ename, $accessor, $reads{$_}, $writes{$_}) for sort keys %reads;
+
+    for my $slot (sort keys %reads) {
+      my $point = $reads{$slot};
+      push @out, { name => "$ename: slot \"$slot\" never written answers 404, and a seeded one its bytes",
+        run => sub {
+        my (undef, $ent) = $offline->($point);
+        my $missing = eval { $ent->binary('' eq $slot ? undef : $slot)->bytes; 1 } ? undef : $@;
+        same(ref $missing ? $missing->{status} : $missing, 404, "$ename $slot: 404");
+        my (undef, $seeded) = $offline->($point, binary => { $ename => { p1 => {
+          ('' eq $slot ? '$body' : $slot) => { data => "seed\x00$slot",
+            type => $point->{response}{media} } } } });
+        same($seeded->binary('' eq $slot ? undef : $slot)->bytes, "seed\x00$slot", "$ename $slot: seeded");
+      } };
+    }
+
+    for my $opname (qw(create update patch)) {
+      for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+        my $rb = $point->{body};
+        next unless ref $rb eq 'HASH';
+        my $slot = action_of($point) // '';
+        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && $reads{$slot}) {
+          push @out, { name => "$ename.$opname: slot \"$slot\" round-trips offline, outside the record",
+            run => sub {
+            my ($client, $ent) = $offline->($point);
+            my $bytes = content("offline $slot");
+            my $h = $ent->binary('' eq $slot ? undef : $slot);
+            my $got = $h->put($client->binary->bytes($bytes, { type => $rb->{media} }));
+            same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent), "$ename: put answers the entity");
+            same($h->bytes, $bytes, "$ename: read back");
+            ok(Voxgig::Struct::jsonify($ent->data_get) !~ /offline/, "$ename: the bytes stay out of the record");
+            my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} };
+            my $store = $test->slots;
+            same([sort keys %{ $store->{$ename}{p1}{$slot} }], ['etag', 'size', 'type'], "$ename: described");
+            same($store->{$ename}{p1}{$slot}{size}, length $bytes, "$ename: size");
+          } };
+        }
+        # A raw binary body that is no slot is the operation's own: in test
+        # mode the operation answers its record, and no bytes are kept.
+        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && !is_slot($ops, $opname, $point)
+          && !is_session($accessor)) {
+          push @out, { name => "$ename.$opname: a plain raw binary body answers a record offline", run => sub {
+            my $client = ProjectNameSDK->test({ entity => { $ename => { p1 => { %{ params($point) } } } } });
+            my $ent = $client->$accessor();
+            unless ('create' eq $opname) {
+              $ent->data_set(params($point));
+              $ent->match_set(params($point));
+            }
+            my $got = $ent->$opname({ %{ params($point) }, %{ select_of($point) },
+              '$body' => $client->binary->bytes(content("plain $opname"), { type => $rb->{media} }) });
+            same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent), "$ename: the operation answers the entity");
+            my $record = $ent->data_get;
+            ok(defined $record->{id}, "$ename: the record has an id");
+            ok(Voxgig::Struct::jsonify($record) !~ /plain /, "$ename: the bytes stay out of the record");
+            my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} };
+            same($test->slots->{$ename} // {}, {}, "$ename: no bytes kept");
+          } };
+        }
+        if ('multipart' eq ($rb->{kind} // '') && 'create' eq $opname) {
+          for my $field (grep { truthy($_->{binary}) } @{ $rb->{fields} || [] }) {
+            next unless $reads{ $field->{name} };
+            push @out, { name => "$ename.create: multipart field \"$field->{name}\" fills its slot offline",
+              run => sub {
+              my $client = ProjectNameSDK->test();
+              my $bytes = content("part $field->{name}");
+              my $ent = $client->$accessor();
+              $ent->create({ %{ params($point) }, %{ select_of($point) },
+                $field->{name} => $client->binary->bytes($bytes, { type => $field->{media} }) });
+              ok(Voxgig::Struct::jsonify($ent->data_get) !~ /part /, "$ename: the bytes stay out of the record");
+              my $made = $ent->data_get;
+              $ent->match_set({ map { ($_ => $made->{$_} // $made->{id}) }
+                keys %{ params($reads{ $field->{name} }) } });
+              same($ent->binary($field->{name})->bytes, $bytes, "$ename: the part read back");
+            } };
+          }
+        }
+      }
+    }
+  }
   return @out;
 }
 
@@ -305,5 +658,521 @@ for my $kase (@CASES) {
 }
 
 note("codec: ran $ran case(s), $failed failed");
+
+
+# A listener that serves every connection from one child, by path, and
+# appends what arrived to a log. The plan for a request answers its steps,
+# each data to write after a delay, and may hold the connection open, as a
+# stall does. The child multiplexes its connections rather than forking per
+# connection, and stops by itself when asked through a file: Windows forks a
+# thread, which neither a nested fork nor a signal serves.
+# Listeners still running when the suite ends, a failed case included.
+my @LISTENING;
+END { $_->() for @LISTENING }
+
+# Seconds a held connection stays open when its client never goes, past
+# every limit put against it.
+my $STALL = 10;
+
+sub listener {
+  my ($host, $where, $plan) = @_;
+  my $listen = IO::Socket::INET->new(LocalAddr => $host, LocalPort => 0,
+    Listen => 16, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+  my $port = $listen->sockport;
+  my $log = File::Temp->new;
+  my $stop = "$log.stop";
+  my $pid = fork();
+  die "fork: $!" unless defined $pid;
+  if (0 == $pid) {
+    require IO::Select;
+    # A client that goes mid-answer ends its connection, not the listener.
+    $SIG{PIPE} = 'IGNORE';
+    $listen->blocking(0);
+    my $select = IO::Select->new($listen);
+    my @conns;
+    until (-e $stop) {
+      for my $fh ($select->can_read(0.005)) {
+        if ($fh == $listen) {
+          my $conn = $listen->accept or next;
+          $conn->blocking(0);
+          $select->add($conn);
+          push @conns, { fh => $conn, buf => '', state => 'head' };
+          next;
+        }
+        my ($c) = grep { $_->{fh} == $fh } @conns;
+        my $n = sysread($fh, my $got, 65536);
+        $c->{buf} .= $got if $n;
+        next if $n;
+        $c->{closed} = 1;
+        $select->remove($fh);
+      }
+      my $now = Time::HiRes::time();
+      for my $c (@conns) {
+        if ('head' eq $c->{state} && $c->{buf} =~ /\r\n\r\n/) {
+          my ($head, $rest) = split /\r\n\r\n/, $c->{buf}, 2;
+          $c->{buf} = $rest // '';
+          my ($line, @lines) = split /\r\n/, $head;
+          my %headers = map { my ($k, $v) = split /:\s*/, $_, 2; (lc $k => $v) } grep { length } @lines;
+          my ($method, $url) = split / /, $line // '';
+          $c->{req} = { where => $where, method => $method, url => $url, headers => \%headers, body => '' };
+          $c->{plan} = $plan->($c->{req});
+          $c->{state} = $c->{plan}{noread} ? 'logged' : 'body';
+          # A listener that never reads the body leaves it to fill the socket.
+          $select->remove($c->{fh}) if $c->{plan}{noread};
+        }
+        if ('body' eq $c->{state}) {
+          my $h = $c->{req}{headers};
+          my $done = $c->{closed};
+          if (($h->{'transfer-encoding'} // '') =~ /chunked/i) {
+            my ($rest, $body) = ($c->{buf}, '');
+            while ($rest =~ /\A([0-9a-fA-F]+)\r\n/) {
+              my ($n, $at) = (hex $1, length($1) + 2);
+              if (0 == $n) { $done = 1; last }
+              last if length($rest) < $at + $n + 2;
+              $body .= substr($rest, $at, $n);
+              $rest = substr($rest, $at + $n + 2);
+            }
+            $c->{req}{body} = $body;
+          }
+          else {
+            my $len = $h->{'content-length'} // 0;
+            $done ||= $len <= length $c->{buf};
+            $c->{req}{body} = substr($c->{buf}, 0, $len);
+          }
+          $c->{state} = 'logged' if $done;
+        }
+        if ('logged' eq $c->{state}) {
+          open(my $fh, '>>', "$log") or die;
+          print {$fh} JSON::PP->new->latin1->canonical->encode($c->{req}), "\n";
+          close $fh;
+          $c->{steps} = [map { { %$_, at => $now + ($_->{after} // 0) } } @{ $c->{plan}{steps} || [] }];
+          $c->{state} = 'answer';
+        }
+        if ('answer' eq $c->{state}) {
+          while (@{ $c->{steps} } && $c->{steps}[0]{at} <= $now) {
+            my $step = shift @{ $c->{steps} };
+            if (defined $step->{data}) {
+              $c->{fh}->blocking(1);
+              print { $c->{fh} } $step->{data};
+              $c->{fh}->blocking(0);
+            }
+            @$c{qw(state until)} = ('hold', $now + $STALL) if $step->{hold};
+          }
+          if ('answer' eq $c->{state} && !@{ $c->{steps} }) {
+            $select->remove($c->{fh});
+            close $c->{fh};
+            $c->{state} = 'done';
+          }
+        }
+        if ('hold' eq $c->{state} && ($c->{closed} || $c->{until} <= $now)) {
+          $select->remove($c->{fh});
+          close $c->{fh};
+          $c->{state} = 'done';
+        }
+      }
+      @conns = grep { 'done' ne $_->{state} } @conns;
+    }
+    close $_->{fh} for @conns;
+    # Windows forks a thread, where _exit ends the whole test process.
+    $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
+  }
+  close $listen;
+  my $stopped = 0;
+  my $halt = sub {
+    return if $stopped++;
+    open(my $fh, '>', $stop) or die;
+    close $fh;
+    waitpid($pid, 0);
+    unlink $stop;
+  };
+  push @LISTENING, $halt;
+  return {
+    base => "http://$host:$port",
+    arrived => sub {
+      open(my $fh, '<', "$log") or return [];
+      my @out = map { JSON::PP->new->latin1->decode($_) } grep { /\S/ } <$fh>;
+      close $fh;
+      return \@out;
+    },
+    clear => sub { truncate("$log", 0) },
+    stop => $halt,
+    log => $log,
+  };
+}
+
+sub reply {
+  my ($status, $headers, $body) = @_;
+  $body //= '';
+  return { steps => [{ data => "HTTP/1.1 $status X\r\n"
+    . join('', map { "$_: $headers->{$_}\r\n" } sort keys %$headers)
+    . 'Content-Length: ' . length($body) . "\r\nConnection: close\r\n\r\n" . $body }] };
+}
+
+sub fails_with {
+  my ($run) = @_;
+  my ($res, $err);
+  my $ok = eval { ($res, $err) = $run->(); 1 };
+  return $ok ? $err : $@;
+}
+
+sub drain {
+  my ($res) = @_;
+  return $res->{body} unless ref $res->{stream} eq 'CODE';
+  my $out = '';
+  while (defined(my $chunk = $res->{stream}->())) { $out .= $chunk }
+  return $out;
+}
+
+
+# Other origins on a file transfer: a download follows bare of every
+# credential, an upload is refused, and the Location's query never reaches a
+# diagnostic.
+{
+  my $SECRET = 'ORIGIN-SECRET-w2e3r4t5';
+  my $CAPABILITY = 'CAPSIG-q1w2e3r4t5';
+  my %tally = (refused => 0, followed => 0, leaked => 0);
+  my $other = listener('127.0.0.1', 'other', sub {
+    my ($req) = @_;
+    reply(200, { 'Content-Type' => $req->{headers}{'x-want'} // 'application/octet-stream' },
+      'GET' eq $req->{method} ? 'FAR-BYTES' : '{}');
+  });
+  (my $otherbase = $other->{base}) =~ s/127\.0\.0\.1/localhost/;
+  my $api = listener('127.0.0.1', 'api', sub {
+    my ($req) = @_;
+    my $path = $req->{url} =~ s/\?.*//sr;
+    return reply(302, { Location => "$otherbase/file?sig=$CAPABILITY&x=1" }) if '/dl-out' eq $path;
+    return reply(302, { Location => '/file' }) if '/dl-in' eq $path;
+    return reply(307, { Location => "$otherbase/up" }) if '/up-out' eq $path;
+    return reply(307, { Location => '/up-landed' }) if '/up-in' eq $path;
+    return reply(200, { 'Content-Type' => 'application/octet-stream' }, 'BYTES')
+      if $path =~ m{\A/(?:file|up-landed)\z};
+    return reply('GET' eq $req->{method} ? 302 : 307, { Location => "$otherbase/far?sig=$CAPABILITY" });
+  });
+  my $wheres = sub {
+    [map { $_->{where} } sort { ($a->{where} eq 'api' ? 0 : 1) <=> ($b->{where} eq 'api' ? 0 : 1) }
+      @{ $api->{arrived}->() }, @{ $other->{arrived}->() }]
+  };
+  my $clear = sub { $_->{clear}->() for $api, $other };
+  # The credential where a listener may see it: where this API's own auth
+  # puts it (a header, a Basic pair, a cookie, the query), or in the header
+  # these cases set, which is all an API declaring no auth carries.
+  my $carries = sub {
+    my ($a) = @_;
+    my ($pair) = ($a->{headers}{authorization} // '') =~ /\Abasic\s+(\S+)/i;
+    return JSON::PP->new->canonical->encode($a->{headers}) =~ /\Q$SECRET\E/
+      || ($a->{url} // '') =~ /\Q$SECRET\E/
+      || (defined $pair && MIME::Base64::decode_base64($pair) =~ /\Q$SECRET\E/);
+  };
+  my $bare = sub {
+    for my $a (@{ $other->{arrived}->() }) {
+      $tally{leaked}++ if $carries->($a);
+    }
+    same($tally{leaked}, 0, 'no credential reached another origin');
+  };
+  my $client_with = sub {
+    my (%extra) = @_;
+    return ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
+      clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET" }, %extra });
+  };
+  my $fetch = sub {
+    my ($client, $path, $def) = @_;
+    my $ctx = $client->get_root_ctx;
+    return $ctx->{utility}{fetcher}->($ctx, $api->{base} . $path,
+      { method => 'GET', headers => { authorization => "Bearer $SECRET" }, %$def });
+  };
+  my $refused = sub {
+    my ($err, $label, $why) = @_;
+    same(Scalar::Util::blessed($err) ? $err->code : "$err", 'binary_redirect_refused', "$label: refused");
+    ok("$err" =~ $why, "$label: names the rule") if $why;
+    ok("$err" !~ /\Q$CAPABILITY\E/, "$label: the Location is not named");
+    $tally{refused}++;
+  };
+
+  my @slots;
+  my $acc = accessors($PROBE);
+  for my $ename (sort keys %{ $CONFIG->{entity} }) {
+    next unless defined $acc->{$ename};
+    my $ops = $CONFIG->{entity}{$ename}{op} || {};
+    for my $opname (qw(load update patch create)) {
+      for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+        my $read = 'load' eq $opname && is_slot($ops, $opname, $point);
+        my $write = 'load' ne $opname && is_slot($ops, $opname, $point);
+        push @slots, { accessor => $acc->{$ename}, slot => action_of($point) // '', point => $point,
+          way => ($read ? 'read' : 'write') } if $read || $write;
+      }
+    }
+  }
+  SKIP: {
+    skip 'this SDK declares no binary slot', 1 unless @slots;
+    pass('this SDK has a slot to send to another origin');
+  }
+
+  for my $s (@slots) {
+    my ($accessor, $slot, $point, $way) = @$s{qw(accessor slot point way)};
+    subtest "$accessor slot \"$slot\": " . ('read' eq $way ? 'a download follows to another origin, bare'
+      : 'an upload never follows to another origin') => sub {
+      $clear->();
+      my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
+      my $client = ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
+        clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET", 'x-want' => $want } });
+      my $ent = $client->$accessor();
+      $ent->data_set(params($point));
+      $ent->match_set(params($point));
+      my $handle = $ent->binary('' eq $slot ? undef : $slot);
+      my $explain = {};
+      if ('read' eq $way) {
+        same($handle->bytes(undef, { explain => $explain }), 'FAR-BYTES', 'the far bytes');
+        same($wheres->(), ['api', 'other'], 'both origins reached');
+        ok($carries->($api->{arrived}->()->[0]), 'the API got the credential');
+        $bare->();
+        $tally{followed}++;
+      }
+      else {
+        my $err = eval { $handle->put($client->binary->bytes('UP', { type => $point->{body}{media} }),
+          undef, { explain => $explain }); 1 } ? undef : $@;
+        $refused->($err, 'put', qr/an upload never follows/);
+        same($wheres->(), ['api'], 'only the API reached');
+        ok(ref $explain->{err}, 'the explain record holds the error');
+        ok(JSON::PP->new->allow_blessed->convert_blessed->allow_unknown->encode($explain) !~ /\Q$CAPABILITY\E/,
+          'the explain record holds no capability');
+      }
+    };
+  }
+
+  subtest 'origins at the fetcher (O1 to O8)' => sub {
+    my $client = $client_with->();
+    my $read = { transfer => { direction => 'read', slot => 'file' } };
+
+    $clear->();
+    my ($res, $err) = $fetch->($client, '/dl-out', $read);
+    same([$err, drain($res)], [undef, 'FAR-BYTES'], 'O1: followed');
+    same($wheres->(), ['api', 'other'], 'O1: arrivals');
+    $bare->();
+    my $cleaned = $client->get_root_ctx->{utility}{clean}->($client->get_root_ctx,
+      "went to $otherbase/file?sig=$CAPABILITY&x=1");
+    ok($cleaned !~ /\Q$CAPABILITY\E/, 'O1: the capability is masked');
+    $tally{followed}++;
+
+    my $plain = $client_with->();
+    $clear->();
+    ($res, $err) = $fetch->($plain, '/dl-out', {});
+    same(drain($res), 'FAR-BYTES', 'O2: a record GET is followed as before');
+    ok($plain->get_root_ctx->{utility}{clean}->($plain->get_root_ctx, $CAPABILITY) =~ /\Q$CAPABILITY\E/,
+      'O2: nothing registered');
+    ($res, $err) = $fetch->($plain, '/up-out', { method => 'PUT', body => 'UP' });
+    same($res->{status}, 307, 'O2: a PUT with a body answers the 307');
+
+    for my $up ([{ body => 'UP', transfer => { direction => 'write' } }, 'bytes'],
+      [{ body => do { my @c = ('U', 'P'); sub { shift @c } }, transfer => { direction => 'write' } }, 'stream'],
+      [{ body => 'UP', transfer => { direction => 'read' } }, 'read direction']) {
+      $clear->();
+      ($res, $err) = $fetch->($client, '/up-out', { method => 'PUT', %{ $up->[0] } });
+      $refused->($err, "O3 $up->[1]", qr/an upload never follows/);
+      same($wheres->(), ['api'], "O3 $up->[1]: only the API reached");
+    }
+
+    $clear->();
+    my $listed = $client_with->(feature => { binary => { hosts => ['localhost'] } });
+    ($res, $err) = $fetch->($listed, '/up-out', { method => 'PUT', body => 'UP',
+      transfer => { direction => 'write' } });
+    same([$err, $res->{status}], [undef, 200], 'O4: a listed host takes the upload');
+    same($other->{arrived}->()->[0]{body}, 'UP', 'O4: the other got the body');
+    $bare->();
+    $tally{followed}++;
+
+    $clear->();
+    my @once = ('ON', 'CE');
+    ($res, $err) = $fetch->($client, '/up-in', { method => 'PUT', body => sub { shift @once },
+      transfer => { direction => 'write' } });
+    $refused->($err, 'O5', qr/cannot be sent again/);
+    same(scalar @{ $api->{arrived}->() }, 1, 'O5: one arrival');
+
+    $clear->();
+    my $reopened = 0;
+    my $open = sub { my @c = ('RE', 'OPEN'); sub { shift @c } };
+    ($res, $err) = $fetch->($client, '/up-in', { method => 'PUT', body => $open->(),
+      reopen => sub { $reopened++; $open->() }, transfer => { direction => 'write' } });
+    same([$err, $res->{status}], [undef, 200], 'O6: followed on its own origin');
+    same($reopened, 1, 'O6: reopened once');
+    my $arr = $api->{arrived}->();
+    same([map { $_->{body} } @$arr], ['REOPEN', 'REOPEN'], 'O6: both carry the body');
+    ok($carries->($arr->[1]), 'O6: the same origin kept its credential');
+    $tally{followed}++;
+
+    $clear->();
+    my $cdn = $client_with->(feature => { binary => { hosts => ['cdn.example.com'] } });
+    ($res, $err) = $fetch->($cdn, '/dl-out', $read);
+    $refused->($err, 'O7', qr/hosts option/);
+    same($wheres->(), ['api'], 'O7: only the API reached');
+
+    my $ctx = $client->get_root_ctx;
+    my $hop = sub {
+      my ($from, $to, $hosts, $up) = @_;
+      local $ctx->{options}{feature}{binary}{hosts} = $hosts || [];
+      return ProjectNameUtilities::hop_refusal($ctx, { direction => $up ? 'write' : 'read' }, {},
+        $from, $to);
+    };
+    same($hop->('https://a.example.com/x', 'https://b.example.com/y'), undef, 'O8: https to https');
+    ok($hop->('https://a.example.com/x', 'http://b.example.com/y'), 'O8: https to http refused');
+    ok($hop->('https://a.example.com/x', 'http://a.example.com/y'), 'O8: https to http, same host');
+    ok($hop->('https://127.0.0.1/x', 'http://localhost/y'), 'O8: https loopback to http refused');
+    ok($hop->('http://a.example.com/x', 'http://b.example.com/y'), 'O8: http to http, not loopback');
+    ok($hop->('http://a.example.com/x', 'ftp://b.example.com/y'), 'O8: ftp refused');
+    same($hop->('http://127.0.0.1:1/x', 'http://localhost:2/y'), undef, 'O8: loopback to loopback');
+    same($hop->('http://a.example.com/x', 'http://b.example.com/y', ['b.example.com']), undef,
+      'O8: a listed http host from http');
+    ok($hop->('https://a.example.com/x', 'http://b.example.com/y', ['b.example.com']),
+      'O8: a listed http host from https refused');
+    ok($hop->('https://a.example.com/x', 'https://b.example.com/y', undef, 1),
+      'O8: an upload to another https origin refused');
+  } if @slots;
+
+  $_->{stop}->() for $api, $other;
+  my @lack = ((grep { 'read' eq $_->{way} } @slots) ? () : 'no read slot to follow',
+    (grep { 'write' eq $_->{way} } @slots) ? () : 'no write slot to refuse');
+  if (!@slots) {
+    note('binary: origins skipped, this SDK declares no binary slot');
+  }
+  elsif (@lack) {
+    note('binary: origins has ' . join(' and ', @lack));
+  }
+  note("binary: origins refused $tally{refused} redirect(s), followed $tally{followed}, "
+    . "leaked $tally{leaked} credential(s)");
+}
+
+
+# Connect and idle limits on a file transfer, in place of a deadline on the
+# whole exchange; a record request keeps the timeout feature's deadline.
+{
+  my $head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n";
+  my $net = listener('127.0.0.1', 'limits', sub {
+    my ($req) = @_;
+    my $path = $req->{url} =~ s/\?.*//sr;
+    return { noread => 1, steps => [{ hold => 1 }] } if '/stall-upload' eq $path;
+    return { steps => [{ data => $head . "Content-Length: 100\r\n\r\n"
+      . ('/stall-body' eq $path ? 'abc' : ''), hold => 1 }] } if $path =~ m{\A/stall-(?:headers|body)\z};
+    return { steps => [{ data => $head . "Content-Length: 8\r\nConnection: close\r\n\r\n" },
+      map { { after => 0.025 * $_, data => 'x' } } 1 .. 8] } if '/trickle' eq $path;
+    return { steps => [{ hold => 1 }] };
+  });
+  my $fetch = sub {
+    my ($binary, $path, $def, %extra) = @_;
+    my $client = ProjectNameSDK->new({ base => $net->{base}, auth => undef,
+      feature => { binary => $binary, %extra } });
+    my $ctx = $client->get_root_ctx;
+    return $ctx->{utility}{fetcher}->($ctx, $net->{base} . $path, { method => 'GET', %$def });
+  };
+  my $read = { transfer => { direction => 'read' } };
+  my $timeout = sub {
+    my ($err, $kind, $ms, $label) = @_;
+    same(Scalar::Util::blessed($err) ? $err->code : "$err", 'timeout', "$label: timeout");
+    same($err->{timeout}, { kind => $kind, ms => $ms }, "$label: $kind $ms");
+  };
+
+  subtest 'limits (L1 to L7)' => sub {
+    my ($res, $err) = $fetch->({ connect => 60 }, '/silent', $read);
+    $timeout->($err, 'connect', 60, 'L1');
+
+    for my $path ('/stall-headers', '/stall-body') {
+      ($res, $err) = $fetch->({ idle => 1000 }, $path, $read);
+      same([$err, $res->{status}], [undef, 200], "$path: the headers arrive");
+      $timeout->(fails_with(sub { drain($res) }), 'idle', 1000, $path);
+    }
+
+    my $started = Time::HiRes::time();
+    ($res, $err) = $fetch->({ idle => 100 }, '/stall-upload', { method => 'PUT',
+      body => sub { 'u' x 65536 }, transfer => { direction => 'write' } });
+    $timeout->($err, 'idle', 100, 'L4');
+    ok(Time::HiRes::time() - $started < 10, 'L4: no drain');
+
+    # Wider than the trickle's gap by more than a loaded machine's stall.
+    ($res, $err) = $fetch->({ idle => 1500 }, '/trickle', $read);
+    same(drain($res), 'xxxxxxxx', 'L5: a trickle within idle');
+
+    ($res, $err) = $fetch->({ connect => 1, idle => 1 }, '/trickle', {});
+    same(drain($res), 'xxxxxxxx', 'L6: a record request is not a transfer');
+
+    my $generated = ProjectNameConfig::make_config()->{feature};
+    return note('L7: this SDK carries no timeout feature')
+      unless ref $generated eq 'HASH' && defined $generated->{timeout};
+    ($res, $err) = $fetch->({ idle => 1500 }, '/trickle', $read, timeout => { active => 1, ms => 50 });
+    same(drain($res), 'xxxxxxxx', 'L7: a transfer under the timeout feature');
+    ($res, $err) = $fetch->({ idle => 1000 }, '/stall-body', $read, timeout => { active => 1, ms => 50 });
+    $timeout->(fails_with(sub { drain($res) }), 'idle', 1000, 'L7 stall');
+    ($res, $err) = $fetch->({}, '/silent', {}, timeout => { active => 1, ms => 50 });
+    same(Scalar::Util::blessed($err) ? $err->code : "$err", 'timeout', 'L7: the feature\'s own timeout');
+    ok(!defined $err->{timeout}, 'L7: no kind on the feature\'s own');
+  };
+
+  $net->{stop}->();
+}
+
+# The core read, with the binary feature off, holds a file answer to its
+# coding, its type and its length, by the functions the feature uses.
+subtest 'codec: core read: H31: the core read refuses a coded answer, another type and a short body' => sub {
+  my $acc = accessors($PROBE);
+  my $read;
+  for my $ename (sort keys %{ $CONFIG->{entity} }) {
+    next unless defined $acc->{$ename};
+    for my $point (@{ ($CONFIG->{entity}{$ename}{op}{load} || {})->{points} || [] }) {
+      my $rs = $point->{response};
+      $read //= { accessor => $acc->{$ename}, point => $point }
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary};
+    }
+  }
+  return plan skip_all => 'this SDK has no binary read' unless $read;
+  my $FILE = 'CORE-' . ('c' x 95);
+  my $media = $read->{point}{response}{media};
+  my $core = sub {
+    my ($status, $headers, $body) = @_;
+    my @sent;
+    my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => sub {
+      push @sent, $_[1]{headers};
+      return ({ status => $status, statusText => 'X', headers => $headers, json => sub { undef },
+        stream => ref $body eq 'CODE' ? $body : do { my $b = $body; sub { my $c = $b; $b = undef; $c } } },
+        undef);
+    } } });
+    my $accessor = $read->{accessor};
+    my $ent = $sdk->$accessor();
+    $ent->data_set(params($read->{point}));
+    $ent->match_set(params($read->{point}));
+    my $action = action_of($read->{point});
+    return (\@sent, defined $action ? $ent->binary($action) : $ent->binary);
+  };
+  my $refusal = sub {
+    my $ok = eval { $_[0]->(); 1 };
+    return $@ unless $ok;
+    fail('expected a refusal');
+    return ProjectNameError->new('none', 'no refusal');
+  };
+  my %typed = ('content-type' => $media, 'content-length' => length $FILE);
+
+  my ($sent, $h) = $core->(200, { %typed, 'content-encoding' => 'identity, IDENTITY' }, $FILE);
+  is($h->bytes, $FILE, 'identity listed twice is identity');
+  is_deeply([ map { $sent->[0]{$_} } grep { 'accept-encoding' eq lc $_ } keys %{ $sent->[0] } ],
+    ['identity'], 'the bytes as stored asked for');
+
+  my $coded = $refusal->(sub { ($core->(200, { %typed, 'content-encoding' => 'gzip' }, $FILE))[1]->bytes });
+  is($coded->code, 'binary_type_unexpected', 'coded');
+  like("$coded", qr/content-encoding gzip/, 'names the coding');
+
+  my $other = $refusal->(sub { ($core->(200, { 'content-type' => 'text/html' }, '<b>x'))[1]->bytes });
+  is($other->code, 'binary_type_unexpected', 'another type');
+
+  my $short = $refusal->(sub { ($core->(200, { %typed, 'content-length' => 200 }, $FILE))[1]->bytes });
+  is($short->code, 'binary_truncated', 'short');
+  like("$short", qr/100 of the 200 bytes/, 'counted');
+
+  my $n = 0;
+  my $failed = $refusal->(sub { ($core->(200, \%typed, sub {
+    die "socket hang up\n" if $n++;
+    return substr($FILE, 0, 40);
+  }))[1]->bytes });
+  is($failed->code, 'binary_truncated', 'a read that fails');
+  unlike("$failed", qr/socket hang up/, 'without the platform text');
+
+  my $status = $refusal->(sub { ($core->(304, \%typed, ''))[1]->bytes });
+  is($status->code, 'request_status', 'a 304 is its status');
+};
 
 done_testing();

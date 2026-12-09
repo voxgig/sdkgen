@@ -320,24 +320,24 @@ const SITES: Record<string, { query: Site, body: Site }> = {
     body: ['swift/Sources/ProjectNameSDK/utility/ResultUtil.swift', 'func transformRequestUtil('],
   },
   kotlin: {
-    query: ['kotlin/utility/Prepare.kt', 'fun prepareQuery('],
-    body: ['kotlin/utility/ResultTransform.kt', 'fun transformRequest('],
+    query: ['kotlin/utility/PrepareQuery.kt', 'fun prepareQuery('],
+    body: ['kotlin/utility/TransformRequest.kt', 'fun transformRequest('],
   },
   scala: {
     query: ['scala/utility/Prepare.scala', 'def prepareQuery('],
     body: ['scala/utility/Transform.scala', 'def transformRequest('],
   },
   elixir: {
-    query: ['elixir/lib/projectname/utility.ex', 'def prepare_query_impl('],
-    body: ['elixir/lib/projectname/utility.ex', 'def transform_request_impl('],
+    query: ['elixir/lib/projectname/prepare_query.ex', 'def prepare_query_impl('],
+    body: ['elixir/lib/projectname/transform_request.ex', 'def transform_request_impl('],
   },
   clojure: {
-    query: ['clojure/src/sdk/core.clj', '(defn u-prepare-query '],
-    body: ['clojure/src/sdk/core.clj', '(defn u-transform-request '],
+    query: ['clojure/src/sdk/core.clj', '(defn u-prepare-query'],
+    body: ['clojure/src/sdk/core.clj', '(defn u-transform-request'],
   },
   ocaml: {
-    query: ['ocaml/sdk_runtime.ml', 'let prepare_query_util '],
-    body: ['ocaml/sdk_runtime.ml', 'let transform_request_util '],
+    query: ['ocaml/sdk_prepare_query.ml', 'let prepare_query_util '],
+    body: ['ocaml/sdk_transform_request.ml', 'let transform_request_util '],
   },
 }
 
@@ -349,8 +349,8 @@ const SDK_TARGETS = [
 
 
 // A window around the named definition: wide enough to hold the strip helper
-// declared beside it, narrow enough to exclude the target's makePoint, which
-// legitimately reads `$action`.
+// declared beside it, past the typed signatures between them, narrow enough
+// to exclude the target's makePoint, which legitimately reads `$action`.
 function siteText([file, fn]: Site): string {
   const lines = readFileSync(Path.join(TM, file), 'utf8').split('\n')
   if (null == fn) {
@@ -358,7 +358,7 @@ function siteText([file, fn]: Site): string {
   }
   const at = lines.findIndex((l) => l.includes(fn))
   ok(-1 < at, file + ': function not found: ' + fn)
-  return lines.slice(Math.max(0, at - 40), at + 60).join('\n')
+  return lines.slice(Math.max(0, at - 60), at + 60).join('\n')
 }
 
 
@@ -414,11 +414,11 @@ const BODY_SITES: Record<string, Site> = {
   cpp: ['cpp/utility/prepare_body.cpp', 'Value prepareBody('],
   zig: ['zig/core/utility.zig', 'pub fn prepare_body_util('],
   swift: ['swift/Sources/ProjectNameSDK/utility/Prepare.swift', 'func prepareBodyUtil('],
-  kotlin: ['kotlin/utility/Prepare.kt', 'fun prepareBody('],
+  kotlin: ['kotlin/utility/PrepareBody.kt', 'fun prepareBody('],
   scala: ['scala/utility/Prepare.scala', 'def prepareBody('],
-  elixir: ['elixir/lib/projectname/utility.ex', 'defp match_body('],
-  clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-body '],
-  ocaml: ['ocaml/sdk_runtime.ml', 'let prepare_body_util '],
+  elixir: ['elixir/lib/projectname/prepare_body.ex', 'defp match_body('],
+  clojure: ['clojure/src/sdk/core.clj', '(defn- match-body '],
+  ocaml: ['ocaml/sdk_prepare_body.ml', 'let prepare_body_util '],
 }
 
 

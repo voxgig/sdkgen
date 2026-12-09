@@ -2,6 +2,7 @@
 
 #include "index.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,15 @@ voxgig_value* codec_encode_form(Context* ctx, voxgig_value* data, char** type, P
   size_t len = 0;
   size_t cap = 1;
   for (size_t i = 0; i < n; i++) {
+    if (NULL != items[i].source && NULL != items[i].source->reader) {
+      char msg[192];
+      snprintf(msg, sizeof(msg), "The form field \"%.64s\" holds a stream or a file, which a "
+        "form body cannot carry: pass its bytes.", items[i].name);
+      *err = context_make_error(ctx, "binary_source_refused", msg);
+      binary_body_items_free(items, n);
+      free(out);
+      return NULL;
+    }
     if (0 < i) out[len++] = '&';
     form_escape(&out, &len, &cap, items[i].name, strlen(items[i].name));
     out[len++] = '=';

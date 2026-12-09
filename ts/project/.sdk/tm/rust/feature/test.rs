@@ -8,14 +8,20 @@ use crate::core::helpers::{getp, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::media::bytes_value;
+use crate::utility::param::param_value;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
+
+pub mod store;
+
+use store::{slot_kind, ByteStore, SlotKind};
 
 pub struct TestFeature {
     pub name: String,
     pub active: bool,
     pub add_opts: Option<Value>,
     options: Value,
+    pub store: ByteStore,
 }
 
 impl TestFeature {
@@ -25,8 +31,44 @@ impl TestFeature {
             active: true,
             add_opts: None,
             options: Value::Noval,
+            store: ByteStore::default(),
         }
     }
+}
+
+// The record a slot point names by its path parameters.
+fn slot_record(ctx: &Rc<Context>, entmap: &Value) -> Value {
+    let names = store::path_params(&ctx.point.borrow());
+    if names.is_empty() {
+        return Value::Noval;
+    }
+    let args = Value::empty_map();
+    for name in names {
+        setp(&args, &name, param_value(ctx, &ctx.point.borrow().clone(), &name));
+    }
+    let found = vs::select(entmap, &build_args(ctx, &args));
+    let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
+    if let Value::Map(_) = &ent {
+        vs::del_prop(ent.clone(), &Value::str("$KEY"));
+        return ent;
+    }
+    Value::Noval
+}
+
+// A multipart write fills its slots after the record it names is written.
+fn with_parts(
+    store: &ByteStore,
+    ctx: &Rc<Context>,
+    entity: &str,
+    id: &Value,
+    fetchdef: &Value,
+    kind: &Option<SlotKind>,
+    answer: Value,
+) -> Result<Value, ProjectNameError> {
+    if Some(SlotKind::Parts) == *kind && !store.parts(ctx, entity, id, fetchdef)? {
+        return Ok(store::bad_request());
+    }
+    Ok(answer)
 }
 
 /// The key a list's response transform
@@ -203,7 +245,7 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
             || !vs::is_empty(&vs::select(&reqd_query, &Value::str(key.clone())));
 
         if is_id || is_reqd {
-            let v = ctx.util().param(ctx, &Value::str(key.clone()));
+            let v = param_value(ctx, &ctx.point.borrow().clone(), &key);
             let ka = getp(&op.alias, &key);
 
             let qor = Value::list(vec![jo(vec![(key.as_str(), v.clone())])]);
@@ -255,15 +297,31 @@ fn declared_id_field(config: &Value, entname: &str) -> Option<String> {
 
 fn test_fetch(
     entity: &Value,
+    store: &ByteStore,
     ctx: &Rc<Context>,
     _fullurl: &str,
-    _fetchdef: &Value,
+    fetchdef: &Value,
 ) -> Result<Value, ProjectNameError> {
     let op = ctx.op.borrow().clone();
+    // A record created for an entity nothing seeded is kept for the next call.
     let entmap = match to_map(&getp(entity, &op.entity)) {
         Value::Map(m) => Value::Map(m),
-        _ => Value::empty_map(),
+        _ => {
+            let made = Value::empty_map();
+            setp(entity, &op.entity, made.clone());
+            made
+        }
     };
+
+    let loads = getp(&getp(&getp(&getp(&ctx.config.borrow(), "entity"), &op.entity), "op"), "load");
+    let kind = slot_kind(&ctx.point.borrow(), &op.name, &getp(&loads, "points"));
+    if let Some(way @ (SlotKind::Read | SlotKind::Write)) = kind {
+        let ent = slot_record(ctx, &entmap);
+        if ent.is_noval() {
+            return Ok(respond(ctx, 404, Value::Noval, vec![("statusText", Value::str("Not found"))]));
+        }
+        return store.answer(ctx, &op.entity, &ent, fetchdef, way);
+    }
 
     match op.name.as_str() {
         "load" => {
@@ -316,7 +374,8 @@ fn test_fetch(
                 vs::merge(&Value::list(vec![ent.clone(), rec]), None);
             }
             vs::del_prop(ent.clone(), &Value::str("$KEY"));
-            Ok(respond(ctx, 200, vs::clone(&ent), vec![]))
+            let id = getp(&ent, "id");
+            with_parts(store, ctx, &op.entity, &id, fetchdef, &kind, respond(ctx, 200, vs::clone(&ent), vec![]))
         }
 
         "remove" => {
@@ -334,7 +393,7 @@ fn test_fetch(
 
         "create" => {
             let _ = build_args(ctx, &ctx.reqdata.borrow().clone());
-            let mut id = ctx.util().param(ctx, &Value::str("id"));
+            let mut id = param_value(ctx, &ctx.point.borrow().clone(), "id");
             if id.is_noval() || id.is_null() {
                 id = Value::str(format!(
                     "{:04x}{:04x}{:04x}{:04x}",
@@ -358,7 +417,8 @@ fn test_fetch(
                     setp(&entmap, id_str, ent.clone());
                 }
                 vs::del_prop(ent.clone(), &Value::str("$KEY"));
-                return Ok(respond(ctx, 200, vs::clone(&ent), vec![]));
+                let out = respond(ctx, 200, vs::clone(&ent), vec![]);
+                return with_parts(store, ctx, &op.entity, &id, fetchdef, &kind, out);
             }
             Ok(respond(ctx, 200, ent, vec![]))
         }
@@ -377,6 +437,10 @@ fn test_fetch(
 // across a test.
 fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
     let netcalls = Rc::new(RefCell::new(0i64));
+    let waits = net.clone();
+    let faults = crate::utility::transfer::body_faults(&getp(&net, "body"), Rc::new(move |ms| {
+        fwait(&waits, &Value::Noval, ms as i64);
+    }));
 
     Rc::new(move |ctx, url, fetchdef| {
         let call = {
@@ -434,7 +498,7 @@ fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
             ]));
         }
         sleep(pick_latency())?;
-        inner(ctx, url, fetchdef)
+        faults.apply(ctx, fetchdef, inner(ctx, url, fetchdef))
     })
 }
 
@@ -478,9 +542,25 @@ impl Feature for TestFeature {
         };
         vs::walk(entity.clone(), Some(&mut fix_ids), None, None);
 
+        self.store = ByteStore::default();
+        self.store.seed(&getp(options, "binary"));
+        // The store, reached from a test through the client's utility.
+        {
+            let util = ctx.util();
+            let custom = util.custom.borrow().clone();
+            let seeder = self.store.clone();
+            setp(&custom, "testSeedSlots", crate::core::helpers::vfn(move |seeds| {
+                seeder.seed(seeds);
+                Value::Noval
+            }));
+            let viewer = self.store.clone();
+            setp(&custom, "testSlots", crate::core::helpers::vfn(move |_| viewer.describe()));
+        }
+
         let entity_fixture = entity;
+        let store = self.store.clone();
         let test_fetcher: FetcherFn = Rc::new(move |ctx2, url, fetchdef| {
-            test_fetch(&entity_fixture, ctx2, url, fetchdef)
+            test_fetch(&entity_fixture, &store, ctx2, url, fetchdef)
         });
 
         // Optional network behaviour simulation over the mock transport.

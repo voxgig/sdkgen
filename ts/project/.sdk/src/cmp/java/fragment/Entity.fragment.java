@@ -25,6 +25,8 @@ public class EntyClass extends EntityBase {
 
 // #BinarySlot
 
+// #SessionDriver
+
 // #LoadOp
 
 // #ListOp

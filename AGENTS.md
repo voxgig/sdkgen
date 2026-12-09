@@ -31,10 +31,11 @@ Two rules, and they pull in opposite directions on purpose:
 
 So state what the CODE requires and cite what enforces it, rather than what
 some past run found. `ts/package.json` declares `engines.node: >=24`; the
-operating systems and Node versions the suite is run on live in
-`.github/workflows/build.yml`, and the toolchains whose lanes run only
-nightly in `.github/workflows/nightly.yml`; and the Vale release the prose gate measures
-against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
+operating systems and Node versions the whole suite is run on live in
+`.github/workflows/nightly.yml`, beside the toolchains whose lanes run only
+there, while `.github/workflows/build.yml` runs every pull request's shards
+(`ts/build/pr-shards.js`) on ubuntu; and the Vale release the prose gate
+measures against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
 `Makefile` reads out of that file rather than restating, so `make
 vale-install` fetches exactly what CI ran. Read those rather than copying
 them here, where a copy goes stale unnoticed — and note that `VALE` prefers a
@@ -443,7 +444,15 @@ Rules:
   `#FAILSINK` for one that fails on every call: the runner passes a function
   that keeps what it is called with, and the case's `sink` lists those values.
   A case with `refused` builds no client: construction must fail with an error
-  naming that text, and no step runs. A section that runs but defers part
+  naming that text, and no step runs. A case's `options` are client options
+  set beside its features: a credential, a seam such as `system.now`, or
+  `test` itself. A step with `direct` sends that raw request through
+  `client.direct()` and fails unless it answers 2xx. An expected request may
+  name `headers`, matched in any case and `null` where one must be absent,
+  and its `body` as the text sent. `#HMAC` is the name of a declared scheme
+  that signs, or, with the case's `format`, of one that signs with exactly
+  that compiled format; a case using it skips, by name, on an SDK with none.
+  A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
   do not yet.
@@ -504,6 +513,111 @@ Rules:
 
 ---
 
+## A declared scheme is not a required credential
+
+**A generated SDK never refuses what the API would accept.** No default of
+the generator (a construction check, a validation, an exit in the CLI or
+the MCP server) may stop a client or a call that the API itself would
+answer. A project can ask for a stricter client in its own model. The
+generator does not decide it for every project.
+
+This rule exists because 4.61.0 broke it. Issue #565 asked for one SDK,
+whose every call but one needs a credential, to refuse a client made
+without its key. The change that answered it (#579) refused a client of
+ANY API whose model declares a static scheme (an API key, a bearer token,
+HTTP Basic or HMAC). Measured afterwards over the 794 public APIs the SDK
+fleet is built from, 184 declare such a scheme. Only 62 of them need the
+key on every operation; in the other 122 the definition leaves some or all
+operations open: 67 need it on no operation (a free tier, a higher rate
+limit), 55 on some. Each of those 122 SDKs would have refused a call that
+its API's own definition says needs no credential. The count reads
+definitions, not servers, and that is the point: some definitions declare
+a scheme and mark no operation as requiring it although the server does,
+and a declaration cannot tell the generator the server's rule. The numbers
+here are the snapshot of 2026-12-08; `make auth-shapes` prints the current
+ones. 4.63.0 made the refusal opt-in: a project sets
+`main: kit: config: auth: required: true`, and the fact
+`main.kit.fact.auth.required` says it did. Unless it is true,
+`main.kit.fact.auth.credential` and each scheme's `fact.credential` are
+empty and the constructor requires no credential. An SDK that opts in
+refuses exactly as #579 built it, with `auth_required`, and `auth: null`,
+test mode and an active `secrets` feature are still exempt.
+
+Three things follow. Each is checked BEFORE a change is proposed.
+
+- **A declared scheme is not a required one.** `components.securitySchemes`
+  says a credential exists. Whether an operation needs it is that
+  operation's own `security`, and an empty requirement (`{}`) among the
+  alternatives, or none at all, means it does not. `main.kit.info.auth` and
+  `main.kit.info.security` record that a scheme is declared and nothing
+  more. apidef records the requirement per operation: `cr` on each point,
+  which sdkgen exposes as the point's `credential`, and the four counts in
+  `main.kit.info.credential`. `unspecified` is not `none`: the definition
+  did not say. A model built by an apidef older than 8.39.0 carries
+  neither, which reads as `unspecified`.
+- **A default that refuses, throws or exits carries its count.** Before
+  building one, run `make auth-shapes` (`tools/auth-shapes.cjs`) and state,
+  in the plan and in the pull request, how many APIs the default stops, and
+  in how many of those the API's own definition leaves a call open. A rule
+  the tool's table does not have is added to its `RULES` first. One SDK's
+  report is never the measure: the SDK that asks for a behaviour is the one
+  API certain to be content with it. Nor is this repository's suite: the
+  generated README tests run in test mode, which the refusal exempts, so
+  they passed on every SDK it would have stopped.
+- **A ruling given on one SDK is scoped to that SDK.** When a plan turns a
+  maintainer's ruling on one SDK's report into a rule for every SDK, it
+  says so in those words, beside the count, and the maintainer rules on the
+  wider version before it is built. The narrow form is nearly always
+  available: a key in the project's model, off by default.
+
+A caller who forgets the credential learns it from the server's answer,
+made plain, not from a refusal. The auth step marks the call's own context
+with whether it put a credential on the request: `ctx.out.credential`
+(cpp's `out.extra`, c's `ctx_out_extra`), `{ sent: true }` or
+`{ sent: false, off, needs, unset }`. A `401` or `403` to a call marked as
+sent without one ends its `request_status` message with
+`: the apikey option is not set` (`: the apikey and secret options are not
+set`), naming only the options in `unset`, those of `needs` the client has
+not set as a non-empty string, or, where the client has auth switched off,
+`: auth is switched off for this client`. With auth on and `unset` empty
+there is no ending. The ending states a fact about the client's options,
+not about what reached the server. The names are
+`main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
+in the generated config. No mark reads as before. The auth step leaves none
+for a signing scheme, since `hmac` writes the signature on each attempt,
+after the auth step, so that step places nothing and decides nothing; the
+README leaves its paragraph on the message out where the primary scheme
+signs, and where the project requires its credential it promises only the
+auth-off ending, since construction refuses a client with an option unset
+unless it is in test mode or its `secrets` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
+`secrets` feature is active, by the predicate the constructor's
+`auth_required` exemption uses, one function per target, so "active" has one
+meaning. That feature places the credential after the auth step, at the
+transport in seventeen targets, and no feature or transport wrapper writes
+the mark: an attempt the `timeout` feature abandons keeps running with the
+caller's context, on another thread in nine targets, so a mark written there
+races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
+if one does. The mark records nothing that changes the request after the
+auth step: a credential a project's own hook adds, a caller-supplied transport,
+the paging follow under a query scheme, and a cross-origin redirect. A
+credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still gets the ending; under the scheme's own
+header name in any spelling the message is bare, since the auth step leaves no
+mark where the request already carries that header (each target's mark
+helper; a query scheme has no header to look for).
+Each bundled target's keyless construction test pins the words, each
+secrets suite prints `secrets: 401 bare with a resolved credential: N, after
+a purchase: N, with none: N`, and the lanes read both; the shared corpus
+cases follow in voxgig/create-sdkgen#85.
+
+A change that makes an existing example, README or test need an edit to
+keep working is a breaking change, whatever it is called. It gets a section
+in [docs/how-to/upgrade-the-generator.md](./docs/how-to/upgrade-the-generator.md)
+headed with the version it SHIPS in (the refusal was filed under 4.58.0 and
+shipped in 4.61.0), and the pull request says so in its first lines.
+
+---
+
 ## Where do I make this change?
 
 | Goal | Edit | Then |
@@ -522,6 +636,7 @@ Rules:
 | Emit something new from a feature or a pipeline step (a log line, a sink record, a buffer entry, an error field) | pass it through `ctx.utility.clean(ctx, value)` first, in every language | the generated `test/clean.test.<ext>` canary sweep fails on the first raw credential, and `ts/test/cleancoverage.test.ts` scans each target's error, done, log and debug files for the call — see [explanation/secret-redaction](./docs/explanation/secret-redaction.md) and ADR-003 |
 | Change a CLI flag | `ts/bin/voxgig-sdkgen` — parse entry, the closed `Shape`, **and** the help text | plus a row in [reference/cli](./docs/reference/cli.md); the shape is closed, so missing one of the three is a runtime rejection, and an optional flag is `Skip(String)` (see Sharp edges) |
 | Add a rule about a package's `.aontu` files | `ts/src/helpers/modelcheck.ts` | `package check` and `ts/test/model-compile.test.ts` are both callers — the bundled scaffold is checked by the same battery an author runs |
+| Add a default that **refuses, throws or exits** (a construction check, a validation, an exit in the CLI or the MCP server) | an opt-in key in the project's model, off by default, read through a fact; a default for every SDK only on the maintainer's ruling of that wider version | `make auth-shapes` first, with the count of what it stops and of those whose own definition leaves a call open, in the plan and the pull request; see [A declared scheme is not a required credential](#a-declared-scheme-is-not-a-required-credential) |
 | Ignore another build/editor dropping (`__pycache__`, `.DS_Store`, …) | `ts/src/helpers/junk.ts` | every walk already consults it — copy, prune, doctor, feature scan; `ts/test/junk.test.ts` guards the list against the shipped scaffold |
 
 ### Never edit generated output
@@ -666,6 +781,49 @@ without one they skip, by name. A new SDK target needs a row in
 `WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
 guard tests fail until it has.
 
+### Pull-request CI runs the suite in shards
+
+`build.yml` runs `ts/build/pr-shards.js` on four ubuntu runners, each taking
+every fourth unit of the suite: a test file, or a part of one listed in
+`PARTS`, whose tests `test/testpart.ts` divides between that many processes.
+Two files are left out: `generatedcompile.test.ts`, whose toolchain lanes run
+in `lanes.yml` and the nightly, and `textguard.test.ts`, which the textguard
+job runs over its whole matrix. On Windows a pull request runs only the recipes job, its lanes
+in two halves, and the whole suite runs there in the nightly. A file that
+grows past a few minutes is divided by taking `test` from `./testpart` and
+listing it in `PARTS`; `test/prshards.test.ts` fails until both are done, and
+until each lane in `RECIPE_LANES` is in one Windows half.
+
+### Toolchain lanes are remembered by fingerprint
+
+`lanes.yml` runs the target lanes of `generatedcompile.test.ts` on every push
+to `main`, one job per shard (`ts/build/lanes.js run <target> <k>/<n>`), and
+`publish.yml` calls it too. A target's fingerprint digests what its lanes
+read: its own `tm/<t>/`, `src/cmp/<t>/` and `model/target/<t>.aontu`, with
+those of the target a consumer wraps (`SIBLINGS`); every package file no
+target owns; the harness (`.github/actions/toolchains`, `lanes.yml`); and
+its entry in `ts/build/lanes.json`. Versions are blanked, so the commit
+`make publish` adds moves nothing, and `test/` and `build/` are not read at
+all, so a lane changed only in its test first runs in the nightly. A passing
+shard uploads `lane-<target>-<fingerprint>-<k>of<n>`, kept 30 days. Only a
+run on `main` of this repository counts, and a target with any shard missing
+runs whole.
+
+A unit is a test or suite named `<target>: ...` whose ancestors carry no
+target prefix, taken whole: `test/lanepart.ts` wraps `test` and `describe` in
+the lane file so a shard registers only its own units, and a suite there
+must register its tests synchronously. The units `lanes.json` weighs (ten
+seconds or more) go heaviest first into the lightest shard, any other by a
+hash of its name, so adding a test moves no other. A shard fails when the run
+does, when a unit it registered never reported, or on a skip outside
+`EXPECTED_SKIPS` (those a fully provisioned runner gives too), so a lane that
+lost its toolchain is never remembered as passed. Reweigh with
+`node build/lanes.js weights <report.json>...` over the reports the shards
+upload, and raise a target's `shards` when its heaviest shard nears the
+release budget (see [Releasing](#releasing)). A lane that needs a new
+toolchain gets it in `.github/actions/toolchains`, which the nightly uses
+too. `test/lanes.test.ts` guards all of this and the workflows' wiring.
+
 ### `test/textguard.test.ts` — the documents under every single switch
 
 The text guard regenerates the documentation, with a docs-only Root that
@@ -702,7 +860,11 @@ which carries a reason. A pin that matches nothing fails, so fixing a writer
 means deleting its pin. `npm test` runs `link`, `fence` and `numbering` on a
 fixed subset; `npm run textguard` runs the full matrix, which is a CI lane.
 `npm run textguard-update` rewrites the pins from what it finds, keeping each
-reason; a new pin reads `TODO` and fails until it has one.
+reason; a new pin reads `TODO` and fails until it has one. Both spread the
+matrix over one worker process per core (`SDKGEN_TEXTGUARD_JOBS` sets the
+count, and 1 runs it in-process). Each worker generates its own baseline, and
+the findings merge back in matrix order, so a pin's first line and its
+variations do not depend on the count.
 
 A finding keys on the writing component, so split a component that writes
 many sections into labelled ones (`ReadmeTop`, `AgentGuideTop`) rather than
@@ -1034,8 +1196,8 @@ emitted broken source reached the fleet unchallenged.
   entity, since a quick start shows the first. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
-  pass. The lanes run where the toolchain is: csharp's and swift's on the
-  push runners, the rest in the nightly.
+  pass. The lanes run where the toolchain is: csharp's on the push runners,
+  swift's and the rest in the nightly, whose macOS runner has swift.
 - **A project decision belongs in the MODEL, never in a forked component.**
   `target add` merges updates into `.sdk/src/cmp/**`, `.sdk/tm/**` AND
   `.sdk/model/target/<t>.aontu`, and overwrites them in a project set to
@@ -1163,6 +1325,9 @@ docs/                  human-oriented documentation (docs/design/ is working not
 STYLE-GUIDE.md         the documentation style guide; normative for the pages
 tools/check_prose.py   the second prose gate, and the page set both gates read
 tools/dep-gate.cjs     the dependency-source gate (allowlist: tools/dep-gate.json)
+tools/auth-shapes.cjs  the count of what a refusing default would stop, over the
+                       public-API corpus (make auth-shapes; its rules are the
+                       RULES table; snapshot: tools/auth-shapes.json)
 .vale.ini .vale/       the Vale half of the gate: rule levels, vocabulary, banned list
 ts/                    the self-contained npm package root (@voxgig/sdkgen)
   package.json         the npm manifest (main: dist/sdkgen.js)
@@ -1247,7 +1412,9 @@ a new target declares its parity tier, and `ts/test/featuremodel.test.ts`
 fails until it is classified as SDK or consumer. Adding a target means
 updating both, plus the lists in this file, `README.md`,
 `docs/reference/cli.md`, `docs/reference/project-layout.md`,
-`docs/how-to/add-a-target.md` and `docs/explanation/architecture.md`.
+`docs/how-to/add-a-target.md` and `docs/explanation/architecture.md` — and
+placing it in one part of the nightly workflow, in `ts/build/nightly-parts.js`,
+which `ts/test/nightlyparts.test.ts` fails until you do.
 
 Features (all inactive by default, as each model's `config.options.active`
 says — switch one on per SDK with `options.feature.<name>.active`, or in a
@@ -1258,7 +1425,10 @@ project's own model, whose `config.options` the constructor starts from):
   — see [how-to/simulate-network](./docs/how-to/simulate-network.md)).
 - **Enterprise:** `retry`, `timeout`, `ratelimit`, `cache`,
   `idempotency`, `paging`, `streaming`, `proxy`, `telemetry`, `metrics`,
-  `debug`, `audit`, `clienttrack`, `rbac`.
+  `debug`, `audit`, `clienttrack`, `rbac`, `cost`, `secrets` (resolves the
+  credential through a provider chain and exchanges tokens), `validate`
+  (checks a payload against the model's field types) and `hmac` (signs each
+  request with the scheme the API declares).
 - **Test support:** `netsim` (wraps any transport to inject network
   conditions; composes with `retry`/`timeout` etc.).
 
@@ -1272,7 +1442,9 @@ telemetry, debug, audit, clienttrack, paging, streaming). `cost` does BOTH
 — it wraps the transport to price each HTTP attempt and hooks
 PrePoint/PreDone to enforce a budget and attribute spend to one operation —
 so never infer a feature's transport role from an empty `hook` block; the
-role is DECLARED in the feature model. Behaviour is
+role is DECLARED in the feature model. `hmac` wraps the transport in the
+`sign` role, which always sits innermost, next to the base transport, so it
+signs each attempt as every other feature has shaped it. Behaviour is
 covered by `ts/test/feature.test.ts`, which drives the **real template
 source** through a simulated pipeline+network offline (see
 `ts/test/featureharness.ts`); `ts/test/featuremodel.test.ts` guards
@@ -1380,14 +1552,32 @@ origin), bumps `ts/package.json`, runs `embed-version`, commits, pushes
 dispatches `publish.yml` pinned to it. The workflow builds and tests, then
 publishes to npm and writes the `v<V>` tag.
 
-**The release runs no suite on the workstation.** Its gate is the publish
-workflow's own `npm run build` and `npm test`, on the toolchains the
-`ubuntu-latest` runner has; a lane whose toolchain is missing there skips
-visibly. The FULL run, every target's toolchain installed, is
+**The release runs no suite on the workstation, and takes minutes on CI.**
+Its budget is about twice a pull request's CI, so that a fix for a critical
+defect is never hours from the registry. `publish.yml` runs `guard`, then
+three jobs at once: `suite` (`build.yml`, called whole), `rest`
+(`make check-model` and the `generatedcompile.test.ts` tests no lane owns)
+and `lanes` (`lanes.yml`, which runs only the lanes `main` has not passed at
+the same fingerprint; see
+[Toolchain lanes are remembered by fingerprint](#toolchain-lanes-are-remembered-by-fingerprint)).
+`publish` needs all four. A change to one target's code reruns that target's
+lanes at release; a change to shared code reruns them all, so release once
+the `lanes` run on that merge has finished, or the release runs what is
+missing itself and overruns its budget. Rehearse a change to the workflow
+with `gh workflow run publish.yml --ref <branch> -f dry_run=true`: every
+guard that does not need `main`, every test and lane, and no publish or tag.
+
+The FULL run, every target's toolchain installed, is
 `.github/workflows/nightly.yml`: once a day, and on demand with
-`gh workflow run nightly.yml --ref main`. Dispatch it beside a release that
-touches targets the publish runner cannot build, and read it before the next
-one. The local `make all` takes over an hour where every toolchain is
+`gh workflow run nightly.yml --ref main`, which runs macOS only with
+`-f macos=true`. Its toolchains job runs as one job per part on ubuntu and
+macOS, since a single job outruns the hosted runner's job time limit:
+`ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
+its `rest` part runs every other test and the comment and dependency gates of
+`npm test`. Its windows job runs the whole `npm test` in one job, with only
+the toolchains the runner image carries. It is the only run on macOS and
+Windows, and the first of a lane changed only in its test: read it before a
+release that follows such a change. The local `make all` takes over an hour where every toolchain is
 present, and a release does not wait for it.
 
 To drive the dispatch by hand — same mechanism, without the bump:
@@ -1420,8 +1610,8 @@ until the remote agrees. If you dispatch by hand, do the same.
 
 ### The version must be stamped before the dispatch
 
-**The publish workflow does not run `embed-version`.** It runs `npm ci`,
-`npm run build`, `npm test`, `npm publish` — nothing else. So the version must
+**The publish workflow does not run `embed-version`.** Its jobs run
+`npm ci`, `npm run build`, the suite and `npm publish` — nothing else. So the version must
 already be stamped into the tree *before* the dispatch, or the release ships a
 CLI that reports the previous version and a scaffold manifest that disagrees
 with `package.json` (which is exactly what `package update @voxgig/sdkgen`

@@ -5,6 +5,7 @@ const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const optional_1 = require("../helpers/optional");
 const FeatureDocs_1 = require("./FeatureDocs");
+const ReadmeFiles_1 = require("./ReadmeFiles");
 const ReadmeFeatures = (0, component_1.cmp)(function ReadmeFeatures(props) {
     const { target, ctx$ } = props;
     const { model } = ctx$;
@@ -68,6 +69,9 @@ Activate a feature by name in the \`feature\` client option:
 ${f.title}.
 
 `);
+        if ('binary' === f.name) {
+            (0, ReadmeFiles_1.ReadmeFeatureFiles)({ target });
+        }
         if (0 < f.options.length || 0 < f.extras.length) {
             ReadmeFeatureOptions({ feature: f });
         }
@@ -78,6 +82,12 @@ ${f.title}.
             (0, jostraca_1.Content)(`\`${f.name}\` wraps the transport, so its position among the other
 transport features decides what it sees. A feature activated later wraps one
 activated earlier.
+
+`);
+        }
+        if (f.signs) {
+            (0, jostraca_1.Content)(`\`${f.name}\` signs each attempt next to the base transport, inside every
+wrapping feature, wherever you activate it.
 
 `);
         }

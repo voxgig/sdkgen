@@ -7,6 +7,10 @@ require_once __DIR__ . '/../core/Helpers.php';
 
 class ProjectNameTransformResponse
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return mixed
+     */
     public static function call(ProjectNameContext $ctx): mixed
     {
         $spec = $ctx->spec;

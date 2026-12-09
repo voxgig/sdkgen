@@ -3,6 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { bodyFaults } from '../../utility/TransferUtility'
 
 
 class NetsimFeature extends BaseFeature {
@@ -14,6 +15,7 @@ class NetsimFeature extends BaseFeature {
   _options: any = {}
   _calls = 0
   _seed = 1
+  _faults: (ctx: any, res: any, fetchdef?: any) => any = (_ctx, res) => res
 
 
   init(ctx: Context, options: FeatureOptions): void | Promise<any> {
@@ -21,6 +23,7 @@ class NetsimFeature extends BaseFeature {
     this._options = options || {}
     this.active = (options as any).active
     this._seed = (this._options.seed | 0) || 1
+    this._faults = bodyFaults(this._options.body, (ms: number) => this._sleep(ms))
 
     if (!this.active) {
       return
@@ -88,7 +91,7 @@ class NetsimFeature extends BaseFeature {
     applied.latency = latency
     this._track(ctx, applied)
     await this._sleep(latency, fetchdef?.signal)
-    return inner(ctx, url, fetchdef)
+    return this._faults(ctx, await inner(ctx, url, fetchdef), fetchdef)
   }
 
 

@@ -29,12 +29,14 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   const prefix = authFact.prefix
 
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
   const active = !authFact.suppressed
 
   File({ name: 'sdk_prepare_auth.' + target.ext }, () => {
     Content(render({
-      project: model.const.Name, active, where, name, prefix, basic,
+      project: model.const.Name, active, where, name, prefix, basic, signed,
     }))
   })
 })
@@ -47,6 +49,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -120,7 +123,7 @@ function renderHeader(spec: AuthSpec, head: string): string {
 let option_apikey = "apikey"
 ${spec.basic ? `let option_secret = "secret"
 ` : ''}let not_found = "__NOTFOUND__"
-${authName(true)}
+${authName(true)}${markHelper(true)}
 (* A call passing the credential header as an argument its operation
  * declares sends that value, under the declared or the run-time name.
  * A redirect to another origin drops what the registry knows. *)
@@ -147,15 +150,20 @@ let own_header (ctx : ctx) (options : value) : bool =
 let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
   match ctx.c_spec with
   | None -> (None, Some (ctx_make_error ctx "auth_no_spec" "Expected context spec property to be defined."))
-  | Some spec when own_header ctx (client_options_map (cc ctx)) -> (Some spec, None)
+  | Some spec when own_header ctx (client_options_map (cc ctx)) ->
+    credential_mark ctx (client_options_map (cc ctx)) true;
+    (Some spec, None)
   | Some spec ->
     let headers = spec.sp_headers in
     let options = client_options_map (cc ctx) in
     (match getp options "auth" with
      (* \`auth: null\` is the documented suppression, and a public API that
       * needs no auth omits the block entirely. Both land here. *)
-     | Noval | Null -> ignore (delprop headers (Str cred_name)); (Some spec, None)
-     | _ ->
+     | Noval | Null ->
+       ignore (delprop headers (Str cred_name));
+       credential_mark ctx options false;
+       (Some spec, None)
+${signedArm(spec, 'ignore (delprop headers (Str cred_name))')}     | _ ->
        let name = auth_name options in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then ignore (delprop headers (Str cred_name));
@@ -171,6 +179,7 @@ ${spec.basic ? BASIC : ''}       if no_apikey then
          let authval = if auth_prefix <> "" then auth_prefix ^ " " ^ apikey_val else apikey_val in
          setp headers name (Str authval)
        end;
+       credential_mark ctx options (not no_apikey);
        (Some spec, None))
 `
 }
@@ -184,7 +193,7 @@ function renderQuery(spec: AuthSpec, head: string): string {
   return head + `
 let option_apikey = "apikey"
 let not_found = "__NOTFOUND__"
-${authName(false)}
+${authName(false)}${markHelper(false)}
 let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
   match ctx.c_spec with
   | None -> (None, Some (ctx_make_error ctx "auth_no_spec" "Expected context spec property to be defined."))
@@ -194,14 +203,18 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     (match getp options "auth" with
      (* \`auth: null\` is the documented suppression, and a public API that
       * needs no auth omits the block entirely. Both land here. *)
-     | Noval | Null -> ignore (delprop query (Str cred_name)); (Some spec, None)
-     | _ ->
+     | Noval | Null ->
+       ignore (delprop query (Str cred_name));
+       credential_mark ctx options false;
+       (Some spec, None)
+${signedArm(spec, 'ignore (delprop query (Str cred_name))')}     | _ ->
        let name = auth_name options in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then ignore (delprop query (Str cred_name));
        let apikey = getprop ~alt:(Str not_found) options (Str option_apikey) in
        let is_notfound = (match apikey with Str s -> s = not_found | _ -> false) in
-       if is_notfound || is_noval apikey || apikey = Str "" then
+       let no_apikey = is_notfound || is_noval apikey || apikey = Str "" in
+       if no_apikey then
          ignore (delprop query (Str name))
        else begin
          (* NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
@@ -210,6 +223,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
          let apikey_val = match apikey with Str s -> s | _ -> "" in
          setp query name (Str apikey_val)
        end;
+       credential_mark ctx options (not no_apikey);
        (Some spec, None))
 `
 }
@@ -220,7 +234,7 @@ function renderCookie(spec: AuthSpec, head: string): string {
 let cookie_header = "cookie"
 let option_apikey = "apikey"
 let not_found = "__NOTFOUND__"
-${authName(false)}
+${authName(false)}${markHelper(false)}
 (* Rewrite the cookie header with the named pair set (Some v) or removed
  * (None), every other cookie kept in order. *)
 let cookie_set (headers : value) (name : string) (v : string option) : unit =
@@ -239,14 +253,18 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     (match getp options "auth" with
      (* \`auth: null\` is the documented suppression, and a public API that
       * needs no auth omits the block entirely. Both land here. *)
-     | Noval | Null -> cookie_set headers cred_name None; (Some spec, None)
-     | _ ->
+     | Noval | Null ->
+       cookie_set headers cred_name None;
+       credential_mark ctx options false;
+       (Some spec, None)
+${signedArm(spec, 'cookie_set headers cred_name None')}     | _ ->
        let name = auth_name options in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then cookie_set headers cred_name None;
        let apikey = getprop ~alt:(Str not_found) options (Str option_apikey) in
        let is_notfound = (match apikey with Str s -> s = not_found | _ -> false) in
-       if is_notfound || is_noval apikey || apikey = Str "" then
+       let no_apikey = is_notfound || is_noval apikey || apikey = Str "" in
+       if no_apikey then
          cookie_set headers name None
        else begin
          (* NO PREFIX IN A COOKIE either - a cookie carries a bare
@@ -254,7 +272,45 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
          let apikey_val = match apikey with Str s -> s | _ -> "" in
          cookie_set headers name (Some apikey_val)
        end;
+       credential_mark ctx options (not no_apikey);
        (Some spec, None))
+`
+}
+
+
+function markHelper(header: boolean): string {
+  return (!header ? '' : `
+(* A header the caller set under the scheme's name in another case is not
+ * cleared, and goes out. *)
+let own_spelled (headers : value) (options : value) : bool =
+  let named = [cred_name; auth_name options] in
+  match headers with
+  | Map _ -> List.exists (fun k -> List.mem (String.lowercase_ascii k) named) (keysof headers)
+  | _ -> false
+`) + `
+(* Whether a credential went onto this request under the scheme's name, kept on
+ * the call's context for the error a 401 or 403 becomes. c_out holds only the
+ * pipeline's typed slots, so the mark is a scratch value. None where the
+ * secrets feature places the credential, later and perhaps on another thread. *)
+let credential_mark (ctx : ctx) (options : value) (sent : bool) : unit =
+  if Sdk_helpers.secrets_active options then ()
+` + (!header ? '' : `  else if (not sent) && (match ctx.c_spec with
+      | Some sp -> own_spelled sp.sp_headers options
+      | None -> false) then ()
+`) + `  else if sent then scratch_set ctx "credential" (jo [("sent", Bool true)])
+  else begin
+    let needs = match getpath_s options "__derived__.scheme.needs" with
+      | List r -> !r
+      | _ -> (match getp ctx.c_config "needs" with List r -> !r | _ -> []) in
+    let off = match getp options "auth" with Noval | Null -> true | _ -> false in
+    let unset = List.filter (fun need ->
+        match getp options (match need with Str n -> n | _ -> "") with
+        | Str s -> s = ""
+        | _ -> true) needs in
+    scratch_set ctx "credential"
+      (jo [("sent", Bool false); ("off", Bool off); ("needs", List (ref needs));
+           ("unset", List (ref unset))])
+  end
 `
 }
 
@@ -268,6 +324,14 @@ let auth_name (options : value) : string =
   match getpath_s options "auth.name" with
   | Str s when s <> "" -> ${header ? 'String.lowercase_ascii s' : 's'}
   | _ -> cred_name
+`
+}
+
+
+// A signing scheme places no credential: the hmac feature signs each attempt.
+function signedArm(spec: AuthSpec, clear: string): string {
+  return !spec.signed ? '' : `     | _ when (match getpath_s options "__derived__.scheme.kind" with
+         | Str "hmac" -> true | _ -> false) -> ${clear}; (Some spec, None)
 `
 }
 

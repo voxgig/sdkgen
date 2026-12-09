@@ -1,11 +1,13 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, phpEntityAccessor, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileLang } from './fileexample_php'
 
 
 // A type-correct, executable PHP literal for a param: numeric/boolean/array
@@ -337,6 +339,7 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'a string or a stream resource',
               once: 'a stream resource',
               source: "a source made by `$client->binary()->bytes($data, ['name' => $name, 'type' => $type])`",
@@ -346,6 +349,8 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

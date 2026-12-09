@@ -24,6 +24,17 @@ public class ProjectNameError : Exception
     public object? ResultVal;
     public object? SpecVal;
 
+    // A file transfer's lapsed limit: { kind: connect | idle, ms }.
+    public Dictionary<string, object?>? Timeout;
+
+    // A failed download's resume token, where its partial was kept: plain
+    // data, never a path or bytes. Not `token`, a name the clean sweep masks.
+    public Dictionary<string, object?>? Resume;
+
+    // What failed beneath this error: an exception or a response.
+    [JsonIgnore]
+    public object? Cause;
+
     private string _message;
 
     public ProjectNameError(string code, string msg, Context? ctx)
@@ -58,7 +69,7 @@ public class ProjectNameError : Exception
     // the record.
     public Dictionary<string, object?> ToRecord()
     {
-        return new Dictionary<string, object?>
+        var record = new Dictionary<string, object?>
         {
             ["sdk"] = Sdk,
             ["code"] = Code,
@@ -67,6 +78,11 @@ public class ProjectNameError : Exception
             ["result"] = ResultVal,
             ["spec"] = SpecVal,
         };
+        if (Resume != null)
+        {
+            record["resume"] = Resume;
+        }
+        return record;
     }
 
     public override string ToString()

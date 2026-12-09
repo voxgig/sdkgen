@@ -1,6 +1,12 @@
-const { BinarySource, liftSources } = require('./BinaryUtility')
+const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
 const { RAW_BODY, isRawRequest } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
+/**
+ * @param {Context} ctx
+ * @returns {any}
+ */
 function prepareBody(ctx) {
   const op = ctx.op
 
@@ -18,7 +24,8 @@ function prepareBody(ctx) {
 
     if (isRawRequest(ctx.point)) {
       const raw = ctx.sources?.[RAW_BODY]
-      return raw instanceof BinarySource ? raw.data : raw
+      return raw instanceof BinarySource ? raw.data :
+        raw instanceof BinarySourceBase ? new BodyPlan([raw], raw.type) : raw
     }
 
     try {
@@ -44,6 +51,12 @@ function prepareBody(ctx) {
 
 // The encoded body, with its content type replacing any the headers carry:
 // a multipart boundary is the encoder's alone to choose.
+/**
+ * @param {Context} ctx
+ * @param {string} kind
+ * @param {any} data
+ * @returns {any}
+ */
 function encodeBody(ctx, kind, data) {
   const encode = ctx.utility.codec?.[kind]
   if ('function' !== typeof encode) {
@@ -73,16 +86,21 @@ function encodeBody(ctx, kind, data) {
 // A list, load or remove routed to a method with a body sends the match
 // fields that body declares, never a path parameter, and never a header,
 // cookie or query argument the body does not also declare as a field.
+/**
+ * @param {Context} ctx
+ * @returns {Record<string, any>}
+ */
 function matchBody(ctx) {
   const point = ctx.point
   const args = point.args || {}
   const getprop = ctx.utility.struct.getprop
 
   const routed = (point.params || [])
-    .concat((args.params || []).map((arg) => arg && arg.name))
+    .concat((args.params || []).map((/** @type {any} */ arg) => arg && arg.name))
     .concat(['header', 'cookie', 'query'].flatMap((kind) => (args[kind] || [])
-      .filter((arg) => !arg || true !== arg.field).map((arg) => arg && arg.name)))
+      .filter((/** @type {any} */ arg) => !arg || true !== arg.field).map((/** @type {any} */ arg) => arg && arg.name)))
 
+  /** @type {Record<string, any>} */
   const body = {}
   for (const name of point.fields) {
     const val = getprop(ctx.reqmatch, name)

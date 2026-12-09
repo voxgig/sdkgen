@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,7 @@ import {
 } from '@voxgig/apidef'
 
 import { cljListMatch, cljString } from './utility_clojure'
+import { fileLang } from './fileexample_clojure'
 
 
 // A type-correct Clojure literal for a field's canonical type. The create
@@ -60,6 +61,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
   if (0 === publishedEntities.length) {
     return
   }
+
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
 
   Content(`
 
@@ -184,6 +188,10 @@ ${requireLine()}(def ${eLow}
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

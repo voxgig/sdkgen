@@ -7,6 +7,18 @@ class ProjectNameTestRunner
 {
     private static array $env = [];
 
+    // The content a file flow moves, by the rule apidef's content fixture pins.
+    public static function file_content(string $content, int $size, int $seed): string
+    {
+        $n = 'text' === $content ? 96 : 256;
+        $out = '';
+        for ($i = 0; $i < $size; $i++) {
+            $k = ($seed + 7 * intdiv($i, 2)) % $n;
+            $out .= 'text' === $content ? (95 === $k ? "\n" : chr(32 + $k)) : chr($k);
+        }
+        return $out;
+    }
+
     public static function load_env_local(): void
     {
         $env_file = __DIR__ . '/../SDKREL/.env.local';
@@ -307,6 +319,37 @@ class ProjectNameTestRunner
             throw $e;
         }
         \PHPUnit\Framework\Assert::markTestSkipped("live run, main.kit.test.live.strict is false: " . $e->getMessage());
+    }
+
+    public const UNKEYED = 'a client of these options signs, and this SDK declares no scheme '
+        . 'placing a credential where its primary does';
+
+    /**
+     * A test of where the credential goes needs a scheme that places one.
+     * Where a client of these options would sign, they are pinned to the
+     * first declared scheme placing a key where the primary does; null where
+     * there is none.
+     */
+    public static function keyed(?array $opts = null): ?array
+    {
+        $opts = $opts ?? [];
+        $scope = array_intersect_key($opts, array_flip(['auth', 'server', 'base']));
+        $kind = \Voxgig\Struct\Struct::getpath(
+            ProjectNameSDK::test(null, $scope)->options_map(), '__derived__.scheme.kind');
+        if ('hmac' !== $kind) {
+            return $opts;
+        }
+        $config = ProjectNameConfig::shared_config();
+        $where = fn ($auth) => (is_array($auth) ? ($auth['in'] ?? null) : null) ?? 'header';
+        $primary = $where($config['options']['auth'] ?? null);
+        foreach ($config['schemes'] ?? [] as $scheme) {
+            if ('hmac' !== ($scheme['kind'] ?? null) && $primary === $where($scheme['auth'] ?? null)) {
+                $opts['auth'] = array_merge(is_array($opts['auth'] ?? null) ? $opts['auth'] : [],
+                    ['scheme' => $scheme['name']]);
+                return $opts;
+            }
+        }
+        return null;
     }
 }
 

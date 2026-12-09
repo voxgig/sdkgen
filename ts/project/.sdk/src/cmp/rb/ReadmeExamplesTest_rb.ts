@@ -1,10 +1,13 @@
 
-import { cmp, File, Content, fact } from '@voxgig/sdkgen'
+import { cmp, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileSeed } from './fileexample_rb'
+import { formatRubyHash } from './utility_rb'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -37,6 +40,19 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => `    ${JSON.stringify(e.name)} => ${JSON.stringify(e.id.field)},`)
     .join('\n')
 
+  // The records and slot content the file examples read.
+  const files = fileSeed(model, Object.values(entity)
+    .filter((e: any) => e && e.active !== false && 'string' === typeof e.name), target)
+  const sessions = Object.values(entity)
+    .filter((e: any) => e && e.active !== false && null != entitySession(e))
+    .map((e: any) => e.Name).sort()
+  // The examples of an SDK with the binary feature turn it on.
+  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    ', { "feature" => { "binary" => { "active" => true } } }' : ''
+  const kit = model.main[KIT]
+  const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
+    .flatMap((s: any) => s.needs))].sort()
+
   File({ name: 'readme_examples_test.' + target.ext }, () => {
     Content(`# ${model.const.Name} SDK — documentation example COMPLETENESS GATE.
 #
@@ -53,9 +69,19 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      SDK. The captured output is scanned for a real Ruby-level error (undefined
 #      method, wrong number of arguments, NameError, ...) REGARDLESS of exit
 #      code, so a bug a documented begin/rescue swallows and prints cannot slip
-#      through. Expected not-found domain errors are tolerated.
+#      through. Expected not-found domain errors are tolerated. A block that
+#      drives an upload session is syntax-checked only: the mock answers no
+#      session. Each ${model.const.Name}SDK.new the block runs is also built as
+#      written, outside test mode, and a client the SDK refuses with its own
+#      error FAILS the block: a reader running it would get that error. An
+#      environment variable the block reads, unset here, and a credential
+#      option it passes empty, hold a placeholder for that build. A
+#      construction whose one argument is a name the block never assigns is a
+#      signature, and runs seeded only; one whose arguments cannot be
+#      evaluated here, or that fails with any other error, is not judged.
 #   3. COMPLETENESS — every block is partitioned into exactly one of
-#      {executed, syntaxchecked-nonrunnable, illustration}; the counts must sum
+#      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
+#      illustration}; the counts must sum
 #      to the total. A runnable-looking block that was not executed belongs to
 #      no bucket and FAILS the gate.
 #
@@ -90,6 +116,34 @@ ${entityLines}
   ID_FIELDS = {
 ${idFieldLines}
   }
+
+  # Fixture key => the records a file example addresses, by id.
+  FILE_RECORDS = ${formatRubyHash(files.entity, 1)}
+
+  # Fixture key => the slot content those records hold.
+  FILE_BINARY = ${formatRubyHash(files.binary, 1)}
+
+  # The simulated network the seed adds, where a file example resumes a download.
+  FILE_NET = ${formatRubyHash(files.net ?? {}, 1)}
+
+  # A block that drives an upload session, which the mock does not answer.
+  SESSION_CALL = ${0 === sessions.length ? 'nil' :
+    '/\\bclient\\.(?:' + sessions.join('|') + ')\\b[\\s\\S]*\\.(?:send|resume)\\(/'}
+
+  # The client options every seeded constructor adds.
+  SDK_OPTS = ${JSON.stringify(sdkopts)}
+
+  # The options a scheme of this SDK authenticates with. A block's own
+  # construction is built as written; where it passes one of these empty, or
+  # reads an environment variable unset here, that build gets PLACEHOLDER: a
+  # reader has the real value.
+  CREDENTIALS = ${JSON.stringify(credentials)}
+  PLACEHOLDER = "readme-placeholder"
+  BUILT = "@@VOXBUILT"
+  REFUSED = "@@VOXREFUSED "
+  UNJUDGED = "@@VOXUNJUDGED"
+  VALUES = %w[nil true false self].freeze
+  ENV_READ = /\\bENV(?:\\.fetch\\s*\\(\\s*|\\s*\\[\\s*)["']([^"']+)["']/
 
   # Documented SDK method names — used only to recognise the NARROW
   # signature/method-table "illustration" class.
@@ -130,9 +184,14 @@ ${idFieldLines}
   # A block is RUNNABLE when it constructs the SDK, drives client., or performs
   # an entity operation. Every runnable block MUST be executed.
   def runnable?(b)
+    return false if session?(b)
     b =~ /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)\\b/ ||
       b =~ /#{CLIENT}\\./ ||
       b =~ /\\.(?:load|list|create|update|patch|remove)\\b/ ? true : false
+  end
+
+  def session?(b)
+    !SESSION_CALL.nil? && SESSION_CALL.match?(b)
   end
 
   # A block "mentions the SDK" when it references the client variable, the SDK
@@ -159,8 +218,9 @@ ${idFieldLines}
     false
   end
 
-  # Partition label for a block: exactly one of the four.
+  # Partition label for a block: exactly one of the five.
   def classify(b)
+    return "syntaxchecked_session" if session?(b)
     return "executed" if runnable?(b)
     return "illustration" if illustration?(b)
     return "syntaxchecked_nonrunnable" unless looks_sdk?(b)
@@ -197,28 +257,113 @@ ${idFieldLines}
     refs.each_value do |storage|
       record = { "id" => "test01" }
       record[ID_FIELDS[storage]] = "test01" if ID_FIELDS.key?(storage)
-      entity[storage] = { "test01" => record }
+      entity[storage] = { "test01" => record }.merge(FILE_RECORDS[storage] || {})
     end
-    { "entity" => entity }.inspect
+    seed = { "entity" => entity }
+    binary = FILE_BINARY.select { |storage, _| refs.value?(storage) }
+    seed["binary"] = binary unless binary.empty?
+    seed["net"] = FILE_NET unless binary.empty? || FILE_NET.empty?
+    seed.inspect
   end
 
   # Rewrite a runnable block into an executable offline test-mode program: the
   # doc's own require of the SDK file is stripped (we require it by absolute
   # path); any real client constructor (.new/.test), its argument list matched
-  # to the parenthesis that balances it, becomes <Sdk>SDK.test(<fixtures>); a
-  # block that only uses a client variable gets such a constructor prepended.
+  # to the parenthesis that balances it, becomes <Sdk>SDK.test(<fixtures>),
+  # each .new but a signature built as written first; a block that only uses
+  # a client variable gets such a constructor prepended. Answers the program
+  # and how many signatures it holds.
   def to_runner(block)
+    signatures = 0
     fixtures = fixtures_literal(block)
+    seeded = "#{SDK_CLASS}.test(#{fixtures}#{SDK_OPTS})"
     # Drop the doc's own require of the SDK file; we require it by absolute path.
-    block = block.gsub(/^[ \\t]*require(?:_relative|_once)?[^\\n]*#{Regexp.escape(SDK_BASE)}[^\\n]*\\r?\\n?/i, "")
-    ctor_re = /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)(?<args>\\((?:[^()]|\\g<args>)*\\))?/
+    source = block.gsub(/^[ \\t]*require(?:_relative|_once)?[^\\n]*#{Regexp.escape(SDK_BASE)}[^\\n]*\\r?\\n?/i, "")
+    ctor_re = /#{Regexp.escape(SDK_CLASS)}\\.(?<how>new|test)(?<args>\\((?:[^()]|\\g<args>)*\\))?/
     body =
-      if block =~ /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)\\b/
-        block.gsub(ctor_re) { "#{SDK_CLASS}.test(#{fixtures})" }
+      if source =~ /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)\\b/
+        source.gsub(ctor_re) do
+          args = ($~[:args] || "()")[1...-1]
+          if "test" == $~[:how]
+            seeded
+          elsif signature?(args, block)
+            signatures += 1
+            seeded
+          else
+            "$readme_as_written.call(-> { [#{args}] })"
+          end
+        end
       else
-        "client = #{SDK_CLASS}.test(#{fixtures})\\n" + block
+        "client = #{seeded}\\n" + source
       end
-    "require_relative #{SDK.inspect}\\n" + body
+    ["require_relative #{SDK.inspect}\\n" + as_written(block, seeded) + body, signatures]
+  end
+
+  # A construction whose whole argument list is one name the block never
+  # assigns is a signature, the parameter named under its heading.
+  def signature?(args, block)
+    name = args.strip
+    return false unless name.match?(/\\A[A-Za-z_]\\w*\\z/) && !VALUES.include?(name)
+    !block.match?(/(?<![\\w.@$:])#{name}\\s*=(?![=~>])|\\|[^|]*\\b#{name}\\b[^|]*\\||\\bdef\\s+#{name}\\b/)
+  end
+
+  # The build as written, and a placeholder for each environment variable the
+  # block reads that is unset here.
+  def as_written(block, seeded)
+    env = block.scan(ENV_READ).flatten.uniq.map do |name|
+      "ENV[#{name.dump}] = #{PLACEHOLDER.dump} if ENV[#{name.dump}].to_s.empty?\\n"
+    end
+    env.join + <<~HELPER
+      $readme_as_written = lambda do |thunk|
+        begin
+          args = thunk.call
+        rescue StandardError, ScriptError
+          puts #{UNJUDGED.dump}
+          return #{seeded}
+        end
+        if args[0].is_a?(Hash)
+          args[0] = args[0].dup
+          #{CREDENTIALS.inspect}.each do |name|
+            key = args[0].key?(name) ? name : name.to_sym
+            args[0][key] = #{PLACEHOLDER.dump} if args[0].key?(key) && args[0][key].to_s.empty?
+          end
+        end
+        begin
+          #{SDK_CLASS}.new(*args)
+          puts #{BUILT.dump}
+        rescue StandardError => e
+          if e.respond_to?(:is_sdk_error) && true == e.is_sdk_error && e.code.is_a?(String) && !e.code.empty?
+            puts #{REFUSED.dump} + (e.code + ": " + e.message).dump
+          else
+            puts #{UNJUDGED.dump}
+          end
+        end
+        #{seeded}
+      end
+    HELPER
+  end
+
+  # The builds a block's output reports, counted in tally, and a failure for
+  # each client the SDK refused.
+  def as_written_failures(seg, blk, tally)
+    failures = []
+    seg.each_line do |line|
+      line = line.strip
+      if line == BUILT
+        tally[:built] += 1
+      elsif line == UNJUDGED
+        tally[:unjudged] += 1
+      elsif line.start_with?(REFUSED)
+        tally[:built] += 1
+        said = line[REFUSED.length..].undump
+        fix = said.start_with?("auth_required: ") ?
+          "Pass the credential it names, or \\"auth\\" => nil for a client that calls only operations needing none." :
+          "Change the options as the error says."
+        failures << "#{blk[:doc]} ##{blk[:n]} builds a client the SDK refuses outside test mode, " \\
+          "as a reader running it would see:\\n    #{said}\\n  #{fix}\\n\\n#{blk[:code]}"
+      end
+    end
+    failures
   end
 
   # Every RUNNABLE block is executed offline in test mode and must not raise a
@@ -228,6 +373,7 @@ ${idFieldLines}
   # error the snippet leaves uncaught fails it too, unless it is a not-found.
   def test_ruby_examples_run_offline
     failures = []
+    tally = { built: 0, signatures: 0, unjudged: 0 }
     runnable = ruby_blocks.select { |blk| runnable?(blk[:code]) }
     ran = runnable.length
 
@@ -248,13 +394,16 @@ ${idFieldLines}
         paths = {}
         runnable.each_with_index do |blk, i|
           path = File.join(dir, "snip_#{i}.rb")
-          File.write(path, to_runner(blk[:code]))
+          program, signatures = to_runner(blk[:code])
+          tally[:signatures] += signatures
+          File.write(path, program)
           paths[i] = path
         end
 
         driver = File.join(dir, "_driver.rb")
         File.write(driver, batch_driver(paths))
-        out, status = Open3.capture2e("ruby", driver)
+        # A file example writes where it runs: this directory, removed after.
+        out, status = Open3.capture2e("ruby", driver, chdir: dir)
         # A pipe is tagged with the locale's encoding; the snippets wrote UTF-8.
         out.force_encoding(Encoding::UTF_8)
 
@@ -263,7 +412,7 @@ ${idFieldLines}
           code = status.exitstatus
           solo = seg.nil?
           if solo
-            alone, sstatus = Open3.capture2e("ruby", paths[i])
+            alone, sstatus = Open3.capture2e("ruby", paths[i], chdir: dir)
             alone.force_encoding(Encoding::UTF_8)
             seg = alone
             code = sstatus.exitstatus
@@ -273,9 +422,12 @@ ${idFieldLines}
           if seg =~ FATAL || (!raised.nil? && raised !~ NOT_FOUND)
             failures << "#{blk[:doc]} ##{blk[:n]} (exit #{code}):\\n#{seg}\\n#{blk[:code]}"
           end
+          failures.concat(as_written_failures(seg, blk, tally))
         end
       end
     end
+    warn "\\nreadme: built #{tally[:built]} as written, #{tally[:signatures]} signatures, " \\
+      "#{tally[:unjudged]} not evaluable"
     assert_operator ran, :>, 0, "expected at least one runnable example to execute"
     assert_equal [], failures, "docs ruby examples raised a real error when run offline:\\n#{failures.join("\\n\\n")}"
   end
@@ -298,6 +450,7 @@ ${idFieldLines}
       end
       files.each do |(i, path)|
         current = i
+        env = ENV.to_h
         puts
         puts "@@VOXBEGIN \\#{i}"
         begin
@@ -305,6 +458,7 @@ ${idFieldLines}
         rescue Exception => e
           puts "FATAL: \\#{e.class}: \\#{e.message}"
         end
+        ENV.replace(env)
         puts
         puts "@@VOXEND \\#{i}"
         current = nil
@@ -324,27 +478,36 @@ ${idFieldLines}
   end
 
   # COMPLETENESS GATE: every fenced ruby block is partitioned into exactly one of
-  # {executed, syntaxchecked-nonrunnable, illustration}. The three counts must
-  # sum to the total. A block that references the SDK but is neither runnable (so
+  # {executed, syntaxchecked-nonrunnable, syntaxchecked-session, illustration},
+  # and the counts must sum to the total. A block that references the SDK but is neither runnable (so
   # not executed) nor a narrow signature illustration is "unclassified" — a
   # runnable-looking example that would be silently skipped — and fails the gate.
   def test_ruby_examples_are_completely_classified
     blocks = ruby_blocks
-    buckets = { "executed" => [], "syntaxchecked_nonrunnable" => [], "illustration" => [], "unclassified" => [] }
+    buckets = { "executed" => [], "syntaxchecked_nonrunnable" => [], "syntaxchecked_session" => [],
+                "illustration" => [], "unclassified" => [] }
     per_doc = {}
     blocks.each do |blk|
       cls = classify(blk[:code])
       buckets[cls] << blk
-      d = (per_doc[blk[:doc]] ||= { "total" => 0, "executed" => 0, "syntaxchecked_nonrunnable" => 0, "illustration" => 0, "unclassified" => 0 })
+      d = (per_doc[blk[:doc]] ||= { "total" => 0, "executed" => 0, "syntaxchecked_nonrunnable" => 0,
+                                    "syntaxchecked_session" => 0, "illustration" => 0, "unclassified" => 0,
+                                    "ran" => [], "session" => [] })
       d["total"] += 1
       d[cls] += 1
+      d["ran"] << blk[:n] if cls == "executed"
+      d["session"] << blk[:n] if cls == "syntaxchecked_session"
     end
 
     summary = "ReadmeExamplesTest — ruby example coverage:\\n"
     per_doc.each do |doc, c|
       extra = c["unclassified"] > 0 ? " UNCLASSIFIED=#{c["unclassified"]}" : ""
       summary += format("  %-14s total=%d executed=%d syntaxchecked=%d illustration=%d%s\\n",
-                        doc, c["total"], c["executed"], c["syntaxchecked_nonrunnable"], c["illustration"], extra)
+                        doc, c["total"], c["executed"], c["syntaxchecked_nonrunnable"] + c["syntaxchecked_session"],
+                        c["illustration"], extra)
+      summary += format("  %-14s executed blocks %s%s\\n", doc, c["ran"].empty? ? "none" : c["ran"].join(", "),
+                        c["session"].empty? ? "" : "; syntax-checked only, as the mock answers no upload session: " +
+                        c["session"].join(", "))
     end
     warn "\\n" + summary
 
@@ -353,7 +516,8 @@ ${idFieldLines}
                  "runnable-looking ruby blocks that were neither executed nor a signature illustration:\\n#{unclassified.join("\\n\\n")}"
 
     total = blocks.length
-    sum = buckets["executed"].length + buckets["syntaxchecked_nonrunnable"].length + buckets["illustration"].length
+    sum = buckets["executed"].length + buckets["syntaxchecked_nonrunnable"].length +
+          buckets["syntaxchecked_session"].length + buckets["illustration"].length
     assert_equal total, sum,
                  "every ruby block must be executed, syntaxchecked-nonrunnable, or illustration.\\n#{summary}"
 

@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/struct 0.2.1 (php/src/Struct.php)
-// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/struct 0.2.3 (php/src/Struct.php)
+// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 declare(strict_types=1);
@@ -260,16 +260,7 @@ class Struct
         if ($val instanceof ListRef) {
             return true;
         }
-        if (!is_array($val)) {
-            return false;
-        }
-        $i = 0;
-        foreach ($val as $k => $_) {
-            if ($k !== $i++) {
-                return false;
-            }
-        }
-        return true;
+        return is_array($val) && array_is_list($val);
     }
 
     /**
@@ -518,6 +509,15 @@ class Struct
     private static function _mapkey(mixed $key): string
     {
         return is_string($key) ? $key : self::_condenseStr($key);
+    }
+
+    /**
+     * ctype_digit($s) without the ctype extension. Not /^\d+$/ either: its
+     * `$` also matches before a trailing newline.
+     */
+    private static function _isdigits(string $s): bool
+    {
+        return '' !== $s && strlen($s) === strspn($s, '0123456789');
     }
 
 
@@ -1241,6 +1241,11 @@ class Struct
             return $parent;
         }
 
+        // UNDEF is one shared object: a write here would reach every absent read.
+        if ($parent === self::undef()) {
+            return $parent;
+        }
+
         if (self::iscondensed($parent)) {
             throw new \Exception(self::S_CONDENSE_IMMUTABLE);
         }
@@ -1285,7 +1290,7 @@ class Struct
                 $keyStr = self::_mapkey($key);
                 if ($val === self::undef()) {
                     unset($parent[$keyStr]);
-                } elseif (ctype_digit((string) $key)) {
+                } elseif (self::_isdigits((string) $key)) {
                     // numeric string key: unshift (TS always merges maps by overwriting)
                     $parent = [$keyStr => $val] + $parent;
                 } else {
@@ -3938,7 +3943,7 @@ class Struct
             foreach ($q as $key => $val) {
                 $q[$key] = self::_openquery($val);
             }
-        } elseif ($q instanceof \stdClass) {
+        } elseif ($q instanceof \stdClass && $q !== self::undef()) {
             $q->{'`$OPEN`'} = self::getprop($q, '`$OPEN`', true);
             foreach (get_object_vars($q) as $key => $val) {
                 $q->$key = self::_openquery($val);

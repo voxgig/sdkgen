@@ -556,6 +556,12 @@ func omniCtx(arg any, client *sdk.ProjectNameSDK, utility *sdk.Utility) *sdk.Con
 
 	ctx := sdk.NewContext(ctxmap, nil)
 
+	if out, ok := ctxmap["out"].(map[string]any); ok {
+		for key, val := range out {
+			ctx.Out[key] = val
+		}
+	}
+
 	if client != nil {
 		ctx.Client = client
 		ctx.Utility = utility

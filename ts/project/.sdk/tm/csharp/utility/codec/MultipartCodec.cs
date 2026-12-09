@@ -37,7 +37,7 @@ public static partial class SdkUtility
         return "" == base_ ? null : base_;
     }
 
-    private sealed record Part(string Name, string? Filename, string? Type, byte[] Content);
+    private sealed record Part(string Name, string? Filename, string? Type, object Content);
 
     private static Part FilePart(Context ctx, string name, Dictionary<string, object?> field, object value)
     {
@@ -45,9 +45,9 @@ public static partial class SdkUtility
         string? filename = null;
         string? type = null;
 
-        if (value is BinarySource source)
+        if (value is BinarySourceBase source)
         {
-            content = source.Data;
+            content = source is BinarySource bytes ? bytes.Data : source;
             filename = BaseName(source.Name);
             type = source.Type;
         }
@@ -59,7 +59,7 @@ public static partial class SdkUtility
         }
 
         return new Part(name, filename, type ?? field.GetValueOrDefault("media") as string ?? OctetMedia,
-            IsBytes(content) ? ToBytes(content) : ToBytes(ItemText(content)));
+            content is BinarySourceBase ? content : IsBytes(content) ? ToBytes(content) : ToBytes(ItemText(content)));
     }
 
     private static Part TextPart(string name, Dictionary<string, object?> field, object value)
@@ -73,6 +73,7 @@ public static partial class SdkUtility
         var body = StructUtils.GetProp(ctx.Point, "body");
         var boundary = (ctx.Utility?.MultipartBoundary ?? MultipartBoundaryUtil)(ctx);
         using var out_ = new MemoryStream();
+        var parts = new List<object>();
 
         void Write(string text)
         {
@@ -95,7 +96,17 @@ public static partial class SdkUtility
                 "Content-Disposition: form-data; name=\"" + Quoted(part.Name) + "\"" +
                 (part.Filename == null ? "" : "; filename=\"" + Quoted(part.Filename) + "\"") + Crlf +
                 (part.Type == null ? "" : "Content-Type: " + part.Type + Crlf) + Crlf);
-            out_.Write(part.Content, 0, part.Content.Length);
+            if (part.Content is BinarySourceBase streamed)
+            {
+                parts.Add(out_.ToArray());
+                parts.Add(streamed);
+                out_.SetLength(0);
+            }
+            else
+            {
+                var content = (byte[])part.Content;
+                out_.Write(content, 0, content.Length);
+            }
             Write(Crlf);
         }
 
@@ -103,6 +114,11 @@ public static partial class SdkUtility
 
         var declared = (StructUtils.GetProp(body, "media") as string ?? "").Split(';')[0].Trim();
         var type = ("" == declared ? MultipartMedia : declared) + "; boundary=" + boundary;
+        if (0 < parts.Count)
+        {
+            parts.Add(out_.ToArray());
+            return new BodyEncoded(type, new BodyPlan(parts, type));
+        }
         return new BodyEncoded(type, out_.ToArray());
     }
 }

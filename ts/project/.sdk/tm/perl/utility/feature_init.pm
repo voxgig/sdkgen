@@ -15,6 +15,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx, ProjectNameBaseFeature $f) -> undef
 $REGISTRY{feature_init} = sub {
   my ($ctx, $f) = @_;
   my $fname = $f->get_name;

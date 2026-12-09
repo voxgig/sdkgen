@@ -125,12 +125,11 @@ func prepareParamsUtil(_ ctx: Context) -> VMap {
   }
 
   let prepared = VMap()
-  for pd in paramdefs.items {
+  for pv in paramdefs.items {
+    guard let pdm = pv.asMap else { continue }
+    let pd = ParamDef(pdm)
     let val = utility.param(ctx, pd)
-    if !isNil(val), let pdm = pd.asMap {
-      let name = gp(pdm, "name").asString ?? ""
-      if name != "" { prepared.entries[name] = val }
-    }
+    if !isNil(val) && pd.name != "" { prepared.entries[pd.name] = val }
   }
   return prepared
 }
@@ -212,7 +211,7 @@ func prepareBodyUtil(_ ctx: Context) throws -> Value {
   let op = ctx.op!
   if op.input == "data" {
     try liftSources(ctx)
-    if isRawRequest(ctx.point) { return rawBodyOf(ctx.sources ?? VMap()) }
+    if isRawRequest(ctx.point) { return try rawBodyOf(ctx, ctx.sources ?? VMap()) }
     let body = ctx.utility!.transformRequest(ctx)
     if let kind = gpath(ctx.point, "body", "kind").asString, kind == "form" || kind == "multipart" {
       return try encodeBody(ctx, kind, body)
@@ -289,15 +288,8 @@ private func matchBody(_ ctx: Context, _ fields: VList) -> VMap {
 // The seven functions above and paramUtil below do not depend on the model,
 // so they stay templated, and so does the lookup it shares with makePoint.
 
-func paramUtil(_ ctx: Context, _ paramdef: Value) -> Value {
-  let pt = typify(paramdef)
-
-  let key: String
-  if 0 < (T_string & pt) {
-    key = paramdef.asString ?? ""
-  } else {
-    key = gp(paramdef, "name").asString ?? ""
-  }
+func paramUtil(_ ctx: Context, _ paramdef: ParamDef) -> Value {
+  let key = paramdef.name
 
   let akey = paramAlias(ctx.point, key)
   if let sp = ctx.spec, akey != "", isNil(gp(ctx.reqmatch, key)), isNil(gp(ctx.match, key)) {

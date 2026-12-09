@@ -1,29 +1,81 @@
 package SCALAPACKAGE.core
 
+import java.io.{ByteArrayInputStream, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{LinkedHashMap, Map => JMap}
 import SCALAPACKAGE.utility.struct.Struct
 
-// File content a caller hands the SDK, held as given. A string is content,
-// sent encoded as UTF-8: nothing here reads a path.
-final class BinarySource private (val data: Array[Byte], val name: String, mediaType0: String) {
+// What every source answers: its size when known (-1 when not), whether it
+// can be read again for another attempt, and a fresh reader of its content.
+// A source serialised anywhere is described, never copied, and never names
+// a path.
+abstract class BinarySourceBase(val name: String, mediaType0: String) {
 
-  val kind: String = "bytes"
+  def kind: String
 
   val mediaType: String = if (mediaType0 == null || mediaType0.isEmpty) null else mediaType0
 
-  def size: Int = data.length
+  def size: Long
 
-  // A source serialised anywhere is described, never copied.
+  def replayable: Boolean
+
+  // A source that is not replayable and has been read.
+  def spent: Boolean = false
+
+  def open(ctx: Context): InputStream
+
+  // A fresh reader of the content from an offset, for one attempt. This one
+  // reads the bytes before it and drops them; a source that can seek says so.
+  def openAt(ctx: Context, offset: Long): InputStream = {
+    val in = open(ctx)
+    val buf = new Array[Byte](8192)
+    var left = offset
+    try {
+      while (0 < left) {
+        val n = in.read(buf, 0, Math.min(buf.length.toLong, left).toInt)
+        if (n < 0) left = 0 else left -= n
+      }
+    }
+    catch {
+      case e: java.io.IOException =>
+        in.close()
+        throw ctx.makeError("binary_source_refused", "The source could not be read to the offset " +
+          offset + ".")
+    }
+    in
+  }
+
+  // Lets go of what the source holds once its sending has ended.
+  def release(): Unit = {}
+
   def describe(): JMap[String, Object] = {
     val desc = new LinkedHashMap[String, Object]()
-    desc.put("binary$", "bytes")
-    desc.put("size", java.lang.Integer.valueOf(size))
+    desc.put("binary$", kind)
+    if (0 <= size) desc.put("size", java.lang.Long.valueOf(size))
     if (mediaType != null) desc.put("type", mediaType)
     desc
   }
 
   override def toString: String = Struct.jsonify(describe(), java.util.Map.of("indent", 0))
+}
+
+// File content a caller hands the SDK, held as given. A string is content,
+// sent encoded as UTF-8: nothing here reads a path.
+final class BinarySource private (val data: Array[Byte], name0: String, mediaType0: String)
+    extends BinarySourceBase(name0, mediaType0) {
+
+  def kind: String = "bytes"
+
+  def size: Long = data.length.toLong
+
+  def replayable: Boolean = true
+
+  def open(ctx: Context): InputStream = new ByteArrayInputStream(data)
+
+  override def openAt(ctx: Context, offset: Long): InputStream = {
+    val from = Math.min(Math.max(0L, offset), data.length.toLong).toInt
+    new ByteArrayInputStream(data, from, data.length - from)
+  }
 }
 
 // The JVM has no Blob or File value that is content rather than a path, so
@@ -39,3 +91,179 @@ object BinarySource {
 
 // An encoded request body and the content type it must be sent with.
 final class BodyEncoded(val mediaType: String, val body: Object)
+
+// A body that streams from its sources, read part by part per attempt. Only
+// a source of the binary feature's plugins makes one.
+final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
+
+  // What a source threw while the transport read it, which the transport
+  // reports as its own failure.
+  @volatile var failure: Throwable = null
+
+  def size: Long = parts.foldLeft(0L) { (sum, part) =>
+    if (sum < 0) sum
+    else part match {
+      case s: BinarySourceBase => if (s.size < 0) -1L else sum + s.size
+      case b: Array[Byte] => sum + b.length
+      case _ => sum
+    }
+  }
+
+  def replayable: Boolean = parts.forall {
+    case s: BinarySourceBase => s.replayable
+    case _ => true
+  }
+
+  def spent: Boolean = parts.exists {
+    case s: BinarySourceBase => s.spent
+    case _ => false
+  }
+
+  private val opened = new java.util.concurrent.ConcurrentLinkedQueue[InputStream]()
+
+  // Lets go of every reader an attempt opened and did not finish: a file
+  // closed, the caller's stream closed.
+  def release(): Unit = {
+    var in = opened.poll()
+    while (in != null) {
+      try in.close() catch { case _: Exception => }
+      in = opened.poll()
+    }
+  }
+
+  // One attempt's body, at constant memory: counted into the transfer, and
+  // stopped between chunks when the caller cancels.
+  def open(ctx: Context): InputStream = {
+    val transfer = ctx.transfer
+    if (transfer != null) {
+      transfer.put("attempt", java.lang.Integer.valueOf(BodyPlan.num(transfer.get("attempt")).toInt + 1))
+      transfer.put("count", java.lang.Long.valueOf(0L))
+    }
+    val plan = this
+    new InputStream {
+      private val it = parts.iterator
+      private var current: InputStream = null
+
+      private def counted(n: Int): Int = {
+        if (transfer != null && 0 < n) {
+          transfer.put("count", java.lang.Long.valueOf(BodyPlan.num(transfer.get("count")) + n))
+          transfer.get("tick") match {
+            case tick: Function1[_, _] => tick.asInstanceOf[Boolean => Unit](false)
+            case _ =>
+          }
+        }
+        n
+      }
+
+      override def read(): Int = {
+        val one = new Array[Byte](1)
+        if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+      }
+
+      override def read(buf: Array[Byte], off: Int, len: Int): Int =
+        try {
+          if (ctx.ctrl != null && ctx.ctrl.cancelled) throw Control.abortedError(ctx)
+          var got = -1
+          while (got < 0) {
+            if (current == null) {
+              if (!it.hasNext) return -1
+              current = it.next() match {
+                case s: BinarySourceBase => s.open(ctx)
+                case b: Array[Byte] => new ByteArrayInputStream(b)
+                case _ => new ByteArrayInputStream(Array.emptyByteArray)
+              }
+              opened.add(current)
+            }
+            got = current.read(buf, off, len)
+            if (got < 0) {
+              current.close()
+              opened.remove(current)
+              current = null
+            }
+            else if (0 == got && 0 < len) got = -1
+          }
+          counted(got)
+        }
+        catch {
+          case err: Throwable =>
+            plan.failure = err
+            throw err
+        }
+
+      override def close(): Unit = if (current != null) current.close()
+    }
+  }
+
+  def describe(): JMap[String, Object] = {
+    val desc = new LinkedHashMap[String, Object]()
+    desc.put("binary$", "stream")
+    if (0 <= size) desc.put("size", java.lang.Long.valueOf(size))
+    if (mediaType != null) desc.put("type", mediaType)
+    desc
+  }
+
+  override def toString: String = Struct.jsonify(describe(), java.util.Map.of("indent", 0))
+}
+
+object BodyPlan {
+  def num(v: Object): Long = v match {
+    case n: java.lang.Number => n.longValue
+    case _ => 0L
+  }
+}
+
+// One call of an entity's binary handle, as the binary feature runs it.
+final class BinaryCall(val entity: SdkEntity, val entctx: Context, val slot: String,
+    val op: String, val select: JMap[String, Object], val direction: String)
+
+// An entity whose model declares an upload session.
+trait BinarySessionEntity
+
+// An upload session entity's send(), token() and resume().
+trait BinarySessionDriver {
+  def send(source: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def token(): JMap[String, Object]
+  def resume(token: Object): SdkEntity
+}
+
+// The active binary feature, as the client holds it while it is on. Core
+// names only this, so the feature's source may be trimmed away.
+trait BinaryTransfers {
+  def session(entity: SdkEntity, entctx: Context, defn: JMap[String, Object]): BinarySessionDriver
+  def hasSource(kind: String): Boolean
+  def bytes(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): Array[Byte]
+  def stream(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): InputStream
+  def pipe(call: BinaryCall, sink: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def save(call: BinaryCall, path: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def saveInto(call: BinaryCall, dir: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def put(call: BinaryCall, source: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def info(entity: Object, slot: String): JMap[String, Object]
+  def token(entity: Object, slot: String): JMap[String, Object]
+  def streamSource(ctx: Context, stream: Object, size: Long, name: String, mediaType: String): BinarySourceBase
+  def pathSource(ctx: Context, path: Object, name: String, mediaType: String): BinarySourceBase
+}
+
+// A client's source constructors. Those beyond bytes belong to a plugin of
+// the binary feature, reached through the client while it is active.
+final class BinarySources(client: SdkClient) {
+
+  def bytes(data: Array[Byte] | String, name: String = null, mediaType: String = null): BinarySource =
+    BinarySource.bytes(data, name, mediaType)
+
+  // An InputStream, a java Iterator or a Scala Iterator of bytes or strings,
+  // read once as it is sent; size -1 is not known.
+  def stream(stream: Object, size: Long = -1L, name: String = null, mediaType: String = null): BinarySourceBase =
+    feature("stream", "stream plugin").streamSource(client.getRootCtx(), stream, size, name, mediaType)
+
+  def path(path: Object, name: String = null, mediaType: String = null): BinarySourceBase =
+    feature("path", "fs plugin").pathSource(client.getRootCtx(), path, name, mediaType)
+
+  private def feature(kind: String, plugin: String): BinaryTransfers = {
+    val f = client.binaryFeature
+    if (f == null || !f.hasSource(kind)) {
+      throw client.getRootCtx().makeError("binary_feature_inactive", "binary." + kind +
+        "() needs the binary feature's " + plugin + ", which this SDK does not have active.")
+    }
+    f
+  }
+}

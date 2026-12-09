@@ -1,0 +1,572 @@
+# ProjectName SDK utility: transfer
+
+use strict;
+use warnings;
+
+use File::Basename ();
+use Cwd ();
+use Scalar::Util ();
+use Time::HiRes ();
+use Hash::Util::FieldHash ();
+
+my $__dir;
+BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
+require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/media.pm"));
+
+package ProjectNameUtilities;
+
+# A file transfer is bounded by connect and idle time, never by a deadline on
+# the whole exchange.
+our $TRANSFER_CONNECT = 10000;
+our $TRANSFER_IDLE = 30000;
+
+my @LOOPBACK = ('127.0.0.1', '[::1]', 'localhost');
+my @IDEMPOTENT = qw(GET HEAD OPTIONS PUT DELETE TRACE);
+
+# The fetch definitions already under a transfer's limits, by identity.
+Hash::Util::FieldHash::fieldhash(my %TIMED);
+
+# Windows perl has no Time::HiRes::alarm. Probing it cancels a pending
+# alarm, so the remainder is armed again.
+my $ALARM = eval { my $left = Time::HiRes::alarm(0); Time::HiRes::alarm($left) if $left; 1 } ? 1 : 0;
+
+# What HTTP::Tiny and the download's reader say when a socket wait ends.
+my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
+
+# The transfer record a request carries: the fetch definition's mark, else
+# the call's own.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> HashRef|undef
+sub transfer_of {
+  my ($ctx, $fetchdef) = @_;
+  for my $t ((ref $fetchdef eq 'HASH' ? $fetchdef->{transfer} : undef),
+    (ref $ctx ? ($ctx->{transfer}, ($ctx->{ctrl} ? $ctx->{ctrl}{transfer} : undef)) : ())) {
+    return $t if ref $t eq 'HASH';
+  }
+  return undef;
+}
+
+sub _binary_options {
+  my ($ctx) = @_;
+  my $options = ref $ctx ? $ctx->{options} : undef;
+  my $b = ProjectNameHelpers::gpath($options, 'feature.binary');
+  return Voxgig::Struct::ismap($b) ? $b : {};
+}
+
+# A numeric option: a whole number within 2^53 - 1, at least `$min`;
+# anything else takes the default, never "no limit". Perl reads a string of
+# digits as the number it spells.
+# (Any $value, Any $fallback, Any $min) -> Int|Any
+sub numeric_option {
+  my ($value, $fallback, $min) = @_;
+  return safe_digits($value) && ($min // 0) <= $value ? 0 + $value : $fallback;
+}
+
+# Zero switches a limit off.
+# (ProjectNameContext $ctx) -> HashRef
+sub transfer_limits {
+  my ($ctx) = @_;
+  my $opts = _binary_options($ctx);
+  return (numeric_option($opts->{connect}, $TRANSFER_CONNECT),
+    numeric_option($opts->{idle}, $TRANSFER_IDLE));
+}
+
+# `bytes <first>-<last>/<total or *>`, digits only and within 2^53 - 1,
+# first <= last < total; undef for anything else.
+# (Str|undef $header) -> HashRef|undef
+sub content_range {
+  my ($header) = @_;
+  my $text = defined $header ? "$header" : '';
+  $text =~ s/\A\s+|\s+\z//g;
+  my ($first, $last, $total) = $text =~ m{\Abytes (\d+)-(\d+)/(\d+|\*)\z};
+  return undef unless defined $first && safe_digits($first) && safe_digits($last);
+  $total = undef if '*' eq $total;
+  return undef if $last < $first || (defined $total && (!safe_digits($total) || $total <= $last));
+  return { first => 0 + $first, last => 0 + $last, (defined $total ? (total => 0 + $total) : ()) };
+}
+
+# A 206's range is the one asked for: `{ start, length }` from its start to
+# its end, or the file's end; `{ last }` the file's last bytes, all of them.
+# (Any $asked, Any $answered) -> Bool
+sub range_answered {
+  my ($asked, $answered) = @_;
+  return 0 unless ref $asked eq 'HASH' && ref $answered eq 'HASH';
+  my $total = $answered->{total};
+  if (defined $asked->{last}) {
+    return 0 unless defined $total;
+    my $from = $total - $asked->{last};
+    return $answered->{last} == $total - 1 && $answered->{first} == (0 < $from ? $from : 0) ? 1 : 0;
+  }
+  my $end = $asked->{start} + $asked->{length} - 1;
+  $end = $total - 1 if defined $total && $total - 1 < $end;
+  return $answered->{first} == $asked->{start} && $answered->{last} == $end ? 1 : 0;
+}
+
+# A failure while a body was read, as the SDK's own: one it already coded
+# stands; anything else is a truncated transfer, the cause kept unseen.
+# (ProjectNameContext $ctx, Any $err, Int $count, Int|undef $total) -> ProjectNameError
+sub body_failure {
+  my ($ctx, $err, $count, $total) = @_;
+  my $code = Scalar::Util::blessed($err) && $err->can('code') ? ($err->code // '') : '';
+  return $err if $code =~ /\Abinary_/ || 'timeout' eq $code || 'request_aborted' eq $code;
+  my $failed = $ctx->make_error('binary_truncated', "The transfer stopped after $count"
+    . (defined $total ? " of $total" : '') . ' bytes.');
+  $failed->cause($err);
+  return $failed;
+}
+
+# (Str $type) -> Str
+sub essence {
+  my ($type) = @_;
+  my ($e) = split /;/, (defined $type ? "$type" : '');
+  $e = defined $e ? lc $e : '';
+  $e =~ s/\A\s+|\s+\z//g;
+  return $e;
+}
+
+# The codings an answer lists, '' where it lists none but identity.
+# (HashRef $headers) -> Str
+sub content_coding {
+  my ($headers) = @_;
+  return join ', ', grep { '' ne $_ && 'identity' ne $_ }
+    map { my $c = lc $_; $c =~ s/\A\s+|\s+\z//g; $c } split /,/, header_value($headers, 'content-encoding');
+}
+
+# A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+# (HashRef|undef $point, Any $answered) -> Bool
+sub declared_type {
+  my ($point, $answered) = @_;
+  return 0 if '' eq $answered;
+  my $res = ProjectNameHelpers::gp($point, 'response');
+  my $alts = ProjectNameHelpers::gp($res, 'alternatives');
+  my @declared = grep { '' ne $_ } map { essence($_) } (ProjectNameHelpers::gp($res, 'media'),
+    map { ProjectNameHelpers::gp($_, 'media') } (ref $alts eq 'ARRAY' ? @$alts : ()));
+  for my $media (@declared) {
+    return 1 if $media eq $answered || '*/*' eq $media
+      || ($media =~ m{/\*\z} && 0 == index($answered, substr($media, 0, -1)));
+  }
+  return 0;
+}
+
+# What a file answer must be before a byte of it is taken: uncoded where
+# `identity` holds, and of a type the operation declares. Its essence.
+# (ProjectNameContext $ctx, HashRef $headers, Bool $identity) -> Str
+sub answered_file {
+  my ($ctx, $headers, $identity) = @_;
+  my $coding = content_coding($headers);
+  die $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed '
+    . "(content-encoding $coding), which a file transfer never decodes.")
+    if '' ne $coding && $identity;
+  my $type = essence(header_value($headers, 'content-type'));
+  die $ctx->make_error('binary_type_unexpected', 'The server answered '
+    . ('' eq $type ? 'no media type' : $type) . ' where the operation declares '
+    . essence(ProjectNameHelpers::gpath($ctx->{point}, 'response.media')) . '.')
+    unless declared_type($ctx->{point}, $type);
+  return $type;
+}
+
+# A body's count against its declared length: past it as it arrives, short
+# of it at the end.
+# (ProjectNameContext $ctx, Int $count, Int|undef $length, Bool $ended) -> ProjectNameError|undef
+sub length_failure {
+  my ($ctx, $count, $length, $ended) = @_;
+  return undef unless defined $length;
+  return $ctx->make_error('binary_truncated', "The server sent more than the $length bytes it "
+    . 'declared.') if $length < $count;
+  return $ctx->make_error('binary_truncated', "The server sent $count of the $length bytes it "
+    . 'declared.') if $ended && $count != $length;
+  return undef;
+}
+
+# (ProjectNameContext $ctx) -> ArrayRef[Str]
+sub transfer_hosts {
+  my ($ctx) = @_;
+  my $hosts = _binary_options($ctx)->{hosts};
+  return () unless Voxgig::Struct::islist($hosts);
+  return map { my $h = lc $_; $h =~ s/^\s+|\s+$//g; $h }
+    grep { defined $_ && !ref $_ && '' ne $_ } @$hosts;
+}
+
+# (HashRef|undef $transfer, HashRef $fetchdef) -> Bool
+sub is_upload {
+  my ($transfer, $fetchdef) = @_;
+  return 1 if ref $transfer eq 'HASH' && 'write' eq ($transfer->{direction} // '');
+  return ref $fetchdef eq 'HASH' && defined $fetchdef->{body} ? 1 : 0;
+}
+
+# The bytes a transfer moved, for a record of it; never the bytes themselves.
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub transfer_moved {
+  my ($ctx) = @_;
+  my $transfer = transfer_of($ctx);
+  return undef unless ref $transfer eq 'HASH';
+  my %moved = (slot => '' . ($transfer->{slot} // ''), direction => '' . ($transfer->{direction} // ''));
+  # A stream handed to the caller is read after the record: it has no count.
+  return { %moved, streamed => 1 } if $transfer->{streamed};
+  my $bytes = $transfer->{count};
+  unless (defined $bytes && !ref $bytes && Scalar::Util::looks_like_number($bytes)) {
+    my $body = 'read' eq ($transfer->{direction} // '') ? $transfer->{bytes}
+      : ($ctx->{spec} ? $ctx->{spec}{body} : undef);
+    if (defined $body && !ref $body) {
+      my $b = "$body";
+      utf8::encode($b) if utf8::is_utf8($b);
+      $bytes = length $b;
+    }
+    else {
+      $bytes = 0;
+    }
+  }
+  return { %moved, bytes => 0 + $bytes };
+}
+
+# A URL's parts: scheme, host (with any port), host name, port, path, query.
+# (Str $url) -> HashRef|undef
+sub parse_url {
+  my ($url) = @_;
+  my ($scheme, $host, $path, $query) =
+    "$url" =~ m{\A([A-Za-z][A-Za-z0-9+.-]*):(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?};
+  return undef unless defined $scheme;
+  $host //= '';
+  $host =~ s/\A[^@]*@//;
+  my ($name, $port) = $host =~ /\A(\[[^\]]*\]|[^:]*)(?::(\d*))?\z/;
+  $scheme = lc $scheme;
+  $port = ('https' eq $scheme ? 443 : 80) unless defined $port && length $port;
+  return { scheme => $scheme, host => lc $host, hostname => lc($name // ''), port => $port,
+    path => ('' eq ($path // '') ? '/' : $path), query => $query };
+}
+
+sub _url_origin {
+  my ($u) = @_;
+  return $u->{scheme} . '://' . $u->{hostname} . ':' . $u->{port};
+}
+
+sub _unescape {
+  my ($s) = @_;
+  $s =~ tr/+/ /;
+  $s =~ s/%([0-9A-Fa-f]{2})/chr(hex $1)/ge;
+  return $s;
+}
+
+# A capability URL on another origin is a secret from the moment it is
+# seen: the whole of it, and what its query carries.
+# (ProjectNameContext $ctx, Str $url) -> undef
+sub register_capability {
+  my ($ctx, $url) = @_;
+  my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add} : undef;
+  return unless ref $add eq 'CODE';
+  my $u = parse_url($url);
+  return unless $u;
+  $add->($ctx, "$url");
+  my $query = defined $u->{query} && length $u->{query} ? '?' . $u->{query} : '';
+  my ($rawhost) = "$url" =~ m{\A[^:]*://([^/?#]*)};
+  $add->($ctx, ($rawhost // $u->{host}) . $u->{path} . $query);
+  if ('' ne $query) {
+    $add->($ctx, $u->{query});
+    for my $pair (split /&/, $u->{query}) {
+      my (undef, $value) = split /=/, $pair, 2;
+      $add->($ctx, _unescape($value)) if defined $value && length $value;
+    }
+  }
+  return;
+}
+
+# A Location an answer gives on another origin than the request's names a
+# resource there, such as an upload session: a capability from the moment
+# the answer arrives.
+# (ProjectNameContext $ctx, Str $requested, ProjectNameResponse $response) -> undef
+sub register_location {
+  my ($ctx, $requested, $response) = @_;
+  my $location = ref $response eq 'HASH' ? header_value($response->{headers}, 'location') : '';
+  return if '' eq $location;
+  my $to = resolve_location("$requested", $location);
+  my $from = parse_url("$requested");
+  my $at = defined $to ? parse_url($to) : undef;
+  return unless $from && $at;
+  register_capability($ctx, $to) if _url_origin($from) ne _url_origin($at);
+  return;
+}
+
+sub _loopback {
+  my ($u) = @_;
+  return (grep { $_ eq $u->{hostname} } @LOOPBACK) ? 1 : 0;
+}
+
+# Why a file transfer may not take a redirect hop, or undef.
+# (ProjectNameContext $ctx, HashRef|undef $transfer, HashRef $fetchdef, Any $fromurl, Any $tourl) -> Str|undef
+sub hop_refusal {
+  my ($ctx, $transfer, $fetchdef, $fromurl, $tourl) = @_;
+  my $from = parse_url($fromurl);
+  my $to = parse_url($tourl);
+  return 'it leaves http and https'
+    unless $to && ('http' eq $to->{scheme} || 'https' eq $to->{scheme});
+  return 'it leaves https for http' if 'https' eq $from->{scheme} && 'http' eq $to->{scheme};
+  return undef if _url_origin($from) eq _url_origin($to);
+  my @hosts = transfer_hosts($ctx);
+  my $listed = (grep { $_ eq $to->{hostname} || $_ eq $to->{host} } @hosts) ? 1 : 0;
+  return 'an upload never follows a redirect to another origin'
+    if is_upload($transfer, $fetchdef) && !$listed;
+  return "its host is not one the binary feature's hosts option names" if @hosts && !$listed;
+  return 'another origin is reached only over https'
+    if 'http' eq $to->{scheme} && !$listed && !(_loopback($from) && _loopback($to));
+  return undef;
+}
+
+# (ProjectNameContext $ctx, Int $status, Str $why) -> ProjectNameError
+sub redirect_refused {
+  my ($ctx, $status, $why) = @_;
+  return $ctx->make_error('binary_redirect_refused', 'The file transfer was answered by a '
+    . "redirect ($status) that it does not follow: $why.");
+}
+
+# A method whose request may be sent again with the same effect, or one the
+# idempotency feature keyed.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
+sub idempotent {
+  my ($ctx, $fetchdef) = @_;
+  my $method = uc($fetchdef->{method} // 'GET');
+  return 1 if grep { $_ eq $method } @IDEMPOTENT;
+  my $name = lc(ProjectNameHelpers::gpath($ctx->{options}, 'feature.idempotency.header')
+    // 'idempotency-key');
+  return (grep { $name eq lc $_ } keys %{ $fetchdef->{headers} || {} }) ? 1 : 0;
+}
+
+# (Any $body) -> Bool
+sub is_stream_body {
+  my ($body) = @_;
+  return 0 unless ref $body;
+  return 1 if ref $body eq 'CODE' || Scalar::Util::openhandle($body);
+  return Scalar::Util::blessed($body) && $body->can('read') ? 1 : 0;
+}
+
+# The body for another attempt: a stream only from its reopen, never a stream
+# read twice and never one buffered to make it re-sendable. Answers
+# (body, spent).
+# (HashRef $fetchdef) -> HashRef
+sub resend_body {
+  my ($fetchdef) = @_;
+  return ($fetchdef->{body}, 0) unless is_stream_body($fetchdef->{body});
+  return ($fetchdef->{reopen}->(), 0) if ref $fetchdef->{reopen} eq 'CODE';
+  return (undef, 1);
+}
+
+my @BODY_FAULTS = qw(cut stall corrupt);
+
+# Faults inside an answer's body, for a simulated network: the body fails
+# after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+# applies to the next `times` answers (default 1) to a file transfer that
+# have a 2xx status and a body; any other answer passes untouched and leaves
+# the count as it was.
+# (HashRef $spec, CodeRef $sleep) -> CodeRef
+sub body_faults {
+  my ($spec, $sleep) = @_;
+  $spec = undef unless ref $spec eq 'HASH';
+  my %left;
+  for my $kind (@BODY_FAULTS) {
+    my $fault = $spec ? $spec->{$kind} : undef;
+    $left{$kind} = ref $fault eq 'HASH' ? numeric_option($fault->{times}, 1) : 0;
+  }
+  return sub {
+    my ($ctx, $res, $fetchdef) = @_;
+    return $res unless $spec && ref $res eq 'HASH' && transfer_of($ctx, $fetchdef);
+    my $raw = defined $res->{stream} ? $res->{stream} : $res->{body};
+    my $status = $res->{status};
+    return $res unless (ref $raw eq 'CODE' || (defined $raw && !ref $raw)
+      || (ref $raw && Scalar::Util::openhandle($raw)))
+      && safe_digits($status) && 200 <= $status && $status < 300;
+    my %apply;
+    for my $kind (@BODY_FAULTS) {
+      next unless 0 < $left{$kind};
+      $left{$kind} -= 1;
+      $apply{$kind} = $spec->{$kind};
+    }
+    return $res unless %apply;
+    return { %$res, stream => _faulty_body($ctx, $raw, \%apply, $sleep), body => undef };
+  };
+}
+
+sub _faulty_body {
+  my ($ctx, $raw, $apply, $sleep) = @_;
+  my $cut = $apply->{cut} ? numeric_option($apply->{cut}{after}, 0) : undef;
+  my $stall = $apply->{stall} ? numeric_option($apply->{stall}{after}, 0) : undef;
+  my $corrupt = $apply->{corrupt} ? numeric_option($apply->{corrupt}{at}, 0) : undef;
+  my @marks = grep { defined } ($cut, $stall);
+  my $next = ref $raw eq 'CODE' ? $raw
+    : ref $raw ? sub { my $n = read($raw, my $chunk, 65536); $n ? $chunk : undef }
+    : do { my $whole = $raw; sub { my $out = $whole; $whole = undef; $out } };
+  my ($at, $pending, $ended, $stalled, $broken) = (0, '', 0, 0, undef);
+  my $cutting = sub {
+    $broken //= $ctx->make_error('netsim_cut', "Simulated connection cut after $cut bytes");
+    die $broken;
+  };
+
+  # Each chunk split at the marks, so a cut or a stall falls on its byte.
+  return sub {
+    die $broken if $broken;
+    while ('' eq $pending) {
+      return undef if $ended;
+      my $chunk = $next->();
+      unless (defined $chunk) {
+        $ended = 1;
+        $cutting->() if defined $cut && $cut <= $at;
+        return undef;
+      }
+      $pending = "$chunk";
+      utf8::encode($pending) if utf8::is_utf8($pending);
+    }
+    my $len = length $pending;
+    my ($mark) = sort { $a <=> $b } grep { $at < $_ && $_ < $at + $len } @marks;
+    my $piece = defined $mark ? substr($pending, 0, $mark - $at, '') : $pending;
+    $pending = '' unless defined $mark;
+    if (defined $corrupt && $at <= $corrupt && $corrupt < $at + length $piece) {
+      substr($piece, $corrupt - $at, 1) = chr(ord(substr($piece, $corrupt - $at, 1)) ^ 0xff);
+    }
+    $cutting->() if defined $cut && $cut <= $at;
+    if (defined $stall && !$stalled && $stall <= $at) {
+      $stalled = 1;
+      $sleep->(numeric_option($apply->{stall}{ms}, 0));
+    }
+    $at += length $piece;
+    return $piece;
+  };
+}
+
+# (ProjectNameContext $ctx, Str $kind, Int $ms) -> ProjectNameError
+sub timeout_error {
+  my ($ctx, $kind, $ms) = @_;
+  my $err = $ctx->make_error('timeout', 'File transfer ' . ('connect' eq $kind
+    ? 'did not start within its connect timeout' : 'moved no byte within its idle timeout')
+    . " of ${ms}ms");
+  $err->{timeout} = { kind => $kind, ms => $ms };
+  return $err;
+}
+
+# Runs one exchange of a file transfer under its connect and idle limits:
+# connect until the first byte moves either way (a request body chunk pulled
+# or the response headers read), then idle between bytes, the response body
+# included. Perl's transports are synchronous, so each limit is an alarm
+# around the blocking call, which it interrupts; the idle limit runs while a
+# read of the body is waiting, not while the caller holds the reader.
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send) -> (HashRef|undef, Any)
+sub timed_transfer {
+  my ($ctx, $fetchdef, $send) = @_;
+  my ($connect, $idle) = transfer_limits($ctx);
+  return $send->($fetchdef) if $TIMED{$fetchdef} || (0 >= $connect && 0 >= $idle);
+  return socket_timed_transfer($ctx, $fetchdef, $send, $connect, $idle) unless $ALARM;
+
+  my $phase = 'connect';
+  my $expired;
+  my $ms = sub { 'connect' eq $_[0] ? $connect : $idle };
+  my $arm = sub {
+    my ($kind) = @_;
+    $phase = $kind;
+    Time::HiRes::alarm(0 < $ms->($kind) ? $ms->($kind) / 1000 : 0);
+  };
+  my $ring = sub {
+    $expired //= timeout_error($ctx, $phase, $ms->($phase));
+    die $expired;
+  };
+
+  my $tick = sub {
+    my ($source) = @_;
+    return sub {
+      die $expired if $expired;
+      my $chunk = $source->();
+      $arm->('idle');
+      return $chunk;
+    };
+  };
+
+  my %def = %$fetchdef;
+  $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
+  $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
+  $TIMED{ \%def } = 1;
+
+  my ($res, $err);
+  {
+    local $SIG{ALRM} = $ring;
+    $arm->('connect');
+    my $ok = eval { ($res, $err) = $send->(\%def); 1 };
+    my $e = $@;
+    Time::HiRes::alarm(0);
+    return (undef, $expired) if $expired;
+    die $e unless $ok;
+  }
+  return ($res, $err) if defined $err || ref $res ne 'HASH' || ref $res->{stream} ne 'CODE'
+    || 0 >= $idle;
+
+  # The wrapper outlives the call inside the response the context holds, so
+  # it holds its error rather than the context.
+  my $stream = $res->{stream};
+  my $cancel = $res->{cancel};
+  my $stalled = timeout_error($ctx, 'idle', $idle);
+  my $ring_idle = sub { $expired //= $stalled; die $expired };
+  $res->{stream} = sub {
+    die $expired if $expired;
+    local $SIG{ALRM} = $ring_idle;
+    $arm->('idle');
+    my $chunk;
+    my $ok = eval { $chunk = $stream->(); 1 };
+    my $e = $@;
+    Time::HiRes::alarm(0);
+    if ($expired) {
+      eval { $cancel->() } if ref $cancel eq 'CODE';
+      die $expired;
+    }
+    die $e unless $ok;
+    return $chunk;
+  };
+  return ($res, $err);
+}
+
+# Where the alarm cannot be armed, the socket's own timeout stands in: the
+# transport holds the exchange to `limits` on the fetch definition, and a
+# socket wait it ends is the limit's own error. A fetch that ignores
+# `limits` is held to neither, an upload's connect is held to its idle
+# limit, and a download's idle limit is no finer than the reader's poll.
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Any $connect, Any $idle) -> (HashRef|undef, Any)
+sub socket_timed_transfer {
+  my ($ctx, $fetchdef, $send, $connect, $idle) = @_;
+  my $phase = 'connect';
+  my $expired = sub {
+    my ($kind, $err) = @_;
+    my $ms = 'connect' eq $kind ? $connect : $idle;
+    return 0 < $ms && defined $err && !ref $err && $err =~ $SOCKET_TIMEOUT
+      ? timeout_error($ctx, $kind, $ms) : undef;
+  };
+  my $tick = sub {
+    my ($source) = @_;
+    return sub { my $chunk = $source->(); $phase = 'idle'; return $chunk };
+  };
+
+  my %def = (%$fetchdef, limits => { connect => $connect, idle => $idle });
+  $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
+  $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
+  $TIMED{ \%def } = 1;
+
+  my ($res, $err) = $send->(\%def);
+  if (defined $err) {
+    my $timeout = $expired->($phase, $err);
+    return $timeout ? (undef, $timeout) : ($res, $err);
+  }
+  return ($res, $err) if ref $res ne 'HASH' || ref $res->{stream} ne 'CODE' || 0 >= $idle;
+
+  # Holds its error rather than the context, as the alarm path's wrapper does.
+  my $stream = $res->{stream};
+  my $cancel = $res->{cancel};
+  my $idle_error = timeout_error($ctx, 'idle', $idle);
+  my $stalled;
+  $res->{stream} = sub {
+    die $stalled if $stalled;
+    my $chunk;
+    return $chunk if eval { $chunk = $stream->(); 1 };
+    my $e = $@;
+    die $e if ref $e || $e !~ $SOCKET_TIMEOUT;
+    $stalled = $idle_error;
+    eval { $cancel->() } if ref $cancel eq 'CODE';
+    die $stalled;
+  };
+  return ($res, $err);
+}
+
+1;

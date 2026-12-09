@@ -5,6 +5,14 @@ require 'json'
 module ProjectNameTestRunner
   @env = {}
 
+  # The content a file flow moves, by the rule apidef's content fixture pins.
+  def self.file_content(content, size, seed)
+    n = content == "text" ? 96 : 256
+    ks = (0...size).map { |i| (seed + 7 * (i / 2)) % n }
+    return ks.map { |k| k == 95 ? "\n" : (32 + k).chr }.join if content == "text"
+    ks.pack("C*")
+  end
+
   def self.load_env_local
     env_file = File.join(File.dirname(__FILE__), '..', 'SDKREL', '.env.local')
     return unless File.exist?(env_file)
@@ -208,6 +216,32 @@ module ProjectNameTestRunner
     raise error if strict || !setup.is_a?(Hash) || !setup[:live] || error.is_a?(Minitest::Skip)
     raise Minitest::Skip, "live run, main.kit.test.live.strict is false: #{error.message}"
   end
+
+  # A test of where the credential goes needs a scheme that places one. Where
+  # a client of these options would sign, they are pinned to the first
+  # declared scheme placing a key where the primary does; nil where there is
+  # none.
+  def self.keyed(opts = nil)
+    opts = {} unless opts.is_a?(Hash)
+    scope = opts.select { |k, _| ["auth", "server", "base"].include?(k) }
+    kind = ProjectNameStruct.getpath(
+      ProjectNameSDK.test(nil, scope).options_map, "__derived__.scheme.kind")
+    return opts unless "hmac" == kind
+
+    config = ProjectNameConfig.shared_config
+    where = ->(auth) { (auth.is_a?(Hash) ? auth["in"] : nil) || "header" }
+    primary = where.call((config["options"] || {})["auth"])
+    placing = (config["schemes"] || []).find do |s|
+      "hmac" != s["kind"] && primary == where.call(s["auth"])
+    end
+    return nil if placing.nil?
+
+    auth = opts["auth"].is_a?(Hash) ? opts["auth"] : {}
+    opts.merge("auth" => auth.merge("scheme" => placing["name"]))
+  end
+
+  UNKEYED = "a client of these options signs, and this SDK declares no scheme " \
+    "placing a credential where its primary does"
 end
 
 # Module-level aliases for test convenience.

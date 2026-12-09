@@ -3,6 +3,27 @@
 
 import Foundation
 
+// A 401 or 403 to a request the auth step marked as sent without a
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
+func credentialHint(_ ctx: Context, _ status: Int) -> String {
+  let mark = ctx.out["credential"] as? VMap
+  var needs: [String] = []
+  if case .list(let listed) = gp(mark, "needs") { needs = listed.items.map { stringify($0) } }
+  var unset: [String] = []
+  if case .list(let listed) = gp(mark, "unset") { unset = listed.items.map { stringify($0) } }
+  guard 401 == status || 403 == status, case .bool(false) = gp(mark, "sent"), !needs.isEmpty else {
+    return ""
+  }
+  if case .bool(true) = gp(mark, "off") {
+    return ": auth is switched off for this client"
+  }
+  if unset.isEmpty {
+    return ""
+  }
+  return ": the " + unset.joined(separator: " and ") + (1 < unset.count ? " options are" : " option is") + " not set"
+}
+
 func resultBasicUtil(_ ctx: Context) -> Result {
   let response = ctx.response
   let result = ctx.result
@@ -12,7 +33,7 @@ func resultBasicUtil(_ ctx: Context) -> Result {
     result.statusText = response.statusText
 
     if result.status >= 400 {
-      let msg = "request: \(result.status): \(result.statusText)"
+      let msg = "request: \(result.status): \(result.statusText)" + credentialHint(ctx, result.status)
       if let e = result.err {
         result.err = ctx.makeError("request_status", errMessage(e) + ": " + msg)
       } else {
@@ -33,7 +54,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   if let result = result {
     if let resp = response, result.err == nil, resp.err == nil, result.status < 400,
       gpath(ctx.point, "response", "kind").asString == "raw",
-      let readRaw = ctx.utility?.codec["raw"] as? (Context) throws -> Void
+      let readRaw = ctx.utility?.codec["raw"] as? ((Context) throws -> Void)
     {
       do {
         try readRaw(ctx)
@@ -41,6 +62,19 @@ func resultBodyUtil(_ ctx: Context) -> Result {
         result.err = error
       }
       return result
+    }
+    // An answer still unread, a file point's error among them, is read to a
+    // bound for its preview, and the rest let go.
+    if let resp = response, let reader = resp.stream,
+      400 <= result.status || gpath(ctx.point, "response", "kind").asString == "raw"
+    {
+      let preview = boundedText(reader, errorBodyMax)
+      resp.cancel?()
+      resp.stream = nil
+      resp.body = .string(preview)
+      if let parsed = try? JSON.parse(preview) {
+        result.body = parsed
+      }
     }
     if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
       result.body = jf()
@@ -54,6 +88,20 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   }
 
   return result!
+}
+
+// The most of an error answer's body read for its preview.
+let errorBodyMax = 65536
+
+func boundedText(_ reader: () throws -> Data?, _ max: Int) -> String {
+  var all = Data()
+  while all.count < max {
+    guard let chunk = try? reader() else {
+      break
+    }
+    all.append(chunk.prefix(max - all.count))
+  }
+  return String(decoding: all, as: UTF8.self)
 }
 
 func resultHeadersUtil(_ ctx: Context) -> Result {
@@ -640,8 +688,11 @@ private func cleanNative(
   if let ctx = any as? Context {
     return cleanSnapshot(cfg, bin, .map(ctx.rawRecord()), key, depth, &seen)
   }
-  if let source = any as? BinarySource {
+  if let source = any as? BinarySourceBase {
     return cleanSensitiveKey(cfg, key) ? .string(cfg.mask) : .map(source.describe())
+  }
+  if let plan = any as? BodyPlan {
+    return cleanSensitiveKey(cfg, key) ? .string(cfg.mask) : .map(plan.describe())
   }
   if let ent = any as? Entity {
     return .string(ent.getName())

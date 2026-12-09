@@ -6,27 +6,30 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../schema.php';
 require_once __DIR__ . '/../Binary.php';
 require_once __DIR__ . '/../Media.php';
+require_once __DIR__ . '/../Transfer.php';
 
 class ProjectNameRawCodec
 {
     public const DEFAULT_MAX = 16777216;
     private const CHUNK = 65536;
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return int
+     */
     public static function maxBuffer(ProjectNameContext $ctx): int
     {
         $spec = \Voxgig\Struct\Struct::getprop(ProjectNameSchema::optspec(), 'maxBuffer');
-        foreach ([$ctx->options['maxBuffer'] ?? null, $spec] as $val) {
-            if (is_numeric($val) && is_finite((float)$val) && 0 <= (float)$val) {
-                return (int)floor((float)$val);
-            }
-        }
-        return self::DEFAULT_MAX;
+        return ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null,
+            ProjectNameTransfer::numericOption($spec, self::DEFAULT_MAX));
     }
 
     private static function cancel(mixed $body): void
     {
         if (is_resource($body)) {
             @fclose($body);
+        } elseif (is_object($body) && method_exists($body, 'close')) {
+            $body->close();
         }
     }
 
@@ -64,36 +67,64 @@ class ProjectNameRawCodec
     }
 
     // The whole body, refused past the bound: by its declared length before
-    // a byte is read, else by the count as it arrives. Answers bytes or the refusal.
+    // a byte is read, else by the count as it arrives. A file is held to its
+    // declared length as well, and a failed read of it is the SDK's. Answers
+    // bytes or the refusal.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param ?ProjectNameResponse $response
+     * @param int $max
+     * @param string $code
+     * @param bool $file
+     * @return string|ProjectNameError
+     */
     public static function readBounded(ProjectNameContext $ctx, ?ProjectNameResponse $response, int $max,
-        string $code): string|ProjectNameError
+        string $code, bool $file = false): string|ProjectNameError
     {
-        $body = $response?->body;
-        $length = trim(ProjectNameMedia::headerValue($response?->headers, 'content-length'));
-        $declared = 1 === preg_match('/^\d+$/D', $length) ? (int)$length : null;
+        $body = $response?->stream ?? $response?->body;
+        $stated = ProjectNameTransfer::headerInteger($response?->headers, 'content-length');
 
-        if (null !== $declared && $max < $declared) {
+        if (ProjectNameTransfer::UNFIT === $stated || (null !== $stated && $max < $stated)) {
             self::cancel($body);
-            return self::tooLarge($ctx, $code, $max, $declared);
+            return self::tooLarge($ctx, $code, $max, ProjectNameTransfer::UNFIT === $stated ? null : $stated);
         }
 
         $out = '';
-        if (null === $body) {
+        if (null === $body && !$file) {
             return $out;
         }
-        foreach (self::chunks($body) as $chunk) {
-            if ($max < strlen($out) + strlen($chunk)) {
-                self::cancel($body);
-                return self::tooLarge($ctx, $code, $max);
+        $chunks = null === $body ? [] : self::chunks($body);
+        try {
+            foreach ($chunks as $chunk) {
+                if ($max < strlen($out) + strlen($chunk)) {
+                    self::cancel($body);
+                    return self::tooLarge($ctx, $code, $max);
+                }
+                $out .= $chunk;
+                $over = $file ? ProjectNameTransfer::lengthFailure($ctx, strlen($out), $stated, false) : null;
+                if (null !== $over) {
+                    self::cancel($body);
+                    return $over;
+                }
             }
-            $out .= $chunk;
+        } catch (\Throwable $err) {
+            if (!$file) {
+                throw $err;
+            }
+            self::cancel($body);
+            return ProjectNameTransfer::bodyFailure($ctx, $err, strlen($out), $stated);
         }
-        return $out;
+        $short = $file ? ProjectNameTransfer::lengthFailure($ctx, strlen($out), $stated, true) : null;
+        return $short ?? $out;
     }
 
     // A raw success body: text into the record under `$body`, and as the
     // result's text; bytes only into a binary handle's read, never into the
     // record. A refusal is the result's error.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return void
+     */
     public static function read(ProjectNameContext $ctx): void
     {
         $response = $ctx->response;
@@ -103,15 +134,37 @@ class ProjectNameRawCodec
         if (true === \Voxgig\Struct\Struct::getpath($ctx->point, 'response.binary')) {
             $result->body = null;
             $transfer = $ctx->ctrl->transfer;
-            if (null !== $transfer && 'read' === ($transfer['direction'] ?? null)) {
-                $bytes = self::readBounded($ctx, $response, $max, 'binary_too_large');
+            $receive = null === $transfer ? null : ($transfer['receive'] ?? null);
+            if (is_callable($receive)) {
+                try {
+                    $receive($ctx, $response);
+                } catch (ProjectNameError $err) {
+                    $result->err = $err;
+                }
+            } elseif (null !== $transfer && 'read' === ($transfer['direction'] ?? null)) {
+                $body = $response?->stream ?? $response?->body;
+                // A file is a 200's body; any other answer is its status's error.
+                if (200 !== $response?->status) {
+                    self::cancel($body);
+                    $result->err = $ctx->make_error('request_status', 'request: ' . $response?->status . ': ' .
+                        ($response?->status_text ?? ''));
+                    return;
+                }
+                try {
+                    ProjectNameTransfer::answeredFile($ctx, $response->headers, true);
+                } catch (ProjectNameError $err) {
+                    self::cancel($body);
+                    $result->err = $err;
+                    return;
+                }
+                $bytes = self::readBounded($ctx, $response, $max, 'binary_too_large', true);
                 if ($bytes instanceof ProjectNameError) {
                     $result->err = $bytes;
                     return;
                 }
                 $ctx->ctrl->transfer['bytes'] = $bytes;
             } else {
-                self::cancel($response?->body);
+                self::cancel($response?->stream ?? $response?->body);
             }
             return;
         }

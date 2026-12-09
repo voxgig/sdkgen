@@ -1,19 +1,31 @@
+
+
 const { RAW_BODY, isStream } = require('./MediaUtility')
+
+/** @typedef {{ name: string, field: any, value: any, binary: boolean }} BodyItem */
+/** @typedef {{ name?: string, type?: string }} SourceOptions */
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Point>} Point */
 
 
 const MAXDEPTH = 32
 
 
-// File content a caller hands the SDK, held as given. A string is content,
-// sent encoded as UTF-8: nothing here reads a path.
-class BinarySource {
-  kind = 'bytes'
-  data
+// What every source answers: its size when known, whether it can be read
+// again for another attempt, and a fresh reader of its content. A source
+// serialised anywhere is described, never copied, and never names a path.
+class BinarySourceBase {
+  /** @type {string} */
+  kind = 'source'
+  /** @type {string | undefined} */
   name
+  /** @type {string | undefined} */
   type
 
-  constructor(data, opts = {}) {
-    this.data = data
+  /**
+   * @param {SourceOptions} [opts]
+   */
+  constructor(opts = {}) {
     if ('string' === typeof opts.name) {
       this.name = opts.name
     }
@@ -22,13 +34,41 @@ class BinarySource {
     }
   }
 
+  /** @returns {number | undefined} */
   get size() {
-    return isBlob(this.data) ? this.data.size : this.data.byteLength
+    return undefined
   }
 
-  // A source serialised anywhere is described, never copied.
+  /** @returns {boolean} */
+  get replayable() {
+    return false
+  }
+
+  // A source that is not replayable and has been read.
+  /** @returns {boolean} */
+  get spent() {
+    return false
+  }
+
+  /**
+   * @param {Context} _ctx
+   * @returns {AsyncIterable<Uint8Array>}
+   */
+  open(_ctx) {
+    throw new Error('BinarySourceBase.open: not a readable source')
+  }
+
+  /** @returns {Promise<void> | void} */
+  release() {
+  }
+
+  /** @returns {Record<string, any>} */
   toJSON() {
-    const desc = { binary$: 'bytes', size: this.size }
+    /** @type {Record<string, any>} */
+    const desc = { binary$: this.kind }
+    if (null != this.size) {
+      desc.size = this.size
+    }
     if (null != this.type) {
       desc.type = this.type
     }
@@ -37,16 +77,98 @@ class BinarySource {
 }
 
 
+// File content a caller hands the SDK, held as given. A string is content,
+// sent encoded as UTF-8: nothing here reads a path.
+class BinarySource extends BinarySourceBase {
+  kind = 'bytes'
+  /** @type {Uint8Array | Blob} */
+  data
+
+  /**
+   * @param {Uint8Array | Blob} data
+   * @param {SourceOptions} [opts]
+   */
+  constructor(data, opts = {}) {
+    super(opts)
+    this.data = data
+  }
+
+  /** @returns {number} */
+  get size() {
+    return isBlob(this.data) ? /** @type {Blob} */ (this.data).size :
+      /** @type {Uint8Array} */ (this.data).byteLength
+  }
+
+  /** @returns {boolean} */
+  get replayable() {
+    return true
+  }
+
+  /**
+   * @param {Context} _ctx
+   * @returns {AsyncGenerator<Uint8Array>}
+   */
+  async *open(_ctx) {
+    yield isBlob(this.data) ? new Uint8Array(await /** @type {Blob} */ (this.data).arrayBuffer()) :
+      /** @type {Uint8Array} */ (this.data)
+  }
+
+  /**
+   * @param {Context} _ctx
+   * @param {number} offset
+   * @returns {AsyncGenerator<Uint8Array>}
+   */
+  async *openAt(_ctx, offset) {
+    yield isBlob(this.data) ?
+      new Uint8Array(await /** @type {Blob} */ (this.data).slice(offset).arrayBuffer()) :
+      /** @type {Uint8Array} */ (this.data).subarray(offset)
+  }
+}
+
+
+// A string cut to at most `max` bytes of UTF-8, never inside a character.
+/**
+ * @param {string} text
+ * @param {number} max
+ * @returns {string}
+ */
+function cutUtf8(text, max) {
+  const encoder = new TextEncoder()
+  let out = ''
+  let size = 0
+  for (const char of text) {
+    size += encoder.encode(char).byteLength
+    if (max < size) {
+      break
+    }
+    out += char
+  }
+  return out
+}
+
+
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isBlob(value) {
   return 'undefined' !== typeof Blob && value instanceof Blob
 }
 
 
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isBytes(value) {
   return value instanceof ArrayBuffer || ArrayBuffer.isView(value)
 }
 
 
+/**
+ * @param {any} value
+ * @returns {Uint8Array}
+ */
 function toBytes(value) {
   if (value instanceof Uint8Array) {
     return value
@@ -63,6 +185,11 @@ function toBytes(value) {
 
 // The one source core builds: bytes, a Blob or File, or a string's UTF-8.
 const binary = {
+  /**
+   * @param {any} data
+   * @param {SourceOptions} [opts]
+   * @returns {BinarySource}
+   */
   bytes(data, opts = {}) {
     if (isBlob(data)) {
       const named = 'string' === typeof data.name ? data.name : undefined
@@ -76,12 +203,212 @@ const binary = {
 }
 
 
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isSource(value) {
+  return value instanceof BinarySourceBase || isBlob(value)
+}
+
+
+// A source read from memory: core sends its bytes or Blob as they are.
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
+function inMemory(value) {
   return value instanceof BinarySource || isBlob(value)
 }
 
 
+// A client's source constructors. Those beyond bytes belong to a plugin of
+// the binary feature, reached through the client while it is active.
+/**
+ * @param {any} client
+ * @returns {{ bytes: (data: any, opts?: SourceOptions) => BinarySource,
+ *   stream: (stream: any, opts?: SourceOptions) => BinarySourceBase,
+ *   path: (path: string, opts?: SourceOptions) => BinarySourceBase }}
+ */
+function makeBinary(client) {
+  /**
+   * @param {string} plugin
+   * @param {string} kind
+   * @param {any[]} args
+   * @returns {BinarySourceBase}
+   */
+  const make = (plugin, kind, args) => {
+    const source = client._binary?.source?.(kind)
+    if ('function' !== typeof source) {
+      throw client._rootctx.error('binary_feature_inactive', 'client.binary.' + kind +
+        '() needs the binary feature\'s ' + plugin + ', which this SDK does not have active.')
+    }
+    return source(client._rootctx, ...args)
+  }
+  return {
+    bytes: binary.bytes,
+    stream: (stream, opts) => make('stream plugin', 'stream', [stream, opts]),
+    path: (path, opts) => make('fs plugin', 'path', [path, opts]),
+  }
+}
+
+
+// A body that streams from its sources, read part by part per attempt. Only
+// a source of the binary feature's plugins makes one.
+class BodyPlan {
+  /** @type {(BinarySourceBase | Uint8Array)[]} */
+  parts
+  /** @type {string | undefined} */
+  type
+  // What a source threw while the transport read it, which the transport
+  // reports as its own failure.
+  /** @type {any} */
+  failure
+  /** @type {Set<AsyncIterator<any>>} */
+  #open = new Set()
+
+  /**
+   * @param {(BinarySourceBase | Uint8Array)[]} parts
+   * @param {string} [type]
+   */
+  constructor(parts, type) {
+    this.parts = parts
+    this.type = type
+  }
+
+  /** @returns {number | undefined} */
+  get size() {
+    let size = 0
+    for (const part of this.parts) {
+      const n = part instanceof BinarySourceBase ? part.size : part.byteLength
+      if (null == n) {
+        return undefined
+      }
+      size += n
+    }
+    return size
+  }
+
+  /** @returns {boolean} */
+  get replayable() {
+    return this.parts.every((part) => !(part instanceof BinarySourceBase) || part.replayable)
+  }
+
+  /**
+   * @param {Context} ctx
+   * @returns {ReadableStream<Uint8Array>}
+   */
+  open(ctx) {
+    const plan = this
+    const parts = this.parts
+    const transfer = ctx.transfer
+    let at = 0
+    /** @type {AsyncIterator<any> | undefined} */
+    let reader = undefined
+    if (null != transfer) {
+      transfer.attempt = (transfer.attempt || 0) + 1
+      transfer.count = 0
+    }
+    const count = (/** @type {Uint8Array} */ chunk) => {
+      if (null != transfer) {
+        transfer.count += chunk.byteLength
+        // A report that fails is the caller's, never the body's.
+        try {
+          transfer.tick?.()
+        }
+        catch (_e) { }
+      }
+      return chunk
+    }
+    /** @returns {Promise<Uint8Array | undefined>} */
+    const next = async () => {
+      for (; ;) {
+        if (null != reader) {
+          const got = await reader.next()
+          if (!got.done) {
+            return count(toBytes(got.value))
+          }
+          plan.#open.delete(reader)
+          reader = undefined
+        }
+        if (parts.length <= at) {
+          return undefined
+        }
+        const part = parts[at++]
+        if (part instanceof BinarySourceBase) {
+          const opened = part.open(ctx)[Symbol.asyncIterator]()
+          reader = opened
+          plan.#open.add(opened)
+        }
+        else if (0 < part.byteLength) {
+          return count(part)
+        }
+      }
+    }
+    return new ReadableStream({
+      async pull(controller) {
+        try {
+          const chunk = await next()
+          if (null == chunk) {
+            controller.close()
+          }
+          else {
+            controller.enqueue(chunk)
+          }
+        }
+        catch (err) {
+          plan.failure = err
+          throw err
+        }
+      },
+      async cancel() {
+        await reader?.return?.(undefined)
+      },
+    })
+  }
+
+  // A request that ended before its body was read whole lets its sources go:
+  // a caller's stream is cancelled, a file closed.
+  /** @returns {Promise<void>} */
+  async release() {
+    const open = [...this.#open]
+    this.#open.clear()
+    for (const reader of open) {
+      try {
+        await reader.return?.(undefined)
+      }
+      catch (_e) { }
+    }
+    for (const part of this.parts) {
+      if (part instanceof BinarySourceBase) {
+        await part.release()
+      }
+    }
+  }
+
+  /** @returns {Record<string, any>} */
+  toJSON() {
+    /** @type {Record<string, any>} */
+    const desc = { binary$: 'stream' }
+    if (null != this.size) {
+      desc.size = this.size
+    }
+    if (null != this.type) {
+      desc.type = this.type
+    }
+    return desc
+  }
+}
+
+
 // The path of the first source in a value, or undefined.
+/**
+ * @param {any} value
+ * @param {string} path
+ * @param {number} depth
+ * @param {any[]} seen
+ * @returns {string | undefined}
+ */
 function sourceAt(value, path, depth, seen) {
   if (null == value || 'object' !== typeof value || MAXDEPTH <= depth || seen.includes(value)) {
     return undefined
@@ -103,8 +430,22 @@ function sourceAt(value, path, depth, seen) {
 }
 
 
+// The path of the first source anywhere in a value, or undefined.
+/**
+ * @param {any} value
+ * @returns {string | undefined}
+ */
+function sourceIn(value) {
+  return sourceAt(value, '', 0, [])
+}
+
+
 // The data keys whose values are file content: a multipart or form body's
 // binary fields, and the whole of a raw body.
+/**
+ * @param {Point | undefined} point
+ * @returns {string[]}
+ */
 function binaryNames(point) {
   const body = point?.body
   if ('raw' === body?.kind) {
@@ -112,8 +453,8 @@ function binaryNames(point) {
   }
   if ('multipart' === body?.kind || 'form' === body?.kind) {
     return (Array.isArray(body.fields) ? body.fields : [])
-      .filter((field) => true === field?.binary && 'string' === typeof field.name)
-      .map((field) => field.name)
+      .filter((/** @type {any} */ field) => true === field?.binary && 'string' === typeof field.name)
+      .map((/** @type {any} */ field) => field.name)
   }
   return []
 }
@@ -121,12 +462,17 @@ function binaryNames(point) {
 
 // Moves the values of binary fields out of the request data, before a hook,
 // a transform, validation or clean reads it. A source anywhere else is refused.
+/**
+ * @param {Context} ctx
+ * @returns {Error | undefined}
+ */
 function liftSources(ctx) {
   if (null != ctx.sources) {
     return undefined
   }
 
   const names = binaryNames(ctx.point)
+  /** @type {Record<string, any>} */
   const lifted = {}
   let reqdata = ctx.reqdata
 
@@ -155,6 +501,10 @@ function liftSources(ctx) {
 
 // A response the model declares to be bytes is read only through the entity's
 // binary handle, never into its data.
+/**
+ * @param {Context} ctx
+ * @returns {Error | undefined}
+ */
 function bytesRefused(ctx) {
   const response = ctx.point?.response
   if ('raw' !== response?.kind || true !== response.binary || null != ctx.ctrl?.transfer) {
@@ -169,6 +519,10 @@ function bytesRefused(ctx) {
 
 
 // A plain value as the text of a form pair or a multipart part.
+/**
+ * @param {any} value
+ * @returns {string}
+ */
 function itemText(value) {
   return 'string' === typeof value ? value :
     'number' === typeof value || 'boolean' === typeof value || 'bigint' === typeof value ?
@@ -180,12 +534,19 @@ function itemText(value) {
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
 // field's `join`; an absent or null value sends nothing.
+/**
+ * @param {Record<string, any> | undefined} body
+ * @param {any} data
+ * @param {Record<string, any>} lifted
+ * @returns {BodyItem[]}
+ */
 function bodyItems(body, data, lifted) {
+  /** @type {any[]} */
   const fields = (Array.isArray(body?.fields) ? body.fields : [])
     .filter((field) => 'string' === typeof field?.name)
   const declared = fields.map((field) => field.name)
   const plain = null != data && 'object' === typeof data && !Array.isArray(data) ? data : {}
-  const has = (map, key) => Object.prototype.hasOwnProperty.call(map, key)
+  const has = (/** @type {any} */ map, /** @type {string} */ key) => Object.prototype.hasOwnProperty.call(map, key)
 
   const names = [
     ...declared.filter((name) => has(plain, name) || has(lifted, name)),
@@ -218,7 +579,12 @@ function bodyItems(body, data, lifted) {
 
 
 module.exports = {
+  cutUtf8,
   BinarySource,
+  BinarySourceBase,
+  BodyPlan,
+  inMemory,
+  makeBinary,
   bodyItems,
   itemText,
   binary,
@@ -227,5 +593,6 @@ module.exports = {
   isBytes,
   isSource,
   liftSources,
+  sourceIn,
   toBytes,
 }

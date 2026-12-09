@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -35,6 +35,7 @@ const Entity = cmp(function Entity(props: any) {
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
   const slots = entitySlots(entity)
+  const session = entitySession(entity)
   const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
     action: slot.action,
     ...(null == slot.read ? {} : { read: slot.read }),
@@ -84,6 +85,37 @@ const BINARY_SLOTS = ${JSON.stringify(slotDefs, null, 2)}
  */
 binary(${'' === slotDoc ? '' : 'slot'}) {
   return new BinaryHandle(this, BINARY_SLOTS${'' === slotDoc ? '' : ', slot'})
+}
+`),
+
+          '#SessionDriver': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `/**
+ * An upload session: send() moves a whole source through the entity's own
+ * operations, from the offset the server holds.
+ * @returns {Promise<${cls}>}
+ */
+send(source, opts, ctrl) {
+  return this._binarySession().send(source, opts, ctrl)
+}
+
+/**
+ * What resumes this session in another process: plain data, and a capability.
+ */
+token() {
+  return this._binarySession().token()
+}
+
+resume(token) {
+  return this._binarySession().resume(token)
+}
+
+_binarySession() {
+  const feature = this._client && this._client._binary
+  if (null == feature) {
+    throw this._entctx.error('binary_feature_inactive', 'Entity "${entity.name}" is an upload ' +
+      'session: send(), token() and resume() need the binary feature.')
+  }
+  return feature.session(this, ${JSON.stringify(session)})
 }
 `),
 

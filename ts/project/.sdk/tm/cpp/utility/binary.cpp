@@ -90,7 +90,7 @@ void liftSources(CtxPtr ctx) {
 void bytesRefused(CtxPtr ctx) {
   Value response = getp(ctx->point, "response");
   if (!isRawResponse(ctx->point) || !is_true(getp(response, "binary")) ||
-      (ctx->ctrl && ctx->ctrl->transfer.is_map())) {
+      ctx->transfer || (ctx->ctrl && ctx->ctrl->transfer.is_map())) {
     return;
   }
   Value action = getp(getp(ctx->point, "select"), "$action");
@@ -109,13 +109,20 @@ const BinarySource* liftedSource(CtxPtr ctx, const std::string& name) {
   return nullptr;
 }
 
-std::size_t maxBuffer(CtxPtr ctx) {
-  for (const Value& v : { getp(ctx->options, "maxBuffer"), getp(sharedOptspec(), "maxBuffer") }) {
-    if (v.is_number() && 0 <= v.as_double() && std::isfinite(v.as_double())) {
-      return static_cast<std::size_t>(v.as_double());
-    }
+// A numeric option: a whole number within a safe integer, at least min;
+// anything else, a string included, takes the fallback, never "no limit".
+int64_t numericOption(const Value& v, int64_t fallback, int64_t min) {
+  if (!v.is_number()) return fallback;
+  double n = v.as_double();
+  if (!std::isfinite(n) || n != std::floor(n) || n < 0 || static_cast<double>(SAFE_MAX) < n) {
+    return fallback;
   }
-  return 16777216;
+  return min <= static_cast<int64_t>(n) ? static_cast<int64_t>(n) : fallback;
+}
+
+std::size_t maxBuffer(CtxPtr ctx) {
+  int64_t fallback = numericOption(getp(sharedOptspec(), "maxBuffer"), 16777216);
+  return static_cast<std::size_t>(numericOption(getp(ctx->options, "maxBuffer"), fallback));
 }
 
 // A plain value as the text of a form pair or a multipart part.

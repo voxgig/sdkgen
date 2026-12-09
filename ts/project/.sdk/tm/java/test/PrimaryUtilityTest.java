@@ -35,6 +35,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkError;
@@ -1021,7 +1022,8 @@ public class PrimaryUtilityTest {
       }
 
       Context ctx = OmniResolver.omniCtx(args[0], client(), utility());
-      Object paramdef = args[1];
+      // The corpus names the parameter; param takes its record.
+      ParamDef paramdef = args[1] instanceof String name ? new ParamDef(name) : ParamDef.of(args[1]);
 
       Object result = utility().param.apply(ctx, paramdef);
 
@@ -1040,16 +1042,18 @@ public class PrimaryUtilityTest {
     Assumptions.assumeTrue(null != options && options.containsKey("auth"),
         "this SDK's config declares no auth, so it places no credential");
 
-    Map<String, Object> setupOpts =
-        RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a");
+    Map<String, Object> setupOpts = RunnerSupport.keyed(
+        RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"));
+    Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED);
     ProjectNameSDK authClient = ProjectNameSDK.testSDK(null, setupOpts);
     Utility authUtility = authClient.getUtility();
 
     // The corpus writes the credential as `headers.authorization`: a
     // PLACEHOLDER each runner points at the container and name this API
-    // actually uses. PipelineTest.authCredential (same package) discovers
-    // both by running prepareAuth once.
-    PipelineTest.AuthCred cred = PipelineTest.authCredential();
+    // actually uses. PipelineTest.authProbe (same package) discovers both by
+    // running prepareAuth once.
+    PipelineTest.AuthCred cred = PipelineTest.authProbe(RunnerSupport.keyed(
+        fhMap("apikey", "K", "auth", PipelineTest.authBlock("Bearer"))));
     assertNotNull(cred, "prepareAuth placed no credential in headers or query");
 
     // An absent section is runsection's report to make.

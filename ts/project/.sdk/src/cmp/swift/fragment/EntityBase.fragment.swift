@@ -14,6 +14,18 @@ open class ProjectNameEntityBase: Entity {
   var match = VMap()
   var entctx: Context!
 
+  // What the last transfer of each binary slot recorded: kept here, so it
+  // lives exactly as long as the entity.
+  var binaryInfo: [String: VMap] = [:]
+  // The resume token of each slot's last download kept partial.
+  var binaryTokens: [String: VMap] = [:]
+  // An upload session's record: where it is and how far it has gone, kept
+  // here, so it lives exactly as long as the entity.
+  var binarySessionState = VMap()
+
+  // An upload session entity's dialect and operations; nil for every other.
+  open var binarySession: VMap? { nil }
+
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon(VMap([("planet_id", ...)]))` names the parent.
   public init(_ client: ProjectNameSDK, _ entoptsIn: VMap?, _ name: String) {
@@ -51,9 +63,21 @@ open class ProjectNameEntityBase: Entity {
     return m
   }
 
+  // A record never holds bytes or a source: they move with an operation. A
+  // non-throwing data() cannot raise the refusal, so the record stays as it
+  // was and dataRefusal says why; an operation then raises it.
+  public private(set) var dataRefusal: ProjectNameError? = nil
+
   @discardableResult
   public func data(_ newdata: Value?) -> Value {
+    if let nd = newdata, !isNil(nd), let stray = sourceIn(nd) {
+      dataRefusal = entctx.makeError("binary_source_refused", "A binary source was passed to " +
+        "data() in \"" + stray + "\": a record never holds one. Send it with the operation that " +
+        "declares the field, or with entity.binary(slot).put().")
+      return clone(data)
+    }
     if let nd = newdata, !isNil(nd) {
+      dataRefusal = nil
       data = clone(nd)
       utility.featureHook(entctx, "SetData")
     }
@@ -110,6 +134,11 @@ open class ProjectNameEntityBase: Entity {
 
 
   func runOp(_ ctx: Context, _ postDone: () -> Void) throws -> Value {
+    if let refused = dataRefusal {
+      dataRefusal = nil
+      return try utility.makeError(ctx, refused)
+    }
+
     var predone = false
     // A refusal or a failed step left before PreDone.
     defer {

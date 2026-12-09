@@ -24,6 +24,7 @@ require "json"
 require "socket"
 
 require_relative "../../../ProjectName_sdk"
+require_relative "../../runner"
 
 class SecretsFeatureTest < Minitest::Test
   # EVERYTHING BUT THE TEST CLASS IS NESTED. Ruby has ONE constant namespace
@@ -38,7 +39,7 @@ class SecretsFeatureTest < Minitest::Test
   # lower-cased as prepare_auth sends it. Read from a default client because
   # a test's `auth: nil` leaves no name to read.
   CREDHEADER = begin
-    auth = ProjectNameSDK.test(nil, nil).options_map["auth"]
+    auth = ProjectNameSDK.test(nil, ProjectNameTestRunner.keyed({}) || {}).options_map["auth"]
     name = auth.is_a?(Hash) ? auth["name"] : nil
     name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
   end
@@ -47,7 +48,7 @@ class SecretsFeatureTest < Minitest::Test
   # the token is the key half of the encoded pair, and a prefix is
   # space-joined.
   CREDFORM = begin
-    auth = ProjectNameSDK.test(nil, nil).options_map["auth"]
+    auth = ProjectNameSDK.test(nil, ProjectNameTestRunner.keyed({}) || {}).options_map["auth"]
     auth = {} unless auth.is_a?(Hash)
     prefix = auth["prefix"].is_a?(String) ? auth["prefix"] : ""
     { "prefix" => prefix, "basic" => auth["basic"] == true }
@@ -285,7 +286,7 @@ class SecretsFeatureTest < Minitest::Test
     with_secrets do |extend_it|
       o = opts.dup
       o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(o)
+      ProjectNameSDK.new(keyed(o))
     end
   end
 
@@ -382,13 +383,19 @@ class SecretsFeatureTest < Minitest::Test
     unless ProjectNameConfig.shared_config["options"].key?("auth")
       skip("this SDK's config declares no auth, so it places no credential")
     end
+    skip(ProjectNameTestRunner::UNKEYED) if ProjectNameTestRunner.keyed({}).nil?
+  end
+
+  # Where the API's scheme signs, each client is pinned to one placing a key.
+  def keyed(opts)
+    ProjectNameTestRunner.keyed(opts) || opts
   end
 
   # -------------------------------------------------------------------
   # The feature-inactive baseline: bit-identical behaviour.
 
   def test_inactive_apikey_option_behaves_exactly_as_before
-    client = ProjectNameSDK.test(nil, { "apikey" => "OPTKEY01" })
+    client = ProjectNameSDK.test(nil, keyed({ "apikey" => "OPTKEY01" }))
     fetchdef = client.prepare({ "path" => "/" })
     assert_credential(fetchdef["headers"][CREDHEADER], "OPTKEY01")
 
@@ -397,7 +404,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   def test_inactive_no_apikey_means_no_credential_header
-    client = ProjectNameSDK.test(nil, nil)
+    client = ProjectNameSDK.test(nil, keyed({}))
     fetchdef = client.prepare({ "path" => "/" })
     refute fetchdef["headers"].key?(CREDHEADER),
       "unexpected #{CREDHEADER} header: #{fetchdef['headers'][CREDHEADER].inspect}"
@@ -841,6 +848,30 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # Whichever scheme the client chose, and whatever it says of Basic, the
+  # re-placed token is what prepare_auth places with it as the credential.
+  def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    [{}, { "basic" => true }].each do |auth|
+      sdkopts = { "secret" => "PASS01", "auth" => auth }
+      wire = Wire.new
+      wire.apistatus = [401, 200]
+      secrets_client(wire, sdkopts.merge("feature" => secrets_opts({
+        "name" => "refresh_token",
+        "exchange" => { "active" => true },
+      }))).direct({ "path" => "/thing" })
+
+      fetchdef = ProjectNameSDK.test(nil, keyed(sdkopts.merge("apikey" => "ACCESS02")))
+        .prepare({ "path" => "/" })
+
+      assert_equal 2, wire.api.length, "expected the request to be retried"
+      assert_equal fetchdef["headers"][CREDHEADER], wire.api[1]["auth"],
+        "auth #{auth}: the re-placed token differs from prepare_auth's"
+    end
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
   # The refresh grant renews a token past its expires_in before it is sent,
   # as the client grant does, and keeps one still in its life.
   def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent
@@ -896,7 +927,7 @@ class SecretsFeatureTest < Minitest::Test
     client = with_secrets do |extend_it|
       o = opts.call(wire, { "url" => url, "path" => "not/here" })
       o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(o)
+      ProjectNameSDK.new(keyed(o))
     end
     client.direct({ "path" => "/thing" })
 
@@ -911,7 +942,7 @@ class SecretsFeatureTest < Minitest::Test
      "auth.example.com/token", "http://?x"].each do |bad|
       message = ""
       begin
-        ProjectNameSDK.new(opts.call(Wire.new, { "url" => bad }))
+        ProjectNameSDK.new(keyed(opts.call(Wire.new, { "url" => bad })))
       rescue StandardError => e
         message = e.message
       end
@@ -1025,7 +1056,7 @@ class SecretsFeatureTest < Minitest::Test
         }),
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.test(nil, opts)
+      ProjectNameSDK.test(nil, keyed(opts))
     end
 
     drive_until(client, "resolved the fake token") do
@@ -1087,7 +1118,7 @@ class SecretsFeatureTest < Minitest::Test
           } },
         }
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-        ProjectNameSDK.new(opts)
+        ProjectNameSDK.new(keyed(opts))
       end
 
       # No system.fetch anywhere: the API call takes the SDK's default
@@ -1185,7 +1216,7 @@ class SecretsFeatureTest < Minitest::Test
         } },
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(opts)
+      ProjectNameSDK.new(keyed(opts))
     end
   end
 
@@ -1342,7 +1373,7 @@ class SecretsFeatureTest < Minitest::Test
       with_secrets do |extend_it|
         o = opts.dup
         o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-        ProjectNameSDK.new(o)
+        ProjectNameSDK.new(keyed(o))
       end
     end
 
@@ -1513,5 +1544,49 @@ class SecretsFeatureTest < Minitest::Test
 
     puts "secrets: auth off by #{by}: #{sent.length} request(s), " \
       "#{sent.count { |c| carries.call(c) }} credential(s), #{bought} token(s)"
+  end
+
+  # With the feature active the auth step leaves no mark, since the
+  # credential is placed later, at the transport: a refusal reads as the
+  # server sent it.
+  def test_with_the_feature_active_a_refusal_reads_bare
+    seen = { "resolved" => 0, "purchased" => 0, "none" => 0 }
+
+    refused = lambda do |wire, fopts|
+      client = secrets_client(wire, "feature" => secrets_opts(fopts))
+      before = wire.api.length
+      err = drive_refusal(client) { before < wire.api.length }
+      refute_nil err, "a 401 did not fail the operation"
+      assert_match(/request: 401: [^:]*\z/, err.message)
+    end
+
+    setenv("APIKEY", "BAREKEY01")
+    wire = Wire.new
+    wire.apistatus = [401]
+    refused.call(wire, {})
+    assert_credential wire.api[0]["auth"], "BAREKEY01"
+    seen["resolved"] += 1
+    clearenv("APIKEY")
+
+    setenv("REFRESH_TOKEN", "BAREREFRESH01")
+    wire = Wire.new
+    wire.apistatus = [401, 401]
+    refused.call(wire, { "name" => "refresh_token", "exchange" => { "active" => true } })
+    assert_equal 2, wire.api.length, "expected the request to be retried once"
+    assert_credential wire.api[1]["auth"], "ACCESS02"
+    seen["purchased"] += 1
+    clearenv("REFRESH_TOKEN")
+
+    wire = Wire.new
+    wire.apistatus = [401]
+    refused.call(wire, {})
+    refute wire.api[0]["has"], "nothing resolved, yet the #{CREDHEADER} header went out"
+    seen["none"] += 1
+
+    puts "secrets: 401 bare with a resolved credential: #{seen["resolved"]}, " \
+      "after a purchase: #{seen["purchased"]}, with none: #{seen["none"]}"
+  ensure
+    clearenv("APIKEY")
+    clearenv("REFRESH_TOKEN")
   end
 end

@@ -56,6 +56,48 @@ function pluginDefinitions(model: Model, target: any):
 }
 
 
+// A feature whose plugins are its own C files: the build compiles the
+// plugin folders that shipped, and the table names their objects.
+function FeatureTable(fname: string, syms: string[]) {
+  File({ name: 'kinds.mk' }, () => {
+    Content(`# Generated beside kinds.c: what the \`${fname}\` feature needs from the
+# build, read by the Makefile through \`-include $(wildcard feature/*/kinds.mk)\`.
+# Do not hand-edit - change the model and regenerate.
+
+FEATURE_SRCS += $(wildcard feature/${fname}/plugin/*/*.c)
+FEATURE_TEST_SRCS += $(wildcard tests/feature/${fname}/*.c)
+`)
+  })
+
+  File({ name: 'kinds.c' }, () => {
+    Content(`// Generated: the plugin objects the model selected for the \`${fname}\`
+// feature, read back by core/config.c's feature_plugins("${fname}", &n).
+// Do not hand-edit - change the model's plugins and regenerate.
+
+#include "sdk.h"
+
+#include <stddef.h>
+
+${syms.map((sym: string) => `void* ${sym}(void);
+`).join('')}
+${0 === syms.length ?
+`void** ${fname}_plugins(size_t* n) {
+  *n = 0;
+  return NULL;
+}
+` :
+`static void* ${fname.toUpperCase()}_PLUGINS[${syms.length}];
+
+void** ${fname}_plugins(size_t* n) {
+${syms.map((sym: string, i: number) => `  ${fname.toUpperCase()}_PLUGINS[${i}] = ${sym}();
+`).join('')}  *n = ${syms.length};
+  return ${fname.toUpperCase()}_PLUGINS;
+}
+`}`)
+  })
+}
+
+
 const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -69,6 +111,11 @@ const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
       const { syms, groups } = defs[fname]
 
       Folder({ name: fname }, () => {
+        if ('secrets' !== fname) {
+          FeatureTable(fname, syms)
+          return
+        }
+
         File({ name: 'kinds.mk' }, () => {
           Content(`# Generated beside kinds.c: what the \`${fname}\` feature needs from the
 # build, read by the Makefile through \`-include $(wildcard feature/*/kinds.mk)\`.
@@ -202,9 +249,12 @@ const Config = cmp(async function Config(props: any) {
     feature: featureConfig,
     options,
     entity: entityConfig,
-    // The servers a caller names, and the options a client is refused without.
+    // The servers a caller names, the options a client is refused without,
+    // the options that set its credential, and the schemes it may choose among.
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
+    ...(null == configDef.needs ? {} : { needs: configDef.needs }),
+    ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
   }
 
   File({ name: 'config.c' }, () => {

@@ -74,6 +74,7 @@ sub count {
 # reached with a bare one) falls back to the schema defaults, so nothing
 # leaves raw for want of a constructor. A plain hash stands in for a context
 # before one exists (make_options).
+# (ProjectNameContext|undef $ctx) -> HashRef
 sub config {
   my ($ctx) = @_;
   my $cfg = (defined $ctx && ref $ctx && (Scalar::Util::reftype($ctx) // '') eq 'HASH')
@@ -82,6 +83,7 @@ sub config {
   return make_config(ProjectNameSchema::optspec()->{clean});
 }
 
+# (HashRef|undef $cleanopts) -> HashRef
 sub make_config {
   my ($cleanopts) = @_;
   my $o = Voxgig::Struct::ismap($cleanopts) ? $cleanopts : {};
@@ -137,6 +139,7 @@ sub forms {
 
 # Register a secret value. Idempotent; shorter than `min` is not a secret
 # the SDK can mask without blanking ordinary text.
+# (ProjectNameContext|undef $ctx, Any $value) -> undef
 sub add {
   my ($ctx, $value) = @_;
   my $cfg = config($ctx);
@@ -206,7 +209,7 @@ sub binary_bodies {
       // ProjectNameHelpers::gp($ctx->{reqdata}, $ProjectNameUtilities::RAW_BODY);
     push @bodies, {
       'live' => $known->(ProjectNameHelpers::gp($ctx->{spec}, 'body'), $raw,
-        (ProjectNameUtilities::is_source($raw) ? $raw->data : undef)),
+        (ProjectNameUtilities::in_memory($raw) ? $raw->data : undef)),
       'type' => (defined $media && !ref $media ? $media : undef),
       'sized' => 1,
     };
@@ -369,6 +372,7 @@ sub clean_name {
 # Clean a value on its way out. A string is redacted; an SDK error is
 # redacted IN PLACE (it is about to be thrown, and its identity matters to
 # the caller); anything else comes back as a masked plain-data copy.
+# (ProjectNameContext|undef $ctx, Any $val) -> Any
 sub clean {
   my ($ctx, $val) = @_;
   my $cfg = config($ctx);
@@ -404,6 +408,7 @@ sub clean {
 # Every scalar under a sensitive name, at any depth and of any shape: a
 # credential mistyped as a map or a number is still a credential, and the
 # validation error that rejects it quotes it.
+# (ProjectNameContext|undef $ctx, Any $val, Str|undef $under, Int|undef $depth, HashRef|undef $seen) -> undef
 sub add_sensitive {
   my ($ctx, $val, $under, $depth, $seen) = @_;
   $depth //= 0;
@@ -429,6 +434,7 @@ sub add_sensitive {
 # settings count, so `secrets` does not make every setting a secret. Entity
 # blocks (per-entity settings, seeded records) hold no credential, and nor do
 # rbac's rules, keyed by entity and operation names.
+# (ProjectNameContext|undef $ctx, HashRef $opts) -> undef
 sub add_options {
   my ($ctx, $opts) = @_;
   my %scan = %$opts;
@@ -455,6 +461,7 @@ sub plain_settings {
 }
 
 # Is this key name sensitive under the context's clean configuration?
+# (ProjectNameContext|undef $ctx, Any $key) -> Bool
 sub key {
   my ($ctx, $key) = @_;
   return sensitive_key(config($ctx), $key);
@@ -462,6 +469,7 @@ sub key {
 
 # Whether a named value is a secret: by its name, or by a registered value
 # it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+# (ProjectNameContext|undef $ctx, Any $key, Any $value) -> Bool
 sub secret {
   my ($ctx, $key, $value) = @_;
   my $cfg = config($ctx);
@@ -477,16 +485,19 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext|undef $ctx, Any $val) -> Any
 $REGISTRY{clean} = sub {
   my ($ctx, $val) = @_;
   return ProjectNameCleanSupport::clean($ctx, $val);
 };
 
+# (ProjectNameContext|undef $ctx, Any $value) -> undef
 $REGISTRY{clean_add} = sub {
   my ($ctx, $value) = @_;
   return ProjectNameCleanSupport::add($ctx, $value);
 };
 
+# (ProjectNameContext|undef $ctx, Any $key, Any $value) -> Bool
 $REGISTRY{clean_secret} = sub {
   my ($ctx, $key, $value) = @_;
   return ProjectNameCleanSupport::secret($ctx, $key, $value);

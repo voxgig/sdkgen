@@ -272,6 +272,9 @@ object OmniResolver {
     val ctxmap = Helpers.toMapAny(arg) ?: linkedMapOf()
     val ctx = RunnerSupport.makeCtxFromMap(ctxmap, client, utility)
     RunnerSupport.fixctx(ctx, client)
+
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    Helpers.toMapAny(ctxmap["out"])?.let { ctx.out.putAll(it) }
     return ctx
   }
 

@@ -11,6 +11,7 @@ import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
 import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
+import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
 import { fact } from './helpers/facts'
 
@@ -121,6 +122,15 @@ function credentialPlacement(model: any): string {
 }
 
 
+// What a quick start says about the credential: where the client sends it,
+// where the example sets it, and the quick-start sentence the facts chose.
+function quickCredential(model: any, scope: 'top' | 'readme' | 'surface'): string {
+  const quick = fact(model.main[KIT], 'quick')[scope]
+  return [quick.key ? credentialPlacement(model) : '', quick.text.option.text]
+    .filter((said: string) => '' !== said).join(' ')
+}
+
+
 function isHttpBasicAuth(model: any): boolean {
   const auth = getModelPath(model, `main.${KIT}.config.auth`,
     { only_active: false, required: false })
@@ -201,6 +211,7 @@ export {
   resolveAuthName,
   resolveAuthScheme,
   credentialPlacement,
+  quickCredential,
   isAuthSuppressed,
   resolveAuthExchange,
   isHttpBasicAuth,
@@ -352,7 +363,8 @@ function withPointParts(
         return {
           active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
           segments: pt.s, parts: pointParts(pt), rename: pt.r,
-          transform: pt.t, args, select: pt.q, live: pt.li, graphql: pointGraphql(pt),
+          transform: pt.t, args, select: pt.q, live: pt.li, credential: pointCredential(pt),
+          graphql: pointGraphql(pt),
           body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
         }
       }),
@@ -397,6 +409,28 @@ function configOptions(model: any): any {
   options.entity = Object.fromEntries(each(entity).map((e: any) => [e.name, {}]))
 
   return options
+}
+
+
+// A scheme the client can choose: the credentials it is refused without, the
+// options that set one, and the auth options it sets beneath the caller's. The
+// primary's are the config's own.
+function configScheme(scheme: any, primary: any): any {
+  const out: any = {
+    name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential], needs: [...scheme.needs],
+  }
+  if ('hmac' === scheme.kind) {
+    out.hmac = scheme.hmac
+  }
+  else {
+    out.auth = scheme.primary && null != primary ? { ...primary } : {
+      prefix: scheme.prefix,
+      ...('basic' === scheme.kind && 'header' === scheme.in ? { basic: true } : {}),
+      in: scheme.in,
+      name: scheme.name,
+    }
+  }
+  return out
 }
 
 
@@ -465,11 +499,19 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
       def.servers = servers.map((s: any) => ({
         name: s.name, url: s.url,
         ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
+        ...('' === s.scheme ? {} : { scheme: s.scheme }),
       }))
     }
-    const credential = fact(kit, 'auth').credential
-    if (0 < credential.length) {
-      def.credential = [...credential]
+    const auth = fact(kit, 'auth')
+    if (0 < auth.credential.length) {
+      def.credential = [...auth.credential]
+    }
+    if (0 < auth.needs.length) {
+      def.needs = [...auth.needs]
+    }
+    const schemes = fact(kit, 'schemes')
+    if (!auth.suppressed && schemes.some((s: any) => '' !== s.scheme)) {
+      def.schemes = schemes.map((s: any) => configScheme(s, options.auth))
     }
   }
 

@@ -83,7 +83,8 @@ public class SecretsFeature extends BaseFeature {
   private Map<String, Object> liveopts;
 
   // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and Basic only where it composes one.
+  // where it places a credential, and composes Basic where the primary or a
+  // scheme the caller may choose is Basic.
   private boolean declared;
   private boolean basic;
 
@@ -178,6 +179,14 @@ public class SecretsFeature extends BaseFeature {
     Object authdecl = configopts instanceof Map ? ((Map<?, ?>) configopts).get("auth") : null;
     this.declared = authdecl instanceof Map;
     this.basic = this.declared && Boolean.TRUE.equals(((Map<?, ?>) authdecl).get("basic"));
+    Object schemes = ctx.config == null ? null : ctx.config.get("schemes");
+    if (schemes instanceof List) {
+      for (Object scheme : (List<?>) schemes) {
+        if (scheme instanceof Map && "basic".equals(((Map<?, ?>) scheme).get("kind"))) {
+          this.basic = true;
+        }
+      }
+    }
 
     this.secretname = FeatureOptions.foptStr(options, "name", "apikey");
     this.cache = FeatureOptions.foptBool(options, "cache", true);

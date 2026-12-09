@@ -97,6 +97,12 @@ public abstract class EntityBase implements SdkEntity {
   @Override
   public Object data(Object... args) {
     if (args.length > 0 && args[0] != null) {
+      String held = JAVAPACKAGE.utility.Binary.sourceIn(args[0]);
+      if (held != null) {
+        throw this.entctx.makeError("binary_source_refused", "A binary source was passed to "
+            + "data() in \"" + held + "\": a record never holds one. Send it with the "
+            + "operation that declares the field, or with entity.binary(slot).put().");
+      }
       Object cloned = Struct.clone(args[0]);
       Map<String, Object> d = Helpers.toMapAny(cloned);
       this.data = d == null ? cloned : d;

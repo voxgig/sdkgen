@@ -1,5 +1,6 @@
 const MiB = 1024 * 1024;
 export const DEFAULT_PORT = 8903;
+export const DEFAULT_SECOND_PORT = 8904;
 export const DEFAULT_TOKEN = 'podcastdemo-local-token';
 export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 function intOf(value, fallback) {
@@ -11,10 +12,15 @@ function intOf(value, fallback) {
     }
     return n;
 }
+function flagOf(value) {
+    return ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase());
+}
 export function loadConfig(env = process.env) {
     return {
         host: env.HOST || 'localhost',
         port: intOf(env.PORT, DEFAULT_PORT),
+        secondPort: intOf(env.PODCASTDEMO_SECOND_PORT, DEFAULT_SECOND_PORT),
+        faults: flagOf(env.PODCASTDEMO_FAULTS),
         token: env.PODCASTDEMO_TOKEN || DEFAULT_TOKEN,
         logLevel: env.LOG_LEVEL || 'error',
         dataPath: env.DATA_PATH || undefined,

@@ -224,6 +224,111 @@ fn feature_netsim_rate_limit_times_429_retry_after() {
     );
 }
 
+// A body in short reads, as a transport hands one over.
+struct Halves(Vec<u8>, usize);
+
+impl std::io::Read for Halves {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (self.0.len() - self.1).min(5).min(buf.len());
+        buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+        self.1 += n;
+        Ok(n)
+    }
+}
+
+// Netsim's body faults over a transport answering `status`, with or without
+// a body; each call returns its status and what reading the body gave.
+fn body_faulted(body: Value, status: u16, bodied: bool) -> (Rc<RefCell<Vec<f64>>>, impl Fn() -> (Value, Result<Vec<u8>, (String, Vec<u8>)>)) {
+    let util = RUSTCRATE::Utility::new();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, _url, _def| {
+        if bodied {
+            *ctx.stream_in.borrow_mut() = Some(Box::new(Halves(b"abcdefghij".to_vec(), 0)));
+        }
+        Ok(jo(vec![("status", Value::Num(status as f64)), ("headers", Value::empty_map())]))
+    });
+    let ctx = Context::new(RUSTCRATE::CtxSpec { utility: Some(util), ..Default::default() }, None);
+    let slept: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+    let keep = slept.clone();
+    let sleep = vfn(move |ms| {
+        if let Value::Num(v) = ms {
+            keep.borrow_mut().push(*v);
+        }
+        Value::Noval
+    });
+    let f = Rc::new(RefCell::new(NetsimFeature::new()));
+    RUSTCRATE::Feature::init(&mut *f.borrow_mut(), &ctx, &jo(vec![("active", Value::Bool(true)), ("sleep", sleep), ("body", body)]));
+    let def = jo(vec![("transfer", jo(vec![("slot", Value::str("")), ("direction", Value::str("read"))]))]);
+    let call = move || {
+        let res = ctx.util().fetch(&ctx, "http://api.test/f", &def).expect("the transport answers");
+        let mut got = Vec::new();
+        let read = match ctx.stream_in.borrow_mut().take() {
+            None => Ok(got),
+            Some(mut stream) => {
+                let mut buf = [0u8; 64];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut buf) {
+                        Ok(0) => break Ok(got),
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                        Err(e) => {
+                            let code = RUSTCRATE::utility::binary::sdk_error(&e).map(|x| x.code).unwrap_or_default();
+                            break Err((code, got));
+                        }
+                    }
+                }
+            }
+        };
+        (getp(&res, "status"), read)
+    };
+    (slept, call)
+}
+
+#[test]
+fn feature_netsim_body_cut_fails_after_its_bytes_once() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let (_, call) = body_faulted(jo(vec![("cut", jo(vec![("after", Value::Num(4.0)), ("times", Value::Num(1.0))]))]), 200, true);
+    let (status, read) = call();
+    assert_eq!(status, Value::Num(200.0));
+    assert_eq!(read, Err(("netsim_cut".to_string(), b"abcd".to_vec())));
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()), "the next answer is whole");
+}
+
+#[test]
+fn feature_netsim_body_corrupt_flips_its_byte_times() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let (_, call) = body_faulted(jo(vec![("corrupt", jo(vec![("at", Value::Num(6.0)), ("times", Value::Num(2.0))]))]), 200, true);
+    let mut flipped = b"abcdefghij".to_vec();
+    flipped[6] ^= 0xff;
+    assert_eq!(call().1, Ok(flipped.clone()));
+    assert_eq!(call().1, Ok(flipped));
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()), "the third answer is whole");
+}
+
+#[test]
+fn feature_netsim_body_stall_waits_through_the_injected_sleep() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let (slept, call) = body_faulted(jo(vec![("stall", jo(vec![("after", Value::Num(3.0)), ("ms", Value::Num(250.0))]))]), 200, true);
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()));
+    assert_eq!(*slept.borrow(), vec![250.0]);
+}
+
+#[test]
+fn feature_netsim_body_fault_leaves_a_404_and_an_empty_answer_untouched() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let cut = || jo(vec![("cut", jo(vec![("after", Value::Num(1.0))]))]);
+    let (_, call) = body_faulted(cut(), 404, true);
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()), "a 404 with a body");
+    let (_, call) = body_faulted(cut(), 200, false);
+    assert_eq!(call().1, Ok(Vec::new()), "a 200 without one");
+}
+
 #[test]
 fn feature_netsim_inactive_does_not_wrap() {
     if !fh_present(&["netsim"]) {
@@ -2788,4 +2893,540 @@ fn feature_composition_cache_hit_skips_simulated_failure() {
 #[test]
 fn feature_support_smoke() {
     assert_eq!(vs::stringify(&Value::str("x"), None, false), "x");
+}
+
+// --- file transfers: the test feature's byte store ----------------------------
+
+use std::io::Read as _;
+
+use RUSTCRATE::core::helpers::setp;
+
+use RUSTCRATE::utility::binary::{BinarySource, BodyPlan, Lifted, PlanPart, SourceContent};
+use RUSTCRATE::{CtxSpec, FetcherFn, Operation, ProjectNameError};
+
+const DOC_ETAG_LEN: usize = 34;
+
+fn doc_point(way: &str) -> Value {
+    let point = jo(vec![
+        ("parts", ja(vec![Value::str("doc"), Value::str("{id}"), Value::str("file")])),
+        ("select", jo(vec![("$action", Value::str("file"))])),
+    ]);
+    match way {
+        "read" => setp(&point, "response", jo(vec![("kind", Value::str("raw")), ("binary", Value::Bool(true))])),
+        "write" => setp(&point, "body", jo(vec![("kind", Value::str("raw")), ("binary", Value::Bool(true))])),
+        _ => setp(&point, "body", jo(vec![
+            ("kind", Value::str("multipart")),
+            ("fields", ja(vec![
+                jo(vec![("name", Value::str("file")), ("binary", Value::Bool(true))]),
+                jo(vec![("name", Value::str("title"))]),
+            ])),
+        ])),
+    }
+    point
+}
+
+struct Store {
+    client: Rc<RUSTCRATE::ProjectNameSDK>,
+}
+
+fn store(seed: bool) -> Store {
+    let testopts = jo(vec![("entity", jo(vec![("doc", jo(vec![("d1", jo(vec![("title", Value::str("one"))]))]))]))]);
+    if seed {
+        setp(&testopts, "binary", jo(vec![("doc", jo(vec![("d1", jo(vec![("file", jo(vec![
+            ("data", Value::str("0123456789")),
+            ("type", Value::str("text/plain")),
+        ]))]))]))]));
+    }
+    Store { client: RUSTCRATE::test_sdk(testopts, Value::Noval) }
+}
+
+struct Answer {
+    status: i64,
+    headers: Value,
+    body: Vec<u8>,
+    record: Value,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> String {
+        RUSTCRATE::core::response::header_value(&self.headers, name)
+    }
+}
+
+impl Store {
+    fn call(&self, op: &str, way: &str, id: Option<&str>, headers: Vec<(&str, &str)>, body: Value) -> Answer {
+        let utility = self.client.get_utility();
+        let explain = Value::empty_map();
+        let ctx = utility.make_context(
+            CtxSpec {
+                opname: Some(op.to_string()),
+                ctrl: Some(jo(vec![("explain", explain.clone())])),
+                point: Some(doc_point(way)),
+                ..Default::default()
+            },
+            Some(&self.client.get_root_ctx()),
+        );
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("entity", Value::str("doc")),
+            ("name", Value::str(op)),
+            ("input", Value::str(if "load" == op { "match" } else { "data" })),
+        ])));
+        if let Some(id) = id {
+            *ctx.reqmatch.borrow_mut() = jo(vec![("id", Value::str(id))]);
+            if "load" != op {
+                *ctx.reqdata.borrow_mut() = jo(vec![("id", Value::str(id))]);
+            }
+        } else {
+            *ctx.reqdata.borrow_mut() = jo(vec![("title", Value::str("made"))]);
+        }
+        let h = Value::empty_map();
+        for (k, v) in headers {
+            setp(&h, k, Value::str(v));
+        }
+        let fetchdef = jo(vec![("headers", h)]);
+        if !body.is_noval() {
+            setp(&fetchdef, "body", body);
+        }
+        let out = utility.fetch(&ctx, "http://mock/doc", &fetchdef).expect("the mock answers");
+        let mut bytes = Vec::new();
+        if let Some(mut r) = ctx.stream_in.borrow_mut().take() {
+            r.read_to_end(&mut bytes).unwrap();
+        }
+        let record = RUSTCRATE::call_json(&getp(&out, "json"));
+        let text = format!("{}{}", vs::jsonify(&out, None), vs::jsonify(&explain, None));
+        assert!(!text.contains("0123456789"), "the mock emitted the content: {}", text);
+        Answer {
+            status: RUSTCRATE::core::helpers::to_int(&getp(&out, "status")),
+            headers: getp(&out, "headers"),
+            body: bytes,
+            record,
+        }
+    }
+
+    fn get(&self, headers: Vec<(&str, &str)>) -> Answer {
+        self.call("load", "read", Some("d1"), headers, Value::Noval)
+    }
+
+    fn put(&self, headers: Vec<(&str, &str)>, body: Value) -> Answer {
+        self.call("update", "write", Some("d1"), headers, body)
+    }
+}
+
+#[test]
+fn feature_test_store_answers_a_slot_as_a_server_would() {
+    let s = store(true);
+    let whole = s.get(vec![]);
+    assert_eq!((whole.status, whole.body.as_slice()), (200, &b"0123456789"[..]));
+    assert_eq!(whole.header("content-length"), "10");
+    assert_eq!(whole.header("accept-ranges"), "bytes");
+    let etag = whole.header("etag");
+    assert_eq!(etag.len(), DOC_ETAG_LEN, "a strong etag: {}", etag);
+    assert!(whole.header("repr-digest").starts_with("sha-256=:"));
+
+    for (range, status, body, cr) in [
+        ("bytes=2-4", 206, "234", "bytes 2-4/10"),
+        ("bytes=7-", 206, "789", "bytes 7-9/10"),
+        ("bytes=-3", 206, "789", "bytes 7-9/10"),
+        ("bytes=8-20", 206, "89", "bytes 8-9/10"),
+        ("bytes=-20", 206, "0123456789", "bytes 0-9/10"),
+        ("bytes=10-", 416, "", "bytes */10"),
+        ("bytes=-0", 416, "", "bytes */10"),
+        ("bytes=4-2", 200, "0123456789", ""),
+        ("bytes=0-1,4-5", 200, "0123456789", ""),
+    ] {
+        let a = s.get(vec![("range", range)]);
+        assert_eq!((a.status, String::from_utf8_lossy(&a.body).to_string(), a.header("content-range")),
+            (status, body.to_string(), cr.to_string()), "{}", range);
+    }
+    assert_eq!(s.get(vec![("range", "bytes=2-4")]).header("content-length"), "3");
+
+    let weak = format!("\"other\", W/{}", etag);
+    for (name, value, status) in [
+        ("if-none-match", etag.as_str(), 304),
+        ("if-none-match", weak.as_str(), 304),
+        ("if-none-match", "\"other\"", 200),
+        ("if-match", "\"other\"", 412),
+        ("if-match", etag.as_str(), 200),
+    ] {
+        assert_eq!(s.get(vec![(name, value)]).status, status, "{}: {}", name, value);
+    }
+    let weak_match = format!("W/{}", etag);
+    assert_eq!(s.get(vec![("if-match", weak_match.as_str())]).status, 412);
+    let not_modified = s.get(vec![("if-none-match", etag.as_str())]);
+    assert_eq!(not_modified.header("etag"), etag);
+    assert!(not_modified.header("content-type").is_empty());
+    assert_eq!(s.get(vec![("range", "bytes=0-0"), ("if-range", "\"other\"")]).status, 200);
+    assert_eq!(s.get(vec![("range", "bytes=0-0"), ("if-range", etag.as_str())]).status, 206);
+}
+
+#[test]
+fn feature_test_store_takes_a_write_under_its_conditions() {
+    let s = store(true);
+    let etag = s.get(vec![]).header("etag");
+    assert_eq!(s.put(vec![("if-match", "\"other\"")], Value::str("x")).status, 412);
+    assert_eq!(s.put(vec![("if-none-match", "*")], Value::str("x")).status, 412);
+    assert_eq!(s.put(vec![("repr-digest", "sha-256=:AAAA:")], Value::str("x")).status, 400);
+
+    let bytes = ja(vec![Value::Num(0.0), Value::Num(255.0), Value::Num(1.0)]);
+    let put = s.put(vec![("content-type", "image/png"), ("if-match", etag.as_str())], bytes);
+    assert_eq!(put.status, 200);
+    assert_eq!(get_str(&put.record, "id").as_deref(), Some("d1"));
+    assert_eq!(getp(&put.record, "title"), Value::str("one"), "a slot write leaves the record");
+    let got = s.get(vec![]);
+    assert_eq!((got.body.as_slice(), got.header("content-type")), (&[0u8, 255, 1][..], "image/png".to_string()));
+    assert_ne!(got.header("etag"), etag);
+
+    // A body streamed from its plan, with its own correct digest.
+    let content = b"abc".to_vec();
+    let digest = format!("sha-256=:{}:", RUSTCRATE::utility::clean::base64_encode(
+        ring_sha256(&content).as_slice()));
+    let streamed = s.client.get_utility();
+    let _ = streamed;
+    let ok = s.call_with_plan(vec![("repr-digest", digest.as_str())], content.clone());
+    assert_eq!(ok, 200);
+    assert_eq!(s.get(vec![]).body, content);
+}
+
+fn ring_sha256(data: &[u8]) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, data).as_ref().to_vec()
+}
+
+impl Store {
+    fn call_with_plan(&self, headers: Vec<(&str, &str)>, content: Vec<u8>) -> i64 {
+        struct Once(Vec<u8>);
+        impl SourceContent for Once {
+            fn kind(&self) -> &'static str { "stream" }
+            fn size(&self) -> Option<u64> { None }
+            fn replayable(&self) -> bool { false }
+            fn open(&self, _ctx: &Context) -> Result<Box<dyn std::io::Read>, ProjectNameError> {
+                Ok(Box::new(std::io::Cursor::new(self.0.clone())))
+            }
+        }
+        let utility = self.client.get_utility();
+        let ctx = utility.make_context(
+            CtxSpec { opname: Some("update".into()), point: Some(doc_point("write")), ..Default::default() },
+            Some(&self.client.get_root_ctx()),
+        );
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("entity", Value::str("doc")), ("name", Value::str("update")), ("input", Value::str("data")),
+        ])));
+        *ctx.reqmatch.borrow_mut() = jo(vec![("id", Value::str("d1"))]);
+        *ctx.reqdata.borrow_mut() = jo(vec![("id", Value::str("d1"))]);
+        let src = BinarySource::from_content(Rc::new(Once(content)), None, None);
+        *ctx.plan.borrow_mut() = Some(Rc::new(BodyPlan::new(vec![PlanPart::Source(src)], None)));
+        let h = Value::empty_map();
+        for (k, v) in headers {
+            setp(&h, k, Value::str(v));
+        }
+        let out = utility.fetch(&ctx, "http://mock/doc", &jo(vec![("headers", h)])).expect("the mock answers");
+        RUSTCRATE::core::helpers::to_int(&getp(&out, "status"))
+    }
+}
+
+#[test]
+fn feature_test_store_misses_and_multipart() {
+    let s = store(false);
+    assert_eq!(s.get(vec![]).status, 404, "a slot never written");
+    assert_eq!(s.get(vec![("if-match", "*")]).status, 404);
+    assert_eq!(s.call("update", "write", Some("nope"), vec![], Value::str("x")).status, 404);
+
+    let boundary = "BOUNDARYx1";
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(format!("--{}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.png\"\r\nContent-Type: image/png\r\n\r\n", boundary).as_bytes());
+    body.extend_from_slice(b"\0PART");
+    body.extend_from_slice(format!("\r\n--{}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nT\r\n--{}--\r\n", boundary, boundary).as_bytes());
+    let ty = format!("multipart/form-data; boundary={}", boundary);
+    let made = s.call("create", "parts", None, vec![("content-type", ty.as_str())],
+        ja(body.iter().map(|b| Value::Num(*b as f64)).collect()));
+    assert_eq!(made.status, 200);
+    let id = get_str(&made.record, "id").expect("the created record");
+    let got = s.call("load", "read", Some(&id), vec![], Value::Noval);
+    assert_eq!((got.body.as_slice(), got.header("content-type")), (&b"\0PART"[..], "image/png".to_string()));
+
+    // Described, never copied.
+    let view = RUSTCRATE::core::helpers::call_vfn(
+        &getp(&s.client.get_utility().custom.borrow(), "testSlots"), &Value::Noval);
+    let one = getp(&getp(&getp(&view, "doc"), &id), "file");
+    assert_eq!(vs::keysof_vec(&one), vec!["etag".to_string(), "size".to_string(), "type".to_string()]);
+}
+
+#[test]
+fn feature_test_keeps_a_record_created_where_nothing_was_seeded() {
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    let utility = client.get_utility();
+    let call = |op: &str, data: Value, mtch: Value| {
+        let ctx = utility.make_context(
+            CtxSpec { opname: Some(op.to_string()), point: Some(jo(vec![])), ..Default::default() },
+            Some(&client.get_root_ctx()),
+        );
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("entity", Value::str("fresh")), ("name", Value::str(op)),
+            ("input", Value::str(if "create" == op { "data" } else { "match" })),
+        ])));
+        *ctx.reqdata.borrow_mut() = data;
+        *ctx.reqmatch.borrow_mut() = mtch;
+        utility.fetch(&ctx, "http://mock/fresh", &Value::empty_map()).expect("the mock answers")
+    };
+    let made = call("create", jo(vec![("title", Value::str("kept"))]), Value::empty_map());
+    let id = get_str(&RUSTCRATE::call_json(&getp(&made, "json")), "id").expect("an id");
+    let found = call("load", Value::empty_map(), jo(vec![("id", Value::str(id))]));
+    assert_eq!(RUSTCRATE::core::helpers::to_int(&getp(&found, "status")), 200);
+}
+
+// --- file transfers: retry, metrics, audit, validate --------------------------
+
+struct Counted {
+    data: Vec<u8>,
+    replay: bool,
+    opens: Rc<RefCell<usize>>,
+}
+
+impl SourceContent for Counted {
+    fn kind(&self) -> &'static str {
+        "stream"
+    }
+    fn size(&self) -> Option<u64> {
+        None
+    }
+    fn replayable(&self) -> bool {
+        self.replay
+    }
+    fn open(&self, _ctx: &Context) -> Result<Box<dyn std::io::Read>, ProjectNameError> {
+        *self.opens.borrow_mut() += 1;
+        Ok(Box::new(std::io::Cursor::new(self.data.clone())))
+    }
+}
+
+fn counted_plan(replay: bool) -> (Rc<BodyPlan>, Rc<RefCell<usize>>) {
+    let opens = Rc::new(RefCell::new(0));
+    let src = BinarySource::from_content(
+        Rc::new(Counted { data: b"streamed".to_vec(), replay, opens: opens.clone() }), None, None);
+    (Rc::new(BodyPlan::new(vec![PlanPart::Source(src)], None)), opens)
+}
+
+// A server that reads each streamed body whole, answering by the list given.
+fn reading_server(statuses: Vec<i64>) -> (FetcherFn, Rc<RefCell<Vec<Vec<u8>>>>) {
+    let bodies: Rc<RefCell<Vec<Vec<u8>>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = bodies.clone();
+    let server: FetcherFn = Rc::new(move |ctx, _url, _fetchdef| {
+        let mut body = Vec::new();
+        let plan = ctx.plan.borrow().clone();
+        if let Some(plan) = plan {
+            plan.open(ctx).read_to_end(&mut body).unwrap();
+        }
+        seen.borrow_mut().push(body);
+        let n = seen.borrow().len();
+        let status = *statuses.get(n - 1).unwrap_or(&200);
+        Ok(fh_response(status, jo(vec![("ok", Value::Bool(true))]), Value::Noval))
+    });
+    (server, bodies)
+}
+
+fn retry_with(statuses: Vec<i64>) -> (FhHarness, Rc<RefCell<Vec<Vec<u8>>>>) {
+    let (server, bodies) = reading_server(statuses);
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![
+        ("retries", Value::Num(3.0)),
+        ("minDelay", Value::Num(0.0)),
+        ("jitter", Value::Bool(false)),
+    ]))]);
+    (h, bodies)
+}
+
+#[test]
+fn feature_retry_sends_a_stream_again_only_from_a_fresh_open() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    // D1: replayable, PUT, 503, 503, 200.
+    let (h, bodies) = retry_with(vec![503, 503, 200]);
+    let (plan, opens) = counted_plan(true);
+    let res = h.op(FhOpSpec { op: "update".into(), method: "PUT".into(), plan: Some(plan), ..Default::default() });
+    assert!(res.ok, "D1: {:?}", res.err);
+    assert_eq!(*opens.borrow(), 3, "D1: a fresh open per attempt");
+    assert_eq!(bodies.borrow().clone(), vec![b"streamed".to_vec(); 3]);
+
+    // D2: a stream that cannot be read again, PUT, 503.
+    let (h, bodies) = retry_with(vec![503]);
+    let (plan, _) = counted_plan(false);
+    let res = h.op(FhOpSpec { op: "update".into(), method: "PUT".into(), plan: Some(plan), ..Default::default() });
+    let err = res.err.expect("D2: refused");
+    assert_eq!(err.code, "binary_source_spent");
+    assert!(err.msg.contains("status 503") && err.msg.contains("cannot be sent again"), "{}", err.msg);
+    let cause = std::error::Error::source(&err)
+        .and_then(|c| c.downcast_ref::<ProjectNameError>())
+        .expect("D2: the failure is the source");
+    assert_eq!(cause.status, 503);
+    assert_eq!(bodies.borrow().len(), 1);
+
+    // D3: POST is not repeated.
+    let (h, bodies) = retry_with(vec![503, 200]);
+    let (plan, _) = counted_plan(true);
+    let res = h.op(FhOpSpec { op: "create".into(), method: "POST".into(), plan: Some(plan), ..Default::default() });
+    assert_eq!(res.result.map(|r| r.borrow().status), Some(503), "D3");
+    assert_eq!(bodies.borrow().len(), 1);
+
+    // D4: unless the idempotency key names it.
+    let (h, bodies) = retry_with(vec![503, 200]);
+    let (plan, _) = counted_plan(true);
+    let res = h.op(FhOpSpec {
+        op: "create".into(), method: "POST".into(), plan: Some(plan),
+        headers: jo(vec![("Idempotency-Key", Value::str("k1"))]), ..Default::default()
+    });
+    assert!(res.ok, "D4");
+    assert_eq!(bodies.borrow().len(), 2);
+
+    // D5: bytes keep today's retry.
+    let (h, bodies) = retry_with(vec![503, 503, 200]);
+    let res = h.op(FhOpSpec { op: "create".into(), method: "POST".into(), body: Value::str("bytes"), ..Default::default() });
+    assert!(res.ok, "D5");
+    assert_eq!(bodies.borrow().len(), 3);
+}
+
+#[test]
+fn feature_retry_never_asks_again_for_a_body_that_fails_inside() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    // D6: the 200 is retry's to judge; its body is read after the fetch.
+    struct Half(bool);
+    impl std::io::Read for Half {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 {
+                return Err(std::io::Error::other("the body broke"));
+            }
+            self.0 = true;
+            buf[0] = b'h';
+            Ok(1)
+        }
+    }
+    let calls = Rc::new(RefCell::new(0));
+    let counted = calls.clone();
+    let server: FetcherFn = Rc::new(move |ctx, _url, _fetchdef| {
+        *counted.borrow_mut() += 1;
+        *ctx.stream_in.borrow_mut() = Some(Box::new(Half(false)));
+        Ok(fh_response(200, Value::Noval, Value::Noval))
+    });
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&rf), jo(vec![("minDelay", Value::Num(0.0))]))]);
+    let res = h.op(FhOpSpec {
+        op: "load".into(),
+        ctrl: jo(vec![("transfer", jo(vec![("slot", Value::str("audio")), ("direction", Value::str("read"))]))]),
+        ..Default::default()
+    });
+    assert!(res.ok);
+    assert_eq!(*calls.borrow(), 1);
+    let mut rest = Vec::new();
+    let body = res.ctx.stream_in.borrow_mut().take();
+    assert!(body.expect("the body").read_to_end(&mut rest).is_err(), "reading the body fails");
+}
+
+#[test]
+fn feature_metrics_and_audit_count_the_bytes_a_transfer_moved() {
+    if !fh_present(&["metrics", "audit"]) {
+        return;
+    }
+    let mf = Rc::new(RefCell::new(MetricsFeature::new()));
+    let af = Rc::new(RefCell::new(AuditFeature::new()));
+    let server: FetcherFn = Rc::new(move |ctx, _url, _fetchdef| {
+        if let Some(t) = ctx.transfer() {
+            let mut t = t.borrow_mut();
+            if "read" == t.direction && "first" == t.slot {
+                t.attempt = 1;
+                t.count = 5;
+            } else if "handed" == t.slot {
+                t.attempt = 1;
+                t.streamed = true;
+            } else if "read" == t.direction {
+                t.bytes = Some(b"abc".to_vec());
+            }
+        }
+        Ok(fh_response(200, jo(vec![("id", Value::str("p1"))]), Value::Noval))
+    });
+    let h = fh_make(Some(server), vec![(fr(&mf), Value::Noval), (fr(&af), Value::Noval)]);
+    let transfer = |slot: &str, way: &str| jo(vec![("transfer", jo(vec![
+        ("slot", Value::str(slot)), ("direction", Value::str(way)),
+    ]))]);
+    h.op(FhOpSpec { entity: "episode".into(), op: "load".into(), ctrl: transfer("first", "read"), ..Default::default() });
+    h.op(FhOpSpec { entity: "episode".into(), op: "load".into(), ctrl: transfer("audio", "read"), ..Default::default() });
+    h.op(FhOpSpec {
+        entity: "episode".into(), op: "update".into(), ctrl: transfer("audio", "write"),
+        body: Value::str("wxyz"), ..Default::default()
+    });
+    h.op(FhOpSpec { entity: "episode".into(), op: "list".into(), ..Default::default() });
+    h.op(FhOpSpec { entity: "episode".into(), op: "load".into(), ctrl: transfer("handed", "read"), ..Default::default() });
+
+    let m = mf.borrow();
+    assert_eq!(m.total.bytes, Some((8, 4)));
+    assert_eq!(m.ops.get("episode.load").and_then(|b| b.bytes), Some((8, 0)));
+    assert_eq!(m.ops.get("episode.list").map(|b| b.bytes), Some(None), "a bucket with no transfer keeps its shape");
+
+    let a = af.borrow();
+    let rows: Vec<(String, Value, Value)> = a.records.iter()
+        .map(|r| (get_str(r, "op").unwrap_or_default(), getp(r, "slot"), getp(r, "bytes"))).collect();
+    assert_eq!(rows, vec![
+        ("load".to_string(), Value::str("first"), Value::Num(5.0)),
+        ("load".to_string(), Value::str("audio"), Value::Num(3.0)),
+        ("update".to_string(), Value::str("audio"), Value::Num(4.0)),
+        ("list".to_string(), Value::Noval, Value::Noval),
+        ("load".to_string(), Value::str("handed"), Value::Noval),
+    ]);
+    assert_eq!(getp(a.records.last().unwrap(), "streamed"), Value::Bool(true), "a stream is recorded as handed over");
+}
+
+#[test]
+fn feature_validate_checks_a_binary_field_as_content() {
+    if !fh_present(&["validate"]) {
+        return;
+    }
+    use RUSTCRATE::feature::validate::lifted_content;
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    let check = |lifted: Option<Vec<(String, Lifted)>>, strict: bool| -> (Vec<String>, Value) {
+        let ctx = client.get_utility().make_context(CtxSpec::default(), Some(&client.get_root_ctx()));
+        *ctx.sources.borrow_mut() = lifted;
+        let mut spec = jo(vec![
+            ("title", Value::str("`$STRING`")),
+            ("audio", Value::str("`$STRING`")),
+        ]);
+        if !strict {
+            setp(&spec, "`$OPEN`", Value::Bool(true));
+        }
+        let payload = jo(vec![("title", Value::str("t"))]);
+        let (checked, mut errs) = lifted_content(&ctx, &spec, &payload);
+        spec = checked;
+        let collector = Value::empty_list();
+        let injdef = vs::InjectDef { errs: Some(collector.clone()), ..Default::default() };
+        let _ = vs::validate(&payload, &spec, Some(&injdef));
+        if let Value::List(l) = &collector {
+            errs.extend(l.borrow().iter().map(|e| vs::stringify(e, None, false)));
+        }
+        (errs, payload)
+    };
+    let src = || Lifted::Source(BinarySource::bytes(b"\0secret-bytes".to_vec(), None, None));
+    for strict in [false, true] {
+        let (errs, payload) = check(Some(vec![("audio".into(), src())]), strict);
+        assert!(errs.is_empty(), "F1: {:?}", errs);
+        assert!(!vs::jsonify(&payload, None).contains("secret-bytes"), "F5: the content reached the payload");
+    }
+    let (errs, _) = check(Some(vec![
+        ("audio".into(), src()),
+        ("audio".into(), Lifted::Data(Value::str("text"))),
+    ]), false);
+    assert!(errs.is_empty(), "F2: {:?}", errs);
+    let (errs, _) = check(Some(vec![("audio".into(), Lifted::Data(Value::Num(7.0)))]), false);
+    assert!(errs.iter().any(|e| e.contains("audio to be file content")), "F3: {:?}", errs);
+    let (errs, _) = check(None, false);
+    assert!(errs.iter().any(|e| e.contains("audio")), "F4: {:?}", errs);
+}
+
+#[test]
+fn feature_lift_refuses_a_source_in_a_field_not_binary() {
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    let ctx = client.get_utility().make_context(CtxSpec {
+        point: Some(doc_point("parts")),
+        ..Default::default()
+    }, Some(&client.get_root_ctx()));
+    ctx.passed.borrow_mut().push(("title".to_string(), BinarySource::bytes(b"x".to_vec(), None, None)));
+    let err = RUSTCRATE::utility::binary::lift_sources(&ctx).err().expect("F6: refused");
+    assert_eq!(err.code, "binary_source_refused");
 }

@@ -20,6 +20,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameRetryFeature;
 
@@ -75,12 +76,31 @@ sub with_retry {
       return ($res, $err);
     }
 
+    # A stream body is sent again only from its reopen, and only where the
+    # method may be repeated; nothing buffers it to make it so.
+    if (ProjectNameUtilities::is_stream_body($fetchdef->{body})) {
+      return ($res, $err) unless ProjectNameUtilities::idempotent($ctx, $fetchdef);
+      return (undef, $self->_spent($ctx, $res, $err)) unless ref $fetchdef->{reopen} eq 'CODE';
+      my ($body) = ProjectNameUtilities::resend_body($fetchdef);
+      $fetchdef = { %$fetchdef, body => $body };
+    }
+
     my $wait = $self->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
     $self->_track($ctx, $attempt + 1, $res, $err, $wait);
     return (undef, $ctx->make_error('request_aborted', 'request aborted'))
       if $self->_sleep($wait, $fetchdef);
     $attempt++;
   }
+}
+
+sub _spent {
+  my ($self, $ctx, $res, $err) = @_;
+  my $failed = defined $err ? (Scalar::Util::blessed($err) ? $err->msg : "$err")
+    : 'status ' . (Voxgig::Struct::ismap($res) ? $res->{status} : 'none');
+  my $spent = $ctx->make_error('binary_source_spent', "The request failed ($failed) and is "
+    . 'not retried: its body is a stream, which cannot be sent again.');
+  $spent->cause(defined $err ? $err : $res);
+  return $spent;
 }
 
 sub _retryable {

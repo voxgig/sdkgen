@@ -32,13 +32,19 @@ bool pn_error_not_found(const PNError* e) {
 // context.
 voxgig_value* pn_error_to_value(PNError* e) {
   if (!e) return voxgig_new_undef();
-  return cmap(6,
+  voxgig_value* out = cmap(6,
     "sdk", v_str(e->sdk),
     "code", v_str(e->code),
     "message", v_str(e->msg),
     "status", v_num((double)e->status),
     "result", e->result ? v_share(e->result) : voxgig_new_undef(),
     "spec", e->spec ? v_share(e->spec) : voxgig_new_undef());
+  if (NULL != e->resume) {
+    char* json = binary_resume_token_json(e->resume);
+    setp(out, "resume", json_parse(json));
+    free(json);
+  }
+  return out;
 }
 
 char* pn_error_str(PNError* e) {

@@ -43,6 +43,8 @@ function render(Name: string, auth: {
 # of bytes.
 
 import base64
+import contextlib
+import http.client
 import io
 import json
 import traceback
@@ -53,6 +55,7 @@ import pytest
 from ${pkg} import ${Name}SDK
 from ${pkg}.core.error import ${Name}Error
 from ${pkg}.feature.base_feature import ${Name}BaseFeature
+from ${pkg}.utility import fetcher as _fetcher
 from test.feature_harness import has_feature
 
 
@@ -73,6 +76,13 @@ MASK = "[redacted]"
 NO_OP = "no operation of this SDK completes against a plain 200; nothing to sweep"
 
 NO_BINARY = "no operation of this SDK sends a binary body; nothing to sweep"
+
+NO_SLOT = "no slot of this SDK moves bytes; nothing to sweep"
+
+
+# pytest's progress dots share stdout, so a suite line starts a line of its own.
+def _say(*lines):
+    print("\\n" + "\\n".join(lines))
 
 
 def _b64(s):
@@ -315,7 +325,18 @@ def _construct(opts):
             + str(e)) from e
 
 
-def _make_sdk(respond, sinks, cleanopts=None, extra=None, auth=None):
+# A signing scheme places no credential in the request: its signature is
+# written on the transport's own copy, which no diagnostic reads.
+def _signs():
+    options = _construct({"apikey": CANARY["apikey"], "secret": CANARY["secret"]}).options
+    return "hmac" == ((options.get("__derived__") or {}).get("scheme") or {}).get("kind")
+
+
+SIGNS = _signs()
+
+
+# Every diagnostic feature this SDK ships, each with a capturing sink.
+def _diagnostics(sinks):
     def capture(name):
         return lambda rec, *a: sinks.extend(_forms(name, rec))
 
@@ -337,6 +358,11 @@ def _make_sdk(respond, sinks, cleanopts=None, extra=None, auth=None):
         feature["metrics"] = {"active": True}
     if has_feature("clienttrack"):
         feature["clienttrack"] = {"active": True}
+    return feature
+
+
+def _make_sdk(respond, sinks, cleanopts=None, extra=None, auth=None):
+    feature = _diagnostics(sinks)
 
     clean = {"values": CANARY["value"]}
     clean.update(cleanopts or {})
@@ -444,6 +470,219 @@ def _with_body(target, body):
     match = dict(target[2])
     match["$body"] = body
     return (target[0], target[1], match)
+
+
+# A capability URL: another origin's presigned address, with a marker in its
+# path and in a query value.
+CAP_HOST = "files.example.net"
+CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5"
+CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3"
+CAPABILITY = "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1"
+
+CAP_FORMS = []
+for _v in [CAP_PATH, CAP_SIG]:
+    CAP_FORMS.extend([_v, _b64(_v), quote(_v, safe="")])
+
+
+def _capability_leaks(text):
+    return [f for f in CAP_FORMS if f in text]
+
+
+# Every transfer this SDK can make: a slot's read and a slot's write, a slot
+# as the generator defines it. An unnamed upload beside no unnamed load is no
+# slot: it is a session's append, or a plain operation's body.
+def _binary_slots():
+    client = _construct({"apikey": CANARY["apikey"]})
+    entities = (client.get_root_ctx().config or {}).get("entity") or {}
+    found = _accessors(client)
+    out = []
+    for name in sorted(found):
+        accessor, ent = found[name]
+        if not callable(getattr(ent, "binary", None)):
+            continue
+        opdefs = (entities.get(name) or {}).get("op") or {}
+        reads, writes = set(), set()
+        for op in ["load", "update", "patch", "create"]:
+            for point in (opdefs.get(op) or {}).get("points") or []:
+                if False is (point or {}).get("active"):
+                    continue
+                res = (point or {}).get("response") or {}
+                body = (point or {}).get("body") or {}
+                slot = ((point or {}).get("select") or {}).get("$action") or ""
+                read = "load" == op and "raw" == res.get("kind") and res.get("binary") is True and \\
+                    slot not in reads
+                write = "load" != op and "raw" == body.get("kind") and body.get("binary") is True and \\
+                    slot not in writes and ("" != slot or "" in reads)
+                if not read and not write:
+                    continue
+                (reads if read else writes).add(slot)
+                out.append({
+                    "accessor": accessor,
+                    "slot": slot,
+                    "way": "read" if read else "write",
+                    "match": _call_args(point),
+                    "media": res.get("media") if read else body.get("media"),
+                })
+    return out
+
+
+# What a call on the point needs: its path parameters, and the fields its
+# selector requires.
+def _call_args(point):
+    match = {}
+    for p in ((point or {}).get("args") or {}).get("params") or []:
+        if isinstance((p or {}).get("name"), str):
+            match[p["name"]] = "p1"
+    for key in ((point or {}).get("select") or {}).get("exist") or []:
+        match[key] = "p1"
+    return match
+
+
+# A response as it arrives on the wire, for http.client to read.
+def _wire(status, reason, headers, body=b""):
+    head = "HTTP/1.1 " + str(status) + " " + reason + "\\r\\n"
+    for k, v in list(headers.items()) + [("content-length", str(len(body))), ("connection", "close")]:
+        head += k + ": " + v + "\\r\\n"
+    return head.encode("latin-1") + b"\\r\\n" + body
+
+
+def _far_ok(url, slot):
+    if "read" == slot["way"]:
+        return _wire(200, "OK", {"content-type": slot["media"] or "application/octet-stream",
+                                 "content-location": url}, CONTENT_BYTES)
+    return _wire(200, "OK", {"content-type": "application/json", "content-location": url},
+                 json.dumps({"id": "p1"}).encode("utf-8"))
+
+
+def _far_denied(url, slot):
+    return _wire(403, "Forbidden", {"content-type": "application/json", "content-location": url},
+                 json.dumps({"error": "signature expired", "url": url}).encode("utf-8"))
+
+
+def _far_transport(url, slot):
+    raise ConnectionRefusedError('connect failed (URL was: "' + url + '")')
+
+
+# What the other origin answers once the redirect is followed.
+FAR = [("ok", _far_ok), ("denied", _far_denied), ("transport", _far_transport)]
+
+
+class _WireSocket:
+    def __init__(self, raw=b""):
+        self._raw = raw
+
+    def makefile(self, mode="rb", buffering=-1, **_kw):
+        return io.BytesIO(self._raw)
+
+    def settimeout(self, timeout):
+        pass
+
+    def shutdown(self, how):
+        pass
+
+    def close(self):
+        pass
+
+
+# A connection the transport opens, scripted: the API redirects every
+# request to the capability URL, and that origin answers as far does.
+# Everything above it, the redirect loop included, is the transport's own.
+class _ScriptedConnection:
+    def __init__(self, parts, far, slot, hops):
+        self._origin = parts.scheme + "://" + parts.netloc
+        self._far = far
+        self._slot = slot
+        self._hops = hops
+        self._raw = None
+        self._method = "GET"
+        self.sock = None
+        self.timeout = None
+
+    def connect(self):
+        self.sock = _WireSocket()
+
+    def request(self, method, target, body=None, headers=None):
+        url = self._origin + target
+        self._hops.append(url)
+        self._method = method
+        if callable(getattr(body, "read", None)):
+            while body.read(65536):
+                pass
+        elif body is not None and not isinstance(body, (bytes, bytearray, str)):
+            for _chunk in body:
+                pass
+        if not url.startswith("https://" + CAP_HOST + "/"):
+            status = 302 if "GET" == method.upper() else 307
+            self._raw = _wire(status, "Redirect", {"location": CAPABILITY})
+            return
+        self._raw = self._far(url, self._slot)
+
+    def getresponse(self):
+        resp = http.client.HTTPResponse(_WireSocket(self._raw), method=self._method)
+        resp.begin()
+        return resp
+
+    def close(self):
+        self.sock = None
+
+
+# The transport's connections, scripted for one transfer.
+@contextlib.contextmanager
+def _scripted(far, slot, hops):
+    connect = _fetcher._connect
+    _fetcher._connect = lambda parts, *a, **k: _ScriptedConnection(parts, far, slot, hops)
+    try:
+        yield
+    finally:
+        _fetcher._connect = connect
+
+
+# A live client, built the ordinary way: a transfer's redirect is followed
+# only by the SDK's own transport. The other origin is one a write may
+# follow to when listed.
+def _capability_sdk(sinks, listed, cleanopts=None):
+    feature = _diagnostics(sinks)
+    feature["binary"] = {"active": False, "hosts": [CAP_HOST] if listed else []}
+    # Live, a signing scheme is refused without its feature.
+    if SIGNS:
+        feature["hmac"] = {"active": True}
+    clean = {"values": CANARY["value"]}
+    clean.update(cleanopts or {})
+    return ${Name}SDK({
+        "base": "https://api.example.test",
+        "apikey": CANARY["apikey"],
+        "secret": CANARY["secret"],
+        "feature": feature,
+        "extend": [_CaptureFeature(sinks)],
+        "clean": clean,
+    })
+
+
+def _transfer(sdk, slot, ctrl, sinks):
+    held = ctrl.get("explain")
+    entity = getattr(sdk, slot["accessor"])()
+    entity.data_set(dict(slot["match"]))
+    entity.match_set(dict(slot["match"]))
+    handle = entity.binary() if "" == slot["slot"] else entity.binary(slot["slot"])
+    out = None
+    err = None
+    try:
+        out = handle.bytes(None, ctrl) if "read" == slot["way"] else \\
+            handle.put(CONTENT_BYTES, None, ctrl)
+    except Exception as e:
+        err = e
+    if err is not None:
+        sinks.extend(_forms("error", err))
+    if out is not None:
+        sinks.extend(_forms("result", out))
+    sinks.extend(_forms("match", entity.match_get()))
+    if ctrl.get("explain") is not None:
+        sinks.extend(_forms("explain", ctrl["explain"]))
+    if held is not None and held is not ctrl.get("explain"):
+        sinks.extend(_forms("explain:held", held))
+    sinks.extend(_forms("sdk", sdk))
+    sinks.append(("sdk:vars", json.dumps(vars(sdk), default=repr)))
+    return err
 
 
 # A feature that raises from inside the pipeline, quoting the request it
@@ -668,7 +907,7 @@ class TestClean:
         leaked = [(name, _leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "credential leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -679,7 +918,7 @@ class TestClean:
         assert notfound is not None, "the 404 scenario must raise"
         assert notfound.status == 404
         spec = notfound.spec or {}
-        if not AUTH["suppressed"]:
+        if not AUTH["suppressed"] and not SIGNS:
             if "query" == AUTH["where"]:
                 assert _header(spec.get("query"), AUTH["name"]) == MASK
             elif "cookie" == AUTH["where"]:
@@ -720,7 +959,7 @@ class TestClean:
         leaked = [name for name, text in sinks if 0 < len(_leaks(text))]
         assert 0 < len(leaked), "with clean off, nothing showed the canary: the sweep is blind"
 
-        if not AUTH["suppressed"]:
+        if not AUTH["suppressed"] and not SIGNS:
             text = json.dumps(_plain(err.spec), default=str)
             assert CANARY["apikey"] in text or \\
                 _b64(CANARY["apikey"] + ":" + CANARY["secret"]) in text, \\
@@ -780,7 +1019,7 @@ class TestClean:
         leaked = [(name, _content_leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: content swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: content swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "a body of bytes leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -868,7 +1107,7 @@ class TestClean:
         leaked = [(name, _content_leaks(text, RESPONSE)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: response swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: response swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "a response of bytes leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -892,6 +1131,57 @@ class TestClean:
         assert err is not None, "a response that is not JSON must fail the operation"
         leaked = [name for name, text in sinks if 0 < len(_content_leaks(text, RESPONSE))]
         assert 0 < len(leaked), "a response of text showed nowhere: the sweep is blind"
+
+    def test_no_capability_url_leaves_the_sdk_in_any_form(self):
+        slots = _binary_slots()
+        if 0 == len(slots):
+            _say("clean: capability skipped, this SDK declares no binary slot",
+                 "clean: capability swept 0 surface(s), 0 leak(s)")
+            pytest.skip(NO_SLOT)
+
+        sinks = []
+        hops = []
+        errors = {}
+
+        for slot in slots:
+            # A write follows to another origin only where its host is listed.
+            for listed in ([True, False] if "write" == slot["way"] else [False]):
+                for fname, far in FAR:
+                    for vname, make_ctrl in VARIANTS:
+                        key = slot["way"] + "/" + slot["slot"] + "/" + \\
+                            ("listed" if listed else "unlisted") + "/" + fname + "/" + vname
+                        with _scripted(far, slot, hops):
+                            err = _transfer(_capability_sdk(sinks, listed), slot, make_ctrl(), sinks)
+                        if err is not None:
+                            errors[key] = err
+
+        leaked = [(name, _capability_leaks(text)) for name, text in sinks]
+        leaked = [(name, found) for name, found in leaked if 0 < len(found)]
+
+        _say("clean: capability swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+
+        assert len(leaked) == 0, "a capability URL leaked through: " + "; ".join(
+            name + " [" + ", ".join(found) + "]" for name, found in leaked)
+
+        # The positive half: the redirect was followed, and what was refused says so.
+        assert CAPABILITY in hops, "no transfer reached the other origin: the sweep followed nothing"
+        for slot in [s for s in slots if "write" == s["way"]]:
+            refused = errors.get("write/" + slot["slot"] + "/unlisted/ok/throw")
+            assert "binary_redirect_refused" == getattr(refused, "code", None), \\
+                "an unlisted write must refuse the redirect: " + repr(refused)
+
+    def test_the_sweep_can_see_a_capability_url_with_clean_switched_off(self):
+        slots = _binary_slots()
+        if 0 == len(slots):
+            pytest.skip(NO_SLOT)
+
+        sinks = []
+        slot = slots[0]
+        with _scripted(_far_transport, slot, []):
+            err = _transfer(_capability_sdk(sinks, True, {"active": False}), slot, {"explain": {}}, sinks)
+        assert err is not None, "a transport failure at the other origin must fail the transfer"
+        leaked = [name for name, text in sinks if 0 < len(_capability_leaks(text))]
+        assert 0 < len(leaked), "with clean off, nothing showed the capability URL: the sweep is blind"
 `
 }
 

@@ -16,6 +16,18 @@ type ProjectNameSDK struct {
 	rootctx  *Context
 	// Builds the file sources a binary field or a raw body takes.
 	Binary BinaryMaker
+	// The active binary feature, set by its Init.
+	binarySeam BinarySeam
+	// Signs a redirect hop the transport follows; set by a signing feature.
+	Signer func(ctx *Context, fullurl string, fetchdef map[string]any) (map[string]any, error) `json:"-"`
+}
+
+func (sdk *ProjectNameSDK) BinarySeam() BinarySeam {
+	return sdk.binarySeam
+}
+
+func (sdk *ProjectNameSDK) SetBinarySeam(seam BinarySeam) {
+	sdk.binarySeam = seam
 }
 
 func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
@@ -23,6 +35,7 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		Mode:     "live",
 		Features: []Feature{},
 	}
+	sdk.Binary = BinaryMaker{client: sdk}
 
 	sdk.utility = NewUtility()
 
@@ -109,8 +122,27 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		}
 	}
 
-	// Initialize features.
+	// A signer wraps the base transport wherever it sits in the order: it
+	// inits after the last base feature and before every wrapping one.
+	role := func(f Feature) any {
+		return vs.GetPath(config, []any{"feature", f.GetName(), "transport"})
+	}
+	rest, signers := []Feature{}, []Feature{}
 	for _, f := range sdk.Features {
+		if "sign" == role(f) {
+			signers = append(signers, f)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	at := 0
+	for i, f := range rest {
+		if "base" == role(f) {
+			at = i + 1
+		}
+	}
+	ordered := append(append(append([]Feature{}, rest[:at]...), signers...), rest[at:]...)
+	for _, f := range ordered {
 		sdk.utility.FeatureInit(sdk.rootctx, f)
 	}
 

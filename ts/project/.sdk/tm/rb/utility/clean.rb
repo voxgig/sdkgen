@@ -23,22 +23,31 @@ module ProjectNameUtilities
     # The key of what stands in for a body of bytes; its value is the kind.
     BINARY = "binary$"
 
+    # @param key [Object]
+    # @return [String]
     def self.normkey(key)
       key.to_s.downcase.gsub(/[-_]/, "")
     end
 
+    # @param keys [String, nil]
+    # @return [Array<String>]
     def self.splitkeys(keys)
       (keys.nil? ? "" : keys.to_s).split(/\s*,\s*/).map { |k| normkey(k) }.reject(&:empty?)
     end
 
     # The comma-separated literal values a caller registers; a list is taken
     # as-is for a caller that has one.
+    # @param values [String, Array, nil]
+    # @return [Array<String>]
     def self.splitvalues(values)
       return values.select { |v| v.is_a?(String) } if values.is_a?(Array)
       (values.nil? ? "" : values.to_s).split(/\s*,\s*/).reject(&:empty?)
     end
 
     # The spec carries numbers as strings, so every target reads it alike.
+    # @param val [Object]
+    # @param dflt [Integer]
+    # @return [Integer]
     def self.count(val, dflt)
       n = Float(val.to_s, exception: false)
       n.nil? || n.nan? || n.infinite? || n < 0 ? dflt : n.floor
@@ -48,12 +57,16 @@ module ProjectNameUtilities
     # reached with a bare one) falls back to the schema defaults, so nothing
     # leaves raw for want of a constructor. A Hash stands in for a context
     # before one exists (make_options).
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @return [Hash]
     def self.config(ctx)
       cfg = ctx.respond_to?(:cleancfg) ? ctx.cleancfg : (ctx.is_a?(Hash) ? ctx["cleancfg"] : nil)
       return cfg if cfg.is_a?(Hash)
       make_config(ProjectNameSchema::OPTSPEC["clean"])
     end
 
+    # @param cleanopts [Hash, nil]
+    # @return [Hash]
     def self.make_config(cleanopts)
       opts = cleanopts.is_a?(Hash) ? cleanopts : {}
       {
@@ -67,12 +80,16 @@ module ProjectNameUtilities
     end
 
     # encodeURIComponent, byte for byte: the form a query credential travels in.
+    # @param value [String]
+    # @return [String]
     def self.pct(value)
       value.gsub(/[^A-Za-z0-9\-_.!~*'()]/) { |c| c.bytes.map { |b| format("%%%02X", b) }.join }
     end
 
     # The encoded forms a value travels in: Basic and Bearer both carry
     # base64, a query credential is percent-encoded, and a JSON dump escapes it.
+    # @param value [String]
+    # @return [Array<String>]
     def self.forms(value)
       out = [value]
       add = ->(s) { out << s unless s.empty? || out.include?(s) }
@@ -92,6 +109,9 @@ module ProjectNameUtilities
 
     # Register a secret value. Idempotent; shorter than `min` is not a secret
     # the SDK can mask without blanking ordinary text.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param value [Object]
+    # @return [void]
     def self.add(ctx, value)
       cfg = config(ctx)
       return unless value.is_a?(String) && value.length >= cfg["min"]
@@ -103,12 +123,18 @@ module ProjectNameUtilities
       nil
     end
 
+    # @param cfg [Hash]
+    # @param value [String]
+    # @return [String]
     def self.mask_value(cfg, value)
       hint = cfg["hint"]
       return cfg["mask"] + value[-hint..] if hint > 0 && value.length > 2 * hint
       cfg["mask"]
     end
 
+    # @param cfg [Hash]
+    # @param text [String]
+    # @return [String]
     def self.clean_string(cfg, text)
       out = text
       cfg["values"].each do |value|
@@ -119,6 +145,9 @@ module ProjectNameUtilities
       out
     end
 
+    # @param cfg [Hash]
+    # @param key [Object]
+    # @return [Boolean]
     def self.sensitive_key?(cfg, key)
       return false if key.nil? || key.is_a?(Integer)
       nk = normkey(key)
@@ -129,6 +158,8 @@ module ProjectNameUtilities
     # that carries a file, and a response body that is bytes, each with its
     # type. A response read as text does
     # not say how many bytes it was, so it is not sized.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @return [Array<Hash>]
     def self.binary_bodies(ctx)
       # A String shorter than the registry accepts is not told from ordinary text.
       min = config(ctx)["min"]
@@ -167,6 +198,12 @@ module ProjectNameUtilities
         }
       end
 
+      # What a binary handle read into memory travels in its transfer record.
+      transfer = ctx.respond_to?(:transfer) ? ctx.transfer : nil
+      if transfer.is_a?(Hash) && transfer["bytes"].is_a?(String)
+        bodies << { "live" => [transfer["bytes"]].select(&known), "type" => nil, "sized" => true }
+      end
+
       response = ctx.respond_to?(:response) ? ctx.response : nil
       if response.respond_to?(:body) && response.respond_to?(:headers)
         type = ProjectNameUtilities.header_value(response.headers, "content-type")
@@ -182,6 +219,9 @@ module ProjectNameUtilities
     end
 
     # The same object, or a String of the same bytes whatever its encoding.
+    # @param live [Object]
+    # @param val [Object]
+    # @return [Boolean]
     def self.same_body?(live, val)
       return true if live.equal?(val)
       return false unless live.is_a?(String) && val.is_a?(String) && live.bytesize == val.bytesize
@@ -191,6 +231,9 @@ module ProjectNameUtilities
     # Bytes are described, never copied (ADR-006): the kind, and the size and
     # media type where they are known. A String is bytes only as a live
     # body; an IO is read once, so it is a stream.
+    # @param val [Object]
+    # @param bins [Array<Hash>]
+    # @return [Hash, nil]
     def self.describe_binary(val, bins)
       bin = bins.find { |b| b["live"].any? { |live| same_body?(live, val) } }
       desc = nil
@@ -213,6 +256,13 @@ module ProjectNameUtilities
     # `to_h` copies as its instance variables, an exception as its message
     # and fields; its `ctx` is the one field never copied, as the context
     # holds the error that holds the context.
+    # @param cfg [Hash]
+    # @param bin [Array<Hash>]
+    # @param val [Object]
+    # @param key [Object]
+    # @param depth [Integer]
+    # @param seen [Array]
+    # @return [Object]
     def self.snapshot(cfg, bin, val, key, depth, seen)
       return val if val.nil?
 
@@ -274,6 +324,12 @@ module ProjectNameUtilities
       end
     end
 
+    # @param cfg [Hash]
+    # @param bin [Array<Hash>]
+    # @param val [Hash]
+    # @param depth [Integer]
+    # @param seen [Array]
+    # @return [Hash]
     def self.plain(cfg, bin, val, depth, seen)
       out = {}
       val.each do |k, v|
@@ -283,6 +339,12 @@ module ProjectNameUtilities
       out
     end
 
+    # @param cfg [Hash]
+    # @param bin [Array<Hash>]
+    # @param val [Object]
+    # @param depth [Integer]
+    # @param seen [Array]
+    # @return [Hash]
     def self.ivars(cfg, bin, val, depth, seen)
       out = {}
       val.instance_variables.each do |ivar|
@@ -295,6 +357,10 @@ module ProjectNameUtilities
 
     # A registered value used as a property name is masked like any other
     # string; names that mask alike take a counter, so none is lost.
+    # @param cfg [Hash]
+    # @param out [Hash]
+    # @param key [String]
+    # @return [String]
     def self.clean_name(cfg, out, key)
       return key unless key.is_a?(String)
       name = clean_string(cfg, key)
@@ -305,6 +371,9 @@ module ProjectNameUtilities
     end
 
     # Does any message along the cause chain hold a registered value?
+    # @param cfg [Hash]
+    # @param err [Exception]
+    # @return [Boolean]
     def self.dirty_chain?(cfg, err)
       seen = []
       until err.nil? || seen.any? { |s| s.equal?(err) }
@@ -320,6 +389,9 @@ module ProjectNameUtilities
     # to the caller); another exception's message cannot be rewritten, so a
     # changed one comes back as the same class carrying the cleaned text;
     # anything else comes back as a masked plain-data copy.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param val [Object]
+    # @return [Object]
     def self.clean(ctx, val)
       cfg = config(ctx)
 
@@ -362,6 +434,12 @@ module ProjectNameUtilities
     # Every scalar under a sensitive name, at any depth and of any shape: a
     # credential mistyped as a map or a number is still a credential, and
     # the validation error that rejects it quotes it.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param val [Object]
+    # @param under [Boolean]
+    # @param depth [Integer]
+    # @param seen [Array]
+    # @return [void]
     def self.add_sensitive(ctx, val, under = false, depth = 0, seen = [])
       return if val.nil? || depth >= MAXDEPTH
       if val.is_a?(String) || val.is_a?(Integer) || val.is_a?(Float)
@@ -382,6 +460,9 @@ module ProjectNameUtilities
     # its settings count, so `secrets` does not make every setting a secret.
     # Entity blocks (per-entity settings, seeded records) hold no credential,
     # and nor do rbac's rules, keyed by entity and operation names.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param opts [Hash]
+    # @return [void]
     def self.add_options(ctx, opts)
       top = opts.reject { |k, _| k == "feature" || k == "entity" }
       top["test"] = plain_settings(top["test"], nil) if top.key?("test")
@@ -397,18 +478,28 @@ module ProjectNameUtilities
       blocks.each { |name, fopts| add_sensitive(ctx, plain_settings(fopts, name)) }
     end
 
+    # @param block [Object]
+    # @param name [String, nil]
+    # @return [Object]
     def self.plain_settings(block, name)
       return block unless block.is_a?(Hash)
       block.reject { |k, _| k == "entity" || (name == "rbac" && k == "rules") }
     end
 
     # Is this key name sensitive under the context's clean configuration?
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param key [Object]
+    # @return [Boolean]
     def self.key?(ctx, key)
       sensitive_key?(config(ctx), key)
     end
 
     # Whether a named value is a secret: by its name, or by a registered value
     # it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+    # @param ctx [ProjectNameContext, #cleancfg]
+    # @param key [Object]
+    # @param value [Object]
+    # @return [Boolean]
     def self.secret?(ctx, key, value)
       cfg = config(ctx)
       sensitive_key?(cfg, key) ||
@@ -416,9 +507,19 @@ module ProjectNameUtilities
     end
   end
 
+  # @param ctx [ProjectNameContext, #cleancfg]
+  # @param val [Object]
+  # @return [Object]
   Clean = ->(ctx, val) { CleanSupport.clean(ctx, val) }
 
+  # @param ctx [ProjectNameContext, #cleancfg]
+  # @param value [Object]
+  # @return [void]
   CleanAdd = ->(ctx, value) { CleanSupport.add(ctx, value) }
 
+  # @param ctx [ProjectNameContext, #cleancfg]
+  # @param key [Object]
+  # @param value [Object]
+  # @return [Boolean]
   CleanSecret = ->(ctx, key, value) { CleanSupport.secret?(ctx, key, value) }
 end

@@ -2,6 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core.{Context, Helpers, SdkClient}
+import SCALAPACKAGE.utility.Transfer
 
 // Audit trail. Emits a structured record for every operation — who (actor),
 // what (entity + op), the outcome, and a correlation id — suitable for
@@ -87,6 +88,12 @@ class AuditFeature extends BaseFeature("audit", "0.0.1", true) {
     }
     val action = Helpers.opAction(ctx)
     if (action != null) raw.put("action", action)
+    val moved = Transfer.moved(ctx)
+    if (moved != null) {
+      raw.put("slot", moved._1)
+      if (moved._3 < 0) raw.put("streamed", java.lang.Boolean.TRUE)
+      else raw.put("bytes", java.lang.Long.valueOf(moved._3))
+    }
     val record =
       if (ctx.utility == null || ctx.utility.clean == null) raw
       else {

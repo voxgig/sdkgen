@@ -11,6 +11,10 @@ class ProjectNameFormCodec
 
     // application/x-www-form-urlencoded byte serialisation: alphanumerics
     // and `*-._` as they are, a space as `+`, every other byte as %HH.
+    /**
+     * @param string $bytes
+     * @return string
+     */
     public static function escape(string $bytes): string
     {
         $out = '';
@@ -32,14 +36,20 @@ class ProjectNameFormCodec
 
     private static function value(ProjectNameContext $ctx, string $name, mixed $value): string|ProjectNameError
     {
-        $content = ProjectNameBinaryUtility::isSource($value) ? $value->data : $value;
-        if (ProjectNameBinaryUtility::isStream($content)) {
+        $content = $value instanceof ProjectNameBinarySource ? $value->data : $value;
+        if (ProjectNameBinaryUtility::isStream($content) || ProjectNameBinaryUtility::isSource($content)) {
             return $ctx->make_error('binary_source_refused', "The form field \"{$name}\" holds a Blob or a " .
                 'stream, which a form body cannot carry: pass its bytes.');
         }
         return ProjectNameBinaryUtility::toBytes($content);
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $data
+     * @param array<string, mixed> $lifted
+     * @return array{type: string, body: string}|ProjectNameError
+     */
     public static function encode(ProjectNameContext $ctx, mixed $data, array $lifted): array|ProjectNameError
     {
         $body = \Voxgig\Struct\Struct::getprop($ctx->point, 'body');

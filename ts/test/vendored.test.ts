@@ -140,6 +140,12 @@ const VENDOR_DIRS = [
   'tm/cpp/feature/secrets/plugin',
   'tm/cpp/feature/secrets/plugins',
   'tm/cpp/feature/secrets/sekreto',
+  'tm/rust/feature/hmac',
+  'tm/c/feature/hmac',
+  'tm/cpp/feature/hmac',
+  'tm/swift/Sources/ProjectNameSDK/feature/hmac',
+  'tm/ocaml/feature/hmac',
+  'tm/lua/feature/hmac',
 ]
 
 
@@ -378,14 +384,9 @@ describe('vendored', () => {
 
 
   test('local deviations from vendored code stay marked', () => {
-    // Every vendored file is upstream's as it stands but these, whose
-    // deviation an `adapt` in routes.json applies at each resync.
-    const patched: Record<string, number> = {
-      'tm/swift/Sources/ProjectNameSDK/Struct/Inject.swift': 1,
-      'tm/swift/Sources/ProjectNameSDK/Struct/JSON.swift': 1,
-      'tm/swift/Sources/ProjectNameSDK/Struct/Minor.swift': 3,
-      'tm/swift/Sources/ProjectNameSDK/Struct/Value.swift': 5,
-    }
+    // Every vendored file is upstream's as it stands but any listed here,
+    // whose deviation an `adapt` in routes.json applies at each resync.
+    const patched: Record<string, number> = {}
 
     for (const [rel, count] of Object.entries(patched)) {
       const src = readFileSync(Path.join(SDK, rel), 'utf8')

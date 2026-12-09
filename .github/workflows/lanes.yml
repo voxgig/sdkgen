@@ -1,0 +1,129 @@
+# The toolchain lanes of ts/test/generatedcompile.test.ts, per target in
+# shards, remembered by fingerprint (ts/build/lanes.js). A push to main runs
+# the shards of every target with no complete set of passes for its current
+# fingerprint, and uploads an artifact for each shard that passes. A release
+# calls this too, so it runs only what main has not passed already. A pull
+# request that changes how the lanes run tries the first shard of each target
+# and uploads nothing.
+
+name: lanes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ts/**'
+      - '.github/actions/toolchains/**'
+      - '.github/workflows/lanes.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/actions/toolchains/**'
+      - '.github/workflows/lanes.yml'
+      - 'ts/build/lanes.js'
+      - 'ts/build/lanes.json'
+      - 'ts/test/lanepart.ts'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run every shard, passed or not
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      release:
+        description: Run every shard at once, without the limit a push keeps
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+# Pushes to main queue rather than cancel: a cancelled run leaves its targets
+# part-passed, and part-passed targets run again whole.
+concurrency:
+  group: lanes-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The setup actions still bundle the deprecated Node 20 runtime.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+
+    defaults:
+      run:
+        working-directory: ts
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      with:
+        node-version: 24.x
+    - id: plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MODE: ${{ github.event_name == 'pull_request' && '--sample' || inputs.force && '--force' || '' }}
+      run: node build/lanes.js plan $MODE
+
+  lane:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+
+    name: ${{ matrix.target }} ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.release && 64 || 16 }}
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    defaults:
+      run:
+        working-directory: ts
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      with:
+        node-version: 24.x
+        cache: npm
+        cache-dependency-path: ts/package-lock.json
+
+    - uses: ./.github/actions/toolchains
+      with:
+        targets: ${{ matrix.setup }}
+        cache-key: ${{ matrix.target }}
+
+    # The whole-suite lanes run each SDK in a full project, whose compiled
+    # corpus create-sdkgen owns.
+    - name: create-sdkgen corpus
+      shell: bash
+      run: |
+        git clone --depth 1 https://github.com/voxgig/create-sdkgen "$RUNNER_TEMP/create-sdkgen"
+        echo "SDKGEN_CORPUS=$RUNNER_TEMP/create-sdkgen/project/standard/.sdk/test/test.json" >> "$GITHUB_ENV"
+
+    - run: npm ci
+    - run: npm run build
+    - id: lane
+      run: node build/lanes.js run ${{ matrix.target }} ${{ matrix.part }} "$RUNNER_TEMP/lane-report.json"
+      env:
+        SDKGEN_WHOLE_SUITES: '1'
+
+    - if: github.event_name != 'pull_request'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.lane.outputs.artifact }}
+        path: ${{ runner.temp }}/lane-report.json
+        retention-days: 30
+        if-no-files-found: error

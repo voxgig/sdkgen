@@ -19,6 +19,7 @@
 import base64
 import hashlib
 import http.server
+import importlib.util
 import os
 import subprocess
 import sys
@@ -36,6 +37,7 @@ from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 from test.omni import CtxView, _enrich, makeRunner
+from test.runner import keyed, UNKEYED
 from projectname_sdk.core.utility_type import ProjectNameUtility
 
 
@@ -45,14 +47,13 @@ TEST_JSON_FILE = '../SDKREL/.sdk/test/test.json'
 
 
 # The client options of each transport: the default, and the opt-in
-# requests transport where requests is installed.
+# requests transport where requests is installed. Only a missing requests
+# skips it: the SDK's own module failing to import fails the suite.
 def _transports():
     out = [{}]
-    try:
+    if importlib.util.find_spec("requests") is not None:
         from projectname_sdk.utility.requests_fetch import requests_fetch
         out.append({"system": {"fetch": requests_fetch}})
-    except ImportError:
-        pass
     return out
 
 
@@ -80,18 +81,24 @@ class _AuthProbeClient:
     own client carries whatever options a project configured, and an empty
     apikey places no credential to find."""
 
+    def __init__(self, name=None):
+        self.name = name
+
     def options_map(self):
         # `basic: False`: a Basic API's config defaults it true, and the branch
         # it selects needs a secret, so the probe would find nothing.
-        return {"apikey": "PROBE", "auth": {"prefix": "", "basic": False}}
+        auth = {"prefix": "", "basic": False}
+        if self.name:
+            auth["name"] = self.name
+        return {"apikey": "PROBE", "auth": auth}
 
 
-def _auth_credential():
+def _auth_credential(name=None):
     """Which container the generated prepare_auth writes the credential
     into, and under what name. The name is the API's OWN scheme name, so it
     is discovered by running prepare_auth once rather than assumed."""
     ctx = _make_test_ctx(client, utility)
-    ctx.client = _AuthProbeClient()
+    ctx.client = _AuthProbeClient(name)
     ctx.spec = ProjectNameSpec({"headers": {}, "query": {}})
     try:
         utility.prepare_auth(ctx)
@@ -990,7 +997,9 @@ class TestPrimaryUtility:
         runsection('operator', subject)
 
     def test_param_basic(self):
-        runsection('param', lambda ctx, name=None: utility.param(ctx, name))
+        # The corpus names the parameter; param takes its record.
+        runsection('param', lambda ctx, name=None: utility.param(
+            ctx, {"name": name} if isinstance(name, str) else name))
 
     def test_prepare_auth_basic(self):
         # Read from the config, never from a probe: a probe that finds no
@@ -999,7 +1008,10 @@ class TestPrimaryUtility:
             pytest.skip("this SDK's config declares no auth, so it places no credential")
 
         setup = spec.get('prepareAuth', {}).get('DEF', {}).get('setup', {})
-        auth_client = ProjectNameSDK.test(None, setup.get('a') or {})
+        sdkopts = keyed(setup.get('a') or {})
+        if sdkopts is None:
+            pytest.skip(UNKEYED)
+        auth_client = ProjectNameSDK.test(None, sdkopts)
 
         def subject(ctx):
             ctx.client = auth_client
@@ -1008,7 +1020,7 @@ class TestPrimaryUtility:
         # The corpus writes the credential as `headers.authorization`: a
         # PLACEHOLDER each runner points at the container and name this API
         # actually uses.
-        cred = _auth_credential()
+        cred = _auth_credential((auth_client.options_map().get("auth") or {}).get("name"))
         assert cred is not None, \
             'prepare_auth placed no credential in headers or query'
 

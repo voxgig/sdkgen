@@ -14,6 +14,10 @@ class ProjectNamePrepareMethod
         'patch' => 'PATCH',
     ];
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return ?string
+     */
     public static function call(ProjectNameContext $ctx): ?string
     {
         // The API definition is authoritative: a POST-only or PATCH-based API
@@ -35,6 +39,11 @@ class ProjectNamePrepareMethod
     }
 
     // Whether a comma-separated allow option names the item: whole names, any case.
+    /**
+     * @param mixed $names
+     * @param mixed $item
+     * @return bool
+     */
     public static function allowed(mixed $names, mixed $item): bool
     {
         $want = is_string($item) ? strtoupper($item) : '';

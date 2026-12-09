@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.applyFacts = applyFacts;
 exports.fact = fact;
 exports.refuseRootPlan = refuseRootPlan;
+exports.unsignedDigests = unsignedDigests;
+exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
 const aontu_1 = require("aontu");
 const jostraca_1 = require("jostraca");
@@ -13,9 +15,11 @@ const opShape_1 = require("./opShape");
 const packageMeta_1 = require("./packageMeta");
 const utility_1 = require("../utility");
 const resolve_1 = require("../action/resolve");
+const applicability_1 = require("./applicability");
 const title_1 = require("./title");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
+const quickstart_1 = require("./quickstart");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -57,7 +61,9 @@ function applyFacts(model) {
     input.info = { ...(isMap(kit.info) ? kit.info : {}), security: mapOr(kit.info?.security) };
     const server = ruleServer(kit.info);
     const servers = declaredServers(kit.info);
+    const schemes = declaredSchemes(kit.info);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
+    const quick = (0, quickstart_1.quickCalls)(model);
     const optdoc = (0, optiondoc_1.optionDocRows)(model);
     const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
@@ -66,7 +72,9 @@ function applyFacts(model) {
         name: 'string' === typeof model.name ? model.name : '',
         main: { [apidef_1.KIT]: input }, server: server.rule, entity, escape,
         servers: Object.fromEntries(servers.map((s, i) => [String(i), s.rule])),
-    }).slice(1, -1) + '\n' + (0, node_fs_1.readFileSync)(path, 'utf8');
+        schemes: Object.fromEntries(schemes.map((s, i) => [String(i), s])),
+        quick: Object.fromEntries(QUICK_SCOPES.map((scope) => [scope, (0, quickstart_1.quickCounts)(quick[scope])])),
+    }).slice(1, -1) + '\n' + quickTexts(kit) + (0, node_fs_1.readFileSync)(path, 'utf8');
     const errs = [];
     const out = new aontu_1.Aontu().generate(src, { path, errs });
     if (0 < errs.length || null == out?.main?.[apidef_1.KIT]) {
@@ -78,20 +86,48 @@ function applyFacts(model) {
     kit.fact = isMap(kit.fact) ? kit.fact : {};
     kit.fact.active = activeNames(kit.target);
     serverFacts(kit.fact, server, out.server.variables);
-    kit.fact.servers = serverNames(servers, mapOr(out.servers));
+    kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes));
+    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes);
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
     kit.fact.package = projectPackages(model);
     kit.fact.option = optionRows(kit.optspec);
-    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, kit.fact.optdoc);
+    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
+    (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
+    kit.fact.quick = quickFacts(quick, out);
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
+}
+const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
+const QUICK_NOTES = ['optional', 'unspecified'];
+const QUICK_FORMS = ['option', 'env'];
+// Each quick-start sentence in each form, escaped by the rules: the credential
+// it names is spelled by the rules too. None where the model has no wording.
+function quickTexts(kit) {
+    const doc = mapOr(kit.quickdoc);
+    const notes = QUICK_NOTES.filter((note) => 'string' === typeof doc[note]);
+    return [`escape: quick_blank: { raw: '', vendor: false }`,
+        ...notes.flatMap((note) => QUICK_FORMS.map((form) => `escape: quick_${note}_${form}: { raw: rep($.main.${apidef_1.KIT}.quickdoc.${note}, ` +
+            `"[{]credential[}]", $.quickname.${form}), vendor: false }`)),
+    ].join('\n') + '\n';
+}
+// What each quick start shows of the credential, the calls it was judged on,
+// and its sentence in each form, blank where it says nothing.
+function quickFacts(quick, out) {
+    return Object.fromEntries(QUICK_SCOPES.map((scope) => {
+        const decided = out.quick[scope].fact;
+        const text = Object.fromEntries(QUICK_FORMS.map((form) => [form, out.escape['quick_' + decided.note + '_' + form] ?? out.escape.quick_blank]));
+        return [scope, {
+                calls: quick[scope].map(({ entity, op, credential }) => ({ entity, op, credential })),
+                credential: decided.credential, key: decided.key, note: decided.note, text,
+            }];
+    }));
 }
 // The active targets placed in another repository, read here because the model
 // the project's Root receives, which its documents read, leaves them out.
@@ -132,21 +168,22 @@ function serverVariableOrder(server) {
 function variableDefault(decl) {
     return 'string' === typeof decl?.default ? decl.default : '';
 }
+const text = (v) => 'string' === typeof v ? v : '';
 // Every server in the order the model lists them, with each variable's default.
 function declaredServers(info) {
-    const text = (v) => 'string' === typeof v ? v : '';
     return (Array.isArray(info?.servers) ? info.servers : []).map((server) => {
         const { url, order, declared } = serverVariableOrder(server);
         return {
             rule: { url, description: text(server?.description), name: text(server?.name) },
             variables: Object.fromEntries(order.map((name) => [name, variableDefault(declared[name])])),
+            scheme: text(server?.scheme),
         };
     });
 }
 // aontu cannot compare the members of a map, so a name servers share is made
 // unique here: the first keeps it, and each later one takes the lowest suffix
 // `_<n>` no server holds, so no server loses a name of its own.
-function serverNames(servers, decided) {
+function serverNames(servers, decided, schemes) {
     const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i));
     const taken = new Set();
     return servers.map((server, i) => {
@@ -155,9 +192,120 @@ function serverNames(servers, decided) {
             name = own[i] + '_' + n;
         }
         taken.add(name);
+        if ('' !== server.scheme && !schemes.some((s) => server.scheme === s.scheme)) {
+            throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
+                '", which the API does not declare: it declares ' + schemeList(schemes) + '.');
+        }
         return { name, url: server.rule.url, description: server.rule.description,
-            variables: server.variables };
+            variables: server.variables, scheme: server.scheme };
     });
+}
+const HMAC_TOKENS = ['method', 'path', 'query', 'host', 'contenttype', 'nonce', 'timestamp',
+    'bodyhash', 'id', 'signature'];
+const HMAC_CHOICES = {
+    digest: ['sha256', 'sha512'],
+    decode: ['utf8', 'hex', 'base64'],
+    output: ['hex', 'base64', 'base64url'],
+    time: ['unix', 'unixms', 'iso'],
+    path: ['path', 'path+query'],
+};
+// The primary, then each alternative a credential alone can meet, the first of
+// a name kept: a set that sends several together is not one a client chooses.
+function declaredSchemes(info) {
+    const security = info?.security;
+    if (!isMap(security)) {
+        return [];
+    }
+    const alone = (Array.isArray(security.alternatives) ? security.alternatives : [])
+        .filter((set) => Array.isArray(set) && 1 === set.length && isMap(set[0]));
+    const seen = new Set();
+    return [{ ...security, primary: true }, ...alone.map((set) => set[0])]
+        .filter((s) => {
+        const name = text(s.scheme);
+        const keep = true === s.primary || ('' !== name && !seen.has(name));
+        seen.add(name);
+        return keep;
+    })
+        .map((s) => {
+        const rule = { scheme: text(s.scheme), type: text(s.type), primary: true === s.primary };
+        for (const key of ['in', 'name', 'prefix']) {
+            if ('string' === typeof s[key]) {
+                rule[key] = s[key];
+            }
+        }
+        if (isMap(s.hmac)) {
+            rule.hmac = s.hmac;
+        }
+        return rule;
+    });
+}
+function schemeFacts(schemes, decided) {
+    return schemes.map((s, i) => {
+        const f = decided[String(i)]?.fact ?? {};
+        const out = {
+            scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
+            prefix: f.prefix, needs: f.needs, credential: f.credential,
+        };
+        if ('hmac' === f.kind) {
+            out.hmac = signingFormat(s.scheme, f.hmac);
+        }
+        return out;
+    });
+}
+// The rules split the templates; what no target could sign with fails here.
+function signingFormat(scheme, format) {
+    const refuse = (why) => {
+        throw new utility_1.SdkGenError('The hmac security scheme "' + scheme + '" ' + why + '.');
+    };
+    if (!isMap(format) || 'string' !== typeof format.header || '' === format.header) {
+        refuse('declares no `header` to send its signature in');
+    }
+    for (const part of ['value', 'sign']) {
+        const parts = format[part];
+        if (!Array.isArray(parts) || 0 === parts.length % 2) {
+            refuse('declares no `' + part + '` template, or one whose braces do not pair');
+        }
+        const unknown = parts.filter((p, j) => 1 === j % 2 && !HMAC_TOKENS.includes(p));
+        if (0 < unknown.length) {
+            refuse('names ' + unknown.map((t) => '{' + t + '}').join(', ') + ' in its `' + part +
+                '` template; the tokens are ' + HMAC_TOKENS.map((t) => '{' + t + '}').join(', '));
+        }
+    }
+    if (!format.value.includes('signature') || format.sign.includes('signature')) {
+        refuse('must send {signature} in its `value` template and cannot sign it');
+    }
+    const choices = [['digest', format.digest], ['decode', format.decode],
+        ['output', format.output], ['time', format.time], ['path', format.path],
+        ['digest', format.body?.digest], ['output', format.body?.output],
+        ['output', format.nonce?.output]];
+    for (const [kind, value] of choices) {
+        if (!HMAC_CHOICES[kind].includes(value)) {
+            refuse('declares ' + JSON.stringify(value) + ' where it takes one of ' +
+                HMAC_CHOICES[kind].join(', '));
+        }
+    }
+    if (!Number.isInteger(format.nonce?.bytes) || format.nonce.bytes < 1) {
+        refuse('declares a nonce of ' + JSON.stringify(format.nonce?.bytes) + ' bytes');
+    }
+    return format;
+}
+function schemeList(schemes) {
+    const names = schemes.map((s) => s.scheme).filter((name) => '' !== name);
+    return 0 === names.length ? 'none' : names.join(', ');
+}
+// Rows that depend on every scheme, which aontu cannot iterate. A scheme is
+// worth naming only where there is another to choose.
+function schemeListings(decided, auth, schemes) {
+    const listed = (yes) => ({ listed: true === auth.apikey && yes });
+    const signed = schemes.some((s) => 'hmac' === s.kind);
+    return {
+        ...mapOr(decided),
+        secret: listed(true === auth.secret ||
+            schemes.some((s) => !s.primary && s.needs.includes('secret'))),
+        'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
+        'system.now': listed(signed),
+        'system.nonce': listed(signed),
+    };
 }
 // aontu lists no map's keys, so the variables the rules decided are listed here.
 function serverFacts(facts, server, decided) {
@@ -325,5 +473,41 @@ function refuseRootPlan(model, external = []) {
             'overwrite its own. Declare `main: kit: phase: top: active: false` in ' +
             'model/project.aontu.');
     }
+}
+// Each digest a declared hmac scheme needs that an active signing target's
+// signer lacks; that target's client refuses the scheme at construction.
+function unsignedDigests(model) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : [];
+    const targets = isMap(kit?.target) ? kit.target : {};
+    const out = [];
+    for (const name of activeNames(targets)) {
+        const target = targets[name];
+        const carried = target.sign?.digest;
+        if (!Array.isArray(carried) || !(0, applicability_1.providedBy)(target).includes('sign')) {
+            continue;
+        }
+        for (const s of schemes.filter((s) => 'hmac' === s.kind)) {
+            const needed = [...new Set([s.hmac?.digest, s.hmac?.body?.digest])];
+            for (const digest of needed.filter((d) => 'string' === typeof d && !carried.includes(d))) {
+                out.push({ target: name, scheme: s.scheme, digest });
+            }
+        }
+    }
+    return out;
+}
+function warnUnsignedDigests(model, log) {
+    const unsigned = unsignedDigests(model);
+    if (0 < unsigned.length) {
+        log?.warn?.({
+            point: 'hmac-digest-unsigned', unsigned,
+            note: 'a target\'s request signer does not carry the digest a security scheme needs: ' +
+                unsigned.map((u) => `${u.target} lacks ${u.digest}, which "${u.scheme}" signs with`)
+                    .join('; ') +
+                '. Its client refuses that scheme at construction: choose another scheme with ' +
+                'auth.scheme, or generate a target whose signer carries the digest',
+        });
+    }
+    return unsigned;
 }
 //# sourceMappingURL=facts.js.map

@@ -10,6 +10,8 @@ local M = {}
 
 -- application/x-www-form-urlencoded byte serialisation: alphanumerics and
 -- `*-._` as they are, a space as `+`, every other byte as %HH.
+---@param bytes string
+---@return string
 function M.form_escape(bytes)
   return (string.gsub(bytes, "[^A-Za-z0-9%*%-%._]", function(c)
     if c == " " then
@@ -21,8 +23,8 @@ end
 
 
 local function form_value(ctx, name, value)
-  local content = binary.is_source(value) and value.data or value
-  if type(content) == "userdata" or type(content) == "function" then
+  local content = binary.in_memory(value) and value.data or value
+  if type(content) == "userdata" or type(content) == "function" or binary.is_source(content) then
     return nil, ctx:make_error("binary_source_refused", 'The form field "' .. name ..
       '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.')
   end
@@ -31,6 +33,11 @@ end
 
 
 -- Answers ({ type, body }, nil) or (nil, error).
+---@param ctx ProjectNameContext
+---@param data any
+---@param lifted table
+---@return { type: string, body: string }?
+---@return ProjectNameError?
 function M.encode_form(ctx, data, lifted)
   local body = vs.getprop(ctx.point, "body")
   local pairs_out = {}

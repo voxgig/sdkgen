@@ -1,6 +1,8 @@
 import { Context } from '../../types'
 
-import { BinarySource, bodyItems, isBlob, isBytes, itemText, toBytes } from '../BinaryUtility'
+import {
+  BinarySource, BinarySourceBase, BodyPlan, bodyItems, isBlob, isBytes, itemText, toBytes,
+} from '../BinaryUtility'
 import { isStream } from '../MediaUtility'
 
 
@@ -39,7 +41,7 @@ type Part = {
   name: string
   filename?: string
   type?: string
-  content: Uint8Array | Blob
+  content: Uint8Array | Blob | BinarySourceBase
 }
 
 
@@ -48,8 +50,8 @@ function filePart(ctx: Context, name: string, field: any, value: any): Part | Er
   let filename: string | undefined = undefined
   let type: string | undefined = undefined
 
-  if (value instanceof BinarySource) {
-    content = value.data
+  if (value instanceof BinarySourceBase) {
+    content = value instanceof BinarySource ? value.data : value
     filename = baseName(value.name)
     type = value.type
   }
@@ -67,7 +69,8 @@ function filePart(ctx: Context, name: string, field: any, value: any): Part | Er
     name,
     filename,
     type: type ?? field.media ?? OCTET_MEDIA,
-    content: isBlob(content) ? content : isBytes(content) ? toBytes(content) :
+    content: isBlob(content) || content instanceof BinarySourceBase ? content :
+      isBytes(content) ? toBytes(content) :
       toBytes(itemText(content)),
   }
 }
@@ -83,10 +86,10 @@ function textPart(name: string, field: any, value: any): Part {
 
 
 function encodeMultipart(ctx: Context, data: any, lifted: Record<string, any>):
-  { type: string, body: Uint8Array | Blob } | Error {
+  { type: string, body: Uint8Array | Blob | BodyPlan } | Error {
   const body = ctx.point?.body
   const boundary = ctx.utility.multipartBoundary(ctx)
-  const chunks: (Uint8Array | Blob)[] = []
+  const chunks: (Uint8Array | Blob | BinarySourceBase)[] = []
 
   for (const item of bodyItems(body, data, lifted)) {
     const part = item.binary ? filePart(ctx, item.name, item.field, item.value) :
@@ -112,6 +115,11 @@ function encodeMultipart(ctx: Context, data: any, lifted: Record<string, any>):
 
   const declared = 'string' === typeof body?.media ? body.media.split(';')[0].trim() : ''
   const type = ('' === declared ? MULTIPART_MEDIA : declared) + '; boundary=' + boundary
+
+  if (chunks.some((chunk) => chunk instanceof BinarySourceBase)) {
+    return { type, body: new BodyPlan(chunks.map((chunk) =>
+      isBlob(chunk) ? new BinarySource(chunk as Blob) : chunk) as any[], type) }
+  }
 
   if (chunks.some(isBlob)) {
     return { type, body: new Blob(chunks as BlobPart[], { type }) }

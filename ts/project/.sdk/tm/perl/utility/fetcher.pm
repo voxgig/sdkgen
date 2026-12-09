@@ -13,6 +13,8 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/error.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
+require(Cwd::abs_path("$__dir/media.pm"));
 
 package ProjectNameUtilities;
 
@@ -32,6 +34,7 @@ our $GETONLY_ENV = 'VOXGIG_GETONLY_GUARD';
 
 # A GET-only live run refuses any other method before it is sent. The error
 # names the path alone: the query can carry a credential.
+# (Str $fullurl, Str $method) -> ProjectNameError|undef
 sub getonly_refusal {
   my ($fullurl, $method) = @_;
   return undef if ($ENV{$GETONLY_ENV} // '') ne 'TRUE' || 'GET' eq $method;
@@ -45,8 +48,13 @@ sub getonly_refusal {
 
 our @REDIRECT_STATUS = (301, 302, 303, 307, 308);
 our $REDIRECT_MAX = 5;
+my @FILE_REDIRECT = (301, 302, 307, 308);
+
+# How often a stalled read of a download looks at the call's signal.
+my $POLL = 0.1;
 
 # The Location resolved against the URL that answered with it (RFC 3986 5.2).
+# (Str $base, Str $loc) -> Str|undef
 sub resolve_location {
   my ($base, $loc) = @_;
   $loc =~ s/\s+//g;
@@ -91,11 +99,6 @@ sub _is_credential {
   return ref $secret eq 'CODE' && $secret->($ctx, $name, $value) ? 1 : 0;
 }
 
-# HTTP::Tiny cannot resolve a relative-path Location, so it follows none here.
-# A GET or HEAD follows a redirect, unless the fetch definition says "manual",
-# each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
-# a body would go to another origin, the 3xx is the answer. Another origin is
-# not sent the request's credentials.
 # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 # the authority. Empty is unset; undef for neither.
 sub _tls_trust {
@@ -153,6 +156,38 @@ sub _tls_options {
   };
 }
 
+# (ProjectNameContext $ctx) -> Bool
+sub carries_file {
+  my ($ctx) = @_;
+  return ref $ctx && ref $ctx->{sources} eq 'HASH' && %{ $ctx->{sources} } ? 1 : 0;
+}
+
+# A transfer, or a request whose body was built from a binary source.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
+sub governed {
+  my ($ctx, $fetchdef) = @_;
+  return defined transfer_of($ctx, $fetchdef) || carries_file($ctx) ? 1 : 0;
+}
+
+# The client's hop signer, where a signing feature installed one.
+sub _signer {
+  my ($ctx) = @_;
+  my $client = ref $ctx ? $ctx->{client} : undef;
+  return ref $client && ref $client->{_signer} eq 'CODE' ? $client->{_signer} : undef;
+}
+
+sub _release {
+  my ($res) = @_;
+  eval { $res->{cancel}->(); 1 } if ref $res eq 'HASH' && ref $res->{cancel} eq 'CODE';
+  return;
+}
+
+# HTTP::Tiny cannot resolve a relative-path Location, so it follows none here.
+# A GET or HEAD follows a redirect, unless the fetch definition says "manual",
+# each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
+# a body would go to another origin, the 3xx is the answer. Another origin is
+# not sent the request's credentials. A governed request always says
+# "manual": follow_redirects decides its hops, around whatever fetch is used.
 our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
@@ -160,26 +195,129 @@ our $DefaultHttpFetch = sub {
   return (undef, $untrusted) if defined $untrusted;
 
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
-  my $follow = ($method eq 'GET' || $method eq 'HEAD')
-    && !(defined $fetchdef->{redirect} && !ref $fetchdef->{redirect} && 'manual' eq $fetchdef->{redirect});
+  my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}
+    && 'manual' eq $fetchdef->{redirect};
+  my $follow = ($method eq 'GET' || $method eq 'HEAD') && !$manual;
+  my $signer = _signer($ctx);
+  my $resign = 0;
   my $url = $fullurl;
   for (my $hops = 0; ; $hops++) {
     my $refused = getonly_refusal($url, $method);
     return (undef, $refused) if $refused;
+    # A signature covers one request, so a same-origin hop is signed afresh;
+    # a cross-origin hop has already lost it with the credentials.
+    if ($resign) {
+      ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
+      return (undef, $refused) if defined $refused;
+    }
     my ($res, $err) = _send_once($url, $fetchdef, $method, $trust);
     my $location = $res ? $res->{headers}{location} : undef;
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
-    if (_origin($next) ne _origin($url)) {
+    _release($res);
+    my $crosses = _origin($next) ne _origin($url);
+    if ($crosses) {
       return ($res, $err) if defined $fetchdef->{body};
       my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
     }
+    $resign = !$crosses && defined $signer;
     $url = $next;
   }
 };
+
+# The hop rule of a governed request, around any fetch: the transport is
+# asked not to follow, and a redirect it followed anyway is refused. A
+# request that carries a file never resolves on a redirect it leaves.
+# (ProjectNameContext $ctx, CodeRef $fetch, Str $fullurl, HashRef $fetchdef) -> (HashRef|undef, Any)
+sub follow_redirects {
+  my ($ctx, $fetch, $fullurl, $fetchdef) = @_;
+  my $url = $fullurl;
+  my $def = { %$fetchdef, redirect => 'manual' };
+  for (my $hops = 0; ; $hops++) {
+    my ($res, $err) = $fetch->($url, $def);
+    return ($res, $err) if defined $err || ref $res ne 'HASH';
+    my $status = $res->{status} // 0;
+    my $unfollowed = sub {
+      _release($res);
+      return (undef, redirect_refused($ctx, $status, $_[0]));
+    };
+
+    return $unfollowed->('the transport followed a redirect itself')
+      if $res->{redirected} || (defined $res->{url} && !ref $res->{url} && '' ne $res->{url}
+        && _origin("$res->{url}") ne _origin($url));
+
+    my $filed = !defined transfer_of($ctx, $def) && carries_file($ctx)
+      && (grep { $_ == $status } @FILE_REDIRECT) ? 1 : 0;
+    my $location = header_value($res->{headers}, 'location');
+    if ('' eq $location || !(grep { $_ == $status } @REDIRECT_STATUS) || $REDIRECT_MAX <= $hops) {
+      return ($res, undef) unless $filed;
+      return $unfollowed->('' eq $location ? 'it names no location' : 'it is past the redirect limit');
+    }
+    my $next = resolve_location($url, $location);
+    my $to = defined $next ? parse_url($next) : undef;
+    unless ($to) {
+      return ($res, undef) unless $filed;
+      return $unfollowed->('its location is not a URL');
+    }
+
+    # As a browser does: a 303, or a 301 or 302 to a POST, becomes a GET.
+    my $method = uc($def->{method} // 'GET');
+    my $toget = 303 == $status ? ('HEAD' ne $method && 'GET' ne $method)
+      : ('POST' eq $method && 307 != $status && 308 != $status);
+    my $cross = _origin($next) ne _origin($url);
+    my $body = $toget ? undef : $def->{body};
+
+    return $unfollowed->('it would send the request again without its file')
+      if $toget && 303 != $status && carries_file($ctx);
+
+    # A file transfer, or a body that carries a file, decides each hop for itself.
+    my $transfer = transfer_of($ctx, $def)
+      // (defined $body && carries_file($ctx) ? { direction => 'write' } : undef);
+    if ($transfer) {
+      register_capability($ctx, $next) if $cross;
+      my ($resent, $spent) = defined $body ? resend_body($def) : (undef, 0);
+      my $why = hop_refusal($ctx, $transfer, $def, $url, $next)
+        // ($spent ? 'its body, a stream, cannot be sent again' : undef);
+      return $unfollowed->($why) if defined $why;
+      $body = $resent;
+    }
+    elsif (defined $body && ($cross || is_stream_body($body))) {
+      return ($res, undef);
+    }
+
+    my $headers = Voxgig::Struct::ismap($def->{headers}) ? $def->{headers} : {};
+    my %kept = map { $_ => $headers->{$_} } grep {
+      !($toget && /\Acontent-/i) && !($cross && _is_credential($ctx, $_, $headers->{$_}))
+    } keys %$headers;
+    my $nextdef = { %$def, method => ($toget ? 'GET' : $method), headers => \%kept };
+    if (defined $body) {
+      $nextdef->{body} = $body;
+    }
+    else {
+      delete $nextdef->{body};
+    }
+
+    my $refused = getonly_refusal($next, $nextdef->{method});
+    return (undef, $refused) if $refused;
+
+    # As in $DefaultHttpFetch: a same-origin hop is signed afresh.
+    my $signer = _signer($ctx);
+    if (!$cross && $signer) {
+      ($nextdef, $refused) = $signer->($ctx, $next, $nextdef);
+      if (defined $refused) {
+        _release($res);
+        return (undef, $refused);
+      }
+    }
+
+    _release($res);
+    $url = $next;
+    $def = $nextdef;
+  }
+}
 
 sub _send_once {
   my ($fullurl, $fetchdef, $method, $trust) = @_;
@@ -215,6 +353,10 @@ sub _send_once {
     utf8::encode($content) if utf8::is_utf8($content);
     $opts->{content} = $content;
   }
+  # The transport contract's request reader: HTTP::Tiny reads it as it sends.
+  elsif (ref $body eq 'CODE') {
+    $opts->{content} = $body;
+  }
 
   my %new_args = (max_redirect => 0);
   # Both keys: HTTP::Tiny lets the environment override its generic proxy.
@@ -231,8 +373,20 @@ sub _send_once {
     $new_args{SSL_options} = _tls_options($trust);
   }
 
+  my $transfer = $fetchdef->{transfer};
+  my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');
+  # A transfer's limits where no alarm holds them: a download waits for its
+  # headers within connect, an upload's every socket wait is within idle.
+  my $limits = ref $fetchdef->{limits} eq 'HASH' ? $fetchdef->{limits} : {};
+  my $bound = $limits->{$download ? 'connect' : 'idle'};
+  $new_args{timeout} = $bound / 1000 if defined $bound && $bound > 0;
+
+  my $tiny = _http_client(%new_args);
+  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle})
+    if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
+
   # A request that got no answer fails the operation.
-  my $res = eval { _http_client(%new_args)->request($method, $fullurl, $opts) };
+  my $res = eval { $tiny->request($method, $fullurl, $opts) };
   if (!$res) {
     my $e = (defined $@ && length $@) ? "$@" : 'request failed';
     $e =~ s/\s+\z//;
@@ -283,6 +437,111 @@ sub _send_once {
   }, undef);
 }
 
+# A file transfer's download, read as it is taken: the transport contract's
+# response `stream`, a coderef answering the next chunk and undef at the end,
+# with the headers known before the first byte. HTTP::Tiny's public request
+# reads a whole body before it returns, so this drives its connection
+# methods itself, as its own `request` does, and reads one socket read at a
+# time. `cancel` closes the connection.
+sub _stream_once {
+  my ($tiny, $method, $url, $args, $signal, $idle) = @_;
+  my ($handle, $res);
+  my $sent = eval {
+    my ($scheme, $host, $port, $path_query, $auth) = $tiny->_split_url($url);
+    my $request = {
+      method => $method, scheme => $scheme, host => $host, port => $port,
+      host_port => ($port == ('https' eq $scheme ? 443 : 80) ? $host : "$host:$port"),
+      uri => $path_query, headers => {},
+    };
+    $handle = $tiny->_open_handle($request, $scheme, $host, $port, $host);
+    $tiny->_prepare_headers_and_cb($request, $args, $url, $auth);
+    $request->{headers}{connection} = 'close';
+    $handle->write_request($request);
+    do { $res = $handle->read_response_header } until substr($res->{status}, 0, 1) ne '1';
+    1;
+  };
+  unless ($sent) {
+    my $e = "$@";
+    $e =~ s/\s+\z//;
+    $handle->close if $handle;
+    return (undef, length $e ? $e : 'request failed');
+  }
+
+  $handle->{timeout} = $idle / 1000 if defined $idle && $idle > 0;
+
+  my $headers = {};
+  for my $k (keys %{ $res->{headers} || {} }) {
+    my $v = $res->{headers}{$k};
+    $headers->{lc "$k"} = ref $v eq 'ARRAY' ? join(', ', @$v) : $v;
+  }
+
+  my $some = sub {
+    my ($max) = @_;
+    return substr($handle->{rbuf}, 0, $max, '') if length $handle->{rbuf};
+    # A stalled read looks at the call's signal as it waits.
+    my $waited = 0;
+    until ($handle->can_read($POLL)) {
+      die "request aborted\n" if ProjectNameHelpers::cancelled($signal);
+      $waited += $POLL;
+      die "Timed out while waiting for socket to become ready for reading\n"
+        if $waited >= ($handle->{timeout} || 60);
+    }
+    my $r = sysread($handle->{fh}, my $buf, $max);
+    die "Could not read from socket: '$!'\n" unless defined $r;
+    return $r ? $buf : '';
+  };
+
+  my $te = $headers->{'transfer-encoding'} // '';
+  # The feature's rule: a length not all digits, or too long to fit, is
+  # undeclared, and the body is read to the connection's end.
+  my ($left) = header_integer($headers, 'content-length');
+  my $none = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/;
+  my $done = $none ? 1 : 0;
+  my $chunked = $te =~ /chunked/i;
+  my $inchunk = 0;
+
+  my $stream = sub {
+    return undef if $done;
+    my $chunk;
+    if ($chunked) {
+      if (0 == $inchunk) {
+        my $head = $handle->readline;
+        $head =~ /\A([A-Fa-f0-9]+)/ or die "Malformed chunk head\n";
+        $inchunk = hex $1;
+        if (0 == $inchunk) {
+          $handle->read_header_lines;
+          $done = 1;
+          $handle->close;
+          return undef;
+        }
+      }
+      $chunk = $some->($inchunk < 65536 ? $inchunk : 65536);
+      die "Unexpected end of stream\n" unless length $chunk;
+      $inchunk -= length $chunk;
+      $handle->read(2) if 0 == $inchunk;
+    }
+    else {
+      $chunk = $some->(defined $left && $left < 65536 ? $left : 65536);
+      $left -= length $chunk if defined $left;
+      if (!length $chunk || (defined $left && 0 == $left)) {
+        $done = 1;
+        $handle->close;
+      }
+      return undef unless length $chunk;
+    }
+    return $chunk;
+  };
+
+  return ({
+    'status' => int($res->{status} || 0),
+    'statusText' => (defined $res->{reason} ? "$res->{reason}" : ''),
+    'headers' => $headers,
+    'stream' => $stream,
+    'cancel' => sub { $done = 1; $handle->close if $handle },
+    'json' => sub { undef },
+  }, undef);
+}
+
 # HTTP::Tiny decodes no Content-Encoding, and a server may compress its answer
 # whatever the request asked for. Deflate is zlib-wrapped, or
 # raw as some servers send it.
@@ -313,6 +572,7 @@ sub _decode_body {
   return ($out, undef);
 }
 
+# (ProjectNameContext $ctx, Str $fullurl, HashRef $fetchdef) -> (HashRef|undef, ProjectNameError|undef)
 $REGISTRY{fetcher} = sub {
   my ($ctx, $fullurl, $fetchdef) = @_;
 
@@ -330,11 +590,23 @@ $REGISTRY{fetcher} = sub {
   }
 
   my $sys_fetch = ProjectNameHelpers::gpath($options, 'system.fetch');
+  return (undef, $ctx->make_error('fetch_invalid', 'system.fetch is not a valid function'))
+    if defined $sys_fetch && ref $sys_fetch ne 'CODE';
 
-  return $DefaultHttpFetch->($fullurl, $fetchdef, $ctx) if !defined $sys_fetch;
-  return $sys_fetch->($fullurl, $fetchdef) if ref $sys_fetch eq 'CODE';
-
-  return (undef, $ctx->make_error('fetch_invalid', 'system.fetch is not a valid function'));
+  my $base = sub {
+    my ($url, $def) = @_;
+    return defined $sys_fetch ? $sys_fetch->($url, $def) : $DefaultHttpFetch->($url, $def, $ctx);
+  };
+  # A transfer, or a request carrying a file, is held to the hop rule
+  # whatever fetch sends it.
+  my $governed = governed($ctx, $fetchdef);
+  my $send = sub {
+    my ($def) = @_;
+    my $follows = $governed && (!defined $def->{redirect} || 'follow' eq $def->{redirect});
+    return $follows ? follow_redirects($ctx, $base, $fullurl, $def) : $base->($fullurl, $def);
+  };
+  return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send)
+    : $send->($fetchdef);
 };
 
 1;

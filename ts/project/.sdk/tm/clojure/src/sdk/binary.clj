@@ -13,10 +13,15 @@
 
 (def ^:private MAXDEPTH 32)
 
-(declare describe)
+(declare describe describe-plan)
 
-;; Not a map: a source is never read as data, copied or merged.
-(deftype BinarySource [kind ^bytes data name type]
+;; Not a map: a source is never read as data, copied or merged. Every source
+;; answers its size when known, whether it can be read again for another
+;; attempt, and a fresh reader of its content: `open` is a function of the
+;; context (and an offset to start from) giving a seq of byte arrays, set by
+;; the plugin that built the source; a bytes source holds its `data`. `spent` is the atom a source
+;; read once sets.
+(deftype BinarySource [kind data name type size replayable open spent]
   Object
   (toString [this] (str "#sdk/binary " (vs/jsonify (describe this) (vs/jm "indent" 0)))))
 
@@ -26,13 +31,111 @@
 
 (defn stream? [v] (instance? java.io.InputStream v))
 
-(defn size [^BinarySource src] (alength ^bytes (.-data src)))
+(defn size [^BinarySource src] (.-size src))
 
-;; A source serialised anywhere is described, never copied.
+(defn in-memory? [^BinarySource src] (= "bytes" (.-kind src)))
+
+(defn spent? [^BinarySource src] (let [a (.-spent src)] (and (some? a) (true? @a))))
+
+(defn open-source [^BinarySource src ctx]
+  (if (in-memory? src) [(.-data src)] ((.-open src) ctx)))
+
+;; The content from an offset, for one attempt: bytes slice, a plugin's
+;; source opens there (its `open` also takes the offset).
+(defn open-at [^BinarySource src ctx offset]
+  (if (in-memory? src)
+    (let [^bytes b (.-data src)]
+      [(java.util.Arrays/copyOfRange b (int (min offset (alength b))) (alength b))])
+    ((.-open src) ctx offset)))
+
+;; A source serialised anywhere is described, never copied, and never names
+;; a path.
 (defn describe [^BinarySource src]
-  (let [desc (vs/jm "binary$" "bytes" "size" (long (size src)))]
+  (let [desc (vs/jm "binary$" (.-kind src))]
+    (when (some? (size src)) (.put ^java.util.Map desc "size" (long (size src))))
     (when (some? (.-type src)) (.put ^java.util.Map desc "type" (.-type src)))
     desc))
+
+;; A body that streams from its sources, read part by part per attempt: the
+;; literal bytes and the sources in wire order. Only a source of the binary
+;; feature's plugins makes one. `failure` holds what a source threw while
+;; the transport read it.
+(deftype BodyPlan [parts type failure]
+  Object
+  (toString [this] (str "#sdk/plan " (vs/jsonify (describe-plan this) (vs/jm "indent" 0)))))
+
+(defmethod print-method BodyPlan [plan ^java.io.Writer w] (.write w (str plan)))
+
+(defn plan? [v] (instance? BodyPlan v))
+
+(defn body-plan [parts type] (BodyPlan. (vec parts) type (atom nil)))
+
+(defn plan-size [^BodyPlan plan]
+  (reduce (fn [acc part]
+            (let [n (if (source? part) (size part) (alength ^bytes part))]
+              (if (nil? n) (reduced nil) (+ acc n))))
+          0 (.-parts plan)))
+
+(defn plan-replayable? [^BodyPlan plan]
+  (every? #(or (not (source? %)) (.-replayable ^BinarySource %)) (.-parts plan)))
+
+(defn plan-spent? [^BodyPlan plan] (boolean (some #(and (source? %) (spent? %)) (.-parts plan))))
+
+(defn plan-failure [^BodyPlan plan] @(.-failure plan))
+
+(defn describe-plan [^BodyPlan plan]
+  (let [desc (vs/jm "binary$" "stream") n (plan-size plan)]
+    (when (some? n) (.put ^java.util.Map desc "size" (long n)))
+    (when (some? (.-type plan)) (.put ^java.util.Map desc "type" (.-type plan)))
+    desc))
+
+(defn- guarded [s failure]
+  (lazy-seq
+   (try
+     (when-let [s (seq s)] (cons (first s) (guarded (rest s) failure)))
+     (catch Throwable e (reset! failure e) (throw e)))))
+
+;; One attempt's body, at constant memory: counted into the transfer, which
+;; it ticks for progress. `ctx` is the pipeline's atom.
+(defn plan-open [^BodyPlan plan ctx]
+  (let [^java.util.Map transfer (:transfer @ctx)]
+    (when (instance? java.util.Map transfer)
+      (.put transfer "attempt" (inc (long (or (.get transfer "attempt") 0))))
+      (.put transfer "count" 0))
+    (guarded
+     (->> (.-parts plan)
+          (mapcat (fn [part] (if (source? part) (open-source part ctx) [part])))
+          (remove #(zero? (alength ^bytes %)))
+          (map (fn [^bytes chunk]
+                 (when (instance? java.util.Map transfer)
+                   (.put transfer "count" (+ (long (.get transfer "count")) (alength chunk)))
+                   (let [tick (.get transfer "tick")] (when (fn? tick) (tick false))))
+                 chunk)))
+     (.-failure plan))))
+
+;; A seq of byte arrays read as an InputStream, one chunk in memory.
+(defn chunks-stream ^java.io.InputStream [chunks]
+  (let [state (atom {:s chunks :buf nil :at 0})
+        fill (fn []
+               (loop []
+                 (let [{:keys [s ^bytes buf at]} @state]
+                   (if (and buf (< at (alength buf)))
+                     true
+                     (if-let [s (seq s)]
+                       (do (reset! state {:s (rest s) :buf (first s) :at 0}) (recur))
+                       false)))))]
+    (proxy [java.io.InputStream] []
+      (read
+        ([] (let [b (byte-array 1) n (.read ^java.io.InputStream this b 0 1)] (if (neg? n) -1 (bit-and (aget b 0) 0xff))))
+        ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+        ([b off len]
+         (if (try (fill) (catch Throwable e (throw (java.io.IOException. (str (.getMessage e)) e))))
+           (let [{:keys [^bytes buf at]} @state
+                 n (min (int len) (- (alength buf) (int at)))]
+             (System/arraycopy buf (int at) b (int off) (int n))
+             (swap! state assoc :at (+ at n))
+             n)
+           -1))))))
 
 (defn- num-text [n]
   (cond
@@ -55,7 +158,7 @@
 (defn to-bytes ^bytes [v]
   (if (bytes? v) v (.getBytes ^String (item-text v) "UTF-8")))
 
-(defn- opt [opts k]
+(defn opt [opts k]
   (when (instance? java.util.Map opts)
     (let [v (.get ^java.util.Map opts (keyword k))]
       (if (some? v) v (.get ^java.util.Map opts k)))))
@@ -66,7 +169,9 @@
   ([data] (bytes data nil))
   ([data opts]
    (let [n (opt opts "name") t (opt opts "type")]
-     (BinarySource. "bytes" (to-bytes data) (when (string? n) n) (when (and (string? t) (not= "" t)) t)))))
+     (let [b (to-bytes data)]
+       (BinarySource. "bytes" b (when (string? n) n) (when (and (string? t) (not= "" t)) t)
+                      (alength b) true nil nil)))))
 
 ;; The path of the first source in a value, or nil.
 (defn- source-at [value path depth seen]
@@ -85,6 +190,9 @@
               (let [k (if (keyword? k) (name k) (str k))]
                 (source-at v (if (= "" path) k (str path "." k)) (inc depth) seen)))
             pairs))))
+
+;; The path of the first source anywhere in a value, or nil.
+(defn source-in [value] (source-at value "" 0 []))
 
 (defn- fields-of [body]
   (let [f (vs/getprop body "fields")] (if (vs/islist f) (vec f) [])))

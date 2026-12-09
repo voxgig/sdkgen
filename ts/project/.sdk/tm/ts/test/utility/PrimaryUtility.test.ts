@@ -10,7 +10,9 @@ import {
 
 import {
   SDK,
-  TEST_JSON_FILE
+  TEST_JSON_FILE,
+  keyed,
+  UNKEYED,
 } from './index'
 
 import { config } from '../..'
@@ -98,10 +100,10 @@ describe('PrimaryUtility', async () => {
   })
 
 
-  function credential() {
+  function credential(name?: string) {
     const ctx: any = {
       utility,
-      client: { options: () => ({ apikey: 'PROBE', auth: { prefix: '' } }) },
+      client: { options: () => ({ apikey: 'PROBE', auth: { prefix: '', name } }) },
       spec: { headers: {}, query: {} },
       error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
     }
@@ -141,10 +143,13 @@ describe('PrimaryUtility', async () => {
       return t.skip("this SDK's config declares no auth, so it places no credential")
     }
 
-    const sdkopts = spec.prepareAuth?.DEF?.setup?.a || {}
+    const sdkopts = keyed(spec.prepareAuth?.DEF?.setup?.a || {})
+    if (null == sdkopts) {
+      return t.skip(UNKEYED)
+    }
     const authClient = SDK.test({}, sdkopts)
 
-    const cred = credential()
+    const cred = credential(authClient.options().auth?.name)
     ok(null != cred, 'prepareAuth placed no credential in headers or query')
 
     const section = spec.prepareAuth
@@ -185,7 +190,11 @@ describe('PrimaryUtility', async () => {
 
 
   test('findparam-basic', async () => {
-    await runsection('param', utility.param)
+    // The corpus names the parameter; param takes its record.
+    await runsection('param', (ctx: any, name: any) => {
+      const paramdef = 'string' === typeof name ? { name } : name
+      return utility.param(ctx, paramdef)
+    })
   })
 
 

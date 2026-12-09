@@ -1,6 +1,13 @@
 
 const { callArgs } = require('./ParamUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Point>} Point */
+
+/**
+ * @param {Context} ctx
+ * @returns {any}
+ */
 function transformRequest(ctx) {
   const spec = ctx.spec
   const utility = ctx.utility
@@ -55,11 +62,16 @@ const FIELD_REF = /^`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`$/
 
 // The [original, canonical] name pairs of a request transform that maps each
 // top-level body field to one request data field; null for any other shape.
+/**
+ * @param {any} reqform
+ * @returns {[string, string][] | null}
+ */
 function bodyFields(reqform) {
   if (!isPlainMap(reqform) || 0 === Object.keys(reqform).length) {
     return null
   }
 
+  /** @type {[string, string][]} */
   const fields = []
   for (const key of Object.keys(reqform)) {
     const ref = 'string' === typeof reqform[key] ? FIELD_REF.exec(reqform[key]) : null
@@ -75,6 +87,11 @@ function bodyFields(reqform) {
 
 // The request data with each field given only under its original name copied
 // to its canonical name, which the transform reads.
+/**
+ * @param {any} data
+ * @param {[string, string][]} fields
+ * @returns {any}
+ */
 function canonical(data, fields) {
   if (!isPlainMap(data)) {
     return data
@@ -94,6 +111,11 @@ function canonical(data, fields) {
 
 // The request data read the way the transform reads it, as a copy holding each
 // field of a flat transform under its canonical name only.
+/**
+ * @param {Point | undefined} point
+ * @param {any} data
+ * @returns {any}
+ */
 function canonicalRequest(point, data) {
   const fields = bodyFields(point?.transform?.req)
   if (null == fields || !isPlainMap(data)) {
@@ -113,6 +135,13 @@ function canonicalRequest(point, data) {
 
 
 // A field the point neither sends nor routes keeps the name the caller gave.
+/**
+ * @param {Context} ctx
+ * @param {any} data
+ * @param {any} body
+ * @param {[string, string][]} fields
+ * @returns {any}
+ */
 function passThrough(ctx, data, body, fields) {
   const kind = ctx.point?.body?.kind
   if (!isPlainMap(data) || !isPlainMap(body) || 'form' === kind || 'multipart' === kind) {
@@ -131,6 +160,10 @@ function passThrough(ctx, data, body, fields) {
 
 
 // Every name, in either spelling, of a point's arguments and its id alias.
+/**
+ * @param {Point | undefined} point
+ * @returns {string[]}
+ */
 function pointNames(point) {
   const names = []
   for (const kind of ['params', 'header', 'cookie', 'query']) {
@@ -145,16 +178,29 @@ function pointNames(point) {
 }
 
 
+/**
+ * @param {any} val
+ * @returns {boolean}
+ */
 function isPlainMap(val) {
   return null != val && 'object' === typeof val && !Array.isArray(val)
 }
 
 
+/**
+ * @param {any} map
+ * @param {string} key
+ * @returns {any}
+ */
 function own(map, key) {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
 }
 
 
+/**
+ * @param {any} map
+ * @returns {Record<string, any>}
+ */
 function copy(map) {
   const out = {}
   for (const key of Object.keys(map)) {
@@ -165,11 +211,21 @@ function copy(map) {
 
 
 // `__proto__` is a legal field name; plain assignment would set the prototype.
+/**
+ * @param {Record<string, any>} map
+ * @param {string} key
+ * @param {any} val
+ * @returns {void}
+ */
 function put(map, key, val) {
   Object.defineProperty(map, key, { value: val, enumerable: true, writable: true, configurable: true })
 }
 
 
+/**
+ * @param {any} reqdata
+ * @returns {any}
+ */
 function stripAction(reqdata) {
   return omit(reqdata, ['$action'])
 }
@@ -178,6 +234,10 @@ function stripAction(reqdata) {
 // A header, cookie or query argument travels where prepareHeaders or
 // prepareQuery sends it, so the body is built from the request data without
 // it, unless the point marks it as a field the body keeps.
+/**
+ * @param {Context} ctx
+ * @returns {string[]}
+ */
 function routedArgNames(ctx) {
   return callArgs(ctx, 'header').concat(callArgs(ctx, 'cookie'), callArgs(ctx, 'query'))
     .map((arg) => arg.name)
@@ -185,12 +245,22 @@ function routedArgNames(ctx) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {string} name
+ * @returns {boolean}
+ */
 function fieldArg(ctx, name) {
   return ['header', 'cookie', 'query'].some((kind) =>
-    (ctx.point?.args?.[kind] || []).some((arg) => name === arg?.name && true === arg?.field))
+    (ctx.point?.args?.[kind] || []).some((/** @type {any} */ arg) => name === arg?.name && true === arg?.field))
 }
 
 
+/**
+ * @param {any} reqdata
+ * @param {string[]} names
+ * @returns {any}
+ */
 function omit(reqdata, names) {
   if (null == reqdata || 'object' !== typeof reqdata || Array.isArray(reqdata)) {
     return reqdata

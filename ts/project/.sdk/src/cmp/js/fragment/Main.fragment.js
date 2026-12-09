@@ -8,7 +8,7 @@ const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { allowed } = require('./utility/PrepareMethodUtility')
 const { directParams } = require('./utility/ParamUtility')
-const { BinarySource, binary } = require('./utility/BinaryUtility')
+const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
 
@@ -28,7 +28,7 @@ class ProjectNameSDK {
   // #SecretsField
 
   // Builds the file sources a binary field or a raw body takes.
-  binary = binary
+  binary = makeBinary(this)
 
   constructor(options) {
 
@@ -99,7 +99,13 @@ class ProjectNameSDK {
       }
     }
 
-    for (let f of this._features) {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    const role = (f) => this._rootctx.config.feature[f.name]?.transport
+    const rest = this._features.filter((f) => 'sign' !== role(f))
+    const at = rest.map(role).lastIndexOf('base') + 1
+    const signers = this._features.filter((f) => 'sign' === role(f))
+    for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
       featureInit(this._rootctx, f)
     }
 

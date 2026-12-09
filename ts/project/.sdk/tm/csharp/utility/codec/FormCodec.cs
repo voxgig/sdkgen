@@ -38,7 +38,7 @@ public static partial class SdkUtility
     private static byte[] FormValue(Context ctx, string name, object value)
     {
         var content = value is BinarySource source ? source.Data : value;
-        if (content is Stream)
+        if (content is Stream || content is BinarySourceBase)
         {
             throw ctx.MakeError("binary_source_refused", "The form field \"" + name +
                 "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.");

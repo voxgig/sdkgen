@@ -120,6 +120,7 @@ Context* context_new(CtxSpec cs, Context* basectx) {
     if (voxgig_is_map(paging)) c->paging = paging;
     voxgig_value* transfer = getp(cs.ctrl, "transfer");
     if (voxgig_is_map(transfer)) c->transfer = transfer;
+    c->record = binary_transfer_of(transfer);
     voxgig_value* signal = getp(cs.ctrl, "signal");
     if (voxgig_is_func(signal)) c->signal = signal;
     const char* accept = get_str(cs.ctrl, "accept");
@@ -176,6 +177,7 @@ Context* context_new(CtxSpec cs, Context* basectx) {
   ctx->result = cs.result ? cs.result : (basectx ? basectx->result : NULL);
   ctx->response = cs.response ? cs.response : (basectx ? basectx->response : NULL);
 
+  ctx->transfer = NULL != ctx->ctrl ? ctx->ctrl->record : NULL;
   ctx->given = cs.sources;
   ctx->ngiven = cs.nsources;
   ctx->lifted = voxgig_new_map();

@@ -19,6 +19,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext|undef $ctx, Any $err) -> Any
 $REGISTRY{make_error} = sub {
   my ($ctx, $err) = @_;
   if (!defined $ctx) {
@@ -58,6 +59,8 @@ $REGISTRY{make_error} = sub {
   $sdk_err->{spec} = $clean->($ctx, $spec);
   $sdk_err->{code} = $err->{code}
     if Scalar::Util::blessed($err) && $err->isa('ProjectNameError');
+  $sdk_err->{resume} = $clean->($ctx, $err->{resume})
+    if Scalar::Util::blessed($err) && $err->isa('ProjectNameError') && defined $err->{resume};
 
   # Promote the HTTP status to the top level, so a consumer can branch on
   # `$err->{status}` instead of reaching into `$err->{result}`.

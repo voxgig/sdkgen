@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -124,6 +125,25 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		opts["feature"] = fm
 	}
 
+	sdkname := "SDK"
+	if mn, ok := vs.GetPath(config, []any{"main", "name"}).(string); ok && mn != "" {
+		sdkname = mn
+	}
+
+	// The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+	scheme, serr := authScheme(ctx, cleanctx, config, options, sdkname)
+	if serr != nil {
+		return nil, serr
+	}
+	if sauth := core.ToMapAny(scheme["auth"]); sauth != nil {
+		layered := map[string]any{}
+		for k, v := range cfgopts {
+			layered[k] = v
+		}
+		layered["auth"] = sauth
+		cfgopts = layered
+	}
+
 	optspec := core.OPTSPEC
 
 	// Preserve system.fetch before merge/validate.
@@ -162,11 +182,6 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	if fa, ok := vs.GetPath(opts, []any{"feature", "test", "active"}).(bool); ok && fa {
 		testmode = true
 	}
-	sdkname := "SDK"
-	if mn, ok := vs.GetPath(config, []any{"main", "name"}).(string); ok && mn != "" {
-		sdkname = mn
-	}
-
 	// A server named by the caller gives the base URL, unless the caller gave
 	// one, and its own variables' defaults.
 	server := core.ToMapAny(opts["server"])
@@ -258,18 +273,20 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	// Refused without the credential the API's scheme needs, unless auth is
-	// off, the client is in test mode, or the secrets feature supplies it later.
+	// Refused without the credential the scheme needs, unless auth is off,
+	// the client is in test mode, or the secrets feature supplies it later.
 	needed := []string{}
 	credential, _ := config["credential"].([]any)
+	if sc, ok := scheme["credential"].([]any); ok {
+		credential = sc
+	}
 	for _, n := range credential {
 		name, _ := n.(string)
 		if val, _ := opts[name].(string); "" == val {
 			needed = append(needed, name)
 		}
 	}
-	secrets, _ := vs.GetPath(opts, []any{"feature", "secrets", "active"}).(bool)
-	if 0 < len(needed) && !authsuppressed && !testmode && !secrets {
+	if 0 < len(needed) && !authsuppressed && !testmode && !secretsActive(opts) {
 		plural := ""
 		if 1 < len(needed) {
 			plural = "s"
@@ -278,6 +295,24 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 			sdkname+": the API requires a credential: set the "+strings.Join(needed, " and ")+
 				" option"+plural+", or, for a client that calls only endpoints needing no "+
 				"credential, pass \"auth\": nil", ctx)).(*core.ProjectNameError)
+	}
+
+	if scheme != nil && !authsuppressed {
+		if auth := core.ToMapAny(opts["auth"]); auth != nil {
+			auth["scheme"] = scheme["name"]
+		}
+		hmacon, _ := vs.GetPath(opts, []any{"feature", "hmac", "active"}).(bool)
+		if "hmac" == scheme["kind"] && !testmode && !hmacon {
+			which := "is not in this SDK:"
+			if _, has := core.ToMapAny(config["feature"])["hmac"]; has {
+				which = "is not active: set feature.hmac.active, or"
+			}
+			name, _ := scheme["name"].(string)
+			return nil, cleanUtil(cleanctx, core.NewProjectNameError("hmac_inactive",
+				sdkname+": the auth scheme '"+name+"' signs every request, and the hmac "+
+					"feature that signs "+which+" choose another scheme with auth.scheme",
+				ctx)).(*core.ProjectNameError)
+		}
 	}
 
 	// Restore system.fetch.
@@ -348,7 +383,11 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	opts["__derived__"] = map[string]any{"featureorder": featureorder}
+	derived := map[string]any{"featureorder": featureorder, "testmode": testmode}
+	if scheme != nil && !authsuppressed {
+		derived["scheme"] = vs.Clone(scheme)
+	}
+	opts["__derived__"] = derived
 
 	// Beside the options, not in them: OptionsMap hands them to callers.
 	ctx.CleanCfg = cleancfg
@@ -357,6 +396,92 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	cleanAddOptions(cleanctx, cleanOmit(opts, "clean", "__derived__"))
 
 	return opts, nil
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+func authScheme(ctx *core.Context, cleanctx *core.Context, config map[string]any,
+	given map[string]any, sdkname string) (map[string]any, error) {
+	schemes, _ := config["schemes"].([]any)
+	if authval, authgiven := given["auth"]; (authgiven && authval == nil) || 0 == len(schemes) {
+		return nil, nil
+	}
+
+	servers, _ := config["servers"].([]any)
+	var server map[string]any
+	if want, ok := given["server"].(string); ok {
+		for _, s := range servers {
+			if sm := core.ToMapAny(s); want == sm["name"] {
+				server = sm
+				break
+			}
+		}
+	} else if base, _ := given["base"].(string); "" == base && 0 < len(servers) {
+		server = core.ToMapAny(servers[0])
+	}
+	name, _ := vs.GetPath(given, []any{"auth", "scheme"}).(string)
+	if "" == name {
+		name, _ = server["scheme"].(string)
+	}
+	if "" == name {
+		return core.ToMapAny(schemes[0]), nil
+	}
+
+	// A declared name, else a kind exactly one scheme has.
+	var found map[string]any
+	kinded := []string{}
+	names := []string{}
+	for _, s := range schemes {
+		sm := core.ToMapAny(s)
+		sname, _ := sm["name"].(string)
+		if "" != sname {
+			names = append(names, sname)
+		}
+		if nil == found && name == sname {
+			found = sm
+		}
+		if name == sm["kind"] {
+			kinded = append(kinded, sname)
+		}
+	}
+	if nil == found && 1 == len(kinded) {
+		for _, s := range schemes {
+			if sm := core.ToMapAny(s); name == sm["kind"] {
+				found = sm
+			}
+		}
+	}
+	if nil == found && 1 < len(kinded) {
+		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_ambiguous",
+			sdkname+": the API declares "+strconv.Itoa(len(kinded))+" '"+name+
+				"' schemes: name one of "+strings.Join(kinded, ", "), ctx)).(*core.ProjectNameError)
+	}
+	if nil == found {
+		declared := "none"
+		if 0 < len(names) {
+			declared = strings.Join(names, ", ")
+		}
+		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_unknown",
+			sdkname+": no auth scheme is named '"+name+"': the API declares "+declared,
+			ctx)).(*core.ProjectNameError)
+	}
+
+	// PrepareAuth places a credential where the primary scheme does, and nowhere else.
+	where := func(auth any) string {
+		if in, _ := core.ToMapAny(auth)["in"].(string); "" != in {
+			return in
+		}
+		return "header"
+	}
+	cfgauth := vs.GetPath(config, []any{"options", "auth"})
+	if "hmac" != found["kind"] && where(found["auth"]) != where(cfgauth) {
+		return nil, cleanUtil(cleanctx, core.NewProjectNameError("scheme_placement",
+			sdkname+": the auth scheme '"+name+"' sends its credential in the "+
+				where(found["auth"])+", and this client places one in the "+where(cfgauth),
+			ctx)).(*core.ProjectNameError)
+	}
+
+	return found, nil
 }
 
 // The spec less the optional entries the options leave out, one per set:
@@ -502,4 +627,11 @@ func cleanOmit(m map[string]any, keys ...string) map[string]any {
 		delete(out, k)
 	}
 	return out
+}
+
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+func secretsActive(options map[string]any) bool {
+	active, _ := vs.GetPath(options, []any{"feature", "secrets", "active"}).(bool)
+	return active
 }

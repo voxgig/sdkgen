@@ -1,6 +1,7 @@
 const MiB = 1024 * 1024
 
 export const DEFAULT_PORT = 8903
+export const DEFAULT_SECOND_PORT = 8904
 export const DEFAULT_TOKEN = 'podcastdemo-local-token'
 
 export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
@@ -16,6 +17,8 @@ export interface Limits {
 export interface Config {
   host: string
   port: number
+  secondPort: number
+  faults: boolean
   token: string
   logLevel: string
   dataPath?: string
@@ -31,10 +34,16 @@ function intOf(value: string | undefined, fallback: number): number {
   return n
 }
 
+function flagOf(value: string | undefined): boolean {
+  return ['1', 'true', 'yes', 'on'].includes((value ?? '').trim().toLowerCase())
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     host: env.HOST || 'localhost',
     port: intOf(env.PORT, DEFAULT_PORT),
+    secondPort: intOf(env.PODCASTDEMO_SECOND_PORT, DEFAULT_SECOND_PORT),
+    faults: flagOf(env.PODCASTDEMO_FAULTS),
     token: env.PODCASTDEMO_TOKEN || DEFAULT_TOKEN,
     logLevel: env.LOG_LEVEL || 'error',
     dataPath: env.DATA_PATH || undefined,

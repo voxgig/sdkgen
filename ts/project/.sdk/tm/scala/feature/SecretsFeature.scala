@@ -81,7 +81,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   private var liveopts: JMap[String, Object] = null
 
   // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and Basic only where it composes one.
+  // where it places a credential, and composes Basic where the primary or a
+  // scheme the caller may choose is Basic.
   private var declared: Boolean = false
   private var basic: Boolean = false
 
@@ -162,6 +163,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       case m: JMap[_, _] =>
         this.declared = true
         this.basic = java.lang.Boolean.TRUE == m.get("basic")
+      case _ =>
+    }
+    (if (ctx.config == null) null else ctx.config.get("schemes")) match {
+      case l: JList[_] =>
+        val it = l.iterator()
+        while (it.hasNext) it.next() match {
+          case m: JMap[_, _] if "basic" == m.get("kind") => this.basic = true
+          case _ =>
+        }
       case _ =>
     }
 

@@ -10,7 +10,7 @@ const opShape_1 = require("../helpers/opShape");
 const text_1 = require("../helpers/text");
 const ReadmeQuick = (0, component_1.cmp)(function ReadmeQuick(props) {
     const { target, ctx$ } = props;
-    const placement = (0, utility_1.credentialPlacement)(ctx$.model);
+    const said = (0, utility_1.quickCredential)(ctx$.model, 'readme');
     // The entity each language's quick start takes: the first active one.
     const entity = Object.values((0, types_1.getModelPath)(ctx$.model, `main.${types_1.KIT}.entity`, { required: false }) || {})
         .find((e) => e && e.active !== false);
@@ -20,7 +20,7 @@ const ReadmeQuick = (0, component_1.cmp)(function ReadmeQuick(props) {
 
 This tutorial walks through ${(0, text_1.seriesList)(['creating a client',
         ...(ops.includes('list') ? ['listing entities'] : []),
-        ...(ops.includes('load') ? ['loading a specific record'] : [])])}.${'' === placement ? '' : ' ' + placement}
+        ...(ops.includes('load') ? ['loading a specific record'] : [])])}.${'' === said ? '' : ' ' + said}
 
 `);
     const ReadmeQuick_sdk = (0, optional_1.optionalComponent)(ctx$, target, 'ReadmeQuick');

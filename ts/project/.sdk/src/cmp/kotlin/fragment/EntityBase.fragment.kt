@@ -56,6 +56,12 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
 
   override fun data(vararg args: Any?): Any? {
     if (args.isNotEmpty() && args[0] != null) {
+      val held = KOTLINPACKAGE.utility.Sources.sourceIn(args[0])
+      if (held != null) {
+        throw this.entctx.makeError("binary_source_refused", "A binary source was passed to " +
+          "data() in \"" + held + "\": a record never holds one. Send it with the " +
+          "operation that declares the field, or with entity.binary(slot).put().")
+      }
       val cloned = Struct.clone(args[0])
       this.data = Helpers.toMapAny(cloned) ?: cloned
       this.utility.featureHook(this.entctx, "SetData")

@@ -104,6 +104,9 @@ main: kit: target: &: {
 
   codec: tier: *'none' | 'encoded' | 'streamed' | 'resumable'
 
+  # No default: aontu extends a default list by a shorter one, not replaces it.
+  sign: digest: [&: string]
+
   module: {
     name: string
 
@@ -209,7 +212,8 @@ main: kit: feature: &: {
 
   needs: &: boolean
 
-  transport: *'none' | 'base' | 'wrap'
+  # 'sign' sits innermost, next to the base transport, whatever its position.
+  transport: *'none' | 'base' | 'wrap' | 'sign'
 
   spec: &: string
 
@@ -295,6 +299,7 @@ main: kit: optspec: {
 
     in: ''
     name: ''
+    scheme: ''
   }
 
   headers: {
@@ -326,6 +331,8 @@ main: kit: optspec: {
   utility: {}
   system: {
     fetch: '`$ANY`'
+    now: ['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`']
+    nonce: ['`$NOF`', { min: 1 }, '`$STRING`', '`$NIL`']
   }
 
   test: {
@@ -358,27 +365,39 @@ main: kit: optspec: {
 }
 
 
+# A quick start's sentence where its calls need no key, or nothing says; `{credential}` names the options.
+main: kit: quickdoc: {
+  optional: *'The calls shown here need no credential, though the API also accepts one, as {credential}.' | string
+  unspecified: *'The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.' | string
+}
+
+
 # What each client option means, keyed by its dotted path in the optspec, for
-# the options table every SDK's REFERENCE.md carries. A credential's default
-# is not printed there, and a block is a row of its own only when named here.
+# every REFERENCE.md's options table; `required`, where the project requires the
+# credential. A credential's default is not printed, and a block is a row only when named.
 main: kit: optdoc: &: {
   desc: *'' | string
   credential: *false | boolean
+  required: *'' | string
 }
 
 main: kit: optdoc: {
   apikey: { credential: true, desc: 'The API key the client authenticates with.' }
-  secret: { credential: true, desc: 'The API secret, sent with the API key as an HTTP Basic credential.' }
+  secret: { credential: true, desc: 'The API secret: the password sent with the API key as an HTTP Basic credential, or the key a signing scheme signs each request with.' }
 
   base: desc: 'The base URL every request path is joined to.'
   prefix: desc: 'A path added before every request path.'
   suffix: desc: 'A path added after every request path.'
 
-  auth: desc: 'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.'
+  auth: {
+    desc: 'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, even where one is set.'
+    required: 'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.'
+  }
   'auth.prefix': desc: 'The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone.'
   'auth.basic': desc: 'Whether the API key is sent as an HTTP Basic credential.'
   'auth.in': desc: 'Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.'
   'auth.name': desc: 'The header, query parameter or cookie that carries the credential. Empty is the name the API declares.'
+  'auth.scheme': desc: 'The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: basic, key or hmac. Empty is the scheme of the server the client uses, else the API\'s own.'
 
   headers: desc: 'Headers sent with every request, keyed by header name.'
   params: desc: 'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.'
@@ -392,6 +411,8 @@ main: kit: optdoc: {
 
   utility: desc: 'Utilities to use in place of the client\'s own, keyed by utility name.'
   'system.fetch': desc: 'A transport function the client sends every request through, in place of its own.'
+  'system.now': desc: 'The time a signed request is stamped with, in seconds since the epoch. Read in test mode only, to pin a signature.'
+  'system.nonce': desc: 'The nonce a signed request carries. Read in test mode only, to pin a signature.'
 
   'test.active': desc: 'Whether the client is in test mode.'
   'test.entity': desc: 'Test-mode settings, keyed by entity name.'

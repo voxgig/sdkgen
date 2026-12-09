@@ -159,6 +159,15 @@ static Context* corpus_ctx(ProjectNameSDK* cl, voxgig_value* ctxmap) {
   if (voxgig_is_map(op)) ctx->options = voxgig_clone(op);
   voxgig_value* cf = mget(ctxmap, "config");
   if (voxgig_is_map(cf)) ctx->config = voxgig_clone(cf);
+  /* A context starts with no step output; a case may set some, such as the
+   * auth step's mark. */
+  voxgig_value* out = mget(ctxmap, "out");
+  if (voxgig_is_map(out)) {
+    voxgig_map* om = voxgig_as_map(out);
+    for (size_t i = 0; i < om->len; i++) {
+      ctx_out_extra_set(ctx, om->entries[i].key, voxgig_clone(om->entries[i].value));
+    }
+  }
   return ctx;
 }
 
@@ -245,7 +254,9 @@ static int wanted(const char* name) {
   return 0;
 }
 
-typedef int (*prepfn)(omni_json* basic, const char** why);
+/* A prep may choose the section's client, and answers -1 to skip it, saying
+ * why. */
+typedef int (*prepfn)(omni_json* spec, omni_json* basic, ProjectNameSDK** cl, const char** why);
 
 /* Resolve `primary.<name>.basic` and run it, after `prep` when there is
  * one. An ABSENT section, or one with no entries, is a FAILURE: a section
@@ -257,6 +268,8 @@ static void runset_with(const char* name, ctxfn cf, argfn af, prepfn prep) {
   char* err = NULL;
   const char* why = NULL;
   int failed;
+  int ready;
+  ProjectNameSDK* cl;
   psubj* p;
 
   if (!wanted(name)) return;
@@ -279,7 +292,13 @@ static void runset_with(const char* name, ctxfn cf, argfn af, prepfn prep) {
     return;
   }
 
-  if (NULL != prep && !prep(basic, &why)) {
+  cl = client_for(omni_spec(pack));
+  ready = NULL == prep ? 1 : prep(omni_spec(pack), basic, &cl, &why);
+  if (ready < 0) {
+    printf("PRIMARY-SKIP %s - %s\n", name, why);
+    return;
+  }
+  if (0 == ready) {
     row_add(name, cases, 1, why);
     return;
   }
@@ -287,7 +306,7 @@ static void runset_with(const char* name, ctxfn cf, argfn af, prepfn prep) {
   p = (psubj*)omni_pool_alloc(POOL, sizeof(psubj));
   p->cf = cf;
   p->af = af;
-  p->cl = client_for(omni_spec(pack));
+  p->cl = cl;
 
   failed = omni_runsetflags(pack, basic, omnivx_flags(1, name),
                             omnivx_rawsubject(POOL, primary_call, p), &err);
@@ -340,7 +359,8 @@ static voxgig_value* s_make_spec(Context* c, voxgig_value* a, char** e) {
 }
 /* Where this SDK's prepare_auth puts the credential, probed once over empty
  * headers and query. `pair` is the `<scheme>=` lead-in of a cookie
- * credential, which rides the header bag under "cookie". */
+ * credential, which rides the header bag under "cookie". A `scheme` given is
+ * the one the section's own client was pinned to. */
 typedef struct acred {
   int found;
   int query;
@@ -348,12 +368,14 @@ typedef struct acred {
   char pair[128];
 } acred;
 
-static acred auth_credential(void) {
+static acred auth_credential(const char* scheme) {
   acred cred;
   int q;
   PNError* pe = NULL;
-  ProjectNameSDK* cl = test_sdk(v_undef(), cmap(2, "apikey", v_str("PROBE"),
-    "auth", cmap(2, "prefix", v_str(""), "basic", v_bool(false))));
+  voxgig_value* auth = cmap(2, "prefix", v_str(""), "basic", v_bool(false));
+  ProjectNameSDK* cl;
+  if (NULL != scheme) setp(auth, "scheme", v_str(scheme));
+  cl = test_sdk(v_undef(), cmap(2, "apikey", v_str("PROBE"), "auth", auth));
   Context* ctx = corpus_ctx(cl, cmap(1, "spec", cmap(1, "step", v_str("s"))));
 
   memset(&cred, 0, sizeof(cred));
@@ -428,13 +450,21 @@ static void auth_retarget(omni_json* node, const acred* cred) {
  * for wherever this SDK puts it. Only that entry moves, under the real name
  * and into the real container, and a cookie credential's value becomes its
  * pair: every other header and query parameter stays where it was. */
-static int auth_prep(omni_json* basic, const char** why) {
-  acred cred = auth_credential();
+static int auth_prep(omni_json* spec, omni_json* basic, ProjectNameSDK** cl, const char** why) {
+  omni_json* setup = omni_map_get(omni_map_get(omni_map_get(spec, "DEF"), "setup"), "a");
+  voxgig_value* opts = fh_keyed(omni_ismap(setup) ? omnivx_tovx(setup) : v_map());
+  acred cred;
+  if (NULL == opts) {
+    *why = FH_UNKEYED;
+    return -1;
+  }
+  cred = auth_credential(get_str(getp(opts, "auth"), "scheme"));
   if (!cred.found) {
     *why = "prepare_auth placed no credential in headers or query";
     return 0;
   }
   auth_retarget(basic, &cred);
+  *cl = test_sdk(v_undef(), opts);
   return 1;
 }
 
@@ -508,7 +538,12 @@ static voxgig_value* s_transform_response(Context* c, voxgig_value* a, char** e)
 }
 static voxgig_value* s_param(Context* c, voxgig_value* a, char** e) {
   (void)e;
-  return param_util(c, arg_at(a, 1));
+  // The corpus names the parameter; param takes its record.
+  voxgig_value* named = arg_at(a, 1);
+  ParamDef pd = voxgig_is_string(named)
+      ? param_def_from_value(cmap(1, "name", named))
+      : param_def_from_value(named);
+  return param_util(c, &pd);
 }
 static voxgig_value* s_make_error(Context* c, voxgig_value* a, char** e) {
   voxgig_value* a1 = arg_at(a, 1);

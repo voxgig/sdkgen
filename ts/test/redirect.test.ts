@@ -7,7 +7,7 @@ import Path from 'node:path'
 
 import { transform } from 'sucrase'
 
-import { CLEAN_DEFAULTS, sandboxLoad } from './featureharness'
+import { CLEAN_DEFAULTS, loadFeature, sandboxLoad } from './featureharness'
 
 
 // Every SDK target's own transport follows 301, 302, 303, 307 and 308 for a
@@ -30,11 +30,11 @@ type Transport = {
 
 const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> = {
   ts: { fetcher: 'ts/src/utility/FetcherUtility.ts', test: 'ts/test/utility/PrimaryUtility.test.ts',
-    follows: 'sdk', marks: [/await followRedirects\(ctx, fetch, fullurl, fetchdef\)/, /cleanSecret/] },
+    follows: 'sdk', marks: [/followRedirects\(ctx, fetch, fullurl, def\)/, /cleanSecret/] },
   js: { fetcher: 'js/src/utility/FetcherUtility.js', test: 'js/test/utility/PrimaryUtility.test.js',
-    follows: 'sdk', marks: [/await followRedirects\(ctx, fetch, fullurl, fetchdef\)/, /cleanSecret/] },
+    follows: 'sdk', marks: [/followRedirects\(ctx, fetch, fullurl, def\)/, /cleanSecret/] },
   go: { fetcher: 'go/utility/fetcher.go', test: 'go/test/primary_utility_test.go',
-    follows: 'client', marks: [/CheckRedirect = followRedirect\(ctx\)/, /maxRedirects = 5/,
+    follows: 'client', marks: [/CheckRedirect = followRedirect\(ctx, fetchdef\)/, /maxRedirects = 5/,
       /ErrUseLastResponse/, /req\.Header\.Del\("Referer"\)/] },
   py: { fetcher: 'py/pkg/utility/fetcher.py', test: 'py/test/test_primary_utility.py',
     follows: 'sdk', marks: [/_REDIRECT_MAX = 5/, /_redirected\(method, resp\.status/,
@@ -54,8 +54,8 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   scala: { fetcher: 'scala/utility/Fetcher.scala', test: 'scala/sdktest/SdkTestMain.scala',
     follows: 'sdk', marks: [/Redirect\.NEVER/, /followRedirects\(ctx, fullurl, fetchdef\)/] },
   csharp: { fetcher: 'csharp/utility/Fetcher.cs', test: 'csharp/test/PrimaryUtilityTest.cs',
-    follows: 'sdk', marks: [/AllowAutoRedirect = false/, /DefaultHttpFetch\(fullurl, fetchdef, ctx\)/,
-      /RedirectMax <= hops/] },
+    follows: 'sdk', marks: [/AllowAutoRedirect = false/, /DefaultHttpFetch\(url, def, ctx\)/,
+      /FollowRedirects\(ctx, fetch, fullurl, def\)/, /RedirectMax <= hops/] },
   rust: { fetcher: 'rust/utility/fetcher.rs', test: 'rust/tests/primary_utility_test.rs',
     follows: 'sdk', marks: [/redirects\(0\)/, /REDIRECT_MAX: usize = 5/] },
   c: { fetcher: 'c/utility/fetcher.c', test: 'c/tests/transport_test.c',
@@ -64,12 +64,12 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
     test: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
     follows: 'sdk', marks: [/completionHandler\(nil\)/] },
   clojure: { fetcher: 'clojure/src/sdk/core.clj', test: 'clojure/test/sdk/test/pipeline.clj',
-    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(follow-redirects ctx fullurl fetchdef trust\)/] },
-  elixir: { fetcher: 'elixir/lib/projectname/utility.ex', test: 'elixir/test/pipeline_test.exs',
-    follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, trust\)/] },
+    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(default-http-fetch u d trust ctx\)\) governed follows\)/] },
+  elixir: { fetcher: 'elixir/lib/projectname/fetcher.ex', test: 'elixir/test/pipeline_test.exs',
+    follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, send, governed, follows\)/] },
   cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/fetcher.cpp' },
   zig: { none: 'live transport unavailable', fetcher: 'zig/core/utility.zig' },
-  ocaml: { none: 'fetch_no_transport', fetcher: 'ocaml/sdk_runtime.ml' },
+  ocaml: { none: 'fetch_no_transport', fetcher: 'ocaml/sdk_fetcher.ml' },
 }
 
 
@@ -409,6 +409,342 @@ describe('redirects', () => {
         assert.deepEqual(seen, [{ method: 'PUT', redirect: undefined }])
       })
     }
+  })
+})
+
+
+// A file transfer (a fetch definition carrying `transfer`) is held to its
+// own rule: an upload never leaves its origin, a download leaves it bare of
+// credentials and never for http, and a Location on another origin is a
+// secret from the moment it is read. The second origin records what arrives.
+describe('the ts and js transports: a file transfer and other origins', () => {
+  const SECRET = 'TRANSFER-SECRET-k4j8h2'
+  const CAPABILITY = 'CAPSIG-p9o8i7u6y5'
+  let api: Http.Server
+  let other: Http.Server
+  let apibase = ''
+  let otherbase = ''
+  const arrived: { where: string, method: string, url: string, headers: any, body: string }[] = []
+  const tally = { refused: 0, followed: 0, leaked: 0 }
+
+  function record(where: string) {
+    return (req: Http.IncomingMessage, res: Http.ServerResponse) => {
+      let body = ''
+      req.on('data', (chunk) => { body += chunk })
+      req.on('end', () => {
+        const url = String(req.url)
+        arrived.push({ where, method: String(req.method), url, headers: req.headers, body })
+        const out: Record<string, [number, string]> = {
+          '/dl-out': [302, otherbase + '/file?sig=' + CAPABILITY + '&x=1'],
+          '/dl-in': [302, '/file'],
+          '/up-out': [307, otherbase + '/up'],
+          '/up-in': [307, '/up-landed'],
+          '/see-other': [303, otherbase + '/file'],
+        }
+        const hop = 'api' === where ? out[url.split('?')[0]] : undefined
+        res.writeHead(hop ? hop[0] : 200, {
+          ...(hop ? { location: hop[1] } : {}), connection: 'close',
+          'content-type': url.startsWith('/file') ? 'audio/wav' : 'application/json',
+        })
+        res.end(hop ? '' : url.startsWith('/file') ? 'BYTES' : '{"id":"e1"}')
+      })
+    }
+  }
+
+  before(async () => {
+    api = Http.createServer(record('api'))
+    other = Http.createServer(record('other'))
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', () => resolve()))
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', () => resolve()))
+    apibase = 'http://127.0.0.1:' + (api.address() as any).port
+    otherbase = 'http://localhost:' + (other.address() as any).port
+  })
+
+  after(() => {
+    console.log('binary: origins refused ' + tally.refused + ' redirect(s), followed ' +
+      tally.followed + ', leaked ' + tally.leaked + ' credential(s)')
+    api.close()
+    other.close()
+  })
+
+  function transferCtx(lang: string, binary: any = {}) {
+    const cleanmod = sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'CleanUtility.' + lang), {
+      '../types': {},
+      '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+      './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
+    })
+    const ctx: any = liveCtx()
+    ctx.options = { feature: { binary } }
+    ctx.cleancfg = cleanmod.makeCleanConfig(CLEAN_DEFAULTS)
+    Object.assign(ctx.utility, cleanmod)
+    cleanmod.cleanAdd(ctx, SECRET)
+    return ctx
+  }
+
+  function creds() {
+    return { authorization: 'Bearer ' + SECRET, 'x-api-key': SECRET, 'x-tenant': 'acme' }
+  }
+
+  // What reached the other origin carries no credential.
+  function bare() {
+    for (const a of arrived.filter((a) => 'other' === a.where)) {
+      const text = JSON.stringify(a.headers) + a.body
+      if (text.includes(SECRET)) tally.leaked++
+      assert.ok(!text.includes(SECRET), 'a credential reached another origin')
+    }
+  }
+
+  const FETCHERS: Record<string, () => any> = {
+    ts: () => loadTemplate('ts/src/utility/FetcherUtility.ts').fetcher,
+    js: () => require(Path.join(TM, 'js', 'src', 'utility', 'FetcherUtility.js')).fetcher,
+  }
+
+  const DOWNLOAD = { slot: 'audio', direction: 'read' }
+  const UPLOAD = { slot: 'audio', direction: 'write' }
+
+  function stream(text: string) {
+    return new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close() } })
+  }
+
+  for (const [target, load] of Object.entries(FETCHERS)) {
+    test(target + ': a download follows to another origin bare, and its Location is a secret', async () => {
+      arrived.length = 0
+      const ctx = transferCtx(target)
+      const res = await load()(ctx, apibase + '/dl-out',
+        { method: 'GET', headers: creds(), transfer: DOWNLOAD })
+      assert.equal(res.status, 200)
+      assert.equal(await res.text(), 'BYTES')
+      assert.deepEqual(arrived.map((a) => a.where + ' ' + a.url.split('?')[0]), ['api /dl-out', 'other /file'])
+      assert.equal(arrived[1].headers['x-tenant'], 'acme')
+      bare()
+      tally.followed++
+      const cleaned = JSON.stringify(ctx.utility.clean(ctx, {
+        message: 'went to ' + otherbase + '/file?sig=' + CAPABILITY + '&x=1', query: 'sig=' + CAPABILITY,
+      }))
+      assert.ok(!cleaned.includes(CAPABILITY), cleaned)
+    })
+
+    test(target + ': a record request keeps today\'s rule, and registers nothing', async () => {
+      arrived.length = 0
+      const ctx = transferCtx(target)
+      const res = await load()(ctx, apibase + '/dl-out', { method: 'GET', headers: creds() })
+      assert.equal(res.status, 200)
+      bare()
+      assert.ok(JSON.stringify(ctx.utility.clean(ctx, { m: CAPABILITY })).includes(CAPABILITY))
+      const put = await load()(ctx, apibase + '/up-out',
+        { method: 'PUT', headers: creds(), body: 'BODY' })
+      assert.equal(put.status, 307)
+    })
+
+    test(target + ': an upload never follows a redirect to another origin', async () => {
+      for (const def of [{ body: 'BODY', transfer: UPLOAD }, { body: stream('BODY'), duplex: 'half',
+        transfer: UPLOAD }, { body: 'BODY', transfer: DOWNLOAD }]) {
+        arrived.length = 0
+        const res = await load()(transferCtx(target), apibase + '/up-out',
+          { method: 'PUT', headers: creds(), ...def })
+        assert.equal(res.code, 'binary_redirect_refused', String(res.message))
+        assert.match(res.message, /an upload never follows a redirect to another origin/)
+        assert.deepEqual(arrived.map((a) => a.where), ['api'])
+        tally.refused++
+      }
+    })
+
+    test(target + ': an upload may reach a host the hosts option names, bare', async () => {
+      arrived.length = 0
+      const res = await load()(transferCtx(target, { hosts: ['localhost'] }), apibase + '/up-out',
+        { method: 'PUT', headers: creds(), body: 'BODY', transfer: UPLOAD })
+      assert.equal(res.status, 200)
+      assert.deepEqual(arrived.map((a) => a.where + ' ' + a.method + ' ' + a.body),
+        ['api PUT BODY', 'other PUT BODY'])
+      bare()
+      tally.followed++
+    })
+
+    test(target + ': on its own origin a stream is sent again only from its reopen', async () => {
+      arrived.length = 0
+      const spent = await load()(transferCtx(target), apibase + '/up-in',
+        { method: 'PUT', headers: creds(), body: stream('ONCE'), duplex: 'half', transfer: UPLOAD })
+      assert.equal(spent.code, 'binary_redirect_refused')
+      assert.match(spent.message, /cannot be sent again/)
+      assert.equal(arrived.length, 1)
+      tally.refused++
+
+      arrived.length = 0
+      let opened = 0
+      const res = await load()(transferCtx(target), apibase + '/up-in', {
+        method: 'PUT', headers: creds(), body: stream('AGAIN'), duplex: 'half', transfer: UPLOAD,
+        reopen: () => { opened++; return stream('AGAIN') },
+      })
+      assert.equal(res.status, 200)
+      assert.equal(opened, 1)
+      assert.deepEqual(arrived.map((a) => a.method + ' ' + a.url + ' ' + a.body),
+        ['PUT /up-in AGAIN', 'PUT /up-landed AGAIN'])
+      assert.ok(null != arrived[1].headers['x-api-key'], 'the same origin lost its credential')
+      tally.followed++
+    })
+
+    test(target + ': a hosts list narrows where a download may go', async () => {
+      arrived.length = 0
+      const res = await load()(transferCtx(target, { hosts: ['cdn.example.com'] }), apibase + '/dl-out',
+        { method: 'GET', headers: creds(), transfer: DOWNLOAD })
+      assert.equal(res.code, 'binary_redirect_refused')
+      assert.ok(!res.message.includes(CAPABILITY))
+      assert.deepEqual(arrived.map((a) => a.where), ['api'])
+      tally.refused++
+    })
+
+    test(target + ': a hop never leaves https for http, nor for another origin over http', () => {
+      const mod = 'ts' === target ? loadTemplate('ts/src/utility/TransferUtility.ts') :
+        require(Path.join(TM, 'js', 'src', 'utility', 'TransferUtility.js'))
+      const ctx = transferCtx(target)
+      const hop = (from: string, to: string, def: any = {}, binary?: any) =>
+        mod.hopRefusal(binary ? transferCtx(target, binary) : ctx, DOWNLOAD, def, new URL(from), new URL(to))
+      assert.equal(hop('https://api.example/a', 'https://cdn.example/f?sig=1'), undefined)
+      assert.equal(hop('https://api.example/a', 'https://api.example/b'), undefined)
+      assert.match(hop('https://api.example/a', 'http://cdn.example/f'), /leaves https/)
+      assert.match(hop('https://api.example/a', 'http://api.example/f'), /leaves https/)
+      assert.match(hop('https://127.0.0.1/a', 'http://localhost/f'), /leaves https/)
+      assert.match(hop('http://api.example/a', 'http://cdn.example/f'), /only over https/)
+      assert.match(hop('http://127.0.0.1:1/a', 'ftp://127.0.0.1/f'), /leaves http and https/)
+      assert.equal(hop('http://127.0.0.1:1/a', 'http://localhost:2/f'), undefined)
+      assert.equal(hop('http://api.example/a', 'http://cdn.example/f', {}, { hosts: ['cdn.example'] }),
+        undefined)
+      assert.match(hop('https://api.example/a', 'http://cdn.example/f', {}, { hosts: ['cdn.example'] }),
+        /leaves https/)
+      assert.match(hop('https://api.example/a', 'https://cdn.example/f', { body: 'x' }), /upload/)
+      tally.refused += 7
+    })
+  }
+})
+
+
+// Connect and idle limits replace a deadline on the whole exchange, on a file
+// transfer only: one listener never answers, one stalls after its headers, one
+// mid-body, one never reads an upload, and one trickles but keeps moving.
+describe('the ts and js transports: a file transfer is bounded by connect and idle time', () => {
+  let server: Http.Server
+  let base = ''
+
+  // The whole trickle outlasts the idle limit, and the limit is far above
+  // the gap between bytes, so a slow runner cannot stretch a gap past it.
+  const TRICKLE_GAP = 250
+  const TRICKLE_IDLE = 1500
+
+  before(async () => {
+    server = Http.createServer((req, res) => {
+      const url = String(req.url)
+      if ('/silent' === url) {
+        return
+      }
+      if ('/stall-upload' === url) {
+        req.pause()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'audio/wav' })
+      if ('/stall-headers' === url) {
+        res.flushHeaders()
+        return
+      }
+      if ('/stall-body' === url) {
+        res.write('abc')
+        return
+      }
+      if ('/trickle' === url) {
+        let n = 0
+        const timer = setInterval(() => {
+          res.write('x')
+          if (8 <= ++n) {
+            clearInterval(timer)
+            res.end()
+          }
+        }, TRICKLE_GAP)
+        return
+      }
+      res.end('done')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    base = 'http://127.0.0.1:' + (server.address() as any).port
+  })
+
+  after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+
+  function limitCtx(binary: any) {
+    const ctx: any = liveCtx()
+    ctx.options = { feature: { binary } }
+    return ctx
+  }
+
+  const FETCHERS: Record<string, () => any> = {
+    ts: () => loadTemplate('ts/src/utility/FetcherUtility.ts').fetcher,
+    js: () => require(Path.join(TM, 'js', 'src', 'utility', 'FetcherUtility.js')).fetcher,
+  }
+
+  const READ = { slot: 'audio', direction: 'read' }
+
+  async function drain(res: any): Promise<string> {
+    let out = ''
+    for await (const chunk of res.body) out += Buffer.from(chunk).toString()
+    return out
+  }
+
+  for (const [target, load] of Object.entries(FETCHERS)) {
+    test(target + ': nothing moving before the connect limit fails as connect', async () => {
+      const res = await load()(limitCtx({ connect: 60, idle: 5000 }), base + '/silent',
+        { method: 'GET', headers: {}, transfer: READ })
+      assert.equal(res.code, 'timeout')
+      assert.deepEqual(res.timeout, { kind: 'connect', ms: 60 })
+    })
+
+    for (const path of ['/stall-headers', '/stall-body']) {
+      test(target + ': a response body that stalls (' + path + ') fails as idle', async () => {
+        const res = await load()(limitCtx({ connect: 5000, idle: 60 }), base + path,
+          { method: 'GET', headers: {}, transfer: READ })
+        assert.equal(res.status, 200)
+        await assert.rejects(drain(res), (err: any) =>
+          'timeout' === err.code && 'idle' === err.timeout.kind && 60 === err.timeout.ms)
+      })
+    }
+
+    test(target + ': a request body the server stops reading fails as idle', async () => {
+      const chunk = new Uint8Array(65536)
+      const endless = new ReadableStream({ pull(c) { c.enqueue(chunk) } })
+      const res = await load()(limitCtx({ connect: 5000, idle: 100 }), base + '/stall-upload',
+        { method: 'PUT', headers: {}, body: endless, duplex: 'half', transfer: READ })
+      assert.equal(res.code, 'timeout')
+      assert.equal(res.timeout.kind, 'idle')
+    })
+
+    test(target + ': a transfer that keeps moving outlasts its idle limit', async () => {
+      const res = await load()(limitCtx({ connect: 5000, idle: TRICKLE_IDLE }), base + '/trickle',
+        { method: 'GET', headers: {}, transfer: READ })
+      assert.equal(await drain(res), 'xxxxxxxx')
+    })
+
+    test(target + ': a record request is held to no file limit', async () => {
+      const res = await load()(limitCtx({ connect: 1, idle: 1 }), base + '/trickle',
+        { method: 'GET', headers: {} })
+      assert.equal(await drain(res), 'xxxxxxxx')
+    })
+  }
+
+  test('ts: the timeout feature applies no whole-exchange deadline to a transfer', async () => {
+    const Timeout = loadFeature('timeout')
+    const fetcher = loadTemplate('ts/src/utility/FetcherUtility.ts').fetcher
+    const ctx = limitCtx({ connect: 5000, idle: TRICKLE_IDLE })
+    ctx.utility.fetcher = fetcher
+    new Timeout().init(ctx, { active: true, ms: 50 })
+    const res = await ctx.utility.fetcher(ctx, base + '/trickle',
+      { method: 'GET', headers: {}, transfer: READ })
+    assert.equal(await drain(res), 'xxxxxxxx')
+    const stalled = await ctx.utility.fetcher(ctx, base + '/stall-body',
+      { method: 'GET', headers: {}, transfer: READ })
+    await assert.rejects(drain(stalled), (err: any) => 'idle' === err.timeout?.kind)
+    const record = await ctx.utility.fetcher(ctx, base + '/silent', { method: 'GET', headers: {} })
+    assert.equal(record.code, 'timeout')
+    assert.equal(record.timeout, undefined)
   })
 })
 

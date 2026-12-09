@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (swift/Sources/VoxgigStruct/Path.swift)
-// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/struct 0.3.0 (swift/Sources/VoxgigStruct/Path.swift)
+// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // getpath / setpath — descend / set along a dotted path. getpath
 // supports the canonical injection extensions: `$KEY` substitution,

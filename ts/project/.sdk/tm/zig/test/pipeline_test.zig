@@ -658,3 +658,295 @@ test "pipeline make_point: an allow list entry may name an action" {
     try testing.expectEqualStrings("plain", akPoint("load", r, points));
     try testing.expectEqualStrings("point_op_allow", akPoint("list", r, points));
 }
+
+// ---- construction: a client built with no credential --------------------
+
+// A base of its own, so the client takes the first scheme, not a server's.
+const KEYLESS_BASE = "https://keyless.example.test";
+
+// Records each request, [url, fetchdef], and answers 200.
+const KeylessFetch = struct {
+    calls: std.ArrayList(Value),
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *KeylessFetch = @ptrCast(@alignCast(p));
+        self.calls.append(h.A(), arg) catch {};
+        return fh.fh_response(200, h.omap(), h.jo(&.{.{ "content-type", h.vstr("application/json") }}));
+    }
+};
+
+// A value that begins with the word basic or bearer, in any case.
+fn keylessPrefixed(value: []const u8) bool {
+    for ([_][]const u8{ "basic", "bearer" }) |word| {
+        if (value.len < word.len or !std.ascii.eqlIgnoreCase(value[0..word.len], word)) continue;
+        if (value.len == word.len) return true;
+        const next = value[word.len];
+        if (!(std.ascii.isAlphanumeric(next) or next == '_')) return true;
+    }
+    return false;
+}
+
+fn keylessQueryHas(url: []const u8, name: []const u8) bool {
+    const q = std.mem.indexOfScalar(u8, url, '?') orelse return false;
+    var it = std.mem.splitScalar(u8, url[q + 1 ..], '&');
+    while (it.next()) |pair| {
+        const key = pair[0 .. std.mem.indexOfScalar(u8, pair, '=') orelse pair.len];
+        if (std.mem.eql(u8, key, name)) return true;
+    }
+    return false;
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+test "construction keyless" {
+    const config = sdk.make_config();
+    const options = h.getp(config, "options");
+    const schemes = h.getp(config, "schemes");
+    const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
+    const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
+    const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
+    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+        std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
+        return error.SkipZigTest;
+    }
+    for ([_][]const u8{ "apikey", "secret" }) |name| {
+        const set: []const u8 = h.get_str(options, name) orelse "";
+        if (set.len > 0) {
+            std.debug.print("keyless: skipped, this SDK's config sets a credential\n", .{});
+            return error.SkipZigTest;
+        }
+    }
+
+    const rec = h.A().create(KeylessFetch) catch unreachable;
+    rec.* = .{ .calls = .empty };
+    const opts = h.jo(&.{
+        .{ "base", h.vstr(KEYLESS_BASE) },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), KeylessFetch.call) }}) },
+    });
+
+    const listed: []const Value = if (credential == .array) credential.array.data.items else &.{};
+    if (listed.len > 0) {
+        switch (sdk.SDK.new(opts)) {
+            .ok => return error.KeylessClientCreated,
+            .err => |e| {
+                try testing.expectEqualStrings("auth_required", e.code);
+                var line: std.ArrayList(u8) = .empty;
+                try line.appendSlice(h.A(), "keyless: refused without ");
+                for (listed, 0..) |name, i| {
+                    const text: []const u8 = if (name == .string) name.string else "";
+                    try testing.expect(std.mem.indexOf(u8, e.msg, text) != null);
+                    if (i > 0) try line.appendSlice(h.A(), ", ");
+                    try line.appendSlice(h.A(), text);
+                }
+                try testing.expect(std.mem.indexOf(u8, e.msg, ".auth = null") != null);
+                try testing.expectEqual(@as(usize, 0), rec.calls.items.len);
+                std.debug.print("{s}\n", .{line.items});
+            },
+        }
+        return;
+    }
+
+    const client = switch (sdk.SDK.new(opts)) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("a client built without a credential was refused: {s}\n", .{e.msg});
+            return error.KeylessClientRefused;
+        },
+    };
+    const res = client.direct(h.jo(&.{ .{ "path", h.vstr("/keyless") }, .{ "method", h.vstr("GET") } }));
+    try testing.expect(h.veq(h.getp(res, "ok"), h.vbool(true)));
+    try testing.expectEqual(@as(usize, 1), rec.calls.items.len);
+
+    const url: []const u8 = switch (h.get_elem(rec.calls.items[0], h.vnum(0), h.vnull())) {
+        .string => |s| s,
+        else => "",
+    };
+    const headers = h.getp(h.get_elem(rec.calls.items[0], h.vnum(1), h.vnull()), "headers");
+    const name: []const u8 = h.get_str(auth, "name") orelse "";
+    const where_in: []const u8 = h.get_str(auth, "in") orelse "";
+    const where: []const u8 = if (where_in.len == 0) "header" else where_in;
+    if (headers == .object) {
+        var it = headers.object.iterator();
+        while (it.next()) |kv| {
+            const header = kv.key_ptr.*;
+            const credential_header = std.ascii.eqlIgnoreCase(header, "authorization") or
+                std.ascii.eqlIgnoreCase(header, "cookie") or
+                (std.mem.eql(u8, where, "header") and name.len > 0 and std.ascii.eqlIgnoreCase(header, name));
+            if (credential_header) std.debug.print("keyless: the header {s} was sent\n", .{header});
+            try testing.expect(!credential_header);
+            const value: []const u8 = switch (kv.value_ptr.*) {
+                .string => |s| s,
+                else => "",
+            };
+            try testing.expect(!keylessPrefixed(value));
+        }
+    }
+    if (std.mem.eql(u8, where, "query") and name.len > 0) {
+        try testing.expect(!keylessQueryHas(url, name));
+    }
+    std.debug.print("keyless: sent 1 request, no credential\n", .{});
+}
+
+// Answers every request 401, with a JSON body of {}, and keeps the headers
+// it was given last.
+const Keyless401Fetch = struct {
+    given: Value,
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *Keyless401Fetch = @ptrCast(@alignCast(p));
+        self.given = h.getp(h.get_elem(arg, h.vnum(1), h.vnull()), "headers");
+        const res = fh.fh_response(401, h.omap(), h.jo(&.{.{ "content-type", h.vstr("application/json") }}));
+        h.setp(res, "statusText", h.vstr("Unauthorized"));
+        return res;
+    }
+};
+
+// The error message a client built with the extra options gets, its request
+// answered 401 through the steps an operation takes from its point to its
+// response.
+fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
+    const opts = h.jo(&.{
+        .{ "base", h.vstr(KEYLESS_BASE) },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), Keyless401Fetch.call) }}) },
+    });
+    for (extra) |pair| h.setp(opts, pair[0], pair[1]);
+    const client = switch (sdk.SDK.new(opts)) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("a client for the 401 was refused: {s}\n", .{e.msg});
+            return error.KeylessClientRefused;
+        },
+    };
+    const utility = client.get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .opname = "list",
+        .point = h.jo(&.{
+            .{ "parts", h.olist() },
+            .{ "args", h.jo(&.{.{ "params", h.olist() }}) },
+            .{ "params", h.olist() },
+            .{ "alias", h.omap() },
+            .{ "transform", h.omap() },
+        }),
+    }, client.get_root_ctx());
+    _ = try utility.make_spec(ctx);
+    _ = try utility.make_request(ctx);
+    _ = try utility.make_response(ctx);
+    const res = ctx.result orelse return error.KeylessNoResult;
+    const e = res.err orelse return error.KeylessNoError;
+    try testing.expectEqualStrings("request_status", e.code);
+    try testing.expectEqual(@as(i64, 401), res.status);
+    return e.msg;
+}
+
+// The keyless client's request answered 401, through the steps an operation
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
+test "construction keyless 401" {
+    const config = sdk.make_config();
+    const options = h.getp(config, "options");
+    const schemes = h.getp(config, "schemes");
+    const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
+    const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
+    const listed = if (h.getp(scheme, "needs") == .array) h.getp(scheme, "needs") else h.getp(config, "needs");
+    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+        std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
+        return error.SkipZigTest;
+    }
+    for ([_][]const u8{ "apikey", "secret" }) |name| {
+        const set: []const u8 = h.get_str(options, name) orelse "";
+        if (set.len > 0) {
+            std.debug.print("keyless: skipped, this SDK's config sets a credential\n", .{});
+            return error.SkipZigTest;
+        }
+    }
+
+    const needs: []const Value = if (listed == .array) listed.array.data.items else &.{};
+    const ncred: usize = if (credential == .array) credential.array.data.items.len else 0;
+    var joined: std.ArrayList(u8) = .empty;
+    for (needs, 0..) |name, i| {
+        if (i > 0) try joined.appendSlice(h.A(), " and ");
+        try joined.appendSlice(h.A(), if (name == .string) name.string else "");
+    }
+    const bare = "request: 401: Unauthorized";
+    const rec = h.A().create(Keyless401Fetch) catch unreachable;
+    rec.* = .{ .given = h.vnull() };
+
+    if (ncred == 0) {
+        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined.items, if (needs.len > 1) "options are" else "option is" });
+        try testing.expectEqualStrings(want, try keylessAnswer(rec, &.{}));
+        std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined.items});
+        if (needs.len > 1) {
+            // Only the options the client has not set are named.
+            var others: std.ArrayList(u8) = .empty;
+            var only: std.ArrayList(h.Pair) = .empty;
+            for (needs[1..], 0..) |name, i| {
+                if (i > 0) try others.appendSlice(h.A(), " and ");
+                try others.appendSlice(h.A(), if (name == .string) name.string else "");
+                try only.append(h.A(), .{ if (name == .string) name.string else "", h.vstr("k1") });
+            }
+            const first: []const u8 = if (needs[0] == .string) needs[0].string else "";
+            const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, first });
+            try testing.expectEqualStrings(one, try keylessAnswer(rec, only.items));
+            std.debug.print("keyless: 401 with {s} set names {s}\n", .{ others.items, first });
+        }
+    }
+    if (needs.len > 0) {
+        try testing.expectEqualStrings(bare ++ ": auth is switched off for this client", try keylessAnswer(rec, &.{.{ "auth", h.vnull() }}));
+        std.debug.print("keyless: 401 with auth off says so\n", .{});
+    }
+    var keyed_opts: std.ArrayList(h.Pair) = .empty;
+    if (needs.len == 0) try keyed_opts.append(h.A(), .{ "apikey", h.vstr("k1") });
+    for (needs) |name| try keyed_opts.append(h.A(), .{ if (name == .string) name.string else "", h.vstr("k1") });
+    const keyed = try keylessAnswer(rec, keyed_opts.items);
+    try testing.expectEqualStrings(bare, keyed);
+    std.debug.print("keyless: 401 with a credential reads {s}\n", .{keyed});
+    if (ncred > 0) return;
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal names no option.
+    const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
+    // The config omits the name where it is the default.
+    const declared: []const u8 = h.get_str(auth, "name") orelse "";
+    const name: []const u8 = if (declared.len == 0 and needs.len > 0) "authorization" else declared;
+    const where_in: []const u8 = h.get_str(auth, "in") orelse "";
+    if (!(where_in.len == 0 or std.mem.eql(u8, where_in, "header")) or name.len == 0) {
+        std.debug.print("keyless: 401 with the caller's own header: none, the scheme places no header\n", .{});
+        return;
+    }
+    const own = try std.ascii.allocLowerString(h.A(), name);
+    own[0] = std.ascii.toUpper(own[0]);
+    var sent: usize = 0;
+    var read: usize = 0;
+    var removed: usize = 0;
+    for ([_]bool{ false, true }) |off| {
+        var extra: std.ArrayList(h.Pair) = .empty;
+        try extra.append(h.A(), .{ "headers", h.jo(&.{.{ own, h.vstr("OWN01") }}) });
+        if (off) try extra.append(h.A(), .{ "auth", h.vnull() });
+        const said = try keylessAnswer(rec, extra.items);
+        if (keylessWent(rec.given, name)) {
+            sent += 1;
+            if (!std.mem.eql(u8, bare, said)) std.debug.print("{s} went out, yet the refusal reads: {s}\n", .{ own, said });
+            try testing.expectEqualStrings(bare, said);
+            read += 1;
+        } else {
+            removed += 1;
+            try testing.expect(needs.len == 0 or std.mem.startsWith(u8, said, bare ++ ": "));
+        }
+    }
+    const tail: []const u8 = if (removed > 0) try std.fmt.allocPrint(h.A(), ", removed {d}", .{removed}) else "";
+    std.debug.print("keyless: 401 with the caller's own header: sent {d}, bare {d}{s}\n", .{ sent, read, tail });
+}
+
+// Whether the headers carry OWN01 under the name, in any case.
+fn keylessWent(headers: Value, name: []const u8) bool {
+    if (headers != .object) return false;
+    var it = headers.object.iterator();
+    while (it.next()) |kv| {
+        const value: []const u8 = switch (kv.value_ptr.*) {
+            .string => |s| s,
+            else => "",
+        };
+        if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name) and std.mem.eql(u8, value, "OWN01")) return true;
+    }
+    return false;
+}

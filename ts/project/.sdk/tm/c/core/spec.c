@@ -89,7 +89,8 @@ voxgig_value* spec_to_value(Spec* s) {
   setp(out, "headers", v_share(s->headers));
   setp(out, "step", v_str(s->step));
   setp(out, "alias", v_share(s->alias));
-  if (!v_is_noval(s->body)) setp(out, "body", v_share(s->body));
+  if (NULL != s->plan) setp(out, "body", body_plan_describe(s->plan));
+  else if (!v_is_noval(s->body)) setp(out, "body", v_share(s->body));
   if (s->url[0] != '\0') setp(out, "url", v_str(s->url));
   return out;
 }

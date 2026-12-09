@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, javaMap, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { scalaVarName, scalaPackage, scalaListMatch, scalaLit } from './utility_scala'
+import { fileLang } from './fileexample_scala'
 
 
 // Type names come from the shared canonToType 'scala' column (single source of truth).
@@ -323,6 +324,7 @@ ${updateLines}), null)
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'an `Array[Byte]`, a `String` or an `InputStream`',
               once: 'an `InputStream`',
               source: 'a source made by `BinarySource.bytes(data, name, mediaType)`',
@@ -332,6 +334,8 @@ ${updateLines}), null)
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

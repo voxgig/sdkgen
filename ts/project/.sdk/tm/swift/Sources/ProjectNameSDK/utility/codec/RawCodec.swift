@@ -2,20 +2,6 @@
 
 import Foundation
 
-private let rawMaxBuffer: Int64 = 16777216
-
-func maxBuffer(_ ctx: Context) -> Int64 {
-  for val in [gp(ctx.options, "maxBuffer"), gp(SdkSchema.optspec, "maxBuffer")] {
-    if let n = val.asInt, 0 <= n {
-      return n
-    }
-    if let d = val.asDouble, d.isFinite, 0 <= d {
-      return Int64(d)
-    }
-  }
-  return rawMaxBuffer
-}
-
 private func rawTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declared: Int64?)
   -> ProjectNameError
 {
@@ -23,17 +9,58 @@ private func rawTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declare
   return ctx.makeError(code, "response: body \(what) maxBuffer (\(max) bytes)")
 }
 
-// The whole body, refused past the bound: by its declared length, then by
-// its count. URLSession hands over a body already read, so the default
-// transport holds it once before the bound applies; a supplied fetch that
-// answers with the declared length alone is refused before its body is read.
-func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String) throws -> Data {
-  let length = Response.headerValue(response?.headers ?? .noval, "content-length")
-    .trimmingCharacters(in: .whitespaces)
-  if !length.isEmpty, length.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }),
-    let declared = Int64(length), max < declared
-  {
+// The whole body, refused past the bound: by its declared length before a
+// byte is read, else by the count as it arrives. A file's is also held to the
+// length it declares, and a read that fails is a truncated transfer.
+func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String, _ file: Bool = false)
+  throws -> Data
+{
+  var declared: Int64? = nil
+  switch headerInteger(response?.headers ?? .noval, "content-length") {
+  case .value(let n):
+    declared = n
+  case .unfit:
+    response?.cancel?()
+    throw file ? ctx.makeError("binary_too_large", "response: body declares a length that does not " +
+      "fit a safe integer") : rawTooLarge(ctx, code, max, nil)
+  case .undeclared:
+    break
+  }
+  if let declared = declared, max < declared {
+    response?.cancel?()
     throw rawTooLarge(ctx, code, max, declared)
+  }
+  let length = file ? declared : nil
+
+  if let reader = response?.stream {
+    var all = Data()
+    do {
+      while true {
+        let chunk: Data?
+        do {
+          chunk = try reader()
+        } catch {
+          throw file ? bodyFailure(ctx, error, Int64(all.count), length) : error
+        }
+        guard let got = chunk else {
+          break
+        }
+        all.append(got)
+        if let failed = lengthFailure(ctx, Int64(all.count), length, false) {
+          throw failed
+        }
+        if max < Int64(all.count) {
+          throw rawTooLarge(ctx, code, max, nil)
+        }
+      }
+    } catch {
+      response?.cancel?()
+      throw error
+    }
+    if let failed = lengthFailure(ctx, Int64(all.count), length, true) {
+      throw failed
+    }
+    return all
   }
 
   let body = response?.body ?? .noval
@@ -50,6 +77,9 @@ func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: St
   if max < Int64(bytes.count) {
     throw rawTooLarge(ctx, code, max, nil)
   }
+  if let failed = lengthFailure(ctx, Int64(bytes.count), length, true) {
+    throw failed
+  }
   return bytes
 }
 
@@ -62,9 +92,25 @@ func readRawUtil(_ ctx: Context) throws {
 
   if gpath(ctx.point, "response", "binary").asBool == true {
     result.body = .noval
-    if let transfer = transfer, transfer.entries["direction"]?.asString == "read" {
-      let bytes = try readBounded(ctx, ctx.response, max, "binary_too_large")
+    if let receive = transfer?.entries["receive"]?.asNative as? ((Context, Response) throws -> Void),
+      let response = ctx.response
+    {
+      try receive(ctx, response)
+    } else if let transfer = transfer, transfer.entries["direction"]?.asString == "read",
+      let response = ctx.response
+    {
+      // The feature's rules for a file, by the feature's own functions.
+      do {
+        try fileStatus(ctx, response, false)
+        _ = try answeredFile(ctx, response.headers, true)
+      } catch {
+        response.cancel?()
+        throw error
+      }
+      let bytes = try readBounded(ctx, response, max, "binary_too_large", true)
       transfer.entries["bytes"] = .nat(bytes)
+    } else {
+      ctx.response?.cancel?()
     }
     return
   }

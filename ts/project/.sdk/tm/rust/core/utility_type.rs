@@ -7,7 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::response::Response;
 use crate::core::result::SdkResult;
 use crate::core::spec::Spec;
-use crate::core::types::{FeatureRef, FetcherFn};
+use crate::core::types::{FeatureRef, FetcherFn, ParamDef};
 use crate::utility as u;
 use crate::utility::voxgigstruct::Value;
 
@@ -152,7 +152,7 @@ impl Utility {
         u::make_url::make_url_util(ctx)
     }
 
-    pub fn param(&self, ctx: &Rc<Context>, paramdef: &Value) -> Value {
+    pub fn param(&self, ctx: &Rc<Context>, paramdef: &ParamDef) -> Value {
         u::param::param_util(ctx, paramdef)
     }
 

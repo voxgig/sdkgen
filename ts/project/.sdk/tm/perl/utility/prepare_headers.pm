@@ -17,6 +17,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{prepare_headers} = sub {
   my ($ctx) = @_;
   my $options = $ctx->{client}->options_map;
@@ -59,6 +60,7 @@ $REGISTRY{prepare_headers} = sub {
 
 # The caller's cookie pieces with the named cookies removed: a cookie is one
 # ;-delimited piece, whatever its value holds.
+# (Str $header, ArrayRef[Str] $names) -> ArrayRef[Str]
 sub cookie_keep {
   my ($header, $names) = @_;
   my @kept;
@@ -73,6 +75,7 @@ sub cookie_keep {
 
 # The form style of a cookie parameter: a list repeats the name, a map sends
 # its own keys, and every value is percent-encoded.
+# (Str $wire, Any $val) -> Str
 sub cookie_pair {
   my ($wire, $val) = @_;
   my $esc = sub { Voxgig::Struct::escurl(Voxgig::Struct::stringify($_[0])) };

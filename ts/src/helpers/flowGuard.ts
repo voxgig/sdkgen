@@ -3,7 +3,7 @@
 
 import { KIT } from '@voxgig/apidef'
 
-import { opReachable } from './opShape'
+import { opReachable, opReachableAt } from './opShape'
 
 
 type Unreachable = { flow: string, step: number, op: string }
@@ -76,7 +76,11 @@ function guardFlowSteps(model: any, log?: any, dropped?: Set<string>): Unreachab
       ]
 
       const op = ent.op?.[step.o]
-      if (null == op || !opReachable(op, given)) {
+      const files: any[] = Array.isArray(step.f) ? step.f : []
+      const reached = null != op && (0 < files.length ?
+        files.every((file: any) => opReachableAt(op, given, String(file?.action ?? ''))) :
+        opReachable(op, given))
+      if (!reached) {
         step.a = false
         step.unreachable = true
         if ('remove' === step.o && null != step.i?.ref) unremoved.add(step.i.ref)

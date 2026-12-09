@@ -13,6 +13,8 @@ type OptionDocRow = {
   type: string
   value?: any
   desc: string
+  // The desc in a project that requires the credential, '' where it is the same.
+  required: string
   credential: boolean
 }
 
@@ -117,6 +119,7 @@ function optionDocRows(model: any): OptionDocRow[] {
           type: optionType(spec[key]),
           value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
           desc: 'string' === typeof doc.desc ? doc.desc : '',
+          required: 'string' === typeof doc.required ? doc.required : '',
           credential,
         })
       }
@@ -154,8 +157,26 @@ function optionDocTexts(kit: any, rows: OptionDocRow[]): DocText[] {
     if ('' !== row.desc) {
       add(row, 'desc', row.desc)
     }
+    if ('' !== row.required) {
+      add(row, 'required', row.required)
+    }
   }
   return texts
+}
+
+
+// Once the auth facts are known, a row's escaped `required` text replaces its desc.
+function chooseOptionDescs(kit: any, rows: OptionDocRow[]): void {
+  const required = true === kit.fact?.auth?.required
+  for (const row of rows) {
+    const doc = kit.fact?.optdoc?.[row.name]
+    if (isMap(doc) && undefined !== doc.required) {
+      if (required) {
+        doc.desc = doc.required
+      }
+      delete doc.required
+    }
+  }
 }
 
 
@@ -164,6 +185,7 @@ export type {
 }
 
 export {
+  chooseOptionDescs,
   optionDocRows,
   optionDocFacts,
   optionDocTexts,

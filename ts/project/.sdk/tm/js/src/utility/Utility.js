@@ -74,7 +74,9 @@ class Utility {
   transformResponse = transformResponse
 
   // The body codecs this SDK was generated with; see codec/index.
+  /** @type {Record<string, any>} */
   codec = CODEC
+  /** @type {(ctx: any) => string} */
   multipartBoundary = CODEC.multipartBoundary
 
   struct = new StructUtility()

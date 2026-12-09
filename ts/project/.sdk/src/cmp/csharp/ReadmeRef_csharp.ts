@@ -1,29 +1,17 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { csVarName, csListMatch, csStringLiteral } from './utility_csharp'
+import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
+import { fileLang } from './fileexample_csharp'
 
 
 // Type names come from the shared canonToType 'csharp' column (single source of truth).
-
-// A type-correct C# literal for a field's canonical type.
-function csLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'null'
-  if ('INTEGER' === k) return '1L'
-  if ('NUMBER' === k) return '1.0'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return 'new List<object?>()'
-  if ('OBJECT' === k) return 'new Dictionary<string, object?>()'
-  return csStringLiteral(placeholder)
-}
-
 
 const LIST_ALL = ' The match is optional — call `List(null)` to list all records.'
 
@@ -339,12 +327,15 @@ ${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Field
               values: 'a `byte[]`, a `string` or a `Stream`',
               once: 'a `Stream`',
               source: 'a source made by `BinarySource.Bytes(data, name, type)`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

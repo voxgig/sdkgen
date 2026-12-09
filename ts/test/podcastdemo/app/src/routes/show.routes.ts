@@ -71,9 +71,10 @@ export default function showRoutes(ctx: AppContext) {
 
     fastify.get<ShowParams>('/api/show/:show_id/artwork', async (request, reply) => {
       const show = findShow(ctx, request.params.show_id)
-      const slot = ctx.slots.get(showSlot(show.id, 'artwork'))
+      const key = showSlot(show.id, 'artwork')
+      const slot = ctx.slots.get(key)
       if (!slot) throw notFound('Artwork of show', show.id)
-      return sendDownload(request, reply, slot, { ranges: false, conditional: true }, ctx.intercept)
+      return sendDownload(request, reply, key, slot, { ranges: false, conditional: true }, ctx.intercept)
     })
 
     fastify.put<ShowParams>(

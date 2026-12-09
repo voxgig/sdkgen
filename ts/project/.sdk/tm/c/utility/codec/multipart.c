@@ -102,6 +102,8 @@ voxgig_value* codec_encode_multipart(Context* ctx, voxgig_value* data, char** ty
   BodyItem* items = binary_body_items(ctx, data, &n);
   Buf b = { NULL, 0, 0 };
   puts_(&b, "");
+  // A stream or file part makes the body a plan: literal bytes between sources.
+  BodyPlan* plan = NULL;
 
   for (size_t i = 0; i < n; i++) {
     BodyItem* item = &items[i];
@@ -136,7 +138,14 @@ voxgig_value* codec_encode_multipart(Context* ctx, voxgig_value* data, char** ty
       puts_(&b, "\r\n");
     }
     puts_(&b, "\r\n");
-    put(&b, item->bytes, item->len);
+    if (NULL != item->source && NULL != item->source->reader) {
+      if (NULL == plan) plan = body_plan_new(NULL);
+      body_plan_add_bytes(plan, b.data, b.len);
+      b.len = 0;
+      body_plan_add_source(plan, *item->source);
+    } else {
+      put(&b, item->bytes, item->len);
+    }
     puts_(&b, "\r\n");
   }
   binary_body_items_free(items, n);
@@ -168,5 +177,12 @@ voxgig_value* codec_encode_multipart(Context* ctx, voxgig_value* data, char** ty
   snprintf(*type, tlen, "%.*s; boundary=%s", (int)elen, lead, boundary);
   free(boundary);
 
+  if (NULL != plan) {
+    body_plan_add_bytes(plan, b.data, b.len);
+    free(b.data);
+    plan->type = strdup(*type);
+    if (NULL != ctx->spec) ctx->spec->plan = plan;
+    return voxgig_new_undef();
+  }
   return voxgig_new_string_take(b.data, b.len);
 }

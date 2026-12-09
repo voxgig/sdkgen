@@ -29,7 +29,7 @@ object FormCodec {
       case s: BinarySource => s.data
       case other => other
     }
-    if (Binary.isStream(content)) {
+    if (Binary.isStream(content) || content.isInstanceOf[BinarySourceBase]) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + name +
         "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     }

@@ -42,6 +42,38 @@ let rec veq (a : value) (b : value) : bool =
   | Func _, Func _ -> a == b
   | _ -> false
 
+(* A test of where the credential goes needs a scheme that places one. Where a
+ * client of these options would sign, they are pinned to the first declared
+ * scheme placing a key where the primary does; None where there is none. *)
+let unkeyed =
+  "a client of these options signs, and this SDK declares no scheme placing a \
+   credential where its primary does"
+
+let keyed (opts : value) : value option =
+  let given = match opts with Map _ -> clone opts | _ -> empty_map () in
+  let scope = empty_map () in
+  List.iter (fun key -> match getprop_raw given key with
+      | Noval -> ()
+      | v -> Sdk_helpers.setp scope key v) ["auth"; "server"; "base"];
+  let config = Sdk_config.make_config () in
+  let schemes = match Sdk_helpers.getp config "schemes" with List r -> !r | _ -> [] in
+  let name = Sdk_helpers.getpath_s (Sdk_client.test_with Noval scope).cl_options "auth.scheme" in
+  let placement (auth : value) : string =
+    match Sdk_helpers.getp auth "in" with Str s when s <> "" -> s | _ -> "header" in
+  let signs (s : value) : bool = Sdk_helpers.getp s "kind" = Str "hmac" in
+  match List.find_opt (fun s -> veq (Sdk_helpers.getp s "name") name) schemes with
+  | Some s when signs s ->
+    let primary = placement (Sdk_helpers.getpath_s config "options.auth") in
+    (match List.find_opt (fun s ->
+         not (signs s) && placement (Sdk_helpers.getp s "auth") = primary) schemes with
+     | None -> None
+     | Some s ->
+       let auth = match Sdk_helpers.getp given "auth" with Map _ as a -> a | _ -> empty_map () in
+       Sdk_helpers.setp auth "scheme" (Sdk_helpers.getp s "name");
+       Sdk_helpers.setp given "auth" auth;
+       Some given)
+  | _ -> Some given
+
 let check_vnum (name : string) (v : value) (n : float) : unit =
   match v with Num x when x = n -> () | _ -> failwith (name ^ ": expected Num " ^ string_of_float n ^ ", got " ^ stringify v)
 

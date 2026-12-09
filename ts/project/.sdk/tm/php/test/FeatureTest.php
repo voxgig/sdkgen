@@ -301,6 +301,10 @@ class FtHarness
         if (isset($co['explain']) && is_array($co['explain'])) {
             $ctrl->explain = $co['explain'];
         }
+        if (isset($co['transfer'])) {
+            $ctrl->transfer = $co['transfer'];
+            $ctx->transfer = $co['transfer'];
+        }
         $ctx->ctrl = $ctrl;
 
         ($utility->feature_hook)($ctx, 'PostConstructEntity');
@@ -521,6 +525,94 @@ class FeatureTest extends TestCase
         ]);
         $this->assertTrue($h->op(['op' => 'load'])['ok']);
         $this->assertFalse(isset($h->client->_netsim));
+    }
+
+    // The body faults of netsim and of the test feature's net block, one
+    // implementation behind both: each fetcher is driven on its own answers.
+    private static function bodyFaultFetchers(array $net, int $status = 200, mixed $body = 'split'): array
+    {
+        $inner = function (ProjectNameContext $_c, string $_u, array $_d) use ($status, $body): array {
+            $res = FtHarness::response($status);
+            $res['body'] = null;
+            $res['stream'] = 'split' === $body ? ['abcde', 'fghij'] : $body;
+            return [$res, null];
+        };
+        $out = [];
+        if (FtHarness::hasFeature('netsim')) {
+            $h = new FtHarness([['name' => 'netsim', 'options' => $net]], $inner);
+            $out[] = ['netsim', $h->rootctx, $h->utility->fetcher];
+        }
+        $out[] = ['test', (new FtHarness([]))->rootctx, (new ProjectNameTestFeature())->makeNetsim($net, $inner)];
+        return $out;
+    }
+
+    private const MOVING = ['transfer' => ['slot' => '', 'direction' => 'read']];
+
+    private static function drained(?array $res): array
+    {
+        $got = '';
+        try {
+            foreach ($res['stream'] ?? [] as $chunk) {
+                $got .= $chunk;
+            }
+        } catch (ProjectNameError $err) {
+            return [$got, $err->sdk_code];
+        }
+        return [$got, null];
+    }
+
+    public function test_netsim_body_cut_fails_the_body_once_after_its_bytes(): void
+    {
+        foreach (self::bodyFaultFetchers(['body' => ['cut' => ['after' => 4, 'times' => 1]]]) as [$name, $ctx, $f]) {
+            [$res] = $f($ctx, 'u', self::MOVING);
+            $this->assertSame(200, $res['status'], $name);
+            $this->assertSame(['abcd', 'netsim_cut'], self::drained($res), $name);
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+    }
+
+    public function test_netsim_body_corrupt_flips_its_byte_times_answers(): void
+    {
+        $flipped = 'abcdef' . chr(ord('g') ^ 0xff) . 'hij';
+        foreach (self::bodyFaultFetchers(['body' => ['corrupt' => ['at' => 6, 'times' => 2]]]) as [$name, $ctx, $f]) {
+            $this->assertSame([$flipped, null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame([$flipped, null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+    }
+
+    public function test_netsim_body_stall_waits_through_the_injected_sleep(): void
+    {
+        $slept = [];
+        $net = ['sleep' => function (mixed $ms) use (&$slept): void { $slept[] = $ms; },
+            'body' => ['stall' => ['after' => 3, 'ms' => 250]]];
+        foreach (self::bodyFaultFetchers($net) as [$name, $ctx, $f]) {
+            $slept = [];
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame([250], $slept, $name);
+        }
+    }
+
+    public function test_netsim_body_fault_leaves_an_error_and_an_empty_answer_untouched(): void
+    {
+        $net = ['body' => ['cut' => ['after' => 1]]];
+        foreach (self::bodyFaultFetchers($net, 404) as [$name, $ctx, $f]) {
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+        foreach (self::bodyFaultFetchers($net, 200, null) as [$name, $ctx, $f]) {
+            [$res] = $f($ctx, 'u', self::MOVING);
+            $this->assertNull($res['stream'], $name);
+            $this->assertNull($res['body'], $name);
+        }
+    }
+
+    public function test_netsim_body_fault_touches_only_a_transfer_counted_fail_closed(): void
+    {
+        foreach (self::bodyFaultFetchers(['body' => ['cut' => ['after' => 2, 'times' => -1]]]) as [$name, $ctx, $f]) {
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', [])[0]), $name);
+            $this->assertSame(['ab', 'netsim_cut'], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
     }
 
 
@@ -1718,4 +1810,354 @@ class FeatureTest extends TestCase
         $this->assertTrue($h->op(['op' => 'load', 'path' => '/w'])['ok']);
         $this->assertSame(1, $h->client->_netsim['calls']);
     }
+
+    // === file transfers: retry, metrics, audit, validate ===
+
+    // A retry wrapped round a scripted transport; the fetch answers the
+    // response, or the error.
+    private function retrying(callable $reply, array $options = []): array
+    {
+        $rec = new FtRecorder($reply);
+        $clock = new FtClock();
+        $h = new FtHarness([['name' => 'retry', 'options' => array_merge(
+            ['minDelay' => 0, 'jitter' => false, 'sleep' => $clock->sleep()], $options)]], $rec->server());
+        $fetch = function (array $fetchdef) use ($h): mixed {
+            [$res, $err] = ($h->utility->fetcher)($h->rootctx, 'http://api.test/x', $fetchdef);
+            return $err ?? $res;
+        };
+        return [$fetch, $rec];
+    }
+
+    private static function stream(string $text): \Generator
+    {
+        yield $text;
+    }
+
+    private static function text(mixed $body): string
+    {
+        $out = '';
+        foreach ($body as $chunk) {
+            $out .= $chunk;
+        }
+        return $out;
+    }
+
+    public function test_file_transfer_retry_sends_a_stream_body_again_only_from_its_reopen(): void
+    {
+        $this->needs('retry');
+        $bodies = [];
+        $opened = 0;
+        [$fetch, $rec] = $this->retrying(function (int $n, array $fd) use (&$bodies) {
+            $bodies[] = self::text($fd['body']);
+            return FtHarness::response($n < 3 ? 503 : 200);
+        });
+        $res = $fetch(['method' => 'PUT', 'headers' => [], 'body' => self::stream('B'),
+            'reopen' => function () use (&$opened) { $opened++; return self::stream('B'); }]);
+        $this->assertSame(200, $res['status']);
+        $this->assertSame(2, $opened);
+        $this->assertSame(['B', 'B', 'B'], $bodies);
+        $this->assertNotSame($rec->calls[0]['fetchdef']['body'], $rec->calls[1]['fetchdef']['body']);
+    }
+
+    public function test_file_transfer_without_a_reopen_the_first_failure_is_final(): void
+    {
+        $this->needs('retry');
+        [$fetch, $rec] = $this->retrying(fn (int $_n) => FtHarness::response(503));
+        $err = $fetch(['method' => 'PUT', 'headers' => [], 'body' => self::stream('B')]);
+        $this->assertCount(1, $rec->calls);
+        $this->assertSame('binary_source_spent', self::code($err));
+        $this->assertStringContainsString('status 503', $err->getMessage());
+        $this->assertStringContainsString('cannot be sent again', $err->getMessage());
+        $this->assertSame(503, $err->cause['status']);
+    }
+
+    public function test_file_transfer_a_stream_body_is_retried_only_on_a_repeatable_method(): void
+    {
+        $this->needs('retry');
+        [$post, $prec] = $this->retrying(fn (int $_n) => FtHarness::response(503));
+        $res = $post(['method' => 'POST', 'headers' => [], 'body' => self::stream('B'),
+            'reopen' => fn () => self::stream('B')]);
+        $this->assertCount(1, $prec->calls);
+        $this->assertSame(503, $res['status']);
+
+        [$keyed, $krec] = $this->retrying(fn (int $n) => FtHarness::response($n < 2 ? 503 : 200));
+        $res = $keyed(['method' => 'POST', 'headers' => ['Idempotency-Key' => 'k1'],
+            'body' => self::stream('B'), 'reopen' => fn () => self::stream('B')]);
+        $this->assertSame(200, $res['status']);
+        $this->assertCount(2, $krec->calls);
+
+        [$bytes, $brec] = $this->retrying(fn (int $n) => FtHarness::response($n < 3 ? 503 : 200));
+        $this->assertSame(200, $bytes(['method' => 'POST', 'headers' => [], 'body' => "\x01"])['status']);
+        $this->assertCount(3, $brec->calls);
+    }
+
+    public function test_file_transfer_retry_never_rerequests_a_download_that_failed_inside_its_body(): void
+    {
+        $this->needs('retry');
+        [$fetch, $rec] = $this->retrying(function (int $_n) {
+            $body = (function () {
+                yield 'half';
+                throw new \RuntimeException('cut');
+            })();
+            return FtHarness::response(200) + ['stream' => $body];
+        });
+        $res = $fetch(['method' => 'GET', 'headers' => [],
+            'transfer' => ['slot' => 'a', 'direction' => 'read']]);
+        $this->assertSame(200, $res['status']);
+        try {
+            self::text($res['stream']);
+            $this->fail('the body did not fail');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('cut', $e->getMessage());
+        }
+        $this->assertCount(1, $rec->calls);
+    }
+
+    public function test_file_transfer_metrics_and_audit_count_the_bytes_a_transfer_moved(): void
+    {
+        $this->needs('metrics', 'audit');
+        $h = new FtHarness([['name' => 'metrics'], ['name' => 'audit']]);
+        $h->op(['entity' => 'episode', 'reqmatch' => self::AUDIO,
+            'ctrl' => ['transfer' => new \ArrayObject(['slot' => 'audio', 'direction' => 'read', 'count' => 5])]]);
+        $h->op(['entity' => 'episode', 'reqmatch' => self::AUDIO,
+            'ctrl' => ['transfer' => new \ArrayObject(['slot' => 'audio', 'direction' => 'read', 'bytes' => 'ZQZ'])]]);
+        $h->op(['entity' => 'episode', 'op' => 'update', 'reqdata' => ['$action' => 'audio'], 'body' => 'WXYZ',
+            'ctrl' => ['transfer' => new \ArrayObject(['slot' => 'audio', 'direction' => 'write'])]]);
+        $h->op(['entity' => 'episode', 'op' => 'list']);
+        $m = $h->client->_metrics;
+        $this->assertSame(['read' => 8, 'written' => 4], $m['total']['bytes']);
+        $this->assertSame(['read' => 8, 'written' => 0], $m['ops']['episode.load:audio']['bytes']);
+        $this->assertArrayNotHasKey('bytes', $m['ops']['episode.list']);
+        $recs = $h->client->_audit['records'];
+        $this->assertSame([['load', 'audio', 5], ['load', 'audio', 3], ['update', 'audio', 4], ['list', null, null]],
+            array_map(fn ($r) => [$r['op'], $r['slot'] ?? null, $r['bytes'] ?? null], $recs));
+        $this->assertArrayNotHasKey('slot', $recs[3]);
+        $this->assertArrayNotHasKey('bytes', $recs[3]);
+        $seen = json_encode(['m' => $m, 'recs' => $recs]);
+        $this->assertStringNotContainsString('ZQZ', $seen);
+        $this->assertStringNotContainsString('WXYZ', $seen);
+    }
+
+    private const VALIDATE_SPEC = ['episode' => ['op' => ['create' => [
+        '`$OPEN`' => true, 'title' => '`$STRING`', 'audio' => '`$STRING`',
+    ]]]];
+
+    public function test_file_transfer_validate_checks_a_lifted_binary_field_as_file_content(): void
+    {
+        $this->needs('validate');
+        $h = new FtHarness([]);
+        $seen = [];
+        $run = function (array $sources, bool $strict = false) use ($h, &$seen): ?ProjectNameError {
+            $v = ProjectNameConfig::make_feature('validate');
+            $v->init($h->rootctx, ['active' => true, 'strict' => $strict,
+                'onInvalid' => function ($x) use (&$seen) { $seen[] = $x; }]);
+            $close = new \ReflectionMethod($v, '_close');
+            $prop = new \ReflectionProperty($v, 'spec');
+            $prop->setValue($v, $strict ? $close->invoke(null, self::VALIDATE_SPEC) : self::VALIDATE_SPEC);
+            $ctx = ($h->utility->make_context)(['opname' => 'create', 'client' => $h->client,
+                'utility' => $h->utility, 'entity' => new FtEntity('episode'),
+                'reqdata' => ['title' => 't']], $h->rootctx);
+            $ctx->sources = $sources;
+            $v->PreSpec($ctx);
+            return $ctx->out['spec'] ?? null;
+        };
+        $src = ProjectNameBinary::bytes('RIFF-CONTENT', ['type' => 'audio/wav']);
+        $this->assertNull($run(['audio' => $src]));
+        $this->assertNull($run(['audio' => $src], true));
+        $this->assertNull($run(['audio' => [$src, "\x00\x01", 'text']]));
+        $bad = $run(['audio' => 7]);
+        $this->assertSame('validate_failed', self::code($bad));
+        $this->assertStringContainsString('audio to be file content', $bad->getMessage());
+        $this->assertStringContainsString('audio', $run([])->getMessage());
+        $this->assertStringNotContainsString('RIFF-CONTENT', json_encode($seen));
+
+        $ctx = ($h->utility->make_context)(['opname' => 'create', 'client' => $h->client,
+            'utility' => $h->utility, 'entity' => new FtEntity('episode'), 'reqdata' => ['title' => $src],
+            'point' => ['body' => ['kind' => 'multipart',
+                'fields' => [['name' => 'audio', 'binary' => true], ['name' => 'title']]]]], $h->rootctx);
+        $this->assertSame('binary_source_refused', self::code(ProjectNameBinaryUtility::liftSources($ctx)));
+    }
+
+
+    // === the test feature's byte store, at the mock transport ===
+
+    private const FILE_POINT = [
+        'parts' => ['doc', '{id}', 'file'], 'select' => ['$action' => 'file', 'exist' => ['id']],
+        'args' => ['params' => [['name' => 'id', 'reqd' => true]]], 'alias' => [],
+    ];
+
+    private static function readPoint(): array
+    {
+        return self::FILE_POINT + ['response' => ['kind' => 'raw', 'media' => 'text/plain', 'binary' => true]];
+    }
+
+    private static function writePoint(): array
+    {
+        return self::FILE_POINT + ['body' => ['kind' => 'raw', 'media' => 'text/plain', 'binary' => true]];
+    }
+
+    private const CREATE_POINT = ['parts' => ['doc'], 'args' => [], 'alias' => [],
+        'body' => ['kind' => 'multipart', 'media' => 'multipart/form-data',
+            'fields' => [['name' => 'file', 'binary' => true], ['name' => 'title']]]];
+
+    private static function storeConfig(): array
+    {
+        return ['entity' => ['doc' => ['op' => [
+            'load' => ['points' => [['parts' => ['doc', '{id}'],
+                'args' => ['params' => [['name' => 'id', 'reqd' => true]]]], self::readPoint()]],
+            'update' => ['points' => [self::writePoint()]],
+            'create' => ['points' => [self::CREATE_POINT]],
+        ]]]];
+    }
+
+    private static function storeSeed(): array
+    {
+        return ['entity' => ['doc' => ['d1' => ['title' => 't']]],
+            'binary' => ['doc' => ['d1' => ['file' => ['data' => '0123456789', 'type' => 'text/plain']]]]];
+    }
+
+    private function store(array $seeds): array
+    {
+        $utility = new ProjectNameUtility();
+        $client = new FtClient($utility, []);
+        $root = ($utility->make_context)(['client' => $client, 'utility' => $utility,
+            'config' => self::storeConfig()], null);
+        $inst = ProjectNameConfig::make_feature('test');
+        $inst->init($root, $seeds);
+        $call = function (string $opname, array $point, array $headers = [], mixed $body = null,
+            ?array &$explain = null, array $match = ['id' => 'd1', '$action' => 'file'],
+            array $data = ['$action' => 'file']) use ($utility, $client, $root): array {
+            $ctx = ($utility->make_context)(['opname' => $opname, 'client' => $client, 'utility' => $utility,
+                'entity' => new FtEntity('doc'), 'point' => $point, 'reqmatch' => $match, 'reqdata' => $data,
+                'ctrl' => null === $explain ? [] : ['explain' => $explain]], $root);
+            [$res] = ($utility->fetcher)($ctx, 'doc/d1/file', ['method' => 'GET', 'headers' => $headers,
+                'body' => $body]);
+            if (null !== $explain) {
+                $explain = $ctx->ctrl->explain;
+            }
+            return $res;
+        };
+        return [$inst, $call];
+    }
+
+    private static function bodyOf(array $res): string
+    {
+        return implode('', $res['stream'] ?? []);
+    }
+
+    public function test_store_a_read_answers_the_bytes_with_their_validators(): void
+    {
+        [, $call] = $this->store(self::storeSeed());
+        $res = $call('load', self::readPoint());
+        $this->assertSame(200, $res['status']);
+        $this->assertSame('0123456789', self::bodyOf($res));
+        $this->assertSame('text/plain', $res['headers']['content-type']);
+        $this->assertSame('10', $res['headers']['content-length']);
+        $this->assertSame('bytes', $res['headers']['accept-ranges']);
+        $this->assertSame(1, preg_match('/^"[0-9a-f]{32}"$/', $res['headers']['etag']));
+        $this->assertSame('sha-256=:' . base64_encode(hash('sha256', '0123456789', true)) . ':',
+            $res['headers']['repr-digest']);
+    }
+
+    public function test_store_one_range_answers_206_and_an_unsatisfiable_one_416(): void
+    {
+        [, $call] = $this->store(self::storeSeed());
+        foreach ([
+            ['bytes=2-4', 206, '234', 'bytes 2-4/10'],
+            ['bytes=7-', 206, '789', 'bytes 7-9/10'],
+            ['bytes=-3', 206, '789', 'bytes 7-9/10'],
+            ['bytes=8-20', 206, '89', 'bytes 8-9/10'],
+            ['bytes=-20', 206, '0123456789', 'bytes 0-9/10'],
+            ['bytes=10-', 416, '', 'bytes */10'],
+            ['bytes=-0', 416, '', 'bytes */10'],
+            ['bytes=4-2', 200, '0123456789', ''],
+            ['bytes=0-1,4-5', 200, '0123456789', ''],
+        ] as [$range, $status, $body, $crange]) {
+            $res = $call('load', self::readPoint(), ['Range' => $range]);
+            $this->assertSame($status, $res['status'], $range);
+            $this->assertSame($body, self::bodyOf($res), $range);
+            $this->assertSame($crange, $res['headers']['content-range'] ?? '', $range);
+            if (206 === $status) {
+                $this->assertSame((string)strlen($body), $res['headers']['content-length'], $range);
+            }
+        }
+    }
+
+    public function test_store_if_none_match_304_if_match_412_a_stale_if_range_the_whole(): void
+    {
+        [, $call] = $this->store(self::storeSeed());
+        $read = self::readPoint();
+        $etag = $call('load', $read)['headers']['etag'];
+        $this->assertSame(304, $call('load', $read, ['if-none-match' => $etag])['status']);
+        $this->assertSame(304, $call('load', $read, ['if-none-match' => '"other", W/' . $etag])['status']);
+        $this->assertSame(200, $call('load', $read, ['if-none-match' => '"other"'])['status']);
+        $this->assertSame(412, $call('load', $read, ['if-match' => '"other"'])['status']);
+        $this->assertSame(200, $call('load', $read, ['if-match' => $etag])['status']);
+        $this->assertSame(412, $call('load', $read, ['if-match' => 'W/' . $etag])['status']);
+        $this->assertSame(200, $call('load', $read, ['range' => 'bytes=0-0', 'if-range' => '"other"'])['status']);
+        $this->assertSame(206, $call('load', $read, ['range' => 'bytes=0-0', 'if-range' => $etag])['status']);
+    }
+
+    public function test_store_a_write_stores_the_bytes_honours_its_conditions_and_a_digest(): void
+    {
+        [$inst, $call] = $this->store(self::storeSeed());
+        $read = self::readPoint();
+        $write = self::writePoint();
+        $before = $call('load', $read)['headers']['etag'];
+        $this->assertSame(412, $call('update', $write, ['if-match' => '"other"'], 'x')['status']);
+        $this->assertSame(412, $call('update', $write, ['if-none-match' => '*'], 'x')['status']);
+        $this->assertSame(400, $call('update', $write, ['repr-digest' => 'sha-256=:AAAA:'], 'x')['status']);
+
+        $put = $call('update', $write, ['content-type' => 'image/png', 'if-match' => $before], "\x00\xff\x01");
+        $this->assertSame(200, $put['status']);
+        $this->assertSame(['title' => 't', 'id' => 'd1'], $put['json']());
+        $res = $call('load', $read);
+        $this->assertSame("\x00\xff\x01", self::bodyOf($res));
+        $this->assertSame('image/png', $res['headers']['content-type']);
+        $this->assertNotSame($before, $res['headers']['etag']);
+
+        $sum = base64_encode(hash('sha256', 'abc', true));
+        $this->assertSame(200, $call('update', $write, ['repr-digest' => "sha-256=:{$sum}:"],
+            self::stream('abc'))['status']);
+        $this->assertSame('abc', self::bodyOf($call('load', $read)));
+        $keys = array_keys($inst->slots()['doc']['d1']['file']);
+        sort($keys);
+        $this->assertSame(['etag', 'size', 'type'], $keys);
+    }
+
+    public function test_store_a_slot_never_written_or_of_a_missing_record_answers_404(): void
+    {
+        [, $call] = $this->store(['entity' => ['doc' => ['d1' => ['title' => 't']]]]);
+        $this->assertSame(404, $call('load', self::readPoint())['status']);
+        $this->assertSame(404, $call('load', self::readPoint(), ['if-match' => '*'])['status']);
+        [, $none] = $this->store(['entity' => ['doc' => []]]);
+        $this->assertSame(404, $none('update', self::writePoint(), [], 'x')['status']);
+    }
+
+    public function test_store_bytes_never_enter_a_record_or_the_explain_output(): void
+    {
+        [$inst, $call] = $this->store(self::storeSeed());
+        $explain = [];
+        self::bodyOf($call('load', self::readPoint(), [], null, $explain));
+        $this->assertSame($inst->slots()['doc']['d1']['file'], $explain['test']['slot']);
+        $this->assertSame(10, $explain['test']['slot']['size']);
+        $leaked = json_encode(['explain' => $explain, 'slots' => $inst->slots()]);
+        $this->assertStringNotContainsString('0123456789', $leaked);
+    }
+
+    public function test_store_a_multipart_create_fills_the_slot_of_its_binary_field(): void
+    {
+        [, $call] = $this->store(['entity' => ['doc' => []]]);
+        $body = "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n" .
+            "Content-Type: image/png\r\n\r\n\x00PART\r\n--B\r\nContent-Disposition: form-data; " .
+            "name=\"title\"\r\n\r\nT\r\n--B--\r\n";
+        $none = null;
+        $made = $call('create', self::CREATE_POINT, ['content-type' => 'multipart/form-data; boundary=B'],
+            $body, $none, [], ['title' => 'T', 'id' => 'd9']);
+        $this->assertSame(['title' => 'T', 'id' => 'd9'], $made['json']());
+        $res = $call('load', self::readPoint(), [], null, $none, ['id' => 'd9', '$action' => 'file']);
+        $this->assertSame("\x00PART", self::bodyOf($res));
+        $this->assertSame('image/png', $res['headers']['content-type']);
+    }
+
 }

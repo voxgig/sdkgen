@@ -1,5 +1,8 @@
 -- ProjectName SDK utility: make_response
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResponse?
+---@return ProjectNameError?
 local function make_response_util(ctx)
   if ctx.out["response"] ~= nil then
     return ctx.out["response"], nil

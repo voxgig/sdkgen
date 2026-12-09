@@ -7,6 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, jo, json_thunk, setp};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::transfer::{body_faults, BodyFaults};
 use crate::utility::media::bytes_value;
 use crate::utility::voxgigstruct::Value;
 
@@ -70,9 +71,13 @@ impl Feature for NetsimFeature {
         let inner: FetcherFn = util.fetcher.borrow().clone();
         let track = self.track.clone();
         let options = options.clone();
+        let waits = options.clone();
+        let faults = body_faults(&getp(&options, "body"), Rc::new(move |ms| {
+            fwait(&waits, &Value::Noval, ms as i64);
+        }));
 
         *util.fetcher.borrow_mut() = Rc::new(move |ctx2, url, fetchdef| {
-            simulate(&track, &options, ctx2, url, fetchdef, &inner)
+            simulate(&track, &options, ctx2, url, fetchdef, &inner, &faults)
         });
     }
 }
@@ -144,6 +149,7 @@ fn simulate(
     url: &str,
     fetchdef: &Value,
     inner: &FetcherFn,
+    faults: &BodyFaults,
 ) -> Result<Value, ProjectNameError> {
     let call = {
         let mut t = track.borrow_mut();
@@ -226,5 +232,5 @@ fn simulate(
         jo(vec![("latency", Value::Num(latency as f64))]),
     );
     sleep(latency)?;
-    inner(ctx, url, fetchdef)
+    faults.apply(ctx, fetchdef, inner(ctx, url, fetchdef))
 }

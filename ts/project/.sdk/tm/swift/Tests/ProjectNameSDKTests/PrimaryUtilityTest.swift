@@ -115,8 +115,9 @@ final class PrimaryUtilityTest: XCTestCase {
   // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
   // credential, which rides the header bag under "cookie".
   private func authCredential() -> (query: Bool, name: String, pair: String)? {
-    let probe = ProjectNameSDK.testSDK(nil, vm(("apikey", .string("PROBE")),
-      ("auth", .map(vm(("prefix", .string("")), ("basic", .bool(false)))))))
+    let probeopts = vm(("apikey", .string("PROBE")),
+      ("auth", .map(vm(("prefix", .string("")), ("basic", .bool(false))))))
+    let probe = ProjectNameSDK.testSDK(nil, SdkRunner.keyed(probeopts) ?? probeopts)
     let utility = probe.getUtility()
     let ctx = utility.makeContext(["opname": "load", "client": probe, "utility": utility],
       probe.getRootCtx())
@@ -430,6 +431,8 @@ final class PrimaryUtilityTest: XCTestCase {
   // A Django route answers its slashless form with a relative Location. The
   // transport follows each hop, and answers a "manual" fetch with the 3xx.
   func testFetcherRedirect() throws {
+    // A peer that closes first fails a write, not the process.
+    _ = signal(SIGPIPE, SIG_IGN)
     #if os(Linux)
     let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
     #else
@@ -528,6 +531,8 @@ final class PrimaryUtilityTest: XCTestCase {
 
   // A listener on a loopback port of its own: its descriptor and its origin.
   private func redirectListener() -> (Int32, String) {
+    // A peer that closes first fails a write, not the process.
+    _ = signal(SIGPIPE, SIG_IGN)
     #if os(Linux)
     let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
     #else
@@ -937,7 +942,9 @@ final class PrimaryUtilityTest: XCTestCase {
       guard 2 <= args.count else { return .noval }
 
       let ctx = OmniResolver.omniCtx(args[0], self.client, self.utility)
-      let result = self.utility.param(ctx, args[1])
+      // The corpus names the parameter; param takes its record.
+      let paramdef = args[1].asString.map { ParamDef(name: $0) } ?? ParamDef(args[1].asMap ?? VMap())
+      let result = self.utility.param(ctx, paramdef)
 
       OmniResolver.omniSyncCtx(args[0], ctx)
       return result
@@ -951,7 +958,10 @@ final class PrimaryUtilityTest: XCTestCase {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
 
-    let setupOpts = try setupOptions("prepareAuth", "a")
+    let setup = try setupOptions("prepareAuth", "a")
+    guard let setupOpts = SdkRunner.keyed(setup) else {
+      throw XCTSkip(SdkRunner.UNKEYED)
+    }
     let authClient = ProjectNameSDK.testSDK(nil, setupOpts)
     let authUtility = authClient.getUtility()
 

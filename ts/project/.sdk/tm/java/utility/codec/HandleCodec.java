@@ -1,8 +1,10 @@
 package JAVAPACKAGE.utility.codec;
 
+import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import JAVAPACKAGE.core.BinaryDelegate;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
@@ -22,8 +24,9 @@ public final class HandleCodec {
   public record SlotDef(String action, String read, String write) {}
 
   /**
-   * Each call is one run of the entity's own operation on the slot's point;
-   * in core only whole, in-memory bodies move.
+   * Each call is one run of the entity's own operation on the slot's point.
+   * In core only whole, in-memory bodies move; with the binary feature
+   * active, every call is the feature's.
    */
   public static final class BinaryHandle {
 
@@ -48,57 +51,152 @@ public final class HandleCodec {
       return bytes(null, null);
     }
 
-    // The whole body, within maxBuffer.
+    public byte[] bytes(Map<String, Object> opts) {
+      return bytes(opts, null);
+    }
+
+    // The whole body, or one range of it, within maxBuffer.
     public byte[] bytes(Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("read");
+      BinaryDelegate feature = feature(null);
+      if (feature != null) {
+        return feature.bytes(call, opts, ctrl);
+      }
       if (opts != null && opts.get("range") != null) {
         throw inactive("read a range");
       }
-      SlotDef found = direction("read");
-      Map<String, Object> transfer = new LinkedHashMap<>();
-      transfer.put("slot", this.slot);
-      transfer.put("direction", "read");
-      run(found.read(), select(found), withTransfer(ctrl, transfer));
+      Map<String, Object> transfer = transfer("read");
+      call.run(call.select(), withTransfer(ctrl, transfer));
       Object bytes = transfer.get("bytes");
       return bytes instanceof byte[] ? (byte[]) bytes : new byte[0];
     }
 
     public SdkEntity put(Object source) {
-      return put(source, null);
+      return put(source, null, null);
     }
 
-    // Sends in-memory content as the slot's body; resolves to the entity.
-    public SdkEntity put(Object source, Map<String, Object> ctrl) {
-      SlotDef found = direction("write");
-      Map<String, Object> transfer = new LinkedHashMap<>();
-      transfer.put("slot", this.slot);
-      transfer.put("direction", "write");
-      Map<String, Object> data = select(found);
+    public SdkEntity put(Object source, Map<String, Object> opts) {
+      return put(source, opts, null);
+    }
+
+    // Sends a source as the slot's body; resolves to the entity.
+    public SdkEntity put(Object source, Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("write");
+      BinaryDelegate feature = feature(null);
+      if (feature != null) {
+        feature.put(call, source, opts, ctrl);
+        return this.entity;
+      }
+      Map<String, Object> data = new LinkedHashMap<>(call.select());
       data.put(RAW_BODY, source);
-      run(found.write(), data, withTransfer(ctrl, transfer));
+      call.run(data, withTransfer(ctrl, transfer("write")));
       return this.entity;
     }
 
-    public void save(Object... args) {
-      throw inactive("save");
+    public InputStream stream() {
+      return stream(null, null);
     }
 
-    public void stream(Object... args) {
-      throw inactive("stream");
+    // The body as it arrives, at constant memory.
+    public InputStream stream(Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("read");
+      return feature("stream").stream(call, opts, ctrl);
     }
 
-    public void open(Object... args) {
-      throw inactive("open");
+    public InputStream open() {
+      return open(null, null);
     }
 
-    private void run(String op, Map<String, Object> arg, Map<String, Object> ctrl) {
-      switch (op) {
-        case "load": this.entity.load(arg, ctrl); break;
-        case "create": this.entity.create(arg, ctrl); break;
-        case "update": this.entity.update(arg, ctrl); break;
-        case "patch": this.entity.patch(arg, ctrl); break;
-        default: throw error("binary_slot_direction", "The binary slot \"" + this.slot
-            + "\" of entity \"" + this.entity.getName() + "\" has no operation " + op + ".");
+    public InputStream open(Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("read");
+      return feature("open").stream(call, opts, ctrl);
+    }
+
+    public SdkEntity pipe(Object sink) {
+      return pipe(sink, null, null);
+    }
+
+    // The body copied into an OutputStream or a Consumer of byte[]; resolves to the entity.
+    public SdkEntity pipe(Object sink, Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("read");
+      feature("pipe").pipe(call, sink, opts, ctrl);
+      return this.entity;
+    }
+
+    public SdkEntity save(Object path) {
+      return save(path, null, null);
+    }
+
+    public SdkEntity save(Object path, Map<String, Object> opts) {
+      return save(path, opts, null);
+    }
+
+    // The body written to the caller's path (a String or a Path); resolves to the entity.
+    public SdkEntity save(Object path, Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("read");
+      feature("save").save(call, path, opts, ctrl);
+      return this.entity;
+    }
+
+    public SdkEntity saveInto(Object dir) {
+      return saveInto(dir, null, null);
+    }
+
+    public SdkEntity saveInto(Object dir, Map<String, Object> opts) {
+      return saveInto(dir, opts, null);
+    }
+
+    // Under the server's name, once made safe; resolves to the entity.
+    public SdkEntity saveInto(Object dir, Map<String, Object> opts, Map<String, Object> ctrl) {
+      BinaryDelegate.Call call = call("read");
+      feature("saveInto").saveInto(call, dir, opts, ctrl);
+      return this.entity;
+    }
+
+    // What the server said of the last completed transfer of this slot.
+    public Map<String, Object> info() {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
+            + "\" has no binary slot \"" + this.slot + "\".");
       }
+      BinaryDelegate feature = feature(null);
+      return feature == null ? null : feature.info(this.entity, this.slot);
+    }
+
+    // The resume token of this slot's last download kept partial, if any.
+    public Map<String, Object> token() {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
+            + "\" has no binary slot \"" + this.slot + "\".");
+      }
+      BinaryDelegate feature = feature(null);
+      return feature == null ? null : feature.token(this.entity, this.slot);
+    }
+
+    private BinaryDelegate feature(String what) {
+      BinaryDelegate feature = this.entctx == null || this.entctx.client == null ? null
+          : this.entctx.client.binaryFeature();
+      if (feature == null && what != null) {
+        throw inactive(what);
+      }
+      return feature;
+    }
+
+    private BinaryDelegate.Call call(String way) {
+      SlotDef found = direction(way);
+      Map<String, Object> select = new LinkedHashMap<>();
+      if (!"".equals(found.action())) {
+        select.put("$action", found.action());
+      }
+      return new BinaryDelegate.Call(this.entity, this.entctx, this.slot,
+          "read".equals(way) ? found.read() : found.write(), select, way);
+    }
+
+    private Map<String, Object> transfer(String way) {
+      Map<String, Object> transfer = new LinkedHashMap<>();
+      transfer.put("slot", this.slot);
+      transfer.put("direction", way);
+      return transfer;
     }
 
     private static Map<String, Object> withTransfer(Map<String, Object> ctrl,
@@ -108,14 +206,6 @@ public final class HandleCodec {
         out.putAll(ctrl);
       }
       out.put("transfer", transfer);
-      return out;
-    }
-
-    private static Map<String, Object> select(SlotDef def) {
-      Map<String, Object> out = new LinkedHashMap<>();
-      if (!"".equals(def.action())) {
-        out.put("$action", def.action());
-      }
       return out;
     }
 

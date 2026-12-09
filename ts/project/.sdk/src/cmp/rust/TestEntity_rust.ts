@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -124,11 +124,18 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const entity: ModelEntity = liveEntity(ctx$, props.entity)
   const rustcrate: string = props.rustcrate
 
-  const basicflow: ModelEntityFlow | undefined =
+  const basicflowAny: ModelEntityFlow | undefined =
     getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+  const fileflow: any = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`,
+    { required: false })
+  const dobasic = null != basicflowAny && true === basicflowAny.active
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
+  if (!dobasic && !dofile) {
     return
   }
+  // The setup reads the basic flow where there is one, else the file flow.
+  const basicflow: ModelEntityFlow = (dobasic ? basicflowAny : fileflow) as ModelEntityFlow
 
   const ENVVAR = fact(model.main[KIT], 'env')
   const PROJUPPER = ENVVAR.prefix
@@ -151,7 +158,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverLiveField = '' === serverLiveEntry ? '' :
     ('' === apikeyLiveField ? serverLiveEntry : ', ' + serverLiveEntry)
 
-  const idnames = buildIdNames(entity, basicflow)
+  const idnames = [...new Set([...buildIdNames(entity, basicflow),
+    ...(dofile ? buildIdNames(entity, fileflow) : [])])]
   const idnamesStr = idnames.map(n => `Value::str("${n}")`).join(', ')
 
   // All update data entries for alias generation.
@@ -208,7 +216,7 @@ use common::*;
 
 use ${rustcrate}::core::helpers::{getp, getpath, ja, jo, now_ms, setp, to_map};
 use ${rustcrate}::utility::voxgigstruct as vs;
-use ${rustcrate}::{test_sdk, Entity, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Value};
+use ${rustcrate}::{test_sdk, Entity, OpWith, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Value};
 
 ${liveStrictNote(strict, '//')}
 #[allow(dead_code)]
@@ -272,6 +280,11 @@ fn ${evar}_entity_stream() {
 `)
     }
 
+    if (dofile) {
+      Content(fileFlowTest(model, entity, fileflow, ENVVAR, method, evar, rustcrate))
+    }
+
+    if (dobasic) {
     Content(failureTests(rustcrate, entity, evar, method))
     Content(routeTest(entity, evar, method))
     Content(directRouteTest(model, entity, evar))
@@ -343,6 +356,7 @@ ${liveExcludedLines(plan).map((line) => '        println!("{}", ' + JSON.stringi
     Content(`}
 
 `)
+    }
 
     // Setup function.
     Content(`fn ${evar}_basic_setup(extra: Value) -> EntityTestSetup {
@@ -770,6 +784,173 @@ ${parentMatch(step, matchvar)}    ${entvar}
         .remove(${matchvar}.clone(), Value::Noval)
         .expect("remove failed");
 `)
+}
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote. A source is a typed argument
+// beside the data, so a field or body put passes it in the call's sources.
+function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any, method: string,
+  evar: string, rustcrate: string): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const only = (() => {
+    const slots = entitySlots(entity)
+    return 1 === slots.length && '' === slots[0].name
+  })()
+  const handle = (file: any) => only ? 'binary()' : `binary(${JSON.stringify(file.action ?? '')})`
+  const bytes = (file: any) => `file_content_bytes(${Number(file.size)}, ${Number(file.seed)})`
+  const text = (file: any) => `file_content_text(${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => `client.binary().bytes(${bytes(file)}, None, None)`
+  const action = (file: any, v: string) => '' === (file.action ?? '') ? '' :
+    `\n        setp(&${v}, "$action", Value::str(${JSON.stringify(file.action)}));`
+  const digest = (file: any) => JSON.stringify(fileContentDigest(file.content, file.size, file.seed))
+
+  const lines: string[] = []
+  steps.forEach((step: any, index: number) => {
+    const files: any[] = step.f || []
+    const sfx = String(index)
+    const entries = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+    const match = `m${sfx}`
+    lines.push(`
+    // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}
+    let ${match} = jo(vec![${entries.map(([k, v]) => `(${JSON.stringify(k)}, ` +
+      ('id' === k && created ? `getp(&record, ${rid(entity)})` :
+        `first(getp(&setup.idmap, ${JSON.stringify(v)}), getp(&setup.idmap, ${JSON.stringify(k)}))`) + ')').join(', ')}]);`)
+
+    if ('create' === step.o) {
+      lines.push(`    let create${sfx} = to_map(&getp(&getpath(&["new", "${entity.name}"], &setup.data), ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')}));`)
+      for (const [k, v] of entries) {
+        lines.push(`    setp(&create${sfx}, ${JSON.stringify(k)}, getp(&setup.idmap, ${JSON.stringify(v)}));`)
+      }
+      const srcs: string[] = []
+      for (const file of files) {
+        if ('text' === file.content) {
+          lines.push(`    setp(&create${sfx}, "$body", Value::str(${text(file)}));`)
+        }
+        else {
+          srcs.push(`(${JSON.stringify('field' === file.via ? file.field : '$body')}.to_string(), ${source(file)})`)
+        }
+        if ('' !== (file.action ?? '')) {
+          lines.push(`    setp(&create${sfx}, "$action", Value::str(${JSON.stringify(file.action)}));`)
+        }
+      }
+      lines.push(`    record = client.${method}(Value::Noval)
+        .create_with(create${sfx}, Value::Noval, OpWith::sources(vec![${srcs.join(', ')}]))
+        .expect("create")
+        .data(None);
+    assert!(!getp(&record, ${rid(entity)}).is_noval(), "expected the created record's identity");
+    moved += ${files.length};`)
+      return
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    at(&record, &${match}).remove(${match}.clone(), Value::Noval).expect("remove");`)
+      return
+    }
+
+    files.forEach((file: any, fi: number) => {
+      const v = `d${sfx}_${fi}`
+      const opwith = step.o + '_with'
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`    at(&record, &${match}).${handle(file)}.put(${source(file)}, Value::Noval, Value::Noval).expect("put");`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`    if setup.live {
+        let ${v} = vs::clone(&${match});${action(file, v)}
+        setp(&${v}, "$body", Value::str(${text(file)}));
+        at(&record, &${match}).${step.o}(${v}, Value::Noval).expect("${step.o}");
+    }`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? JSON.stringify(file.field) : '"$body"'
+        lines.push(`    let ${v} = vs::clone(&${match});${action(file, v)}
+    at(&record, &${match}).${opwith}(${v}, Value::Noval, OpWith::sources(vec![(${key}.to_string(), ${source(file)})]))
+        .expect("${step.o}");`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`    if !setup.live {
+        seed(&${match}, ${JSON.stringify(file.action ?? '')});
+    }`)
+        }
+        lines.push(`    let got${sfx} = at(&record, &${match}).${handle(file)}.bytes(Value::Noval, Value::Noval).expect("bytes");`)
+        lines.push(null == file.size ? `    assert!(!got${sfx}.is_empty());` :
+          `    assert_eq!(got${sfx}, ${bytes(file)});
+    assert_eq!(sha256_hex(&got${sfx}), ${digest(file)});`)
+      }
+      else {
+        lines.push(`    if setup.live {
+        let ${v} = vs::clone(&${match});${action(file, v)}
+        let got${sfx} = at(&record, &${match}).load(${v}, Value::Noval).expect("load").data(None);
+        let got${sfx} = getp(&got${sfx}, "$body").as_str().map(|s| s.to_string()).unwrap_or_default();
+        ${null == file.size ? `assert!(!got${sfx}.is_empty());` :
+          `assert_eq!(got${sfx}, ${text(file)});
+        assert_eq!(sha256_hex(got${sfx}.as_bytes()), ${digest(file)});`}
+    }`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? `    if setup.live {
+        moved += 1;
+    } else {
+        offline += 1;
+    }` : '    moved += 1;')
+    })
+  })
+
+  return `
+#[test]
+fn ${evar}_entity_file() {
+    let setup = ${evar}_basic_setup(Value::Noval);
+    let mode = if setup.live { "live" } else { "unit" };
+    for op in [${ops.map((o) => JSON.stringify(o)).join(', ')}] {
+        let (skip, reason) = is_control_skipped("entityOp", &format!("${entity.name}.{}", op), mode);
+        if skip && !setup.live {
+            eprintln!("skip: {}", reason);
+            return;
+        }
+    }
+${writes ? `    if setup.live && std::env::var(${JSON.stringify(LIVE_GETONLY_ENV)}).map(|v| v == "TRUE").unwrap_or(false) {
+        eprintln!("skip: GET-only live run: the ${flow.name} flow writes");
+        return;
+    }
+` : ''}${hasLiveScenarios(model) ? `    if setup.live {
+        eprintln!("skip: Covered by live operation scenarios");
+        return;
+    }
+` : ''}    let client = setup.client.clone();
+${created ? '    #[allow(unused_assignments)]\n' : ''}    let mut record = Value::empty_map();
+    let mut moved = 0;
+    let mut offline = 0;
+
+    // Each step addresses its record afresh: a read of text replaces an entity's data.
+    let at = |record: &Value, m: &Value| {
+        let ent = client.${method}(Value::Noval);
+        let data = vs::merge(&ja(vec![vs::clone(record), vs::clone(m)]), None);
+        ent.data(Some(&data));
+        ent.matchv(Some(m));
+        ent
+    };
+    let first = |a: Value, b: Value| if a.is_noval() { b } else { a };
+
+    // Offline, a read of content the flow did not write reads what the mock is seeded with.
+    let seed = |m: &Value, slot: &str| {
+        let id = vs::stringify(&getp(m, "id"), None, false);
+        let key = if slot.is_empty() { "$body" } else { slot };
+        let content = Value::list(file_content_bytes(64, 0).into_iter().map(|b| Value::Num(b as f64)).collect());
+        let seeds = jo(vec![("${entity.name}", jo(vec![(id.as_str(), jo(vec![(key, content)]))]))]);
+        ${rustcrate}::core::helpers::call_vfn(&getp(&client.get_utility().custom.borrow(), "testSeedSlots"), &seeds);
+    };
+${lines.join('\n')}
+
+    println!("file: ${flow.name} moved {} transfer(s), {} left to a live run", moved, offline);
+}
+`
 }
 
 

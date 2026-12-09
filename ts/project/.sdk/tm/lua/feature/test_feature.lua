@@ -2,6 +2,10 @@
 
 local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
+local helpers = require("core.helpers")
+local media = require("utility.media")
+local xfer = require("utility.transfer")
+local sha = require("utility.sha")
 
 local TestFeature = {}
 TestFeature.__index = TestFeature
@@ -65,6 +69,252 @@ local function declared_id_field(config, entity_name)
   return nil
 end
 
+
+local SLOT_CHUNK = 65536
+
+local function truthy(v)
+  return v == true
+end
+
+-- What a point moves: bytes out of a slot, bytes into one, or a multipart body
+-- whose binary fields each fill a slot. An unnamed raw write is a slot's only
+-- beside an unnamed read among the entity's load points; else it is the
+-- operation's own body, and its bytes are not kept.
+local function slot_kind(point, opname, loads)
+  local writes = opname == "create" or opname == "update" or opname == "patch"
+  local res = vs.getprop(point, "response")
+  local body = vs.getprop(point, "body")
+  if opname == "load" and vs.getprop(res, "kind") == "raw" and truthy(vs.getprop(res, "binary")) then
+    return "read"
+  end
+  if writes and vs.getprop(body, "kind") == "raw" and truthy(vs.getprop(body, "binary")) then
+    local function named(p) return vs.getprop(vs.getprop(p, "select"), "$action") ~= nil end
+    if named(point) then
+      return "write"
+    end
+    for _, load in ipairs(type(loads) == "table" and loads or {}) do
+      if not named(load) and slot_kind(load, "load") == "read" then
+        return "write"
+      end
+    end
+    return nil
+  end
+  if writes and vs.getprop(body, "kind") == "multipart" then
+    for _, field in ipairs(vs.getprop(body, "fields") or {}) do
+      if truthy(vs.getprop(field, "binary")) then
+        return "parts"
+      end
+    end
+  end
+  return nil
+end
+
+local function path_params(point)
+  local out = {}
+  for _, part in ipairs(vs.getprop(point, "parts") or {}) do
+    local name = type(part) == "string" and string.match(part, "^{([^{}/]+)}$") or nil
+    if name ~= nil then
+      out[#out + 1] = name
+    end
+  end
+  return out
+end
+
+local function seed_bytes(value)
+  if type(value) == "table" then
+    local out = {}
+    for i, b in ipairs(value) do
+      out[i] = string.char(b)
+    end
+    return table.concat(out)
+  end
+  return type(value) == "string" and value or ""
+end
+
+-- The whole request body as bytes: the server reads what was sent.
+local function body_bytes(body)
+  if type(body) == "function" then
+    local out = {}
+    while true do
+      local chunk = body()
+      if chunk == nil then
+        return table.concat(out)
+      end
+      out[#out + 1] = chunk
+    end
+  end
+  if type(body) == "table" then
+    return require("dkjson").encode(body)
+  end
+  return body == nil and "" or tostring(body)
+end
+
+local function find_plain(text, pattern, at)
+  return string.find(text, pattern, at, true)
+end
+
+-- The parts of a multipart body: name, the declared content type, the bytes.
+local function multipart_parts(bytes, ctype)
+  local boundary = string.match(ctype or "", '[Bb][Oo][Uu][Nn][Dd][Aa][Rr][Yy]="([^"]+)"')
+    or string.match(ctype or "", "[Bb][Oo][Uu][Nn][Dd][Aa][Rr][Yy]=([^;%s]+)")
+  if boundary == nil then
+    return nil
+  end
+  local delim = "--" .. boundary
+  local parts = {}
+  local at = find_plain(bytes, delim, 1)
+  while at ~= nil do
+    local start = at + #delim
+    if string.sub(bytes, start, start + 1) == "--" then
+      return parts
+    end
+    local nxt = find_plain(bytes, "\r\n" .. delim, start)
+    if nxt == nil then
+      return nil
+    end
+    local part = string.sub(bytes, start + 2, nxt - 1)
+    local split = find_plain(part, "\r\n\r\n", 1)
+    if split == nil then
+      return nil
+    end
+    local head = "\r\n" .. string.sub(part, 1, split - 1)
+    local disposition = string.match(head, "\r\n[Cc][Oo][Nn][Tt][Ee][Nn][Tt]%-[Dd][Ii][Ss][Pp][Oo][Ss][Ii][Tt][Ii][Oo][Nn]:([^\r\n]*)")
+    local name = disposition and string.match(disposition, ';%s*[Nn][Aa][Mm][Ee]="([^"]*)"')
+    if name ~= nil then
+      local ptype = string.match(head, "\r\n[Cc][Oo][Nn][Tt][Ee][Nn][Tt]%-[Tt][Yy][Pp][Ee]:%s*([^\r\n]*)")
+      parts[#parts + 1] = { name = name, type = ptype, data = string.sub(part, split + 4) }
+    end
+    at = nxt + 2
+  end
+  return nil
+end
+
+local function trim(v)
+  return (string.gsub(tostring(v or ""), "^%s*(.-)%s*$", "%1"))
+end
+
+local function etag_list(header)
+  local out = {}
+  for item in string.gmatch(header, "[^,]+") do
+    local t = trim(item)
+    if t ~= "" then
+      out[#out + 1] = t
+    end
+  end
+  return out
+end
+
+-- The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), if any.
+local function precondition(stored, headers, read)
+  local if_match = trim(media.header_value(headers, "if-match"))
+  if if_match ~= "" then
+    if stored == nil then
+      return 412
+    end
+    if if_match ~= "*" then
+      local hit = false
+      for _, t in ipairs(etag_list(if_match)) do
+        hit = hit or t == stored.etag
+      end
+      if not hit then
+        return 412
+      end
+    end
+  end
+  local if_none = trim(media.header_value(headers, "if-none-match"))
+  if if_none ~= "" and stored ~= nil then
+    local mine = string.gsub(stored.etag, "^W/", "")
+    local hit = if_none == "*"
+    for _, t in ipairs(etag_list(if_none)) do
+      hit = hit or string.gsub(t, "^W/", "") == mine
+    end
+    if hit then
+      return read and 304 or 412
+    end
+  end
+  return nil
+end
+
+-- One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`. Anything else is
+-- ignored, as a server may: the whole answers. "none" is unsatisfiable.
+local function range_of(header, size)
+  local a, b = string.match(string.lower(header or ""), "^%s*bytes%s*=%s*(%d*)%s*%-%s*(%d*)%s*$")
+  if a == nil or (a == "" and b == "") then
+    return nil
+  end
+  if a == "" then
+    b = tonumber(b)
+    if b == 0 or size == 0 then
+      return "none"
+    end
+    return { start = math.max(size - b, 0), finish = size - 1 }
+  end
+  a = tonumber(a)
+  if size <= a then
+    return "none"
+  end
+  local finish = b == "" and size - 1 or tonumber(b)
+  if finish < a then
+    return nil
+  end
+  return { start = a, finish = math.min(finish, size - 1) }
+end
+
+-- An answer of bytes: a reader in chunks, as the default transport gives one.
+local function bytes_answer(status, text, headers, data)
+  local at = 1
+  return {
+    status = status,
+    statusText = text,
+    headers = headers,
+    json = function() return nil end,
+    stream = data ~= nil and function()
+      if #data < at then
+        return nil
+      end
+      local chunk = string.sub(data, at, at + SLOT_CHUNK - 1)
+      at = at + SLOT_CHUNK
+      return chunk
+    end or nil,
+  }, nil
+end
+
+local function tagged(stored)
+  if stored.etag == nil then
+    local sum = sha.sha256(stored.data)
+    stored.digest = stored.digest or ("sha-256=:" .. sha.base64(sum) .. ":")
+    stored.etag = '"' .. (string.gsub(string.sub(sum, 1, 16), ".",
+      function(c) return string.format("%02x", string.byte(c)) end)) .. '"'
+  end
+  return stored
+end
+
+local function describe_slot(stored)
+  return { size = #stored.data, type = stored.type, etag = stored.etag }
+end
+
+-- An upload's `Repr-Digest` in SHA-256 or SHA-512, where it sends one, must
+-- match what arrived.
+local function digest_holds(header, data)
+  local lower = string.lower(header or "")
+  for _, alg in ipairs({ "sha-256", "sha-512" }) do
+    local at = string.find(lower, alg, 1, true)
+    if at ~= nil then
+      local value = string.match(string.sub(header, at + #alg), "^%s*=%s*:([^:]*):")
+      if value ~= nil then
+        local h = sha.new_hash(alg)
+        h.update(data)
+        return value == sha.base64(h.raw())
+      end
+    end
+  end
+  return true
+end
+
+local function slot_key(entity, id, slot)
+  return tostring(entity) .. "\0" .. tostring(id) .. "\0" .. tostring(slot or "")
+end
+
 function TestFeature:init(ctx, options)
   self.client = ctx.client
   self.options = options
@@ -72,6 +322,12 @@ function TestFeature:init(ctx, options)
   local entity = vs.getprop(options, "entity")
   if type(entity) ~= "table" then
     entity = {}
+  end
+
+  self.bytes = {}
+  self:_seed_slots(vs.getprop(options, "binary"))
+  if type(options) == "table" and type(options.entity) ~= "table" then
+    options.entity = entity
   end
 
   self.client.mode = "test"
@@ -153,9 +409,16 @@ function TestFeature:init(ctx, options)
     end
 
     local op = fctx.op
+    -- A record created for an entity nothing seeded is kept for the next call.
     local entmap = vs.getprop(entity, op.entity)
     if type(entmap) ~= "table" then
       entmap = {}
+      entity[op.entity] = entmap
+    end
+
+    local kind = slot_kind(fctx.point, op.name, vs.getpath(fctx.config, { "entity", op.entity, "op", "load", "points" }))
+    if kind == "read" or kind == "write" then
+      return test_self:_slot_answer(fctx, op, entmap, _fetchdef, kind, respond)
     end
 
     if op.name == "load" then
@@ -196,6 +459,9 @@ function TestFeature:init(ctx, options)
       end
       vs.delprop(ent, "$KEY")
       local out = vs.clone(ent)
+      if kind == "parts" then
+        return test_self:_parts_answer(fctx, op.entity, ent.id, _fetchdef, function() return respond(200, out, nil) end)
+      end
       return respond(200, out, nil)
 
     elseif op.name == "remove" then
@@ -212,7 +478,7 @@ function TestFeature:init(ctx, options)
 
     elseif op.name == "create" then
       test_self:build_args(fctx, op, fctx.reqdata)
-      local id = fctx.utility.param(fctx, "id")
+      local id = helpers.param_value(fctx, fctx.point, "id")
       if id == nil then
         id = string.format("%04x%04x%04x%04x",
           math.random(0, 0xFFFF), math.random(0, 0xFFFF),
@@ -231,6 +497,9 @@ function TestFeature:init(ctx, options)
         end
         vs.delprop(ent, "$KEY")
         local out = vs.clone(ent)
+        if kind == "parts" then
+          return test_self:_parts_answer(fctx, op.entity, id, _fetchdef, function() return respond(200, out, nil) end)
+        end
         return respond(200, out, nil)
       end
       return respond(200, ent, nil)
@@ -252,11 +521,196 @@ function TestFeature:init(ctx, options)
 end
 
 
+-- The byte store's slots, each described: never the bytes.
+function TestFeature:slots()
+  local out = {}
+  for key, stored in pairs(self.bytes or {}) do
+    local entity, id, slot = string.match(key, "^(.-)%z(.-)%z(.*)$")
+    out[entity] = out[entity] or {}
+    out[entity][id] = out[entity][id] or {}
+    out[entity][id][slot] = describe_slot(tagged(stored))
+  end
+  return out
+end
+
+
+-- `binary = { <entity> = { <id> = { <slot> = content | { data, type, digest } } } }`,
+-- where content is a string of bytes or a list of byte values. The entity's
+-- unnamed slot is seeded as `$body`. A seed with no type is answered as the
+-- type its operation declares. A seeded digest is answered as given, so a test
+-- can serve one that does not match.
+function TestFeature:_seed_slots(seeds)
+  if type(seeds) ~= "table" then
+    return
+  end
+  for entity, ids in pairs(seeds) do
+    for id, slots in pairs(type(ids) == "table" and ids or {}) do
+      for slot, seed in pairs(type(slots) == "table" and slots or {}) do
+        local plain = type(seed) == "table" and seed.data ~= nil
+        local typed = plain and type(seed.type) == "string"
+        local stored = { data = seed_bytes(plain and seed.data or seed),
+          type = typed and seed.type or "application/octet-stream", untyped = not typed }
+        if plain and type(seed.digest) == "string" then
+          stored.digest = seed.digest
+        end
+        self.bytes[slot_key(entity, id, slot == "$body" and "" or slot)] = stored
+      end
+    end
+  end
+end
+
+
+-- The record a slot point names by its path parameters.
+function TestFeature:_slot_record(ctx, op, entmap)
+  local names = path_params(ctx.point)
+  if #names == 0 then
+    return nil
+  end
+  local want = {}
+  for _, name in ipairs(names) do
+    want[name] = helpers.param_value(ctx, ctx.point, name)
+    if want[name] == nil then
+      return nil
+    end
+  end
+  local keys = {}
+  for k in pairs(entmap) do
+    keys[#keys + 1] = tostring(k)
+  end
+  table.sort(keys)
+  for _, key in ipairs(keys) do
+    local ent = entmap[key]
+    if type(ent) == "table" then
+      local hit = true
+      for _, name in ipairs(names) do
+        local have = ent[name]
+        local alias = op.alias ~= nil and vs.getprop(op.alias, name) or nil
+        if have == nil and type(alias) == "string" then
+          have = ent[alias]
+        end
+        if have == nil and #names == 1 then
+          have = ent.id
+        end
+        hit = hit and have ~= nil and tostring(have) == tostring(want[name])
+      end
+      if hit then
+        return ent
+      end
+    end
+  end
+  return nil
+end
+
+
+function TestFeature:_explain_slot(ctx, stored)
+  local explain = ctx.ctrl ~= nil and ctx.ctrl.explain or nil
+  if type(explain) == "table" then
+    explain.test = explain.test or {}
+    explain.test.slot = describe_slot(stored)
+  end
+end
+
+
+function TestFeature:_slot_answer(ctx, op, entmap, fetchdef, way, respond)
+  local ent = self:_slot_record(ctx, op, entmap)
+  if ent == nil then
+    return respond(404, nil, { statusText = "Not found" })
+  end
+  local slot = vs.getpath(ctx.point, "select.$action") or ""
+  local key = slot_key(op.entity, ent.id, slot)
+  local headers = type(fetchdef) == "table" and type(fetchdef.headers) == "table" and fetchdef.headers or {}
+  local stored = self.bytes[key]
+  if stored ~= nil then
+    tagged(stored)
+  end
+
+  if way == "write" then
+    local data = body_bytes(type(fetchdef) == "table" and fetchdef.body or nil)
+    if precondition(stored, headers, false) ~= nil then
+      return respond(412, nil, { statusText = "Precondition Failed" })
+    end
+    if not digest_holds(media.header_value(headers, "repr-digest"), data) then
+      return respond(400, nil, { statusText = "Digest Mismatch" })
+    end
+    local ctype = trim(media.header_value(headers, "content-type"))
+    stored = tagged({ data = data, type = ctype == "" and "application/octet-stream" or ctype })
+    self.bytes[key] = stored
+    self:_explain_slot(ctx, stored)
+    return respond(200, vs.clone(ent), { headers = { etag = stored.etag } })
+  end
+
+  if stored == nil then
+    return respond(404, nil, { statusText = "Not found" })
+  end
+  self:_explain_slot(ctx, stored)
+
+  local size = #stored.data
+  local declared = vs.getpath(ctx.point, "response.media")
+  local ctype = stored.untyped and type(declared) == "string" and declared or stored.type
+  local tags = { etag = stored.etag, ["accept-ranges"] = "bytes", ["repr-digest"] = stored.digest }
+  local with = function(extra)
+    local out = {}
+    for k, v in pairs(tags) do out[k] = v end
+    for k, v in pairs(extra) do out[k] = v end
+    return out
+  end
+
+  local failed = precondition(stored, headers, true)
+  if failed == 412 then
+    return bytes_answer(412, "Precondition Failed", {})
+  elseif failed ~= nil then
+    return bytes_answer(304, "Not Modified", { etag = stored.etag })
+  end
+
+  local if_range = trim(media.header_value(headers, "if-range"))
+  local range = nil
+  if if_range == "" or if_range == stored.etag then
+    range = range_of(media.header_value(headers, "range"), size)
+  end
+  if range == "none" then
+    return bytes_answer(416, "Range Not Satisfiable", { ["content-range"] = "bytes */" .. size })
+  end
+  if type(range) == "table" then
+    return bytes_answer(206, "Partial Content", with({ ["content-type"] = ctype,
+      ["content-length"] = tostring(range.finish - range.start + 1),
+      ["content-range"] = "bytes " .. range.start .. "-" .. range.finish .. "/" .. size }),
+      string.sub(stored.data, range.start + 1, range.finish + 1))
+  end
+  return bytes_answer(200, "OK", with({ ["content-type"] = ctype,
+    ["content-length"] = tostring(size) }), stored.data)
+end
+
+
+-- A multipart write fills a slot per binary field, named for the field.
+function TestFeature:_parts_answer(ctx, entity, id, fetchdef, answer)
+  local binary = {}
+  for _, field in ipairs(vs.getpath(ctx.point, "body.fields") or {}) do
+    if truthy(vs.getprop(field, "binary")) then
+      binary[vs.getprop(field, "name")] = true
+    end
+  end
+  local headers = type(fetchdef) == "table" and fetchdef.headers or nil
+  local parts = multipart_parts(body_bytes(type(fetchdef) == "table" and fetchdef.body or nil),
+    media.header_value(headers, "content-type"))
+  if parts == nil then
+    return { status = 400, statusText = "Bad Request", json = function() return nil end }, nil
+  end
+  for _, part in ipairs(parts) do
+    if binary[part.name] then
+      self.bytes[slot_key(entity, id, part.name)] = tagged({ data = part.data,
+        type = (part.type ~= nil and part.type ~= "") and part.type or "application/octet-stream" })
+    end
+  end
+  return answer()
+end
+
+
 -- Wrap a transport with simulated network conditions: latency (fixed or
 -- {min,max}, sampled at the midpoint), a budget of first-N failures
 -- (`failTimes` -> `failStatus`), first-N connection errors
--- (`errorTimes`), or a hard `offline` outage. Counter-driven, so
--- simulations are deterministic across a test.
+-- (`errorTimes`), a hard `offline` outage, or faults inside a transfer's
+-- body (`body`). Counter-driven, so simulations are deterministic across a
+-- test.
 function TestFeature:make_netsim(net, inner)
   local test_self = self
   test_self._netcalls = 0
@@ -283,6 +737,8 @@ function TestFeature:make_netsim(net, inner)
   local function sleep(ms, fetchdef)
     return test_self:_wait(ms, net["sleep"], fetchdef)
   end
+
+  local faults = xfer.body_faults(net["body"], function(ms) sleep(ms) end)
 
   return function(fctx, fullurl, fetchdef)
     test_self._netcalls = test_self._netcalls + 1
@@ -321,7 +777,11 @@ function TestFeature:make_netsim(net, inner)
     if sleep(pick_latency(), fetchdef) then
       return nil, test_self:_aborted(fctx)
     end
-    return inner(fctx, fullurl, fetchdef)
+    local res, err = inner(fctx, fullurl, fetchdef)
+    if err ~= nil then
+      return res, err
+    end
+    return faults(fctx, res, fetchdef), nil
   end
 end
 
@@ -408,7 +868,7 @@ function TestFeature:build_args(ctx, op, args)
       or not vs.isempty(vs.select(reqd_from_query, key))
 
     if is_id or is_reqd then
-      local v = ctx.utility.param(ctx, key)
+      local v = helpers.param_value(ctx, ctx.point, key)
       local ka = nil
       if op.alias ~= nil then
         ka = vs.getprop(op.alias, key)

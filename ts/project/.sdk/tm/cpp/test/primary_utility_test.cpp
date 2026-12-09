@@ -60,7 +60,8 @@ static std::set<std::string>& drivenSections() {
 // whole point of a shared oracle lost without a single red test. (The guard
 // lives here rather than in the runner, which is vendored verbatim; the
 // shared corpus is a v0 spec, and v0 tolerates an empty set.)
-static void runsection(const std::string& name, const res::Subject& subject) {
+static void runsection(const std::string& name, const res::Subject& subject,
+                       const Value& authopts = Value::undef()) {
   drivenSections().insert(name);
 
   Value section = Helpers::toMapAny(primaryRun().set(name));
@@ -89,7 +90,11 @@ static void runsection(const std::string& name, const res::Subject& subject) {
       std::cout << "  SKIP [prepareAuth]: this SDK's config declares no auth, so it places no credential\n";
       return;
     }
-    auto cred = authCredential();
+    if (!authopts.is_map()) {
+      std::cout << "  SKIP [prepareAuth]: " << fhUnkeyed << "\n";
+      return;
+    }
+    auto cred = authCredential(Struct::getpath(authopts, {"auth", "scheme"}));
     if (cred.name.empty()) {
       sdktest::record_fail(name, "prepareAuth placed no credential in headers or query");
       return;
@@ -690,7 +695,10 @@ static void paramBasic() {
     Value ctxmap = Helpers::toMapAny(arg0(args));
     if (!ctxmap.is_map()) ctxmap = vmap();
     CtxPtr ctx = res::omni_ctx(ctxmap, c, utility);
-    Value paramdef = args[1];
+    // The corpus names the parameter; param takes its record.
+    ParamDef paramdef;
+    if (args[1].is_string()) paramdef.name = args[1].as_string();
+    else paramdef = ParamDef::fromValue(args[1]);
 
     Value result = utility->param(ctx, paramdef);
 
@@ -703,7 +711,7 @@ static void paramBasic() {
 
 static void prepareAuthBasic() {
   // Constructed at the call site: see the note on makeSpec above.
-  Value setupOpts = rs::get_spec(primaryRun().spec, {"prepareAuth", "DEF", "setup", "a"});
+  Value setupOpts = fhKeyed(rs::get_spec(primaryRun().spec, {"prepareAuth", "DEF", "setup", "a"}));
   auto authClient = ProjectNameSDK::testSDK(Value::undef(), setupOpts);
   UtilityPtr authUtility = authClient->getUtility();
 
@@ -714,7 +722,7 @@ static void prepareAuthBasic() {
 
     res::omni_sync_ctx(arg0(args), ctx);
     return Value::undef();
-  });
+  }, setupOpts);
 }
 
 // --- prepareBody / prepareHeaders / prepareMethod / prepareParams -----------

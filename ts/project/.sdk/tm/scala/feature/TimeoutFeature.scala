@@ -5,6 +5,7 @@ import java.util.concurrent.{CompletableFuture, CompletionException, TimeUnit, T
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
+import SCALAPACKAGE.utility.Transfer
 
 // Per-request timeout: races each attempt against a deadline.
 class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
@@ -26,6 +27,12 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
   }
 
   private def withTimeout(ctx: Context, url: String, fetchdef: JMap[String, Object], inner: FetcherFn): Object = {
+    // A file transfer is bounded by its connect and idle limits instead.
+    if (Transfer.transferOf(ctx, fetchdef) != null) {
+      return if ("test" == client.mode) inner(ctx, url, fetchdef)
+        else Transfer.timed(ctx, fetchdef, (d) => inner(ctx, url, d))
+    }
+
     val deadline = FeatureOptions.foptInt(this.options, "ms", 30000)
     if (deadline <= 0) return inner(ctx, url, fetchdef)
 

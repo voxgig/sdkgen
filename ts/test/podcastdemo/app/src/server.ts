@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import multipart from '@fastify/multipart'
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { registerBearer } from './auth.js'
 import { type Config, type Limits, LOOPBACK_HOSTS, loadConfig } from './config.js'
 import { BufferContent } from './content/content.js'
@@ -13,7 +13,9 @@ import { type AppContext, episodeSlot, makeContext, showSlot } from './context.j
 import routes from './routes/index.js'
 import { OFFSET_TYPE } from './routes/upload.routes.js'
 import { VTT_TYPE } from './routes/episode.routes.js'
-import type { Intercept } from './transfer.js'
+import { FaultStore, registerFaultRoutes } from './faults.js'
+import { buildSecond, type SecondOrigin } from './second.js'
+import { composeIntercepts, type Intercept } from './transfer.js'
 import type { SeedData } from './types.js'
 
 function appRoot(): string {
@@ -36,12 +38,18 @@ const STATUS_NAMES: Record<number, string> = {
 export interface BuildOptions {
   config?: Partial<Omit<Config, 'limits'>> & { limits?: Partial<Limits> }
   intercept?: Intercept
+  // Also build the second origin; listening on it is the caller's.
+  second?: boolean
 }
 
 export interface PodcastApp {
   fastify: FastifyInstance
   ctx: AppContext
+  second?: SecondOrigin
+  faults?: FaultStore
 }
+
+const onApi = (request: FastifyRequest) => request.routeOptions.url?.startsWith('/api/') ?? false
 
 async function loadSeed(ctx: AppContext, path: string): Promise<void> {
   const data = JSON.parse(readFileSync(path, 'utf-8')) as SeedData
@@ -73,6 +81,11 @@ export async function buildApp(options: BuildOptions = {}): Promise<PodcastApp> 
   }
   const ctx = makeContext(config, options.intercept)
   await loadSeed(ctx, config.dataPath ?? DEFAULT_DATA_PATH)
+  const second = options.second
+    ? buildSecond({ logLevel: config.logLevel, maxBody: config.limits.audio })
+    : undefined
+  const faults = config.faults ? new FaultStore(ctx, second) : undefined
+  if (faults) ctx.intercept = composeIntercepts(faults.intercept(), options.intercept)
 
   const fastify = Fastify({
     logger: { level: config.logLevel },
@@ -99,12 +112,18 @@ export async function buildApp(options: BuildOptions = {}): Promise<PodcastApp> 
 
   registerBearer(fastify, config.token)
 
-  if (ctx.intercept.request) {
-    const intercept = ctx.intercept.request
-    fastify.addHook('preHandler', async (request, reply) => {
-      if (await intercept(request, reply)) return reply
+  const { request: early, answer } = ctx.intercept
+  if (early) {
+    fastify.addHook('onRequest', async (request, reply) => {
+      if (onApi(request) && (await early(request, reply))) return reply
     })
   }
+  if (answer) {
+    fastify.addHook('preHandler', async (request, reply) => {
+      if (onApi(request) && (await answer(request, reply))) return reply
+    })
+  }
+  if (faults) registerFaultRoutes(fastify, faults)
 
   fastify.addContentTypeParser(RAW_TYPES, { parseAs: 'buffer' }, (_request, body, done) =>
     done(null, body),
@@ -139,7 +158,7 @@ export async function buildApp(options: BuildOptions = {}): Promise<PodcastApp> 
   })
 
   await fastify.register(routes(ctx))
-  return { fastify, ctx }
+  return { fastify, ctx, second, faults }
 }
 
 export async function build(options: BuildOptions = {}): Promise<FastifyInstance> {
@@ -151,9 +170,12 @@ export async function main() {
   if (!LOOPBACK_HOSTS.has(config.host)) {
     throw new Error(`Refusing to listen on ${config.host}: only a loopback host is allowed`)
   }
-  const fastify = await build({ config })
+  const { fastify, second } = await buildApp({ config, second: true })
+  await second!.fastify.listen({ host: config.host, port: config.secondPort })
   await fastify.listen({ host: config.host, port: config.port })
   console.log(`Base URL: http://${config.host}:${config.port}`)
+  console.log(`Second origin: http://${config.host}:${config.secondPort}`)
+  if (config.faults) console.log('Fault arming is on: POST /debug/fault')
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -109,14 +109,15 @@ export default function episodeRoutes(ctx) {
         });
         const audioSlot = (request) => {
             const episode = findEpisode(ctx, request.params.show_id, request.params.episode_id);
-            const slot = ctx.slots.get(episodeSlot(episode.id, 'audio'));
+            const key = episodeSlot(episode.id, 'audio');
+            const slot = ctx.slots.get(key);
             if (!slot)
                 throw notFound('Audio of episode', episode.id);
-            return { episode, slot };
+            return { episode, key, slot };
         };
         const sendAudio = async (request, reply) => {
-            const { episode, slot } = audioSlot(request);
-            return sendDownload(request, reply, slot, {
+            const { episode, key, slot } = audioSlot(request);
+            return sendDownload(request, reply, key, slot, {
                 ranges: true,
                 conditional: true,
                 disposition: `attachment; filename="${episode.id}.wav"`,
@@ -145,10 +146,11 @@ export default function episodeRoutes(ctx) {
         });
         fastify.get(`${item}/transcript`, async (request, reply) => {
             const episode = findEpisode(ctx, request.params.show_id, request.params.episode_id);
-            const slot = ctx.slots.get(episodeSlot(episode.id, 'transcript'));
+            const key = episodeSlot(episode.id, 'transcript');
+            const slot = ctx.slots.get(key);
             if (!slot)
                 throw notFound('Transcript of episode', episode.id);
-            return sendDownload(request, reply, slot, { ranges: false, conditional: false }, ctx.intercept);
+            return sendDownload(request, reply, key, slot, { ranges: false, conditional: false }, ctx.intercept);
         });
         fastify.put(`${item}/transcript`, { bodyLimit: ctx.config.limits.transcript }, async (request) => {
             const episode = findEpisode(ctx, request.params.show_id, request.params.episode_id);

@@ -48,6 +48,12 @@ public final class TimeoutFeature: BaseFeature {
 
   private func withTimeout(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                            _ inner: @escaping FetcherFunc) throws -> Value {
+    // A file transfer is held to its connect and idle limits instead, which
+    // the core fetcher applies.
+    if transferOf(ctx, fetchdef) != nil {
+      return try inner(ctx, url, fetchdef)
+    }
+
     let msLimit = foptInt(options, "ms", 30000)
     if msLimit <= 0 {
       return try inner(ctx, url, fetchdef)

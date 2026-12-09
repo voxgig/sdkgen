@@ -31,6 +31,7 @@ that matches what you are trying to do right now:
 - [Author an sdkgen package](./how-to/author-an-sdkgen-package.md)
 - [Migrate a bundled target into a package](./how-to/migrate-a-bundled-target.md)
 - [Simulate network conditions in offline tests](./how-to/simulate-network.md)
+- [Move files with a generated SDK](./how-to/move-files.md)
 - [Run a generated SDK's live suite](./how-to/run-a-live-suite.md)
 - [Check a generated SDK against its API definition](./how-to/check-against-the-definition.md)
 - [Customize templates and propagate the change](./how-to/customize-and-propagate-templates.md)
@@ -42,11 +43,11 @@ that matches what you are trying to do right now:
 - [Cut a checkpoint and revendor](./how-to/cut-a-checkpoint-and-revendor.md)
 
 ### Reference
-- [The feature catalogue](./reference/features.md) — all 18 shipped
+- [The feature catalogue](./reference/features.md) — all 21 shipped
   features (retry, timeout, ratelimit, cache, cost, idempotency, paging,
   streaming, proxy, telemetry, metrics, debug, audit, clienttrack, rbac,
-  log, test, netsim): what each does, every option and default, and how
-  they compose
+  log, test, netsim, secrets, hmac, validate): what each does, every option
+  and default, and how they compose
 - [CLI: `voxgig-sdkgen`](./reference/cli.md)
 - [Typed models (entity data typing)](./reference/typed-models.md)
 - [Programmatic API](./reference/api.md)
@@ -62,6 +63,7 @@ that matches what you are trying to do right now:
 - [Regeneration is overwrite, not merge](./explanation/regeneration-overwrite.md)
 - [The copies in `.sdk` merge; generated output overwrites](./explanation/copies-merge.md)
 - [Secret redaction: nothing the SDK emits carries a credential](./explanation/secret-redaction.md)
+- [Files in the entity model: slots, sources and the rules a transfer keeps](./explanation/files-in-the-entity-model.md)
 - [Out-of-tree targets: generating into another repo](./explanation/out-of-tree-targets.md)
   — the mechanism behind `seneca-provider`
 

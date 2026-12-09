@@ -269,12 +269,18 @@ func makeFeature(name string) Feature {
 
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options a client is refused without, the
+// options that set its credential, and the security schemes it can choose
+// between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `\t\t"servers": ${templateSafe('go', formatGoMap(configDef.servers, 2))},\n`) +
     (null == configDef.credential ? '' :
-      `\t\t"credential": ${formatGoMap(configDef.credential, 2)},\n`)
+      `\t\t"credential": ${formatGoMap(configDef.credential, 2)},\n`) +
+    (null == configDef.needs ? '' :
+      `\t\t"needs": ${formatGoMap(configDef.needs, 2)},\n`) +
+    (null == configDef.schemes ? '' :
+      `\t\t"schemes": ${templateSafe('go', formatGoMap(configDef.schemes, 2))},\n`)
 }
 
 

@@ -108,6 +108,9 @@ defmodule ProjectName.Response do
       "headers", S.getprop(m, "headers"),
       "json_func", if(S.isfunc(jf), do: jf, else: nil),
       "body", S.getprop(m, "body"),
+      # A reader of the body, its headers readable before the first byte.
+      "stream", S.getprop(m, "stream"),
+      "cancel", if(S.isfunc(S.getprop(m, "cancel")), do: S.getprop(m, "cancel"), else: nil),
       # The undecoded bytes, where a transport keeps them beside the text.
       "bytes_func", if(S.isfunc(S.getprop(m, "bytes")), do: S.getprop(m, "bytes"), else: nil),
       "err", S.getprop(m, "err"),

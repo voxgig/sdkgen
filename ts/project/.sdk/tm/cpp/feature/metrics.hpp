@@ -17,6 +17,7 @@
 #include "../utility/op_key.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 
@@ -28,10 +29,22 @@ public:
     int err = 0;
     long long totalMs = 0;
     long long maxMs = 0;
+    // Bytes file transfers moved, once a transfer is recorded here.
+    bool hasBytes = false;
+    long long read = 0;
+    long long written = 0;
 
     Value value() const {
-      return vmap({{"count", Value(count)}, {"ok", Value(ok)}, {"err", Value(err)},
-                   {"totalMs", Value(totalMs)}, {"maxMs", Value(maxMs)}});
+      Value out = vmap({{"count", Value(count)}, {"ok", Value(ok)}, {"err", Value(err)},
+                        {"totalMs", Value(totalMs)}, {"maxMs", Value(maxMs)}});
+      if (hasBytes) map_put(out, "bytes", vmap({{"read", Value(read)}, {"written", Value(written)}}));
+      return out;
+    }
+
+    void add(const std::string& direction, int64_t bytes) {
+      hasBytes = true;
+      if ("read" == direction) read += bytes;
+      else written += bytes;
     }
   };
 
@@ -86,6 +99,12 @@ private:
 
     bump(total, ok, dur);
     bump(op, ok, dur);
+    std::string slot, direction;
+    int64_t bytes = 0;
+    if (util::transferMoved(ctx, slot, direction, bytes) && 0 <= bytes) {
+      total.add(direction, bytes);
+      op.add(direction, bytes);
+    }
 
     Value sink = getp(options, "sink");
     if (sink.is_injector()) {

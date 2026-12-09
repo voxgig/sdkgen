@@ -78,7 +78,8 @@ const Config = cmp(async function Config(props: any) {
     each(f.plugin, (plugin: any) => {
       if (false === plugin.active || null == plugin.active) return
       for (const [sym, one] of Object.entries(plugin.def?.kotlin || {})) {
-        const dir = String(one).replace(/\/[^/]+$/, '').replace(/\//g, '.')
+        // A package name has no hyphen: a plugin folder's becomes an underscore.
+        const dir = String(one).replace(/\/[^/]+$/, '').replace(/\//g, '.').replace(/-/g, '_')
         pluginImports.add(
           kotlinpackage + '.' + dir + '.' + String(sym).split('.')[0])
         syms.push(sym)
@@ -97,7 +98,8 @@ const Config = cmp(async function Config(props: any) {
       '    "' + fname + '" to listOf(' +
       featurePlugins[fname].join(', ') + '),\n').join('')
 
-  // The servers a caller names, and the options a client is refused without.
+  // The servers a caller names, the options that refuse a client or set its
+  // credential, and the security schemes it can choose between.
   const config = {
     main: configDef.main,
     feature: featureConfig,
@@ -105,6 +107,8 @@ const Config = cmp(async function Config(props: any) {
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
+    ...(null == configDef.needs ? {} : { needs: configDef.needs }),
+    ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
   }
 
   File({ name: 'Config.' + target.ext }, () => {

@@ -419,6 +419,13 @@ pub fn make_ctx_from_map(
         *ctx.options.borrow_mut() = client.options_map();
     }
 
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    if let Value::Map(out) = getp(&ctxmap, "out") {
+        for (key, val) in out.borrow().iter() {
+            ctx.out_set(key, OutVal::Val(val.clone()));
+        }
+    }
+
     // Handle spec from JSON map.
     if let Value::Map(_) = getp(&ctxmap, "spec") {
         *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&getp(
@@ -473,6 +480,51 @@ pub fn err_from_map(m: &Value) -> Option<ProjectNameError> {
     }
     let code = get_str(m, "code").unwrap_or_default();
     Some(ProjectNameError::new(&code, &msg))
+}
+
+// ---- auth -----------------------------------------------------------------
+
+// A test of where the credential goes needs a scheme that places one. Where a
+// client of these options would sign, they are pinned to the first declared
+// scheme placing a key where the primary does; None where there is none.
+pub const UNKEYED: &str = "a client of these options signs, and this SDK declares no scheme \
+    placing a credential where its primary does";
+
+pub fn keyed(opts: Value) -> Option<Value> {
+    let given = match opts {
+        Value::Map(_) => vs::clone(&opts),
+        _ => Value::empty_map(),
+    };
+    let scope = Value::empty_map();
+    for key in ["auth", "server", "base"] {
+        let val = vs::lookup(&given, &Value::str(key));
+        if !val.is_noval() {
+            setp(&scope, key, val);
+        }
+    }
+    let config = RUSTCRATE::make_config();
+    let schemes = match getp(&config, "schemes") {
+        Value::List(l) => l.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let signs = |s: &Value| Some("hmac".to_string()) == get_str(s, "kind");
+    let placement = |auth: &Value| {
+        get_str(auth, "in").filter(|s| !s.is_empty()).unwrap_or_else(|| "header".to_string())
+    };
+    let name = get_str(&getp(&test_sdk(Value::Noval, scope).options_map(), "auth"), "scheme");
+    let chosen = schemes.iter().find(|s| name.is_some() && get_str(s, "name") == name);
+    if !chosen.map_or(false, |s| signs(s)) {
+        return Some(given);
+    }
+    let primary = placement(&getp(&getp(&config, "options"), "auth"));
+    let placing = schemes.iter().find(|s| !signs(s) && placement(&getp(s, "auth")) == primary)?;
+    let auth = match getp(&given, "auth") {
+        Value::Map(_) => getp(&given, "auth"),
+        _ => Value::empty_map(),
+    };
+    setp(&auth, "scheme", getp(placing, "name"));
+    setp(&given, "auth", auth);
+    Some(given)
 }
 
 // ---- fh harness (mirrors go feature_test.go) ---------------------------------------
@@ -660,6 +712,10 @@ pub struct FhOpSpec {
     pub ctrl: Value,
     pub reqmatch: Value,
     pub reqdata: Value,
+    // A streamed body, and the values lifted out of the data, as the
+    // pipeline would have left them.
+    pub plan: Option<Rc<RUSTCRATE::utility::binary::BodyPlan>>,
+    pub sources: Option<Vec<(String, RUSTCRATE::utility::binary::Lifted)>>,
 }
 
 impl Default for FhOpSpec {
@@ -675,6 +731,8 @@ impl Default for FhOpSpec {
             ctrl: Value::Noval,
             reqmatch: Value::Noval,
             reqdata: Value::Noval,
+            plan: None,
+            sources: None,
         }
     }
 }
@@ -826,6 +884,8 @@ impl FhHarness {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),
         };
+        *ctx.plan.borrow_mut() = o.plan;
+        *ctx.sources.borrow_mut() = o.sources;
 
         self.utility.feature_hook(&ctx, "PostConstructEntity");
 
@@ -962,4 +1022,28 @@ pub fn _touch() {
     let _ = get_bool(&Value::Noval, "x");
     let _ = now_ms();
     let _ = entity_list_to_data(&Value::Noval);
+}
+
+// ---- file content ---------------------------------------------------------
+
+// The content a file flow's steps move, by apidef's content rule.
+pub fn file_content_bytes(size: usize, seed: usize) -> Vec<u8> {
+    (0..size).map(|i| ((seed + 7 * (i / 2)) % 256) as u8).collect()
+}
+
+pub fn file_content_text(size: usize, seed: usize) -> String {
+    (0..size)
+        .map(|i| match (seed + 7 * (i / 2)) % 96 {
+            95 => '\n',
+            k => (32 + k as u8) as char,
+        })
+        .collect()
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }

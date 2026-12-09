@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -25,6 +25,10 @@ function zigLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
@@ -129,7 +133,7 @@ ${testModeExample}
 Override the base URL to reach a local or staging server:
 
 \`\`\`zig
-const client = switch (sdk.${model.const.Name}SDK.new(h.jo(&.{
+const client = switch (sdk.${model.const.Name}SDK.new(h.jo(&.{${credential.map(([name, env]) => `\n    .{ "${name}", h.vstr(init.environ_map.get("${env}") orelse "") },`).join('')}
     .{ "base", h.vstr("http://localhost:8080") },
 }))) {
     .ok => |c| c,

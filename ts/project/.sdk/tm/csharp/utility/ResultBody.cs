@@ -20,6 +20,20 @@ public static partial class SdkUtility
                 readRaw(ctx);
                 return result;
             }
+            if (response != null && 400 <= result.Status && IsBinaryPoint(ctx) &&
+                (response.Stream ?? response.Body) is Stream failed)
+            {
+                var preview = BoundedText(failed, ErrorBodyMax);
+                result.Text = preview;
+                try
+                {
+                    result.Body = JsonToNative(System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(preview));
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                }
+                return result;
+            }
             if (response?.JsonFunc != null && response.Body != null)
             {
                 result.Body = response.JsonFunc();

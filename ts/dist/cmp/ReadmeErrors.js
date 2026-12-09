@@ -11,6 +11,8 @@ const exampleCall_1 = require("../helpers/exampleCall");
 const packageMeta_1 = require("../helpers/packageMeta");
 const optional_1 = require("../helpers/optional");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
+const facts_1 = require("../helpers/facts");
+const applicability_1 = require("../helpers/applicability");
 const TS_ENTITY = (fence) => ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`${fence}
@@ -695,6 +697,60 @@ ${body}
 `,
     },
 };
+// The paragraph on a 401 or 403 to a request sent without a credential. A
+// scheme that takes none from the caller gets none, and so does a primary
+// scheme that signs: the hmac feature writes the signature after the auth
+// step, which then places nothing and decides nothing.
+function unauthenticated(kit, secrets) {
+    const needs = (0, facts_1.fact)(kit, 'auth').needs;
+    const schemes = (0, facts_1.fact)(kit, 'schemes');
+    if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
+        return '';
+    }
+    const named = needs.map((need) => '`' + need + '`').join(' and ');
+    const all = 'the ' + needs.join(' and ') + (1 < needs.length ? ' options are' : ' option is') + ' not set';
+    const signs = schemes.some((s) => 'hmac' === s.kind);
+    const secretsLine = secrets ? `
+Nor does a client whose \`secrets\` feature is active, since the feature
+places its credential after the step that decides the ending.` : '';
+    // Construction refuses a client without its credential, outside test mode
+    // and the secrets feature, so no request goes out with an option unset.
+    if (0 < (0, facts_1.fact)(kit, 'auth').credential.length) {
+        return `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. A client made with its
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
+            ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+is for a client with auth switched off:
+\`request: 401: Unauthorized: auth is switched off for this client\`.
+The ending states a fact about the client's options, not about what
+reached the server, so a credential added another way, such as another
+header, a cookie, a hook or the caller's own transport, does not change
+it. A request gets no ending where it carries a header the caller set in
+the \`headers\` option under the scheme's own header name.${signs ? `
+A request under a scheme that signs gets no ending.` : ''}${secretsLine}
+
+`;
+    }
+    return `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the client put no credential on
+the request${1 < needs.length
+        ? `, the message ends by naming whichever of its ${named} options
+are not set. With ${2 === needs.length ? 'neither' : 'none of them'} set, it reads:`
+        : ` and its ${named} option is not set, the message ends by saying
+so:`}
+\`request: 401: Unauthorized: ${all}\`.
+With auth switched off, it ends \`auth is switched off for this client\`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the \`headers\` option under the
+scheme's own header name.${signs ? `
+A request under a scheme that signs gets neither ending.` : ''}${secretsLine}
+
+`;
+}
 const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
     const { target, ctx$ } = props;
     const { model } = ctx$;
@@ -727,6 +783,9 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
         const idF = (0, opShape_1.entityIdField)(ex);
         const call = (0, opExample_1.primaryOpCall)((0, opExample_1.helperLang)(origin), eName, eLower, primaryOp, idF, ex);
         (0, jostraca_1.Content)(lang.entity({ model, ent: ex, op: primaryOp, idF, call }));
+        const secrets = Object.values((0, applicability_1.targetFeatures)(model, target))
+            .some((f) => 'secrets' === f?.name && false !== f.active);
+        (0, jostraca_1.Content)(unauthenticated(model.main[types_1.KIT], secrets));
     }
     if (!(0, ReadmeAgentSetup_1.hasDirect)(model, target.name)) {
         (0, jostraca_1.Content)(`This SDK has no low-level \`direct\` method, so every failure comes from

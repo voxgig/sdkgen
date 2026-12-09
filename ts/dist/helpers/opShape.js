@@ -8,7 +8,10 @@ exports.opTypeName = opTypeName;
 exports.opParams = opParams;
 exports.selectablePoints = selectablePoints;
 exports.pointRequires = pointRequires;
+exports.activeArgs = activeArgs;
+exports.entitySession = entitySession;
 exports.opReachable = opReachable;
+exports.opReachableAt = opReachableAt;
 exports.routeParams = routeParams;
 exports.routeDirectPath = routeDirectPath;
 exports.opNeedsHandle = opNeedsHandle;
@@ -17,7 +20,9 @@ exports.ownPoint = ownPoint;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
+exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
+exports.modelRawBody = modelRawBody;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
@@ -120,27 +125,69 @@ function entitySlots(entity) {
     }
     return Object.keys(slots).sort().map((key) => slots[key]);
 }
+// The media types a slot's points declare, and the smallest size bound the
+// definition gave them (`bn.max`).
+function slotMedia(entity, slot) {
+    const out = {};
+    const ops = (entity && entity.op) || {};
+    const bounds = [];
+    for (const [way, side] of [['read', 'rs'], ['write', 'rb']]) {
+        const opname = slot[way];
+        if (null == opname) {
+            continue;
+        }
+        for (const pt of (0, jostraca_1.each)(ops[opname]?.points || [])) {
+            const body = pt?.[side];
+            const action = null == pt?.q?.['$action'] ? '' : String(pt.q['$action']);
+            if (false === pt?.a || true !== body?.binary || 'raw' !== body?.kind || slot.action !== action) {
+                continue;
+            }
+            if (null == out[way] && 'string' === typeof body.media) {
+                out[way] = body.media;
+            }
+            if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
+                bounds.push(pt.bn.max);
+            }
+        }
+    }
+    if (0 < bounds.length) {
+        out.max = Math.min(...bounds);
+    }
+    return out;
+}
+function activeEntities(model) {
+    return (0, jostraca_1.each)((0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {});
+}
+function activePoints(entity) {
+    return (0, jostraca_1.each)(entity?.op || {}).flatMap((op) => (0, jostraca_1.each)(op?.points || []).filter((pt) => false !== pt?.a));
+}
 // The body codecs a model's active points need: a request of each kind
 // besides JSON, and a raw response.
 function modelCodecs(model) {
     const out = { form: false, multipart: false, raw: false, slots: false };
-    const entities = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
-    (0, jostraca_1.each)(entities).forEach((entity) => {
+    activeEntities(model).forEach((entity) => {
         if (0 < entitySlots(entity).length) {
             out.slots = true;
         }
-        (0, jostraca_1.each)(entity?.op || {}).forEach((op) => {
-            (0, jostraca_1.each)(op?.points || []).filter((pt) => false !== pt?.a).forEach((pt) => {
-                if ('form' === pt?.rb?.kind)
-                    out.form = true;
-                if ('multipart' === pt?.rb?.kind)
-                    out.multipart = true;
-                if ('raw' === pt?.rs?.kind)
-                    out.raw = true;
-            });
+        activePoints(entity).forEach((pt) => {
+            if ('form' === pt?.rb?.kind)
+                out.form = true;
+            if ('multipart' === pt?.rb?.kind)
+                out.multipart = true;
+            if ('raw' === pt?.rs?.kind)
+                out.raw = true;
         });
     });
     return out;
+}
+// A raw request body needs no codec source: the transport sends it as given.
+// A session's raw bodies are its driver's, so they keep no codec suite.
+function modelRawBody(model) {
+    return activeEntities(model).some((entity) => {
+        const session = null != entitySession(entity);
+        return activePoints(entity)
+            .some((pt) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind);
+    });
 }
 function entityPath(entity) {
     const ops = (entity && entity.op) || {};
@@ -218,6 +265,15 @@ function opReachable(op, given) {
     return points.some((pt) => null == (pt && pt.q && pt.q['$action']) && fills(pt) &&
         !answersBytes(pt));
 }
+// A file flow's step calls the point its content names: a slot's through the
+// handle, a field's or a body's by its action. '' is the plain point.
+function opReachableAt(op, given, action) {
+    const points = op && op.points ? (0, jostraca_1.each)(op.points) : [];
+    const have = new Set(given);
+    return points.some((pt) => false !== pt?.a &&
+        action === String(pt?.q?.['$action'] ?? '') &&
+        (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name)));
+}
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op) {
     const pt = selectablePoints(op).find((p) => null == p?.q?.['$action'] && !answersBytes(p));
@@ -291,12 +347,33 @@ function selectablePoints(op) {
     const canonical = points.filter((pt) => null == (pt && pt.q && pt.q['$action']));
     return 0 < canonical.length ? canonical : points;
 }
+const SESSION_DIALECTS = ['tus', 'ietf'];
+// The upload session an entity is, by its model fact; undefined when it is
+// switched off, in a dialect no plugin speaks, or lacks its append.
+function entitySession(entity) {
+    const session = entity?.session;
+    const ops = entity?.op || {};
+    if (null == session || false === session.active || !SESSION_DIALECTS.includes(session.dialect) ||
+        null == ops[session.append]) {
+        return undefined;
+    }
+    const offset = 'string' === typeof session.offset && null != ops[session.offset] ?
+        session.offset : 'load';
+    return { dialect: session.dialect, append: session.append, offset };
+}
+// A point's arguments by kind, less those the model switches off (`a: false`).
+function activeArgs(g) {
+    const out = {};
+    for (const kind of Object.keys(g || {})) {
+        const args = Array.isArray(g[kind]) ? g[kind] : Object.values(g[kind] || {});
+        out[kind] = args.filter((arg) => null != arg && false !== arg.a);
+    }
+    return out;
+}
 // The route and query parameters a point requires.
 function pointRequires(pt) {
-    const params = [
-        ...(pt && pt.g && pt.g.params ? (0, jostraca_1.each)(pt.g.params) : []),
-        ...(pt && pt.g && pt.g.query ? (0, jostraca_1.each)(pt.g.query) : []),
-    ];
+    const g = activeArgs(pt?.g);
+    const params = [...(g.params || []), ...(g.query || [])];
     return params.filter((p) => p && null != p.n && false !== p.r).map((p) => p.n);
 }
 function opParams(op) {
@@ -308,8 +385,9 @@ function opParams(op) {
     points.forEach((pt, pointIndex) => {
         // Path AND query: a path-param-only read misses e.g. GET /result?trace_id=,
         // which has no path param at all but still addresses one record.
-        const pathParams = pt && pt.g && pt.g.params ? (0, jostraca_1.each)(pt.g.params) : [];
-        const queryParams = pt && pt.g && pt.g.query ? (0, jostraca_1.each)(pt.g.query) : [];
+        const g = activeArgs(pt?.g);
+        const pathParams = g.params || [];
+        const queryParams = g.query || [];
         const params = [...pathParams, ...queryParams];
         const requiredHere = Object.create(null);
         params.forEach((p) => {

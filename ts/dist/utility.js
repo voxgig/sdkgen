@@ -13,6 +13,7 @@ exports.resolveAuthIn = resolveAuthIn;
 exports.resolveAuthName = resolveAuthName;
 exports.resolveAuthScheme = resolveAuthScheme;
 exports.credentialPlacement = credentialPlacement;
+exports.quickCredential = quickCredential;
 exports.isAuthSuppressed = isAuthSuppressed;
 exports.resolveAuthExchange = resolveAuthExchange;
 exports.isHttpBasicAuth = isHttpBasicAuth;
@@ -31,6 +32,7 @@ const serverVars_1 = require("./helpers/serverVars");
 const pointPath_1 = require("./helpers/pointPath");
 const opShape_1 = require("./helpers/opShape");
 const graphqlPoint_1 = require("./helpers/graphqlPoint");
+const quickstart_1 = require("./helpers/quickstart");
 const packageMeta_1 = require("./helpers/packageMeta");
 const facts_1 = require("./helpers/facts");
 function resolvePath(ctx$, path) {
@@ -111,6 +113,13 @@ function credentialPlacement(model) {
         return `The client sends the API key as the \`${name}\` cookie.`;
     return 'authorization' === name.toLowerCase() ? '' :
         `The client sends the API key in the \`${name}\` header.`;
+}
+// What a quick start says about the credential: where the client sends it,
+// where the example sets it, and the quick-start sentence the facts chose.
+function quickCredential(model, scope) {
+    const quick = (0, facts_1.fact)(model.main[apidef_1.KIT], 'quick')[scope];
+    return [quick.key ? credentialPlacement(model) : '', quick.text.option.text]
+        .filter((said) => '' !== said).join(' ');
 }
 function isHttpBasicAuth(model) {
     const auth = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.config.auth`, { only_active: false, required: false });
@@ -276,7 +285,8 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                 return {
                     active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
                     segments: pt.s, parts: (0, pointPath_1.pointParts)(pt), rename: pt.r,
-                    transform: pt.t, args, select: pt.q, live: pt.li, graphql: (0, graphqlPoint_1.pointGraphql)(pt),
+                    transform: pt.t, args, select: pt.q, live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
+                    graphql: (0, graphqlPoint_1.pointGraphql)(pt),
                     body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
                 };
             }),
@@ -315,6 +325,26 @@ function configOptions(model) {
     options.headers = headers;
     options.entity = Object.fromEntries((0, jostraca_1.each)(entity).map((e) => [e.name, {}]));
     return options;
+}
+// A scheme the client can choose: the credentials it is refused without, the
+// options that set one, and the auth options it sets beneath the caller's. The
+// primary's are the config's own.
+function configScheme(scheme, primary) {
+    const out = {
+        name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential], needs: [...scheme.needs],
+    };
+    if ('hmac' === scheme.kind) {
+        out.hmac = scheme.hmac;
+    }
+    else {
+        out.auth = scheme.primary && null != primary ? { ...primary } : {
+            prefix: scheme.prefix,
+            ...('basic' === scheme.kind && 'header' === scheme.in ? { basic: true } : {}),
+            in: scheme.in,
+            name: scheme.name,
+        };
+    }
+    return out;
 }
 function configDefinition(model, targetname) {
     const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`);
@@ -372,11 +402,19 @@ function configDefinition(model, targetname) {
             def.servers = servers.map((s) => ({
                 name: s.name, url: s.url,
                 ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
+                ...('' === s.scheme ? {} : { scheme: s.scheme }),
             }));
         }
-        const credential = (0, facts_1.fact)(kit, 'auth').credential;
-        if (0 < credential.length) {
-            def.credential = [...credential];
+        const auth = (0, facts_1.fact)(kit, 'auth');
+        if (0 < auth.credential.length) {
+            def.credential = [...auth.credential];
+        }
+        if (0 < auth.needs.length) {
+            def.needs = [...auth.needs];
+        }
+        const schemes = (0, facts_1.fact)(kit, 'schemes');
+        if (!auth.suppressed && schemes.some((s) => '' !== s.scheme)) {
+            def.schemes = schemes.map((s) => configScheme(s, options.auth));
         }
     }
     return { def, json: JSON.stringify(def) };

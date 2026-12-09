@@ -40,8 +40,11 @@ use lib "$FindBin::Bin/../../../lib";
 use MIME::Base64 ();
 use Scalar::Util ();
 use Time::HiRes ();
+use Cwd ();
 
 use ProjectNameSDK;
+
+require(Cwd::abs_path("$FindBin::Bin/../../runner.pm"));
 
 my $ENVPREFIX = 'PROJECTENV_TEST_SECRETS_';
 
@@ -149,11 +152,18 @@ sub wire {
 }
 
 
+# Where the API's scheme signs, each client is pinned to one placing a key.
+sub keyed {
+  my ($opts) = @_;
+  return ProjectNameTestRunner::keyed($opts) // $opts;
+}
+
+
 # The form prepare_auth writes, from the DEFAULT client's auth: under Basic
 # the token is the key half of the encoded pair, and a prefix is
 # space-joined.
 my $CREDFORM = do {
-  my $auth = ProjectNameSDK->test(undef, undef)->options_map->{auth};
+  my $auth = ProjectNameSDK->test(undef, keyed({}))->options_map->{auth};
   $auth = {} unless 'HASH' eq ref $auth;
   my $prefix = $auth->{prefix};
   { 'prefix' => (defined $prefix && !ref $prefix ? "$prefix" : ''),
@@ -197,7 +207,7 @@ sub live_sdk {
   $o{allow} = { 'op' => 'direct,graphql,list,load,create,update,remove' }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
-  return ProjectNameSDK->new(\%o);
+  return ProjectNameSDK->new(keyed(\%o));
 }
 
 
@@ -315,6 +325,15 @@ if (!exists ProjectNameConfig::make_config()->{options}{auth}) {
   auth_off('config');
   SKIP: {
     skip("this SDK's config declares no auth, so it places no credential", 1);
+  }
+  done_testing;
+  exit 0;
+}
+
+if (!defined ProjectNameTestRunner::keyed({})) {
+  auth_off('option', 'auth' => undef);
+  SKIP: {
+    skip(ProjectNameTestRunner::UNKEYED(), 1);
   }
   done_testing;
   exit 0;
@@ -995,6 +1014,25 @@ sub exchange_sdk {
     'exchange: a token bought on a refusal is placed as prepare_auth places it', 'PASS01');
 }
 
+# Whichever scheme the client chose, and whatever it says of Basic, the
+# re-placed token is what prepare_auth places with it as the credential.
+for my $auth ({}, { 'basic' => 1 }) {
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my %sdkopts = ('secret' => 'PASS01', 'auth' => $auth);
+  my $stub = counting_fetch('apistatus' => [401, 200]);
+  exchange_sdk($stub, {}, { %sdkopts })->direct({ 'path' => '/thing' });
+
+  my $fetchdef = ProjectNameSDK->test(undef, keyed({ %sdkopts, 'apikey' => 'ACCESS02' }))
+    ->prepare({ 'path' => '/' });
+
+  my $what = 'exchange: auth ' . join(',', %$auth);
+  is(scalar @{ api_calls($stub) }, 2, "$what: the request was retried");
+  is(api_calls($stub)->[1]{auth}, $fetchdef->{headers}{'authorization'},
+    "$what: the re-placed token is what prepare_auth places for the same options");
+}
+
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
@@ -1162,7 +1200,7 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
   my $stub = counting_fetch();
-  my $sdk = ProjectNameSDK->test({}, {
+  my $sdk = ProjectNameSDK->test({}, keyed({
     'base' => $XBASE,
     'system' => { 'fetch' => $stub->{fetch} },
     'feature' => {
@@ -1173,7 +1211,7 @@ sub exchange_sdk {
         'exchange' => { 'active' => 1 },
       },
     },
-  });
+  }));
 
   my $f = $sdk->{_secrets};
   ok(defined $f, 'test mode: the feature initialised');
@@ -1186,8 +1224,8 @@ sub exchange_sdk {
 }
 
 # Real listeners and the SDK's raw HTTP fetch: a stub follows nothing. One
-# child per case serves both origins, printing each request it records,
-# until it is told to stop. The exchange itself is only counted.
+# child per case serves both origins, recording each request, until it is
+# told to stop. The exchange itself is only counted.
 sub redirect_exchange {
   my ($status, $location, $exchange) = @_;
   require IO::Socket::INET;
@@ -1206,6 +1244,7 @@ sub redirect_exchange {
     close $seen_r;
     $seen_w->autoflush(1);
     my $select = IO::Select->new($api, $other);
+    my @records;
     SERVE: while (my @ready = $select->can_read(20)) {
       for my $srv (@ready) {
         my $sock = $srv->accept or next;
@@ -1219,8 +1258,8 @@ sub redirect_exchange {
         read($sock, $sent, $length) if $length;
         $sent =~ s/\r?\n/ /g;
         my $hop = $srv == $api && '/api/auth/token' eq $rpath;
-        print {$seen_w} join("\t", $hop ? 'exchange' : $srv == $api ? 'origin' : 'other',
-          $method, $rpath, $sent), "\n";
+        push @records, join("\t", $hop ? 'exchange' : $srv == $api ? 'origin' : 'other',
+          $method, $rpath, $sent);
         my $body = $srv == $api ? '{"access_token":"MOVED01"}' : '{"access_token":"ELSEWHERE01"}';
         $body = '' if $hop;
         print {$sock} 'HTTP/1.1 ' . ($hop ? $status : 200) . " X\r\n"
@@ -1229,13 +1268,18 @@ sub redirect_exchange {
         close $sock;
       }
     }
+    # Written once told to stop: perl's Windows pipe holds 512 bytes, and a
+    # record written before the answer blocks the child until the parent
+    # reads, which it does only after the stop.
+    print {$seen_w} "$_\n" for @records;
+    close $seen_w;
     # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
   }
   close $_ for $seen_w, $api, $other;
 
   my $base = "http://127.0.0.1:$apiport/api";
-  my $sdk = ProjectNameSDK->new({
+  my $sdk = ProjectNameSDK->new(keyed({
     'base' => $base,
     'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
     'feature' => { 'secrets' => {
@@ -1243,7 +1287,7 @@ sub redirect_exchange {
       'name' => 'refresh_token',
       'exchange' => { 'active' => 1, 'refresh' => 'REFRESH01', %{ $exchange // {} } },
     } },
-  });
+  }));
   my $res = eval { $sdk->direct({ 'path' => '/thing' }) };
   my $message = defined $res ? (defined $res->{err} ? "$res->{err}" : 'ok') : "$@";
 
@@ -1436,7 +1480,7 @@ SKIP: {
   # Nothing listens on port 9, so a purchase the guard let through fails there.
   {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
-    my $guarded = ProjectNameSDK->new({
+    my $guarded = ProjectNameSDK->new(keyed({
       'base' => 'http://127.0.0.1:9/api',
       'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
       'feature' => { 'secrets' => {
@@ -1444,7 +1488,7 @@ SKIP: {
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
         'exchange' => { 'active' => 1, 'grant' => 'client_credentials' },
       } },
-    });
+    }));
     $res = $guarded->direct({ 'path' => '/thing' });
   }
   my $refusal = $res->{err};
@@ -1494,6 +1538,47 @@ SKIP: {
 
   delete $ENV{$ENVPREFIX . 'CLIENT_ID'};
   delete $ENV{$ENVPREFIX . 'CLIENT_SECRET'};
+}
+
+# With the feature active the auth step leaves no mark, since the credential
+# is placed later, at the transport: a refusal reads as the server sent it.
+SKIP: {
+  my %seen = ('resolved' => 0, 'purchased' => 0, 'none' => 0);
+
+  my $refused = sub {
+    my ($stub, $sopts, $what) = @_;
+    my $op = listable_op(secrets_sdk($stub, $sopts));
+    return 0 unless defined $op;
+    my $out = eval { $op->(); 1 };
+    my $msg = "$@";
+    ok(!$out, "bare: $what: a 401 fails the operation");
+    like($msg, qr/request: 401: [^:]*\z/, "bare: $what: the refusal reads bare");
+    return 1;
+  };
+
+  clear_env();
+  $ENV{$ENVPREFIX . 'APIKEY'} = 'BAREKEY01';
+  my $stub = counting_fetch('apistatus' => [401]);
+  skip('this SDK has no listable entity', 1) unless $refused->($stub, envchain(), 'resolved');
+  credential_is(api_calls($stub)->[0]{auth}, 'BAREKEY01', 'bare: the chain resolved');
+  $seen{resolved}++;
+
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'BAREREFRESH01';
+  $stub = counting_fetch('apistatus' => [401, 401]);
+  $refused->($stub, envchain('name' => 'refresh_token', 'exchange' => { 'active' => 1 }), 'bought');
+  is(scalar @{ api_calls($stub) }, 2, 'bare: the refusal was retried with a bought token');
+  credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'bare: the retry');
+  $seen{purchased}++;
+
+  clear_env();
+  $stub = counting_fetch('apistatus' => [401]);
+  $refused->($stub, envchain(), 'none');
+  no_credential(api_calls($stub)->[0]{auth}, 'bare: nothing resolved');
+  $seen{none}++;
+
+  print STDERR "secrets: 401 bare with a resolved credential: $seen{resolved}, after a purchase: "
+    . "$seen{purchased}, with none: $seen{none}\n";
 }
 
 clear_env();

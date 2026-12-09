@@ -52,13 +52,14 @@ function exampleLang(model, sdkTargets) {
     return opExample_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
 }
 // What the constructor needs, as name and value pairs: the credential where
-// the SDK places one, and each server variable the URL has no default for.
+// the quick start shows one, and each server variable the URL has no default for.
 function clientNeeds(model) {
     const auth = (0, facts_1.fact)(model.main[types_1.KIT], 'auth');
+    const key = (0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.key;
     const svars = (0, facts_1.fact)(model.main[types_1.KIT], 'server').filter((v) => v.required);
     return [
-        ...(auth.apikey ? [['apikey', '...']] : []),
-        ...(auth.secret ? [['secret', '...']] : []),
+        ...(key ? [['apikey', '...']] : []),
+        ...(key && auth.secret ? [['secret', '...']] : []),
         ...(0 === svars.length ? [] :
             [['server', svars.map((v) => [v.name, '...'])]]),
     ];
@@ -354,9 +355,9 @@ const ReadmeTopQuickstart = (0, component_1.cmp)(function ReadmeTopQuickstart(pr
         if (LeadQuick) {
             LeadQuick['ReadmeTopQuick']({ target: leadTarget });
         }
-        const placement = (0, utility_1.credentialPlacement)(model);
+        const said = (0, utility_1.quickCredential)(model, 'top');
         (0, jostraca_1.Content)(`
-${'' === placement ? '' : placement + '\n\n'}${(0, facts_1.fact)(leadTarget, 'docs').readme ?
+${'' === said ? '' : said + '\n\n'}${(0, facts_1.fact)(leadTarget, 'docs').readme ?
             `See the [${(0, facts_1.fact)(leadTarget, 'title')} README](${leadTarget.name}/README.md) for the full guide.` : ''}
 
 `);

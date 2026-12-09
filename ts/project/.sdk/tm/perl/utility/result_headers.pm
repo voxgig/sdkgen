@@ -14,6 +14,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> ProjectNameResult|undef
 $REGISTRY{result_headers} = sub {
   my ($ctx) = @_;
   my $response = $ctx->{response};

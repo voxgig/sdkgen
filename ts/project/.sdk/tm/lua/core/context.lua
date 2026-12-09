@@ -10,6 +10,7 @@ local Response = require("core.response")
 local ProjectNameError = require("core.error")
 local helpers = require("core.helpers")
 
+---@class ProjectNameContext
 local Context = {}
 Context.__index = Context
 
@@ -65,6 +66,11 @@ function Context.new(ctxmap, basectx)
     if type(ctrl_raw.transfer) == "table" then
       self.ctrl.transfer = ctrl_raw.transfer
     end
+    if type(ctrl_raw.progress) == "function" then
+      self.ctrl.progress = ctrl_raw.progress
+    end
+    -- Lua's cancellation primitive: a function answering true once the call
+    -- is to stop, asked between chunks.
     if type(ctrl_raw.signal) == "function" then
       self.ctrl.signal = ctrl_raw.signal
     end
@@ -147,6 +153,9 @@ function Context.new(ctxmap, basectx)
 
   -- The values of the point's binary fields, lifted out of reqdata.
   self.sources = helpers.to_map(helpers.get_ctx_prop(ctxmap, "sources"))
+
+  -- A binary handle's transfer: the control's own record, counted in place.
+  self.transfer = self.ctrl.transfer
 
   -- Point
   local pt = helpers.get_ctx_prop(ctxmap, "point")

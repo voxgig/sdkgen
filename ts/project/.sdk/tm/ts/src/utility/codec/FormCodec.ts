@@ -1,6 +1,8 @@
 import { Context } from '../../types'
 
-import { BinarySource, bodyItems, isBlob, isBytes, itemText, toBytes } from '../BinaryUtility'
+import {
+  BinarySource, BinarySourceBase, bodyItems, isBlob, isBytes, itemText, toBytes,
+} from '../BinaryUtility'
 import { isStream } from '../MediaUtility'
 
 
@@ -32,7 +34,7 @@ function formEscape(bytes: Uint8Array): string {
 
 function formValue(ctx: Context, name: string, value: any): Uint8Array | Error {
   const content = value instanceof BinarySource ? value.data : value
-  if (isBlob(content) || isStream(content)) {
+  if (isBlob(content) || isStream(content) || content instanceof BinarySourceBase) {
     return ctx.error('binary_source_refused', 'The form field "' + name +
       '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.')
   }

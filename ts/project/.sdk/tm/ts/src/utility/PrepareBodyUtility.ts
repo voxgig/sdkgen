@@ -1,6 +1,6 @@
 import { Context } from '../types'
 
-import { BinarySource, liftSources } from './BinaryUtility'
+import { BinarySource, BinarySourceBase, BodyPlan, liftSources } from './BinaryUtility'
 import { RAW_BODY, isRawRequest } from './MediaUtility'
 
 function prepareBody(ctx: Context) {
@@ -20,7 +20,8 @@ function prepareBody(ctx: Context) {
 
     if (isRawRequest(ctx.point)) {
       const raw = ctx.sources?.[RAW_BODY]
-      return raw instanceof BinarySource ? raw.data : raw
+      return raw instanceof BinarySource ? raw.data :
+        raw instanceof BinarySourceBase ? new BodyPlan([raw], raw.type) : raw
     }
 
     try {

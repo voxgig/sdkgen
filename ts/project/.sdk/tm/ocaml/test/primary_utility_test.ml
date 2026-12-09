@@ -62,7 +62,7 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
       | Map _ as em ->
         (match R.getp em "message" with
          | Str msg when msg <> "" ->
-           rt.rt_err <- Some { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval }
+           rt.rt_err <- Some { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval; err_resume = None }
          | _ -> ())
       | _ -> ());
      c.c_result <- Some rt
@@ -95,6 +95,11 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
   (match R.getp ctxmap "reqmatch" with Noval -> () | v -> c.c_reqmatch <- v);
   (match R.getp ctxmap "data" with Noval -> () | v -> c.c_data <- v);
   (match R.getp ctxmap "match" with Noval -> () | v -> c.c_match <- v);
+  (* A context starts with no step output; a case may set some, such as the
+   * auth step's mark, which this port keeps in c_scratch. *)
+  (match R.getp ctxmap "out" with
+   | Map om -> List.iter (fun (k, v) -> scratch_set c k v) om.entries
+   | _ -> ());
   c
 
 (* The corpus speaks camelCase; this port stores rs_status_text / rt_ok. A
@@ -134,12 +139,14 @@ let publish (ctxmap : value) (c : ctx) =
 
 (* Where this SDK's prepare_auth puts the credential, probed once over empty
  * headers and query. `ac_pair` is the `<scheme>=` lead-in of a cookie
- * credential, which rides the header bag under "cookie". *)
+ * credential, which rides the header bag under "cookie". A `scheme` given is
+ * the one the section's own client was pinned to. *)
 type auth_cred = { ac_query : bool; ac_name : string; ac_pair : string }
 
-let auth_credential () : auth_cred option =
-  let cl = Sdk_client.test_with Noval
-      (jo [("apikey", Str "PROBE"); ("auth", jo [("prefix", Str ""); ("basic", Bool false)])]) in
+let auth_credential (scheme : value) : auth_cred option =
+  let auth = jo [("prefix", Str ""); ("basic", Bool false)] in
+  if not (is_noval scheme) then setp auth "scheme" scheme;
+  let cl = Sdk_client.test_with Noval (jo [("apikey", Str "PROBE"); ("auth", auth)]) in
   let c = ctx_from cl (jo []) in
   let sp = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   c.c_spec <- Some sp;
@@ -298,14 +305,19 @@ let () =
    * credential is the regression this section exists to catch. *)
   (match getp (getp (Sdk_config.make_config ()) "options") "auth" with
    | Map _ ->
-     (match auth_credential () with
-      | None ->
-        r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
-                        :: r.R.failures
-      | Some cred ->
-        primary_ctx_with ~prep:(auth_retarget cred) (client_for r "prepareAuth") "prepareAuth"
-          (fun c -> ignore (prepare_auth_util c);
-            match c.c_spec with Some s -> spec_to_value s | None -> Noval))
+     let setup = match R.tostruct (R.getset r ["prepareAuth"; "DEF"; "setup"; "a"]) with
+       | Map _ as m -> m | _ -> empty_map () in
+     (match Testutil.keyed setup with
+      | None -> r.R.skipped <- ("prepareAuth (" ^ Testutil.unkeyed ^ ")") :: r.R.skipped
+      | Some setup ->
+        match auth_credential (getpath_s setup "auth.scheme") with
+        | None ->
+          r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
+                          :: r.R.failures
+        | Some cred ->
+          primary_ctx_with ~prep:(auth_retarget cred) (Sdk_client.test_with Noval setup) "prepareAuth"
+            (fun c -> ignore (prepare_auth_util c);
+              match c.c_spec with Some s -> spec_to_value s | None -> Noval))
    | _ -> r.R.skipped <- "prepareAuth (this SDK's config declares no auth, so it places no credential)" :: r.R.skipped);
   primary_ctx "prepareBody" (fun c -> prepare_body_util c);
   primary_ctx "prepareHeaders" (fun c -> prepare_headers_util c);
@@ -414,7 +426,7 @@ let () =
       let a1 = arg args 1 in
       let c = ctx_from cl a0 in
       let msg = (match R.getp a1 "message" with Str m -> m | _ -> "") in
-      let e = { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval } in
+      let e = { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval; err_resume = None } in
       let out = make_error_util c (if msg = "" then None else Some e) in
       publish a0 c;
       out);
@@ -429,7 +441,11 @@ let () =
       let a0 = arg args 0 in
       let a1 = arg args 1 in
       let c = ctx_from cl a0 in
-      let out = param_util c a1 in
+      (* The corpus names the parameter; param takes its record. *)
+      let pd = match a1 with
+        | Str name -> param_def_of_value (jo [("name", Str name)])
+        | v -> param_def_of_value v in
+      let out = param_util c pd in
       publish a0 c;
       out);
 

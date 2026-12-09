@@ -128,24 +128,77 @@ function entitySlots(entity: any): BinarySlot[] {
 }
 
 
+// The media types a slot's points declare, and the smallest size bound the
+// definition gave them (`bn.max`).
+function slotMedia(entity: any, slot: BinarySlot): { read?: string, write?: string, max?: number } {
+  const out: { read?: string, write?: string, max?: number } = {}
+  const ops: any = (entity && entity.op) || {}
+  const bounds: number[] = []
+
+  for (const [way, side] of [['read', 'rs'], ['write', 'rb']] as const) {
+    const opname = slot[way]
+    if (null == opname) {
+      continue
+    }
+    for (const pt of each(ops[opname]?.points || [])) {
+      const body = pt?.[side]
+      const action = null == pt?.q?.['$action'] ? '' : String(pt.q['$action'])
+      if (false === pt?.a || true !== body?.binary || 'raw' !== body?.kind || slot.action !== action) {
+        continue
+      }
+      if (null == out[way] && 'string' === typeof body.media) {
+        out[way] = body.media
+      }
+      if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
+        bounds.push(pt.bn.max)
+      }
+    }
+  }
+
+  if (0 < bounds.length) {
+    out.max = Math.min(...bounds)
+  }
+  return out
+}
+
+
+function activeEntities(model: any): any[] {
+  return each(getModelPath(model, `main.${KIT}.entity`, { required: false }) || {})
+}
+
+
+function activePoints(entity: any): any[] {
+  return each(entity?.op || {}).flatMap((op: any) =>
+    each(op?.points || []).filter((pt: any) => false !== pt?.a))
+}
+
+
 // The body codecs a model's active points need: a request of each kind
 // besides JSON, and a raw response.
 function modelCodecs(model: any): { form: boolean, multipart: boolean, raw: boolean, slots: boolean } {
   const out = { form: false, multipart: false, raw: false, slots: false }
-  const entities: any = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
-  each(entities).forEach((entity: any) => {
+  activeEntities(model).forEach((entity: any) => {
     if (0 < entitySlots(entity).length) {
       out.slots = true
     }
-    each(entity?.op || {}).forEach((op: any) => {
-      each(op?.points || []).filter((pt: any) => false !== pt?.a).forEach((pt: any) => {
-        if ('form' === pt?.rb?.kind) out.form = true
-        if ('multipart' === pt?.rb?.kind) out.multipart = true
-        if ('raw' === pt?.rs?.kind) out.raw = true
-      })
+    activePoints(entity).forEach((pt: any) => {
+      if ('form' === pt?.rb?.kind) out.form = true
+      if ('multipart' === pt?.rb?.kind) out.multipart = true
+      if ('raw' === pt?.rs?.kind) out.raw = true
     })
   })
   return out
+}
+
+
+// A raw request body needs no codec source: the transport sends it as given.
+// A session's raw bodies are its driver's, so they keep no codec suite.
+function modelRawBody(model: any): boolean {
+  return activeEntities(model).some((entity: any) => {
+    const session = null != entitySession(entity)
+    return activePoints(entity)
+      .some((pt: any) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind)
+  })
 }
 
 
@@ -251,6 +304,17 @@ function opReachable(op: any, given: string[]): boolean {
 }
 
 
+// A file flow's step calls the point its content names: a slot's through the
+// handle, a field's or a body's by its action. '' is the plain point.
+function opReachableAt(op: any, given: string[], action: string): boolean {
+  const points: any[] = op && op.points ? each(op.points) : []
+  const have = new Set(given)
+  return points.some((pt: any) => false !== pt?.a &&
+    action === String(pt?.q?.['$action'] ?? '') &&
+    pointPlaceholders(pt).every((name) => have.has(name)))
+}
+
+
 // An operation's first plain route, when its path is all a call needs to reach it.
 function routePoint(op: any): any {
   const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
@@ -339,12 +403,40 @@ function selectablePoints(op: any): any[] {
 }
 
 
+const SESSION_DIALECTS = ['tus', 'ietf']
+
+
+// The upload session an entity is, by its model fact; undefined when it is
+// switched off, in a dialect no plugin speaks, or lacks its append.
+function entitySession(entity: any): { dialect: string, append: string, offset: string } |
+  undefined {
+  const session = entity?.session
+  const ops = entity?.op || {}
+  if (null == session || false === session.active || !SESSION_DIALECTS.includes(session.dialect) ||
+    null == ops[session.append]) {
+    return undefined
+  }
+  const offset = 'string' === typeof session.offset && null != ops[session.offset] ?
+    session.offset : 'load'
+  return { dialect: session.dialect, append: session.append, offset }
+}
+
+
+// A point's arguments by kind, less those the model switches off (`a: false`).
+function activeArgs(g: any): Record<string, any[]> {
+  const out: Record<string, any[]> = {}
+  for (const kind of Object.keys(g || {})) {
+    const args = Array.isArray(g[kind]) ? g[kind] : Object.values(g[kind] || {})
+    out[kind] = args.filter((arg: any) => null != arg && false !== arg.a)
+  }
+  return out
+}
+
+
 // The route and query parameters a point requires.
 function pointRequires(pt: any): string[] {
-  const params = [
-    ...(pt && pt.g && pt.g.params ? each(pt.g.params) : []),
-    ...(pt && pt.g && pt.g.query ? each(pt.g.query) : []),
-  ]
+  const g = activeArgs(pt?.g)
+  const params = [...(g.params || []), ...(g.query || [])]
   return params.filter((p: any) => p && null != p.n && false !== p.r).map((p: any) => p.n)
 }
 
@@ -360,8 +452,9 @@ function opParams(op: any): any[] {
   points.forEach((pt: any, pointIndex: number) => {
     // Path AND query: a path-param-only read misses e.g. GET /result?trace_id=,
     // which has no path param at all but still addresses one record.
-    const pathParams = pt && pt.g && pt.g.params ? each(pt.g.params) : []
-    const queryParams = pt && pt.g && pt.g.query ? each(pt.g.query) : []
+    const g = activeArgs(pt?.g)
+    const pathParams = g.params || []
+    const queryParams = g.query || []
     const params = [...pathParams, ...queryParams]
     const requiredHere: Record<string, boolean> = Object.create(null)
     params.forEach((p: any) => {
@@ -973,7 +1066,10 @@ export {
   opParams,
   selectablePoints,
   pointRequires,
+  activeArgs,
+  entitySession,
   opReachable,
+  opReachableAt,
   routeParams,
   routeDirectPath,
   opNeedsHandle,
@@ -982,7 +1078,9 @@ export {
   opActions,
   entityActions,
   entitySlots,
+  slotMedia,
   modelCodecs,
+  modelRawBody,
   entityPath,
   directRoute,
   opRequestShape,

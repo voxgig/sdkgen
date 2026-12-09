@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.isReservedName = isReservedName;
 exports.safeVarName = safeVarName;
 exports.exampleVarName = exampleVarName;
+exports.fileExampleVarName = fileExampleVarName;
 exports.entityItemsPhrase = entityItemsPhrase;
 exports.entityListVar = entityListVar;
 exports.phpEntityAccessor = phpEntityAccessor;
@@ -111,8 +112,8 @@ const RB_SDK_CONSTANTS = new Set([
     // level when it is
     'VoxgigSekreto', 'VoxgigPlugin',
     'ConcurrencyTest', 'ConstructionTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest',
-    'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
-    'SecretsFeatureTest',
+    'FileContentTest', 'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
+    'HmacFeatureTest', 'SecretsFeatureTest',
     'TestHookFeature', 'TestInitFeature',
 ]);
 // Does `Name` collide with a constant the generated Ruby SDK already declares?
@@ -123,17 +124,22 @@ function rbSafeTypeName(Name) {
     return isRbCoreConstant(Name) || isRbSdkConstant(Name) ? Name + 'Type' : Name;
 }
 const SWIFT_SDK_TYPES = new Set([
-    'Context', 'Control', 'Entity', 'Operation', 'Point', 'Response', 'Result',
-    'SdkConfig', 'SdkSchema', 'Spec', 'Utility',
+    'Context', 'Control', 'Entity', 'Operation', 'ParamDef', 'Point', 'Response',
+    'Result', 'SdkConfig', 'SdkSchema', 'Spec', 'Utility',
     'CondenseView', 'Injection', 'Injector', 'JSON', 'JSONParseError', 'Modify',
     'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
     'WalkApply',
     'FetcherFunc', 'Formatter', 'NativeCall0', 'NativeRef', 'SystemFetch',
     'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
-    'BinaryHandle', 'BinarySource',
-    'AuditFeature', 'BaseFeature', 'CacheFeature', 'ClienttrackFeature',
+    'BinaryCall', 'BinaryHandle', 'BinaryPlugin', 'BinaryReadStream',
+    'BinarySource', 'BinarySourceBase', 'BinaryTransfers', 'BodyPlan',
+    'FedBody', 'HeaderInteger', 'PulledBody', 'TimedReader', 'TransferWatch',
+    'CodecEntities',
+    'AuditFeature', 'BaseFeature', 'BinaryFeature', 'CacheFeature',
+    'ClienttrackFeature',
     'CostBucket', 'CostBudget', 'CostFeature', 'CostPending', 'CostRecord',
-    'CostTotal', 'DebugFeature', 'IdempotencyFeature', 'LogFeature',
+    'CostTotal', 'DebugFeature', 'HmacFeature', 'HmacUnhashable',
+    'IdempotencyFeature', 'LogFeature',
     'MetricsBucket', 'MetricsFeature', 'NetsimFeature', 'PagingFeature',
     'ProxyFeature', 'RatelimitFeature', 'RbacFeature', 'RetryFeature',
     'SecretsFeature', 'StreamingFeature', 'TelemetryFeature', 'TestFeature',
@@ -167,6 +173,7 @@ function isPhpReservedType(Name) {
 }
 const PHP_SDK_CLASSES = new Set([
     'cleantest', 'constructiontest', 'existstest', 'featurecorpustest', 'featuretest',
+    'filecontenttest',
     'netsimtest',
     'omnismoketest', 'pipelinetest', 'primaryutilitytest',
     'readmeexamplestest', 'structutilitytest',
@@ -375,6 +382,15 @@ function exampleVarName(name, lang) {
         return v + '_';
     if ((EXAMPLE_GLOBALS[lang] || []).includes(v))
         return v + '_';
+    return v;
+}
+// A file example's variable for its entity: the entity's usual example name,
+// unless the example declares that name for something of its own.
+function fileExampleVarName(name, lang, locals) {
+    let v = exampleVarName(name, lang);
+    while (locals.includes(v)) {
+        v += '_';
+    }
     return v;
 }
 // Plurals go on a fixed noun, never on an entity name.

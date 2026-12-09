@@ -29,11 +29,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const where = authFact.in
   const name = authFact.name
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
-      Content(render({ gomodule, active, where, name, prefix, basic }))
+      Content(render({ gomodule, active, where, name, prefix, basic, signed }))
     })
   })
 })
@@ -46,6 +48,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -92,6 +95,48 @@ func authName(options map[string]any) string {
 	return credName
 }
 
+${'header' !== spec.where ? '' : `// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+func ownSpelled(headers map[string]any, options map[string]any) bool {
+	declared := authName(options)
+	for key := range headers {
+		if lower := strings.ToLower(key); lower == credName || lower == declared {
+			return true
+		}
+	}
+	return false
+}
+
+`}// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+func credentialMark(ctx *core.Context, options map[string]any, sent bool) {
+	if ctx.Out == nil || secretsActive(options) {
+		return
+	}
+${'header' !== spec.where ? '' : `	if !sent && ownSpelled(ctx.Spec.Headers, options) {
+		return
+	}
+`}	if sent {
+		ctx.Out["credential"] = map[string]any{"sent": sent}
+		return
+	}
+	needs, listed := vs.GetPath(options, []any{"__derived__", "scheme", "needs"}).([]any)
+	if !listed {
+		needs, _ = ctx.Config["needs"].([]any)
+	}
+	unset := []any{}
+	for _, need := range needs {
+		name, _ := need.(string)
+		if value, _ := options[name].(string); "" == value {
+			unset = append(unset, need)
+		}
+	}
+	ctx.Out["credential"] = map[string]any{
+		"sent": sent, "off": options["auth"] == nil, "needs": append([]any{}, needs...), "unset": unset,
+	}
+}
+
 ${cookieHelper(spec.where)}func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	spec := ctx.Spec
 	if spec == nil {
@@ -115,15 +160,17 @@ ${'header' !== spec.where ? '' : `
 		}
 	}
 	if own {
+		credentialMark(ctx, options, true)
 		return spec, nil
 	}
 `}
 	// Public APIs that need no auth omit the options.auth block entirely.
 	if options["auth"] == nil {
 		${clear(spec.where, 'credName')}
+		credentialMark(ctx, options, false)
 		return spec, nil
 	}
-
+${signedBlock(spec.signed, spec.where)}
 	name := authName(options)
 
 	// A credential left under the declared name would travel beside the renamed one.
@@ -177,6 +224,7 @@ ${'header' !== spec.where ? '' : `
 			}
 		}
 
+		credentialMark(ctx, options, !skip)
 		return spec, nil
 	}
 `
@@ -188,6 +236,7 @@ ${'header' !== spec.where ? '' : `
 ${place(spec.where, 'name')}
 	}
 
+	credentialMark(ctx, options, !skip)
 	return spec, nil
 }
 `
@@ -206,6 +255,17 @@ ${stdImports(body)}	vs "${spec.gomodule}/utility/struct"
 
 // Go rejects an unused import, and which of these the body calls varies by placement.
 const STD_IMPORTS = ['encoding/base64', 'strings']
+
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(signed: boolean, where: string): string {
+  return !signed ? '' : `
+	if "hmac" == vs.GetPath(options, []any{"__derived__", "scheme", "kind"}) {
+		${clear(where, 'credName')}
+		return spec, nil
+	}
+`
+}
+
 
 function stdImports(body: string): string {
   return STD_IMPORTS

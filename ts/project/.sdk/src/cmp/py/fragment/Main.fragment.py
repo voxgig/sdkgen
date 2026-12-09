@@ -8,7 +8,7 @@ from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
 from projectname_sdk.utility.media import header_value, is_binary_response
-from projectname_sdk.core.binary import BinarySource, binary
+from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
 # Load utility registration (populates Utility._registrar)
 from projectname_sdk.utility import register
@@ -24,11 +24,11 @@ class ProjectNameSDK:
     # the dict entry keeps the instance open for everything else.
     __slots__ = ("_options", "__dict__")
 
-    # Builds the file sources a binary field or a raw body takes.
-    binary = binary
-
     def __init__(self, options=None):
         self.mode = "live"
+        # Builds the file sources a binary field or a raw body takes, per client:
+        # the stream and path sources belong to the binary feature.
+        self.binary = ClientBinary(self)
         self.features = []
         self._options = None
 
@@ -105,8 +105,16 @@ class ProjectNameSDK:
             if isinstance(f, dict) or (hasattr(f, "get_name") and callable(f.get_name)):
                 utility.feature_add(self._rootctx, f)
 
-        # Initialize features.
-        for f in self.features:
+        # A signer wraps the base transport wherever it sits in the order: it
+        # inits after the last base feature and before every wrapping one.
+        def role(f):
+            name = f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
+            return None if name is None else vs.getpath(config, ["feature", name, "transport"])
+        rest = [f for f in self.features if "sign" != role(f)]
+        roles = [role(f) for f in rest]
+        at = len(roles) - roles[::-1].index("base") if "base" in roles else 0
+        signers = [f for f in self.features if "sign" == role(f)]
+        for f in rest[:at] + signers + rest[at:]:
             utility.feature_init(self._rootctx, f)
 
         utility.feature_hook(self._rootctx, "PostConstruct")

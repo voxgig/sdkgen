@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each,
-  codecExcludes, codecsUsed,
+  codecExcludes, codecSuite,
   File, Content, Copy, Folder, Fragment,
   inactiveFeatureExcludes,
   pluginExcludes,
@@ -36,7 +36,9 @@ import { CodecIndex } from './CodecIndex_zig'
 
 
 const FEATURE_TESTS: Record<string, string> = {
+  hmac: 'test/feature/hmac/hmac_test.zig',
   secrets: 'test/feature/secrets/secrets_test.zig',
+  binary: 'test/feature/binary/test_binary.zig',
 }
 
 
@@ -101,6 +103,10 @@ const Main = cmp(async function Main(props: any) {
       ...inactiveFeatureExcludes(props.ctx$, target),
       ...pluginExcludes(model),
       ...codecExcludes(model),
+      // This target keeps every feature's source (feature.trim is false), but
+      // the binary feature is gated and self-contained: off, none of it ships.
+      ...(null == targetFeatures(model, target).binary ?
+        [/(^|\/)feature\/binary(\/|\.zig$)/] : []),
     ],
     replace: {
       ...props.ctx$.stdrep,
@@ -158,7 +164,7 @@ const Main = cmp(async function Main(props: any) {
         },
 
         '#CodecTestStep': ({ indent }: any) => {
-          if (!Object.values(codecsUsed(model)).some((u) => u)) return
+          if (!codecSuite(model)) return
           Content({ indent }, `// The codec suite: part of \`zig build test\`, and alone as
 // \`zig build test-codec\`; the generator's codec lane reads its line.
 {
@@ -195,6 +201,10 @@ const Main = cmp(async function Main(props: any) {
             const tname = fname.charAt(0).toUpperCase() + fname.slice(1)
             Content({ indent },
               `pub const ${tname}Feature = @import("feature/${fname}.zig").${tname}Feature;\n`)
+            // The binary suite reads the plugin table and the name rules.
+            if ('binary' === fname) {
+              Content({ indent }, `pub const binary_feature = @import("feature/binary.zig");\n`)
+            }
           }
         },
       }
@@ -222,8 +232,10 @@ const Main = cmp(async function Main(props: any) {
         },
 
         () => {
+          let first = true
           each(entity, (ent: ModelEntity) => {
-            MainEntity({ target, entity: ent })
+            MainEntity({ target, entity: ent, first })
+            first = false
           })
         })
     })

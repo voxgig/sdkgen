@@ -10,6 +10,8 @@
 
 require "minitest/autorun"
 require "json"
+require "digest"
+require "stringio"
 require_relative "../ProjectName_sdk"
 
 module ProjectNameFeatureHarness
@@ -388,6 +390,81 @@ class FeatureTest < Minitest::Test
     h = harness([fspec("netsim", "active" => false)])
     assert_equal true, h.op["ok"]
     assert_nil h.track(:@_netsim)
+  end
+
+  # The body faults of netsim and of the test feature's net block, one
+  # implementation behind both: each fetcher is driven on its own answers.
+  def body_fault_fetchers(net, status: 200, body: :split)
+    inner = lambda do |_c, _u, _d|
+      stream = body == :split ? ["abcde", "fghij"] : body
+      [H.make_response(status).merge("body" => nil, "stream" => stream), nil]
+    end
+    out = []
+    if H.has_feature?("netsim")
+      h = harness([fspec("netsim", net)], server: inner)
+      out << ["netsim", h.rootctx, h.utility.fetcher]
+    end
+    out << ["test", harness([]).rootctx, ProjectNameTestFeature.new.make_netsim(net, inner)]
+    out
+  end
+
+  MOVING = { "transfer" => { "slot" => "", "direction" => "read" } }.freeze
+
+  def drained(res)
+    got = +""
+    begin
+      res["stream"].each { |chunk| got << chunk }
+    rescue ProjectNameError => e
+      return [got, e.code]
+    end
+    [got, nil]
+  end
+
+  def test_netsim_body_cut_fails_the_body_once_after_its_bytes
+    body_fault_fetchers({ "body" => { "cut" => { "after" => 4, "times" => 1 } } }).each do |name, ctx, f|
+      res, = f.call(ctx, "u", MOVING)
+      assert_equal 200, res["status"], name
+      assert_equal ["abcd", "netsim_cut"], drained(res), name
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+  end
+
+  def test_netsim_body_corrupt_flips_its_byte_times_answers
+    flipped = "abcdef" + ("g".ord ^ 0xff).chr.b + "hij"
+    body_fault_fetchers({ "body" => { "corrupt" => { "at" => 6, "times" => 2 } } }).each do |name, ctx, f|
+      2.times { assert_equal [flipped, nil], drained(f.call(ctx, "u", MOVING)[0]), name }
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+  end
+
+  def test_netsim_body_stall_waits_through_the_injected_sleep
+    slept = []
+    net = { "sleep" => ->(ms) { slept << ms }, "body" => { "stall" => { "after" => 3, "ms" => 250 } } }
+    body_fault_fetchers(net).each do |name, ctx, f|
+      slept.clear
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+      assert_equal [250], slept, name
+    end
+  end
+
+  def test_netsim_body_fault_leaves_an_error_and_an_empty_answer_untouched
+    net = { "body" => { "cut" => { "after" => 1 } } }
+    body_fault_fetchers(net, status: 404).each do |name, ctx, f|
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+    body_fault_fetchers(net, body: nil).each do |name, ctx, f|
+      res, = f.call(ctx, "u", MOVING)
+      assert_nil res["stream"], name
+      assert_nil res["body"], name
+    end
+  end
+
+  def test_netsim_body_fault_touches_only_a_transfer_counted_fail_closed
+    body_fault_fetchers({ "body" => { "cut" => { "after" => 2, "times" => -1 } } }).each do |name, ctx, f|
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", {})[0]), name
+      assert_equal ["ab", "netsim_cut"], drained(f.call(ctx, "u", MOVING)[0]), name
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
   end
 
 
@@ -1423,4 +1500,280 @@ class FeatureTest < Minitest::Test
     assert_equal true, h.op(path: "/w")["ok"]
     assert_equal 1, h.track(:@_netsim)["calls"]
   end
+
+  # === file transfers: retry, metrics, audit, validate ===
+
+  def retrying(options = {}, &reply)
+    server, calls = H.recording_server(&reply)
+    h = harness([fspec("retry", { "minDelay" => 0, "jitter" => false,
+      "sleep" => H::Clock.new.sleeper }.merge(options))], server: server)
+    fetch = ->(fetchdef) {
+      res, err = h.utility.fetcher.call(h.rootctx, "http://api.test/x", fetchdef)
+      err || res
+    }
+    [fetch, calls]
+  end
+
+  def test_file_transfer_retry_sends_a_stream_body_again_only_from_its_reopen
+    skip_unless_feature("retry")
+    bodies = []
+    opened = 0
+    fetch, calls = retrying { |n, fd|
+      bodies << fd["body"].read
+      [H.make_response(n < 3 ? 503 : 200), nil]
+    }
+    res = fetch.call({ "method" => "PUT", "headers" => {}, "body" => StringIO.new("B"),
+      "reopen" => -> { opened += 1; StringIO.new("B") } })
+    assert_equal 200, res["status"]
+    assert_equal 2, opened
+    assert_equal ["B", "B", "B"], bodies
+    refute_same calls[0]["fetchdef"]["body"], calls[1]["fetchdef"]["body"]
+  end
+
+  def test_file_transfer_without_a_reopen_the_first_failure_is_final
+    skip_unless_feature("retry")
+    fetch, calls = retrying { |_n, _fd| [H.make_response(503), nil] }
+    err = fetch.call({ "method" => "PUT", "headers" => {}, "body" => StringIO.new("B") })
+    assert_equal 1, calls.length
+    assert_equal "binary_source_spent", err.code
+    assert_match(/status 503/, err.message)
+    assert_match(/cannot be sent again/, err.message)
+    assert_equal 503, err.cause["status"]
+  end
+
+  def test_file_transfer_a_stream_body_is_retried_only_on_a_repeatable_method
+    skip_unless_feature("retry")
+    post, pcalls = retrying { |_n, _fd| [H.make_response(503), nil] }
+    res = post.call({ "method" => "POST", "headers" => {}, "body" => StringIO.new("B"),
+      "reopen" => -> { StringIO.new("B") } })
+    assert_equal 1, pcalls.length
+    assert_equal 503, res["status"]
+
+    keyed, kcalls = retrying { |n, _fd| [H.make_response(n < 2 ? 503 : 200), nil] }
+    res = keyed.call({ "method" => "POST", "headers" => { "Idempotency-Key" => "k1" },
+      "body" => StringIO.new("B"), "reopen" => -> { StringIO.new("B") } })
+    assert_equal 200, res["status"]
+    assert_equal 2, kcalls.length
+
+    plain, bcalls = retrying { |n, _fd| [H.make_response(n < 3 ? 503 : 200), nil] }
+    assert_equal 200, plain.call({ "method" => "POST", "headers" => {}, "body" => "\x01".b })["status"]
+    assert_equal 3, bcalls.length
+  end
+
+  def test_file_transfer_retry_never_rerequests_a_download_that_failed_inside_its_body
+    skip_unless_feature("retry")
+    fetch, calls = retrying { |_n, _fd|
+      [H.make_response(200).merge("stream" => Enumerator.new { |y| y << "half"; raise "cut" }), nil]
+    }
+    res = fetch.call({ "method" => "GET", "headers" => {},
+      "transfer" => { "slot" => "a", "direction" => "read" } })
+    assert_equal 200, res["status"]
+    assert_raises(RuntimeError, /cut/) { res["stream"].each { |_c| nil } }
+    assert_equal 1, calls.length
+  end
+
+  def test_file_transfer_metrics_and_audit_count_the_bytes_a_transfer_moved
+    skip_unless_feature("metrics")
+    skip_unless_feature("audit")
+    h = harness([fspec("metrics"), fspec("audit")])
+    h.op(entity: "episode", reqmatch: AUDIO,
+      ctrl: { "transfer" => { "slot" => "audio", "direction" => "read", "count" => 5 } })
+    h.op(entity: "episode", reqmatch: AUDIO,
+      ctrl: { "transfer" => { "slot" => "audio", "direction" => "read", "bytes" => "ZQZ".b } })
+    h.op(opname: "update", entity: "episode", reqdata: { "$action" => "audio" }, body: "WXYZ".b,
+      ctrl: { "transfer" => { "slot" => "audio", "direction" => "write" } })
+    h.op(opname: "list", entity: "episode")
+    m = h.track(:@_metrics)
+    assert_equal({ "read" => 8, "written" => 4 }, m["total"]["bytes"])
+    assert_equal({ "read" => 8, "written" => 0 }, m["ops"]["episode.load:audio"]["bytes"])
+    refute m["ops"]["episode.list"].key?("bytes")
+    recs = h.track(:@_audit)["records"]
+    assert_equal [["load", "audio", 5], ["load", "audio", 3], ["update", "audio", 4], ["list", nil, nil]],
+      recs.map { |r| [r["op"], r["slot"], r["bytes"]] }
+    refute recs[3].key?("slot")
+    refute recs[3].key?("bytes")
+    seen = JSON.generate({ "m" => m, "recs" => recs.map { |r| r.reject { |_k, v| v.is_a?(Proc) } } })
+    refute_includes seen, "ZQZ"
+    refute_includes seen, "WXYZ"
+  end
+
+  VALIDATE_SPEC = { "episode" => { "op" => { "create" => {
+    "`$OPEN`" => true, "title" => "`$STRING`", "audio" => "`$STRING`",
+  } } } }.freeze
+
+  def test_file_transfer_validate_checks_a_lifted_binary_field_as_file_content
+    skip_unless_feature("validate")
+    h = harness([])
+    seen = []
+    run = ->(sources, strict = false) {
+      v = ProjectNameFeatures.make_feature("validate")
+      v.init(h.rootctx, { "active" => true, "strict" => strict, "onInvalid" => ->(x) { seen << x } })
+      v.instance_variable_set(:@spec, strict ? v._close(VALIDATE_SPEC) : VALIDATE_SPEC)
+      ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
+        "reqdata" => { "title" => "t" } }, h.rootctx)
+      ctx.sources = sources
+      v.PreSpec(ctx)
+    }
+    src = ProjectNameBinary.bytes("RIFF-CONTENT", { "type" => "audio/wav" })
+    assert_nil run.call({ "audio" => src })
+    assert_nil run.call({ "audio" => src }, true)
+    assert_nil run.call({ "audio" => [src, "\x00\x01".b, "text"] })
+    bad = run.call({ "audio" => 7 })
+    assert_equal "validate_failed", bad.code
+    assert_match(/audio to be file content/, bad.message)
+    assert_match(/audio/, run.call({}).message)
+    refute_includes JSON.generate(seen), "RIFF-CONTENT"
+
+    ctx = h.utility.make_context.call({ "opname" => "create", "entity" => H::FakeEntity.new("episode"),
+      "reqdata" => { "title" => src },
+      "point" => { "body" => { "kind" => "multipart",
+        "fields" => [{ "name" => "audio", "binary" => true }, { "name" => "title" }] } } }, h.rootctx)
+    assert_equal "binary_source_refused", ProjectNameUtilities.lift_sources(ctx).code
+  end
+
+
+  # === the test feature's byte store, at the mock transport ===
+
+  FILE_POINT = {
+    "parts" => ["doc", "{id}", "file"], "select" => { "$action" => "file", "exist" => ["id"] },
+    "args" => { "params" => [{ "name" => "id", "reqd" => true }] }, "alias" => {},
+  }.freeze
+  READ_POINT = FILE_POINT.merge("response" => { "kind" => "raw", "media" => "text/plain", "binary" => true }).freeze
+  WRITE_POINT = FILE_POINT.merge("body" => { "kind" => "raw", "media" => "text/plain", "binary" => true }).freeze
+  CREATE_POINT = { "parts" => ["doc"], "args" => {}, "alias" => {},
+    "body" => { "kind" => "multipart", "media" => "multipart/form-data",
+      "fields" => [{ "name" => "file", "binary" => true }, { "name" => "title" }] } }.freeze
+  STORE_CONFIG = { "entity" => { "doc" => { "op" => {
+    "load" => { "points" => [{ "parts" => ["doc", "{id}"],
+      "args" => { "params" => [{ "name" => "id", "reqd" => true }] } }, READ_POINT] },
+    "update" => { "points" => [WRITE_POINT] },
+    "create" => { "points" => [CREATE_POINT] },
+  } } } }.freeze
+
+  def store_seed
+    { "entity" => { "doc" => { "d1" => { "title" => "t" } } },
+      "binary" => { "doc" => { "d1" => { "file" => { "data" => "0123456789", "type" => "text/plain" } } } } }
+  end
+
+  def store(seeds)
+    utility = ProjectNameUtility.new
+    root = utility.make_context.call({ "client" => H::FakeClient.new({}), "utility" => utility,
+      "config" => ProjectNameStruct.clone(STORE_CONFIG) }, nil)
+    inst = ProjectNameFeatures.make_feature("test")
+    inst.init(root, seeds)
+    call = ->(opname, point, headers = {}, body = nil, explain = nil, match = { "id" => "d1", "$action" => "file" },
+              data = { "$action" => "file" }) {
+      ctx = utility.make_context.call({ "opname" => opname, "entity" => H::FakeEntity.new("doc"),
+        "point" => ProjectNameStruct.clone(point), "reqmatch" => match, "reqdata" => data,
+        "ctrl" => explain.nil? ? {} : { "explain" => explain } }, root)
+      res, _err = utility.fetcher.call(ctx, "doc/d1/file", { "method" => "GET", "headers" => headers, "body" => body })
+      res
+    }
+    [inst, call]
+  end
+
+  def body_of(res)
+    stream = res["stream"]
+    stream.nil? ? "" : stream.map(&:b).join.b
+  end
+
+  def test_store_a_read_answers_the_bytes_with_their_validators
+    _inst, call = store(store_seed)
+    res = call.call("load", READ_POINT)
+    assert_equal 200, res["status"]
+    assert_equal "0123456789", body_of(res)
+    assert_equal "text/plain", res["headers"]["content-type"]
+    assert_equal "10", res["headers"]["content-length"]
+    assert_equal "bytes", res["headers"]["accept-ranges"]
+    assert_equal 1, (res["headers"]["etag"] =~ /\A"[0-9a-f]{32}"\z/) ? 1 : 0
+    assert_equal "sha-256=:#{[Digest::SHA256.digest('0123456789')].pack('m0')}:", res["headers"]["repr-digest"]
+  end
+
+  def test_store_one_range_answers_206_and_an_unsatisfiable_one_416
+    _inst, call = store(store_seed)
+    [
+      ["bytes=2-4", 206, "234", "bytes 2-4/10"],
+      ["bytes=7-", 206, "789", "bytes 7-9/10"],
+      ["bytes=-3", 206, "789", "bytes 7-9/10"],
+      ["bytes=8-20", 206, "89", "bytes 8-9/10"],
+      ["bytes=-20", 206, "0123456789", "bytes 0-9/10"],
+      ["bytes=10-", 416, "", "bytes */10"],
+      ["bytes=-0", 416, "", "bytes */10"],
+      ["bytes=4-2", 200, "0123456789", ""],
+      ["bytes=0-1,4-5", 200, "0123456789", ""],
+    ].each do |range, status, body, crange|
+      res = call.call("load", READ_POINT, { "Range" => range })
+      assert_equal status, res["status"], range
+      assert_equal body, body_of(res), range
+      assert_equal crange, res["headers"]["content-range"].to_s, range
+      assert_equal body.length.to_s, res["headers"]["content-length"], range if status == 206
+    end
+  end
+
+  def test_store_if_none_match_304_if_match_412_a_stale_if_range_the_whole
+    _inst, call = store(store_seed)
+    etag = call.call("load", READ_POINT)["headers"]["etag"]
+    assert_equal 304, call.call("load", READ_POINT, { "if-none-match" => etag })["status"]
+    assert_equal 304, call.call("load", READ_POINT, { "if-none-match" => "\"other\", W/#{etag}" })["status"]
+    assert_equal 200, call.call("load", READ_POINT, { "if-none-match" => "\"other\"" })["status"]
+    assert_equal 412, call.call("load", READ_POINT, { "if-match" => "\"other\"" })["status"]
+    assert_equal 200, call.call("load", READ_POINT, { "if-match" => etag })["status"]
+    assert_equal 412, call.call("load", READ_POINT, { "if-match" => "W/#{etag}" })["status"]
+    assert_equal 200, call.call("load", READ_POINT, { "range" => "bytes=0-0", "if-range" => "\"other\"" })["status"]
+    assert_equal 206, call.call("load", READ_POINT, { "range" => "bytes=0-0", "if-range" => etag })["status"]
+  end
+
+  def test_store_a_write_stores_the_bytes_honours_its_conditions_and_a_digest
+    inst, call = store(store_seed)
+    before = call.call("load", READ_POINT)["headers"]["etag"]
+    assert_equal 412, call.call("update", WRITE_POINT, { "if-match" => "\"other\"" }, "x")["status"]
+    assert_equal 412, call.call("update", WRITE_POINT, { "if-none-match" => "*" }, "x")["status"]
+    assert_equal 400, call.call("update", WRITE_POINT, { "repr-digest" => "sha-256=:AAAA:" }, "x")["status"]
+
+    put = call.call("update", WRITE_POINT, { "content-type" => "image/png", "if-match" => before }, "\x00\xff\x01".b)
+    assert_equal 200, put["status"]
+    assert_equal({ "title" => "t", "id" => "d1" }, put["json"].call)
+    res = call.call("load", READ_POINT)
+    assert_equal "\x00\xff\x01".b, body_of(res)
+    assert_equal "image/png", res["headers"]["content-type"]
+    refute_equal before, res["headers"]["etag"]
+
+    sum = [Digest::SHA256.digest("abc")].pack("m0")
+    assert_equal 200, call.call("update", WRITE_POINT, { "repr-digest" => "sha-256=:#{sum}:" },
+      StringIO.new("abc"))["status"]
+    assert_equal "abc", body_of(call.call("load", READ_POINT))
+    assert_equal ["etag", "size", "type"], inst.slots["doc"]["d1"]["file"].keys.sort
+  end
+
+  def test_store_a_slot_never_written_or_of_a_missing_record_answers_404
+    _inst, call = store({ "entity" => { "doc" => { "d1" => {} } } })
+    assert_equal 404, call.call("load", READ_POINT)["status"]
+    assert_equal 404, call.call("load", READ_POINT, { "if-match" => "*" })["status"]
+    _none, nocall = store({ "entity" => { "doc" => {} } })
+    assert_equal 404, nocall.call("update", WRITE_POINT, {}, "x")["status"]
+  end
+
+  def test_store_bytes_never_enter_a_record_or_the_explain_output
+    inst, call = store(store_seed)
+    explain = {}
+    body_of(call.call("load", READ_POINT, {}, nil, explain))
+    assert_equal inst.slots["doc"]["d1"]["file"], explain["test"]["slot"]
+    assert_equal 10, explain["test"]["slot"]["size"]
+    leaked = JSON.generate({ "explain" => explain, "slots" => inst.slots })
+    refute_includes leaked, "0123456789"
+  end
+
+  def test_store_a_multipart_create_fills_the_slot_of_its_binary_field
+    _inst, call = store({ "entity" => { "doc" => {} } })
+    body = "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n" \
+      "Content-Type: image/png\r\n\r\n\x00PART\r\n--B\r\nContent-Disposition: form-data; " \
+      "name=\"title\"\r\n\r\nT\r\n--B--\r\n"
+    made = call.call("create", CREATE_POINT, { "content-type" => "multipart/form-data; boundary=B" },
+      body.b, nil, {}, { "title" => "T", "id" => "d9" })
+    assert_equal({ "title" => "T", "id" => "d9" }, made["json"].call)
+    res = call.call("load", READ_POINT, {}, nil, nil, { "id" => "d9", "$action" => "file" })
+    assert_equal "\x00PART".b, body_of(res)
+    assert_equal "image/png", res["headers"]["content-type"]
+  end
+
 end

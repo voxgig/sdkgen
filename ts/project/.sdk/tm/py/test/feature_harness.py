@@ -134,14 +134,6 @@ class _Utility:
         self.clean = clean_util
         self.clean_add = clean_add_util
 
-        def param(ctx, name):
-            params = ctx.spec.params if ctx.spec is not None else {}
-            query = ctx.spec.query if ctx.spec is not None else {}
-            val = (params or {}).get(name)
-            return val if val is not None else (query or {}).get(name)
-
-        self.param = param
-
 
 class _Client:
     def __init__(self, mode, options):
@@ -294,9 +286,11 @@ class Harness:
 
     # Run one operation through the mini pipeline (mirrors the generated
     # entity _run_op: hook, short-circuit, make*, hook, ...).
+    # `sources` are binary field values as the lift leaves them; `fetchdef`
+    # is what a fetch definition carries beyond the request (transfer, reopen).
     def op(self, op="load", entity="widget", method=None, path=None,
            query=None, headers=None, body=None, ctrl=None,
-           reqmatch=None, reqdata=None):
+           reqmatch=None, reqdata=None, sources=None, fetchdef=None):
         opname = op
         method = method or default_method(opname)
 
@@ -307,6 +301,7 @@ class Harness:
                    reqmatch=reqmatch, reqdata=reqdata)
         if self.cleancfg is not None:
             ctx.cleancfg = self.cleancfg
+        ctx.sources = sources
 
         self.feature_hook(ctx, "PostConstructEntity")
 
@@ -318,6 +313,8 @@ class Harness:
 
             self.feature_hook(ctx, "PreSpec")
             spec = ctx.out.get("spec")
+            if isinstance(spec, Exception):
+                raise spec
             if spec is None:
                 merged = dict(self.headers)
                 for key, val in (headers or {}).items():
@@ -340,6 +337,7 @@ class Harness:
             response = ctx.out.get("request")
             fetch_err = None
             if response is None:
+                extra = fetchdef
                 body = ctx.spec.body
                 fetchdef = {
                     "url": ctx.spec.url,
@@ -348,6 +346,7 @@ class Harness:
                     # Serialised, as make_fetch_def serialises a structured body.
                     "body": json.dumps(body) if isinstance(body, (dict, list)) else body,
                 }
+                fetchdef.update(extra or {})
                 ctx.out["fetchdef"] = fetchdef
                 response, fetch_err = self.utility.fetcher(
                     ctx, fetchdef["url"], fetchdef)

@@ -26,8 +26,28 @@ pub const BytesResult = union(enum) {
     err: *SdkError,
 };
 
+pub const StreamResult = union(enum) {
+    ok: *binary.BinaryReadStream,
+    err: *SdkError,
+};
+
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(h.A(), f, args) catch "";
+}
+
+// An entity's match as text pairs, sorted by key.
+fn matchedOf(mtch: Value) []const control_mod.MatchPair {
+    var out: std.ArrayList(control_mod.MatchPair) = .empty;
+    if (mtch == .object) {
+        var it = mtch.object.iterator();
+        while (it.next()) |kv| {
+            const v = kv.value_ptr.*;
+            if (v == .null) continue;
+            out.append(h.A(), .{ .key = kv.key_ptr.*, .value = if (v == .string) v.string else h.jsonify_compact(v) }) catch {};
+        }
+    }
+    control_mod.sortPairs(out.items);
+    return out.items;
 }
 
 pub fn BinaryHandle(comptime Ent: type) type {
@@ -46,47 +66,176 @@ pub fn BinaryHandle(comptime Ent: type) type {
             return .{ .entity = entity, .slot = slot, .def = def };
         }
 
-        // The whole body, within maxBuffer. `opts` takes no key in core but
-        // `range`, which needs the binary feature.
-        pub fn bytes(self: Self, opts: Value, ctrl: Value) BytesResult {
-            if (h.getp(opts, "range") != .null) return .{ .err = self.inactive("read a range") };
+        // The whole body, or one range of it, within maxBuffer.
+        pub fn bytes(self: Self, opts: Value, ctrl: control_mod.BinaryCtrl) BytesResult {
+            const featured = self.featureExt();
+            if (featured == null and h.getp(opts, "range") != .null) return .{ .err = self.inactive("read a range") };
             const def = switch (self.direction(true)) {
                 .err => |e| return .{ .err = e },
                 .ok => |d| d,
             };
+            if (featured) |ext| {
+                return switch (ext.bytes(ext.ptr, self.call(def, "read"), opts, ctrl)) {
+                    .ok => |b| .{ .ok = b },
+                    .err => |e| .{ .err = e },
+                };
+            }
             const transfer = control_mod.Transfer.make(self.slot, "read");
-            switch (self.entity.load_with(self.select(def), ctrl, .{ .transfer = transfer })) {
+            switch (self.entity.load_with(self.select(def), ctrl.ctrl, .{ .transfer = transfer })) {
                 .err => |e| return .{ .err = e },
                 .ok => {},
             }
             return .{ .ok = transfer.bytes orelse "" };
         }
 
-        // Sends in-memory content as the slot's body; resolves to the entity.
-        pub fn put(self: Self, source: binary.BinarySource, ctrl: Value) Ent.Result {
+        // Sends a source as the slot's body; resolves to the entity.
+        pub fn put(self: Self, source: binary.BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
             const def = switch (self.direction(false)) {
                 .err => |e| return .{ .err = e },
                 .ok => |d| d,
             };
+            if (self.featureExt()) |ext| {
+                if (ext.put(ext.ptr, self.call(def, "write"), source, opts, ctrl)) |e| return .{ .err = e };
+                return .{ .ok = self.entity };
+            }
             const sources = h.A().alloc(binary.SourceEntry, 1) catch unreachable;
             sources[0] = .{ .name = binary.RAW_BODY, .source = source };
             const opwith = binary.OpWith{ .sources = sources, .transfer = control_mod.Transfer.make(self.slot, "write") };
-            const write = def.write orelse "update";
-            if (std.mem.eql(u8, write, "create")) return self.entity.create_with(self.select(def), ctrl, opwith);
-            if (std.mem.eql(u8, write, "patch")) return self.entity.patch_with(self.select(def), ctrl, opwith);
-            return self.entity.update_with(self.select(def), ctrl, opwith);
+            if (runOp(self.entity, def.write orelse "update", self.select(def), ctrl.ctrl, opwith)) |e| return .{ .err = e };
+            return .{ .ok = self.entity };
         }
 
-        pub fn save(self: Self) ?*SdkError {
-            return self.inactive("save");
+        // The body as it arrives, at constant memory.
+        pub fn stream(self: Self, opts: Value, ctrl: control_mod.BinaryCtrl) StreamResult {
+            return self.reader("stream", opts, ctrl);
         }
 
-        pub fn stream(self: Self) ?*SdkError {
-            return self.inactive("stream");
+        // The body as a reader, as stream() gives it.
+        pub fn open(self: Self, opts: Value, ctrl: control_mod.BinaryCtrl) StreamResult {
+            return self.reader("open", opts, ctrl);
         }
 
-        pub fn open(self: Self) ?*SdkError {
-            return self.inactive("open");
+        // The body handed to a callback per chunk; resolves to the entity.
+        pub fn pipe(self: Self, sink: binary.Sink, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
+            const ext = self.featureExt() orelse return .{ .err = self.inactive("pipe") };
+            const def = switch (self.direction(true)) {
+                .err => |e| return .{ .err = e },
+                .ok => |d| d,
+            };
+            if (ext.pipe(ext.ptr, self.call(def, "read"), sink, opts, ctrl)) |e| return .{ .err = e };
+            return .{ .ok = self.entity };
+        }
+
+        // The body written to the caller's path; resolves to the entity.
+        pub fn save(self: Self, path: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
+            const ext = self.featureExt() orelse return .{ .err = self.inactive("save") };
+            const def = switch (self.direction(true)) {
+                .err => |e| return .{ .err = e },
+                .ok => |d| d,
+            };
+            if (ext.save(ext.ptr, self.call(def, "read"), path, opts, ctrl)) |e| return .{ .err = e };
+            return .{ .ok = self.entity };
+        }
+
+        // A save that continues the partial a failed save kept, from its
+        // token; checked before any request. Resolves to the entity.
+        pub fn save_resume(self: Self, path: []const u8, from: *const control_mod.ResumeToken, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
+            const ext = self.featureExt() orelse return .{ .err = self.inactive("save") };
+            const def = switch (self.direction(true)) {
+                .err => |e| return .{ .err = e },
+                .ok => |d| d,
+            };
+            if (ext.saveResume(ext.ptr, self.call(def, "read"), path, from, opts, ctrl)) |e| return .{ .err = e };
+            return .{ .ok = self.entity };
+        }
+
+        // Under the server's name, once made safe; resolves to the entity.
+        pub fn save_into(self: Self, dir: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
+            const ext = self.featureExt() orelse return .{ .err = self.inactive("saveInto") };
+            const def = switch (self.direction(true)) {
+                .err => |e| return .{ .err = e },
+                .ok => |d| d,
+            };
+            if (ext.saveInto(ext.ptr, self.call(def, "read"), dir, opts, ctrl)) |e| return .{ .err = e };
+            return .{ .ok = self.entity };
+        }
+
+        pub const InfoResult = union(enum) { ok: ?control_mod.TransferInfo, err: *SdkError };
+
+        // What the server said of the last completed transfer of this slot.
+        // An unknown slot is refused, not answered empty.
+        pub fn info(self: Self) InfoResult {
+            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown", fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            return .{ .ok = self.entity.binary_info.get(self.slot) };
+        }
+
+        pub const TokenResult = union(enum) { ok: ?control_mod.ResumeToken, err: *SdkError };
+
+        // The resume token of this slot's last download kept partial, as a
+        // copy owned by `a` (free it with deinit), or null. An unknown slot
+        // is refused.
+        pub fn token(self: Self, a: std.mem.Allocator) TokenResult {
+            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown", fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            const kept = self.entity.binary_tokens.get(self.slot) orelse return .{ .ok = null };
+            return .{ .ok = kept.clone(a) catch return .{ .err = SdkError.make("binary_resume_invalid", "The resume token cannot be copied.") } };
+        }
+
+        fn reader(self: Self, what: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) StreamResult {
+            const ext = self.featureExt() orelse return .{ .err = self.inactive(what) };
+            const def = switch (self.direction(true)) {
+                .err => |e| return .{ .err = e },
+                .ok => |d| d,
+            };
+            return switch (ext.stream(ext.ptr, self.call(def, "read"), opts, ctrl)) {
+                .ok => |r| .{ .ok = r },
+                .err => |e| .{ .err = e },
+            };
+        }
+
+        fn featureExt(self: Self) ?*const binary.BinaryExt {
+            return self.entity.client.binaryExt;
+        }
+
+        const Run = struct {
+            entity: *Ent,
+            op: []const u8,
+
+            fn call(p: *anyopaque, select_: Value, ctrl: Value, opwith: binary.OpWith) ?*SdkError {
+                const run: *Run = @ptrCast(@alignCast(p));
+                return runOp(run.entity, run.op, select_, ctrl, opwith);
+            }
+        };
+
+        fn call(self: Self, def: BinarySlot, way: []const u8) binary.BinaryCall {
+            const read = std.mem.eql(u8, way, "read");
+            const run = h.A().create(Run) catch unreachable;
+            run.* = .{ .entity = self.entity, .op = (if (read) def.read else def.write) orelse "update" };
+            return .{
+                .infos = &self.entity.binary_info,
+                .tokens = &self.entity.binary_tokens,
+                .matched = matchedOf(self.entity.mtch),
+                .entity_name = self.entity.name,
+                .slot = self.slot,
+                .direction = way,
+                .select = self.select(def),
+                .run_ptr = @ptrCast(run),
+                .run = Run.call,
+            };
+        }
+
+        fn runOp(entity: *Ent, op: []const u8, select_: Value, ctrl: Value, opwith: binary.OpWith) ?*SdkError {
+            const res = if (std.mem.eql(u8, op, "load"))
+                entity.load_with(select_, ctrl, opwith)
+            else if (std.mem.eql(u8, op, "create"))
+                entity.create_with(select_, ctrl, opwith)
+            else if (std.mem.eql(u8, op, "patch"))
+                entity.patch_with(select_, ctrl, opwith)
+            else
+                entity.update_with(select_, ctrl, opwith);
+            return switch (res) {
+                .err => |e| e,
+                .ok => null,
+            };
         }
 
         fn select(_: Self, def: BinarySlot) Value {
@@ -100,8 +249,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
         };
 
         fn direction(self: Self, read: bool) Direction {
-            const def = self.def orelse return .{ .err = SdkError.make("binary_slot_unknown",
-                fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            const def = self.def orelse return .{ .err = SdkError.make("binary_slot_unknown", fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
             if ((if (read) def.read else def.write) == null) {
                 return .{ .err = SdkError.make("binary_slot_direction", fmt("The binary slot \"{s}\" of entity " ++
                     "\"{s}\" cannot be {s}.", .{ self.slot, self.entity.name, if (read) "read" else "written" })) };

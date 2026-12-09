@@ -1,0 +1,960 @@
+{
+  "from": "the model @voxgig/apidef 8.36.0 builds from its own ts/test/def/request-body-def.json, with no guide entry; each entity's relations are left out",
+  "entity": {
+    "avatar": {
+      "fields": {
+        "caption": {
+          "h": "Caption",
+          "n": "caption",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "image": {
+          "fo": "binary",
+          "h": "Image",
+          "n": "image",
+          "r": false,
+          "t": "`$STRING`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "avatar",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "co": {
+                "id": "POST /avatars",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/avatars",
+              "rb": {
+                "fields": [
+                  {
+                    "name": "caption"
+                  },
+                  {
+                    "binary": true,
+                    "media": "image/png",
+                    "name": "image"
+                  }
+                ],
+                "kind": "multipart",
+                "media": "multipart/form-data"
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "avatars"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /avatars/{avatar_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "avatar_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/avatars/{avatar_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "avatar_id": "id"
+                }
+              },
+              "rs": {
+                "alternatives": [
+                  {
+                    "binary": true,
+                    "kind": "raw",
+                    "media": "image/png"
+                  }
+                ],
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "avatars"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "note": {
+      "fields": {
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "text": {
+          "h": "Text",
+          "n": "text",
+          "r": false,
+          "t": "`$STRING`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "note",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "bf": [
+                "id",
+                "text"
+              ],
+              "co": {
+                "id": "POST /notes",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/notes",
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "notes"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /notes/{note_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "note_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/notes/{note_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "note_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "notes"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "remove": {
+          "name": "remove",
+          "points": [
+            {
+              "co": {
+                "id": "DELETE /notes/{note_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "note_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "DELETE",
+              "o": "/notes/{note_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "note_id": "id"
+                }
+              },
+              "s": [
+                {
+                  "lit": "notes"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "render": {
+      "fields": {
+        "html": {
+          "h": "Html",
+          "n": "html",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "render",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "co": {
+                "id": "POST /renders",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/renders",
+              "rb": {
+                "alternatives": [
+                  {
+                    "kind": "raw",
+                    "media": "text/plain"
+                  }
+                ],
+                "kind": "raw",
+                "media": "text/markdown"
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "renders"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /renders/{render_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "render_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/renders/{render_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "render_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "renders"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "update": {
+          "name": "update",
+          "points": [
+            {
+              "co": {
+                "id": "PATCH /renders/{render_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "render_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "PATCH",
+              "o": "/renders/{render_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "render_id": "id"
+                }
+              },
+              "rb": {
+                "alternatives": [
+                  {
+                    "kind": "raw",
+                    "media": "text/plain"
+                  }
+                ],
+                "kind": "raw",
+                "media": "text/markdown"
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "renders"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "subscription": {
+      "fields": {
+        "email": {
+          "h": "Email",
+          "n": "email",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "topics": {
+          "h": "Topics",
+          "n": "topics",
+          "r": false,
+          "t": "`$ARRAY`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "subscription",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "co": {
+                "id": "POST /subscriptions",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/subscriptions",
+              "rb": {
+                "fields": [
+                  {
+                    "name": "email"
+                  },
+                  {
+                    "list": true,
+                    "name": "topics"
+                  }
+                ],
+                "kind": "form",
+                "media": "application/x-www-form-urlencoded"
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "subscriptions"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /subscriptions/{subscription_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "subscription_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/subscriptions/{subscription_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "subscription_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "subscriptions"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "upload": {
+      "fields": {
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "size": {
+          "h": "Size",
+          "n": "size",
+          "r": false,
+          "t": "`$INTEGER`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "upload",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "co": {
+                "id": "POST /uploads",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/uploads",
+              "rb": {
+                "binary": true,
+                "kind": "raw",
+                "media": "application/octet-stream"
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "uploads"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /uploads/{upload_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "upload_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/uploads/{upload_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "upload_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "uploads"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "flow": {
+    "BasicAvatarFlow": {
+      "entity": "avatar",
+      "kind": "basic",
+      "name": "BasicAvatarFlow",
+      "step": [
+        {
+          "a": false,
+          "i": {
+            "ref": "avatar_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "i": {
+            "ref": "avatar_ref01",
+            "srcdatavar": "avatar_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "avatar01"
+          },
+          "o": "load",
+          "v": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-avatar_ref01"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "BasicNoteFlow": {
+      "entity": "note",
+      "kind": "basic",
+      "name": "BasicNoteFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "note_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "i": {
+            "ref": "note_ref01",
+            "srcdatavar": "note_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "note01"
+          },
+          "o": "load",
+          "v": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-note_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "i": {
+            "ref": "note_ref01",
+            "suffix": "_rm0"
+          },
+          "m": {
+            "id": "note01"
+          },
+          "o": "remove"
+        }
+      ]
+    },
+    "BasicRenderFlow": {
+      "entity": "render",
+      "kind": "basic",
+      "name": "BasicRenderFlow",
+      "step": [
+        {
+          "a": false,
+          "i": {
+            "ref": "render_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "a": false,
+          "i": {
+            "ref": "render_ref01",
+            "srcdatavar": "render_ref01_data",
+            "suffix": "_up0",
+            "textfield": "html"
+          },
+          "o": "update",
+          "s": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-render_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "i": {
+            "ref": "render_ref01",
+            "srcdatavar": "render_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "render01"
+          },
+          "o": "load"
+        }
+      ]
+    },
+    "BasicSubscriptionFlow": {
+      "entity": "subscription",
+      "kind": "basic",
+      "name": "BasicSubscriptionFlow",
+      "step": [
+        {
+          "a": false,
+          "i": {
+            "ref": "subscription_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "i": {
+            "ref": "subscription_ref01",
+            "srcdatavar": "subscription_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "subscription01"
+          },
+          "o": "load",
+          "v": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-subscription_ref01"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "BasicUploadFlow": {
+      "entity": "upload",
+      "kind": "basic",
+      "name": "BasicUploadFlow",
+      "step": [
+        {
+          "a": false,
+          "i": {
+            "ref": "upload_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "i": {
+            "ref": "upload_ref01",
+            "srcdatavar": "upload_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "upload01"
+          },
+          "o": "load",
+          "v": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-upload_ref01"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "FileAvatarFlow": {
+      "entity": "avatar",
+      "kind": "file",
+      "name": "FileAvatarFlow",
+      "step": [
+        {
+          "f": [
+            {
+              "action": "",
+              "content": "bytes",
+              "dir": "put",
+              "field": "image",
+              "seed": 1,
+              "size": 512,
+              "via": "field"
+            }
+          ],
+          "i": {
+            "ref": "avatar_ref01"
+          },
+          "o": "create"
+        }
+      ]
+    },
+    "FileRenderFlow": {
+      "entity": "render",
+      "kind": "file",
+      "name": "FileRenderFlow",
+      "step": [
+        {
+          "f": [
+            {
+              "action": "",
+              "content": "text",
+              "dir": "put",
+              "seed": 1,
+              "size": 192,
+              "via": "body"
+            }
+          ],
+          "i": {
+            "ref": "render_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "f": [
+            {
+              "action": "",
+              "content": "text",
+              "dir": "put",
+              "seed": 2,
+              "size": 192,
+              "via": "body"
+            }
+          ],
+          "i": {
+            "ref": "render_ref01",
+            "suffix": "_tf0"
+          },
+          "m": {
+            "id": "render01"
+          },
+          "o": "update"
+        }
+      ]
+    },
+    "FileUploadFlow": {
+      "entity": "upload",
+      "kind": "file",
+      "name": "FileUploadFlow",
+      "step": [
+        {
+          "f": [
+            {
+              "action": "",
+              "content": "bytes",
+              "dir": "put",
+              "seed": 1,
+              "size": 512,
+              "via": "body"
+            }
+          ],
+          "i": {
+            "ref": "upload_ref01"
+          },
+          "o": "create"
+        }
+      ]
+    }
+  }
+}

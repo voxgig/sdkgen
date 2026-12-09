@@ -123,6 +123,10 @@ static char* resolve_location(const char* base, const char* raw) {
   return out;
 }
 
+char* transfer_resolve_location(const char* base, const char* location) {
+  return NULL == base || NULL == location ? NULL : resolve_location(base, location);
+}
+
 static int same_origin(const char* a, const char* b) {
   const char* as = strstr(a, "://");
   const char* bs = strstr(b, "://");
@@ -144,61 +148,210 @@ static int is_credential(Context* ctx, const char* name, voxgig_value* value) {
     clean_secret_util(ctx, name, voxgig_is_string(value) ? voxgig_as_string(value) : NULL);
 }
 
-// The request as another origin may see it: without its credentials.
-static voxgig_value* without_credentials(Context* ctx, voxgig_value* fetchdef) {
-  voxgig_value* copy = voxgig_clone(fetchdef);
-  voxgig_value* headers = getp(copy, "headers");
-  if (voxgig_is_map(headers)) {
-    voxgig_map* hm = voxgig_as_map(headers);
-    voxgig_value* kept = cmap(0);
-    for (size_t i = 0; i < hm->len; i++) {
-      const char* name = hm->entries[i].key;
-      if (!is_credential(ctx, name, hm->entries[i].value)) {
-        setp(kept, name, hm->entries[i].value);
-      }
-    }
-    setp(copy, "headers", kept);
+static bool content_header(const char* name) {
+  const char* want = "content-";
+  for (; '\0' != *want; want++, name++) {
+    if (tolower((unsigned char)*name) != *want) return false;
   }
-  return copy;
+  return true;
 }
 
-// The default transport follows no redirect. A GET or HEAD follows one here,
-// unless the fetch definition says "manual", each hop passing the GET-only
-// guard first; past REDIRECT_MAX hops, or where a body would go to another
-// origin, the 3xx is the answer. Another origin is not sent the request's
-// credentials.
-static voxgig_value* follow_redirects(Context* ctx, const char* fullurl,
-                                      voxgig_value* fetchdef, PNError** err) {
-  const char* method = get_str(fetchdef, "method");
-  const char* redirect = get_str(fetchdef, "redirect");
-  int follow = (NULL == method || '\0' == method[0] || same_text(method, "GET") ||
-    same_text(method, "HEAD")) && !(NULL != redirect && 0 == strcmp(redirect, "manual"));
+static bool has_body(voxgig_value* def) {
+  voxgig_value* body = getp(def, "body");
+  return !v_is_noval(body) && !v_is_null(body);
+}
+
+// The next hop's request: the method a 303, or a 301 or 302 to a POST, turns
+// into GET, without the content headers then, and without the credentials on
+// another origin.
+static voxgig_value* hop_def(Context* ctx, voxgig_value* def, const char* method, bool toget,
+                             bool cross, voxgig_value* body) {
+  voxgig_value* next = voxgig_new_map();
+  voxgig_map* dm = voxgig_as_map(def);
+  for (size_t i = 0; i < dm->len; i++) {
+    const char* key = dm->entries[i].key;
+    if (0 != strcmp(key, "headers") && 0 != strcmp(key, "body")) {
+      setp(next, key, voxgig_retain(dm->entries[i].value));
+    }
+  }
+  setp(next, "method", v_str(toget ? "GET" : method));
+  voxgig_value* headers = getp(def, "headers");
+  voxgig_value* kept = voxgig_new_map();
+  if (voxgig_is_map(headers)) {
+    voxgig_map* hm = voxgig_as_map(headers);
+    for (size_t i = 0; i < hm->len; i++) {
+      const char* name = hm->entries[i].key;
+      bool dropped = (toget && content_header(name)) ||
+        (cross && is_credential(ctx, name, hm->entries[i].value));
+      if (!dropped) setp(kept, name, voxgig_retain(hm->entries[i].value));
+    }
+  }
+  setp(next, "headers", kept);
+  if (NULL != body) setp(next, "body", body);
+  return next;
+}
+
+typedef enum { HOP_ANSWER, HOP_REFUSE, HOP_FOLLOW } HopKind;
+
+typedef struct {
+  HopKind kind;
+  const char* why;
+  char* next;
+  bool toget;
+  bool cross;
+} Hop;
+
+static Hop hop_refuse(const char* why) {
+  Hop h = { HOP_REFUSE, why, NULL, false, false };
+  return h;
+}
+
+// What a request does with an answer: takes it, refuses it, or asks again
+// where it points. A governed request (a transfer, or one that carries a
+// file) is held to the hop rule; every loop asks this.
+static Hop next_hop(Context* ctx, const char* url, voxgig_value* def, voxgig_value* res,
+                    int hops) {
+  Hop answer = { HOP_ANSWER, NULL, NULL, false, false };
+  TransferView view;
+  bool transfer = transfer_view(ctx, def, &view);
+  bool file = transfer_carries_file(ctx);
+  bool governed = transfer || file;
+  bool redirected = false;
+  get_bool(res, "redirected", &redirected);
+  const char* final = get_str(res, "url");
+  if (governed && (redirected || (NULL != final && '\0' != final[0] && !same_origin(url, final)))) {
+    return hop_refuse("the transport followed a redirect itself");
+  }
+  int64_t status = to_int(getp(res, "status"));
+  bool filed = !transfer && file && (301 == status || 302 == status || 307 == status ||
+    308 == status);
+  const char* location = get_str(getp(res, "headers"), "location");
+  if (NULL == location) location = response_header(getp(res, "headers"), "location");
+  bool moved = 301 == status || 302 == status || 303 == status || 307 == status || 308 == status;
+  if (!moved) return answer;
+  if (NULL == location || '\0' == location[0]) {
+    return filed ? hop_refuse("it names no location") : answer;
+  }
+  if (REDIRECT_MAX <= hops) return filed ? hop_refuse("it is past the redirect limit") : answer;
+  char* next = resolve_location(url, location);
+  if (NULL == next) return filed ? hop_refuse("its location is not a URL") : answer;
+
+  const char* method = get_str(def, "method");
+  if (NULL == method || '\0' == method[0]) method = "GET";
+  // As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+  bool toget = 303 == status ? !same_text(method, "HEAD") && !same_text(method, "GET")
+    : same_text(method, "POST") && 307 != status && 308 != status;
+  if (file && 303 != status && toget) {
+    free(next);
+    return hop_refuse("it would send the request again without its file");
+  }
+  bool cross = !same_origin(url, next);
+  bool body = has_body(def);
+  const char* direction = transfer ? view.direction : (body && file) ? "write" : NULL;
+  if (NULL != direction) {
+    if (cross) transfer_register_capability(ctx, next);
+    bool upload = 0 == strcmp(direction, "write") || body;
+    const char* why = transfer_hop_refusal(ctx, upload, url, next);
+    if (NULL == why && body && !toget && voxgig_is_func(getp(def, "body")) &&
+        !voxgig_is_func(getp(def, "reopen"))) {
+      why = "its body, a stream, cannot be sent again";
+    }
+    if (NULL != why) {
+      free(next);
+      return hop_refuse(why);
+    }
+  } else if (body && cross) {
+    free(next);
+    return answer;
+  }
+  Hop h = { HOP_FOLLOW, NULL, next, toget, cross };
+  return h;
+}
+
+typedef voxgig_value* (*SendFn)(void* user, Context* ctx, const char* url, voxgig_value* def,
+                                PNError** err);
+
+static voxgig_value* own_send(void* user, Context* ctx, const char* url, voxgig_value* fetchdef,
+                              PNError** err) {
+  (void)user;
+  return http_fetch(ctx, url, fetchdef, err);
+}
+
+// Each hop passes the GET-only guard first. A request the hop rule does not
+// govern follows only as it did: by the SDK's own transport, a GET or HEAD
+// not asked to stay manual. Another origin is not sent the credentials.
+static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* fetchdef,
+                              bool follow, SendFn send, void* user, PNError** err) {
+  bool governed = transfer_governed(ctx);
   char* url = (char*)malloc(strlen(fullurl) + 1);
   strcpy(url, fullurl);
+  int resign = 0;
   for (int hops = 0;; hops++) {
     *err = fetcher_getonly_refusal(ctx, url, get_str(fetchdef, "method"));
-    voxgig_value* res = NULL != *err ? NULL : http_fetch(ctx, url, fetchdef, err);
-    const char* location = NULL == res ? NULL : get_str(getp(res, "headers"), "location");
-    int64_t status = NULL == res ? -1 : to_int(getp(res, "status"));
-    int moved = 301 == status || 302 == status || 303 == status || 307 == status || 308 == status;
-    char* next = follow && moved && NULL != location && hops < REDIRECT_MAX
-      ? resolve_location(url, location) : NULL;
-    if (NULL == next) {
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    Fetcher* signer = ctx->client->signer;
+    if (NULL == *err && resign && NULL != signer) {
+      fetchdef = signer->fn(signer, ctx, url, fetchdef, err);
+    }
+    voxgig_value* res = NULL != *err ? NULL : send(user, ctx, url, fetchdef, err);
+    if (NULL == res || NULL != *err || (!governed && !follow)) {
       free(url);
       return res;
     }
-    if (!same_origin(url, next)) {
-      voxgig_value* body = getp(fetchdef, "body");
-      if (!v_is_noval(body) && !v_is_null(body)) {
-        free(next);
-        free(url);
-        return res;
-      }
-      fetchdef = without_credentials(ctx, fetchdef);
+    Hop h = next_hop(ctx, url, fetchdef, res, hops);
+    if (HOP_ANSWER == h.kind) {
+      free(url);
+      return res;
     }
+    voxgig_value* stream = getp(res, "stream");
+    if (voxgig_is_func(stream)) call_vfn(stream, v_str("cancel"));
+    if (HOP_REFUSE == h.kind) {
+      *err = transfer_redirect_refused(ctx, to_int(getp(res, "status")), h.why);
+      free(url);
+      return NULL;
+    }
+    const char* method = get_str(fetchdef, "method");
+    voxgig_value* body = h.toget || !has_body(fetchdef) ? NULL : getp(fetchdef, "body");
+    if (NULL != body && voxgig_is_func(body)) body = call_vfn(getp(fetchdef, "reopen"),
+      voxgig_new_undef());
+    fetchdef = hop_def(ctx, fetchdef, NULL == method || '\0' == method[0] ? "GET" : method,
+      h.toget, h.cross, body);
+    resign = !h.cross;
     free(url);
-    url = next;
+    url = h.next;
   }
+}
+
+typedef struct {
+  voxgig_value* fetch;
+} SuppliedCall;
+
+typedef struct {
+  SuppliedCall* call;
+  const char* url;
+  Context* ctx;
+} SuppliedSend;
+
+static voxgig_value* supplied_send(void* user, voxgig_value* fetchdef, PNError** err) {
+  SuppliedSend* one = (SuppliedSend*)user;
+  voxgig_value* args = clist(2, v_str(one->url), v_share(fetchdef));
+  voxgig_value* out = call_vfn(one->call->fetch, args);
+  const char* emsg = get_str(out, "__err__");
+  if (emsg) {
+    *err = context_make_error(one->ctx, "fetch_system", emsg);
+    return NULL;
+  }
+  return out;
+}
+
+// A supplied fetch: a transfer's limits are checked around each call.
+static voxgig_value* supplied_hop(void* user, Context* ctx, const char* url, voxgig_value* def,
+                                  PNError** err) {
+  SuppliedSend one = { (SuppliedCall*)user, url, ctx };
+  TransferView view;
+  return transfer_view(ctx, def, &view) ? transfer_timed_fetch(ctx, def, supplied_send, &one, err)
+    : supplied_send(&one, def, err);
 }
 
 voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
@@ -238,20 +391,20 @@ voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
   voxgig_value* sys_fetch = getpath2(options, "system", "fetch");
 
   if (v_is_noval(sys_fetch) || v_is_null(sys_fetch)) {
-    return follow_redirects(ctx, fullurl, fetchdef, err);
+    const char* method = get_str(fetchdef, "method");
+    const char* redirect = get_str(fetchdef, "redirect");
+    bool follow = (NULL == method || '\0' == method[0] || same_text(method, "GET") ||
+      same_text(method, "HEAD")) && !(NULL != redirect && 0 == strcmp(redirect, "manual"));
+    return hop_loop(ctx, fullurl, fetchdef, follow, own_send, NULL, err);
   }
 
   if (voxgig_is_func(sys_fetch)) {
     // Caller-supplied transport: called with [url, fetchdef]; returns a
-    // transport-shaped response map (an "__err__" entry signals failure).
-    voxgig_value* args = clist(2, v_str(fullurl), v_share(fetchdef));
-    voxgig_value* out = call_vfn(sys_fetch, args);
-    const char* emsg = get_str(out, "__err__");
-    if (emsg) {
-      *err = context_make_error(ctx, "fetch_system", emsg);
-      return NULL;
-    }
-    return out;
+    // transport-shaped response map (an "__err__" entry signals failure). A
+    // governed request is asked not to follow, and the hop rule decides each
+    // 3xx it returns; anything else is its own to decide.
+    SuppliedCall call = { sys_fetch };
+    return hop_loop(ctx, fullurl, fetchdef, false, supplied_hop, &call, err);
   }
 
   *err = context_make_error(ctx, "fetch_invalid", "system.fetch is not a valid function");

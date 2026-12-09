@@ -34,6 +34,10 @@ inline Utility::Encoded encodeForm(CtxPtr ctx, const Value& data) {
   std::string body;
   bool first = true;
   for (const auto& item : bodyItems(ctx, data)) {
+    if (item.source && item.source->reader) {
+      throw ctx->makeError("binary_source_refused", "The form field \"" + item.name +
+        "\" holds a stream or a file, which a form body cannot carry: pass its bytes.");
+    }
     if (!first) body += '&';
     first = false;
     body += formEscape(item.name) + "=" + formEscape(item.content);

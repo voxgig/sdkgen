@@ -28,6 +28,10 @@ class ProjectNameMakePoint
 
     // Once the point is known, a body of bytes it answers is refused and the
     // sources its binary fields carry are lifted out of the data.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: array<string, mixed>|null, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         [$point, $err] = self::select($ctx);

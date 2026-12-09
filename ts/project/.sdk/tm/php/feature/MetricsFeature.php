@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK metrics feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 require_once __DIR__ . '/../utility/OpKey.php';
 
 // Statistics capture. Records per-operation counters and latency for every
@@ -101,6 +102,14 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
         $this->_bump($client->_metrics['total'], $ok, $dur);
         $this->_bump($client->_metrics['ops'][$key], $ok, $dur);
 
+        // Bytes a file transfer moved, beside the counts; never the bytes.
+        $moved = ProjectNameTransfer::moved($ctx);
+        if (null !== $moved && is_int($moved['bytes'] ?? null)) {
+            $way = 'read' === $moved['direction'] ? 'read' : 'written';
+            $this->_bytes($client->_metrics['total'], $way, $moved['bytes']);
+            $this->_bytes($client->_metrics['ops'][$key], $way, $moved['bytes']);
+        }
+
         $sink = $this->options['sink'] ?? null;
         if (is_callable($sink)) {
             try {
@@ -108,6 +117,12 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
             } catch (\Throwable $e) {
             }
         }
+    }
+
+    private function _bytes(array &$bucket, string $way, int|float $bytes): void
+    {
+        $bucket['bytes'] ??= ['read' => 0, 'written' => 0];
+        $bucket['bytes'][$way] += $bytes;
     }
 
     // Each bucket is cleaned on its own, so a sensitive word in an operation

@@ -1,4 +1,9 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
+/**
+ * @param {Context} ctx
+ * @returns {Error | string}
+ */
 function makeUrl(ctx) {
   const utility = ctx.utility
   const spec = ctx.spec
@@ -32,6 +37,7 @@ function makeUrl(ctx) {
   if (0 < authority && !/[/?#]/.test(url.slice(authority + 3))) {
     url += '/'
   }
+  /** @type {Record<string, any>} */
   let resmatch = {}
 
   // Sent with the request, never recorded as the entity's match.

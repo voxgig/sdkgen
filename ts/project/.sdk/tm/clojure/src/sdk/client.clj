@@ -31,7 +31,9 @@
         client (with-meta
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})
-                  :root-ctx (atom nil) :utility utility}
+                  :root-ctx (atom nil) :utility utility
+                  ;; Signs a redirect hop the transport follows; set by a signing feature.
+                  :signer (atom nil)}
                  {:type ::client})
         rootctx (core/make-context
                  (vs/jm "client" client "utility" utility "config" cfg "options" options "shared" (vs/jm)) nil)
@@ -61,13 +63,39 @@
         (doseq [f (vec extend-val)]
           (when (instance? clojure.lang.Atom f)
             ((core/uget rootctx :feature-add) rootctx f)))))
-    ;; Initialise features (init only fires for active ones).
-    (doseq [f (deref (:features client))]
-      ((core/uget rootctx :feature-init) rootctx f))
+    ;; Initialise features (init only fires for active ones). A signer wraps
+    ;; the base transport wherever it sits in the order: it inits after the
+    ;; last base feature and before every wrapping one.
+    (let [role (fn [f] (vs/getpath cfg (vs/jt "feature" (core/feature-get-name f) "transport")))
+          all (vec (deref (:features client)))
+          signers (filterv #(= "sign" (role %)) all)
+          others (filterv #(not= "sign" (role %)) all)
+          at (inc (or (last (keep-indexed #(when (= "base" (role %2)) %1) others)) -1))]
+      (doseq [f (concat (subvec others 0 at) signers (subvec others at))]
+        ((core/uget rootctx :feature-init) rootctx f)))
     ((core/uget rootctx :feature-hook) rootctx "PostConstruct")
     client))
 
 (defn options-map [client] (core/client-options-map client))
+
+;; A client's source constructors beyond bytes belong to a plugin of the
+;; binary feature, reached through the client while it is active.
+(defn- plugin-source [client kind plugin args]
+  (let [fa (core/client-track client :_binary)
+        source (when fa ((get @fa "source") kind))]
+    (if (fn? source)
+      (apply source (core/client-root-ctx client) args)
+      (core/sdk-throw (core/ctx-error (core/client-root-ctx client) "binary_feature_inactive"
+                                      (str "binary-" kind " needs the binary feature's " plugin
+                                           ", which this SDK does not have active."))))))
+
+(defn binary-stream
+  ([client stream] (binary-stream client stream nil))
+  ([client stream opts] (plugin-source client "stream" "stream plugin" [stream opts])))
+
+(defn binary-path
+  ([client path] (binary-path client path nil))
+  ([client path opts] (plugin-source client "path" "fs plugin" [path opts])))
 (defn get-utility [client] (core/get-utility client))
 (defn get-root-ctx [client] (core/client-root-ctx client))
 

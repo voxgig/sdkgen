@@ -15,6 +15,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{prepare_params} = sub {
   my ($ctx) = @_;
   my $utility = $ctx->{utility};
@@ -29,11 +30,11 @@ $REGISTRY{prepare_params} = sub {
   }
   my $out = {};
   for my $pd (@$params) {
+    next unless Voxgig::Struct::ismap($pd);
+    my $name = ProjectNameHelpers::gp($pd, 'name');
+    next unless defined $name && !ref $name && '' ne $name;
     my $val = $utility->{param}->($ctx, $pd);
-    if (ProjectNameHelpers::rb_truthy($val) && Voxgig::Struct::ismap($pd)) {
-      my $name = ProjectNameHelpers::gp($pd, 'name');
-      $out->{$name} = $val if defined $name && !ref $name && '' ne $name;
-    }
+    $out->{$name} = $val if ProjectNameHelpers::rb_truthy($val);
   }
   return $out;
 };

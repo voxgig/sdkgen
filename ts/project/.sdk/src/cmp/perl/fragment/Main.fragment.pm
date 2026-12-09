@@ -109,8 +109,18 @@ sub new {
     $utility->{feature_add}->($self->{_rootctx}, $f);
   }
 
-  # Initialize features.
-  for my $f (@{ $self->{features} }) {
+  # A signer wraps the base transport wherever it sits in the order: it
+  # inits after the last base feature and before every wrapping one.
+  my $role = sub {
+    my ($f) = @_;
+    return '' unless Scalar::Util::blessed($f) && $f->can('get_name');
+    ProjectNameHelpers::gpath($config, 'feature.' . $f->get_name . '.transport') // '';
+  };
+  my @rest = grep { 'sign' ne $role->($_) } @{ $self->{features} };
+  my ($last) = reverse grep { 'base' eq $role->($rest[$_]) } 0 .. $#rest;
+  splice @rest, (defined $last ? $last + 1 : 0), 0,
+    grep { 'sign' eq $role->($_) } @{ $self->{features} };
+  for my $f (@rest) {
     $utility->{feature_init}->($self->{_rootctx}, $f);
   }
 
@@ -135,10 +145,13 @@ sub get_root_ctx {
   return $self->{_rootctx};
 }
 
-# Builds the file sources a binary field or a raw body takes:
-# `$client->binary->bytes($data, { name => ..., type => ... })`.
+# Builds the file sources a binary field or a raw body takes, per client:
+# `$client->binary->bytes($data, { name => ..., type => ... })`; `stream`
+# and `path` belong to the binary feature's plugins.
 sub binary {
-  return 'ProjectNameBinary';
+  my ($self) = @_;
+  return ref $self ? ($self->{_binary_sources} //= ProjectNameBinary->for_client($self))
+    : 'ProjectNameBinary';
 }
 
 # The options and the root context both hold the credential, so the

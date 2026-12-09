@@ -21,7 +21,25 @@ public abstract class SdkClient {
   public List<Feature> features = new ArrayList<>();
 
   // Builds the file sources a binary field or a raw body takes.
-  public final Binary binary = new Binary();
+  public final BinarySources binary = new BinarySources(this);
+
+  // The active binary feature, set by its init; every handle call is its.
+  private BinaryDelegate binaryFeature;
+
+  public BinaryDelegate binaryFeature() {
+    return this.binaryFeature;
+  }
+
+  public void binaryFeature(BinaryDelegate feature) {
+    this.binaryFeature = feature;
+  }
+
+  // Signs a redirect hop the transport follows; set by a signing feature.
+  public interface Signer {
+    Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef);
+  }
+
+  public Signer signer;
 
   protected Map<String, Object> options;
   protected Utility utility;
@@ -115,12 +133,29 @@ public abstract class SdkClient {
       }
     }
 
-    // Initialize features.
-    for (Feature f : new ArrayList<>(this.features)) {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    List<Feature> rest = new ArrayList<>();
+    List<Feature> signers = new ArrayList<>();
+    for (Feature f : this.features) {
+      ("sign".equals(transportRole(config, f)) ? signers : rest).add(f);
+    }
+    int at = 0;
+    for (int i = 0; i < rest.size(); i++) {
+      if ("base".equals(transportRole(config, rest.get(i)))) {
+        at = i + 1;
+      }
+    }
+    rest.addAll(at, signers);
+    for (Feature f : rest) {
       this.utility.featureInit.apply(this.rootctx, f);
     }
 
     this.utility.featureHook.apply(this.rootctx, "PostConstruct");
+  }
+
+  private static Object transportRole(Map<String, Object> config, Feature f) {
+    return Struct.getpath(config, List.of("feature", f.getName(), "transport"));
   }
 
   private static boolean featureActive(Map<String, Object> featureOpts, String fname) {

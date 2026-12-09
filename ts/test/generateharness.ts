@@ -1,17 +1,19 @@
 
 import Fs, { writeFileSync } from 'node:fs'
 import Path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 import { ok, strictEqual } from 'node:assert'
 
 import { Aontu } from 'aontu'
 import { each, names, Project, Folder } from 'jostraca'
+import { memfs } from 'memfs'
 
 import {
   cmp,
   Main, Entity, Feature, Readme, Test as TestCmp, AgentGuide,
   ReadmeTop, AgentGuideTop, License, Security, Changelog, Deploy,
-  registerComponent, applyFacts, fact,
+  registerComponent, applyFacts, fact, SdkGen,
 } from '../dist/sdkgen.js'
 import { provenanceReplace } from '../dist/helpers/stdrep.js'
 import { BUNDLED } from '../dist/action/resolve.js'
@@ -2406,6 +2408,127 @@ const RegisteredQuick = registerComponent('ReadmeTopQuick')
 const RegisteredAbsent = registerComponent('NoSuchThing')
 
 
+// Generates the model's active targets as a checkout holds them, each in
+// `<dir>/<target>` with this package's node_modules beside it, and compiles a
+// ts target's source so the SDK loads as a consumer's would. Answers the roots.
+async function generateLoadable(model: any, dir: string): Promise<Record<string, string>> {
+  const { fs, vol } = memfs({})
+  const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+  const cwd = process.cwd()
+  try {
+    process.chdir(SCAFFOLD)
+    await generator.generate({ model, root: makeRoot() })
+  }
+  finally { process.chdir(cwd) }
+
+  const roots: Record<string, string> = Object.fromEntries((fact(model.main[KIT], 'active') as string[])
+    .map((target: string) => [target, Path.join(dir, target)]))
+  for (const [file, content] of Object.entries(vol.toJSON())) {
+    const rel = Path.relative(STAGE, file).split(Path.sep).join('/')
+    const target = rel.slice(0, rel.indexOf('/'))
+    if (null == roots[target] || null == content) continue
+    const dest = Path.join(roots[target], rel.slice(target.length + 1))
+    Fs.mkdirSync(Path.dirname(dest), { recursive: true })
+    Fs.writeFileSync(dest, content)
+  }
+  for (const [target, root] of Object.entries(roots)) {
+    Fs.symlinkSync(Path.resolve(__dirname, '..', 'node_modules'), Path.join(root, 'node_modules'), 'dir')
+    if ('ts' === target) {
+      const compiled = spawnSync(process.execPath,
+        [Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc'), '--build', 'src'],
+        { cwd: root, encoding: 'utf8', timeout: 120000 })
+      strictEqual(compiled.status, 0, compiled.stdout + compiled.stderr)
+    }
+  }
+  return roots
+}
+
+
+// Real definitions in test/fixture/authshape/, one per way an API treats its credential.
+type AuthShape = {
+  file: string
+  slug: string
+  // A call the API answers, through the client's direct().
+  call: { path: string, method: string, params?: Record<string, string> }
+  // Where the definition places its credential, which the call must not carry.
+  absent: { query?: string, header?: string }
+  // What construction is refused without, in a project requiring the credential.
+  needs: string[]
+}
+
+const AUTH_SHAPES: AuthShape[] = [
+  {
+    file: 'no-scheme.random-fox.json', slug: 'random-fox',
+    call: { path: '/floof', method: 'GET' },
+    absent: { header: 'authorization' }, needs: [],
+  },
+  {
+    file: 'optional-key.agifyio.json', slug: 'agifyio',
+    call: { path: '/', method: 'GET' },
+    absent: { query: 'apikey' }, needs: ['apikey'],
+  },
+  {
+    file: 'mixed.ip-intelligence.json', slug: 'ip-intelligence',
+    call: { path: '/api/{ip}', method: 'GET', params: { ip: '8.8.8.8' } },
+    absent: { header: 'x-api-key' }, needs: ['apikey'],
+  },
+  {
+    file: 'all-required.hq-live-sports.json', slug: 'hq-live-sports',
+    call: { path: '/api/v1/{sport}/{feature}', method: 'GET', params: { sport: 'nba', feature: 'odds' } },
+    absent: { header: 'authorization' }, needs: ['apikey'],
+  },
+]
+
+const AUTH_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+
+// apidef over a definition as a fresh project in `dir` runs it, building the
+// model in memory, with `guide` as the project's own guide lines. Answers the
+// API's kit.
+async function apiKit(dir: string, shape: { file: string, slug: string }, guide = ''): Promise<any> {
+  // Loaded here, as only the tests reading a definition need it.
+  const { ApiDef } = require('@voxgig/apidef')
+  const pkg = Path.resolve(__dirname, '..')
+  const base = Path.join(dir, 'model')
+  Fs.mkdirSync(Path.join(base, 'guide'), { recursive: true })
+  Fs.mkdirSync(Path.join(dir, 'def'), { recursive: true })
+  Fs.copyFileSync(Path.join(pkg, 'test', 'fixture', 'authshape', shape.file),
+    Path.join(dir, 'def', shape.file))
+  Fs.writeFileSync(Path.join(base, 'guide', 'guide.aontu'),
+    '@"@voxgig/apidef/model/guide.aontu"\n@"./base-guide.aontu"\n' + guide)
+  Fs.symlinkSync(Path.join(pkg, 'node_modules'), Path.join(dir, 'node_modules'), 'dir')
+
+  const cwd = process.cwd()
+  let res: any
+  try {
+    process.chdir(dir)
+    res = await ApiDef({ folder: base, def: shape.file, pino: makeLog() }).generate({
+      model: { name: shape.slug, def: shape.file, main: { [KIT]: {} } },
+      build: { spec: { base } },
+      ctrl: { step: { generate: false } },
+    })
+  }
+  finally {
+    process.chdir(cwd)
+  }
+  ok(res.ok && null != res.apimodel, shape.file + ': apidef did not build the model: ' + res.err?.message)
+  return res.apimodel.main[KIT]
+}
+
+
+// The source makeModel takes as `api`, for an API's kit.
+function kitSource(slug: string, kit: any): string {
+  return `name: '${slug}'\n` +
+    `main: ${KIT}: ${JSON.stringify(kit)}\n` +
+    `main: ${KIT}: config: headers: { 'content-type': 'application/json' }\n`
+}
+
+
+async function apiSource(dir: string, shape: { file: string, slug: string }): Promise<string> {
+  return kitSource(shape.slug, await apiKit(dir, shape))
+}
+
+
 function makeRoot(registered: any[] = []): any {
   return cmp(function Root(props: any) {
     const { model, ctx$ } = props
@@ -2481,6 +2604,79 @@ function makeRoot(registered: any[] = []): any {
   })
 }
 
+
+
+// A Root that writes only documents, reading the root-plan facts: root
+// documents when the top phase is on, inactive targets skipped, consumers
+// through their Main, which is where their documents come from.
+// generate runs the Root once per pass, so the holder keeps every pass's tree.
+function docsRoot(holder: { nodes: any[] }, control?: () => void): any {
+  return cmp(function Root(props: any) {
+    const { model, ctx$ } = props
+    holder.nodes.push(ctx$.node)
+
+    model.const = { name: model.name }
+    names(model.const, model.name)
+    model.const.year = 2026
+    names(model, model.name)
+    ctx$.model = model
+    ctx$.stdrep = {}
+    names(ctx$.stdrep, model.Name, 'ProjectName')
+
+    // The entity and feature phases derive these names before Readme runs, so
+    // the documents match the full Root's whichever phases are on.
+    const kit = model.main[KIT]
+    each(kit.entity).filter((e: any) => false !== e.active).map((e: any) => names(e, e.name))
+    each(kit.feature).filter((f: any) => f.active).map((f: any) => names(f, f.name))
+
+    Project({}, () => {
+      if (fact(kit, 'top')) {
+        ReadmeTop({})
+        AgentGuideTop({})
+        Security({})
+        Changelog({})
+      }
+      each(kit.target).filter((t: any) => false !== t.active).map((target: any) => {
+        names(target, target.name)
+        const phase = fact(target, 'phase')
+        const docs = () => {
+          if (!phase.readme && !phase.agentguide) {
+            Main({ target })
+            return
+          }
+          if (phase.readme) Readme({ target })
+          if (phase.agentguide) AgentGuide({ target })
+        }
+        if ('root' === fact(target, 'place')) docs()
+        else Folder({ name: target.name }, docs)
+      })
+      if (control) control()
+    })
+  })
+}
+
+
+// The files a Root writes for the model, by path under the project, in memory.
+async function generateFiles(model: any, root: any): Promise<Record<string, string>> {
+  const { fs, vol } = memfs({})
+  const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+  const cwd = process.cwd()
+  try {
+    process.chdir(SCAFFOLD)
+    const res = await generator.generate({ model, root })
+    strictEqual(res.ok, true, 'generation did not report ok')
+  }
+  finally { process.chdir(cwd) }
+
+  const files: Record<string, string> = {}
+  for (const [file, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
+    const rel = Path.relative(STAGE, file).split(Path.sep).join('/')
+    if (null != content && !rel.includes('.jostraca/') && !rel.startsWith('.sdk/') && !rel.startsWith('../')) {
+      files[rel] = content
+    }
+  }
+  return files
+}
 
 
 // A project's own copy of a bundled feature model, switched off: its include.
@@ -2675,6 +2871,14 @@ export {
   REQUEST_SHAPED_ENTITY,
   makeLog,
   layeredFs,
+  generateLoadable,
+  AUTH_SHAPES,
+  AUTH_REQUIRED,
+  apiKit,
+  kitSource,
+  apiSource,
+  generateFiles,
+  docsRoot,
   makeModel,
   makeStampedModel,
   aliasModel,

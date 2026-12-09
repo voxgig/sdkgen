@@ -10,7 +10,9 @@ const {
 
 const {
   SDK,
-  TEST_JSON_FILE
+  TEST_JSON_FILE,
+  keyed,
+  UNKEYED,
 } = require('./index')
 
 const { config } = require('../..')
@@ -82,12 +84,12 @@ describe('PrimaryUtility', async () => {
   })
 
 
-  function credential() {
+  function credential(name) {
     const ctx = {
       utility,
       // `basic: false`: a Basic API's config defaults it true, and the
       // branch it selects needs a secret, so the probe would find nothing.
-      client: { options: () => ({ apikey: 'PROBE', auth: { prefix: '', basic: false } }) },
+      client: { options: () => ({ apikey: 'PROBE', auth: { prefix: '', basic: false, name } }) },
       spec: { headers: {}, query: {} },
       error: (code, msg) => Object.assign(new Error(msg), { code }),
     }
@@ -127,10 +129,13 @@ describe('PrimaryUtility', async () => {
       return t.skip("this SDK's config declares no auth, so it places no credential")
     }
 
-    const sdkopts = spec.prepareAuth?.DEF?.setup?.a || {}
+    const sdkopts = keyed(spec.prepareAuth?.DEF?.setup?.a || {})
+    if (null == sdkopts) {
+      return t.skip(UNKEYED)
+    }
     const authClient = SDK.test({}, sdkopts)
 
-    const cred = credential()
+    const cred = credential(authClient.options().auth?.name)
     ok(null != cred, 'prepareAuth placed no credential in headers or query')
 
     const cases = 'headers' === cred.where && 'authorization' === cred.name
@@ -172,7 +177,11 @@ describe('PrimaryUtility', async () => {
 
 
   test('findparam-basic', async () => {
-    await runset(spec.param.basic, utility.param)
+    // The corpus names the parameter; param takes its record.
+    await runset(spec.param.basic, (ctx, name) => {
+      const paramdef = 'string' === typeof name ? { name } : name
+      return utility.param(ctx, paramdef)
+    })
   })
 
 

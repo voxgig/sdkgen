@@ -13,6 +13,8 @@ class Response(resmap: Map<String, Any?>?) {
   var headers: Any? = null
   var jsonFunc: Supplier<Any?>? = null
   var body: Any? = null
+  // A reader of the body, its headers readable before the first byte.
+  var stream: Any? = null
   var err: RuntimeException? = null
 
   // Set by a transport that could not read a non-blank body as JSON.
@@ -37,6 +39,7 @@ class Response(resmap: Map<String, Any?>?) {
     }
 
     this.body = Struct.getprop(resmap, "body", null)
+    this.stream = Struct.getprop(resmap, "stream", null) ?: (this.body as? java.io.InputStream)
 
     val e = Struct.getprop(resmap, "err")
     if (e is RuntimeException) {

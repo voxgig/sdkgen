@@ -1,28 +1,16 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { csVarName, csListMatch, csStringLiteral } from './utility_csharp'
+import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
+import { fileLang } from './fileexample_csharp'
 
 
 // Type names come from the shared canonToType 'csharp' column (single source of truth).
-
-// A type-correct, JSON-serialisable C# literal for a field's canonical type.
-function csLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'null'
-  if ('INTEGER' === k) return '1L'
-  if ('NUMBER' === k) return '1.0'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return 'new List<object?>()'
-  if ('OBJECT' === k) return 'new Dictionary<string, object?>()'
-  return csStringLiteral(placeholder)
-}
-
 
 // Operation method spelling for C#: PascalCase methods over the loose object
 // model. The op descriptions are language-agnostic.
@@ -54,6 +42,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 ## Entities
 
 `)
+
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
@@ -164,6 +155,10 @@ var ${eVar} = client.${entity.Name}().Create(new Dictionary<string, object?>
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

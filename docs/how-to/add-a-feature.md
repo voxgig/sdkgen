@@ -14,8 +14,8 @@ voxgig-sdkgen feature add log
 npm run add-feature log
 ```
 
-Eighteen features ship with the generator, and every one of them is
-implemented for **every** bundled language target:
+Twenty-two features ship with the generator, and each is implemented for
+**every** bundled language target:
 
 | | |
 | --- | --- |
@@ -24,7 +24,9 @@ implemented for **every** bundled language target:
 | **Large result sets** | `paging`, `streaming` |
 | **Observability** | `telemetry`, `metrics`, `audit`, `debug`, `log`, `clienttrack` |
 | **Governance** | `rbac`, `proxy`, `cost` |
-| **Testing** | `test`, `netsim` |
+| **Testing** | `test`, `netsim`, `validate` |
+| **Credentials** | `secrets`, `hmac` |
+| **Files** | `binary` |
 
 Each one's options, defaults, recorded state and gotchas are in
 **[the feature catalogue](../reference/features.md)** — read that to pick
@@ -186,7 +188,7 @@ and `out` is asserted as a SUBSET of the client's own record
 the generated client, because no case may name an entity that only some
 SDKs have.
 
-Two conventions matter:
+Three conventions matter:
 
 - **The feature list is ordered.** Array position is add-order, and
   add-order is nesting order for anything that wraps the transport. A
@@ -197,6 +199,14 @@ Two conventions matter:
   received under `sink`. A subject that needs a function of its own, such
   as `featureInit` itself, cannot go here: say so in the fixture with a
   `partial:` note and cover it per-language.
+- **A request is pinned by what the transport receives.** A case's
+  `options` are client options beside its features, such as a credential
+  or a test seam. A step written `direct: { method, path, body }` sends a
+  raw request in place of an operation, and fails unless it answers 2xx.
+  An entry of `sent` may name `headers`, `null` for one that must be
+  absent, and the `body` as the text sent. `#HMAC` names the API's signing
+  scheme; a case that also carries `format` runs only where that scheme
+  compiles to exactly that format, and skips by name elsewhere.
 
 Recompile the corpus so `test.json` matches, or the guards in
 create-sdkgen's `test/corpus.test.ts` will say so.

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -57,6 +57,42 @@ ${named.length < slots.length ? `
   }
 ` : ''}`
 
+  // An upload session's send(), token() and resume(), through the feature.
+  const session = entitySession(entity)
+  const delegate = javapackage + '.core.BinaryDelegate'
+  const sessionDriver = null == session ? '' : `  private static final Map<String, Object> BINARY_SESSION = Map.of(
+${Object.entries(session).map(([k, v]: [string, any]) => '      ' + str(k) + ', ' + str(v)).join(',\n')});
+
+  // An upload session: send() moves a whole source through the entity's own
+  // operations, from the offset the server holds.
+  public ${cls} send(Object source) {
+    return send(source, null, null);
+  }
+
+  public ${cls} send(Object source, Map<String, Object> opts, Map<String, Object> ctrl) {
+    binarySession().send(source, opts, ctrl);
+    return this;
+  }
+
+  // What resumes this session in another process: plain data, and a capability.
+  public Map<String, Object> token() {
+    return binarySession().token();
+  }
+
+  public ${cls} resume(Object token) {
+    return (${cls}) binarySession().resume(token);
+  }
+
+  private ${delegate}.Session binarySession() {
+    ${delegate} feature = this.client.binaryFeature();
+    if (feature == null) {
+      throw this.entctx.makeError("binary_feature_inactive", ${str('Entity "' + entity.name +
+    '" is an upload session: send(), token() and resume() need the binary feature.')});
+    }
+    return feature.session(this, this.entctx, BINARY_SESSION);
+  }
+`
+
   Folder({ name: 'entity' }, () => {
 
     File({ name: cls + '.' + target.ext }, () => {
@@ -94,6 +130,12 @@ ${named.length < slots.length ? `
 
           '// #BinarySlot': ({ indent }: any) =>
             '' === binarySlot ? undefined : Content({ indent }, binarySlot),
+
+          '// #SessionDriver': ({ indent }: any) =>
+            '' === sessionDriver ? undefined : Content({ indent }, sessionDriver),
+
+          'extends EntityBase {': '' === sessionDriver ? 'extends EntityBase {' :
+            'extends EntityBase implements ' + delegate + '.SessionEntity {',
 
           '#Entity-Hook': ({ name, indent }: any) =>
             Content({ indent }, `utility.featureHook.apply(ctx, "${name}");`),

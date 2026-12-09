@@ -10,6 +10,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -92,22 +93,49 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
     const max_delay = sup.fopt_int(options, "maxDelay", 2000);
     const factor = sup.fopt_num(options, "factor", 2.0);
 
+    // A stream body is sent again only from its reopen, and only where the
+    // method may be repeated; nothing buffers it to make it so.
+    const streamed = h.getp(fetchdef, "body") == .function;
+    const reopen = h.getp(fetchdef, "reopen");
+    var def = fetchdef;
+
     var attempt: i64 = 0;
     while (true) {
-        if (inner.invoke(ctx, url, fetchdef)) |res| {
+        if (inner.invoke(ctx, url, def)) |res| {
             if (sup.fcancelled(fetchdef) or !retryable_ok(options, res) or attempt >= max) return res;
+            if (streamed and !transfer.idempotent(ctx, fetchdef)) return res;
+            if (streamed and reopen != .function) {
+                const status = sup.fres_status(res) orelse -1;
+                return ctx.fail_err(spent(std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "", h.jo(&.{.{ "status", h.vnum(status) }})));
+            }
             const wait = backoff(options, res, attempt, min_delay, max_delay, factor);
             track_attempt_ok(track, attempt + 1, res, wait);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         } else |e| {
             if (sup.fcancelled(fetchdef) or attempt >= max) return e;
+            if (streamed and !transfer.idempotent(ctx, fetchdef)) return e;
+            if (streamed and reopen != .function) {
+                const failed = ctx.pending_err;
+                const cause = if (failed) |f| h.jo(&.{ .{ "code", h.vstr(f.code) }, .{ "message", h.vstr(f.msg) } }) else h.vnull();
+                return ctx.fail_err(spent(if (failed) |f| f.msg else "", cause));
+            }
             const wait = backoff(options, null, attempt, min_delay, max_delay, factor);
             track_attempt_err(track, attempt + 1, ctx.pending_err, wait);
             if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         }
+        if (streamed) {
+            def = h.clone(fetchdef);
+            h.setp(def, "body", h.call_vfn(reopen, h.vnull()));
+        }
     }
+}
+
+fn spent(failed: []const u8, cause: Value) *err.ProjectNameError {
+    const e = err.ProjectNameError.make("binary_source_spent", std.fmt.allocPrint(h.A(), "The request failed ({s}) and is not retried: its body is a stream, which cannot be sent again.", .{failed}) catch "");
+    e.cause = cause;
+    return e;
 }
 
 fn retryable_ok(options: Value, res: Value) bool {

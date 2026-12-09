@@ -74,7 +74,7 @@ function guardLeadingDigits(model: any, entity: any, log?: any): Rename[] {
     log.warn({
       point: 'entity-name-guard-blocked', names: blocked.sort(),
       note: `entity name(s) ${blocked.sort().join(', ')} start with a digit ` +
-        `and cannot be guarded: the guarded name, or the basic flow key it ` +
+        `and cannot be guarded: the guarded name, or a flow key it ` +
         `implies, is already taken. Rename the entity (or that flow) in the ` +
         `model — the generated SDK will not compile in any target while an ` +
         `entity name is not an identifier`,
@@ -301,8 +301,8 @@ function flowMap(model: any): Record<string, any> | null {
 function flowCollides(
   flow: Record<string, any>, from: string, to: string,
 ): boolean {
-  const held = flow[flowKey(to)]
-  return null != held && held !== flow[flowKey(from)]
+  const own = flowKeys(from)
+  return flowKeys(to).some((key, i) => null != flow[key] && flow[key] !== flow[own[i]])
 }
 
 
@@ -326,9 +326,10 @@ function renameReferences(model: any, renames: Rename[]): void {
 
       // The destination is free: `flowCollides` refused the rename outright
       // when it was not, so this cannot clobber another flow.
-      const oldkey = flowKey(from)
-      if (key === oldkey) {
-        const newkey = flowKey(to)
+      const kind = flowKeys(from).indexOf(key)
+      if (0 <= kind) {
+        const oldkey = key
+        const newkey = flowKeys(to)[kind]
         f.name = newkey
         flow[newkey] = f
         delete flow[oldkey]
@@ -353,13 +354,12 @@ function renameReferences(model: any, renames: Rename[]): void {
 }
 
 
-// The basic flow's key for an entity name, as the Test components rebuild it
-// (`Basic${nom(entity, 'Name')}Flow`). Derived through jostraca's own names()
-// on a scratch object rather than by re-implementing PascalCase here — a
-// second spelling of that rule is exactly how the key and the lookup drift
-// apart, and the failure is silent (an entity that generates no tests).
-function flowKey(name: string): string {
-  return 'Basic' + pascalName(name) + 'Flow'
+// The keys of an entity's basic and file flows, as the Test components rebuild
+// them (`Basic${nom(entity, 'Name')}Flow`, `File...Flow`), through jostraca's
+// own names(): a second spelling of PascalCase is how the key and the lookup
+// drift apart, and the failure is silent (an entity that generates no tests).
+function flowKeys(name: string): string[] {
+  return ['Basic', 'File'].map((kind) => kind + pascalName(name) + 'Flow')
 }
 
 

@@ -24,9 +24,9 @@ defmodule ProjectName.Codec.Form do
   end
 
   defp value(ctx, name, v) do
-    content = if is_struct(v, BinarySource), do: v.data, else: v
+    content = if is_struct(v, BinarySource) and BinarySource.in_memory?(v), do: v.data, else: v
 
-    if Binary.stream?(content) do
+    if Binary.stream?(content) or is_struct(content, BinarySource) do
       Context.make_error(ctx, "binary_source_refused", "The form field \"" <> name <>
         "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     else
