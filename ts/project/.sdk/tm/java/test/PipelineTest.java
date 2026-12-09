@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import JAVAPACKAGE.core.Context;
@@ -623,25 +624,33 @@ public class PipelineTest {
     return null;
   }
 
+  // A client that signs leaves the credential to the hmac feature, so these
+  // cases run on the scheme keyed pins, and skip where the API declares none.
+  static Map<String, Object> authKeyed(Map<String, Object> sdkopts) {
+    Map<String, Object> pinned = RunnerSupport.keyed(sdkopts);
+    Assumptions.assumeTrue(null != pinned, RunnerSupport.UNKEYED);
+    return pinned;
+  }
+
   static AuthCred authCredential() {
-    return authProbe(fhMap("apikey", "K", "auth", authBlock("Bearer")));
+    return authProbe(authKeyed(fhMap("apikey", "K", "auth", authBlock("Bearer"))));
   }
 
   // Every credential this SDK could possibly place: both credentials and
   // Basic switched on, so whichever branch the API has, something lands
   // unless the API is public.
   static AuthCred authAnyCredential() {
-    return authProbe(fhMap(
+    return authProbe(authKeyed(fhMap(
         "apikey", "K",
         "secret", "S",
-        "auth", fhMap("prefix", "Bearer", "basic", Boolean.TRUE)));
+        "auth", fhMap("prefix", "Bearer", "basic", Boolean.TRUE))));
   }
 
   // Runs prepareAuth over a fresh spec, seeding the credential slot first
   // when seed is non-null, and reports what is left there.
   static Object[] authPlaced(Map<String, Object> sdkopts, Object seed) {
     AuthCred cred = authCredential();
-    ProjectNameSDK client = plClient(sdkopts);
+    ProjectNameSDK client = plClient(authKeyed(sdkopts));
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
     ctx.spec = authSpec();
@@ -737,7 +746,7 @@ public class PipelineTest {
 
   @Test
   public void prepareAuth_publicApiNoAuthBlockDropsCredential() {
-    Map<String, Object> sdkopts = fhMap("apikey", "K");
+    Map<String, Object> sdkopts = authKeyed(fhMap("apikey", "K"));
     if (plClient(sdkopts).optionsMap().get("auth") != null) {
       // Option validation supplies an auth shape for this SDK, so a truly
       // auth-less client cannot be constructed here.

@@ -460,25 +460,34 @@ fn plAuthProbe(sdkopts: Value) ?PlCred {
     return null;
 }
 
+// A client that signs leaves the credential to the hmac feature, so these
+// cases run on the scheme fh.keyed pins, and skip where the API declares none.
+fn plAuthKeyed() !void {
+    if (null == fh.keyed(vnull())) {
+        std.debug.print("\n  SKIP pipeline prepare_auth: {s}\n", .{fh.UNKEYED});
+        return error.SkipZigTest;
+    }
+}
+
 fn plAuthCredential() ?PlCred {
-    return plAuthProbe(h.jo(&.{ .{ "apikey", h.vstr("K") }, .{ "auth", plAuth("Bearer") } }));
+    return plAuthProbe(fh.keyed(h.jo(&.{ .{ "apikey", h.vstr("K") }, .{ "auth", plAuth("Bearer") } })) orelse return null);
 }
 
 // Every credential this SDK could place: both credentials and Basic switched
 // on, so whichever branch the API has, something lands unless it is public.
 fn plAuthAnyCredential() ?PlCred {
-    return plAuthProbe(h.jo(&.{
+    return plAuthProbe(fh.keyed(h.jo(&.{
         .{ "apikey", h.vstr("K") },
         .{ "secret", h.vstr("S") },
         .{ "auth", h.jo(&.{ .{ "prefix", h.vstr("Bearer") }, .{ "basic", h.vbool(true) } }) },
-    }));
+    })) orelse return null);
 }
 
 // Runs prepare_auth over fresh bags, seeding the credential's slot first
 // when there is a seed, and returns what is left there: null when nothing.
 fn plAuthPlaced(sdkopts: Value, seed: ?[]const u8) ?Value {
     const cred = plAuthCredential() orelse return null;
-    const client = sdk.test_sdk(vnull(), sdkopts);
+    const client = sdk.test_sdk(vnull(), fh.keyed(sdkopts) orelse return null);
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
     const spec = plBags();
@@ -505,10 +514,12 @@ test "pipeline prepare_auth: guards missing spec" {
 // Without this the cases below cannot fail for an SDK whose credential the
 // probe misses: every one of them takes the public-API path instead.
 test "pipeline prepare_auth: the probe finds the credential this SDK places" {
+    try plAuthKeyed();
     try testing.expectEqual(plAuthAnyCredential() == null, plAuthCredential() == null);
 }
 
 test "pipeline prepare_auth: apikey placed where this api puts it" {
+    try plAuthKeyed();
     const cred = plAuthCredential() orelse {
         const opts = h.jo(&.{ .{ "apikey", h.vstr("K") }, .{ "auth", plAuth("Bearer") } });
         try testing.expect(null == plAuthPlaced(opts, null));
@@ -524,6 +535,7 @@ test "pipeline prepare_auth: apikey placed where this api puts it" {
 }
 
 test "pipeline prepare_auth: raw apikey empty prefix as is" {
+    try plAuthKeyed();
     const placed = plAuthPlaced(h.jo(&.{ .{ "apikey", h.vstr("K") }, .{ "auth", plAuth("") } }), null);
     const cred = plAuthCredential() orelse {
         try testing.expect(null == placed);
@@ -534,11 +546,13 @@ test "pipeline prepare_auth: raw apikey empty prefix as is" {
 }
 
 test "pipeline prepare_auth: empty apikey drops the credential" {
+    try plAuthKeyed();
     const opts = h.jo(&.{ .{ "apikey", h.vstr("") }, .{ "auth", plAuth("Bearer") } });
     try testing.expect(null == plAuthPlaced(opts, "stale"));
 }
 
 test "pipeline prepare_auth: missing apikey drops the credential" {
+    try plAuthKeyed();
     const client = sdk.test_sdk(vnull(), h.jo(&.{.{ "auth", plAuth("Bearer") }}));
     // Skip if this SDK's options happen to carry a configured apikey.
     if (h.get_str(client.options_map(), "apikey")) |k| {
@@ -548,6 +562,7 @@ test "pipeline prepare_auth: missing apikey drops the credential" {
 }
 
 test "pipeline prepare_auth: public api no auth block drops the credential" {
+    try plAuthKeyed();
     const client = sdk.test_sdk(vnull(), h.jo(&.{.{ "apikey", h.vstr("K") }}));
     // Option validation supplies an auth shape for this SDK, so a truly
     // auth-less client cannot be constructed here — mirror the rust skip.
