@@ -535,6 +535,74 @@ test "a retry is signed afresh, wherever hmac is activated" {
     }
 }
 
+const HOME = "http://127.0.0.1:8401";
+const AWAY = "http://127.0.0.1:8402";
+
+// This SDK ships no transport for a listener to answer, so the supplied fetch
+// answers for both origins, home and away, recording what it is sent.
+const Chain = struct {
+    wire: Wire = .{},
+
+    fn call(p: *anyopaque, gpa: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *Chain = @ptrCast(@alignCast(p));
+        const answer = try Wire.call(&self.wire, gpa, arg);
+        const items = if (arg == .array) arg.array.data.items else &[_]Value{};
+        const url: []const u8 = if (1 <= items.len and items[0] == .string) items[0].string else "";
+        const to: ?[]const u8 = if (std.mem.eql(u8, url, HOME ++ "/first")) AWAY ++ "/second" else if (std.mem.eql(u8, url, AWAY ++ "/second")) "/third" else if (std.mem.eql(u8, url, AWAY ++ "/third")) HOME ++ "/fourth" else null;
+        if (to) |location| {
+            h.setp(answer, "status", h.vnum(307));
+            h.setp(answer, "headers", h.jo(&.{.{ "location", h.vstr(location) }}));
+        }
+        return answer;
+    }
+};
+
+// A read transfer is the request whose redirects the SDK follows itself.
+test "a redirect chain that has left its first origin is never signed again" {
+    if (!has_scheme()) return error.SkipZigTest;
+    const chain = h.A().create(Chain) catch unreachable;
+    chain.* = .{};
+    const auth = h.omap();
+    const name = h.getp(scheme(), "name");
+    if (name == .string) h.setp(auth, "scheme", name);
+    const c: Client = switch (sdk.SDK.new(h.jo(&.{
+        .{ "test", h.jo(&.{.{ "active", h.vbool(false) }}) },
+        .{ "apikey", h.vstr(APIKEY) },
+        .{ "secret", h.vstr(SECRET) },
+        .{ "base", h.vstr(HOME) },
+        .{ "prefix", h.vstr("") },
+        .{ "suffix", h.vstr("") },
+        .{ "allow", h.jo(&.{.{ "op", h.vstr("direct,graphql") }}) },
+        .{ "auth", auth },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(chain), Chain.call) }}) },
+        .{ "feature", hmac_on() },
+    }))) {
+        .ok => |s| .{ .sdk = s, .wire = &chain.wire },
+        .err => |e| {
+            std.debug.print("the client could not be constructed: {s}: {s}\n", .{ e.code, e.msg });
+            return error.TestUnexpectedResult;
+        },
+    };
+    signing_as(c, &VENDOR_SIGN, "utf8");
+    try expect_ok(c.sdk.direct(h.jo(&.{
+        .{ "method", h.vstr("GET") },
+        .{ "path", h.vstr("/first") },
+        .{ "ctrl", h.jo(&.{.{ "transfer", h.jo(&.{.{ "direction", h.vstr("read") }}) }}) },
+    })));
+    const sent = c.wire.sent.items;
+    const asked = [_][]const u8{ HOME ++ "/first", AWAY ++ "/second", AWAY ++ "/third", HOME ++ "/fourth" };
+    try testing.expectEqual(asked.len, sent.len);
+    for (asked, sent) |url, req| try testing.expectEqualStrings(url, req.url);
+    _ = try verify(sent[0]);
+    for (sent[1..]) |req| {
+        if (req.header("authorization")) |_| {
+            std.debug.print("{s} carries a signature\n", .{req.url});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try expect_counts(c, 1, 0);
+}
+
 test "a retried write keeps its idempotency key and is signed afresh" {
     if (!has_scheme() or !need("retry") or !need("idempotency")) return error.SkipZigTest;
     const write = try usable_op(&.{ "create", "update", "remove" }) orelse {
