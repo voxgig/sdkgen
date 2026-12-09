@@ -965,6 +965,25 @@ builds that support into the corpus test, and a comment changes in
 `feature/hmac.c` sizes one buffer for what it prints, which ends a
 compiler warning.
 
+### Vendored library files name a new checkpoint
+
+4.65.0 takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
+libraries from a newer checkpoint. Each file an SDK carries from them
+names its checkpoint in its header, so that header changes in every one of
+those files. In a regenerated project they are most of the changed files,
+several hundred of them, and in all but two the header is the whole
+change:
+
+- In a `lua` SDK that carries the `secrets` feature,
+  `feature/secrets/native/sekretonet.c` no longer half-closes a plain-HTTP
+  connection once it has written its request. A server can read that
+  half-close as the client leaving: the `sekreto` library's run against
+  real stores had a Vault AppRole login answer `500` `context canceled`,
+  and two other stores close without answering. A connection over TLS was
+  never half-closed, and is as it was.
+- In a `zig` SDK that carries the feature,
+  `feature/secrets/plugins/minivault.zig` loses one blank line.
+
 ### Know which generated files change in 4.65.0
 
 For the bundled targets, the message, and the line the commands add,
