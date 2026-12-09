@@ -113,13 +113,13 @@ public final class MetricsFeature: BaseFeature {
     bump(op, ok, dur)
 
     // Bytes a file transfer moved, beside the counts; never the bytes.
-    if let moved = transferMoved(ctx) {
+    if let moved = transferMoved(ctx), let count = moved.bytes {
       for bucket in [total, op] {
         let bytes = bucket.bytes ?? MetricsBucket.Bytes()
         if moved.direction == "read" {
-          bytes.read += moved.bytes
+          bytes.read += count
         } else {
-          bytes.written += moved.bytes
+          bytes.written += count
         }
         bucket.bytes = bytes
       }

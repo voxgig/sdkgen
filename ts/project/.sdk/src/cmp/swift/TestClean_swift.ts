@@ -433,10 +433,8 @@ final class ${Name}CleanTest: XCTestCase {
     }
   }
 
-  static func makeSdk(
-    _ scenario: Scenario, _ box: SinkBox, _ cleanopts: VMap? = nil, _ extra: [BaseFeature] = [],
-    auth: VMap? = nil
-  ) -> ${Name}SDK {
+  // Every diagnostic feature this SDK ships, each with a capturing sink.
+  static func diagnostics(_ box: SinkBox) -> VMap {
     func capture(_ name: String) -> (VMap) -> Void {
       return { rec in box.sinks += formsOf(name, rec) }
     }
@@ -467,6 +465,14 @@ ${cost ? `    if hasFeature("cost") {
     if hasFeature("clienttrack") {
       feature.entries["clienttrack"] = .map(vm(("active", .bool(true))))
     }
+    return feature
+  }
+
+  static func makeSdk(
+    _ scenario: Scenario, _ box: SinkBox, _ cleanopts: VMap? = nil, _ extra: [BaseFeature] = [],
+    auth: VMap? = nil
+  ) -> ${Name}SDK {
+    let feature = diagnostics(box)
 
     let clean = VMap()
     clean.entries["values"] = .string(canaryValue)
@@ -606,6 +612,201 @@ ${candidateLines}
     box.sinks += formsOf("match", entity.matchv(nil))
     if let explain = ctrl.entries["explain"]?.asMap { box.sinks += formsOf("explain", explain) }
     if let h = held, h !== ctrl.entries["explain"]?.asMap { box.sinks += formsOf("explain:held", h) }
+    return err
+  }
+
+  // A capability URL: another origin's presigned address, with a marker in
+  // its path and in a query value.
+  static let capHost = "files.example.net"
+  static let capPath = "CANARY-CAPPATH-r6t1y8u3i5"
+  static let capSig = "CANARY-CAPSIG-o2p7a4s9d3"
+  static let capability = "https://" + capHost + "/" + capPath + "/object.bin?sig=" + capSig + "&x=1"
+
+  static func capabilityLeaks(_ text: String) -> [String] {
+    var found: [String] = []
+    for v in [capPath, capSig] {
+      for f in [v, base64(v), percent(v)] where text.contains(f) {
+        found.append(f)
+      }
+    }
+    return found
+  }
+
+  // A slot's read or write, as the config declares its point.
+  struct CapSlot {
+    let entity: String
+    let slot: String
+    let way: String
+    let match: VMap
+    let media: String?
+  }
+
+  // The URLs the transport was asked for, in order.
+  final class HopBox {
+    var urls: [String] = []
+  }
+
+  // What a call on a point needs: a value for each path parameter and each
+  // field its selector requires.
+  static func pointMatch(_ point: Value) -> VMap {
+    let match = VMap()
+    for arg in gpath(point, "args", "params").asList?.items ?? [] {
+      if let pname = gp(arg, "name").asString { match.entries[pname] = .string("p1") }
+    }
+    for field in gpath(point, "select", "exist").asList?.items ?? [] {
+      if let fname = field.asString { match.entries[fname] = .string("p1") }
+    }
+    return match
+  }
+
+  static func rawBinary(_ part: Value) -> Bool {
+    return gp(part, "kind").asString == "raw" && gp(part, "binary").asBool == true
+  }
+
+  // Every transfer this SDK can make, by its slots as the generator makes
+  // them: a raw binary load is a read slot, by its action or ''; a raw binary
+  // write is one by its action, and an unnamed one only beside an unnamed
+  // read. Any other raw binary write is an operation's own body, or an upload
+  // session's append. The handle is reached through CodecEntities.
+  static func binarySlots() -> [CapSlot] {
+    let entities = gp(SdkConfig.makeConfig(), "entity").asMap?.entries ?? [:]
+    let plainopts = VMap()
+    plainopts.entries["apikey"] = .string(canaryApikey)
+    let plain = ${Name}SDK(${Name}CleanTest.offline(plainopts))
+    var out: [CapSlot] = []
+    for name in entities.keys.sorted() {
+      guard let make = CodecEntities.entities[name] else { continue }
+      let made = make(plain)
+      var unnamedRead = false
+      for load in gpath(entities[name] ?? .noval, "op", "load", "points").asList?.items ?? [] {
+        if rawBinary(gp(load, "response")) && gpath(load, "select", "$action").asString == nil {
+          unnamedRead = true
+        }
+      }
+      for op in ["load", "update", "patch", "create"] {
+        for point in gpath(entities[name] ?? .noval, "op", op, "points").asList?.items ?? [] {
+          let part = gp(point, "load" == op ? "response" : "body")
+          guard rawBinary(part) else {
+            continue
+          }
+          let action = gpath(point, "select", "$action").asString ?? ""
+          if "load" != op && action.isEmpty && !unnamedRead { continue }
+          if CodecEntities.handle(made, action.isEmpty ? nil : action) == nil { continue }
+          let match = pointMatch(point)
+          out.append(CapSlot(entity: name, slot: action,
+            way: "load" == op ? "read" : "write", match: match, media: gp(part, "media").asString))
+        }
+      }
+    }
+    return out
+  }
+
+  // What the other origin answers once the redirect is followed, carrying its
+  // own URL as the platform's would: a read's body as the transport streams a
+  // raw point's, a write's as JSON.
+  static func farAnswer(_ far: String, _ url: String, _ slot: CapSlot) -> Value {
+    if "transport" == far {
+      return .map(vm(("err", .nat(TransportError(message: "connection reset (URL was: \\"" + url + "\\")")))))
+    }
+    let ok = "ok" == far
+    let type = ok && "read" == slot.way ? (slot.media ?? "application/octet-stream") : "application/json"
+    // The denied body is written unescaped, so the URL in it is exactly the URL.
+    let text = ok ? ("read" == slot.way ? canaryContent : "{\\"id\\":\\"p1\\"}") :
+      "{\\"error\\":\\"signature expired\\",\\"url\\":\\"" + url + "\\"}"
+    let m = VMap()
+    m.entries["status"] = .int(ok ? 200 : 403)
+    m.entries["statusText"] = .string(ok ? "OK" : "Forbidden")
+    m.entries["headers"] = .map(vm(("content-type", .string(type)), ("content-location", .string(url))))
+    m.entries["url"] = .string(url)
+    if "read" == slot.way {
+      var pending: Data? = Data(text.utf8)
+      let reader: () throws -> Data? = {
+        let chunk = pending
+        pending = nil
+        return chunk
+      }
+      m.entries["stream"] = .nat(reader)
+    } else {
+      let data: Value = ok ? .map(vm(("id", .string("p1")))) :
+        .map(vm(("error", .string("signature expired")), ("url", .string(url))))
+      m.entries["json"] = .nat({ () -> Value in data } as NativeCall0)
+      m.entries["body"] = .string(text)
+    }
+    return .map(m)
+  }
+
+  // The transport beneath the hop rule: the API redirects every transfer to
+  // the capability URL, and that origin answers as far does.
+  static func capFetch(_ far: String, _ slot: CapSlot, _ hops: HopBox) -> SystemFetch {
+    return { url, def in
+      hops.urls.append(url)
+      if !url.hasPrefix("https://" + capHost + "/") {
+        let get = (gp(def, "method").asString ?? "GET").uppercased() == "GET"
+        let m = VMap()
+        m.entries["status"] = .int(get ? 302 : 307)
+        m.entries["statusText"] = .string("Redirect")
+        m.entries["headers"] = .map(vm(("location", .string(capability))))
+        m.entries["body"] = .string("")
+        m.entries["json"] = .nat({ () -> Value in .noval } as NativeCall0)
+        return .map(m)
+      }
+      return farAnswer(far, url, slot)
+    }
+  }
+
+  // A live client, as a transfer's redirect is followed only live; the other
+  // origin is one a write may follow to when listed.
+  static func capabilitySdk(
+    _ fetch: @escaping SystemFetch, _ box: SinkBox, _ listed: Bool, _ cleanopts: VMap? = nil
+  ) -> ${Name}SDK {
+    let feature = diagnostics(box)
+    let hosts: [Value] = listed ? [.string(capHost)] : []
+    feature.entries["binary"] = .map(vm(("active", .bool(false)), ("hosts", .list(VList(hosts)))))
+    if signs() {
+      feature.entries["hmac"] = .map(vm(("active", .bool(true))))
+    }
+    let clean = VMap()
+    clean.entries["values"] = .string(canaryValue)
+    for (k, v) in cleanopts?.entries ?? [:] { clean.entries[k] = v }
+    let opts = VMap()
+    opts.entries["base"] = .string("https://api.example.test")
+    opts.entries["apikey"] = .string(canaryApikey)
+    opts.entries["secret"] = .string(canarySecret)
+    opts.entries["clean"] = .map(clean)
+    opts.entries["feature"] = .map(feature)
+    opts.entries["extend"] = .list(VList([.nat(CaptureFeature(box))]))
+    opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
+    return ${Name}SDK(opts)
+  }
+
+  static func capTransfer(_ sdk: ${Name}SDK, _ slot: CapSlot, _ ctrl: VMap, _ box: SinkBox) -> Error? {
+    let held = ctrl.entries["explain"]?.asMap
+    guard let make = CodecEntities.entities[slot.entity] else {
+      return TransportError(message: "no accessor for " + slot.entity)
+    }
+    let entity = make(sdk)
+    _ = entity.data(.map(VMap(slot.match.entries)))
+    _ = entity.matchv(.map(VMap(slot.match.entries)))
+    guard let handle = CodecEntities.handle(entity, slot.slot.isEmpty ? nil : slot.slot) else {
+      return TransportError(message: "no binary handle on " + slot.entity)
+    }
+    var out: Any? = nil
+    var err: Error? = nil
+    do {
+      if "read" == slot.way {
+        out = try handle.bytes(nil, ctrl)
+      } else {
+        out = try handle.put(Data(canaryContentBytes), nil, ctrl)
+      }
+    } catch {
+      err = error
+    }
+    if let e = err { box.sinks += formsOf("error", e) }
+    if let o = out { box.sinks += formsOf("result", o) }
+    box.sinks += formsOf("match", entity.matchv(nil))
+    if let explain = ctrl.entries["explain"]?.asMap { box.sinks += formsOf("explain", explain) }
+    if let h = held, h !== ctrl.entries["explain"]?.asMap { box.sinks += formsOf("explain:held", h) }
+    box.sinks += formsOf("sdk", sdk)
     return err
   }
 
@@ -1050,6 +1251,64 @@ ${candidateLines}
     XCTAssertNotNil(err, "a response of bytes must fail the operation")
     let leaked = box.sinks.filter { !contentLeaks($0.text, canaryResponse).isEmpty }
     XCTAssertTrue(!leaked.isEmpty, "with clean off, nothing showed the response: the sweep is blind")
+  }
+
+  func testNoCapabilityUrlLeavesTheSdkInAnyForm() throws {
+    let slots = ${Name}CleanTest.binarySlots()
+    if slots.isEmpty {
+      print("clean: capability skipped, this SDK declares no binary slot")
+      print("clean: capability swept 0 surface(s), 0 leak(s)")
+      throw XCTSkip("no slot of this SDK moves bytes; nothing to sweep")
+    }
+
+    let box = SinkBox()
+    let hops = HopBox()
+    var errors: [String: Error] = [:]
+
+    for slot in slots {
+      // A write follows to another origin only where its host is listed.
+      for listed in "write" == slot.way ? [true, false] : [false] {
+        for far in ["ok", "denied", "transport"] {
+          for (vname, makeCtrl) in ${Name}CleanTest.variants {
+            let listing = listed ? "listed" : "unlisted"
+            let key = "\\(slot.entity)/\\(slot.slot)/\\(slot.way)/\\(listing)/\\(far)/\\(vname)"
+            let sdk = ${Name}CleanTest.capabilitySdk(${Name}CleanTest.capFetch(far, slot, hops), box, listed)
+            if let e = ${Name}CleanTest.capTransfer(sdk, slot, makeCtrl(), box) { errors[key] = e }
+          }
+        }
+      }
+    }
+
+    let leaked = box.sinks
+      .map { (name: $0.name, found: ${Name}CleanTest.capabilityLeaks($0.text)) }
+      .filter { !$0.found.isEmpty }
+
+    print("clean: capability swept \\(box.sinks.count) surface(s), \\(leaked.count) leak(s)")
+
+    XCTAssertEqual(leaked.count, 0, "a capability URL leaked through: " +
+      leaked.map { $0.name + " [" + $0.found.joined(separator: ", ") + "]" }.joined(separator: "; "))
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    XCTAssertTrue(hops.urls.contains(${Name}CleanTest.capability),
+      "no transfer reached the other origin: the sweep followed nothing")
+    for slot in slots where "write" == slot.way {
+      let refused = errors[slot.entity + "/" + slot.slot + "/write/unlisted/ok/throw"] as? ${Name}Error
+      XCTAssertEqual(refused?.code, "binary_redirect_refused", "an unlisted write must refuse the redirect")
+    }
+  }
+
+  func testTheSweepCanSeeACapabilityUrlCleanSwitchedOffShowsIt() throws {
+    guard let slot = ${Name}CleanTest.binarySlots().first else {
+      throw XCTSkip("no slot of this SDK moves bytes; nothing to sweep")
+    }
+
+    let box = SinkBox()
+    let fetch = ${Name}CleanTest.capFetch("transport", slot, HopBox())
+    let sdk = ${Name}CleanTest.capabilitySdk(fetch, box, true, vm(("active", .bool(false))))
+    let err = ${Name}CleanTest.capTransfer(sdk, slot, vm(("explain", .map(VMap()))), box)
+    XCTAssertNotNil(err, "a transport failure at the other origin must fail the transfer")
+    let leaked = box.sinks.filter { !${Name}CleanTest.capabilityLeaks($0.text).isEmpty }
+    XCTAssertTrue(!leaked.isEmpty, "with clean off, nothing showed the capability URL: the sweep is blind")
   }
 }
 `

@@ -30,6 +30,32 @@ open class BinarySourceBase: CustomStringConvertible {
     return { nil }
   }
 
+  // A reader from an offset. A source that cannot seek reads past the bytes
+  // before it, and is read once either way.
+  open func openAt(_ ctx: Context, _ offset: Int64) throws -> () throws -> Data? {
+    let next = try chunks(ctx)
+    var skip = offset
+    return {
+      while let chunk = try next() {
+        if skip <= 0 {
+          return chunk
+        }
+        if Int64(chunk.count) <= skip {
+          skip -= Int64(chunk.count)
+          continue
+        }
+        let rest = Data(chunk.dropFirst(Int(skip)))
+        skip = 0
+        return rest
+      }
+      return nil
+    }
+  }
+
+  // What the source holds open is let go: a request that ended before its
+  // body was read leaves nothing of the caller's open.
+  open func release() {}
+
   public func describe() -> VMap {
     let desc = VMap()
     desc.entries["binary$"] = .string(kind)
@@ -60,16 +86,26 @@ public final class BinarySource: BinarySourceBase {
   public override var replayable: Bool { true }
 
   public override func chunks(_ ctx: Context) throws -> () throws -> Data? {
+    return try openAt(ctx, 0)
+  }
+
+  // Bounded chunks from the offset, so an append of a session holds and
+  // copies only its own share of the content.
+  public override func openAt(_ ctx: Context, _ offset: Int64) throws -> () throws -> Data? {
     let data = self.data
-    var sent = false
+    var at = data.startIndex + Int(Swift.max(0, Swift.min(offset, Int64(data.count))))
     return {
-      if sent {
+      if data.endIndex <= at {
         return nil
       }
-      sent = true
-      return data
+      let end = Swift.min(at + BinarySource.chunk, data.endIndex)
+      let chunk = data.subdata(in: at..<end)
+      at = end
+      return chunk
     }
   }
+
+  static let chunk = 65536
 
   // Static, not a client member: an entity named binary owns the client's Binary.
   public static func bytes(_ data: Data, name: String? = nil, type: String? = nil) -> BinarySource {
@@ -148,6 +184,12 @@ public final class BodyPlan: CustomStringConvertible {
 
   public var spent: Bool {
     return parts.contains { ($0 as? BinarySourceBase)?.spent ?? false }
+  }
+
+  public func release() {
+    for part in parts {
+      (part as? BinarySourceBase)?.release()
+    }
   }
 
   // One attempt's body: each chunk counted into the transfer as it is read.
@@ -285,4 +327,9 @@ public protocol BinaryTransfers: AnyObject {
   func saveInto(_ call: BinaryCall, _ dir: String, _ opts: VMap?, _ ctrl: VMap?) throws
   func put(_ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
   func info(_ entity: AnyObject, _ slot: String) -> VMap?
+  func token(_ entity: AnyObject, _ slot: String) -> VMap?
+  // An upload session entity's send(), token() and resume().
+  func sessionSend(_ entity: ProjectNameEntityBase, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
+  func sessionToken(_ entity: ProjectNameEntityBase) -> VMap
+  func sessionResume(_ entity: ProjectNameEntityBase, _ token: VMap) throws -> ProjectNameEntityBase
 }

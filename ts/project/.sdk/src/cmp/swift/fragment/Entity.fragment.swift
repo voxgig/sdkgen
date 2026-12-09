@@ -13,6 +13,8 @@ public final class EntyClass: ProjectNameEntityBase {
 
   // #BinarySlot
 
+  // #SessionDriver
+
   // #LoadOp
 
   // #ListOp
