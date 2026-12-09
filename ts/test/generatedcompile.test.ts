@@ -6254,6 +6254,10 @@ const HMAC_SUITE_FEATURES = [
   'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
 ]
 
+// PayConex as the API declares it: the signing scheme first, HTTP Basic
+// beside it, and the signer off until a client switches it on.
+const SIGNING_OFF = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n'
+
 // PayConex as its project declares it: the signing scheme first, HTTP Basic
 // beside it, and the signer on for every client.
 const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
@@ -6273,7 +6277,7 @@ const UNKEYED_REASON = 'a client of these options signs, and this SDK declares n
 // also switches the signer on, which a test that wants a client without the
 // feature must then switch off itself.
 const HMAC_SUITE_MODELS = [
-  { name: '', dir: '', extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' },
+  { name: '', dir: '', extra: SIGNING_OFF },
   { name: ', with the signer on by default', dir: '-on', extra: SIGNING_ON },
 ]
 
@@ -18104,6 +18108,13 @@ describe('an upload session runs against the example app', () => {
 // The codec suites whose stream cases pin a keyed scheme, and skip without one.
 const CODEC_UNKEYED = ['clojure', 'elixir', 'lua', 'perl']
 
+// The binary suites with a client on the API's own scheme, which can sign.
+const BINARY_SIGNING = ['scala']
+
+// A client refused for signing while the signer is off, by code or by words:
+// some suites print a failure's message alone.
+const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
+
 
 // What a binary suite's passing run reports, block by block.
 function binaryVerdict(lane: BinaryLane, ran: Run): void {
@@ -18232,6 +18243,54 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(coded.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
         'primary signs:\n' + failedTail(coded.out))
       codecVerdict(codec, coded)
+      ok(!coded.out.includes(UNKEYED_REASON), lane.target + ': the codec suite found no scheme ' +
+        'to pin beside a signing primary:\n' + tail(coded.out))
+    })
+
+    // A client on the signing scheme is refused while the signer is off, so a
+    // suite whose client would sign switches the signer on, as a caller would.
+    test(lane.target + ': binary lane on a signing primary, the signer off: each client that ' +
+      'would sign switches it on', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-signer-off')
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
+      const codec = CODEC_LANES.find((c) => c.target === lane.target)!
+      const binary = BINARY_SIGNING.includes(lane.target)
+      ok(null != files[codec.runner] && (!binary || null != files[lane.runner]),
+        lane.target + ': the binary or the codec suite was not generated')
+
+      const cmd = lane.command()
+      const codecCmd = codec.command()
+      if ((binary && null == cmd) || null == codecCmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = (binary ? lane.prepare(sdkroot) : null) ??
+        (null == codec.prepare ? null : codec.prepare(sdkroot))
+      ok(null == notready, lane.target + ': ' + notready)
+
+      if (binary) {
+        const ran = run(cmd!.bin, cmd!.args, sdkroot, cmd!.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+          'primary signs with the signer off:\n' + failedTail(ran.out))
+        binaryVerdict(lane, ran)
+        ok(!HMAC_INACTIVE.test(ran.out), lane.target + ': the binary suite made a client the ' +
+          'signer refuses:\n' + tail(ran.out))
+      }
+
+      const coded = run(codecCmd.bin, codecCmd.args, sdkroot, codecCmd.env)
+      if (coded.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(coded.out, 3))
+      }
+      ok(coded.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+        'primary signs with the signer off:\n' + failedTail(coded.out))
+      codecVerdict(codec, coded)
+      ok(!HMAC_INACTIVE.test(coded.out), lane.target + ': the codec suite made a client the ' +
+        'signer refuses:\n' + tail(coded.out))
       ok(!coded.out.includes(UNKEYED_REASON), lane.target + ': the codec suite found no scheme ' +
         'to pin beside a signing primary:\n' + tail(coded.out))
     })
