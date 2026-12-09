@@ -208,7 +208,7 @@ use constant LIVE_STRICT => ${strict ? 1 : 0};
   my $ent = $testsdk->${entity.Name}(undef);
   ok(defined $ent, '${entity.name}: create instance');
 }
-`)
+${freedTest(N, entity)}`)
 
     if (dobasic) {
       Content(`${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, entity)}${routeTest(N, entity)}${directRouteTest(model, entity)}
@@ -982,6 +982,45 @@ function failureTests(N: string, entity: ModelEntity): string {
   } @$items;
   is($entities, 2, '${entity.name}: each listed item is an entity carrying its record');
 }
+`
+}
+
+
+// An entity the caller lets go is freed, and so is one that ran the first of
+// list and load its route parameters reach, with each entity a list made.
+function freedTest(N: string, entity: ModelEntity): string {
+  const freed = ['list', 'load'].map((op) => ({ op, params: routeParams((entity.op as any)?.[op]) }))
+    .find(({ op, params }) => opReachable((entity.op as any)?.[op], params.map((p) => p.name)))
+  const given = null == freed || 0 === freed.params.length ? 'undef' : '{ ' + freed.params
+    .map((p) => perlStringLiteral(p.name) + ' => ' +
+      ('string' === typeof p.value ? perlStringLiteral(p.value) : String(p.value))).join(', ') + ' }'
+  const listed = 'list' === freed?.op
+
+  return `
+{
+  my $client = ${N}SDK->test({ entity => { '${entity.name}' => { f1 => { id => 'f1' }, f2 => { id => 'f2' } } } },
+    undef);
+  my $made;
+  {
+    my $ent = $client->${entity.Name}(undef);
+    $made = $ent;
+    Scalar::Util::weaken($made);
+  }
+  ok(!defined $made, '${entity.name}: an entity the caller lets go is freed');
+` + (null == freed ? '' : `
+  my ($ran${listed ? ', @items' : ''});
+  {
+    my $ent = $client->${entity.Name}(undef);
+    $ran = $ent;
+    Scalar::Util::weaken($ran);
+    ${listed ? 'my $out = ' : ''}eval { $ent->${freed.op}(${given}, undef) };${listed ? `
+    @items = ref $out eq 'ARRAY' ? @$out : ();
+    Scalar::Util::weaken($_) for @items;` : ''}
+  }
+  ok(!defined $ran, '${entity.name}: an entity that ran ${freed.op} is freed');
+` + (!listed ? '' : (0 < freed.params.length ? '' : `  ok(scalar(@items), '${entity.name}: list made an entity');
+`) + `  ok(!grep({ defined } @items), '${entity.name}: each entity list made is freed');
+`)) + `}
 `
 }
 
