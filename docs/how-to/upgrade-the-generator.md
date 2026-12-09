@@ -941,6 +941,24 @@ the handle's other calls do, so a call written without `try` no longer
 compiles against the regenerated SDK. Only an SDK whose API has a binary
 slot has a handle.
 
+On macOS the new tier is not sound yet. A nightly run on macOS failed the
+`swift` SDK's own `binary` suite in cases this release adds, which the
+same suite passes on Linux:
+
+- `saveInto()` under a long name the server supplied fails with
+  `ENAMETOOLONG`, where the name should save whole or be cut to fit.
+- With the `resume` plugin, a download whose length the server did not
+  declare goes wrong once it is resumed. A resume that stops short of the
+  file is accepted, where the SDK should fail with `binary_truncated`, and
+  that case declares no digest, so nothing else catches the short file.
+  Two more cases end with a file that is not the one served, or with a
+  digest failure where the download should have succeeded.
+
+Resumes of a body whose length the server declared passed in that run,
+but for two cases that failed in one lane each. Treat `resume` in a
+`swift` SDK on macOS as unproven until a release note says these cases
+pass there.
+
 4.65.0 also changes generated test files in seventeen targets: their
 codec, `binary`, transfer and clean suites take the reference's cases and
 words, with its timing margins. No SDK source changes with them.
