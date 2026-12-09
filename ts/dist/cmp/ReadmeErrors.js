@@ -12,6 +12,7 @@ const packageMeta_1 = require("../helpers/packageMeta");
 const optional_1 = require("../helpers/optional");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 const facts_1 = require("../helpers/facts");
+const applicability_1 = require("../helpers/applicability");
 const TS_ENTITY = (fence) => ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`${fence}
@@ -698,7 +699,7 @@ ${body}
 };
 // The paragraph on a 401 or 403 to a request sent without a credential. A
 // scheme that takes none from the caller gets none.
-function unauthenticated(needs) {
+function unauthenticated(needs, secrets) {
     if (0 === needs.length) {
         return '';
     }
@@ -710,7 +711,9 @@ ${1 < needs.length ? 'set' : 'sets'} one:
 \`request: 401: Unauthorized: no credential was sent: set the ${options} to send one\`.
 With auth switched off, it ends
 \`no credential was sent: auth is switched off for this client\` instead. A
-request that carried a credential gets neither ending.
+request that carried a credential gets neither ending.${secrets ? `
+Nor does a client whose \`secrets\` feature is active, since the feature
+places its credential after the step that decides the ending.` : ''}
 
 `;
 }
@@ -746,7 +749,9 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
         const idF = (0, opShape_1.entityIdField)(ex);
         const call = (0, opExample_1.primaryOpCall)((0, opExample_1.helperLang)(origin), eName, eLower, primaryOp, idF, ex);
         (0, jostraca_1.Content)(lang.entity({ model, ent: ex, op: primaryOp, idF, call }));
-        (0, jostraca_1.Content)(unauthenticated((0, facts_1.fact)(model.main[types_1.KIT], 'auth').needs));
+        const secrets = Object.values((0, applicability_1.targetFeatures)(model, target))
+            .some((f) => 'secrets' === f?.name && false !== f.active);
+        (0, jostraca_1.Content)(unauthenticated((0, facts_1.fact)(model.main[types_1.KIT], 'auth').needs, secrets));
     }
     if (!(0, ReadmeAgentSetup_1.hasDirect)(model, target.name)) {
         (0, jostraca_1.Content)(`This SDK has no low-level \`direct\` method, so every failure comes from

@@ -23,7 +23,7 @@ const log: any = {
   child() { return log },
 }
 
-function makeModel(config?: any) {
+function makeModel(config?: any, features: any = {}) {
   return applyFacts({
     name: 'demo',
     const: { name: 'demo', Name: 'Demo' },
@@ -39,6 +39,7 @@ function makeModel(config?: any) {
         test: { active: true, name: 'test', title: 'Test mode (offline)', config: { options: { active: false } } },
         log: { active: true, name: 'log', title: 'Structured logging', config: { options: { active: true } } },
         retry: { active: false, name: 'retry', title: 'Retry', config: { options: { active: false } } },
+        ...features,
       },
     } },
   })
@@ -260,6 +261,18 @@ describe('ReadmeErrors', () => {
         'no credential was sent: set the apikey and secret options to send one', lang + ': Basic')
       const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
       ok(!none.includes('no credential was sent'), lang + ': no scheme, no option to name')
+    }
+  })
+
+  test('an SDK with the secrets feature says an active one leaves that message bare', async () => {
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+    const secrets = (active: boolean) => ({ secrets: {
+      active, name: 'secrets', title: 'Secrets', config: { options: { active: false } } } })
+    const line = /Nor does a client whose `secrets` feature is active/
+    for (const lang of ['ts', 'go', 'c']) {
+      ok(line.test(await render(ReadmeErrors, lang, makeModel(key, secrets(true)))), lang)
+      ok(!line.test(await render(ReadmeErrors, lang, makeModel(key))), lang + ': no secrets feature')
+      ok(!line.test(await render(ReadmeErrors, lang, makeModel(key, secrets(false)))), lang + ': secrets off')
     }
   })
 

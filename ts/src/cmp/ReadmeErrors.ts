@@ -18,6 +18,7 @@ import { originName } from '../helpers/packageMeta'
 import { optionalComponent } from '../helpers/optional'
 import { hasDirect } from './ReadmeAgentSetup'
 import { fact } from '../helpers/facts'
+import { targetFeatures } from '../helpers/applicability'
 
 
 type EntityExample = ExampleInput & {
@@ -749,7 +750,7 @@ ${body}
 
 // The paragraph on a 401 or 403 to a request sent without a credential. A
 // scheme that takes none from the caller gets none.
-function unauthenticated(needs: string[]): string {
+function unauthenticated(needs: string[], secrets: boolean): string {
   if (0 === needs.length) {
     return ''
   }
@@ -761,7 +762,9 @@ ${1 < needs.length ? 'set' : 'sets'} one:
 \`request: 401: Unauthorized: no credential was sent: set the ${options} to send one\`.
 With auth switched off, it ends
 \`no credential was sent: auth is switched off for this client\` instead. A
-request that carried a credential gets neither ending.
+request that carried a credential gets neither ending.${secrets ? `
+Nor does a client whose \`secrets\` feature is active, since the feature
+places its credential after the step that decides the ending.` : ''}
 
 `
 }
@@ -804,7 +807,9 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     const idF = entityIdField(ex)
     const call = primaryOpCall(helperLang(origin), eName, eLower, primaryOp, idF, ex)
     Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
-    Content(unauthenticated(fact(model.main[KIT], 'auth').needs))
+    const secrets = Object.values(targetFeatures(model, target))
+      .some((f: any) => 'secrets' === f?.name && false !== f.active)
+    Content(unauthenticated(fact(model.main[KIT], 'auth').needs, secrets))
   }
 
   if (!hasDirect(model, target.name)) {
