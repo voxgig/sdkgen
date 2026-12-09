@@ -42,3 +42,16 @@ main: kit: feature: paging: config: optspec: {
   # which operations paginate
   ops: '`$LIST`'
 }
+
+
+main: kit: feature: paging: option: {
+  afterVar: { name: 'variable.after', desc: 'The GraphQL variable that carries the cursor.' }
+  cursorParam: { name: 'param.cursor', desc: 'The query parameter that carries a cursor.' }
+  firstVar: { name: 'variable.first', desc: 'The GraphQL variable that carries the page size.' }
+  limitParam: { name: 'param.limit', desc: 'The query parameter that carries the page size.' }
+  next: desc: 'How a body\'s `next` is read: `auto`, `cursor` or `url`.'
+  pageParam: { name: 'param.page', desc: 'The query parameter that carries the page number.' }
+  startPage: { name: 'start', desc: 'The first page number.' }
+  limit: desc: 'The page size to send. Unset sends none.'
+  ops: desc: 'The operations treated as list operations.'
+}

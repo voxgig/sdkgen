@@ -32,3 +32,11 @@ main: kit: feature: cache: config: optspec: {
   # injected clock, for TTL expiry without waiting
   now: '`$FUNCTION`'
 }
+
+
+main: kit: feature: cache: option: {
+  max: desc: 'The most entries the client\'s store holds before it evicts one.'
+  methods: desc: 'The HTTP methods whose responses are cached.'
+  ttl: desc: 'How long a response stays fresh, in milliseconds. A response\'s `max-age` can shorten it.'
+  now: desc: 'A clock to use in place of the system\'s.'
+}

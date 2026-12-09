@@ -31,3 +31,11 @@ main: kit: feature: streaming: config: optspec: {
   # injected delay for paced delivery
   sleep: '`$FUNCTION`'
 }
+
+
+main: kit: feature: streaming: option: {
+  chunkDelay: { name: 'chunk.delay', desc: 'The wait between chunks, in milliseconds.' }
+  chunkSize: { name: 'chunk.size', desc: 'The size of each batch a stream yields. Zero yields single items.' }
+  ops: desc: 'The operations that get a stream.'
+  sleep: desc: 'A wait to use in place of a real one.'
+}

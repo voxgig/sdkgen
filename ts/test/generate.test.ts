@@ -8314,15 +8314,15 @@ main: kit: flow: BasicNoteFlow: {
   })
 
 
-  // Every row names an option the optspec declares, or `feature`, which the
-  // option spec adds; and every option clientOptions lists has its row, but
-  // `extend` where a closed value union holds no feature instance.
-  test('every options table lists the options the optspec declares that a caller sets', async () => {
+  // Every row names an option the assembled option spec holds; and every option
+  // clientOptions lists has its row, but `extend` where a closed value union
+  // holds no feature instance.
+  test('every options table lists the options the option spec holds that a caller sets', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
     const closed = ['rust', 'c', 'cpp', 'zig', 'ocaml']
     const out = await generate(targets, undefined, BASIC_TEMPLATED)
     const model = makeModel(targets, undefined, BASIC_TEMPLATED)
-    const declared = [...Object.keys(model.main[KIT].optspec), 'feature']
+    const declared = Object.keys(fact(model.main[KIT], 'optspec'))
     const listed = clientOptions(model).map((o: any) => o.name)
     deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
     deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params',

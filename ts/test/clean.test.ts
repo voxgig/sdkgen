@@ -8,6 +8,7 @@ import { Aontu } from 'aontu'
 import * as struct from '@voxgig/struct'
 
 import { CLEAN_DEFAULTS, sandboxLoad } from './featureharness'
+import { applyFacts, fact } from '../dist/helpers/facts'
 
 
 // The shipped ts clean utility, run for real against a case table (the
@@ -60,6 +61,17 @@ function loadMakeError(lang: string): { cleanmod: any, makeError: any } {
 }
 
 
+// The client half of the option spec the shipped option records assemble.
+function clientOptspec(): any {
+  const errs: any[] = []
+  const base: any = new Aontu().generate(readFileSync(MODEL, 'utf8'), { path: MODEL, errs })
+  strictEqual(errs.length, 0, 'model errors: ' + errs.map((e: any) => e.msg).join(' | '))
+  const model = applyFacts({ name: 'demo', main: { kit: { option: base.main.kit.option } } })
+  const { feature, ...client } = fact(model.main.kit, 'optspec')
+  return client
+}
+
+
 // A context carrying a clean registry, as makeOptions leaves it.
 function ctxWith(mod: any, over?: any, values?: string[]): any {
   const ctx = { cleancfg: mod.makeCleanConfig({ ...CLEAN_DEFAULTS, ...(over || {}) }) }
@@ -71,11 +83,7 @@ function ctxWith(mod: any, over?: any, values?: string[]): any {
 describe('clean: the shipped ts utility', () => {
 
   test('the harness defaults are the model defaults', () => {
-    const src = readFileSync(MODEL, 'utf8')
-    const errs: any[] = []
-    const base: any = new Aontu().generate(src, { path: MODEL, errs })
-    strictEqual(errs.length, 0, 'model errors: ' + errs.map((e: any) => e.msg).join(' | '))
-    deepStrictEqual(base.main.kit.optspec.clean, CLEAN_DEFAULTS)
+    deepStrictEqual(clientOptspec().clean, CLEAN_DEFAULTS)
   })
 
 
@@ -340,9 +348,7 @@ describe('clean: the error makeError throws', () => {
 describe('clean: the registry makeOptions builds', () => {
 
   function loadOptions(extra?: any): { cleanmod: any, makeOptions: any } {
-    const errs: any[] = []
-    const base: any = new Aontu().generate(readFileSync(MODEL, 'utf8'), { path: MODEL, errs })
-    const OPTSPEC = { ...base.main.kit.optspec, ...(extra || {}) }
+    const OPTSPEC = { ...clientOptspec(), ...(extra || {}) }
     const cleanmod = loadClean()
     const { makeOptions } = sandboxLoad(
       Path.join(TM, 'ts', 'src', 'utility', 'MakeOptionsUtility.ts'), {
@@ -535,10 +541,7 @@ describe('clean: the fetch definition in the explain record', () => {
 describe('clean: the option spec', () => {
 
   test('the clean block validates by example and rejects a wrong type', () => {
-    const src = readFileSync(MODEL, 'utf8')
-    const errs: any[] = []
-    const base: any = new Aontu().generate(src, { path: MODEL, errs })
-    const spec = struct.clone(base.main.kit.optspec.clean)
+    const spec = struct.clone(clientOptspec().clean)
 
     const good = struct.validate({ keys: 'a,b', values: 'v1', hint: '2' }, spec)
     strictEqual(good.active, true)

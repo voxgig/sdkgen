@@ -916,7 +916,7 @@ describe('config representation is chosen by size', () => {
 
     deepStrictEqual(found, [],
       'these templates hold the method allow-list, so they are carrying an ' +
-      'option spec of their own — add the option to `main: kit: optspec` in ' +
+      'option spec of their own — add the option as a record under `main: kit: option` in ' +
       'ts/model/sdkgen.aontu instead, and read it from the generated Schema ' +
       'module (ts/src/helpers/optspec.ts)')
   })
