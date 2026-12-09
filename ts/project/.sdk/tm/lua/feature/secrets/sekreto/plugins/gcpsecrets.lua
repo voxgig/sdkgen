@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (lua/src/sekreto/plugins/gcpsecrets.lua)
--- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
+-- VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (lua/src/sekreto/plugins/gcpsecrets.lua)
+-- Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The gcpsecrets plugin: GCP Secret Manager, over HTTPS, with the GCE
 -- metadata server as a credential source.
