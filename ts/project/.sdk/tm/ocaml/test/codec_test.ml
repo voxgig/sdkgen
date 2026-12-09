@@ -413,8 +413,8 @@ let refusal (f : unit -> 'a) : sdk_error =
   | exception Sdk_error_exc e -> e
 
 (* A caller's bare reader as a raw body is read into memory first, within
- * maxBuffer; and the test feature's byte store keeps a slot outside the
- * record, offline. *)
+ * maxBuffer, for every raw body; and the test feature's byte store keeps a
+ * slot outside the record, offline. *)
 let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
   let config = Sdk_config.make_config () in
   let entities = getp config "entity" in
@@ -422,38 +422,36 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
     | List r -> !r | _ -> [] in
   let out = ref [] in
   let add name run = out := !out @ [(name, run)] in
-  let first_raw = List.find_map (fun ename ->
-      List.find_map (fun op ->
-          List.find_map (fun p ->
-              if get_str_d (getp p "body") "kind" "" = "raw" then Some (ename, op, p) else None) (points ename op))
-        ["update"; "patch"; "create"]) (List.sort compare (keysof entities)) in
-  (match first_raw with
-   | None -> ()
-   | Some (ename, op, point) ->
-     let send n size =
-       let pulled = ref 0 in
-       let reader = Func (fun _ _ _ _ -> if !pulled >= n then Noval else (incr pulled; Str (String.make size 'b'))) in
-       let cl = Sdk_client.make (jo [("base", Str base); ("auth", Null); ("system", jo [("fetch", fetch port)]); ("maxBuffer", Num 1024.)]) in
-       let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
-       at_params ent point;
-       let data = jo (params point @ select point @ [("$body", reader)]) in
-       let run () = match op with
-         | "create" -> ent.e_create data Noval | "patch" -> ent.e_patch data Noval | _ -> ent.e_update data Noval in
-       (run, pulled) in
-     add (ename ^ "." ^ op ^ ": a bare reader past maxBuffer is refused before any request") (fun () ->
-         answer json_answer;
-         let (run, pulled) = send 64 512 in
-         let e = refusal run in
-         check_eq "code" e.err_code "binary_too_large";
-         check ("message: " ^ e.err_msg) (contains e.err_msg "Sdk_binary.stream");
-         check "pulled" (!pulled <= 4);
-         Mutex.lock lock; let none = !arrivals = [] in Mutex.unlock lock;
-         check "nothing arrived" none);
-     add (ename ^ "." ^ op ^ ": a bare reader within maxBuffer is sent whole") (fun () ->
-         answer json_answer;
-         let (run, _) = send 2 512 in
-         ignore (run ());
-         check_eq "body" (arrived ()).a_body (String.make 1024 'b')));
+  (* Every raw request body, an upload session's append among them. *)
+  let raw_writes = List.concat_map (fun ename ->
+      List.concat_map (fun op ->
+          List.filter (fun p -> get_str_d (getp p "body") "kind" "" = "raw") (points ename op)
+          |> List.map (fun p -> (ename, op, p)))
+        ["create"; "patch"; "update"]) (List.sort compare (keysof entities)) in
+  List.iter (fun (ename, op, point) ->
+      let send n size =
+        let pulled = ref 0 in
+        let reader = Func (fun _ _ _ _ -> if !pulled >= n then Noval else (incr pulled; Str (String.make size 'b'))) in
+        let cl = Sdk_client.make (jo [("base", Str base); ("auth", Null); ("system", jo [("fetch", fetch port)]); ("maxBuffer", Num 1024.)]) in
+        let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
+        at_params ent point;
+        let data = jo (params point @ select point @ [("$body", reader)]) in
+        let run () = match op with
+          | "create" -> ent.e_create data Noval | "patch" -> ent.e_patch data Noval | _ -> ent.e_update data Noval in
+        (run, pulled) in
+      let label = ename ^ "." ^ op ^ (match action point with None -> "" | Some a -> ":" ^ a) in
+      add (label ^ " refuses a bare stream past maxBuffer, read no further") (fun () ->
+          answer json_answer;
+          let (run, pulled) = send 64 512 in
+          let e = refusal run in
+          check_eq "code" e.err_code "binary_too_large";
+          check ("message: " ^ e.err_msg) (contains e.err_msg "Sdk_binary.stream");
+          check "pulled" (!pulled <= 4);
+          Mutex.lock lock; let none = !arrivals = [] in Mutex.unlock lock;
+          check "nothing arrived" none;
+          let (run, _) = send 2 512 in
+          ignore (run ());
+          check_eq "body" (arrived ()).a_body (String.make 1024 'b'))) raw_writes;
   List.iter (fun ename ->
       (* A raw binary body that is no slot is the operation's own: in test
          mode the operation answers its record, and no bytes are kept. *)
