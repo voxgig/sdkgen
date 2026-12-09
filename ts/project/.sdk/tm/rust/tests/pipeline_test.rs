@@ -222,10 +222,11 @@ fn pipeline_make_result_list_op_wraps_resdata_into_entities() {
         ("entity", Value::str("x")),
         ("name", Value::str("list")),
     ])));
-    *ctx.entity.borrow_mut() = Some(Rc::new(PlEntity {
+    let ent: Rc<dyn Entity> = Rc::new(PlEntity {
         name: "x".to_string(),
         made: made.clone(),
-    }));
+    });
+    *ctx.entity.borrow_mut() = Some(Rc::downgrade(&ent));
     *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![(
         "step",
         Value::str("s"),
@@ -254,10 +255,11 @@ fn pipeline_make_result_empty_list_yields_empty_resdata() {
         ("entity", Value::str("x")),
         ("name", Value::str("list")),
     ])));
-    *ctx.entity.borrow_mut() = Some(Rc::new(PlEntity {
+    let ent: Rc<dyn Entity> = Rc::new(PlEntity {
         name: "x".to_string(),
         made,
-    }));
+    });
+    *ctx.entity.borrow_mut() = Some(Rc::downgrade(&ent));
     *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![(
         "step",
         Value::str("s"),

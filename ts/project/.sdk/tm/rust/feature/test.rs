@@ -193,7 +193,7 @@ fn reqd_names(point: &Value, kind: &str) -> Value {
 fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
     let op = ctx.op.borrow().clone();
     let opname = op.name.clone();
-    let entname = match ctx.entity.borrow().clone() {
+    let entname = match ctx.entity() {
         Some(e) => e.get_name(),
         None => op.entity.clone(),
     };

@@ -228,7 +228,7 @@ fn ${evar}_entity_instance() {
     let ent = testsdk.${method}(Value::Noval);
     assert_eq!(ent.get_name(), "${entity.name}");
 }
-`)
+${freedTest(entity, evar, method)}`)
 
     // The stream test drives the list op with no match; only emit it when a
     // bare call can reach a list route (see helpers/opShape opReachable).
@@ -1174,6 +1174,56 @@ fn ${evar}_entity_validate() {
   }
 
   return out
+}
+
+
+// An entity the caller lets go is freed, and so is one that ran the first of
+// list and load its route parameters reach, with each entity a list made.
+function freedTest(entity: ModelEntity, evar: string, method: string): string {
+  const freed = ['list', 'load'].map((op) => ({ op, params: routeParams((entity.op as any)?.[op]) }))
+    .find(({ op, params }) => opReachable((entity.op as any)?.[op], params.map((p) => p.name)))
+  const given = null == freed || 0 === freed.params.length ? 'Value::empty_map()' : 'jo(vec![' + freed.params
+    .map((p) => '(' + JSON.stringify(p.name) + ', ' + ('number' === typeof p.value ?
+      'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') + ')').join(', ') + '])'
+
+  return `
+#[test]
+fn ${evar}_entity_freed() {
+    let seed = jo(vec![(
+        "entity",
+        jo(vec![(
+            "${entity.name}",
+            jo(vec![
+                ("f1", jo(vec![("id", Value::str("f1"))])),
+                ("f2", jo(vec![("id", Value::str("f2"))])),
+            ]),
+        )]),
+    )]);
+    let client = test_sdk(seed, Value::Noval);
+
+    let made = {
+        let ent = client.${method}(Value::Noval);
+        Rc::downgrade(&ent)
+    };
+    assert!(made.upgrade().is_none(), "an entity the caller let go outlived its scope");
+` + (null == freed ? '' : 'list' === freed.op ? `
+    let (ran, items) = {
+        let ent = client.${method}(Value::Noval);
+        let out = ent.list(${given}, Value::Noval).unwrap_or_default();
+        (Rc::downgrade(&ent), out.iter().map(Rc::downgrade).collect::<Vec<_>>())
+    };
+    assert!(ran.upgrade().is_none(), "an entity that ran list outlived its scope");
+${0 < freed.params.length ? '' : `    assert!(!items.is_empty(), "list made no entity");
+`}    assert!(items.iter().all(|e| e.upgrade().is_none()), "an entity list made outlived its scope");
+` : `
+    let ran = {
+        let ent = client.${method}(Value::Noval);
+        let _ = ent.${freed.op}(${given}, Value::Noval);
+        Rc::downgrade(&ent)
+    };
+    assert!(ran.upgrade().is_none(), "an entity that ran ${freed.op} outlived its scope");
+`) + `}
+`
 }
 
 
