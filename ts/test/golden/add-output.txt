@@ -2381,7 +2381,7 @@ tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift fa5e8315d00c
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift c9792b35a8a4
 tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift c9c7e8df73f3
-tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift dfc916f42bc9
+tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 3c8b9a10c99a
 tm/swift/Tests/ProjectNameSDKTests/ConcurrencyTest.swift 16d55c5bf990
 tm/swift/Tests/ProjectNameSDKTests/ConstructionTest.swift 7ff122dc6d6b
 tm/swift/Tests/ProjectNameSDKTests/CustomUtilityTest.swift d761ef0813c8

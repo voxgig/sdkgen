@@ -1258,7 +1258,6 @@ final class CodecTest: XCTestCase {
 
   func testTheCoreReadHoldsTheFileRules() {
     guard let read = CodecTest.binarySlots().first(where: { $0.way == "read" }) else {
-      print("codec: core read skipped, this SDK declares no binary read")
       print("codec: core read ran 0 case(s), 0 failed")
       return
     }
