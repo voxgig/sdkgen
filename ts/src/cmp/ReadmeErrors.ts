@@ -749,9 +749,13 @@ ${body}
 
 
 // The paragraph on a 401 or 403 to a request sent without a credential. A
-// scheme that takes none from the caller gets none.
-function unauthenticated(needs: string[], secrets: boolean): string {
-  if (0 === needs.length) {
+// scheme that takes none from the caller gets none, and so does a primary
+// scheme that signs: the hmac feature writes the signature after the auth
+// step, which then places nothing and decides nothing.
+function unauthenticated(kit: any, secrets: boolean): string {
+  const needs: string[] = fact(kit, 'auth').needs
+  const schemes: any[] = fact(kit, 'schemes')
+  if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
     return ''
   }
   const options = needs.join(' and ') + ' option' + (1 < needs.length ? 's' : '')
@@ -762,7 +766,8 @@ ${1 < needs.length ? 'set' : 'sets'} one:
 \`request: 401: Unauthorized: no credential was sent: set the ${options} to send one\`.
 With auth switched off, it ends
 \`no credential was sent: auth is switched off for this client\` instead. A
-request that carried a credential gets neither ending.${secrets ? `
+request that carried a credential gets neither ending.${schemes.some((s) => 'hmac' === s.kind) ? `
+A request under a scheme that signs gets neither ending.` : ''}${secrets ? `
 Nor does a client whose \`secrets\` feature is active, since the feature
 places its credential after the step that decides the ending.` : ''}
 
@@ -809,7 +814,7 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
     const secrets = Object.values(targetFeatures(model, target))
       .some((f: any) => 'secrets' === f?.name && false !== f.active)
-    Content(unauthenticated(fact(model.main[KIT], 'auth').needs, secrets))
+    Content(unauthenticated(model.main[KIT], secrets))
   }
 
   if (!hasDirect(model, target.name)) {

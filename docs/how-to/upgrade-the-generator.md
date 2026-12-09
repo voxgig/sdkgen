@@ -846,6 +846,12 @@ step put none on the request. These keep the message they had:
 - `direct()`, which returns a `401` as a status and no error, and a binary
   handle's transfer.
 
+A scheme that signs gets no ending: the `hmac` feature writes the signature
+on each attempt, after the auth step, so that step places nothing and
+decides nothing. The README leaves its paragraph on the message out where
+the API's primary scheme signs, and, where a scheme the caller may choose
+signs, says that a request under it gets neither ending.
+
 The `secrets` feature places its credential after the auth step, at the
 transport in most targets, so where the feature is active the auth step
 leaves no mark. A mark written where the feature places the credential
@@ -896,7 +902,7 @@ A regeneration with 4.65.0 changes these files, and no other:
 | Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
 | Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
-| Each SDK target | `README.md` | Where the scheme takes the credential from the client's options, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. |
+| Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. |
 
 For an API that declares no scheme, the auth step and the README's "Error
 handling" section do not change. The files of each SDK target, where

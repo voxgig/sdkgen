@@ -580,8 +580,10 @@ sent: ` and then `set the apikey option to send one`, or, where the client
 has auth switched off, `auth is switched off for this client`. The names are
 `main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
 in the generated config. No mark reads as before. The auth step leaves none
-for a signing scheme, since `hmac` writes the signature after it, for an API
-with no scheme, and for an older corpus. It leaves none where the client's
+for a signing scheme, since `hmac` writes the signature on each attempt,
+after the auth step, so that step places nothing and decides nothing; the
+README leaves its paragraph on the message out where the primary scheme
+signs. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
 `secrets` feature is active, by the predicate the constructor's
 `auth_required` exemption uses, one function per target, so "active" has one
 meaning. That feature places the credential after the auth step, at the

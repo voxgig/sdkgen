@@ -23,12 +23,13 @@ const log: any = {
   child() { return log },
 }
 
-function makeModel(config?: any, features: any = {}) {
+function makeModel(config?: any, features: any = {}, info?: any) {
   return applyFacts({
     name: 'demo',
     const: { name: 'demo', Name: 'Demo' },
     main: { kit: {
       ...(null == config ? {} : { config }),
+      ...(null == info ? {} : { info }),
       entity: {
         moon: {
           active: true, name: 'moon', fields: { id: { n: 'id' } },
@@ -261,6 +262,41 @@ describe('ReadmeErrors', () => {
         'no credential was sent: set the apikey and secret options to send one', lang + ': Basic')
       const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
       ok(!none.includes('no credential was sent'), lang + ': no scheme, no option to name')
+    }
+  })
+
+  // The hmac feature writes the signature after the auth step, so a request
+  // under a scheme that signs is never marked.
+  test('a scheme that signs gets no ending, and the paragraph says so or is left out', async () => {
+    const hmac = {
+      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
+    }
+    const key = { scheme: 'apiKey', type: 'apiKey', in: 'header', name: 'X-Api-Key' }
+    const signs = makeModel({ auth: { active: true } }, {}, { security: { scheme: 'hmac', type: 'hmac', hmac } })
+    deepStrictEqual(signs.main.kit.fact.auth.needs, ['apikey', 'secret'], 'the signing scheme takes both options')
+    const either = makeModel({ auth: { active: true } }, {},
+      { security: { ...key, alternatives: [[{ scheme: 'hmac', type: 'hmac', hmac }]] } })
+    const plain = makeModel({ auth: { active: true } }, {}, { security: key })
+    const line = /A request under a scheme that signs gets neither ending\./
+    for (const lang of ['ts', 'go', 'c']) {
+      const signed = await render(ReadmeErrors, lang, signs)
+      ok(!signed.includes('An operation answered'), lang + ': the primary scheme signs')
+      const chosen = await render(ReadmeErrors, lang, either)
+      ok(chosen.includes('An operation answered'), lang + ': a key scheme is the primary')
+      ok(line.test(chosen), lang + ': a scheme the caller may choose signs')
+      const paragraph = (await render(ReadmeErrors, lang, plain)).match(/An operation answered[^]*?\n\n/)?.[0]
+      strictEqual(paragraph, `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the request carried no
+credential, the message says so and names the apikey option that
+sets one:
+\`request: 401: Unauthorized: no credential was sent: set the apikey option to send one\`.
+With auth switched off, it ends
+\`no credential was sent: auth is switched off for this client\` instead. A
+request that carried a credential gets neither ending.
+
+`, lang + ': no scheme signs')
     }
   })
 

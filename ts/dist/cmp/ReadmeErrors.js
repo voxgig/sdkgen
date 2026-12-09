@@ -698,9 +698,13 @@ ${body}
     },
 };
 // The paragraph on a 401 or 403 to a request sent without a credential. A
-// scheme that takes none from the caller gets none.
-function unauthenticated(needs, secrets) {
-    if (0 === needs.length) {
+// scheme that takes none from the caller gets none, and so does a primary
+// scheme that signs: the hmac feature writes the signature after the auth
+// step, which then places nothing and decides nothing.
+function unauthenticated(kit, secrets) {
+    const needs = (0, facts_1.fact)(kit, 'auth').needs;
+    const schemes = (0, facts_1.fact)(kit, 'schemes');
+    if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
         return '';
     }
     const options = needs.join(' and ') + ' option' + (1 < needs.length ? 's' : '');
@@ -711,7 +715,8 @@ ${1 < needs.length ? 'set' : 'sets'} one:
 \`request: 401: Unauthorized: no credential was sent: set the ${options} to send one\`.
 With auth switched off, it ends
 \`no credential was sent: auth is switched off for this client\` instead. A
-request that carried a credential gets neither ending.${secrets ? `
+request that carried a credential gets neither ending.${schemes.some((s) => 'hmac' === s.kind) ? `
+A request under a scheme that signs gets neither ending.` : ''}${secrets ? `
 Nor does a client whose \`secrets\` feature is active, since the feature
 places its credential after the step that decides the ending.` : ''}
 
@@ -751,7 +756,7 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
         (0, jostraca_1.Content)(lang.entity({ model, ent: ex, op: primaryOp, idF, call }));
         const secrets = Object.values((0, applicability_1.targetFeatures)(model, target))
             .some((f) => 'secrets' === f?.name && false !== f.active);
-        (0, jostraca_1.Content)(unauthenticated((0, facts_1.fact)(model.main[types_1.KIT], 'auth').needs, secrets));
+        (0, jostraca_1.Content)(unauthenticated(model.main[types_1.KIT], secrets));
     }
     if (!(0, ReadmeAgentSetup_1.hasDirect)(model, target.name)) {
         (0, jostraca_1.Content)(`This SDK has no low-level \`direct\` method, so every failure comes from

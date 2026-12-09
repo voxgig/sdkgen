@@ -2468,6 +2468,10 @@ declare is refused at construction, listing the names it does, and so is a
 kind that several schemes share, naming them. A client whose scheme signs is
 refused at construction unless the feature is active, outside test mode.
 
+**The message of a refusal.** A `401` or `403` to a signed request reads as
+the server sent it: the feature writes the signature on each attempt, after
+the auth step, so that step places nothing and decides nothing.
+
 **Seam:** transport, in the `sign` role (see
 [The signer](#the-signer-transport-sign)). Each attempt that reaches the
 transport is signed with its own nonce and timestamp, onto a copy of the
