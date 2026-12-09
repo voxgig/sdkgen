@@ -416,11 +416,23 @@
     (.start server)
     server))
 
+;; A client on a scheme that signs is refused while the signer is off, so where
+;; the SDK carries the signer these clients switch it on, as a caller would.
+(defn- signer? [api]
+  (let [config (config/make-config)
+        sname (vs/getpath (core/client-options-map (client/test-sdk nil (vs/jm "base" api))) "auth.scheme")
+        schemes (let [s (vs/getprop config "schemes")] (if (vs/islist s) (filter vs/ismap (vec s)) []))
+        carried (vs/getprop config "feature")]
+    (boolean (and (some #(and (some? sname) (= sname (vs/getprop % "name")) (= "hmac" (vs/getprop % "kind"))) schemes)
+                  (vs/ismap carried) (some? (vs/getprop carried "hmac"))))))
+
 (defn- origin-opts [api want hosts]
   (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
          "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
                      want (doto (.put "x-want" want)))
-         "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm))))
+         "feature" (cond-> (vs/jm)
+                     hosts (doto (.put "binary" (vs/jm "hosts" (apply vs/jt hosts))))
+                     (signer? api) (doto (.put "hmac" (vs/jm "active" true))))))
 
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
