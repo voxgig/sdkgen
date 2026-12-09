@@ -23,7 +23,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
 
-    runs-on: ubuntu-latest
+    runs-on:
+      group: sdk-ports
+      labels: ubuntu-latest-m
 
     # The npm package lives in ts/ (ts/ is the self-contained package root).
     # Run all shell steps there.
@@ -44,7 +46,9 @@ jobs:
   # The text guard over its full matrix of model variations; `npm test` runs
   # its link check on a few of them.
   textguard:
-    runs-on: ubuntu-latest
+    runs-on:
+      group: sdk-ports
+      labels: ubuntu-latest-m
     defaults:
       run:
         working-directory: ts
@@ -71,7 +75,11 @@ jobs:
           - { os: ubuntu-latest, lanes: '' }
           - { os: windows-latest, lanes: 'rust|csharp' }
           - { os: windows-latest, lanes: 'java|go|ts|js' }
-    runs-on: ${{ matrix.os }}
+    # Linux uses the larger runner; Windows/macOS keep their native images.
+    runs-on: >-
+      ${{ matrix.os == 'ubuntu-latest'
+          && fromJSON('{"group":"sdk-ports","labels":"ubuntu-latest-m"}')
+          || matrix.os }}
     defaults:
       run:
         working-directory: ts
