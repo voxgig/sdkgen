@@ -931,6 +931,10 @@ result utilities, each entity's file, and, where the project has the
 `binary` feature, that feature's files and suites. Its error type gains
 `resume`, a failed download's resume token.
 
+4.65.0 also changes generated test files in seventeen targets: their
+codec, `binary`, transfer and clean suites take the reference's cases and
+words, with its timing margins. No SDK source changes with them.
+
 ### Know which generated files change in 4.65.0
 
 For the bundled targets, the message, and the line the commands add,
