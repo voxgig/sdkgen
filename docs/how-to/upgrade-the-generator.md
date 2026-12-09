@@ -789,7 +789,9 @@ readme: built 7 as written, 2 signatures, 0 not evaluable
 
 A construction the line counts as `not evaluable` is an example that a
 reader cannot run as it stands, so read the line after a change to a
-README.
+README. `make test` shows it for every target but Python, where `pytest`
+keeps what a passing test prints. There, run
+`python -m pytest test/test_readme_examples.py -s`.
 
 Change the block, not the test. Pass the credential, from an environment
 variable if you like: a variable the block reads and the test machine
