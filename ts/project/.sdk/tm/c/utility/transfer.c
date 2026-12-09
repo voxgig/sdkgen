@@ -514,6 +514,7 @@ typedef struct {
   voxgig_value* body;
   voxgig_value* reopen;
   voxgig_value* stream;
+  bool released;
 } Timed;
 
 static PNError* lapse(Timed* t) {
@@ -560,12 +561,19 @@ static voxgig_value* timed_reopen(void* ud, voxgig_value* arg) {
   return vfn(timed_body, t);
 }
 
+// The answer's stream is let go once, whoever asks for it first.
+static voxgig_value* timed_release(Timed* t) {
+  if (t->released) return voxgig_new_undef();
+  t->released = true;
+  return call_vfn(t->stream, v_str("cancel"));
+}
+
 static voxgig_value* timed_stream(void* ud, voxgig_value* arg) {
   Timed* t = (Timed*)ud;
-  if (v_str_eq(arg, "cancel")) return call_vfn(t->stream, arg);
+  if (v_str_eq(arg, "cancel")) return timed_release(t);
   if (NULL != t->expired) return failed_chunk(t->expired);
   voxgig_value* chunk = timed_pull(t, t->stream);
-  if (NULL != t->expired) call_vfn(t->stream, v_str("cancel"));
+  if (NULL != t->expired) timed_release(t);
   return chunk;
 }
 

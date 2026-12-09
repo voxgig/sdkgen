@@ -4585,6 +4585,163 @@ static bool h26_on_error(void) {
   return true;
 }
 
+// Every answer the loop leaves behind is let go once: a cut one before the
+// rest is asked for, a refused continuation as it fails, an aborted one
+// where the signal stopped it.
+#define LET_HEAD 5000
+
+// An answer's stream, each cancel counted; with `stall`, the pull after the
+// first LET_HEAD bytes waits past the idle limit before it answers.
+typedef struct {
+  voxgig_value* inner;
+  int cancels;
+  size_t given;
+  bool stall;
+} LetGo;
+
+static LetGo LET[3];
+static int LET_SEEN[2];
+static int LET_ASKS = 0;
+// 0: a cut body continued twice; 1: the rest refused; 2: aborted; 3: a
+// stall; 4: a body that ends short.
+static int LET_WAY = 0;
+static char LET_WHY[512];
+
+static voxgig_value* let_go_next(void* ud, voxgig_value* arg) {
+  LetGo* g = (LetGo*)ud;
+  if (v_str_eq(arg, "cancel")) {
+    g->cancels++;
+    return call_vfn(g->inner, arg);
+  }
+  if (g->stall && LET_HEAD <= g->given) {
+    g->stall = false;
+    struct timespec ms800 = { 0, 800000000L };
+    nanosleep(&ms800, NULL);
+  }
+  voxgig_value* chunk = call_vfn(g->inner, voxgig_new_undef());
+  if (voxgig_is_string(chunk)) g->given += voxgig_string_len(chunk);
+  return chunk;
+}
+
+static voxgig_value* let_go(voxgig_value* res, int i, bool stall) {
+  memset(&LET[i], 0, sizeof(LET[i]));
+  LET[i].inner = voxgig_retain(getp(res, "stream"));
+  LET[i].stall = stall;
+  setp(res, "stream", vfn(let_go_next, &LET[i]));
+  return res;
+}
+
+// A 200 of the whole file in LET_HEAD pieces, of `len` bytes.
+static voxgig_value* let_first(size_t len) {
+  voxgig_value* h = typed_headers();
+  setp(h, "etag", v_str("\"k1\""));
+  setp(h, "content-length", v_str("20000"));
+  size_t was = BODY_STEP;
+  BODY_STEP = LET_HEAD;
+  voxgig_value* out = answer(200, h, FULL, len);
+  BODY_STEP = was;
+  return out;
+}
+
+static voxgig_value* s_let_go(int call, const char* url, voxgig_value* def) {
+  (void)url; (void)def;
+  if (2 < call) return answer(500, typed_headers(), "", 0);
+  if (0 < call) LET_SEEN[LET_ASKS++] = LET[call - 1].cancels;
+  if (0 == call) {
+    if (LET_WAY < 2) return let_go(cut_at(LET_HEAD, NULL), 0, false);
+    return let_go(let_first(4 == LET_WAY ? LET_HEAD : RSIZE), 0, 3 == LET_WAY);
+  }
+  if (1 == LET_WAY) return let_go(rest_from(LET_HEAD + 1, NULL, 0), 1, false);
+  size_t was = BODY_FAIL_AT;
+  if (0 == LET_WAY && 1 == call) BODY_FAIL_AT = LET_HEAD;
+  voxgig_value* out = rest_from((size_t)call * LET_HEAD, NULL, 0);
+  BODY_FAIL_AT = was;
+  return let_go(out, call, false);
+}
+
+// One way's save into `file`: its error, after the asks are recorded.
+static PNError* let_save(int way, voxgig_value* binopts, voxgig_value* ctrl, const char* file) {
+  LET_WAY = way;
+  LET_ASKS = 0;
+  memset(LET, 0, sizeof(LET));
+  BinaryHandle h = read_handle(scripted(s_let_go, binopts, NULL));
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, ctrl, &err);
+  return err;
+}
+
+static void let_problem(bool good, const char* what) {
+  size_t n = strlen(LET_WHY);
+  if (!good) snprintf(LET_WHY + n, sizeof(LET_WHY) - n, "%s%s", 0 < n ? "; " : "", what);
+}
+
+// The cancels each answer had when the next was asked for, as "[1, 1]".
+static const char* let_seen(char* out, size_t cap) {
+  snprintf(out, cap, "[");
+  for (int i = 0; i < LET_ASKS; i++) {
+    size_t n = strlen(out);
+    snprintf(out + n, cap - n, "%s%d", 0 < i ? ", " : "", LET_SEEN[i]);
+  }
+  size_t n = strlen(out);
+  snprintf(out + n, cap - n, "]");
+  return out;
+}
+
+static bool let_go_once(void) {
+  script_reset();
+  LET_WHY[0] = '\0';
+  char* dir = tmpdir();
+  char file[5][512];
+  for (int i = 0; i < 5; i++) snprintf(file[i], sizeof(file[i]), "%s/r%d.bin", dir, i);
+  char what[160];
+  char seen[64];
+
+  PNError* cut = let_save(0, NULL, NULL, file[0]);
+  bool whole = file_is(file[0], FULL, RSIZE);
+  snprintf(what, sizeof(what), "cut: released before each ask %s", let_seen(seen, sizeof(seen)));
+  let_problem(2 == LET_ASKS && 1 == LET_SEEN[0] && 1 == LET_SEEN[1], what);
+  snprintf(what, sizeof(what), "cut: released %d, %d, %d", LET[0].cancels, LET[1].cancels,
+    LET[2].cancels);
+  let_problem(1 == LET[0].cancels && 1 == LET[1].cancels && 1 == LET[2].cancels, what);
+
+  PNError* refused = let_save(1, NULL, NULL, file[1]);
+  snprintf(what, sizeof(what), "refused: released %d, %d", LET[0].cancels, LET[1].cancels);
+  let_problem(1 == LET[0].cancels && 1 == LET[1].cancels, what);
+
+  CANCEL = 0;
+  PNError* aborted = let_save(2, NULL, cmap(2, "signal", binary_signal(&CANCEL), "progress",
+    vfn(cancel_fn, NULL)), file[2]);
+  snprintf(what, sizeof(what), "aborted: released %d", LET[0].cancels);
+  let_problem(1 == LET[0].cancels, what);
+
+  PNError* stalled = let_save(3, cmap(1, "idle", v_int(200)), NULL, file[3]);
+  bool stalled_whole = file_is(file[3], FULL, RSIZE);
+  snprintf(what, sizeof(what), "stall: at ask %s, released %d, %d", let_seen(seen, sizeof(seen)),
+    LET[0].cancels, LET[1].cancels);
+  let_problem(1 == LET_ASKS && 1 == LET_SEEN[0] && 1 == LET[0].cancels && 1 == LET[1].cancels,
+    what);
+
+  PNError* ended = let_save(4, NULL, NULL, file[4]);
+  bool ended_whole = file_is(file[4], FULL, RSIZE);
+  snprintf(what, sizeof(what), "short: at ask %s, released %d, %d", let_seen(seen, sizeof(seen)),
+    LET[0].cancels, LET[1].cancels);
+  let_problem(1 == LET_ASKS && 1 == LET_SEEN[0] && 1 == LET[0].cancels && 1 == LET[1].cancels,
+    what);
+  rmtree(dir);
+  script_reset();
+
+  EXPECT(NULL == cut, cut->msg);
+  EXPECT(whole, "the file is not the whole");
+  EXPECT_CODE(refused, "binary_truncated");
+  EXPECT_CODE(aborted, "request_aborted");
+  EXPECT(NULL == stalled, stalled->msg);
+  EXPECT(stalled_whole, "the stalled file is not the whole");
+  EXPECT(NULL == ended, ended->msg);
+  EXPECT(ended_whole, "the short file is not the whole");
+  EXPECT('\0' == LET_WHY[0], LET_WHY);
+  return true;
+}
+
 // H38: a body fault touches a transfer and nothing else.
 static voxgig_value* s_json_then_file(int call, const char* url, voxgig_value* def) {
   (void)url; (void)def;
@@ -6476,6 +6633,8 @@ int main(void) {
       h25_swapped);
     hard("H26: a failed save's token is on its error, and a later save of the slot keeps it",
       h26_on_error);
+    hard("every answer the loop leaves is let go once, a broken one before the rest is asked for",
+      let_go_once);
   }
   // A block runs nothing only where this SDK lacks what it drives.
   if (any) printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
