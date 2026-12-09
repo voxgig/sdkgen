@@ -416,25 +416,32 @@
     (.start server)
     server))
 
-(def ^:private SIGNS
-  (delay
-    (let [sdk (client/make-sdk (vs/jm "apikey" SECRET "secret" SECRET "feature" (vs/jm "test" (vs/jm "active" true))))
-          sname (vs/getpath (core/client-options-map sdk) "auth.scheme")
-          schemes (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "schemes")]
-      (boolean (some #(and (some? sname) (= sname (vs/getprop % "name")) (= "hmac" (vs/getprop % "kind")))
-                     (if (vs/islist schemes) (filter vs/ismap (vec schemes)) []))))))
+;; A client on a scheme that signs is refused while the signer is off, so where
+;; the SDK carries the signer these clients switch it on, as a caller would.
+(defn- signer? [api]
+  (let [config (config/make-config)
+        sname (vs/getpath (core/client-options-map (client/test-sdk nil (vs/jm "base" api))) "auth.scheme")
+        schemes (let [s (vs/getprop config "schemes")] (if (vs/islist s) (filter vs/ismap (vec s)) []))
+        carried (vs/getprop config "feature")]
+    (boolean (and (some #(and (some? sname) (= sname (vs/getprop % "name")) (= "hmac" (vs/getprop % "kind"))) schemes)
+                  (vs/ismap carried) (some? (vs/getprop carried "hmac"))))))
 
-;; Under a signing scheme the credential these cases follow is the header
-;; they set, so the scheme is off: a live client of it is refused unsigned,
-;; and a signer would refuse the stream these cases send again.
+(defn- origin-opts [api want hosts]
+  (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
+         "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
+                     want (doto (.put "x-want" want)))
+         "feature" (cond-> (vs/jm)
+                     hosts (doto (.put "binary" (vs/jm "hosts" (apply vs/jt hosts))))
+                     (signer? api) (doto (.put "hmac" (vs/jm "active" true))))))
+
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
-  ([api want hosts]
-   (client/make-sdk (cond-> (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
-                                   "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
-                                               want (doto (.put "x-want" want)))
-                                   "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))
-                      @SIGNS (doto (.put "auth" nil))))))
+  ([api want hosts] (client/make-sdk (origin-opts api want hosts))))
+
+;; A signer that hashes the body cannot read a stream, so a stream goes out on
+;; the scheme keyed pins; nil where the API declares none.
+(defn- stream-sdk [api]
+  (when-let [opts (t/keyed (origin-opts api nil nil))] (client/make-sdk opts)))
 
 ;; The credential where a listener may see it: where this API's own auth puts
 ;; it (a header, a Basic pair, a cookie, the query), or in the header these
@@ -538,16 +545,19 @@
 
       (check "an upload to another origin is refused, whatever its body or direction"
              (fn []
-               (let [ctx (fetch-ctx (origin-sdk apibase))]
-                 (doseq [fd [(transfer-def "PUT" "write" (bytes-of "UP"))
-                             (transfer-def "PUT" "write" (java.io.ByteArrayInputStream. (bytes-of "UP")))
-                             (transfer-def "PUT" "read" (bytes-of "UP"))]]
-                   (reset! (:arrivals net) [])
-                   (let [[_ e] (fetch ctx (str apibase "/up-out") fd)]
-                     (t/is-eq (:code e) "binary_redirect_refused" "refused")
-                     (t/is-true (str/includes? (:msg e) "an upload never follows a redirect to another origin") (:msg e))
-                     (t/is-eq (wheres) ["api"] "arrivals")
-                     (swap! tally update :refused inc))))))
+               (let [ctx (fetch-ctx (origin-sdk apibase))
+                     streamer (some-> (stream-sdk apibase) fetch-ctx)]
+                 (doseq [[via fd] [[ctx (transfer-def "PUT" "write" (bytes-of "UP"))]
+                                   [streamer (transfer-def "PUT" "write" (java.io.ByteArrayInputStream. (bytes-of "UP")))]
+                                   [ctx (transfer-def "PUT" "read" (bytes-of "UP"))]]]
+                   (if (nil? via)
+                     (println (str "binary: origins: a stream upload skipped: " t/UNKEYED))
+                     (do (reset! (:arrivals net) [])
+                         (let [[_ e] (fetch via (str apibase "/up-out") fd)]
+                           (t/is-eq (:code e) "binary_redirect_refused" "refused")
+                           (t/is-true (str/includes? (:msg e) "an upload never follows a redirect to another origin") (:msg e))
+                           (t/is-eq (wheres) ["api"] "arrivals")
+                           (swap! tally update :refused inc))))))))
 
       (check "an upload follows to a host the hosts option names, bare"
              (fn []
@@ -558,24 +568,26 @@
                  (t/is-eq (String. ^bytes (:body (last @(:arrivals net))) "UTF-8") "UP" "the body")
                  (bare))))
 
-      (check "a stream is sent again on a same-origin hop only from its reopen"
-             (fn []
-               (let [ctx (fetch-ctx (origin-sdk apibase))
-                     body #(java.io.ByteArrayInputStream. (bytes-of "stream"))
-                     [_ e] (fetch ctx (str apibase "/up-in") (transfer-def "PUT" "write" (body)))]
-                 (t/is-eq (:code e) "binary_redirect_refused" "refused")
-                 (t/is-true (str/includes? (:msg e) "cannot be sent again") (:msg e))
-                 (t/is-eq (wheres) ["api"] "one arrival")
-                 (reset! (:arrivals net) [])
-                 (let [opened (atom 0)
-                       fd (doto (transfer-def "PUT" "write" (body)) (.put "reopen" (fn [] (swap! opened inc) (body))))
-                       [res _] (fetch ctx (str apibase "/up-in") fd)]
-                   (t/is-eq (vs/getprop res "status") 200 "followed")
-                   (t/is-eq @opened 1 "reopened once")
-                   (t/is-eq (mapv :path @(:arrivals net)) ["/up-in" "/up-landed"] "arrivals")
-                   (t/is-true (every? #(= "stream" (String. ^bytes (:body %) "UTF-8")) @(:arrivals net)) "both carry the body")
-                   (t/is-true (every? #(= (str "Bearer " SECRET) (get-in % [:headers "authorization"])) @(:arrivals net))
-                              "the same origin keeps its credential")))))
+      (if-let [streamer (stream-sdk apibase)]
+        (check "a stream is sent again on a same-origin hop only from its reopen"
+               (fn []
+                 (let [ctx (fetch-ctx streamer)
+                       body #(java.io.ByteArrayInputStream. (bytes-of "stream"))
+                       [_ e] (fetch ctx (str apibase "/up-in") (transfer-def "PUT" "write" (body)))]
+                   (t/is-eq (:code e) "binary_redirect_refused" "refused")
+                   (t/is-true (str/includes? (:msg e) "cannot be sent again") (:msg e))
+                   (t/is-eq (wheres) ["api"] "one arrival")
+                   (reset! (:arrivals net) [])
+                   (let [opened (atom 0)
+                         fd (doto (transfer-def "PUT" "write" (body)) (.put "reopen" (fn [] (swap! opened inc) (body))))
+                         [res _] (fetch ctx (str apibase "/up-in") fd)]
+                     (t/is-eq (vs/getprop res "status") 200 "followed")
+                     (t/is-eq @opened 1 "reopened once")
+                     (t/is-eq (mapv :path @(:arrivals net)) ["/up-in" "/up-landed"] "arrivals")
+                     (t/is-true (every? #(= "stream" (String. ^bytes (:body %) "UTF-8")) @(:arrivals net)) "both carry the body")
+                     (t/is-true (every? #(= (str "Bearer " SECRET) (get-in % [:headers "authorization"])) @(:arrivals net))
+                                "the same origin keeps its credential")))))
+        (println (str "binary: origins: a stream sent again skipped: " t/UNKEYED)))
 
       (check "a download to a host the hosts option does not name is refused"
              (fn []

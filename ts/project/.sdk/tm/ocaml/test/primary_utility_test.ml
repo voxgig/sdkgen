@@ -308,7 +308,7 @@ let () =
      let setup = match R.tostruct (R.getset r ["prepareAuth"; "DEF"; "setup"; "a"]) with
        | Map _ as m -> m | _ -> empty_map () in
      (match Testutil.keyed setup with
-      | None -> r.R.skipped <- ("prepareAuth (" ^ Testutil.unkeyed ^ ")") :: r.R.skipped
+      | None -> R.withhold r "prepareAuth" Testutil.unkeyed (R.getset r ["prepareAuth"; "basic"])
       | Some setup ->
         match auth_credential (getpath_s setup "auth.scheme") with
         | None ->
@@ -318,7 +318,8 @@ let () =
           primary_ctx_with ~prep:(auth_retarget cred) (Sdk_client.test_with Noval setup) "prepareAuth"
             (fun c -> ignore (prepare_auth_util c);
               match c.c_spec with Some s -> spec_to_value s | None -> Noval))
-   | _ -> r.R.skipped <- "prepareAuth (this SDK's config declares no auth, so it places no credential)" :: r.R.skipped);
+   | _ -> R.withhold r "prepareAuth" "this SDK's config declares no auth, so it places no credential"
+            (R.getset r ["prepareAuth"; "basic"]));
   primary_ctx "prepareBody" (fun c -> prepare_body_util c);
   primary_ctx "prepareHeaders" (fun c -> prepare_headers_util c);
   primary_ctx "prepareMethod"
@@ -337,7 +338,7 @@ let () =
    * one for a codec this SDK was generated without. *)
   let runcodec name kind (present : bool) f =
     if not present then
-      r.R.skipped <- (name ^ "." ^ kind ^ " (this SDK was generated without that codec)") :: r.R.skipped
+      R.withhold r (name ^ "." ^ kind) "this SDK was generated without that codec" (R.getset r [name; kind])
     else
       R.runset_args r (name ^ "." ^ kind) (R.getset r [name; kind])
         (fun args ->
