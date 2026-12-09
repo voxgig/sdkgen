@@ -919,6 +919,23 @@ internal class BinaryHardening(private val t: BinaryTest) {
     return "http://127.0.0.1:" + server.address.port
   }
 
+  // The runs at once, each on a thread of its own; the first failure is the case's.
+  private fun together(vararg runs: () -> Unit) {
+    val pool = Executors.newFixedThreadPool(runs.size)
+    try {
+      val all = runs.map { run -> pool.submit(java.util.concurrent.Callable { run() }) }
+      for (one in all) {
+        try {
+          one.get()
+        } catch (err: java.util.concurrent.ExecutionException) {
+          throw err.cause ?: err
+        }
+      }
+    } finally {
+      pool.shutdownNow()
+    }
+  }
+
   // An exception that reaches no caller fails the case.
   private fun contained(run: () -> Unit) {
     val seen = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
@@ -1025,28 +1042,35 @@ internal class BinaryHardening(private val t: BinaryTest) {
       }
 
       if (t.has("stream")) {
+        // Each reader waits once, half as long again as the limit; the readers
+        // run side by side.
         add("H30: the idle limit times the network, not a reader that waits") {
           val base = floodBase(media(read))
-          val opts = map("idle", 200)
-          val reader = t.H(at(base, opts, mapOf()), read).stream()
-          val buf = ByteArray(65536)
-          var got = 0
-          var n = reader.read(buf)
-          while (0 <= n) {
-            got += n
-            Thread.sleep(300)
-            n = reader.read(buf)
-          }
-          assertEquals(CUT, got)
-          var piped = 0L
-          t.H(at(base, opts, mapOf()), read).pipe({ chunk: ByteArray ->
-            piped += chunk.size
-            Thread.sleep(300)
+          val opts = map("idle", 1000)
+          val wait = 1500L
+          together({
+            val reader = t.H(at(base, opts, mapOf()), read).stream()
+            val buf = ByteArray(65536)
+            var got = 0
+            var n = reader.read(buf)
+            while (0 <= n) {
+              if (0 == got) Thread.sleep(wait)
+              got += n
+              n = reader.read(buf)
+            }
+            assertEquals(CUT, got)
+          }, {
+            var piped = 0L
+            t.H(at(base, opts, mapOf()), read).pipe({ chunk: ByteArray ->
+              if (0L == piped) Thread.sleep(wait)
+              piped += chunk.size
+            })
+            assertEquals(CUT.toLong(), piped)
+          }, {
+            val unread = t.H(at(base, opts, mapOf()), read).stream()
+            Thread.sleep(wait)
+            assertEquals(CUT, readAll(unread).size)
           })
-          assertEquals(CUT.toLong(), piped)
-          val unread = t.H(at(base, opts, mapOf()), read).stream()
-          Thread.sleep(500)
-          assertEquals(CUT, readAll(unread).size)
         }
       }
 

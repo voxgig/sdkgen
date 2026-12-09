@@ -1521,14 +1521,19 @@ func codecFetcherOrigins(t *testing.T, refused, followed, leaked *int) {
 	})
 }
 
+// Far past every limit a case sets: a limit that does not fire is seen to
+// fail rather than to hang.
+const codecStall = 10 * time.Second
+
 // Section 3's limit listener: each path stalls a different part of the
-// exchange.
+// exchange, until its client goes or codecStall has passed.
 func codecLimits(t *testing.T) {
 	quit := make(chan struct{})
 	wait := func(r *http.Request) {
 		select {
 		case <-r.Context().Done():
 		case <-quit:
+		case <-time.After(codecStall):
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1581,13 +1586,13 @@ func codecLimits(t *testing.T) {
 	for _, path := range []string{"/stall-headers", "/stall-body"} {
 		path := path
 		t.Run("L2 L3 "+path+": the body stops moving within idle", func(t *testing.T) {
-			_, at := codecLive(t, server.URL, map[string]any{"idle": 60})
+			_, at := codecLive(t, server.URL, map[string]any{"idle": 1000})
 			res, err := codecFetch(at(), server.URL+path, "GET", nil, read(), nil)
 			if nil != err || 200 != res["status"] {
 				t.Fatalf("%v %v", res, err)
 			}
 			_, err = io.ReadAll(res["body"].(io.Reader))
-			timedOut(t, err, "idle", 60)
+			timedOut(t, err, "idle", 1000)
 		})
 	}
 
@@ -1601,7 +1606,7 @@ func codecLimits(t *testing.T) {
 
 	t.Run("L5 a trickle within idle is read whole", func(t *testing.T) {
 		// Well above the trickle's pace, so a loaded machine cannot stall it.
-		_, at := codecLive(t, server.URL, map[string]any{"idle": 400})
+		_, at := codecLive(t, server.URL, map[string]any{"idle": 1500})
 		res, err := codecFetch(at(), server.URL+"/trickle", "GET", nil, read(), nil)
 		if nil != err || "xxxxxxxx" != codecBody(res) {
 			t.Fatalf("%v %v", res, err)

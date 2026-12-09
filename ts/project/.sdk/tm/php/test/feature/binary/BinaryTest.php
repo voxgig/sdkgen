@@ -186,6 +186,8 @@ class BinaryTest extends TestCase
 
     public static function tearDownAfterClass(): void
     {
+        // The progress line PHPUnit is writing has no newline yet.
+        fwrite(STDOUT, "\n");
         if (self::noSlot() && [] === self::sessions()) {
             fwrite(STDOUT, 'binary: skipped, ' . self::NOSLOT . "\n");
             foreach (['binary: ran', 'binary: store ran', 'binary: resume ran', 'binary: session ran',
@@ -242,6 +244,13 @@ class BinaryTest extends TestCase
         $names = array_keys($sdk->_binary->plugins);
         sort($names);
         return $names;
+    }
+
+    // PHPUnit's progress dots share stdout, so a line printed during a case
+    // starts a line of its own.
+    private static function say(string $line): void
+    {
+        fwrite(STDOUT, "\n" . $line . "\n");
     }
 
     private static function has(string $plugin): bool
@@ -2106,7 +2115,7 @@ class BinaryTest extends TestCase
                     $this->assertSame($before, file_get_contents($victim));
                     unlink($k['part']);
                 } else {
-                    fwrite(STDOUT, "binary: hardening: no symbolic link on this platform; the link half is not run\n");
+                    self::say("binary: hardening: no symbolic link on this platform; the link half is not run");
                 }
                 rename($k['part'] . '.away', $k['part']);
 
@@ -2135,7 +2144,7 @@ class BinaryTest extends TestCase
                 $victim = self::tmpdir() . '/victim.bin';
                 file_put_contents($victim, 'VICTIM');
                 if (!@symlink($victim, $victim . '.probe')) {
-                    fwrite(STDOUT, "binary: hardening: no symbolic link on this platform; the swap is not run\n");
+                    self::say("binary: hardening: no symbolic link on this platform; the swap is not run");
                     $this->assertTrue(true);
                     return;
                 }
@@ -2491,7 +2500,7 @@ class BinaryTest extends TestCase
                         ->save($fifo, ['overwrite' => true]))->sdk_code);
                     $this->assertCount(0, $calls);
                 } else {
-                    fwrite(STDOUT, "binary: hardening: no FIFO on this platform; the destination half is not run\n");
+                    self::say("binary: hardening: no FIFO on this platform; the destination half is not run");
                 }
                 if (file_exists('/dev/zero')) {
                     $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
@@ -2641,7 +2650,7 @@ class BinaryTest extends TestCase
                     $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($fifo))->sdk_code);
                     $this->assertLessThan(5, microtime(true) - $began, 'the open blocked');
                 } else {
-                    fwrite(STDOUT, "binary: hardening: no FIFO on this platform; the FIFO half is not run\n");
+                    self::say("binary: hardening: no FIFO on this platform; the FIFO half is not run");
                 }
                 return;
             case 'stream size':
@@ -2790,23 +2799,29 @@ class BinaryTest extends TestCase
                 $this->assertSame(substr($file, 0, 70), self::h(self::via($whole), $read)->bytes(['range' => ['last' => 100]]));
                 return;
             case 'H30 idle':
-                // The reader waits far longer than the idle limit; the network,
-                // which sent the whole body at once, never does.
-                $opts = ['idle' => 200];
+                // Each reader waits once, half as long again as the idle limit;
+                // the network, which sent the whole body at once, never does.
+                // The three run one after another: the test has one thread.
+                $opts = ['idle' => 1000];
+                $wait = 1500000;
                 $got = 0;
                 foreach (self::h($client(self::listener('flood'), $opts), $read)->stream() as $chunk) {
+                    if (0 === $got) {
+                        usleep($wait);
+                    }
                     $got += strlen($chunk);
-                    usleep(300000);
                 }
                 $this->assertSame(self::CUT, $got);
                 $piped = 0;
-                self::h($client(self::listener('flood'), $opts), $read)->pipe(function (string $chunk) use (&$piped): void {
+                self::h($client(self::listener('flood'), $opts), $read)->pipe(function (string $chunk) use (&$piped, $wait): void {
+                    if (0 === $piped) {
+                        usleep($wait);
+                    }
                     $piped += strlen($chunk);
-                    usleep(300000);
                 });
                 $this->assertSame(self::CUT, $piped);
                 $unread = self::h($client(self::listener('flood'), $opts), $read)->stream();
-                usleep(500000);
+                usleep($wait);
                 $late = 0;
                 foreach ($unread as $chunk) {
                     $late += strlen($chunk);

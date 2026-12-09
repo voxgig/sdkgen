@@ -49,6 +49,12 @@ class ProjectNameBinaryTest < Minitest::Test
     puts at + "ran 0 case(s), 0 failed"
   end
 
+  # Minitest's progress dots share stdout, so a line printed during a case
+  # starts a line of its own.
+  def self.say(line)
+    puts "\n" + line
+  end
+
   READ = "this SDK declares no binary slot to read"
   ANY = "this SDK declares no binary slot, only upload sessions"
 
@@ -1756,7 +1762,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         File.mkfifo(fifo)
         true
       rescue NotImplementedError, SystemCallError
-        puts "binary: hardening: no FIFO on this platform; the destination half is not run"
+        T.say "binary: hardening: no FIFO on this platform; the destination half is not run"
         false
       end
       if made
@@ -1926,7 +1932,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
           File.mkfifo(src)
           true
         rescue NotImplementedError, SystemCallError
-          puts "binary: hardening: no FIFO on this platform; the FIFO half is not run"
+          T.say "binary: hardening: no FIFO on this platform; the FIFO half is not run"
           false
         end
         if made
@@ -2281,7 +2287,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         e
       end
       if held
-        puts "binary: hardening: a partial held open cannot be renamed on this platform; the swap half is not run"
+        T.say "binary: hardening: a partial held open cannot be renamed on this platform; the swap half is not run"
         t.assert_nil err
         t.assert_equal FULL, File.binread(k["file"])
       else
@@ -2510,21 +2516,34 @@ class ProjectNameBinaryTransportTest < Minitest::Test
 
     if T.has?("stream")
       add("H30: the idle limit times the network, not a reader that waits") do |t|
-        opts = { "idle" => 200 }
-        got = 0
-        H.handle(client(FLOOD.base, opts), READ).stream.each do |chunk|
-          got += chunk.bytesize
-          sleep 0.3
+        # Each reader waits once, half as long again as the limit; the three
+        # run side by side.
+        opts = { "idle" => 1000 }
+        wait = 1.5
+        streamed = Thread.new do
+          got = 0
+          H.handle(client(FLOOD.base, opts), READ).stream.each do |chunk|
+            sleep wait if got.zero?
+            got += chunk.bytesize
+          end
+          got
         end
-        t.assert_equal CUT, got
-        piped = [0]
-        H.handle(client(FLOOD.base, opts), READ).pipe(slow(0.3, piped))
-        t.assert_equal CUT, piped[0]
-        unread = H.handle(client(FLOOD.base, opts), READ).stream
-        sleep 0.5
-        late = 0
-        unread.each { |chunk| late += chunk.bytesize }
-        t.assert_equal CUT, late
+        piped = Thread.new do
+          took = 0
+          H.handle(client(FLOOD.base, opts), READ).pipe(lambda do |chunk|
+            sleep wait if took.zero?
+            took += chunk.bytesize
+          end)
+          took
+        end
+        unread = Thread.new do
+          stream = H.handle(client(FLOOD.base, opts), READ).stream
+          sleep wait
+          late = 0
+          stream.each { |chunk| late += chunk.bytesize }
+          late
+        end
+        t.assert_equal [CUT, CUT, CUT], [streamed, piped, unread].map(&:value)
       end
     end
 

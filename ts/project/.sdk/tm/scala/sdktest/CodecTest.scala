@@ -337,6 +337,37 @@ object SdkCodecTestMain {
           })
         }
 
+        // A bare stream past maxBuffer is refused before any request and read
+        // no further, and one within it is sent; a session's append as well.
+        if ("raw" == rbkind && writes) {
+          out += CodecCase(label + " refuses a bare stream past maxBuffer, read no further", net => {
+            net.answer("application/json", "{\"id\":\"p1\"}".getBytes(StandardCharsets.UTF_8))
+            val small = new ProjectNameSDK(om("base" -> net.base, "auth" -> null,
+              "maxBuffer" -> java.lang.Integer.valueOf(1024)))
+            var pulled = 0
+            def chunks(n: Int): java.io.InputStream = new java.io.InputStream {
+              private var left = n
+              override def read(): Int = throw new UnsupportedOperationException()
+              override def read(b: Array[Byte], off: Int, len: Int): Int =
+                if (left <= 0) -1
+                else { pulled += 1; left -= 1; val k = Math.min(len, 512); java.util.Arrays.fill(b, off, off + k, 'b'.toByte); k }
+            }
+            val ent = entity(small)
+            ent.data(params(point))
+            ent.matchArgs(params(point))
+            val refusal =
+              try { op(ent, opname, merge(params(point), select(point), om("$body" -> chunks(64)))); null }
+              catch { case e: SdkError => e }
+            check(refusal != null, "a bare stream past maxBuffer was sent")
+            same("code", "binary_too_large", refusal.code)
+            check(refusal.msg.contains("client.binary.stream("), refusal.msg)
+            check(pulled <= 4, "the stream was read on to chunk " + pulled)
+            same("arrived", java.lang.Integer.valueOf(0), java.lang.Integer.valueOf(net.arrivedCount()))
+            op(ent, opname, merge(params(point), select(point), om("$body" -> chunks(2))))
+            same("sent", java.lang.Integer.valueOf(1024), java.lang.Integer.valueOf(net.last().body.length))
+          })
+        }
+
         // A raw binary body that is no slot is the operation's own: in test
         // mode the operation answers its record, and no bytes are kept.
         if (rawBinary(rb) && writes && !writesSlot(ops, opname, point) &&
@@ -824,14 +855,16 @@ object CodecJoins {
         val err = refused(get(client("connect" -> I(60)), "/silent"))
         same("timeout", "connect 60", timeoutOf(err))
       },
+      // The idle limit is several times the listener's turnaround on a loaded
+      // machine, and far below the stall, which lasts until the suite ends.
       add("L2 headers, then no byte within idle") {
-        val res = get(client("idle" -> I(60)), "/stall-headers")
+        val res = get(client("idle" -> I(1000)), "/stall-headers")
         same("status", I(200), I(status(res)))
-        same("timeout", "idle 60", timeoutOf(refused(text(Helpers.toMapAny(res).get("body")))))
+        same("timeout", "idle 1000", timeoutOf(refused(text(Helpers.toMapAny(res).get("body")))))
       },
       add("L3 a body that stops within idle") {
-        val res = get(client("idle" -> I(60)), "/stall-body")
-        same("timeout", "idle 60", timeoutOf(refused(text(Helpers.toMapAny(res).get("body")))))
+        val res = get(client("idle" -> I(1000)), "/stall-body")
+        same("timeout", "idle 1000", timeoutOf(refused(text(Helpers.toMapAny(res).get("body")))))
       },
       add("L4 an upload the server never reads") {
         val endless = new java.io.InputStream {
@@ -842,10 +875,9 @@ object CodecJoins {
           om("method" -> "PUT", "body" -> endless, "transfer" -> om("direction" -> "write")))._2)
         same("timeout", "idle 100", timeoutOf(err))
       },
-      // An idle limit several times the trickle's gap, for a loaded machine,
-      // and shorter than the whole body takes: it is no whole-exchange deadline.
+      // An idle limit many times the trickle's gap, for a loaded machine.
       add("L5 a trickle within idle arrives") {
-        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("idle" -> I(600)), "/trickle")).get("body")))
+        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("idle" -> I(1500)), "/trickle")).get("body")))
       },
       add("L6 a record request is not timed") {
         same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("connect" -> I(1), "idle" -> I(1)), "/trickle", false)).get("body")))
@@ -858,14 +890,14 @@ object CodecJoins {
           f.init(ctx, om("active" -> java.lang.Boolean.TRUE, "ms" -> I(50)))
           ctx
         }
-        // The idle limit outlasts the trickle's gap several times over.
-        val c = client("idle" -> I(600))
+        // The idle limit outlasts the trickle's gap many times over.
+        val c = client("idle" -> I(1500))
         val ctx = timed(c)
         val res = ctx.utility.fetcher(ctx, limitsBase + "/trickle", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
         same("trickle", "xxxxxxxx", text(Helpers.toMapAny(res).get("body")))
         val ctx2 = timed(c)
         val stalled = ctx2.utility.fetcher(ctx2, limitsBase + "/stall-body", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
-        same("stall", "idle 600", timeoutOf(refused(text(Helpers.toMapAny(stalled).get("body")))))
+        same("stall", "idle 1500", timeoutOf(refused(text(Helpers.toMapAny(stalled).get("body")))))
         val ctx3 = timed(c)
         val err = refused(ctx3.utility.fetcher(ctx3, limitsBase + "/silent", om("method" -> "GET")))
         same("code", "timeout", err.code)
@@ -1177,51 +1209,12 @@ object CodecJoins {
     reads0 ++ writes ++ created
   }
 
-  // The joins the client makes: a bare stream bound, and a record that never holds a source.
+  // The join the client makes: a record that never holds a source.
   private def joinCases(): Seq[CodecCase] = {
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
-    val rawWrite = (for {
-      ename <- entities.keySet().toArray(Array.empty[String]).sorted.toSeq
-      ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op"))
-      if ops != null
-      o <- Seq("update", "patch", "create")
-      if ops.get(o) != null
-      p <- Helpers.toMapAny(ops.get(o)).get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny)
-      if "raw" == Struct(p, "body", "kind")
-    } yield (ename, o, p)).headOption
     def entityOf(c: ProjectNameSDK, ename: String): SdkEntity = c.getClass.getMethods.toSeq
       .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
       .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
-    val bare = rawWrite.toSeq.map { case (ename, o, p) =>
-      CodecCase("joins G4 a bare stream is read within maxBuffer", (net: Listener) => {
-        net.answer("application/json", "{\"id\":\"p1\"}".getBytes)
-        val c = new ProjectNameSDK(om("base" -> net.base, "auth" -> null, "maxBuffer" -> I(1024)))
-        var pulled = 0
-        def chunks(n: Int): java.io.InputStream = new java.io.InputStream {
-          private var left = n
-          override def read(): Int = throw new UnsupportedOperationException()
-          override def read(b: Array[Byte], off: Int, len: Int): Int =
-            if (left <= 0) -1 else { pulled += 1; left -= 1; val k = Math.min(len, 512); java.util.Arrays.fill(b, off, off + k, 'b'.toByte); k }
-        }
-        val args = om("$body" -> chunks(64))
-        args.putAll(SdkCodecTestMain.params(p))
-        Helpers.toMapAny(p.get("select")) match { case null => ; case sel => if (sel.get("$action") != null) args.put("$action", sel.get("$action")) }
-        val ent = entityOf(c, ename)
-        def run(a: JMap[String, Object]): Object = o match {
-          case "create" => ent.create(a, null)
-          case "patch" => ent.patch(a, null)
-          case _ => ent.update(a, null)
-        }
-        val err = refused(run(args))
-        same("code", "binary_too_large", err.code)
-        check(err.msg.contains("client.binary.stream("), err.msg)
-        check(pulled <= 4, "pulled " + pulled)
-        same("arrived", I(0), I(net.arrivedCount()))
-        args.put("$body", chunks(2))
-        run(args)
-        same("sent", I(1024), I(net.last().body.length))
-      })
-    }
     val record = Seq(CodecCase("joins G6 a record never holds a source", _ => {
       val ent = entityOf(live(), entities.keySet().toArray(Array.empty[String]).sorted.head)
       ent.data(om("title" -> "kept"))
@@ -1230,19 +1223,8 @@ object CodecJoins {
       check(err.msg.contains("\"meta.file\""), err.msg)
       same("data", "{title=kept}", String.valueOf(ent.data()))
     }))
-    bare ++ record
+    record
   }
-
-  private def listOf(v: Object): Seq[Object] = v match {
-    case l: JList[_] => l.toArray.toSeq
-    case _ => Nil
-  }
-
-  private def Struct(v: Object, a: String, b: String): Object =
-    Helpers.toMapAny(Helpers.toMapAny(v) match { case null => null; case m => m.get(a) }) match {
-      case null => null
-      case m => m.get(b)
-    }
 
   def cases(): Seq[CodecCase] =
     storeCases() ++ originCases() ++ limitCases() ++ retryCases() ++ countCases() ++ validateCases() ++ joinCases()

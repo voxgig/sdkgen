@@ -773,6 +773,10 @@ static bool has(const char* plugin) {
   return binary_has_plugin(probe, plugin);
 }
 
+static bool featured(const char* name) {
+  return voxgig_is_map(getp(getp(make_config(), "feature"), name));
+}
+
 // A transport that answers the listener's headers with one byte fewer than
 // they declare, as the transport contract's `stream`.
 typedef struct {
@@ -3007,11 +3011,6 @@ static voxgig_value* audited(void* ud, voxgig_value* record) {
 }
 
 static bool a6_record(void) {
-  voxgig_value* features = getp(make_config(), "feature");
-  if (!has("stream") || !voxgig_is_map(getp(features, "metrics")) ||
-      !voxgig_is_map(getp(features, "audit"))) {
-    return true;
-  }
   ProjectNameSDK* sdk = scripted(plain_file, NULL, cmap(1, "feature", cmap(3,
     "binary", cmap(1, "active", v_bool(true)), "metrics", cmap(1, "active", v_bool(true)),
     "audit", cmap(2, "active", v_bool(true), "sink", vfn(audited, NULL)))));
@@ -3380,22 +3379,22 @@ static bool h23_cut_save(void) {
   return true;
 }
 
+// Half as long again as H30's idle limit.
+static const struct timespec H30_WAIT = { 1, 500000000 };
+
 static int wait_sink(void* user, const uint8_t* chunk, size_t len) {
   (void)chunk;
+  if (0 == *(int*)user) nanosleep(&H30_WAIT, NULL);
   *(int*)user += (int)len;
-  struct timespec ms300 = { 0, 300000000 };
-  nanosleep(&ms300, NULL);
   return 0;
 }
 
-// The listener sends its whole body at once; the reader takes its time.
+// The listener sends its whole body at once; each reader waits once.
 static bool h30_idle_reader(void) {
   if (!has("stream")) return true;
-  struct timespec ms300 = { 0, 300000000 };
-  struct timespec ms500 = { 0, 500000000 };
   for (int way = 0; way < 3; way++) {
     start("burst", NULL);
-    ProjectNameSDK* sdk = client(cmap(1, "idle", v_num(200)), NULL);
+    ProjectNameSDK* sdk = client(cmap(1, "idle", v_num(1000)), NULL);
     BinaryHandle h = read_handle(sdk);
     PNError* err = NULL;
     int n = 0;
@@ -3403,12 +3402,12 @@ static bool h30_idle_reader(void) {
       binary_handle_pipe(&h, wait_sink, &n, NULL, NULL, &err);
     } else {
       BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
-      if (2 == way) nanosleep(&ms500, NULL);
+      if (2 == way) nanosleep(&H30_WAIT, NULL);
       uint8_t buf[65536];
       for (size_t got; NULL != rs && NULL == err && 0 < (got = binary_read_stream_read(rs, buf,
            sizeof(buf), &err));) {
+        if (0 == way && 0 == n) nanosleep(&H30_WAIT, NULL);
         n += (int)got;
-        if (0 == way) nanosleep(&ms300, NULL);
       }
       binary_read_stream_free(rs);
     }
@@ -4601,10 +4600,6 @@ static voxgig_value* s_json_then_file(int call, const char* url, voxgig_value* d
 }
 
 static bool h38_faults(void) {
-  Feature* probe = make_feature("netsim");
-  if (0 != strcmp(probe->vt->name(probe), "netsim")) {
-    return true;
-  }
   voxgig_value* netsim = cmap(2, "active", v_bool(true), "body", cmap(2,
     "cut", cmap(1, "after", v_int(10)), "corrupt", cmap(1, "at", v_int(2))));
   ProjectNameSDK* sdk = scripted(s_json_then_file, NULL, cmap(1, "feature", cmap(2,
@@ -6427,7 +6422,9 @@ int main(void) {
       hard("H42: a stream() that was never read is let go by cancel()", h42_unread);
       hard("H19: a slow reader holds the download back", h19_slow_reader);
       hard("A6: a stream() that fails while it is read is the SDK's error, with its prefix", a6_prefix);
-      hard("A6: a stream() is recorded as handed over, with no byte count", a6_record);
+      if (featured("metrics") && featured("audit")) {
+        hard("A6: a stream() is recorded as handed over, with no byte count", a6_record);
+      }
     }
     hard("H20: a supplied fetch is asked not to follow, and its own redirect is refused", h20_supplied);
     hard("H22: a progress callback that fails never changes a read; its last report sees info()", h22_read);
@@ -6495,7 +6492,9 @@ int main(void) {
       wire("H23: a body closed early is asked again from where it stopped, and completes",
         h23_cut_resumed);
     }
-    wire("H38: a simulated body fault touches a transfer and nothing else", h38_faults);
+    if (featured("netsim")) {
+      wire("H38: a simulated body fault touches a transfer and nothing else", h38_faults);
+    }
     wire("H28: a suffix range is answered whole, or refused", h28_suffix);
   }
   if (NULL != PART0) {
@@ -6556,7 +6555,7 @@ int main(void) {
   else lacking("", ONLY_SESSIONS);
   CHECK(0 < RAN || !any, "this SDK has a binary slot to drive");
   CHECK(0 == FAILED, "every case passes");
-  TEST_SUMMARY("binary");
+  TEST_SUMMARY("binary_test");
 }
 
 #endif

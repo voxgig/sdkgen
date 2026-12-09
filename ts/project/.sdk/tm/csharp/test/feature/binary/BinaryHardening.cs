@@ -723,19 +723,20 @@ public partial class BinaryTest
                 Check(Equals(Has("digest"), DigestOf(h)?["verified"]), Text(h.Info()));
             });
 
-            Add("A11: an unknown slot is refused by Info(), never answered empty", () =>
+            // Only an entity with named slots takes a slot name.
+            var named = reads.FirstOrDefault(r => "" != r.Name);
+            if (named != null)
             {
-                var named = reads.FirstOrDefault(r => "" != r.Name);
-                if (named == null)
+                Add("A11: an unknown slot is refused by Info(), never answered empty", () =>
                 {
-                    return;
-                }
-                foreach (var name in new[] { "toString", "__proto__", "nope" })
-                {
-                    var (_, h) = HandleOf(Via(new Script((_, _, _) => Answer(200, T(), file))), named with { Name = name });
-                    RefusedAs("binary_slot_unknown", () => h.Info());
-                }
-            });
+                    foreach (var name in new[] { "toString", "__proto__", "nope" })
+                    {
+                        var (_, h) = HandleOf(Via(new Script((_, _, _) => Answer(200, T(), file))),
+                            named with { Name = name });
+                        RefusedAs("binary_slot_unknown", () => h.Info());
+                    }
+                });
+            }
 
             Add("A11: an unread body is closed, a 304 and a refusal alike", () =>
             {
@@ -784,12 +785,7 @@ public partial class BinaryTest
                         ("metrics", Map(("active", true), ("sink", (Action<Dictionary<string, object?>>)counters.Add))),
                         ("audit", Map(("active", true), ("sink", (Action<Dictionary<string, object?>>)entries.Add))))), read);
                     h.Stream().CopyTo(Stream.Null);
-                    if (0 == counters.Count || 0 == entries.Count)
-                    {
-                        Console.WriteLine("binary: hardening: this client installs no metrics or audit; " +
-                            "the record case is not run");
-                        return;
-                    }
+                    Check(0 < counters.Count && 0 < entries.Count, "the stream() was not recorded");
                     var total = counters[^1]["total"] as Dictionary<string, object?>;
                     Check(total != null && !total.ContainsKey("bytes"), Text(counters[^1]));
                     Check(Equals(true, entries[^1].GetValueOrDefault("streamed")) && !entries[^1].ContainsKey("bytes"),
@@ -1696,8 +1692,6 @@ public partial class BinaryTest
                 Check(h2.Bytes(Map(("range", Map(("last", 100))))).SequenceEqual(file[..70]), "the whole shorter file");
             });
 
-            // The idle limit must not fire while a reader waits: each wait
-            // here is longer than the limit, which the network never nears.
             Add("H30: the idle limit times the network, not a reader that waits", () =>
             {
                 var body = new byte[200000];
@@ -1705,45 +1699,66 @@ public partial class BinaryTest
                 var opts = Map(("idle", 1000));
                 if (Has("stream"))
                 {
-                    var (_, h) = HandleOf(Live(whole.Base, opts), read);
-                    using var reader = h.Stream();
-                    var buf = new byte[65536];
-                    long got = 0;
-                    for (var i = 0; ; i++)
+                    // Each reader waits once, half as long again as the limit;
+                    // the three run side by side.
+                    const int wait = 1500;
+                    var hs = Enumerable.Range(0, 3).Select(_ => HandleOf(Live(whole.Base, opts), read).H).ToArray();
+                    void Streamed()
                     {
-                        var n = reader.Read(buf, 0, buf.Length);
-                        if (0 == n)
+                        using var reader = hs[0].Stream();
+                        var buf = new byte[65536];
+                        long got = 0;
+                        while (true)
                         {
-                            break;
+                            var n = reader.Read(buf, 0, buf.Length);
+                            if (0 == n)
+                            {
+                                break;
+                            }
+                            if (0 == got)
+                            {
+                                Thread.Sleep(wait);
+                            }
+                            got += n;
                         }
-                        got += n;
-                        if (i < 2)
-                        {
-                            Thread.Sleep(1500);
-                        }
+                        Check(body.Length == got, "stream took " + got);
                     }
-                    Check(body.Length == got, "stream took " + got);
-
-                    var (_, hp) = HandleOf(Live(whole.Base, opts), read);
-                    long piped = 0;
-                    var first = true;
-                    hp.Pipe((Action<byte[]>)(chunk =>
+                    void Piped()
                     {
-                        piped += chunk.Length;
-                        if (first)
+                        long took = 0;
+                        hs[1].Pipe((Action<byte[]>)(chunk =>
                         {
-                            first = false;
-                            Thread.Sleep(1500);
-                        }
-                    }));
-                    Check(body.Length == piped, "pipe took " + piped);
-
-                    var (_, hu) = HandleOf(Live(whole.Base, opts), read);
-                    using var unread = hu.Stream();
-                    Thread.Sleep(1500);
-                    using var all = new MemoryStream();
-                    unread.CopyTo(all);
-                    Check(body.Length == all.Length, "unread stream took " + all.Length);
+                            if (0 == took)
+                            {
+                                Thread.Sleep(wait);
+                            }
+                            took += chunk.Length;
+                        }));
+                        Check(body.Length == took, "pipe took " + took);
+                    }
+                    void Unread()
+                    {
+                        using var reader = hs[2].Stream();
+                        Thread.Sleep(wait);
+                        using var all = new MemoryStream();
+                        reader.CopyTo(all);
+                        Check(body.Length == all.Length, "unread stream took " + all.Length);
+                    }
+                    var runs = new Action[] { Streamed, Piped, Unread }
+                        .Select(run => Task.Factory.StartNew(run, CancellationToken.None,
+                            TaskCreationOptions.LongRunning, TaskScheduler.Default))
+                        .ToArray();
+                    try
+                    {
+                        Task.WaitAll(runs);
+                    }
+                    catch (AggregateException)
+                    {
+                    }
+                    foreach (var run in runs)
+                    {
+                        run.GetAwaiter().GetResult();
+                    }
                 }
                 else
                 {

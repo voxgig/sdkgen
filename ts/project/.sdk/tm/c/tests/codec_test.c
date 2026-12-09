@@ -1205,9 +1205,10 @@ int main(void) {
         }
         bool slot = is_slot(probe, op, point);
         // On a session entity a raw write that is no slot is the session's
-        // append, its driver's.
-        if (writes && 0 == strcmp(rbk, "raw") && (!session || slot)) {
-          raw_send_case(ename, op, point, label);
+        // append, its driver's, but a bare stream sent through its operation
+        // is refused past maxBuffer as any raw body is.
+        if (writes && 0 == strcmp(rbk, "raw")) {
+          if (!session || slot) raw_send_case(ename, op, point, label);
           bare_stream_case(ename, op, point, label);
         }
         if (0 == strcmp(op, "load") && (!session || slot) &&
@@ -1276,7 +1277,7 @@ int main(void) {
   printf("codec: ran %d case(s), %d failed\n", RAN, FAILED);
   CHECK(0 < RAN, "this SDK has a point to drive");
   CHECK(0 == FAILED, "every case passes");
-  TEST_SUMMARY("codec");
+  TEST_SUMMARY("codec_test");
 }
 
 #endif

@@ -774,9 +774,6 @@ public class CleanTest {
   // Nothing usable is a visible skip; the lane then misses the swept line.
   static Op usableOrSkip() {
     Op op = usableOp();
-    if (op == null) {
-      System.out.println("clean: skipped: " + NO_OP);
-    }
     assumeTrue(op != null, NO_OP);
     return op;
   }
@@ -839,9 +836,6 @@ public class CleanTest {
   // No such operation is a visible skip, which prints no content line.
   static Op binaryOrSkip() {
     Op op = binaryOp();
-    if (op == null) {
-      System.out.println("clean: skipped: " + NO_BINARY_OP);
-    }
     assumeTrue(op != null, NO_BINARY_OP);
     return op;
   }

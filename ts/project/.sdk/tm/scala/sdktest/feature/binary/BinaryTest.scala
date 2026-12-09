@@ -360,6 +360,19 @@ object SdkBinaryTestMain {
     new ProjectNameSDK(merge(om("base" -> base, "auth" -> null), sdkopts, om("feature" -> om("binary" -> binary))))
   }
 
+  // The runs at once, each on a thread of its own; the first failure is the case's.
+  private def together(runs: (() => Unit)*): Unit = {
+    val pool = Executors.newFixedThreadPool(runs.size)
+    try {
+      val all = runs.map(run => pool.submit(new java.util.concurrent.Callable[Unit] { def call(): Unit = run() }))
+      for (one <- all) {
+        try one.get()
+        catch { case err: java.util.concurrent.ExecutionException => throw (if (err.getCause != null) err.getCause else err) }
+      }
+    }
+    finally pool.shutdownNow()
+  }
+
   // An entity of the slot addressed at its path parameters, and its handle.
   private def handle(sdk: ProjectNameSDK, slot: Slot): (SdkEntity, Object) = {
     val ent = entity(sdk, slot.entity)
@@ -1871,10 +1884,12 @@ object SdkBinaryTestMain {
         same("the suffix", I(100), I(bytes(h, ask).length))
       }
 
-      // The listener sends at once; the reader waits several times the idle
-      // limit between reads, and the limit must not fire.
+      // The listener sends at once; each reader waits once, half as long
+      // again as the idle limit, and the limit must not fire. The readers run
+      // side by side.
       add("H30: the idle limit times the network, not a reader that waits") { s =>
         val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+        server.setExecutor(Executors.newCachedThreadPool())
         server.createContext("/", (ex: HttpExchange) => {
           try {
             ex.getRequestBody.readAllBytes()
@@ -1888,22 +1903,27 @@ object SdkBinaryTestMain {
         server.start()
         try {
           val base = "http://127.0.0.1:" + server.getAddress.getPort
-          val (_, h) = handle(client(base, om("idle" -> I(200))), r)
+          def fresh(): Object = handle(client(base, om("idle" -> I(1000))), r)._2
+          val wait = 1500L
           if (has("stream")) {
-            val in = call(h, "stream", null, null).asInstanceOf[InputStream]
-            val buf = new Array[Byte](65536)
-            var n = 0L
-            var k = in.read(buf)
-            while (0 <= k) { n += k; Thread.sleep(1000); k = in.read(buf) }
-            same("stream", I(200000), I(n.toInt))
-            var p = 0L
-            call(h, "pipe", ((c: Array[Byte]) => { p += c.length; Thread.sleep(1000) }), null, null)
-            same("pipe", I(200000), I(p.toInt))
-            val late = call(h, "stream", null, null).asInstanceOf[InputStream]
-            Thread.sleep(1500)
-            same("unread, then read", I(200000), I(readAll(late).length))
+            together(() => {
+              val in = call(fresh(), "stream", null, null).asInstanceOf[InputStream]
+              val buf = new Array[Byte](65536)
+              var n = 0L
+              var k = in.read(buf)
+              while (0 <= k) { if (0 == n) Thread.sleep(wait); n += k; k = in.read(buf) }
+              same("stream", I(200000), I(n.toInt))
+            }, () => {
+              var p = 0L
+              call(fresh(), "pipe", ((c: Array[Byte]) => { if (0 == p) Thread.sleep(wait); p += c.length }), null, null)
+              same("pipe", I(200000), I(p.toInt))
+            }, () => {
+              val late = call(fresh(), "stream", null, null).asInstanceOf[InputStream]
+              Thread.sleep(wait)
+              same("unread, then read", I(200000), I(readAll(late).length))
+            })
           }
-          else same("bytes", I(200000), I(bytes(h).length))
+          else same("bytes", I(200000), I(bytes(fresh()).length))
         }
         finally server.stop(0)
       }

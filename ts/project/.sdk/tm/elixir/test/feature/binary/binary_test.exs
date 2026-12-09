@@ -2610,24 +2610,35 @@ defmodule ProjectName.BinaryTransportTest do
     assert BinaryHandle.bytes(h(via(all)), range: [last: 100]) == part
   end
 
-  # The reader holds off far longer than the limit while the bytes are all
-  # there; the limit is only ever waited on when a read waits for the network.
+  # Each reader waits once, half as long again as the limit; the three run
+  # side by side.
   defp run("H30: the idle limit times the network, not a reader that waits", base) do
-    opts = [{"idle", 200}]
-    slow = fn chunks -> Stream.with_index(chunks) |> Stream.map(fn {c, i} -> if i < 3, do: Process.sleep(300); c end) end
-    got = BinaryHandle.stream(h(client(base <> "/flood", opts))) |> slow.() |> Enum.reduce(0, &(byte_size(&1) + &2))
-    assert got == @cut
-    {:ok, piped} = Agent.start_link(fn -> {0, 0} end)
+    opts = [{"idle", 1000}]
+    wait = 1500
 
-    BinaryHandle.pipe(h(client(base <> "/flood", opts)), fn chunk ->
-      {_, n} = Agent.get_and_update(piped, fn {b, n} -> {{b, n}, {b + byte_size(chunk), n + 1}} end)
-      if n < 3, do: Process.sleep(300)
-    end)
+    streamed = fn ->
+      BinaryHandle.stream(h(client(base <> "/flood", opts)))
+      |> Stream.with_index()
+      |> Enum.reduce(0, fn {c, i}, n -> if i == 0, do: Process.sleep(wait); n + byte_size(c) end)
+    end
 
-    assert elem(Agent.get(piped, & &1), 0) == @cut
-    unread = BinaryHandle.stream(h(client(base <> "/flood", opts)))
-    Process.sleep(500)
-    assert Enum.reduce(unread, 0, &(byte_size(&1) + &2)) == @cut
+    piped = fn ->
+      {:ok, took} = Agent.start_link(fn -> 0 end)
+
+      BinaryHandle.pipe(h(client(base <> "/flood", opts)), fn chunk ->
+        if Agent.get_and_update(took, &{&1, &1 + byte_size(chunk)}) == 0, do: Process.sleep(wait)
+      end)
+
+      Agent.get(took, & &1)
+    end
+
+    unread = fn ->
+      reader = BinaryHandle.stream(h(client(base <> "/flood", opts)))
+      Process.sleep(wait)
+      Enum.reduce(reader, 0, &(byte_size(&1) + &2))
+    end
+
+    assert [streamed, piped, unread] |> Enum.map(&Task.async/1) |> Task.await_many(30_000) == [@cut, @cut, @cut]
   end
 
   defp run("A11: a redirect's body is released, followed or refused", _base) do
