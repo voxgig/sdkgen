@@ -2664,6 +2664,137 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
     }
 
     if (null != read && has('fs') && has('resume')) {
+      // Every answer the loop leaves behind is let go once: a cut one before
+      // the rest is asked for, a refused continuation as it fails, an aborted
+      // one where the signal stopped it.
+      add('every answer the loop leaves is let go once, a broken one before the rest is asked for', async () => {
+        const head = 5000
+        const problems = []
+        const expect = (good, what) => {
+          if (!good) problems.push(what)
+        }
+        const tally = () => ({ n: 0 })
+        // A body read from a script that its request's signal stops, as fetch
+        // does. A stream is let go by its end, its failure or one cancel, and
+        // runs no cancel after either, so each of the three is a release.
+        const held = (released, signal, script) => {
+          let open = true
+          let pulls = 0
+          const end = (how) => {
+            if (open) {
+              open = false
+              released.n++
+              how()
+            }
+          }
+          return new ReadableStream({
+            start(ctl) {
+              signal?.addEventListener('abort', () => end(() => ctl.error(signal?.reason)), { once: true })
+            },
+            async pull(ctl) {
+              let chunk
+              try {
+                chunk = await script(++pulls)
+              }
+              catch (err) {
+                return end(() => ctl.error(err))
+              }
+              if (!open) return
+              if (null == chunk) end(() => ctl.close())
+              else ctl.enqueue(chunk)
+            },
+            cancel() {
+              open = false
+              released.n++
+            },
+          }, { highWaterMark: 0 })
+        }
+        const pieces = (...parts) => (n) => parts[n - 1]
+        const breaking = (part) => (n) => {
+          if (1 < n) throw new TypeError('cut')
+          return part
+        }
+        const opening = (released, def, script) =>
+          answer(200, typed({ etag: '"k1"', 'content-length': String(RSIZE) }),
+            held(released, def.signal, script))
+        const restOf = (first, released, def, script = pieces(FULL.subarray(first))) =>
+          rest(first, {}, held(released, def.signal, script))
+
+        const a = tally()
+        const b = tally()
+        const c = tally()
+        const seenAtAsk = []
+        const twice = scripted((_u, def, n) => {
+          if (1 === n) return opening(a, def, breaking(FULL.subarray(0, head)))
+          if (2 === n) {
+            seenAtAsk.push(a.n)
+            return restOf(head, b, def, breaking(FULL.subarray(head, 2 * head)))
+          }
+          seenAtAsk.push(b.n)
+          return restOf(2 * head, c, def)
+        })
+        const file = Path.join(tmpdir(), 'r.bin')
+        await handle(via(twice.fetch), read).h.save(file)
+        ok(Fs.readFileSync(file).equals(FULL), 'the file is not the whole')
+        expect('1,1' === seenAtAsk.join(), 'cut: released before each ask [' + seenAtAsk.join(', ') + ']')
+        expect(1 === a.n && 1 === b.n && 1 === c.n, 'cut: released ' + a.n + ', ' + b.n + ', ' + c.n)
+
+        const d = tally()
+        const e = tally()
+        const refusedRest = scripted((_u, def, n) => 1 === n ?
+          opening(d, def, breaking(FULL.subarray(0, head))) : restOf(head + 1, e, def))
+        const err = await refused(handle(via(refusedRest.fetch), read).h.save(Path.join(tmpdir(), 'r.bin')))
+        strictEqual(err.code, 'binary_truncated', err.message)
+        expect(1 === d.n && 1 === e.n, 'refused: released ' + d.n + ', ' + e.n)
+
+        const f = tally()
+        const control = new AbortController()
+        const aborted = scripted((_u, def) =>
+          opening(f, def, pieces(FULL.subarray(0, head), FULL.subarray(head))))
+        const stop = await refused(handle(via(aborted.fetch), read).h.save(Path.join(tmpdir(), 'r.bin'),
+          undefined, { signal: control.signal, progress: () => control.abort() }))
+        strictEqual(stop.code, 'request_aborted', stop.message)
+        expect(1 === f.n, 'aborted: released ' + f.n)
+
+        const g = tally()
+        const h2 = tally()
+        const stallSeen = []
+        const stalled = scripted((_u, def, n) => {
+          if (1 === n) {
+            return opening(g, def, async (k) => {
+              if (1 === k) return FULL.subarray(0, head)
+              if (2 === k) {
+                await new Promise((r) => setTimeout(r, 800))
+                return FULL.subarray(head)
+              }
+              return undefined
+            })
+          }
+          stallSeen.push(g.n)
+          return restOf(head, h2, def)
+        })
+        const saved = Path.join(tmpdir(), 'r.bin')
+        await handle(via(stalled.fetch, { idle: 200 }), read).h.save(saved)
+        ok(Fs.readFileSync(saved).equals(FULL), 'the stalled file is not the whole')
+        expect('1' === stallSeen.join() && 1 === g.n && 1 === h2.n,
+          'stall: at ask [' + stallSeen.join(', ') + '], released ' + g.n + ', ' + h2.n)
+
+        const s1 = tally()
+        const s2 = tally()
+        const shortSeen = []
+        const short = scripted((_u, def, n) => {
+          if (1 === n) return opening(s1, def, pieces(FULL.subarray(0, head)))
+          shortSeen.push(s1.n)
+          return restOf(head, s2, def)
+        })
+        const ended = Path.join(tmpdir(), 'r.bin')
+        await handle(via(short.fetch), read).h.save(ended)
+        ok(Fs.readFileSync(ended).equals(FULL), 'the short file is not the whole')
+        expect('1' === shortSeen.join() && 1 === s1.n && 1 === s2.n,
+          'short: at ask [' + shortSeen.join(', ') + '], released ' + s1.n + ', ' + s2.n)
+        ok(0 === problems.length, problems.join('; '))
+      })
+
       add('H22: a progress callback that throws is not a broken body to the resume loop', async () => {
         const dir = tmpdir()
         const file = Path.join(dir, 'g.bin')
