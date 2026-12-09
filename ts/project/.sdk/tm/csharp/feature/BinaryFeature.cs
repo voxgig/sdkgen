@@ -782,8 +782,15 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
     }
 
+    // A response's body is let go once, whoever asks first.
+    private static readonly ConditionalWeakTable<Response, object> Released = new();
+
     private static void CancelBody(Response response)
     {
+        if (!Released.TryAdd(response, true))
+        {
+            return;
+        }
         try
         {
             (response.Stream ?? response.Body as IDisposable)?.Dispose();
@@ -1044,7 +1051,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
         finally
         {
-            stream.Dispose();
+            CancelBody(response);
         }
     }
 
