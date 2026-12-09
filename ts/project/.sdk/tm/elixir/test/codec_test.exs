@@ -115,9 +115,22 @@ defmodule ProjectName.CodecTest do
                        do: {ename <> "." <> opname <> ": a plain raw binary body answers a record offline",
                          :store_plain, ename, opname, slot.(p)}
 
+                 # A record created where nothing was seeded is read back by
+                 # the entity's plain load, where it has one.
+                 plain_load? =
+                   Enum.any?(points.(ent, "load"), &(slot.(&1) == nil and S.getprop(&1, "active") != false and
+                     not bin?.(S.getprop(&1, "response"), "raw")))
+
+                 kept =
+                   for p <- points.(ent, "create"), plain_load?,
+                       S.getprop(S.getprop(p, "body"), "kind") == "multipart",
+                       uniq: true,
+                       do: {ename <> ".create" <> if(slot.(p) == nil, do: "", else: ":" <> slot.(p)) <>
+                         ": a record created where nothing was seeded is kept", :store_kept, ename, "create", slot.(p)}
+
                  if(reads == [], do: [], else: [{ename <> ": data_set refuses a binary source", :refuse, ename, nil, nil}]) ++
                    Enum.map(Enum.uniq(reads), &{ename <> ": slot \"" <> &1 <> "\" answers 404 until seeded", :store_read,
-                     ename, "load", if(&1 == "", do: nil, else: &1)}) ++ writes ++ parts ++ plain
+                     ename, "load", if(&1 == "", do: nil, else: &1)}) ++ writes ++ parts ++ plain ++ kept
                end)
              end).()
 
@@ -390,10 +403,33 @@ defmodule ProjectName.CodecTest do
     read = point_of(ename, "load", field)
     mod.match_set(ent, jmap(for {name, _} <- params(read), do: {name, S.getprop(made, name) || S.getprop(made, "id")}))
     assert BinaryHandle.bytes(handle(mod, ent, field)) == bytes
+  end
 
-    # A record created where nothing was seeded is found again.
-    mod.match_set(ent, S.jm(["id", S.getprop(made, "id")]))
-    assert S.getprop(mod.data_get(mod.load(ent, S.jm(["id", S.getprop(made, "id")]))), "id") == S.getprop(made, "id")
+  defp run(:store_kept, ename, _opname, action, _label, _net, _base) do
+    points = fn opname ->
+      S.getpath(ProjectName.Config.shared_config(), "entity." <> ename <> ".op." <> opname <> ".points")
+      |> entries()
+      |> Enum.map(&elem(&1, 1))
+    end
+
+    raw_binary? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
+
+    create =
+      Enum.find(points.("create"), &(S.getprop(S.getprop(&1, "select"), "$action") == action and
+        S.getprop(S.getprop(&1, "body"), "kind") == "multipart"))
+
+    load =
+      Enum.find(points.("load"), &(S.getprop(S.getprop(&1, "select"), "$action") == nil and
+        S.getprop(&1, "active") != false and not raw_binary?.(S.getprop(&1, "response"))))
+
+    client = ProjectName.test(ProjectName.Helpers.deep(%{"entity" => %{ename => %{}}}))
+    {ent, mod} = entity_of(client, ename)
+    select = if action == nil, do: [], else: [{"$action", action}]
+    carried = Enum.reject(params(load), &(elem(&1, 0) == "id"))
+    mod.create(ent, jmap(carried ++ params(create) ++ select ++ [{"title", "kept"}]))
+    made = mod.data_get(ent)
+    match = carried ++ [{"id", S.getprop(made, "id")}]
+    assert S.getprop(mod.data_get(mod.load(ent, jmap(match))), "title") == "kept"
   end
 
   defp entity_of(client, ename) do

@@ -83,7 +83,16 @@
                     {:label (str ename ".create: multipart field \"" (vs/getprop field "name") "\" fills its slot offline")
                      :kind :store-parts :entity ename :op "create" :action (vs/getprop field "name") :point p
                      :media (vs/getprop field "media")
-                     :read (some #(when (= (vs/getprop field "name") (slot %)) %) (pts ent "load"))}))]
+                     :read (some #(when (= (vs/getprop field "name") (slot %)) %) (pts ent "load"))})
+                  ;; A record created where nothing was seeded is read back by
+                  ;; the entity's plain load, where it has one.
+                  (when-let [load (some #(when (and (= "" (slot %)) (not (bin? (vs/getprop % "response")))
+                                                    (not (false? (vs/getprop % "active")))) %)
+                                        (pts ent "load"))]
+                    (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))]
+                      {:label (str ename ".create: a record created where nothing was seeded is kept")
+                       :kind :store-kept :entity ename :op "create"
+                       :action (vs/getprop (vs/getprop p "select") "$action") :point p :read load})))]
            c))))
 
 (defn- ens [ename sym] (requiring-resolve (symbol (str "sdk.entity." ename) sym)))
@@ -296,10 +305,16 @@
         (let [made ((:data-get ent))]
           (t/is-false (str/includes? (vs/jsonify made) "part ") "the bytes reached the record")
           ((:match-set ent) (jmap (for [[n _] (params (:read c))] [n (or (vs/getprop made n) (vs/getprop made "id"))])))
-          (t/is-eq (vec (handle-bytes (handle-of entity ent action))) (vec bytes) "the part read back")
-          ;; A record created where nothing was seeded is found again.
-          (let [loaded ((ens entity "load") ent (vs/jm "id" (vs/getprop made "id")) nil)]
-            (t/is-eq (vs/getprop ((:data-get loaded)) "id") (vs/getprop made "id") "load finds it"))))
+          (t/is-eq (vec (handle-bytes (handle-of entity ent action))) (vec bytes) "the part read back")))
+
+      :store-kept
+      (let [sdk (client/test-sdk (vs/jm "entity" (vs/jm entity (vs/jm))) nil)
+            ent ((ens entity "make") sdk nil)]
+        (opfn ent (jmap (concat (remove #(= "id" (first %)) (params (:read c)))
+                                (params point) (select action) [["title" "kept"]])) nil)
+        (let [made ((:data-get ent))
+              loaded ((ens entity "load") ent (jmap (concat (params (:read c)) [["id" (vs/getprop made "id")]])) nil)]
+          (t/is-eq (vs/getprop ((:data-get loaded)) "title") "kept" "load finds it")))
 
       :rawread
       (let [rs (vs/getprop point "response")

@@ -192,6 +192,17 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 	return
 }
 
+// The load a created record is read back by: no action, and a record
+// rather than bytes.
+func codecPlainLoad(entcfg any) map[string]any {
+	for _, point := range codecPoints(entcfg, "load") {
+		if "" == codecAction(point) && !codecRawBinary(point["response"]) {
+			return point
+		}
+	}
+	return nil
+}
+
 func codecAction(point map[string]any) string {
 	sel, _ := point["select"].(map[string]any)
 	action, _ := sel["$action"].(string)
@@ -839,19 +850,26 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 							}
 						},
 					})
-					out = append(out, codecCase{
-						name: ename + ".create: a record created where nothing was seeded is kept",
-						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
-							ent := codecEntity(sdk.TestSDK(nil, nil), accessor)
-							if _, err := ent.Create(codecArgs(point, map[string]any{"title": "kept"}), nil); err != nil {
-								t.Fatal(err)
-							}
-							made, _ := ent.Data().(map[string]any)
-							if _, err := ent.Load(map[string]any{"id": made["id"]}, nil); err != nil {
-								t.Fatalf("the created record was lost: %v", err)
-							}
-						},
-					})
+					if load := codecPlainLoad(entcfg); nil != load {
+						out = append(out, codecCase{
+							name: ename + ".create: a record created where nothing was seeded is kept",
+							run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
+								ent := codecEntity(sdk.TestSDK(nil, nil), accessor)
+								carried := codecParams(load)
+								delete(carried, "id")
+								carried["title"] = "kept"
+								if _, err := ent.Create(codecArgs(point, carried), nil); err != nil {
+									t.Fatal(err)
+								}
+								made, _ := ent.Data().(map[string]any)
+								match := codecParams(load)
+								match["id"] = made["id"]
+								if _, err := ent.Load(match, nil); err != nil {
+									t.Fatalf("the created record was lost: %v", err)
+								}
+							},
+						})
+					}
 					fields, _ := rb["fields"].([]any)
 					for _, f := range fields {
 						field, _ := f.(map[string]any)

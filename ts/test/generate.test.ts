@@ -3719,6 +3719,28 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  test('the Ruby Gemfile and gemspec ask for one minitest range', async () => {
+    const out = await generate(['rb'])
+    const gemspec = findFile(out, 'rb/Demo_sdk.gemspec')
+    const gemfile = findFile(out, 'rb/Gemfile')
+    ok(null != gemspec, 'no Demo_sdk.gemspec generated')
+    ok(null != gemfile, 'no Gemfile generated')
+
+    const range = (text: string, decl: RegExp) => {
+      const m = decl.exec(text)
+      return null == m ? null : [...m[1].matchAll(/"([^"]+)"/g)].map((r) => r[1])
+    }
+    const inGemfile = range(gemfile!, /^\s*gem\s+"minitest"((?:,\s*"[^"]+")*)\s*$/m)
+    const inGemspec =
+      range(gemspec!, /^\s*spec\.add_development_dependency\s+"minitest"((?:,\s*"[^"]+")*)\s*$/m)
+
+    // Bundler resolves the Gemfile, so a range the gemspec alone carries
+    // does not reach a generated suite's run.
+    ok(null != inGemfile && 0 < inGemfile.length, 'the Gemfile leaves minitest unconstrained:\n' + gemfile)
+    deepStrictEqual(inGemfile, inGemspec)
+  })
+
+
   test('a Ruby dependency with no real version is left unconstrained', async () => {
     // `~> 0` admits only 0.x releases, which is how an absent or zero
     // version once shut out every current json.

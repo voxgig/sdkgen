@@ -748,8 +748,9 @@ class PipelineTest < Minitest::Test
 
   def test_prepare_auth_a_raw_apikey_goes_in_as_is
     cred = auth_credential
-    expected = cred.nil? ? nil : cred["pair"] + "K"
-    assert_equal expected, auth_placed({ "apikey" => "K", "auth" => auth_block("") })
+    placed = auth_placed({ "apikey" => "K", "auth" => auth_block("") })
+    return assert_nil placed if cred.nil?
+    assert_equal cred["pair"] + "K", placed
   end
 
   def test_prepare_auth_an_empty_apikey_drops_the_credential

@@ -1059,6 +1059,7 @@ function entityRecordIdField(ent: any): string {
 export {
   CANON_OP_ORDER,
   OP_SUFFIX,
+  answersBytes,
   bodyFieldNames,
   deriveEntityNames,
   entityCollection,

@@ -1189,9 +1189,21 @@ object CodecJoins {
         same("missing record", I(404), I(status(call(missing, wop, wpoint, om(), "x".getBytes))))
       },
     )
+    // The first point of an op with no action; for a load, a record rather than bytes.
+    def plainPoint(n: String, opname: String): JMap[String, Object] = {
+      val op = Helpers.toMapAny(Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op")) match {
+        case null => null; case ops => ops.get(opname) })
+      if (op == null || !op.get("points").isInstanceOf[JList[?]]) null
+      else op.get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny).find { p =>
+        p != null && java.lang.Boolean.FALSE != p.get("active") &&
+          (Helpers.toMapAny(p.get("select")) match { case null => true; case sel => sel.get("$action") == null }) &&
+          (opname != "load" || (Helpers.toMapAny(p.get("response")) match {
+            case null => true
+            case rs => !("raw" == rs.get("kind") && java.lang.Boolean.TRUE == rs.get("binary")) }))
+      }.orNull
+    }
     val creatable = entities.keySet().toArray(Array.empty[String]).sorted.find { n =>
-      val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op"))
-      ops != null && ops.get("create") != null && ops.get("load") != null
+      plainPoint(n, "create") != null && plainPoint(n, "load") != null
     }
     val created = creatable.toSeq.map(ename => add("a record created where nothing was seeded is kept") {
       val idName = "id"
@@ -1199,12 +1211,15 @@ object CodecJoins {
       val ent = c.getClass.getMethods.toSeq
         .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
         .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
-      val made = ent.create(om("title" -> "kept"), null).asInstanceOf[SdkEntity]
+      val carried = new java.util.LinkedHashMap[String, Object](SdkCodecTestMain.params(plainPoint(ename, "load")))
+      carried.remove(idName)
+      val made = ent.create(merge(carried, merge(SdkCodecTestMain.params(plainPoint(ename, "create")), om("title" -> "kept"))), null)
+        .asInstanceOf[SdkEntity]
       val id = Helpers.toMapAny(made.data()).get("id")
       val again = c.getClass.getMethods.toSeq
         .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
         .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
-      again.load(om(idName -> id), null)
+      again.load(merge(SdkCodecTestMain.params(plainPoint(ename, "load")), om(idName -> id)), null)
       same("title", "kept", Helpers.toMapAny(again.data()).get("title"))
     })
     reads0 ++ writes ++ created

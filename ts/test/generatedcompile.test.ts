@@ -65,7 +65,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, SESSION_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, KEPT_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -8664,6 +8664,10 @@ function pytest(args: string[]) {
 }
 
 
+// The deprecation minitest prints for `assert_equal nil, x`, a failure in its next major.
+const MINITEST_NIL = /Use assert_nil if expecting nil/
+
+
 function minitest(args: string[]) {
   const rb = toolchain('ruby')
   if (null == rb) return null
@@ -8773,6 +8777,9 @@ describe('generated auth tests discover the credential name', () => {
                   ' one that does:\n'
                 : ' - the generated test names the credential instead of reading ' +
                   'where prepareAuth put it:\n') + tail(ran.out))
+
+          ok(!MINITEST_NIL.test(ran.out), lane.target + ': ' + step.name +
+            ' compares with nil through assert_equal for ' + model.name + ':\n' + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.keyless) {
@@ -16315,9 +16322,8 @@ describe('the body codecs run from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
-      const files = await generateTo(lane.target, sdkroot,
-        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) +
-        '\n' + SHAPE_BADGE)
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL +
+        (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) + '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -19330,6 +19336,8 @@ function suiteVerdict(target: string, what: string, ran: Run): string | null {
   }
   ok(!ran.timedOut, 'the generated ' + target + ' ' + what + ' did not finish:\n' + tail(ran.out))
   ok(ran.ok, 'the generated ' + target + ' ' + what + ' FAILED:\n' + suiteFailure(ran.out))
+  ok(!MINITEST_NIL.test(ran.out), 'the generated ' + target + ' ' + what +
+    ' compares with nil through assert_equal:\n' + tail(ran.out))
   return null
 }
 

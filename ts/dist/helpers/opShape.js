@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
+exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
 exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
