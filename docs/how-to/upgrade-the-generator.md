@@ -639,6 +639,10 @@ SDK target:
 | `ts` | `src/Config.ts` |
 | `zig` | `core/config.zig` |
 
+A project that carries a language pack target sees the same entry on each
+point in that target's config file: `lib/Config.dart` for `dart`,
+`src/SdkConfig.hs` for `haskell` and `src/SdkConfig.lean` for `lean`.
+
 ### A notebook sets a placeholder key only where its call needs one
 
 The `py-data` quickstart notebook writes a placeholder key, `your-api-key`,
