@@ -355,8 +355,6 @@ module ProjectNameOmni
       ctx = utility.make_context.call(ctxmap, nil)
       enrich(ctxmap, ctx)
       ctx.utility = utility
-      # A context starts with no step output; a case may set some, such as the auth step's mark.
-      ctx.out.merge!(ctxmap['out']) if ctxmap['out'].is_a?(::Hash)
       ctx.options = sdk.options_map if ctx.options.nil?
       ObjView.new(ctx)
     end

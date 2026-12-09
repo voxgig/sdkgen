@@ -23,12 +23,11 @@ const log: any = {
   child() { return log },
 }
 
-function makeModel(config?: any) {
+function makeModel() {
   return applyFacts({
     name: 'demo',
     const: { name: 'demo', Name: 'Demo' },
     main: { kit: {
-      ...(null == config ? {} : { config }),
       entity: {
         moon: {
           active: true, name: 'moon', fields: { id: { n: 'id' } },
@@ -247,20 +246,6 @@ describe('ReadmeErrors', () => {
     const cobol = await renderErrors('cobol')
     ok(cobol.includes('## Error handling'))
     deepStrictEqual(fences(cobol), [], 'an unknown origin borrows no code')
-  })
-
-  test('a 401 or 403 to a request without a credential names the options that set one', async () => {
-    const said = (out: string) => out.match(/no credential was sent: set the [a-z ]+ to send one/)?.[0]
-    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
-    const basic = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' } }
-    for (const lang of ['ts', 'go', 'c']) {
-      strictEqual(said(await render(ReadmeErrors, lang, makeModel(key))),
-        'no credential was sent: set the apikey option to send one', lang)
-      strictEqual(said(await render(ReadmeErrors, lang, makeModel(basic))),
-        'no credential was sent: set the apikey and secret options to send one', lang + ': Basic')
-      const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
-      ok(!none.includes('no credential was sent'), lang + ': no scheme, no option to name')
-    }
   })
 
   test('the c Error handling section shows c, never ts', async () => {

@@ -14,8 +14,7 @@ object ResultBasic {
       result.statusText = response.statusText
 
       if (result.status >= 400) {
-        val msg = "request: " + result.status + ": " + result.statusText +
-          credentialHint(ctx, result.status)
+        val msg = "request: " + result.status + ": " + result.statusText
         if (result.err != null) {
           val prevmsg = result.err.getMessage
           result.err = ctx.makeError("request_status", prevmsg + ": " + msg)
@@ -28,19 +27,6 @@ object ResultBasic {
     }
 
     result
-  }
-
-  // A 401 or 403 to a request the auth step marked as sent without a
-  // credential says so, and names the options that set one. No mark, no hint.
-  private def credentialHint(ctx: Context, status: Int): String = {
-    val marked = if (ctx.out == null) null else ctx.out.get("credential")
-    val mark = marked match { case m: JMap[?, ?] => m; case _ => new LinkedHashMap[String, Object]() }
-    val needs = mark.get("needs") match { case l: java.util.List[?] => l.toArray.toList.map(one => String.valueOf(one)); case _ => Nil }
-    if ((401 != status && 403 != status) || java.lang.Boolean.FALSE != mark.get("sent") || needs.isEmpty) {
-      return ""
-    }
-    ": no credential was sent: " + (if (java.lang.Boolean.TRUE == mark.get("off")) "auth is switched off for this client"
-      else "set the " + needs.mkString(" and ") + " option" + (if (1 < needs.size) "s" else "") + " to send one")
   }
 }
 

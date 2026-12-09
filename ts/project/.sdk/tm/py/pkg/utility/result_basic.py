@@ -17,8 +17,7 @@ def result_basic_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
         result.status_text = response.status_text
 
         if result.status >= 400:
-            msg = ("request: " + str(result.status) + ": " + result.status_text +
-                   _credential_hint(ctx, result.status))
+            msg = "request: " + str(result.status) + ": " + result.status_text
             if result.err is not None:
                 prevmsg = ""
                 if hasattr(result.err, "msg") and result.err.msg is not None:
@@ -32,18 +31,3 @@ def result_basic_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
             result.err = response.err
 
     return result
-
-
-# A 401 or 403 to a request the auth step marked as sent without a
-# credential says so, and names the options that set one. No mark, no hint.
-def _credential_hint(ctx: ProjectNameContext, status: int) -> str:
-    out = getattr(ctx, "out", None)
-    mark = out.get("credential") if isinstance(out, dict) else None
-    mark = mark if isinstance(mark, dict) else {}
-    needs = mark.get("needs") if isinstance(mark.get("needs"), list) else []
-    if status not in (401, 403) or mark.get("sent") is not False or 0 == len(needs):
-        return ""
-    return ": no credential was sent: " + (
-        "auth is switched off for this client" if mark.get("off") is True else
-        "set the " + " and ".join(str(n) for n in needs) + " option" +
-        ("s" if 1 < len(needs) else "") + " to send one")

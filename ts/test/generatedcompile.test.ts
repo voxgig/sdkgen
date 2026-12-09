@@ -7537,45 +7537,38 @@ const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig',
 // without it is refused; in every other one it is created without it.
 const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
 
-// `names` is what the keyless client's error names after a 401: the options
-// that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
-  name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
+  name: string, extra: string, lanes?: string[], public?: boolean, required?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
 `,
-    names: 'apikey',
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
 `,
-    names: 'apikey and secret',
   },
   {
     name: 'a credential carried as a cookie',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }
 `,
-    names: 'no option',
   },
   {
     name: 'a credential carried in the query',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }
 `,
-    names: 'apikey',
   },
   {
     name: 'a query credential whose name keeps its case',
     extra: `
 main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
 `,
-    names: 'apikey',
     lanes: CREDNAME_STRICT,
   },
   {
@@ -7583,7 +7576,6 @@ main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
     extra: `
 main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
 `,
-    names: 'apikey',
     lanes: CREDNAME_STRICT,
   },
   {
@@ -7591,7 +7583,6 @@ main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
     extra: `
 main: kit: config: auth: { active: false }
 `,
-    names: 'no option',
     public: true,
   },
   {
@@ -7599,7 +7590,6 @@ main: kit: config: auth: { active: false }
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
 `,
-    names: 'apikey and secret',
     required: true,
   },
 ]
@@ -7610,18 +7600,6 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 // without. A test that skipped prints neither.
 const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
-
-// What the same test prints once a 401 has answered it: the options the keyless
-// client's error names, where that client can be built; that the error of one
-// with auth switched off says so, where the scheme takes an option; and the
-// error of one built with its credential, which carries nothing new.
-function keyless401(model: { names: string, required?: boolean }): RegExp[] {
-  return [
-    ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
-    ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
-    /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
-  ]
-}
 
 // The models a lane with no prepareAuth step runs its keyless test under.
 const KEYLESS_MODELS = [CREDNAME_MODELS[0].name, CREDNAME_REQUIRED]
@@ -8520,10 +8498,6 @@ describe('generated auth tests discover the credential name', () => {
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-            for (const said of keyless401(model)) {
-              ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
-                '401 to it says (' + said.source + '):\n' + tail(ran.out))
-            }
             continue
           }
           if (model.public && null != step.public) {
@@ -8626,13 +8600,6 @@ describe('SDKs generated from real definitions, built without their credential',
           const want = step.keyless ? line : step.ran
           ok(want.test(seen), lane.target + ': ' + step.name + ' did not print ' + want.source +
             ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
-          const said = step.keyless ? keyless401({
-            names: 0 === shape.needs.length ? 'no option' : shape.needs.join(' and '), required,
-          }) : []
-          for (const hint of said) {
-            ok(hint.test(seen), lane.target + ': ' + step.name + ' did not report what a 401 to it says (' +
-              hint.source + ') for the ' + shape.file + ' definition:\n' + tail(ran.out))
-          }
         }
       })
     }

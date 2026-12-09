@@ -122,7 +122,6 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
                     : basicPrefix + " " + b64;
             }
 
-            CredentialMark(ctx, options, !noApikey);
             return spec;
         }
 ` : ''
@@ -164,7 +163,6 @@ ${authName('HeaderAuth', true)}
         }
         if (own)
         {
-            CredentialMark(ctx, options, true);
             return spec;
         }
 
@@ -172,7 +170,6 @@ ${authName('HeaderAuth', true)}
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {
             headers.Remove(HeaderAuth);
-            CredentialMark(ctx, options, false);
             return spec;
         }
 ${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
@@ -207,7 +204,6 @@ ${basicBlock}
                 : authPrefix + " " + apikeyVal;
         }
 
-        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
@@ -257,7 +253,6 @@ ${authName('QueryAuth', false)}
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {
             query.Remove(QueryAuth);
-            CredentialMark(ctx, options, false);
             return spec;
         }
 ${signedBlock(signed, 'query.Remove(QueryAuth);')}
@@ -288,7 +283,6 @@ ${signedBlock(signed, 'query.Remove(QueryAuth);')}
             query[name] = apikeyVal;
         }
 
-        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
@@ -343,7 +337,6 @@ ${authName('CookieAuth', false)}
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {
             PrepareAuthCookie(headers, CookieAuth, null);
-            CredentialMark(ctx, options, false);
             return spec;
         }
 ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
@@ -365,7 +358,6 @@ ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
         // itself.
         PrepareAuthCookie(headers, name, skip ? null : apikey as string ?? "");
 
-        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
@@ -381,29 +373,6 @@ function authName(declared: string, header: boolean): string {
     private static string PrepareAuthName(object? options) =>
         StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) is string name && name != ""
             ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
-
-    // Whether a credential went onto this request under the scheme's name, kept on
-    // the call's context for the error a 401 or 403 becomes.
-    private static void CredentialMark(Context ctx, Dictionary<string, object?> options, bool sent)
-    {
-        if (ctx.Out == null)
-        {
-            return;
-        }
-        if (sent)
-        {
-            ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = sent };
-            return;
-        }
-        var needs = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "needs")) as System.Collections.IList
-            ?? ctx.Config?.GetValueOrDefault("needs") as System.Collections.IList;
-        ctx.Out["credential"] = new Dictionary<string, object?>
-        {
-            ["sent"] = sent,
-            ["off"] = !options.TryGetValue("auth", out var auth) || auth == null,
-            ["needs"] = null == needs ? new List<object?>() : needs.Cast<object?>().ToList(),
-        };
-    }
 `
 }
 

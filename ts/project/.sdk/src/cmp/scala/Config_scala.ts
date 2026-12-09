@@ -97,7 +97,6 @@ const Config = cmp(async function Config(props: any) {
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
-    ...(null == configDef.needs ? {} : { needs: configDef.needs }),
     ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
   }
 

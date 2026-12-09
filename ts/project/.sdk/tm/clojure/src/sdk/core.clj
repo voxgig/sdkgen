@@ -2118,19 +2118,6 @@
                     (oset! ctx :response resp)
                     [resp nil]))))))))
 
-;; A 401 or 403 to a request the auth step marked as sent without a
-;; credential says so, and names the options that set one. No mark, no hint.
-(defn- credential-hint [ctx status]
-  (let [mark (when (some-> (ctx-out ctx) deref) (out-get ctx "credential"))
-        needs (vs/getprop mark "needs")
-        needs (if (vs/islist needs) (vec needs) [])]
-    (if (or (not (and (number? status) (or (== 401 status) (== 403 status))))
-            (not= false (vs/getprop mark "sent")) (empty? needs))
-      ""
-      (str ": no credential was sent: "
-           (if (= true (vs/getprop mark "off")) "auth is switched off for this client"
-               (str "set the " (str/join " and " needs) " option" (if (< 1 (count needs)) "s" "") " to send one"))))))
-
 (defn u-result-basic
   "Copies the status and error of the response onto the result. ctx: the
   context atom. Returns the result atom."
@@ -2141,8 +2128,7 @@
       (oset! result :status-text (oget response :status-text))
       (cond
         (>= (oget result :status) 400)
-        (let [msg (str "request: " (oget result :status) ": " (oget result :status-text)
-                       (credential-hint ctx (oget result :status)))
+        (let [msg (str "request: " (oget result :status) ": " (oget result :status-text))
               prev (oget result :err)]
           (if prev
             (oset! result :err (ctx-error ctx "request_status" (str (err-msg prev) ": " msg)))

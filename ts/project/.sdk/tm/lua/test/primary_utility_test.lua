@@ -186,13 +186,6 @@ local function make_ctx_from_map(ctxmap, ctxclient, ctxutility)
     ctx.options = ctxclient:options_map()
   end
 
-  -- A context starts with no step output; a case may set some, such as the auth step's mark.
-  if type(ctxmap["out"]) == "table" then
-    for key, val in pairs(ctxmap["out"]) do
-      ctx.out[key] = val
-    end
-  end
-
   -- Handle spec from JSON map
   if type(ctxmap["spec"]) == "table" then
     ctx.spec = Spec.new(ctxmap["spec"])

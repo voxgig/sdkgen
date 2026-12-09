@@ -144,7 +144,6 @@ ${header ? `
       if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil${spec.signed
         ? ' or\n           "hmac" == S.getpath(options, "__derived__.scheme.kind")' : ''} do
         ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
-        ${exitMark(header, spec.signed)}
         {spec, nil}
       else
         name = auth_name(options)
@@ -182,8 +181,6 @@ ${header ? `
             hv = if auth_prefix != "", do: auth_prefix <> " " <> b64, else: b64
             S.setprop(headers, name, hv)
           end
-
-          credential_mark(ctx, options, not no_apikey)
         else
 ${indent(place(spec, clear('name')), 1)}
         end
@@ -202,15 +199,9 @@ ${indent(place(spec, clear('name')), 1)}
 
 
 function place(spec: AuthSpec, clear: string): string {
-  const guard = `        sent = not ((is_binary(apikey) and apikey == @not_found) or apikey == nil or apikey == "")
-
-        if sent do
-`
-  const unguard = `        else
+  const guard = `        if (is_binary(apikey) and apikey == @not_found) or apikey == nil or apikey == "" do
           ${clear}
-        end
-
-        credential_mark(ctx, options, sent)
+        else
 `
 
   if ('query' === spec.where) {
@@ -220,7 +211,8 @@ function place(spec: AuthSpec, clear: string): string {
           # options.auth.prefix is dropped here deliberately rather than
           # silently concatenated.
           S.setprop(query, name, apikey_val)
-` + unguard
+        end
+`
   }
 
   if ('cookie' === spec.where) {
@@ -228,7 +220,8 @@ function place(spec: AuthSpec, clear: string): string {
           # NO PREFIX IN A COOKIE either - a cookie carries a bare
           # \`name=value\` pair, not a header's scheme-prefixed credential.
           apply_cookie(headers, name, apikey_val)
-` + unguard
+        end
+`
   }
 
   return guard + `          ap = S.getpath(options, "auth.prefix")
@@ -237,15 +230,8 @@ function place(spec: AuthSpec, clear: string): string {
           # Empty prefix (raw apiKey credential) must not add a leading space.
           hv = if auth_prefix != "", do: auth_prefix <> " " <> apikey_val, else: apikey_val
           S.setprop(headers, name, hv)
-` + unguard
-}
-
-
-// The first exit serves the call's own credential header, a client with auth
-// switched off, and a signing scheme, which is marked by none of them.
-function exitMark(header: boolean, signed: boolean): string {
-  const mark = 'credential_mark(ctx, options, ' + (header ? 'own' : 'false') + ')'
-  return signed ? 'if ' + (header ? 'own or ' : '') + 'S.getprop(options, "auth") == nil, do: ' + mark : mark
+        end
+`
 }
 
 
@@ -260,29 +246,7 @@ function helpers(spec: AuthSpec): string {
 
 `
 
-  const mark = `  # Whether a credential went onto this request under the scheme's name, kept on
-  # the call's context for the error of a 401 or 403.
-  defp credential_mark(ctx, _options, true) do
-    S.setprop(S.getprop(ctx, "out"), "credential", S.jm(["sent", true]))
-  end
-
-  defp credential_mark(ctx, options, false) do
-    needs = S.getpath(options, "__derived__.scheme.needs")
-    needs = if S.islist(needs), do: needs, else: S.getprop(S.getprop(ctx, "config"), "needs")
-
-    mark =
-      S.jm([
-        "sent", false,
-        "off", S.getprop(options, "auth") == nil,
-        "needs", if(S.islist(needs), do: S.clone(needs), else: S.jt([]))
-      ])
-
-    S.setprop(S.getprop(ctx, "out"), "credential", mark)
-  end
-
-`
-
-  const optsMap = authName + mark + `  # The client's options as a MAP, cloned. Same body as
+  const optsMap = authName + `  # The client's options as a MAP, cloned. Same body as
   # ${spec.Name}.Helpers.opts_map/1. The secrets feature
   # never writes these options: it holds the credential it resolves or
   # buys, and its transport wrapper writes that into the request's

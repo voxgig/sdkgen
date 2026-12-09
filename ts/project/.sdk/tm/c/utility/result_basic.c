@@ -14,39 +14,6 @@ static char* dup_str(const char* s) {
   return d;
 }
 
-// A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
-// Malloc'd; empty when there is nothing to say.
-static char* credential_hint(Context* ctx, int64_t status) {
-  voxgig_value* mark = ctx_out_extra_get(ctx, "credential");
-  voxgig_value* needs = getp(mark, "needs");
-  size_t n = v_is_list(needs) ? voxgig_as_list(needs)->len : 0;
-  bool sent = true;
-  if ((401 != status && 403 != status) || !get_bool(mark, "sent", &sent) || sent || 0 == n) {
-    return dup_str("");
-  }
-  bool off = false;
-  if (get_bool(mark, "off", &off) && off) {
-    return dup_str(": no credential was sent: auth is switched off for this client");
-  }
-  char** names = (char**)calloc(n, sizeof(char*));
-  size_t len = 64;
-  for (size_t i = 0; i < n; i++) {
-    names[i] = voxgig_stringify(voxgig_as_list(needs)->items[i], -1);
-    len += strlen(names[i]) + 5;
-  }
-  char* hint = (char*)malloc(len);
-  strcpy(hint, ": no credential was sent: set the ");
-  for (size_t i = 0; i < n; i++) {
-    if (0 < i) strcat(hint, " and ");
-    strcat(hint, names[i]);
-    free(names[i]);
-  }
-  free(names);
-  strcat(hint, 1 < n ? " options to send one" : " option to send one");
-  return hint;
-}
-
 SdkResult* result_basic_util(Context* ctx) {
   Response* response = ctx->response;
   SdkResult* result = ctx->result;
@@ -58,10 +25,8 @@ SdkResult* result_basic_util(Context* ctx) {
 
     if (result->status >= 400) {
       char msg[512];
-      char* hint = credential_hint(ctx, (int64_t)result->status);
-      snprintf(msg, sizeof(msg), "request: %lld: %s%s",
-               (long long)result->status, result->status_text, hint);
-      free(hint);
+      snprintf(msg, sizeof(msg), "request: %lld: %s",
+               (long long)result->status, result->status_text);
       if (result->err) {
         char buf[1024];
         snprintf(buf, sizeof(buf), "%s: %s", result->err->msg, msg);

@@ -74,7 +74,6 @@ describe('construction facts: the credential a static scheme needs', () => {
       deepStrictEqual(fact(model.main[KIT], 'auth').needs, needs)
       deepStrictEqual(fact(model.main[KIT], 'auth').credential, [])
       strictEqual(defOf(model).credential, undefined)
-      deepStrictEqual(defOf(model).needs, 0 === needs.length ? undefined : needs)
       for (const s of fact(model.main[KIT], 'schemes')) {
         deepStrictEqual(s.credential, [], s.scheme)
       }
@@ -381,20 +380,6 @@ describe('a generated client: the credential and the named server', () => {
     return seen
   }
 
-  // One operation, answered with the status given, and the error it raised.
-  async function answered(SDK: any, options: any, status: number, statusText: string): Promise<any> {
-    const answer = async () => new Response('{}',
-      { status, statusText, headers: { 'content-type': 'application/json' } })
-    const client = new SDK({ ...options, system: { fetch: answer } })
-    try {
-      await client.Planet().list()
-    }
-    catch (err: any) {
-      return err
-    }
-    throw new Error('a ' + status + ' did not fail the operation')
-  }
-
   const SHAPES: [string, string][] = [
     ['HTTP Basic', BASIC + SERVERS],
     ['HTTP bearer', BEARER + SERVERS],
@@ -459,40 +444,6 @@ describe('a generated client: the credential and the named server', () => {
       new SDK({ auth: null })
       SDK.test()
       new SDK({ test: { active: true } })
-    })
-
-    // The server's answer is the error it always was; a request the auth step
-    // sent with no credential says so, naming the options that set one.
-    test(target + ': a 401 or 403 to an operation sent without a credential says so', async () => {
-      const shapes: [string, string | null][] = 'ts' === target ? [['HTTP Basic', 'apikey and secret']] : [
-        ['HTTP Basic', 'apikey and secret'], ['HTTP bearer', 'apikey'], ['an API key in a header', 'apikey'],
-        ['an API key in the query', 'apikey'], ['OAuth 2', null], ['an API key in a cookie', null]]
-      const SHAPED: Record<string, any> = { 'OAuth 2': mods.oauth, 'an API key in a cookie': mods.cookie }
-      for (const [label, names] of shapes) {
-        const SDK = (SHAPED[label] ?? shaped(target, label)).DemoSDK
-        for (const [status, text] of [[401, 'Unauthorized'], [403, 'Forbidden']] as [number, string][]) {
-          const bare = 'DemoSDK: list: request: ' + status + ': ' + text
-          const keyless = await answered(SDK, {}, status, text)
-          strictEqual(keyless.code, 'request_status', label)
-          strictEqual(keyless.status, status, label)
-          strictEqual(keyless.notFound, false, label)
-          strictEqual(keyless.message, null == names ? bare :
-            bare + ': no credential was sent: set the ' + names + ' option' +
-            (names.includes(' and ') ? 's' : '') + ' to send one', label)
-          strictEqual((await answered(SDK, { auth: null }, status, text)).message, null == names ? bare :
-            bare + ': no credential was sent: auth is switched off for this client', label)
-          strictEqual((await answered(SDK, { apikey: 'k1', secret: 's1' }, status, text)).message, bare, label)
-        }
-        const missing = await answered(SDK, {}, 404, 'Not Found')
-        strictEqual(missing.message, 'DemoSDK: list: request: 404: Not Found', label)
-        strictEqual(missing.notFound, true, label)
-      }
-
-      const required = mods[target + ':required'].DemoSDK
-      strictEqual((await answered(required, { auth: null }, 401, 'Unauthorized')).message,
-        'DemoSDK: list: request: 401: Unauthorized: no credential was sent: auth is switched off for this client')
-      strictEqual((await answered(required, { apikey: 'k1', secret: 's1' }, 401, 'Unauthorized')).message,
-        'DemoSDK: list: request: 401: Unauthorized')
     })
 
     test(target + ': a request goes to the server the caller names', async () => {

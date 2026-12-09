@@ -232,16 +232,13 @@ ${featurePluginsBlock}end
 
 
 
-// The servers a caller names, the options a client is refused without, the
-// options that set its credential, and the security schemes it can choose
-// between.
+// The servers a caller names, the options a client is refused without, and
+// the security schemes it can choose between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `,\n      "servers" => ${templateSafe('elixir', formatElixir(configDef.servers, 3))}`) +
     (null == configDef.credential ? '' :
       `,\n      "credential" => ${formatElixir(configDef.credential, 3)}`) +
-    (null == configDef.needs ? '' :
-      `,\n      "needs" => ${formatElixir(configDef.needs, 3)}`) +
     (null == configDef.schemes ? '' :
       `,\n      "schemes" => ${templateSafe('elixir', formatElixir(configDef.schemes, 3))}`)
 }

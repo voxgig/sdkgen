@@ -15,8 +15,7 @@ function resultBasic(ctx: Context): Result | undefined {
     result.statusText = getprop(response, 'statusText', 'no-status')
 
     if (400 <= result.status) {
-      const msg = 'request: ' + result.status + ': ' + result.statusText +
-        credentialHint(ctx, result.status)
+      const msg = 'request: ' + result.status + ': ' + result.statusText
       if (result.err) {
         const prevmsg = null == result.err.message ? '' : result.err.message
         result.err.message = prevmsg + ': ' + msg
@@ -31,19 +30,6 @@ function resultBasic(ctx: Context): Result | undefined {
   }
 
   return result
-}
-
-
-// A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
-function credentialHint(ctx: Context, status: number): string {
-  const mark = ctx.out?.credential
-  const needs: string[] = Array.isArray(mark?.needs) ? mark.needs : []
-  if ((401 !== status && 403 !== status) || false !== mark?.sent || 0 === needs.length) {
-    return ''
-  }
-  return ': no credential was sent: ' + (true === mark.off ? 'auth is switched off for this client' :
-    'set the ' + needs.join(' and ') + ' option' + (1 < needs.length ? 's' : '') + ' to send one')
 }
 
 

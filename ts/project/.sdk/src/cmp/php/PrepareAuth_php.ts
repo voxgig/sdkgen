@@ -83,7 +83,7 @@ class ${Name}PrepareAuth
 
   return head + `${'cookie' === spec.where ? "require_once __DIR__ . '/PrepareHeaders.php';\n\n" : ''}${'header' === spec.where ? "require_once __DIR__ . '/Param.php';\n\n" : ''}class ${Name}PrepareAuth
 {
-${constants(spec)}${authName(spec)}${cookieHelper(spec)}${credentialMark(spec)}
+${constants(spec)}${authName(spec)}${cookieHelper(spec)}
     /**
      * @param ${Name}Context $ctx
      * @return array{0: ?${Name}Spec, 1: ?${Name}Error}
@@ -100,8 +100,7 @@ ${constants(spec)}${authName(spec)}${cookieHelper(spec)}${credentialMark(spec)}
 ${ownHeader(spec)}
         // Public APIs that need no auth omit the options.auth block entirely.
         if (!isset($options['auth']) || $options['auth'] === null) {
-${clear(spec.where, 'self::' + credConst(spec.where))}            self::credentialMark($ctx, $options, false);
-            return [$spec, null];
+${clear(spec.where, 'self::' + credConst(spec.where))}            return [$spec, null];
         }
 ${signedBlock(spec)}
         $name = self::authName($options);
@@ -112,7 +111,6 @@ ${clear(spec.where, 'self::' + credConst(spec.where))}        }
 
         $apikey = \\Voxgig\\Struct\\Struct::getprop($options, self::OPTION_APIKEY, self::NOT_FOUND);
 ${basicBlock(spec)}${placeBlock(spec)}
-        self::credentialMark($ctx, $options, $sent);
         return [$spec, null];
     }
 }
@@ -140,7 +138,6 @@ function ownHeader(spec: AuthSpec): string {
             foreach ($own as $val) {
                 ($ctx->utility->clean_add)($ctx, \\Voxgig\\Struct\\Struct::stringify($val));
             }
-            self::credentialMark($ctx, $options, true);
             return [$spec, null];
         }
 `
@@ -203,30 +200,6 @@ function authName(spec: AuthSpec): string {
     {
         $name = \\Voxgig\\Struct\\Struct::getpath($options, 'auth.name');
         return is_string($name) && '' !== $name ? ${name} : self::${credConst(spec.where)};
-    }
-`
-}
-
-
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
-function credentialMark(spec: AuthSpec): string {
-  return `
-    private static function credentialMark(${spec.Name}Context $ctx, array $options, bool $sent): void
-    {
-        if ($sent) {
-            $ctx->out['credential'] = ['sent' => true];
-            return;
-        }
-        $needs = \\Voxgig\\Struct\\Struct::getpath($options, '__derived__.scheme.needs');
-        if (!\\Voxgig\\Struct\\Struct::islist($needs)) {
-            $needs = \\Voxgig\\Struct\\Struct::getprop($ctx->config, 'needs');
-        }
-        $ctx->out['credential'] = [
-            'sent' => false,
-            'off' => !isset($options['auth']) || $options['auth'] === null,
-            'needs' => \\Voxgig\\Struct\\Struct::islist($needs) ? iterator_to_array($needs, false) : [],
-        ];
     }
 `
 }
@@ -296,7 +269,6 @@ function basicBlock(spec: AuthSpec): string {
                     ? $b64 : "{$auth_prefix} {$b64}";
             }
 
-            self::credentialMark($ctx, $options, $apikey_val !== '');
             return [$spec, null];
         }
 `
@@ -309,43 +281,43 @@ function placeBlock(spec: AuthSpec): string {
 
   if ('cookie' === spec.where) {
     return `
-        $sent = !(${missing});
+        $missing = ${missing};
 
-        if ($sent) {
+        if ($missing) {
+            self::applyCookie($headers, $name, null);
+        } else {
             // One \`Cookie:\` header holds every cookie, separated by '; '.
             self::applyCookie($headers, $name, is_string($apikey) ? $apikey : '');
-        } else {
-            self::applyCookie($headers, $name, null);
         }
 `
   }
 
   if ('query' === spec.where) {
     return `
-        $sent = !(${missing});
-
-        if ($sent) {
+        if (
+            ${missing}
+        ) {
+            unset($query[$name]);
+        } else {
             // NO PREFIX IN A QUERY STRING. \`?token=Bearer%20abc\` is not a
             // thing any API reads; the prefix is a header convention and is
             // dropped here deliberately rather than silently concatenated.
             $query[$name] = is_string($apikey) ? $apikey : '';
-        } else {
-            unset($query[$name]);
         }
 `
   }
 
   return `
-        $sent = !(${missing});
-
-        if ($sent) {
+        if (
+            ${missing}
+        ) {
+            unset($headers[$name]);
+        } else {
             $auth_prefix = \\Voxgig\\Struct\\Struct::getpath($options, 'auth.prefix') ?? '';
             $apikey_val = is_string($apikey) ? $apikey : '';
             // Empty prefix (raw apiKey credential) must not add a leading space.
             $headers[$name] = $auth_prefix === ''
                 ? $apikey_val : "{$auth_prefix} {$apikey_val}";
-        } else {
-            unset($headers[$name]);
         }
 `
 }

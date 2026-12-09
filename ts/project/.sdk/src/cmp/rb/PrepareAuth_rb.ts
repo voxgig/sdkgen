@@ -129,14 +129,12 @@ end
     unless own.empty?
       # A redirect to another origin drops what the registry knows.
       own.each { |a| ctx.utility.clean_add.call(ctx, ${spec.Name}Struct.stringify(a[2])) }
-      ${spec.Name}Utilities.credential_mark(ctx, options, true)
       return spec, nil
     end
 `) + `
     # Public APIs that need no auth omit the options.auth block entirely.
     if options["auth"].nil?
       ${clear(CRED)}
-      ${spec.Name}Utilities.credential_mark(ctx, options, false)
       return spec, nil
     end
 ${signedBlock(spec, clear(CRED))}
@@ -174,38 +172,17 @@ ${credential(spec.Name, spec.secrets)}`
           auth_prefix.empty? ? b64 : "#{auth_prefix} #{b64}"
       end
 
-      ${spec.Name}Utilities.credential_mark(ctx, options, !no_apikey)
       return spec, nil
     end
 `
 
-  return head + consts + mark(spec.Name) + preamble + basicBlock + place(spec.where, clear('name'), spec.Name) + `
-    ${spec.Name}Utilities.credential_mark(ctx, options, sent)
+  return head + consts + preamble + basicBlock + place(spec.where, clear('name'), spec.Name) + `
     return spec, nil
   }
 end
 `
 }
 
-
-
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
-function mark(Name: string): string {
-  return `  def self.credential_mark(ctx, options, sent)
-    return unless ctx.respond_to?(:out) && ctx.out.is_a?(Hash)
-    if sent
-      ctx.out["credential"] = { "sent" => true }
-      return
-    end
-    needs = ${Name}Struct.getpath(options, "__derived__.scheme.needs")
-    needs = ${Name}Struct.getprop(ctx.config, "needs") unless needs.is_a?(Array)
-    ctx.out["credential"] = { "sent" => false, "off" => options["auth"].nil?,
-                              "needs" => needs.is_a?(Array) ? needs.dup : [] }
-  end
-
-`
-}
 
 
 // The hmac feature writes a signing scheme's credential on each attempt.
@@ -235,43 +212,40 @@ function credential(Name: string, secrets: boolean): string {
 function place(where: string, clear: string, Name: string): string {
   if ('query' === where) {
     return `
-    sent = !(apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == "")))
-    if sent
+    if apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == ""))
+      ${clear}
+    else
       apikey_val = apikey.is_a?(String) ? apikey : ""
       # NO PREFIX IN A QUERY STRING: \`?token=Bearer%20abc\` is not a thing
       # any API reads, so options.auth.prefix is dropped rather than joined.
       query[name] = apikey_val
-    else
-      ${clear}
     end
 `
   }
 
   if ('cookie' === where) {
     return `
-    sent = !(apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == "")))
-    if sent
+    if apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == ""))
+      ${clear}
+    else
       apikey_val = apikey.is_a?(String) ? apikey : ""
       # Spliced in, replacing an earlier pair of the same name, so a retry
       # cannot accumulate it. No prefix: \`token=Bearer abc\` is not a cookie
       # value any API reads.
       set_cookie.call(headers, name, apikey_val)
-    else
-      ${clear}
     end
 `
   }
 
   return `
-    sent = !(apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == "")))
-    if sent
+    if apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == ""))
+      ${clear}
+    else
       auth_prefix = ${Name}Struct.getpath(options, "auth.prefix") || ""
       apikey_val = apikey.is_a?(String) ? apikey : ""
       # Empty prefix (raw apiKey credential) must not add a leading space.
       headers[name] =
         auth_prefix.empty? ? apikey_val : "#{auth_prefix} #{apikey_val}"
-    else
-      ${clear}
     end
 `
 }

@@ -303,9 +303,6 @@ def _sdkhooks(sdk):
         ctx = utility.make_context(ctxmap, None)
         _enrich(ctxmap, ctx)
         ctx.utility = utility
-        # A context starts with no step output; a case may set some, such as the auth step's mark.
-        if isinstance(ctxmap.get('out'), dict):
-            ctx.out.update(ctxmap['out'])
         if ctx.options is None:
             ctx.options = sdk.options_map()
         return CtxView(ctx)

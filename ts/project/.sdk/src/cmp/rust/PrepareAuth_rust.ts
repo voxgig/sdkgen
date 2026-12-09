@@ -98,9 +98,8 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::${spec.errtype};
-use crate::core::helpers::{getp, getpath, ja, jo, setp};
+use crate::core::helpers::{getp, getpath, setp};
 use crate::core::spec::Spec;
-use crate::core::types::OutVal;
 ${withBasic ? `use crate::utility::clean::{base64_encode, clean_add};
 ` : 'header' === spec.where ? `use crate::utility::clean::clean_add;
 ` : ''}${'cookie' === spec.where ? `use crate::utility::prepare_headers::cookie_keep;
@@ -123,30 +122,6 @@ fn auth_name(options: &Value) -> String {
     }
 }
 ${'cookie' === spec.where ? COOKIE_HELPER : ''}
-/// Whether a credential went onto this request under the scheme's name, kept on
-/// the call's context for the error a 401 or 403 becomes.
-fn credential_mark(ctx: &Rc<Context>, options: &Value, sent: bool) {
-    let mark = if sent {
-        jo(vec![("sent", Value::Bool(true))])
-    } else {
-        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {
-            Value::List(items) => Value::List(items),
-            _ => getp(&ctx.config.borrow(), "needs"),
-        };
-        let needs = match needs {
-            Value::List(items) => ja(items.borrow().clone()),
-            _ => ja(vec![]),
-        };
-        let auth = getp(options, "auth");
-        jo(vec![
-            ("sent", Value::Bool(false)),
-            ("off", Value::Bool(auth.is_noval() || auth.is_null())),
-            ("needs", needs),
-        ])
-    };
-    ctx.out_set("credential", OutVal::Val(mark));
-}
-
 pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.errtype}> {
     let spec = ctx.spec.borrow().clone().ok_or_else(|| {
         ctx.make_error("auth_no_spec", "Expected context spec property to be defined.")
@@ -171,7 +146,6 @@ ${'header' !== spec.where ? '' : `
         }
     }
     if own {
-        credential_mark(ctx, &options, true);
         return Ok(spec);
     }
 `}
@@ -179,7 +153,6 @@ ${'header' !== spec.where ? '' : `
     let auth = getp(&options, "auth");
     if auth.is_noval() || auth.is_null() {
         ${clear(spec.where, 'CRED_NAME')};
-        credential_mark(ctx, &options, false);
         return Ok(spec);
     }
 ${signedBlock(spec.signed, spec.where)}
@@ -246,7 +219,6 @@ ${signedBlock(spec.signed, spec.where)}
             }
         }
 
-        credential_mark(ctx, &options, !skip);
         return Ok(spec);
     }
 `
@@ -258,7 +230,6 @@ ${signedBlock(spec.signed, spec.where)}
 ${place(spec.where)}
     }
 
-    credential_mark(ctx, &options, !skip);
     Ok(spec)
 }
 `

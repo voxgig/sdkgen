@@ -19,7 +19,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -216,91 +215,5 @@ public class ConstructionTest {
       }
     }
     System.out.println("keyless: sent 1 request, no credential");
-  }
-
-  // The names a scheme, else the config, lists under the key.
-  @SuppressWarnings("unchecked")
-  static List<String> keylessNames(Map<String, Object> scheme, Map<String, Object> config, String key) {
-    Object list = scheme != null && scheme.get(key) instanceof List ? scheme.get(key) : config.get(key);
-    List<String> names = new ArrayList<>();
-    if (list instanceof List) {
-      for (Object one : (List<Object>) list) {
-        names.add(String.valueOf(one));
-      }
-    }
-    return names;
-  }
-
-  // The keyless client's request answered 401, through the steps an operation
-  // takes from its point to its response: the error says no credential was
-  // sent and names the options that set one. With auth switched off it says
-  // that, and with a credential it reads as it always has.
-  @Test
-  @SuppressWarnings("unchecked")
-  public void keyless401() {
-    Map<String, Object> config = Config.makeConfig();
-    Map<String, Object> options = Helpers.toMapAny(config.get("options"));
-    if (options == null) {
-      options = new LinkedHashMap<>();
-    }
-    Map<String, Object> scheme = null;
-    if (config.get("schemes") instanceof List && !((List<Object>) config.get("schemes")).isEmpty()) {
-      scheme = Helpers.toMapAny(((List<Object>) config.get("schemes")).get(0));
-    }
-    List<String> credential = keylessNames(scheme, config, "credential");
-    List<String> needs = keylessNames(scheme, config, "needs");
-    Assumptions.assumeFalse(scheme != null && "hmac".equals(scheme.get("kind")),
-        "keyless: skipped, the first scheme signs, which the hmac feature does");
-    for (String name : List.of("apikey", "secret")) {
-      Object value = options.get(name);
-      Assumptions.assumeFalse(value instanceof String && !"".equals(value),
-          "keyless: skipped, this SDK's config sets a credential");
-    }
-
-    Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
-      Map<String, Object> res = new LinkedHashMap<>();
-      res.put("status", 401);
-      res.put("statusText", "Unauthorized");
-      res.put("headers", fhMap("content-type", "application/json"));
-      res.put("json", (Supplier<Object>) LinkedHashMap::new);
-      return res;
-    };
-    Map<String, Object> point = fhMap("parts", new ArrayList<>(), "args", fhMap("params", new ArrayList<>()),
-        "params", new ArrayList<>(), "alias", fhMap(), "transform", fhMap());
-
-    Function<Map<String, Object>, String> answer = (given) -> {
-      Map<String, Object> opts = fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher));
-      opts.putAll(given);
-      ProjectNameSDK client = new ProjectNameSDK(opts);
-      Utility utility = client.getUtility();
-      Context ctx = utility.makeContext.apply(fhMap("opname", "list", "point", point), client.getRootCtx());
-      utility.makeSpec.apply(ctx);
-      utility.makeRequest.apply(ctx);
-      utility.makeResponse.apply(ctx);
-      assertTrue(ctx.result.err instanceof SdkError, String.valueOf(ctx.result.err));
-      assertEquals("request_status", ((SdkError) ctx.result.err).code, ctx.result.err.getMessage());
-      assertEquals(401, ctx.result.status);
-      return ctx.result.err.getMessage();
-    };
-
-    String bare = "request: 401: Unauthorized";
-    String named = String.join(" and ", needs);
-    if (credential.isEmpty()) {
-      assertEquals(needs.isEmpty() ? bare : bare + ": no credential was sent: set the " + named
-          + " option" + (1 < needs.size() ? "s" : "") + " to send one", answer.apply(fhMap()));
-      System.out.println("keyless: 401 names " + (needs.isEmpty() ? "no option" : named));
-    }
-    if (!needs.isEmpty()) {
-      assertEquals(bare + ": no credential was sent: auth is switched off for this client",
-          answer.apply(fhMap("auth", null)));
-      System.out.println("keyless: 401 with auth off says so");
-    }
-    Map<String, Object> keys = new LinkedHashMap<>();
-    for (String name : needs.isEmpty() ? List.of("apikey") : needs) {
-      keys.put(name, "k1");
-    }
-    String keyed = answer.apply(keys);
-    assertEquals(bare, keyed);
-    System.out.println("keyless: 401 with a credential reads " + keyed);
   }
 }
