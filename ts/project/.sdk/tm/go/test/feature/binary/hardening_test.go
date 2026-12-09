@@ -667,24 +667,24 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			}
 		})
 
-		add("A11: an unknown slot is refused by Info(), never answered empty", func(t *testing.T) {
-			named := slot{}
-			for _, r := range reads {
-				if "" != r.slot {
-					named = r
+		// Only an entity with named slots takes a slot name.
+		named := slot{}
+		for _, r := range reads {
+			if "" != r.slot {
+				named = r
+			}
+		}
+		if "" != named.slot {
+			add("A11: an unknown slot is refused by Info(), never answered empty", func(t *testing.T) {
+				for _, name := range []string{"toString", "__proto__", "nope"} {
+					unknown := named
+					unknown.slot = name
+					_, h := handleOf(t, newClient(t, "http://api.test", nil, nil), unknown)
+					_, err := h.Info()
+					refused(t, err, "binary_slot_unknown")
 				}
-			}
-			if "" == named.slot {
-				return
-			}
-			for _, name := range []string{"toString", "__proto__", "nope"} {
-				unknown := named
-				unknown.slot = name
-				_, h := handleOf(t, newClient(t, "http://api.test", nil, nil), unknown)
-				_, err := h.Info()
-				refused(t, err, "binary_slot_unknown")
-			}
-		})
+			})
+		}
 
 		add("A11: an unread body is closed, a 304 and a refusal alike", func(t *testing.T) {
 			for _, status := range []int{304, 200} {
@@ -1362,47 +1362,81 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 
 		if has["stream"] {
 			add("H30: the idle limit times the network, not a reader that waits", func(t *testing.T) {
+				// Each reader waits once, half as long again as the limit; the
+				// three run side by side.
 				base := floodListener(t, media)
-				opts := map[string]any{"idle": 200}
-				_, h := handleOf(t, newClient(t, base, opts, nil), read)
-				reader, err := h.Stream(bg(), nil, nil)
-				if nil != err {
-					t.Fatal(err)
+				opts := map[string]any{"idle": 1000}
+				const wait = 1500 * time.Millisecond
+				handles := make([]handle, 3)
+				for i := range handles {
+					_, handles[i] = handleOf(t, newClient(t, base, opts, nil), read)
 				}
-				got := 0
-				buf := make([]byte, 65536)
-				for {
-					n, err := reader.Read(buf)
-					got += n
+				streamed := func(h handle) error {
+					reader, err := h.Stream(bg(), nil, nil)
 					if nil != err {
-						if io.EOF != err {
-							t.Fatal(err)
-						}
-						break
+						return err
 					}
-					time.Sleep(300 * time.Millisecond)
-				}
-				if cutAt != got {
-					t.Fatalf("read %d", got)
-				}
-				piped := 0
-				_, h = handleOf(t, newClient(t, base, opts, nil), read)
-				if _, err := h.Pipe(bg(), func(chunk []byte) error {
-					piped += len(chunk)
-					time.Sleep(300 * time.Millisecond)
+					got := 0
+					buf := make([]byte, 65536)
+					for {
+						n, err := reader.Read(buf)
+						if 0 == got && 0 < n {
+							time.Sleep(wait)
+						}
+						got += n
+						if io.EOF == err {
+							break
+						}
+						if nil != err {
+							return err
+						}
+					}
+					if cutAt != got {
+						return fmt.Errorf("read %d", got)
+					}
 					return nil
-				}, nil, nil); nil != err || cutAt != piped {
-					t.Fatalf("piped %d %v", piped, err)
 				}
-				_, h = handleOf(t, newClient(t, base, opts, nil), read)
-				unread, err := h.Stream(bg(), nil, nil)
-				if nil != err {
-					t.Fatal(err)
+				piped := func(h handle) error {
+					took := 0
+					_, err := h.Pipe(bg(), func(chunk []byte) error {
+						if 0 == took {
+							time.Sleep(wait)
+						}
+						took += len(chunk)
+						return nil
+					}, nil, nil)
+					if nil != err || cutAt != took {
+						return fmt.Errorf("piped %d %v", took, err)
+					}
+					return nil
 				}
-				time.Sleep(500 * time.Millisecond)
-				late, err := io.ReadAll(unread)
-				if nil != err || cutAt != len(late) {
-					t.Fatalf("late %d %v", len(late), err)
+				unread := func(h handle) error {
+					reader, err := h.Stream(bg(), nil, nil)
+					if nil != err {
+						return err
+					}
+					time.Sleep(wait)
+					late, err := io.ReadAll(reader)
+					if nil != err || cutAt != len(late) {
+						return fmt.Errorf("late %d %v", len(late), err)
+					}
+					return nil
+				}
+				runs := []func(handle) error{streamed, piped, unread}
+				errs := make([]error, len(runs))
+				var wg sync.WaitGroup
+				for i, run := range runs {
+					wg.Add(1)
+					go func(i int, run func(handle) error) {
+						defer wg.Done()
+						errs[i] = run(handles[i])
+					}(i, run)
+				}
+				wg.Wait()
+				for _, err := range errs {
+					if nil != err {
+						t.Fatal(err)
+					}
 				}
 			})
 		}

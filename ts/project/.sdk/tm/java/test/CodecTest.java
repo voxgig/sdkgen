@@ -738,8 +738,6 @@ public class CodecTest {
   public static void report() {
     System.out.println("codec: ran " + ran + " case(s), " + failed + " failed");
     if (originsRan) {
-      System.out.println("binary: origins refused " + refusedHops + " redirect(s), followed "
-          + followedHops + ", leaked " + leaked + " credential(s)");
       List<String> lack = new ArrayList<>();
       if (!originRead) {
         lack.add("no read slot to follow");
@@ -750,6 +748,8 @@ public class CodecTest {
       if (!lack.isEmpty()) {
         System.out.println("binary: origins has " + String.join(" and ", lack));
       }
+      System.out.println("binary: origins refused " + refusedHops + " redirect(s), followed "
+          + followedHops + ", leaked " + leaked + " credential(s)");
     }
     else {
       System.out.println("binary: origins skipped, this SDK declares no binary slot");

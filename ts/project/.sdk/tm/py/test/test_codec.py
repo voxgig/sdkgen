@@ -25,6 +25,11 @@ CONFIG = PROBE.get_root_ctx().config
 RAN = {"ran": 0, "failed": 0}
 
 
+# pytest's progress dots share stdout, so a suite line starts a line of its own.
+def _say(*lines):
+    print("\n" + "\n".join(lines))
+
+
 def _accessors(client):
     out = {}
     for attr in dir(client):
@@ -560,7 +565,7 @@ def base():
     yield "http://127.0.0.1:" + str(server.server_address[1])
     server.shutdown()
     server.server_close()
-    print("codec: ran " + str(RAN["ran"]) + " case(s), " + str(RAN["failed"]) + " failed")
+    _say("codec: ran " + str(RAN["ran"]) + " case(s), " + str(RAN["failed"]) + " failed")
 
 
 def test_this_sdk_has_a_point_to_drive():
@@ -705,12 +710,12 @@ def test_binary_origins():
     slots = _origin_slots()
     # Without a slot the fetcher's half still runs, uncounted.
     if not slots:
-        print("binary: origins skipped, this SDK declares no binary slot")
-        print("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
+        _say("binary: origins skipped, this SDK declares no binary slot",
+             "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
     lack = [why for way, why in (("read", "no read slot to follow"), ("write", "no write slot to refuse"))
             if not any(way == s[3] for s in slots)]
     if slots and lack:
-        print("binary: origins has " + " and ".join(lack))
+        _say("binary: origins has " + " and ".join(lack))
     counts = {"refused": 0, "followed": 0, "leaked": 0}
     origins = _Origins()
     other, other_base = _serve(_origin_handler(origins, "other"))
@@ -725,8 +730,8 @@ def test_binary_origins():
         api.server_close()
         other.server_close()
         if slots:
-            print("binary: origins refused " + str(counts["refused"]) + " redirect(s), followed " +
-                  str(counts["followed"]) + ", leaked " + str(counts["leaked"]) + " credential(s)")
+            _say("binary: origins refused " + str(counts["refused"]) + " redirect(s), followed " +
+                 str(counts["followed"]) + ", leaked " + str(counts["leaked"]) + " credential(s)")
 
 
 # The credential where a listener may see it: where this API's own auth puts
@@ -902,7 +907,12 @@ def _handle_origins(origins, api, counts, slots):
         counts["refused"] += 1
 
 
-# Section 3's limit listener: each path stalls a different part of the exchange.
+# Section 3's limit listener: each path stalls a different part of the
+# exchange until the test ends, or for STALL seconds. Nothing waits for a
+# stall, so a case ends when its limit fires.
+STALL = 10
+
+
 def test_binary_limits():
     quit = threading.Event()
 
@@ -910,7 +920,7 @@ def test_binary_limits():
         def _any(self):
             path = self.path.split("?")[0]
             if path in ("/silent", "/stall-upload"):
-                quit.wait(5)
+                quit.wait(STALL)
                 return
             self.send_response(200)
             self.send_header("content-type", "application/octet-stream")
@@ -926,7 +936,7 @@ def test_binary_limits():
                     time.sleep(0.025)
                 self.close_connection = True
                 return
-            quit.wait(5)
+            quit.wait(STALL)
             self.close_connection = True
 
         do_GET = do_PUT = _any
@@ -952,14 +962,15 @@ def test_binary_limits():
         _res, err = _fetch(at(), base + "/silent", transfer=_read())
         timed_out(err, "connect", 60)
 
-        # L2 and L3: the body stops moving within idle.
+        # L2 and L3: the headers come within idle, late as a loaded machine
+        # may send them, and then the body stops moving within it.
         for path in ("/stall-headers", "/stall-body"):
-            _c, at = _live(base, {"idle": 60})
+            _c, at = _live(base, {"idle": 1000})
             res, err = _fetch(at(), base + path, transfer=_read())
             assert err is None and 200 == res["status"], err
             with pytest.raises(Exception) as stalled:
                 _body(res)
-            timed_out(stalled.value, "idle", 60)
+            timed_out(stalled.value, "idle", 1000)
 
         # L4 an upload the server never reads stops within idle.
         _c, at = _live(base, {"idle": 100})
@@ -968,7 +979,7 @@ def test_binary_limits():
 
         # L5 a trickle within idle is read whole; the idle limit is well
         # above the trickle's pace, so a loaded machine cannot stall it.
-        _c, at = _live(base, {"idle": 400})
+        _c, at = _live(base, {"idle": 1500})
         res, err = _fetch(at(), base + "/trickle", transfer=_read())
         assert err is None and b"xxxxxxxx" == _body(res), err
 

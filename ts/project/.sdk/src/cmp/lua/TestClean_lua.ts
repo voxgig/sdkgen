@@ -73,6 +73,12 @@ local CANARY = {
 
 local MASK = "[redacted]"
 
+-- Busted's progress marks share stdout, so a suite line starts a line of
+-- its own.
+local function say(line)
+  io.write("\\n", line, "\\n")
+end
+
 
 local B64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -1125,7 +1131,7 @@ describe("clean", function()
       end
     end
 
-    print("clean: swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
+    say("clean: swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
 
     assert.are.equal(0, #leaked, "credential leaked through: " .. table.concat(leaked, "; "))
 
@@ -1279,7 +1285,7 @@ describe("clean", function()
       end
     end
 
-    print("clean: content swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
+    say("clean: content swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
 
     assert.are.equal(0, #leaked, "a body of bytes leaked through: " .. table.concat(leaked, "; "))
 
@@ -1362,7 +1368,7 @@ describe("clean", function()
       end
     end
 
-    print("clean: response swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
+    say("clean: response swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
 
     assert.are.equal(0, #leaked, "a response of bytes leaked through: " .. table.concat(leaked, "; "))
 
@@ -1401,13 +1407,13 @@ describe("clean", function()
   it("no capability URL leaves the SDK in any form", function()
     local slots = binary_slots()
     if 0 == #slots then
-      print("clean: capability skipped, this SDK declares no binary slot")
-      print("clean: capability swept 0 surface(s), 0 leak(s)")
+      say("clean: capability skipped, this SDK declares no binary slot")
+      say("clean: capability swept 0 surface(s), 0 leak(s)")
       pending("no slot of this SDK moves bytes; nothing to sweep")
       return
     end
     if not live_transport() then
-      print("clean: capability swept 0 surface(s), 0 leak(s): no transport follows a redirect here")
+      say("clean: capability swept 0 surface(s), 0 leak(s): no transport follows a redirect here")
       pending("LuaSocket and LuaSec are not both installed: no transport follows a redirect here")
       return
     end
@@ -1446,7 +1452,7 @@ describe("clean", function()
       end
     end
 
-    print("clean: capability swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
+    say("clean: capability swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
 
     assert.are.equal(0, #leaked, "a capability URL leaked through: " .. table.concat(leaked, "; "))
 

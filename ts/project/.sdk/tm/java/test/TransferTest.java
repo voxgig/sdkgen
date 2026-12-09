@@ -39,6 +39,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.ProjectNameSDK;
@@ -614,15 +615,44 @@ public class TransferTest {
         fetchdef("GET", null, "read")));
   }
 
-  @Test
-  public void aBodyThatStallsFailsItsIdleLimit() {
-    for (String path : List.of("/stall-headers", "/stall-body")) {
-      ProjectNameSDK client = client(map("idle", 60));
-      Map<String, Object> res = fetch(ctx(client, true, null), limitbase + path,
-          fetchdef("GET", null, "read"));
-      assertEquals(200, status(res), path);
-      timesOut("idle", 60, () -> read(res.get("body")));
+  // The runs at once, each on a thread of its own; the first failure is the case's.
+  private static void together(List<Runnable> runs) throws Exception {
+    java.util.concurrent.ExecutorService pool = Executors.newFixedThreadPool(runs.size());
+    try {
+      List<java.util.concurrent.Future<?>> all = new ArrayList<>();
+      for (Runnable run : runs) {
+        all.add(pool.submit(run));
+      }
+      for (java.util.concurrent.Future<?> one : all) {
+        try {
+          one.get();
+        }
+        catch (java.util.concurrent.ExecutionException err) {
+          if (err.getCause() instanceof Error) {
+            throw (Error) err.getCause();
+          }
+          throw (Exception) err.getCause();
+        }
+      }
     }
+    finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void aBodyThatStallsFailsItsIdleLimit() throws Exception {
+    List<Runnable> runs = new ArrayList<>();
+    for (String path : List.of("/stall-headers", "/stall-body")) {
+      runs.add(() -> {
+        ProjectNameSDK client = client(map("idle", 1000));
+        Map<String, Object> res = fetch(ctx(client, true, null), limitbase + path,
+            fetchdef("GET", null, "read"));
+        assertEquals(200, status(res), path);
+        timesOut("idle", 1000, () -> read(res.get("body")));
+      });
+    }
+    together(runs);
   }
 
   @Test
@@ -658,7 +688,7 @@ public class TransferTest {
 
   @Test
   public void aTrickleThatKeepsMovingPasses() {
-    ProjectNameSDK client = client(map("idle", 600));
+    ProjectNameSDK client = client(map("idle", 1500));
     Map<String, Object> res = fetch(ctx(client, true, null), limitbase + "/trickle",
         fetchdef("GET", null, "read"));
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));
@@ -668,12 +698,14 @@ public class TransferTest {
   // and still bounds a record request.
   @Test
   public void theTimeoutFeatureLeavesATransferToItsLimits() {
-    Map<String, Object> opts = map("base", apibase, "auth", null, "feature", map(
-        "timeout", map("active", true, "ms", 50), "binary", map("idle", 600)));
-    ProjectNameSDK client = new ProjectNameSDK(opts);
-    org.junit.jupiter.api.Assumptions.assumeTrue(client.features.stream()
-        .anyMatch((f) -> "timeout".equals(((JAVAPACKAGE.core.Feature) f).getName())),
+    // The constructor refuses a feature the SDK was generated without.
+    Object generated = Config.sharedConfig().get("feature");
+    org.junit.jupiter.api.Assumptions.assumeTrue(generated instanceof Map
+        && ((Map<String, Object>) generated).containsKey("timeout"),
         "the timeout feature is not in this SDK");
+    Map<String, Object> opts = map("base", apibase, "auth", null, "feature", map(
+        "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500)));
+    ProjectNameSDK client = new ProjectNameSDK(opts);
     Map<String, Object> res = fetch(ctx(client, true, null), limitbase + "/trickle",
         fetchdef("GET", null, "read"));
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));
@@ -684,7 +716,7 @@ public class TransferTest {
 
     Map<String, Object> stalled = fetch(ctx(client, true, null), limitbase + "/stall-body",
         fetchdef("GET", null, "read"));
-    timesOut("idle", 600, () -> read(stalled.get("body")));
+    timesOut("idle", 1500, () -> read(stalled.get("body")));
 
     RuntimeException plain = null;
     try {

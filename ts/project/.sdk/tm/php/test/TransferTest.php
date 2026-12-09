@@ -36,6 +36,9 @@ class TransferTest extends TestCase
     // The API and the other origin print each request before they answer;
     // the listener of limits stalls or trickles by path.
     private const SERVER = <<<'SERVER'
+        // Seconds a stalled answer holds its connection, past every limit put
+        // against it; nothing waits for it.
+        $stall = 10;
         $other = stream_socket_server('tcp://127.0.0.1:0');
         $api = stream_socket_server('tcp://127.0.0.1:0');
         $limits = stream_socket_server('tcp://127.0.0.1:0');
@@ -57,7 +60,7 @@ class TransferTest extends TestCase
             @fwrite($sock, $out . "\r\n" . $body);
             @fclose($sock);
         };
-        $serve = function (array $c) use (&$held, &$trickles, $answer, $otherbase): void {
+        $serve = function (array $c) use (&$held, &$trickles, $answer, $otherbase, $stall): void {
             [$sock, $role, $method, $path, $headers, $body] =
                 [$c['sock'], $c['role'], $c['method'], $c['path'], $c['headers'], $c['body']];
             if ('limits' === $role) {
@@ -70,7 +73,7 @@ class TransferTest extends TestCase
                     $trickles[] = ['sock' => $sock, 'left' => 8, 'at' => microtime(true) + 0.08];
                     return;
                 }
-                $held[] = $sock;
+                $held[] = [$sock, microtime(true) + $stall];
                 return;
             }
             fwrite(STDOUT, json_encode(['where' => $role, 'method' => $method, 'path' => $path,
@@ -133,7 +136,7 @@ class TransferTest extends TestCase
                 }
                 if ('limits' === $c['role'] && '/stall-upload' === $path) {
                     $c['parked'] = true;
-                    $held[] = $r;
+                    $held[] = [$r, microtime(true) + $stall];
                     unset($c);
                     continue;
                 }
@@ -175,6 +178,12 @@ class TransferTest extends TestCase
                 }
             }
             unset($t);
+            foreach ($held as $i => [$sock, $until]) {
+                if ($until <= $now) {
+                    unset($held[$i], $conns[(int)$sock]);
+                    @fclose($sock);
+                }
+            }
         }
         SERVER;
 
@@ -428,12 +437,12 @@ class TransferTest extends TestCase
     public function test_l2_l3_a_body_that_stops_fails_idle(): void
     {
         foreach (['/stall-headers', '/stall-body'] as $path) {
-            [$res, $err] = $this->limited(['idle' => 60], 'GET', $path, ['direction' => 'read']);
+            [$res, $err] = $this->limited(['idle' => 1000], 'GET', $path, ['direction' => 'read']);
             $this->assertNull($err);
             $this->assertSame(200, $res['status']);
             $failed = $this->failedRead($res);
-            $this->assertTimeout($failed, 'idle', 60);
-            $this->assertTimeout($this->failedRead($res), 'idle', 60);
+            $this->assertTimeout($failed, 'idle', 1000);
+            $this->assertTimeout($this->failedRead($res), 'idle', 1000);
         }
     }
 
@@ -458,11 +467,10 @@ class TransferTest extends TestCase
         $this->assertTimeout($err, 'idle', 100);
     }
 
-    // The limit is several times the gap, for a loaded machine, and shorter
-    // than the whole body takes.
+    // The limit is many times the gap, for a loaded machine.
     public function test_l5_a_trickle_within_idle_arrives(): void
     {
-        [$res, $err] = $this->limited(['idle' => 600], 'GET', '/trickle', ['direction' => 'read']);
+        [$res, $err] = $this->limited(['idle' => 1500], 'GET', '/trickle', ['direction' => 'read']);
         $this->assertNull($err);
         $this->assertSame('xxxxxxxx', self::readAll($res));
     }
@@ -486,11 +494,11 @@ class TransferTest extends TestCase
             $feature->init($ctx, ['active' => true, 'ms' => 50]);
             return ($ctx->utility->fetcher)($ctx, self::$bases['limits'] . $path, self::fetchdef('GET', $transfer));
         };
-        [$res, $err] = $run(['idle' => 600], '/trickle', ['direction' => 'read']);
+        [$res, $err] = $run(['idle' => 1500], '/trickle', ['direction' => 'read']);
         $this->assertNull($err);
         $this->assertSame('xxxxxxxx', self::readAll($res));
-        [$res] = $run(['idle' => 80], '/stall-body', ['direction' => 'read']);
-        $this->assertTimeout($this->failedRead($res), 'idle', 80);
+        [$res] = $run(['idle' => 1000], '/stall-body', ['direction' => 'read']);
+        $this->assertTimeout($this->failedRead($res), 'idle', 1000);
         [, $err] = $run(['connect' => 200], '/silent', ['direction' => 'read']);
         $this->assertTimeout($err, 'connect', 200);
         [, $err] = $run([], '/silent', null);

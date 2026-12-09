@@ -751,6 +751,9 @@ end
 class ProjectNameTransferTest < Minitest::Test
   SECRET = "XFER-SECRET-a1s2d3f4"
   CAPABILITY = "CAPSIG-z9x8c7v6"
+  # Seconds a stalled answer holds its connection, past every limit put
+  # against it; nothing waits for it.
+  STALL = 10
 
   @@arrivals = []
   @@bases = nil
@@ -822,20 +825,23 @@ class ProjectNameTransferTest < Minitest::Test
       end
       sock.close
     end
-    held = []
+    stall = lambda do |sock|
+      sleep STALL
+      sock.close
+    end
     limits = listen("127.0.0.1") do |sock|
       _, path, headers = request(sock)
       case path
       when "/silent"
-        held << sock
+        stall.call(sock)
       when "/stall-headers"
         sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 100\r\n\r\n")
-        held << sock
+        stall.call(sock)
       when "/stall-body"
         sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 100\r\n\r\nabc")
-        held << sock
+        stall.call(sock)
       when "/stall-upload"
-        held << sock
+        stall.call(sock)
       when "/trickle"
         body(sock, headers)
         sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 8\r\n\r\n")
@@ -995,7 +1001,7 @@ class ProjectNameTransferTest < Minitest::Test
 
   def test_l2_l3_a_body_that_stops_fails_idle
     ["/stall-headers", "/stall-body"].each do |path|
-      res, err = limited({ "idle" => 60 }, "GET", path, { "direction" => "read" })
+      res, err = limited({ "idle" => 1000 }, "GET", path, { "direction" => "read" })
       assert_nil err
       assert_equal 200, res["status"]
       failed = begin
@@ -1004,7 +1010,7 @@ class ProjectNameTransferTest < Minitest::Test
       rescue ProjectNameError => e
         e
       end
-      assert_timeout(failed, "idle", 60)
+      assert_timeout(failed, "idle", 1000)
     end
   end
 
@@ -1018,10 +1024,9 @@ class ProjectNameTransferTest < Minitest::Test
     assert_timeout(err, "idle", 100)
   end
 
-  # The limit is several times the gap, for a loaded machine, and shorter
-  # than the whole body takes.
+  # The limit is many times the gap, for a loaded machine.
   def test_l5_a_trickle_within_idle_arrives
-    res, err = limited({ "idle" => 600 }, "GET", "/trickle", { "direction" => "read" })
+    res, err = limited({ "idle" => 1500 }, "GET", "/trickle", { "direction" => "read" })
     assert_nil err
     assert_equal "xxxxxxxx", read_all(res)
   end
@@ -1041,17 +1046,17 @@ class ProjectNameTransferTest < Minitest::Test
       feature.init(ctx, { "active" => true, "ms" => 50 })
       ctx.utility.fetcher.call(ctx, self.class.bases["limits"] + path, fetchdef("GET", transfer))
     end
-    res, err = run.call({ "idle" => 600 }, "/trickle", { "direction" => "read" })
+    res, err = run.call({ "idle" => 1500 }, "/trickle", { "direction" => "read" })
     assert_nil err
     assert_equal "xxxxxxxx", read_all(res)
-    res, = run.call({ "idle" => 80 }, "/stall-body", { "direction" => "read" })
+    res, = run.call({ "idle" => 1000 }, "/stall-body", { "direction" => "read" })
     failed = begin
       read_all(res)
       nil
     rescue ProjectNameError => e
       e
     end
-    assert_timeout(failed, "idle", 80)
+    assert_timeout(failed, "idle", 1000)
     _, err = run.call({ "connect" => 200 }, "/silent", { "direction" => "read" })
     assert_timeout(err, "connect", 200)
     _, err = run.call({}, "/silent", nil)

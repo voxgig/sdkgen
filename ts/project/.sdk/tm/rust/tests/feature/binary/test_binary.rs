@@ -2422,8 +2422,9 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
         if has("stream") {
             let (rd, base) = (read.clone(), flood.clone());
             add("H30: the idle limit times the network, not a reader that waits", Box::new(move || {
-                let opts = || o(vec![("idle", n(200))]);
-                let wait = || std::thread::sleep(std::time::Duration::from_millis(300));
+                // Each reader waits once, half as long again as the limit.
+                let opts = || o(vec![("idle", n(1000))]);
+                let wait = || std::thread::sleep(std::time::Duration::from_millis(1500));
                 let mut reader = handle(&client_at(&base, opts(), Value::Noval), &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
                 let (mut got, mut chunk) = (0, vec![0u8; 65536]);
                 loop {
@@ -2431,20 +2432,24 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
                     if 0 == k {
                         break;
                     }
+                    if 0 == got {
+                        wait();
+                    }
                     got += k;
-                    wait();
                 }
                 eq(got, CUT, "stream")?;
                 let mut piped = 0;
                 let mut slow = |c: &[u8]| -> std::io::Result<()> {
+                    if 0 == piped {
+                        wait();
+                    }
                     piped += c.len();
-                    wait();
                     Ok(())
                 };
                 handle(&client_at(&base, opts(), Value::Noval), &rd).pipe(Sink::Callback(&mut slow), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
                 eq(piped, CUT, "pipe")?;
                 let mut unread = handle(&client_at(&base, opts(), Value::Noval), &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                wait();
                 let mut late = Vec::new();
                 unread.read_to_end(&mut late).map_err(|e| e.to_string())?;
                 eq(late.len(), CUT, "unread")

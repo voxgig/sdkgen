@@ -142,7 +142,8 @@ class CodecTest extends TestCase
 
     public static function tearDownAfterClass(): void
     {
-        fwrite(STDOUT, 'codec: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
+        // The progress line PHPUnit is writing has no newline yet.
+        fwrite(STDOUT, "\ncodec: ran " . self::$ran . ' case(s), ' . self::$failed . " failed\n");
         $ways = array_column(self::originSlots(), 3);
         $lack = array_filter([in_array('read', $ways, true) ? '' : 'no read slot to follow',
             in_array('write', $ways, true) ? '' : 'no write slot to refuse']);

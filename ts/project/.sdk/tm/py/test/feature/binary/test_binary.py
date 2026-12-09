@@ -40,6 +40,11 @@ PLUGINS = sorted(p for p in ProjectNameSDK({
 RAN = {"ran": 0, "failed": 0}
 
 
+# pytest's progress dots share stdout, so a suite line starts a line of its own.
+def _say(*lines):
+    print("\n" + "\n".join(lines))
+
+
 def has(plugin):
     return plugin in PLUGINS
 
@@ -727,8 +732,7 @@ READ = False if FOUND["read"] else "this SDK declares no binary slot to read"
 def _lacking(block, why):
     if why:
         at = "binary: " + ("" if "" == block else block + " ")
-        print(at + "skipped, " + why)
-        print(at + "ran 0 case(s), 0 failed")
+        _say(at + "skipped, " + why, at + "ran 0 case(s), 0 failed")
     return why
 
 CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
@@ -872,7 +876,7 @@ def net():
     NET.stopping.set()
     server.shutdown()
     server.server_close()
-    print("binary: ran " + str(RAN["ran"]) + " case(s), " + str(RAN["failed"]) + " failed")
+    _say("binary: ran " + str(RAN["ran"]) + " case(s), " + str(RAN["failed"]) + " failed")
 
 
 @slotted
@@ -1013,13 +1017,13 @@ def _store_cases():
 
 STORE_CASES = _store_cases()
 if not NOSLOT and not _lacking("store", READ) and not STORE_CASES:
-    print("binary: store ran 0 case(s), 0 failed")
+    _say("binary: store ran 0 case(s), 0 failed")
 
 
 @pytest.fixture(scope="module")
 def store():
     yield STORE
-    print("binary: store ran " + str(STORE["ran"]) + " case(s), " + str(STORE["failed"]) + " failed")
+    _say("binary: store ran " + str(STORE["ran"]) + " case(s), " + str(STORE["failed"]) + " failed")
 
 
 @slotted
@@ -1379,7 +1383,7 @@ def _resume_cases():
 
 RESUME_CASES = _resume_cases()
 if not NOSLOT and not _lacking("resume", READ) and not RESUME_CASES:
-    print("binary: resume ran 0 case(s), 0 failed")
+    _say("binary: resume ran 0 case(s), 0 failed")
 
 
 @pytest.fixture(scope="module")
@@ -1389,7 +1393,7 @@ def resume():
     yield RESUME
     server.shutdown()
     server.server_close()
-    print("binary: resume ran " + str(RESUME["ran"]) + " case(s), " + str(RESUME["failed"]) + " failed")
+    _say("binary: resume ran " + str(RESUME["ran"]) + " case(s), " + str(RESUME["failed"]) + " failed")
 
 
 @slotted
@@ -1741,7 +1745,7 @@ def _resume_hardening_cases():
             assert before == content(victim)
             os.unlink(k["part"])
         else:
-            print("binary: hardening: no symbolic link can be made here; the link half is not run")
+            _say("binary: hardening: no symbolic link can be made here; the link half is not run")
         os.rename(k["part"] + ".away", k["part"])
 
         try:
@@ -1749,7 +1753,7 @@ def _resume_hardening_cases():
             linked = True
         except OSError:
             linked = False
-            print("binary: hardening: no hard link can be made here; the second-link half is not run")
+            _say("binary: hardening: no hard link can be made here; the second-link half is not run")
         if linked:
             assert "binary_resume_invalid" == resume(), "a second link"
             os.unlink(victim + ".hard")
@@ -1794,7 +1798,7 @@ def _resume_hardening_cases():
                 assert "VICTIM" == f.read()
             assert not os.path.exists(k["file"]), "the destination was written"
     else:
-        print("binary: hardening: no symbolic link can be made here; the swap case is not run")
+        _say("binary: hardening: no symbolic link can be made here; the swap case is not run")
 
     @add("H26: a failed save's token is on its error, and a later save of the slot keeps it")
     def _():
@@ -2106,7 +2110,7 @@ def _hardening_cases(stall_base):
                          "binary_path_refused")
                 assert 0 == len(s.calls)
             else:
-                print("binary: hardening: no FIFO can be made here; the destination half is not run")
+                _say("binary: hardening: no FIFO can be made here; the destination half is not run")
             if os.path.exists("/dev/zero"):
                 _refused(lambda: _client("http://api.test").binary.path("/dev/zero"), "binary_source_refused")
 
@@ -2122,8 +2126,8 @@ def _hardening_cases(stall_base):
                     err = _refused(lambda: _handle(_via(s), read)[1].save_into(directory),
                                    "binary_path_refused")
                     assert directory not in _err_text(err) and [] == os.listdir(directory), str(err)
-                    print("binary: hardening: this file system encoding cannot hold the wide name; "
-                          "it is refused")
+                    _say("binary: hardening: this file system encoding cannot hold the wide name; "
+                         "it is refused")
                     continue
                 _handle(_via(s), read)[1].save_into(directory)
                 saved = os.listdir(directory)
@@ -2252,7 +2256,7 @@ def _hardening_cases(stall_base):
                 fifo = sdk.binary.path(src)
                 os.unlink(src)
                 if not _mkfifo(src):
-                    print("binary: hardening: no FIFO can be made here; the FIFO half is not run")
+                    _say("binary: hardening: no FIFO can be made here; the FIFO half is not run")
                     return
                 done = []
 
@@ -2416,22 +2420,38 @@ def _transport_cases(early_base, flood_base):
             @add("H30: the idle limit times the network, not a reader that waits")
             def _():
                 import time
-                opts = {"idle": 200}
-                got = 0
-                for chunk in _handle(_client(flood_base, opts), read)[1].stream():
-                    got += len(chunk)
-                    time.sleep(0.3)
-                assert CUT == got, got
-                piped = [0]
+                from concurrent.futures import ThreadPoolExecutor
+                # Each reader waits once, half as long again as the limit; the
+                # three run side by side.
+                opts = {"idle": 1000}
+                wait = 1.5
 
-                def write(chunk):
-                    piped[0] += len(chunk)
-                    time.sleep(0.3)
-                _handle(_client(flood_base, opts), read)[1].pipe(write)
-                assert CUT == piped[0], piped[0]
-                unread = _handle(_client(flood_base, opts), read)[1].stream()
-                time.sleep(0.5)
-                assert CUT == len(b"".join(unread))
+                def streamed():
+                    got = 0
+                    for chunk in _handle(_client(flood_base, opts), read)[1].stream():
+                        if 0 == got:
+                            time.sleep(wait)
+                        got += len(chunk)
+                    assert CUT == got, got
+
+                def piped():
+                    took = [0]
+
+                    def write(chunk):
+                        if 0 == took[0]:
+                            time.sleep(wait)
+                        took[0] += len(chunk)
+                    _handle(_client(flood_base, opts), read)[1].pipe(write)
+                    assert CUT == took[0], took[0]
+
+                def unread():
+                    reader = _handle(_client(flood_base, opts), read)[1].stream()
+                    time.sleep(wait)
+                    assert CUT == len(b"".join(reader))
+
+                with ThreadPoolExecutor(3) as pool:
+                    for run in [pool.submit(f) for f in (streamed, piped, unread)]:
+                        run.result()
 
         @add("A11: a redirect's body is closed, followed or refused")
         def _():
@@ -2520,8 +2540,8 @@ def hardening():
     HARDENING["stopping"].set()
     server.shutdown()
     server.server_close()
-    print("binary: hardening ran " + str(HARDENING["ran"]) + " case(s), " + str(HARDENING["failed"]) +
-          " failed")
+    _say("binary: hardening ran " + str(HARDENING["ran"]) + " case(s), " + str(HARDENING["failed"]) +
+         " failed")
 
 
 HARDENING_CASES = _hardening_cases(None)
@@ -2617,8 +2637,8 @@ def transport():
     early.close()
     flood.shutdown()
     flood.server_close()
-    print("binary: transport ran " + str(TRANSPORT["ran"]) + " case(s), " + str(TRANSPORT["failed"]) +
-          " failed")
+    _say("binary: transport ran " + str(TRANSPORT["ran"]) + " case(s), " + str(TRANSPORT["failed"]) +
+         " failed")
 
 
 TRANSPORT_CASES = _transport_cases(None, None)
@@ -2666,9 +2686,9 @@ SESSIONS = _sessions()
 # An SDK that declares no binary slot and no upload session has nothing to
 # drive: every block skips, and one line says why.
 if NOSLOT and not SESSIONS:
-    print("binary: skipped, this SDK declares no binary slot")
-    for _block in ("", "store ", "resume ", "session ", "hardening ", "transport "):
-        print("binary: " + _block + "ran 0 case(s), 0 failed")
+    _say("binary: skipped, this SDK declares no binary slot",
+         *("binary: " + _block + "ran 0 case(s), 0 failed"
+           for _block in ("", "store ", "resume ", "session ", "hardening ", "transport ")))
 elif NOSLOT:
     for _block in ("", "hardening", "transport"):
         _lacking(_block, "this SDK declares no binary slot, only upload sessions")
@@ -3438,8 +3458,8 @@ def session():
     server.server_close()
     elsewhere.shutdown()
     elsewhere.server_close()
-    print("binary: session ran " + str(SESSION["ran"]) + " case(s), " + str(SESSION["failed"]) +
-          " failed")
+    _say("binary: session ran " + str(SESSION["ran"]) + " case(s), " + str(SESSION["failed"]) +
+         " failed")
 
 
 @pytest.mark.parametrize("name,ref,run", SESSION_CASES, ids=[c[0] for c in SESSION_CASES])
