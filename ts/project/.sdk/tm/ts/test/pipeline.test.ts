@@ -4,6 +4,7 @@ import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 
 import { ProjectNameSDK, stdutil } from '..'
+import { DERIVED, option } from '../dist/utility/OptionUtility'
 
 
 const struct: any = (stdutil as any).struct
@@ -368,25 +369,26 @@ describe('pipeline:feature order', () => {
   function resolve(feature: any) {
     const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
     const ctx = { utility: stdutil, options: { feature }, config } as any
-    return (stdutil as any).makeOptions(ctx)
+    const o = (stdutil as any).makeOptions(ctx)
+    return { o, order: option(ctx, DERIVED.featureorder).join(',') }
   }
 
   test('map form is ordered test-first (test is the base transport)', () => {
-    const o = resolve({ metrics: { active: true }, test: { active: true } })
-    strictEqual(o.__derived__.featureorder.join(','), 'test,metrics')
+    const { order } = resolve({ metrics: { active: true }, test: { active: true } })
+    strictEqual(order, 'test,metrics')
   })
 
   test('array form preserves the explicit developer-specified order', () => {
-    const o = resolve([{ name: 'metrics', active: true }, { name: 'test', active: true }])
-    strictEqual(o.__derived__.featureorder.join(','), 'metrics,test')
+    const { o, order } = resolve([{ name: 'metrics', active: true }, { name: 'test', active: true }])
+    strictEqual(order, 'metrics,test')
     // the array is normalized to a map for merge/init, opts preserved
     strictEqual(o.feature.metrics.active, true)
     strictEqual(o.feature.test.active, true)
   })
 
   test('map form with no test orders names deterministically', () => {
-    const o = resolve({ retry: { active: true }, cache: { active: true } })
-    strictEqual(o.__derived__.featureorder.join(','), 'cache,retry')
+    const { order } = resolve({ retry: { active: true }, cache: { active: true } })
+    strictEqual(order, 'cache,retry')
   })
 })
 

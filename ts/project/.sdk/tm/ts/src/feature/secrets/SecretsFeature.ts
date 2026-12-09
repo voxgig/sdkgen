@@ -2,6 +2,7 @@ import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
+import { OPTION, configOption, option } from '../../utility/OptionUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -90,16 +91,14 @@ class SecretsFeature extends BaseFeature {
 
   init(ctx: Context, fopts: FeatureOptions): void {
     const client = ctx.client
-    const options = ctx.options
 
     this._client = client
 
     // What PrepareAuth was generated from: the config declares auth only
     // where it places a credential, and composes Basic where the primary or
     // a scheme the caller may choose is Basic.
-    const declared = ctx.config?.options?.auth
-    this._declared = null != declared
-    this._basic = true === declared?.basic ||
+    this._declared = null != configOption(ctx, OPTION.auth)
+    this._basic = true === configOption(ctx, OPTION['auth.basic']) ||
       (ctx.config?.schemes || []).some((s: any) => 'basic' === s?.kind)
 
     this._secretname = 'string' === typeof (fopts as any).name &&
@@ -130,7 +129,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (null == this._exchange) {
-      give(this._secretname, options.apikey)
+      give(this._secretname, option(ctx, OPTION.apikey))
     }
     else if (GRANT_CLIENT === this._exchange.grant) {
       give(CLIENT_ID, xopts.clientid)
@@ -186,7 +185,7 @@ class SecretsFeature extends BaseFeature {
 
   // PrepareAuth's decision: auth the config declares, not suppressed by `auth: null`.
   _authon(): boolean {
-    return this._declared && null != this._client._options.auth
+    return this._declared && null != option(this._client._rootctx, OPTION.auth)
   }
 
 
@@ -270,7 +269,7 @@ class SecretsFeature extends BaseFeature {
       return true
     }
 
-    const apikey = this._client._options.apikey
+    const apikey = option(this._client._rootctx, OPTION.apikey)
 
     // A starting access token is spent before one is bought: if it is stale
     // the API answers 401 and the transport wrapper buys another.
@@ -348,12 +347,12 @@ class SecretsFeature extends BaseFeature {
         this._secretname + "', and feature.secrets.exchange.refresh is unset")
     }
 
-    const options = this._client.options()
+    const rootctx = this._client._rootctx
 
-    const base = String(options.base || "").replace(/\/+$/, "")
+    const base = String(option(rootctx, OPTION.base) || "").replace(/\/+$/, "")
     const url = '' !== x.url ? x.url : base + "/" + String(x.path).replace(/^\/+/, "")
 
-    const fetch = options.system && options.system.fetch
+    const fetch = option(rootctx, OPTION['system.fetch'])
 
     if ("function" !== typeof fetch) {
       throw new Error("secrets: no fetch implementation for the token exchange")
@@ -498,21 +497,22 @@ class SecretsFeature extends BaseFeature {
       return
     }
 
-    const auth = this._client._options.auth
+    const rootctx = this._client._rootctx
+    const authname = option(rootctx, OPTION['auth.name'])
 
     // The header prepareAuth wrote: auth.name, lower-cased.
-    const name = "string" === typeof auth.name && "" !== auth.name ?
-      auth.name.toLowerCase() : "authorization"
+    const name = "string" === typeof authname && "" !== authname ?
+      authname.toLowerCase() : "authorization"
 
-    const value = this._basic && true === auth.basic ? this._pair(token) : token
-    const prefix = auth.prefix
+    const value = this._basic && true === option(rootctx, OPTION['auth.basic']) ? this._pair(token) : token
+    const prefix = option(rootctx, OPTION['auth.prefix'])
     fetchdef.headers[name] = prefix ? prefix + " " + value : value
   }
 
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   _pair(this: any, token: string): string {
-    const secret = this._client._options.secret
+    const secret = option(this._client._rootctx, OPTION.password)
     const pair = Buffer.from(token + ":" + (null == secret ? "" : secret)).toString("base64")
     this._register(pair)
     return pair

@@ -4,6 +4,7 @@ import { Context, Response, Result } from '../types'
 import { BodyPlan } from './BinaryUtility'
 import { isStream, readStreamWithin } from './MediaUtility'
 import { numericOption, registerLocation } from './TransferUtility'
+import { OPTION, option } from './OptionUtility'
 
 
 async function makeRequest(ctx: Context): Promise<Response | Error> {
@@ -101,7 +102,7 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
 
 
 function maxBuffer(ctx: Context): number {
-  return numericOption(ctx.options?.maxBuffer, 16777216)
+  return numericOption(option(ctx, OPTION['limit.buffer']), 16777216)
 }
 
 

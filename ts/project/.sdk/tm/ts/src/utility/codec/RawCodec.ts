@@ -1,5 +1,6 @@
 import { Context } from '../../types'
 import { OPTSPEC } from '../../Schema'
+import { OPTION, option } from '../OptionUtility'
 
 import { isBytes, toBytes } from '../BinaryUtility'
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../MediaUtility'
@@ -7,7 +8,8 @@ import { answeredFile, bodyFailure, lengthFailure, numericOption } from '../Tran
 
 
 function maxBuffer(ctx: Context): number {
-  return numericOption(ctx.options?.maxBuffer, numericOption((OPTSPEC as any)?.maxBuffer, 16777216))
+  return numericOption(option(ctx, OPTION['limit.buffer']),
+    numericOption((OPTSPEC as any)?.maxBuffer, 16777216))
 }
 
 

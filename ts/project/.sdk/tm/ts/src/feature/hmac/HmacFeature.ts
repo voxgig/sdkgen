@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isStream } from '../../utility/MediaUtility'
+import { DERIVED, OPTION, option } from '../../utility/OptionUtility'
 
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -33,7 +34,7 @@ class HmacFeature extends BaseFeature {
       client._hmac = { signed: 0, refused: 0 }
     }
 
-    this._format = signingFormat(ctx.options)
+    this._format = signingFormat(ctx)
     if (null == this._format) {
       return
     }
@@ -60,18 +61,18 @@ class HmacFeature extends BaseFeature {
 
   async _sign(this: any, ctx: any, url: string, fetchdef: any): Promise<any> {
     const format = this._format
-    const options = ctx.options
-    const testmode = true === options.__derived__?.testmode
+    const testmode = true === option(ctx, DERIVED.testmode)
+    const secret = option(ctx, OPTION.password)
 
     const held = this._client?._secrets?.credential?.()
-    const id = filled(held) ? held : options.apikey
-    if (!filled(id) || !filled(options.secret)) {
+    const id = filled(held) ? held : option(ctx, OPTION.apikey)
+    if (!filled(id) || !filled(secret)) {
       return testmode ? fetchdef : this._refuse(ctx, 'hmac_credential',
         'the hmac scheme signs with the apikey and secret options, and ' +
         (filled(id) ? 'secret' : 'apikey') + ' is not set')
     }
 
-    const key = keyBytes(options.secret, format.decode)
+    const key = keyBytes(secret, format.decode)
     if (null == key) {
       return this._refuse(ctx, 'hmac_secret', 'the secret option is not ' + format.decode)
     }
@@ -87,7 +88,8 @@ class HmacFeature extends BaseFeature {
       fetchdef = withBodyType(fetchdef)
     }
 
-    const seam = testmode ? options.system || {} : {}
+    const seam = testmode ?
+      { now: option(ctx, OPTION['system.now']), nonce: option(ctx, OPTION['system.nonce']) } : {}
     // Without a base, as in a test, the URL is a path alone.
     const at = new URL(url, 'file:///')
     const values: Record<string, string> = {
@@ -127,9 +129,9 @@ class HmacFeature extends BaseFeature {
 
 
 // The chosen scheme's format; none where the client authenticates some other way.
-function signingFormat(options: any): any {
-  const scheme = options?.__derived__?.scheme
-  return null == options?.auth || 'hmac' !== scheme?.kind ? undefined : scheme.hmac
+function signingFormat(ctx: Context): any {
+  const scheme = option(ctx, DERIVED.scheme)
+  return null == option(ctx, OPTION.auth) || 'hmac' !== scheme?.kind ? undefined : scheme.hmac
 }
 
 

@@ -5,7 +5,7 @@ import type { StructUtility } from './StructUtility'
 
 import { bytesRefused, liftSources } from './BinaryUtility'
 import { paramValue } from './ParamUtility'
-import { allowed } from './PrepareMethodUtility'
+import { DERIVED, OPTION, allows, option } from './OptionUtility'
 import { opAction, opKeys } from './OpKeyUtility'
 
 
@@ -88,13 +88,14 @@ function selectPoint(ctx: Context): Point | Error {
 
   const getprop = ctx.utility.struct.getprop
   const op = ctx.op
-  const options = ctx.options
 
-  if (!opKeys(ctx).some((key: string) => allowed(options.allow.op, key))) {
+  const allowop = option(ctx, DERIVED.allowop)
+  if (!opKeys(ctx).some((key: string) => allows(allowop, key))) {
     const action = opAction(ctx)
     return ctx.error('point_op_allow', 'Operation "' + op.name +
       (null == action ? '' : ':' + action) +
-      '" not allowed by SDK option allow.op value: "' + options.allow.op + '"')
+      '" not allowed by SDK option ' + OPTION['allow.op'].path + ' value: "' +
+      option(ctx, OPTION['allow.op']) + '"')
   }
 
   if (0 === op.points.length) {
