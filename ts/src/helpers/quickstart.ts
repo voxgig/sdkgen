@@ -34,11 +34,13 @@ function opCall(entity: string, op: any, opname: string): QuickCall {
 }
 
 
-type QuickScope = 'top' | 'readme' | 'surface'
+type QuickScope = 'top' | 'readme' | 'surface' | 'data'
 
 // The calls each scope's quick starts make, across every target, which make a
-// subset: `top` the root README's, `readme` a target README's tutorial, and
-// `surface` every call, since a consumer sets its credential once.
+// subset: `top` the root README's, `readme` a target README's tutorial,
+// `surface` every call, since a consumer sets its credential once, and `data`
+// the first table py-data's notebook and README load, found as py-data finds
+// it, or, with no table, every call, since its credentials step serves them all.
 function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
   const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
   const active = Object.entries(entity).filter(([, e]: [string, any]) => null != e && false !== e.active)
@@ -49,17 +51,23 @@ function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
     0 < (e.relations?.ancestors?.length ?? 0) && entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) => !it.optional && it.name !== entityIdField(e)))
 
+  const table = each(entity).find((e: any) =>
+    null != e && null != e.name && false !== e.active && entityOps(e).includes('list'))
+
   const ops = null == first ? [] : entityOps(first.e)
   const primary = null == first ? null : entityPrimaryOp(first.e)
   const call = (at: { name: string, e: any }, opname: string) => opCall(at.name, at.e.op[opname], opname)
   const withNested = (calls: QuickCall[]) => null == nested ||
     calls.some((c) => c.entity === nested.name && 'load' === c.op) ? calls : [...calls, call(nested, 'load')]
 
+  const surface = named.flatMap((at) => entityOps(at.e).map((op) => call(at, op)))
+
   return {
     top: withNested(ops.filter((op) => 'list' === op || 'load' === op || primary === op)
       .map((op) => call(first!, op))),
     readme: withNested(ops.map((op) => call(first!, op))),
-    surface: named.flatMap((at) => entityOps(at.e).map((op) => call(at, op))),
+    surface,
+    data: null == table ? surface : [call({ name: String(table.name), e: table }, 'list')],
   }
 }
 

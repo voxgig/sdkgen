@@ -42,9 +42,12 @@ const Main = cmp(function Main(props: any) {
   // URL, since guessing a host produces confusing 404s.
   const keyed = fact(kit, 'auth').apikey
   const secret = fact(kit, 'auth').secret
-  // The options the SDK refuses to construct without, which data() refuses
-  // too: none unless the project requires its credential.
+  // The options the SDK refuses to construct without, none unless the project
+  // requires its credential: the SDK decides, and data() says where to set one.
   const refused: string[] = fact(kit, 'auth').credential
+  // Whether the notebook and README set the key, and what they say of it, by
+  // what the first table's call needs.
+  const quick = fact(kit, 'quick').data
   const needsBase = (fact(kit, 'server') as any[]).some((v: any) => v.required)
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
@@ -91,11 +94,11 @@ const Main = cmp(function Main(props: any) {
     FilesTest({ files, dataModule, keyed, secret })
   }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files })
+    write, paging, files, quick })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
     paging })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging })
+    paging, quick })
 })
 
 
@@ -246,28 +249,34 @@ const DataClient = cmp(function DataClient(props: any) {
       2. Colab secrets  — ${found.join(' / ')}
       3. environment    — ${found.join(' / ')}
 ${!keyed ? '' : 0 < refused.length ? `
-    A credential found nowhere raises ValueError, which says where to set it.
+    Where the SDK refuses a client without its credential, data() raises
+    ValueError, which says where to set it. auth=None, test mode and an
+    active secrets feature build the client without one, as the SDK does.
 ` : `
     A credential found nowhere is left out, and the client sends none.
 `}`
   const params = args.map((arg) => `    ${arg}: str | None = None,\n`).join('')
   const resolve = keyed ? `    token, base_url, _source = auth.resolve("${ENV}", token, base_url)
-${refused.includes('apikey') ? `
-    if not token:
-        raise ValueError(auth.missing_token_message("${ENV}"))
-` : ''}` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
+` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
 `
-  const resolveSecret = secret ? `
-    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
-${refused.includes('secret') ? `    if not secret:
-        raise ValueError(auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret"))
-` : ''}` : ''
-  // A credential the SDK requires is always passed; any other only where found.
+  const resolveSecret = secret ? `    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
+` : ''
   const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['secret', 'secret']] : [])]
-  const credentials = given.filter(([option]) => refused.includes(option))
-    .map(([option, arg]) => `"${option}": ${arg}`)
-  const whereFound = given.filter(([option]) => !refused.includes(option))
-    .map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
+  const whereFound = given.map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
+  // Whether a client without its credential is refused is the SDK's rule, with
+  // its exemptions; data() only turns the refusal into where to set the key.
+  const build = keyed ? `    try:
+        sdk = ${sdkClass}(opts)
+    except Exception as err:
+        if "auth_required" != getattr(err, "code", None):
+            raise
+${secret ? `        if token:
+            raise ValueError(
+                auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret")) from err
+` : ''}        raise ValueError(auth.missing_token_message("${ENV}")) from err
+    return ${name}Data(sdk, base_url, opts)
+` : `    return ${name}Data(${sdkClass}(opts), base_url, opts)
+`
 
   File({ name: '__init__.py' }, () => Content(`# ${name} Data — notebook-friendly access to the ${name} API.
 #
@@ -342,7 +351,7 @@ ${discovery}
     unless \`feature\` sets it.` : ''}
     """
 ${resolve}${resolveSecret}${baseCheck}
-    opts: dict = {${credentials.join(', ')}}
+    opts: dict = {}
 ${whereFound}    if base_url:
         opts["base"] = base_url
     opts.update(options)
@@ -352,8 +361,7 @@ ${paging ? `    feature = opts.get("feature")
         feature.setdefault("paging", {"active": True})
         opts["feature"] = feature
 ` : ''}
-    return ${name}Data(${sdkClass}(opts), base_url, opts)
-`))
+${build}`))
 })
 
 
@@ -879,7 +887,7 @@ def test_the_slots_are_described(base):
 
 const Readme = cmp(function Readme(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files } = props
+    paging, files, quick } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -897,6 +905,7 @@ const Readme = cmp(function Readme(props: any) {
   const first = frameEnts[0]
   const firstAcc = first ? pluralAccessor(first) : null
   const firstCol = first ? exampleGroupField(entFields(first)) : 'id'
+  const said = quickSaid(quick, firstAcc)
 
   const baseArg = needsBase ? `base_url="https://your-instance.example.com"` : ''
 
@@ -925,16 +934,20 @@ const Readme = cmp(function Readme(props: any) {
 3. **environment variables** — the same names
 
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
-an error that says where to set it.` : `Where \`data()\` finds no credential it still builds the client, which then
-sends none: set one for the calls that need it.`} In Colab, open the key panel in
+an error that says where to set it, unless \`auth=None\`, test mode or an active
+\`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
+sends none: set one for the calls that need it.`}${'' === said ? '' : `
+${said}`} In Colab, open the key panel in
 the left sidebar, add ${named(keys)}, and switch on notebook access for
-${1 < keys.length ? 'them' : 'it'}. Elsewhere:
+${1 < keys.length ? 'them' : 'it'}. ${quick.key ? `Elsewhere:
 
 \`\`\`python
 import os
 ${keys.map((key) => `os.environ["${key}"] = "your-api-${key === ENV + '_SECRET' ? 'secret' : 'key'}"`).join('\n')}
 \`\`\`
-`
+` : `Elsewhere, set the environment variable${1 < keys.length ? 's' : ''} of the same
+name${1 < keys.length ? 's' : ''}.
+`}`
   const tenant = !needsBase ? '' : `${0 === keys.length ? `## Base URL
 
 \`data()\` takes the base URL from its \`base_url=\` argument, then the Colab
@@ -1127,7 +1140,8 @@ const AgentGuide = cmp(function AgentGuide(props: any) {
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
 The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
-${0 < refused.length ? 'This project requires the credential: without it, `data()` raises.' :
+${0 < refused.length ? 'This project requires the credential: without it, `data()` raises, as the SDK\n' +
+    'refuses, unless `auth=None`, test mode or an active `secrets` feature exempts the client.' :
     'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 
@@ -1207,7 +1221,7 @@ are overwritten. Change the model and regenerate.
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging } = props
+    paging, quick } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -1222,6 +1236,7 @@ const Quickstart = cmp(function Quickstart(props: any) {
   const firstAcc = first ? pluralAccessor(first) : null
   const fields = first ? entFields(first) : []
   const firstCol = first ? exampleGroupField(fields) : 'id'
+  const said = quickSaid(quick, firstAcc)
 
   const cells: any[] = []
   let step = 0
@@ -1248,26 +1263,31 @@ const Quickstart = cmp(function Quickstart(props: any) {
         'Without a credential, `data()` still builds the client, and it sends none;',
         'the API decides which calls need one.',
       ]),
+      ...('' === said ? [] : ['', said]),
       '',
       ...(secret ? [
         `In Colab, add secrets named \`${keys[0]}\` and \`${keys[1]}\` in the key panel`,
         '(left sidebar) and enable notebook access for them. Outside Colab, set the',
-        'same names as environment variables — the cell below covers both.',
+        'same names as environment variables' + (quick.key ? ' — the cell below covers both.' : '.'),
       ] : [
         `In Colab, add a secret named \`${keys[0]}\` in the key panel (left`,
         'sidebar) and enable notebook access for it. Outside Colab, set the same',
-        'name as an environment variable — the cell below covers both.',
+        'name as an environment variable' + (quick.key ? ' — the cell below covers both.' : '.'),
       ]),
     ]))
-    cells.push(code([
-      `import os`,
-      ``,
-      `# Colab: prefer the secrets panel. This is the non-Colab fallback.`,
-      ...keys.flatMap((key) => [
-        `if not os.environ.get("${key}"):`,
-        `    os.environ["${key}"] = "your-api-${key === keys[1] ? 'secret' : 'key'}"  # <- replace`,
-      ]),
-    ]))
+    // A placeholder only where the table's call needs the key: elsewhere the
+    // client would send a key the API never issued.
+    if (quick.key) {
+      cells.push(code([
+        `import os`,
+        ``,
+        `# Colab: prefer the secrets panel. This is the non-Colab fallback.`,
+        ...keys.flatMap((key) => [
+          `if not os.environ.get("${key}"):`,
+          `    os.environ["${key}"] = "your-api-${key === keys[1] ? 'secret' : 'key'}"  # <- replace`,
+        ]),
+      ]))
+    }
   }
 
   cells.push(md([`## ${++step}. Connect`]))
@@ -1331,6 +1351,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
   File({ name: 'notebooks/quickstart.ipynb' }, () =>
     Content(JSON.stringify(nb, null, 1) + '\n'))
 })
+
+
+// The `optional` sentence speaks of the calls shown, so a package with no
+// table, which shows none, leaves it out.
+function quickSaid(quick: any, firstAcc: string | null): string {
+  return null == firstAcc && 'optional' === quick.note ? '' : quick.text.env.text
+}
 
 
 // nbformat source arrays keep the trailing newline on every line but the last,

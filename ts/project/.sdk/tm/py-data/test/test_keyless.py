@@ -2,10 +2,12 @@
 #
 # Built as the SDK's own keyless construction test builds its client: created,
 # with its one request carrying no credential, unless the project requires the
-# credential, when data() refuses before the SDK is built.
+# credential, when the SDK refuses and data() says where to set it. Where the
+# SDK exempts a client from that refusal, data() builds it too.
 
 from __future__ import annotations
 
+import base64
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -18,8 +20,13 @@ from projectname_sdk.config import shared_config
 # A base of its own, so the client takes the first scheme, not a server's.
 KEYLESS_BASE = "https://keyless.example.test"
 
+# The key a secrets provider holds, which no other part of the test sets.
+HELD = "HELDKEY01"
 
-def test_data_keyless(monkeypatch):
+
+# The SDK's config as its keyless test reads it, or a skip where that test
+# skips: a signing scheme, or a credential the config itself sets.
+def keyless_config():
     config = shared_config()
     options = config.get("options") or {}
     schemes = config.get("schemes") or []
@@ -35,11 +42,20 @@ def test_data_keyless(monkeypatch):
     if any(isinstance(options.get(name), str) and "" != options.get(name)
            for name in ("apikey", "secret")):
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
+    return config, credential, sdkauth
 
-    # Nothing to find: no Colab secret and no environment variable.
+
+def has_feature(config, name):
+    return name in (config.get("feature") or {})
+
+
+# Nothing to find: no Colab secret and no environment variable.
+def find_nothing(monkeypatch):
     monkeypatch.setattr(auth, "from_colab", lambda key: auth.NOT_FOUND)
     monkeypatch.setattr(auth, "from_env", lambda key: auth.NOT_FOUND)
 
+
+def stub():
     sent = []
 
     def fetcher(ctx, fullurl, fetchdef):
@@ -48,27 +64,94 @@ def test_data_keyless(monkeypatch):
         return {"status": 200, "statusText": "OK", "headers": {},
                 "json": lambda: {}, "body": "{}"}, None
 
+    return fetcher, sent
+
+
+def send_one(ad, sent):
+    res = ad.sdk.direct({"path": "/keyless", "method": "GET"})
+    assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
+    assert 1 == len(sent), "one request"
+    return sent[0]
+
+
+def assert_no_credential(request, sdkauth):
+    seen = repr(request)
+    name = sdkauth.get("name") if isinstance(sdkauth.get("name"), str) else ""
+    where = sdkauth.get("in") or "header"
+    for header in ["authorization", "cookie", name.lower() if "header" == where else ""]:
+        assert header not in request["headers"], header + " was sent: " + seen
+    assert not any(re.match(r"(?i)(basic|bearer)\b", v) for v in request["headers"].values()), \
+        "a credential header was sent: " + seen
+    if "query" == where and "" != name:
+        assert name not in parse_qs(urlparse(request["url"]).query, keep_blank_values=True), \
+            "the credential parameter was sent: " + seen
+
+
+# The key, as a header or parameter value, or inside a Basic header.
+def carries(request, key):
+    values = list(request["headers"].values()) + [
+        v for vs in parse_qs(urlparse(request["url"]).query).values() for v in vs]
+    for value in values:
+        if key in value:
+            return True
+        basic = re.match(r"(?i)basic\s+(\S+)", value)
+        if basic and key in base64.b64decode(basic.group(1) + "==").decode("utf-8", "replace"):
+            return True
+    return False
+
+
+def test_data_keyless(monkeypatch):
+    _config, credential, sdkauth = keyless_config()
+    find_nothing(monkeypatch)
+    fetcher, sent = stub()
+
     if credential:
         with pytest.raises(ValueError) as caught:
             data(base_url=KEYLESS_BASE, utility={"fetcher": fetcher})
         assert "No API credential found" in str(caught.value), str(caught.value)
+        assert "auth_required" == getattr(caught.value.__cause__, "code", None), \
+            "the refusal is not the SDK's: %r" % (caught.value.__cause__,)
         assert 0 == len(sent), "a refused client sent a request"
         print("keyless: refused without " + ", ".join(credential))
         return
 
     ad = data(base_url=KEYLESS_BASE, utility={"fetcher": fetcher})
-    res = ad.sdk.direct({"path": "/keyless", "method": "GET"})
-    assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
-    assert 1 == len(sent), "one request"
-
-    seen = repr(sent[0])
-    name = sdkauth.get("name") if isinstance(sdkauth.get("name"), str) else ""
-    where = sdkauth.get("in") or "header"
-    for header in ["authorization", "cookie", name.lower() if "header" == where else ""]:
-        assert header not in sent[0]["headers"], header + " was sent: " + seen
-    assert not any(re.match(r"(?i)(basic|bearer)\b", v) for v in sent[0]["headers"].values()), \
-        "a credential header was sent: " + seen
-    if "query" == where and "" != name:
-        assert name not in parse_qs(urlparse(sent[0]["url"]).query, keep_blank_values=True), \
-            "the credential parameter was sent: " + seen
+    assert_no_credential(send_one(ad, sent), sdkauth)
     print("keyless: sent 1 request, no credential")
+
+
+# The SDK's exemptions from its refusal, which data() follows.
+
+def test_data_keyless_auth_none(monkeypatch):
+    _config, _credential, sdkauth = keyless_config()
+    find_nothing(monkeypatch)
+    fetcher, sent = stub()
+    ad = data(base_url=KEYLESS_BASE, auth=None, utility={"fetcher": fetcher})
+    assert_no_credential(send_one(ad, sent), sdkauth)
+    print("keyless: auth=None, sent 1 request, no credential")
+
+
+def test_data_keyless_test_mode(monkeypatch):
+    config, _credential, _sdkauth = keyless_config()
+    if not has_feature(config, "test"):
+        pytest.skip("keyless: skipped test mode, this SDK has no test feature")
+    find_nothing(monkeypatch)
+    ad = data(base_url=KEYLESS_BASE, feature={"test": {"active": True}})
+    assert ad.sdk is not None
+    print("keyless: test mode, built the client")
+
+
+def test_data_keyless_secrets(monkeypatch):
+    config, _credential, _sdkauth = keyless_config()
+    if not has_feature(config, "secrets"):
+        pytest.skip("keyless: skipped secrets, this SDK has no secrets feature")
+    find_nothing(monkeypatch)
+    fetcher, sent = stub()
+    held = {"active": True, "providers": [{
+        "lookup": lambda name: HELD if "apikey" == name else None,
+        "describe": lambda: "keyless:held",
+    }]}
+    ad = data(base_url=KEYLESS_BASE, feature={"secrets": held}, utility={"fetcher": fetcher})
+    request = send_one(ad, sent)
+    assert carries(request, HELD), "the held credential was not sent: " + repr(request)
+    print("keyless: secrets, sent 1 request with the credential it held")

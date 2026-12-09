@@ -443,13 +443,14 @@ async function generateAway(
 
 // Several targets of one model, each in its own directory under root, as a
 // consumer target's go.work replace expects of the SDK it wraps.
-async function generateBeside(targets: string[], root: string, extra?: string): Promise<void> {
+async function generateBeside(targets: string[], root: string, extra?: string, features?: string[]):
+  Promise<void> {
   const { fs, vol } = memfs({})
   const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
   try {
-    const res = await sdkgen.generate({ model: makeModel(targets, undefined, extra), root: makeRoot() })
+    const res = await sdkgen.generate({ model: makeModel(targets, undefined, extra, features), root: makeRoot() })
     strictEqual(res.ok, true, targets.join(', ') + ': generation did not report ok')
   }
   finally {
@@ -8453,7 +8454,15 @@ describe('SDKs generated from real definitions, built without their credential',
 
 // py-data's data() builds its client the way the SDK's keyless construction
 // test does, through the same stub: created and sending no credential, or,
-// where the project requires the credential, refused before the SDK is built.
+// where the project requires the credential, refused by the SDK. Each of the
+// SDK's exemptions builds it in either project, so the SDK carries the
+// features they need.
+const DATA_EXEMPT = [
+  /keyless: auth=None, sent 1 request, no credential/,
+  /keyless: test mode, built the client/,
+  /keyless: secrets, sent 1 request with the credential it held/,
+]
+
 describe('data() without a credential, as the SDK it wraps', () => {
 
   let tmp = ''
@@ -8469,14 +8478,19 @@ describe('data() without a credential, as the SDK it wraps', () => {
 
       const root = Path.join(tmp, model.required ? 'required' : 'open')
       removeTree(root)
-      await generateBeside(['py', 'py-data'], root, model.extra)
+      await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
       const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
       ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
       const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
-      t.diagnostic('py-data: ' + (ran.out.match(/keyless: [^\n]*/)?.[0] ?? 'no keyless line'))
+      for (const said of ran.out.match(/keyless: [^\n]*/g) ?? ['no keyless line']) {
+        t.diagnostic('py-data: ' + said)
+      }
       ok(line.test(ran.out), 'py-data: data() did not report ' +
         (model.required ? 'refusing' : 'sending no credential for') +
         ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      for (const exempt of DATA_EXEMPT) {
+        ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
+      }
     })
   }
 })

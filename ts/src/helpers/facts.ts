@@ -118,7 +118,7 @@ function applyFacts(model: any): any {
 }
 
 
-const QUICK_SCOPES: QuickScope[] = ['top', 'readme', 'surface']
+const QUICK_SCOPES: QuickScope[] = ['top', 'readme', 'surface', 'data']
 const QUICK_NOTES = ['optional', 'unspecified']
 const QUICK_FORMS = ['option', 'env']
 

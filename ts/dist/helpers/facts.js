@@ -104,7 +104,7 @@ function applyFacts(model) {
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
 }
-const QUICK_SCOPES = ['top', 'readme', 'surface'];
+const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
 const QUICK_NOTES = ['optional', 'unspecified'];
 const QUICK_FORMS = ['option', 'env'];
 // Each quick-start sentence in each form, escaped by the rules: the credential
