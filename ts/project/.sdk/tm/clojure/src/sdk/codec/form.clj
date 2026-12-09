@@ -30,8 +30,9 @@
         {"type" (if (and (string? media) (not= "" media)) media FORM-MEDIA)
          "body" (clojure.string/join "&" pairs)}
         (let [{:keys [name value]} (first items)
-              content (if (binary/source? value) (.-data ^sdk.binary.BinarySource value) value)]
-          (if (binary/stream? content)
+              content (if (and (binary/source? value) (binary/in-memory? value))
+                        (.-data ^sdk.binary.BinarySource value) value)]
+          (if (or (binary/stream? content) (binary/source? content))
             (core/ctx-error ctx "binary_source_refused"
                             (str "The form field \"" name
                                  "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes."))

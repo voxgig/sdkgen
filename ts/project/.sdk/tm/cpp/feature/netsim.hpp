@@ -11,6 +11,7 @@
 #include "../core/types.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 
@@ -22,6 +23,7 @@ public:
 
   int calls = 0;
   Value applied = vlist();
+  util::BodyFaultsPtr faults;
 
   NetsimFeature() : BaseFeature("netsim", "0.0.1", true) {}
 
@@ -35,6 +37,7 @@ public:
 
     if (!active) return;
 
+    faults = std::make_shared<util::BodyFaults>(getp(options, "body"), options);
     auto inner = ctx->utility->fetcher;
     ctx->utility->fetcher = [this, inner](CtxPtr ctx2, const std::string& url,
                                           const Value& fetchdef) -> Value {
@@ -96,7 +99,7 @@ private:
     map_put(appliedRec, "latency", Value(latency));
     track(ctx, appliedRec);
     sleep(ctx, fetchdef, latency);
-    return inner(ctx, url, fetchdef);
+    return faults->apply(ctx, inner(ctx, url, fetchdef), fetchdef);
   }
 
   int pickLatency() {

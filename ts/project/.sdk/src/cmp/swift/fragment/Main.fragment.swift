@@ -22,6 +22,11 @@ public final class ProjectNameSDK {
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
+  // The active binary feature, set by its initFeature.
+  var binaryTransfers: ProjectNameSdk.BinaryTransfers? = nil
+  // A signing feature's signer, which the base transport asks to sign each
+  // redirect hop it follows itself.
+  public var signer: ((ProjectNameSdk.Context, String, ProjectNameSdk.VMap) throws -> ProjectNameSdk.VMap)?
 
   public init(_ optionsIn: ProjectNameSdk.VMap? = nil) {
     utility = ProjectNameSdk.Utility()
@@ -87,8 +92,15 @@ public final class ProjectNameSDK {
       utility.featureAdd(rootctx, feat)
     }
 
-    // Initialize features.
-    for f in features {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    func role(_ f: BaseFeature) -> String {
+      gpath(config, "feature", f.getName(), "transport").asString ?? ""
+    }
+    let rest = features.filter { "sign" != role($0) }
+    let at = (rest.lastIndex { "base" == role($0) } ?? -1) + 1
+    let signers = features.filter { "sign" == role($0) }
+    for f in Array(rest[..<at]) + signers + Array(rest[at...]) {
       utility.featureInit(rootctx, f)
     }
 

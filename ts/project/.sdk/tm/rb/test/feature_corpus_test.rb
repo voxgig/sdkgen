@@ -28,6 +28,8 @@ class FeatureCorpusTest < Minitest::Test
   # The standard operation names, in the order the runner prefers them.
   FEATURE_CORPUS_OPS = %w[load list create update patch remove].freeze
 
+  DIRECT = { "key" => "direct", "accessor" => "", "entity" => "", "op" => "direct" }.freeze
+
   def corpus
     @corpus ||= JSON.parse(
       File.read(File.join(__dir__, "..", "SDKREL", ".sdk", "test", "test.json"), encoding: "UTF-8"))
@@ -41,14 +43,16 @@ class FeatureCorpusTest < Minitest::Test
   # the parsed body behind a `json` lambda and `body` as the raw string. A
   # script that only set `body` would look like an empty result, which reads
   # as a feature defect rather than a mis-shaped script. Each URL it is sent
-  # is kept in `sent`, and when it arrived in `times`; a `cut` response is one
-  # whose body stops before its end.
-  def scripted_fetcher(res, sent = [], times = [])
+  # is kept in `sent`, when it arrived in `times`, and its headers and body in
+  # `got`; a `cut` response is one whose body stops before its end.
+  def scripted_fetcher(res, sent = [], times = [], got = [])
     n = -1
     lock = Mutex.new
-    lambda do |_ctx, fullurl, _fetchdef|
+    lambda do |_ctx, fullurl, fetchdef|
       at = lock.synchronize do
         sent << fullurl
+        fetchdef = fetchdef.is_a?(Hash) ? fetchdef : {}
+        got << { "headers" => (fetchdef["headers"] || {}).dup, "body" => fetchdef["body"] }
         times << Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
         n += 1
       end
@@ -93,16 +97,16 @@ class FeatureCorpusTest < Minitest::Test
   # ProjectNameSDK.new, not ProjectNameSDK.test: the `test` feature is
   # transport: 'base' and REPLACES the transport, so a client in test mode
   # would shadow the script.
-  def build_client(kase, sent = [], times = [])
+  def build_client(kase, sent = [], times = [], got = [])
     # "test" here is the OPTION, not the `test` FEATURE. It says "this
     # client is not live", which is what makes a REQUIRED OpenAPI server
     # variable resolve to a deterministic test-<name> rather than raise at
     # construction (see make_options). It installs no transport, so the
     # scripted fetcher still stands.
-    opts = {
-      "test" => { "active" => true },
-      "utility" => { "fetcher" => scripted_fetcher(kase["res"], sent, times) },
-    }
+    # A case's `options` are client options beside its features: a
+    # credential, a seam, even `test` itself.
+    opts = { "test" => { "active" => true } }.merge(kase["options"] || {})
+    opts["utility"] = { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }
     opts["feature"] = kase["feature"] unless kase["feature"].nil?
     ProjectNameSDK.new(opts)
   end
@@ -277,7 +281,7 @@ class FeatureCorpusTest < Minitest::Test
   # A `refused` case builds no client: construction fails, naming the text.
   def refusal(kase, label)
     begin
-      build_client({ "feature" => sinks(kase["feature"], []) })
+      build_client({ "feature" => sinks(kase["feature"], []), "options" => kase["options"] })
     rescue StandardError => e
       assert e.message.include?(kase["refused"]),
              "#{label}: refused with #{e.message.inspect}, which does not name #{kase['refused']}"
@@ -291,10 +295,19 @@ class FeatureCorpusTest < Minitest::Test
     client.public_send(op["accessor"]).stream(op["op"], (args || {}).dup, { "ctrl" => ctrl }).count
   end
 
-  # Each request a case expects, in order: its path, and its whole query. A
-  # path is compared without its leading slash, which an SDK with no base
-  # omits.
-  def check_sent(sent, expect, label)
+  # #HMAC: a declared scheme that signs; where the case carries `format`, one
+  # that signs with exactly that compiled format.
+  def signing_scheme(client, format)
+    (client.get_root_ctx.config["schemes"] || []).find do |s|
+      "hmac" == s["kind"] && (format.nil? || s["hmac"] == format)
+    end
+  end
+
+  # Each request a case expects, in order: its path, its whole query, the
+  # headers it names, matched in any case and nil where one must be absent,
+  # and its body as the text sent. A path is compared without its leading
+  # slash, which an SDK with no base omits.
+  def check_sent(sent, got, expect, label)
     assert_equal expect.length, sent.length, "#{label}: requests sent: #{sent.join(' | ')}"
     expect.each_with_index do |want, i|
       url = URI.parse(sent[i])
@@ -305,6 +318,18 @@ class FeatureCorpusTest < Minitest::Test
       unless want["query"].nil?
         query = URI.decode_www_form(url.query || "").to_h
         assert_equal want["query"], query, "#{label}: request #{i} query"
+      end
+      (want["headers"] || {}).each do |hname, hwant|
+        pair = got[i]["headers"].find { |k, _| k.to_s.downcase == hname.downcase }
+        have = pair.nil? ? nil : pair[1]
+        if hwant.nil?
+          assert_nil have, "#{label}: request #{i} header #{hname}"
+        else
+          assert_equal hwant, have, "#{label}: request #{i} header #{hname}"
+        end
+      end
+      unless want["body"].nil?
+        assert_equal want["body"], got[i]["body"], "#{label}: request #{i} body"
       end
     end
   end
@@ -332,6 +357,12 @@ class FeatureCorpusTest < Minitest::Test
   end
 
   def step_once(client, op, step, ctrl)
+    # A `direct` step is a raw request, which fails unless it answers 2xx.
+    unless step["direct"].nil?
+      res = client.direct(step["direct"].merge("ctrl" => ctrl))
+      raise(res["err"] || "direct: #{res['status']}") unless res["ok"] == true
+      return res
+    end
     if step["stream"] == true
       items = stream_call(client, op, ctrl, step["args"])
       assert_equal step["items"], items, "#{op['key']}: items streamed" unless step["items"].nil?
@@ -469,6 +500,160 @@ class FeatureCorpusTest < Minitest::Test
     nil
   end
 
+  # A binary slot the corpus can drive: the first read slot, by entity then
+  # slot name, whose entity can also write one. `#SLOT1` names it, and
+  # `#MEDIA` is the media type its read declares.
+  def slot_for(client)
+    entities = ProjectNameConfig.shared_config["entity"] || {}
+    accessor = {}
+    candidates(client).each { |op| accessor[op["key"].split(".").first] = op["accessor"] }
+    slot_of = ->(pt) { act = (pt["select"] || {})["$action"]; act.nil? ? "" : act.to_s }
+    entities.keys.sort.each do |entity|
+      next if accessor[entity].nil?
+      ops = entities[entity]["op"] || {}
+      points = ->(name) { (ops[name] || {})["points"] || [] }
+      reads = points.call("load").select { |pt| (pt["response"] || {})["kind"] == "raw" && (pt["response"] || {})["binary"] == true }
+      writes = %w[update patch create].flat_map { |n| points.call(n) }
+        .select { |pt| (pt["body"] || {})["kind"] == "raw" && (pt["body"] || {})["binary"] == true }
+        .map { |pt| slot_of.call(pt) }
+      read = reads.sort_by { |pt| slot_of.call(pt) }.find { |pt| writes.include?(slot_of.call(pt)) }
+      next if read.nil?
+      params = {}
+      (read["parts"] || []).each do |part|
+        m = /\A\{(.+)\}\z/.match(part.to_s)
+        params[m[1]] = "p1" unless m.nil?
+      end
+      return { "accessor" => accessor[entity], "slot" => slot_of.call(read),
+               "media" => read["response"]["media"].to_s, "params" => params }
+    end
+    nil
+  end
+
+  # The text a case states as a string or as a repeat rule.
+  def case_text(body)
+    return body if body.is_a?(String)
+    return body["repeat"].to_s * body["times"].to_i if body.is_a?(Hash) && !body["repeat"].nil?
+    ""
+  end
+
+  # A scripted transport for byte bodies: each answer's body is the case's
+  # text as bytes, a download's as the stream the transport answers it with,
+  # and every request is kept as it was sent.
+  def bytes_fetcher(res, sent)
+    n = -1
+    lambda do |_ctx, _fullurl, fetchdef|
+      n += 1
+      headers = {}
+      (fetchdef["headers"] || {}).each { |k, v| headers[k.to_s.downcase] = v.to_s }
+      body = fetchdef["body"]
+      text = if body.nil?
+               ""
+             elsif body.is_a?(String)
+               body
+             elsif body.respond_to?(:read)
+               body.read.to_s
+             else
+               out = +""
+               body.each { |chunk| out << chunk.to_s }
+               out
+             end
+      sent << { "headers" => headers, "body" => text.dup.force_encoding("UTF-8") }
+      spec = res[n < res.length ? n : res.length - 1] || {}
+      answer = {}
+      (spec["headers"] || {}).each { |k, v| answer[k.to_s.downcase] = v.to_s }
+      status = spec["status"].nil? ? 200 : spec["status"].to_i
+      bytes = case_text(spec["body"]).b
+      json = begin
+        bytes.strip.empty? ? nil : JSON.parse(bytes)
+      rescue JSON::ParserError
+        nil
+      end
+      reply = { "status" => status, "statusText" => status < 400 ? "OK" : "ERR",
+                "headers" => answer, "json" => -> { json } }
+      transfer = fetchdef["transfer"]
+      if transfer.is_a?(Hash) && transfer["direction"] == "read" && (200..299).cover?(status)
+        reply["stream"] = [bytes].each
+      else
+        reply["body"] = bytes
+      end
+      [reply, nil]
+    end
+  end
+
+  # A feature.binary case: one handle call on #SLOT1, and what it resolved
+  # to, what it refused with, what the handle records, and what was sent.
+  def run_binary_case(kase, ref)
+    label = kase["name"].to_s
+    sent = []
+    opts = (kase["options"] || {}).merge(
+      "test" => { "active" => true },
+      "utility" => { "fetcher" => bytes_fetcher(kase["res"] || [{ "status" => 200, "body" => "" }], sent) })
+    opts["feature"] = kase["feature"] unless kase["feature"].nil?
+    client = ProjectNameSDK.new(opts)
+    ent = client.public_send(ref["accessor"])
+    ent.data_set(ref["params"])
+    ent.match_set(ref["params"])
+    handle = ref["slot"].empty? ? ent.binary : ent.binary(ref["slot"])
+    call = kase["slot"] || {}
+
+    got = nil
+    err = nil
+    begin
+      got = if call["call"] == "put"
+              handle.put(call["source"], call["opts"], call["ctrl"])
+            else
+              handle.bytes(call["opts"], call["ctrl"])
+            end
+    rescue StandardError => e
+      err = e
+    end
+
+    out = kase["out"] || {}
+    if out["err"].nil?
+      assert_nil err, "#{label}: failed unexpectedly: #{err.respond_to?(:code) ? err.code : ''} #{err}"
+    else
+      refute_nil err, "#{label}: was expected to fail, and did not"
+      status = /\Astatus:(\d+)\z/.match(out["err"].to_s)
+      if status.nil?
+        assert_equal out["err"], (err.respond_to?(:code) ? err.code : nil), "#{label}: wrong error code (#{err})"
+      else
+        assert_equal status[1].to_i, (err.respond_to?(:status) ? err.status : nil), "#{label}: wrong status (#{err})"
+      end
+    end
+    unless out["bytes"].nil?
+      assert_equal case_text(out["bytes"]), got.to_s.dup.force_encoding("UTF-8"), "#{label}: bytes"
+    end
+    subset(handle.info, out["info"], "#{label}: info") unless out["info"].nil?
+    if out["sent"].is_a?(Numeric)
+      assert_equal out["sent"], sent.length, "#{label}: requests sent"
+    elsif !out["sent"].nil?
+      refute_empty sent, "#{label}: nothing was sent"
+      subset(sent[-1], out["sent"], "#{label}: sent")
+    end
+  end
+
+  # The binary section drives a slot's handle rather than an operation.
+  def run_binary_section(cases, failed)
+    ref = slot_for(build_client({}))
+    if ref.nil?
+      puts "feature.binary: this SDK has no binary slot to drive"
+      return
+    end
+    ran = 0
+    cases.each do |raw|
+      kase = resolve(raw, { "#SLOT1" => ref["slot"], "#MEDIA" => ref["media"] })
+      label = kase["name"].to_s
+      ran += 1
+      begin
+        run_binary_case(kase, ref)
+      rescue Minitest::Assertion, StandardError => e
+        failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
+      end
+    end
+    puts "feature.binary: ran #{ran} of #{cases.length} case(s) against slot #{JSON.generate(ref['slot'])}"
+    failed << "every feature.binary case was skipped" if ran.zero?
+  end
+
   def test_corpus_carries_a_feature_section
     # A corpus with no `feature` section is a SKIP, not a failure. Each
     # project carries its OWN materialised copy of .sdk/test/test.json, so a
@@ -508,6 +693,11 @@ class FeatureCorpusTest < Minitest::Test
         next
       end
 
+      if name == "binary"
+        run_binary_section(cases, failed)
+        next
+      end
+
       ops = usable_ops(2)
       by_key = ops.each_with_object({}) { |o, h| h[o["key"]] = o }
       pair = usable_pair
@@ -519,6 +709,7 @@ class FeatureCorpusTest < Minitest::Test
       alt = usable_alt
       [action, alt].compact.each { |found| by_key[found[0]["key"]] = found[0] }
 
+      probe = build_client({})
       ran = 0
       cases.each do |raw|
         need = tokens_used(raw)
@@ -533,7 +724,8 @@ class FeatureCorpusTest < Minitest::Test
           next
         end
         lacking = [["#ITEM", item], ["#OTHER", other], ["#ACTION", action], ["#ACTNAME", action],
-                   ["#ALT", alt], ["#ACCEPT", alt]].find do |tok, op|
+                   ["#ALT", alt], ["#ACCEPT", alt],
+                   ["#HMAC", signing_scheme(probe, raw["format"])]].find do |tok, op|
           op.nil? && JSON.generate(raw).match?(/#{tok}\b/)
         end
         unless lacking.nil?
@@ -558,6 +750,8 @@ class FeatureCorpusTest < Minitest::Test
         end
         tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1] unless action.nil?
         tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1] unless alt.nil?
+        signing = signing_scheme(probe, raw["format"])
+        tokens["#HMAC"] = signing["name"] unless signing.nil?
         kase = resolve(raw, tokens)
         label = kase["name"].to_s
         ran += 1
@@ -571,23 +765,24 @@ class FeatureCorpusTest < Minitest::Test
 
           sent = []
           times = []
+          got = []
           sunk = []
-          client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk)), sent, times)
+          client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk)), sent, times, got)
 
           # A case-level ctrl is one control object every step shares.
           shared = kase["ctrl"]
           (kase["op"] || []).each do |step|
-            op = by_key[step["op"]]
+            op = step["direct"].nil? ? by_key[step["op"]] : DIRECT
             refute_nil op, "#{label}: no operation #{step['op']}"
             ctrl = step["ctrl"] || shared || {}
             wanterr = step["err"]
 
             calls(client, op, step, ctrl).each do |e|
               if e.nil?
-                assert_nil wanterr, "#{label}: #{step['op']} was expected to fail, and did not"
+                assert_nil wanterr, "#{label}: #{op['key']} was expected to fail, and did not"
                 next
               end
-              refute_nil wanterr, "#{label}: #{step['op']} failed unexpectedly: #{e}"
+              refute_nil wanterr, "#{label}: #{op['key']} failed unexpectedly: #{e}"
               next unless wanterr.is_a?(String)
               # The CODE, not the message: make_error prefixes and humanises
               # the text, so matching it would pass on any error that
@@ -604,7 +799,7 @@ class FeatureCorpusTest < Minitest::Test
                    "#{label}: #{most} requests within #{pace['ms']} ms, want at most #{pace['max']}"
           end
 
-          check_sent(sent, kase["sent"], label) unless kase["sent"].nil?
+          check_sent(sent, got, kase["sent"], label) unless kase["sent"].nil?
           subset(sunk, kase["sink"], "#{label}: sink") unless kase["sink"].nil?
           subset(record(client, name), kase["out"], "#{label}: _#{name}")
         rescue Minitest::Assertion, StandardError => e

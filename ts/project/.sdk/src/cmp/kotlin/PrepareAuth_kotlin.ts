@@ -27,7 +27,9 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const resolved = authFact.name
   const name = 'header' === where ? resolved.toLowerCase() : resolved
 
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   const prefix = authFact.prefix
 
@@ -39,6 +41,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         where,
         name,
         basic,
+        signed,
         prefix,
       }))
     })
@@ -52,6 +55,7 @@ type AuthSpec = {
   where: string
   name: string
   basic: boolean
+  signed: boolean
   prefix: string
 }
 
@@ -63,7 +67,7 @@ import ${spec.kotlinpackage}.core.Spec
 
 // This SDK is built with authentication off, so there is no credential
 // to place. The function stays in the pipeline because Register
-// binds it unconditionally and MakeSpecUrl calls it on every request, and a
+// binds it unconditionally and MakeSpec calls it on every request, and a
 // missing spec is still the same error it always was.
 fun prepareAuth(ctx: Context): Spec {
   return ctx.spec
@@ -129,15 +133,17 @@ fun prepareAuth(ctx: Context): Spec {
   if (own.isNotEmpty()) {
     // A redirect to another origin drops what the registry knows.
     own.forEach { ctx.utility!!.cleanAdd(ctx, Struct.stringify(it.v)) }
+    credentialMark(ctx, options, true)
     return spec
   }
 
   // Public APIs that need no auth omit the options.auth block entirely.
   if (options["auth"] == null) {
     headers.remove(HEADER_AUTH)
+    credentialMark(ctx, options, false)
     return spec
   }
-
+` + signedBlock(spec.signed, 'headers.remove(HEADER_AUTH)') + `
   val name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -165,6 +171,7 @@ fun prepareAuth(ctx: Context): Spec {
     }
   }
 
+  credentialMark(ctx, options, !skip)
   return spec
 }
 `
@@ -208,6 +215,7 @@ function basicBlock(spec: AuthSpec): string {
       }
     }
 
+    credentialMark(ctx, options, !noApikey)
     return spec
   }
 `
@@ -233,9 +241,10 @@ fun prepareAuth(ctx: Context): Spec {
   // Public APIs that need no auth omit the options.auth block entirely.
   if (options["auth"] == null) {
     query.remove(QUERY_AUTH)
+    credentialMark(ctx, options, false)
     return spec
   }
-
+` + signedBlock(spec.signed, 'query.remove(QUERY_AUTH)') + `
   val name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -257,6 +266,7 @@ fun prepareAuth(ctx: Context): Spec {
     query[name] = apikeyVal
   }
 
+  credentialMark(ctx, options, !skip)
   return spec
 }
 `
@@ -311,9 +321,10 @@ fun prepareAuth(ctx: Context): Spec {
   // Public APIs that need no auth omit the options.auth block entirely.
   if (options["auth"] == null) {
     applyCookie(headers, COOKIE_AUTH, null)
+    credentialMark(ctx, options, false)
     return spec
   }
-
+` + signedBlock(spec.signed, 'applyCookie(headers, COOKIE_AUTH, null)') + `
   val name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -333,8 +344,21 @@ fun prepareAuth(ctx: Context): Spec {
     applyCookie(headers, name, apikeyVal)
   }
 
+  credentialMark(ctx, options, !skip)
   return spec
 }
+`
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, clear: string): string {
+  return !signed ? '' : `
+  if ("hmac" == Struct.getpath(options, listOf("__derived__", "scheme", "kind"))) {
+    ${clear}
+    return spec
+  }
 `
 }
 
@@ -347,6 +371,35 @@ function authName(declared: string, header: boolean): string {
 private fun prepareAuthName(options: Any?): String {
   val name = Struct.getpath(options, listOf("auth", "name"))
   return if (name is String && "" != name) ${header ? 'name.lowercase()' : 'name'} else ${declared}
+}
+
+${!header ? '' : `// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+private fun ownSpelled(headers: Map<String, Any?>?, options: Map<String, Any?>): Boolean {
+  val declared = prepareAuthName(options)
+  return headers?.keys?.any { it.lowercase().let { k -> k == HEADER_AUTH.lowercase() || k == declared } } == true
+}
+
+`}// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+private fun credentialMark(ctx: Context, options: Map<String, Any?>, sent: Boolean) {
+  if (secretsActive(options)) {
+    return
+  }
+${!header ? '' : `  if (!sent && ownSpelled(ctx.spec?.headers, options)) {
+    return
+  }
+`}  if (sent) {
+    ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent)
+    return
+  }
+  val needs = Struct.getpath(options, listOf("__derived__", "scheme", "needs")) as? List<*>
+    ?: ctx.config?.get("needs") as? List<*>
+  val listed = needs?.toMutableList() ?: mutableListOf<Any?>()
+  val unset = listed.filter { (options[it.toString()] as? String).isNullOrEmpty() }.toMutableList()
+  ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent, "off" to (options["auth"] == null),
+    "needs" to listed, "unset" to unset)
 }
 `
 }

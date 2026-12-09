@@ -1,7 +1,10 @@
 
 import {
+  KIT,
   Model,
   ModelEntity,
+  getModelPath,
+  nom,
 } from '@voxgig/apidef'
 
 import {
@@ -11,6 +14,9 @@ import {
   entitySlots,
   opReachable,
   invalidRequest,
+  entityRecordIdField,
+  fileContentDigest,
+  flowSteps,
   routeParams,
   routeDirectPath,
 } from '@voxgig/sdkgen'
@@ -32,11 +38,16 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const evar = cVarName(entity.name)
   const Name = model.const.Name
 
+  const fileflow: any = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`,
+    { required: false })
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
+
   File({ name: entity.name + '_entity_test.c' }, () => {
     Content(`// Generated instance test for the ${entity.name} entity.
 
 #include "ctest.h"
-
+${dofile ? '#include "filecontent.h"\n' : ''}
 int main(void) {
   ${Name}SDK* sdk = test_sdk(NULL, NULL);
   CHECK(sdk != NULL, "sdk constructed");
@@ -88,6 +99,10 @@ int main(void) {
     Content(failureTests(ident, evar, entity, hasList))
     Content(routeTest(Name, ident, evar, entity))
     Content(directRouteTest(Name, model, entity))
+
+    if (dofile) {
+      Content(fileFlowCase(Name, ident, evar, entity, fileflow))
+    }
 
     Content(`
   TEST_SUMMARY("${evar}_entity");
@@ -165,6 +180,150 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
   }
 
   return out
+}
+
+
+// The entity's file flow as the case `file` of this one main: the steps in
+// order, offline through the test feature's byte store. C entity tests have
+// no live run or fixture, so a record the flow does not create is seeded
+// from the step's own binding, and a text step, which the mock does not
+// keep, is counted as left to a live run.
+function fileFlowCase(Name: string, ident: string, evar: string, entity: any, flow: any): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const created = steps.some((step: any) => 'create' === step.o)
+  const idf = entityRecordIdField(entity)
+  const q = (v: any) => JSON.stringify(String(v))
+  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+
+  const seeds: Record<string, Record<string, any>> = {}
+  if (!created) {
+    for (const step of steps) {
+      const m = Object.fromEntries(binding(step))
+      if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+    }
+  }
+  const record = (m: Record<string, any>) => {
+    const pairs = Object.entries(m)
+    return `cmap(${pairs.length}${pairs.map(([k, v]) => ', ' + q(k) + ', v_str(' + q(v) + ')').join('')})`
+  }
+  const seeded = Object.entries(seeds)
+  const testopts = 0 === seeded.length ? 'NULL' : `cmap(1, "entity", cmap(1, ${q(entity.name)}, ` +
+    `cmap(${seeded.length}${seeded.map(([id, m]) => ', ' + q(id) + ', ' + record(m)).join('')})))`
+
+  const content = (file: any) => `file_content(${q(file.content)}, ${Number(file.size)}, ${Number(file.seed)})`
+  const slot = (file: any) => '' === (file.action ?? '') ? 'NULL' : q(file.action)
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const pairs = binding(step)
+    const match = `ff_match(${pairs.length}${pairs.map(([k, v]) => ', ' + q(k) + ', ' +
+      ('id' === k && created ? 'getp(record, ' + q(idf) + ')' : 'v_str(' + q(v) + ')')).join('')})`
+    lines.push(`
+    // ${String(step.o).toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      lines.push(`    {
+      voxgig_value* data = ${match};`)
+      const fields: string[] = []
+      for (const file of files) {
+        lines.push(`      uint8_t* c${fields.length} = ${content(file)};`)
+        fields.push(`{ ${'field' === file.via ? q(file.field) : '"$body"'}, ` +
+          `binary_bytes(c${fields.length}, ${Number(file.size)}, NULL, NULL) }`)
+        if ('' !== (file.action ?? '')) lines.push(`      setp(data, "$action", v_str(${q(file.action)}));`)
+      }
+      lines.push(`      BinaryField made[] = { ${0 < fields.length ? fields.join(', ') : '{ NULL, binary_bytes(NULL, 0, NULL, NULL) }'} };
+      Entity* e = ${ident}_${evar}(fsdk, NULL);
+      PNError* err = NULL;
+      entity_create_with(e, data, made, ${fields.length}, NULL, &err);
+      CHECK(NULL == err, "file: create");
+      record = e->vt->data(e, NULL);
+      CHECK(!v_is_noval(getp(record, ${q(idf)})), "file: the created record has its identity");
+      moved += ${files.length};
+${fields.map((_f, i) => `      free(c${i});`).join('\n')}
+    }`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    {
+      PNError* err = NULL;
+      voxgig_value* m = ${match};
+      Entity* e = ff_at(fsdk, ${q(entity.name)}, record, m);
+      e->vt->remove(e, m, NULL, &err);
+      CHECK(NULL == err, "file: remove");
+    }`)
+      continue
+    }
+
+    for (const file of files) {
+      const put = 'put' === file.dir
+      if ('text' === file.content) {
+        lines.push(`    offline++;`)
+        continue
+      }
+      if (put && 'slot' === file.via) {
+        lines.push(`    {
+      uint8_t* c = ${content(file)};
+      PNError* err = NULL;
+      BinaryHandle h = entity_binary(ff_at(fsdk, ${q(entity.name)}, record, ${match}), ${slot(file)});
+      binary_handle_put(&h, binary_bytes(c, ${Number(file.size)}, NULL, NULL), NULL, NULL, &err);
+      CHECK(NULL == err, "file: ${step.o} puts into slot ${file.action ?? ''}");
+      free(c);
+      moved++;
+    }`)
+      } else if (put) {
+        const name = 'field' === file.via ? q(file.field) : '"$body"'
+        lines.push(`    {
+      uint8_t* c = ${content(file)};
+      voxgig_value* m = ${match};
+      voxgig_value* data = voxgig_clone(m);
+${'' === (file.action ?? '') ? '' : `      setp(data, "$action", v_str(${q(file.action)}));\n`}      BinaryField sent[] = { { ${name}, binary_bytes(c, ${Number(file.size)}, NULL, NULL) } };
+      PNError* err = NULL;
+      Entity* e = ff_at(fsdk, ${q(entity.name)}, record, m);
+      ${'patch' === step.o ? 'entity_patch_with' : 'entity_update_with'}(e, data, sent, 1, NULL, &err);
+      CHECK(NULL == err, "file: ${step.o} sends ${file.field ?? file.action ?? ''}");
+      free(c);
+      moved++;
+    }`)
+      } else {
+        const sized = null != file.size
+        lines.push(`    {
+      voxgig_value* m = ${match};
+${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, m, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
+      BinaryHandle h = entity_binary(ff_at(fsdk, ${q(entity.name)}, record, m), ${slot(file)});
+      size_t len = 0;
+      uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
+      CHECK(NULL == err && NULL != got, "file: ${step.o} reads slot ${file.action ?? ''}");
+${sized ? `      uint8_t* want = ${content(file)};
+      CHECK(${Number(file.size)} == len && NULL != got && 0 == memcmp(got, want, len),
+        "file: the content read is what the flow wrote");
+      char digest[65] = "";
+      if (NULL != got) file_sha256(got, len, digest);
+      CHECK_STR_EQ(digest, ${q(fileContentDigest(file.content, file.size, file.seed))},
+        "file: the content read has the model's digest");
+      free(want);` : `      CHECK(0 < len, "file: content arrives");`}
+      free(got);
+      moved++;
+    }`)
+      }
+    }
+  }
+
+  return `
+  // file: the ${flow.name} flow, offline.
+  {
+    ${Name}SDK* fsdk = test_sdk(${testopts}, NULL);
+    voxgig_value* record = v_map();
+    int moved = 0;
+    int offline = 0;
+${lines.join('\n')}
+    (void)record;
+    printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline);
+    CHECK(0 < moved, "file: the flow moved content");
+  }
+`
 }
 
 

@@ -7,5 +7,6 @@ declare function bodyNote(op: any, target: {
     binary?: boolean;
     tier?: string;
     source?: string;
+    feature?: boolean;
 }): string;
 export { RAW_BODY, bodyNote, opRawBody, opRequestBody, };

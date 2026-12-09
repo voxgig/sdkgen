@@ -60,7 +60,11 @@ function guardFlowSteps(model, log, dropped) {
                 ...('create' === step.o ? fields.filter((f) => 'id' !== f) : []),
             ];
             const op = ent.op?.[step.o];
-            if (null == op || !(0, opShape_1.opReachable)(op, given)) {
+            const files = Array.isArray(step.f) ? step.f : [];
+            const reached = null != op && (0 < files.length ?
+                files.every((file) => (0, opShape_1.opReachableAt)(op, given, String(file?.action ?? ''))) :
+                (0, opShape_1.opReachable)(op, given));
+            if (!reached) {
                 step.a = false;
                 step.unreachable = true;
                 if ('remove' === step.o && null != step.i?.ref)

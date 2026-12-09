@@ -38,7 +38,7 @@ let base_name (name : string option) : string option =
       | None, None -> 0 in
     (match String.sub n cut (String.length n - cut) with "" -> None | base -> Some base)
 
-type part = { p_filename : string option; p_type : string option; p_content : string }
+type part = { p_filename : string option; p_type : string option; p_content : plan_part }
 
 let field_media (field : value) : string option =
   match getp field "media" with Str m -> Some m | _ -> None
@@ -50,20 +50,23 @@ let file_part (field : value) (l : lifted) : part =
     { p_filename = base_name s.bs_name;
       p_type = (match s.bs_type with Some t -> Some t
                                    | None -> Some (Option.value (field_media field) ~default:octet_media));
-      p_content = s.bs_data }
+      p_content = if Sdk_binary.in_memory s then PBytes s.bs_data else PSource s }
   | LValue v ->
     { p_filename = None;
       p_type = Some (Option.value (field_media field) ~default:octet_media);
-      p_content = Sdk_binary.item_text v }
+      p_content = PBytes (Sdk_binary.item_text v) }
 
 let text_part (field : value) (l : lifted) : part =
   { p_filename = None; p_type = field_media field;
-    p_content = (match l with LSource s -> s.bs_data | LValue v -> Sdk_binary.item_text v) }
+    p_content = (match l with
+        | LSource s when Sdk_binary.in_memory s -> PBytes s.bs_data
+        | LSource s -> PSource s
+        | LValue v -> PBytes (Sdk_binary.item_text v)) }
 
 let has_break (s : string) : bool = String.contains s '\r' || String.contains s '\n'
 
 let encode (ctx : ctx) (data : value) (lifted : (string * lifted) list)
-  : (string * string, sdk_error) Stdlib.result =
+  : (string * encoded_body, sdk_error) Stdlib.result =
   let body = getp ctx.c_point "body" in
   let u = cu ctx in
   let custom = getp u.u_custom "multipartBoundary" in
@@ -72,6 +75,12 @@ let encode (ctx : ctx) (data : value) (lifted : (string * lifted) list)
     | _, Some f -> f ctx
     | _, None -> boundary ctx in
   let out = Buffer.create 256 in
+  let parts = ref [] in
+  let flush () =
+    if Buffer.length out > 0 then begin
+      parts := PBytes (Buffer.contents out) :: !parts;
+      Buffer.clear out
+    end in
   let rec go = function
     | [] -> None
     | (it : Sdk_binary.body_item) :: rest ->
@@ -90,7 +99,9 @@ let encode (ctx : ctx) (data : value) (lifted : (string * lifted) list)
                                  | None -> "") ^ crlf ^
                                 (match p.p_type with Some t -> "Content-Type: " ^ t ^ crlf | None -> "") ^
                                 crlf);
-         Buffer.add_string out p.p_content;
+         (match p.p_content with
+          | PBytes b -> Buffer.add_string out b
+          | PSource _ as src -> flush (); parts := src :: !parts);
          Buffer.add_string out crlf;
          go rest) in
   match go (Sdk_binary.body_items body data lifted) with
@@ -100,5 +111,9 @@ let encode (ctx : ctx) (data : value) (lifted : (string * lifted) list)
     let declared = match getp body "media" with
       | Str m -> String.trim (List.hd (String.split_on_char ';' m))
       | _ -> "" in
-    Ok ((if declared = "" then multipart_media else declared) ^ "; boundary=" ^ bnd,
-        Buffer.contents out)
+    let ctype = (if declared = "" then multipart_media else declared) ^ "; boundary=" ^ bnd in
+    if [] = !parts then Ok (ctype, EBytes (Buffer.contents out))
+    else begin
+      flush ();
+      Ok (ctype, EPlan { bp_parts = List.rev !parts; bp_type = Some ctype; bp_failure = None })
+    end

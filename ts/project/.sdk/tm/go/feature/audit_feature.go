@@ -92,6 +92,14 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 	if action := utility.OpAction(ctx); "" != action {
 		record["action"] = action
 	}
+	if moved := transferMoved(ctx); nil != moved {
+		record["slot"] = moved.slot
+		if moved.streamed {
+			record["streamed"] = true
+		} else {
+			record["bytes"] = moved.bytes
+		}
+	}
 	record = fclean(ctx, record)
 
 	f.Records = append(f.Records, record)

@@ -796,7 +796,7 @@ class PrimaryUtilityTest extends TestCase
             $ctx = ProjectNameOmni::ctx_from_map(
                 is_array($ctxmap) ? $ctxmap : [], $client, $utility);
 
-            $result = ($utility->param)($ctx, $name);
+            $result = ($utility->param)($ctx, is_string($name) ? ['name' => $name] : $name);
 
             if (is_array($ctxmap)) {
                 ProjectNameOmni::sync_ctx($ctxmap, $ctx);
@@ -818,7 +818,11 @@ class PrimaryUtilityTest extends TestCase
 
         $R = self::runpack();
         $setup = $R['spec']['prepareAuth']['DEF']['setup']['a'] ?? null;
-        $auth_client = ProjectNameSDK::test(null, is_array($setup) ? $setup : null);
+        $setup = ProjectNameTestRunner::keyed(is_array($setup) ? $setup : null);
+        if (null === $setup) {
+            $this->markTestSkipped(ProjectNameTestRunner::UNKEYED);
+        }
+        $auth_client = ProjectNameSDK::test(null, $setup);
         $auth_utility = $auth_client->get_utility();
         $utility = self::client()->get_utility();
 

@@ -11,16 +11,9 @@ object RawCodec {
 
   private val DefaultMax = 16777216L
 
-  def maxBuffer(ctx: Context): Long = {
-    for (v <- Seq(Struct.getprop(ctx.options, "maxBuffer"), Schema.optspec.get("maxBuffer"))) {
-      v match {
-        case n: java.lang.Number if java.lang.Double.isFinite(n.doubleValue) && 0 <= n.doubleValue =>
-          return n.longValue
-        case _ =>
-      }
-    }
-    DefaultMax
-  }
+  def maxBuffer(ctx: Context): Long =
+    Transfer.numericOption(Struct.getprop(ctx.options, "maxBuffer"),
+      Transfer.numericOption(Schema.optspec.get("maxBuffer"), DefaultMax))
 
   private def cancel(body: Object): Unit = body match {
     case in: InputStream => try in.close() catch { case _: Exception => }
@@ -32,32 +25,45 @@ object RawCodec {
       "of " + declared + " bytes exceeds") + " maxBuffer (" + max + " bytes)")
 
   // The whole body, refused past the bound: by its declared length before a
-  // byte is read, else by the count as it arrives.
-  def readBounded(ctx: Context, response: Response, max: Long, code: String): Array[Byte] = {
-    val body = if (response == null) null else response.body
-    val length = Response.headerValue(if (response == null) null else response.headers,
-      "content-length").trim
-    if (length.matches("[0-9]+") && max < BigInt(length)) {
+  // byte is read, else by the count as it arrives. A file is held to its
+  // declared length as well, and a failed read of it is the SDK's.
+  // A reader of the body where the transport gave one, else the body.
+  private def source(response: Response): Object =
+    if (response == null) null else if (response.stream != null) response.stream else response.body
+
+  def readBounded(ctx: Context, response: Response, max: Long, code: String, file: Boolean = false): Array[Byte] = {
+    val body = source(response)
+    val stated = Transfer.headerInteger(if (response == null) null else response.headers, "content-length")
+    if (Transfer.Unfit == stated || max < stated) {
       cancel(body)
-      throw tooLarge(ctx, code, max, java.lang.Long.valueOf(BigInt(length).min(Long.MaxValue).toLong))
+      throw tooLarge(ctx, code, max, if (stated < 0) null else java.lang.Long.valueOf(stated))
     }
+    val length = if (file) stated else -1L
 
     body match {
       case in: InputStream =>
+        val out = new ByteArrayOutputStream()
+        var count = 0L
+        var refused: Throwable = null
         try {
-          val out = new ByteArrayOutputStream()
           val chunk = new Array[Byte](8192)
-          var count = 0L
           var read = in.read(chunk)
           while (0 <= read) {
             count += read
-            if (max < count) throw tooLarge(ctx, code, max, null)
+            if (max < count) { refused = tooLarge(ctx, code, max, null); throw refused }
             out.write(chunk, 0, read)
+            val over = if (file) Transfer.lengthFailure(ctx, count, length, false) else null
+            if (over != null) { refused = over; throw over }
             read = in.read(chunk)
           }
-          out.toByteArray
+        }
+        catch {
+          case err: Throwable if file && (err ne refused) => throw Transfer.bodyFailure(ctx, err, count, length)
         }
         finally cancel(in)
+        val short = if (file) Transfer.lengthFailure(ctx, count, length, true) else null
+        if (short != null) throw short
+        out.toByteArray
       case _ =>
         val bytes = body match {
           case null => Array.emptyByteArray
@@ -68,6 +74,8 @@ object RawCodec {
           case other => Binary.itemText(other).getBytes(StandardCharsets.UTF_8)
         }
         if (max < bytes.length) throw tooLarge(ctx, code, max, null)
+        val wrong = if (file) Transfer.lengthFailure(ctx, bytes.length.toLong, length, true) else null
+        if (wrong != null) throw wrong
         bytes
     }
   }
@@ -82,9 +90,23 @@ object RawCodec {
 
     if (java.lang.Boolean.TRUE == Struct.getprop(Struct.getprop(ctx.point, "response"), "binary")) {
       result.body = null
-      if (transfer != null && "read" == transfer.get("direction"))
-        transfer.put("bytes", readBounded(ctx, response, max, "binary_too_large"))
-      else cancel(if (response == null) null else response.body)
+      if (transfer != null && transfer.get("receive").isInstanceOf[Function2[_, _, _]])
+        transfer.get("receive").asInstanceOf[(Context, Response) => Unit](ctx, response)
+      else if (transfer != null && "read" == transfer.get("direction")) {
+        // A file is a 200's body; any other answer is its status's error.
+        val status = if (response == null) -1 else response.status
+        if (200 != status) {
+          cancel(source(response))
+          val err = ctx.makeError("request_status", "request: " + status + ": " +
+            (if (response == null) "" else response.statusText))
+          err.status = status
+          throw err
+        }
+        try Transfer.answeredFile(ctx, response.headers, true)
+        catch { case err: Throwable => cancel(source(response)); throw err }
+        transfer.put("bytes", readBounded(ctx, response, max, "binary_too_large", true))
+      }
+      else cancel(source(response))
       return
     }
 

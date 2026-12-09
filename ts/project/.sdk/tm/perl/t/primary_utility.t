@@ -33,6 +33,7 @@ use Cwd ();
 use ProjectNameSDK;
 
 require(Cwd::abs_path("$FindBin::Bin/omni.pm"));
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 my $TEST_JSON = Cwd::abs_path("$FindBin::Bin/../SDKREL/.sdk/test/test.json");
 
@@ -503,9 +504,9 @@ sub redirect_headers {
 }
 
 # The API's origin redirects; the other origin, another port, records what
-# reaches it. One child serves both, printing each request before it answers,
-# until it is told to stop. The secret is registered as a caller's is: as the
-# apikey. Answers the response, the error and what arrived.
+# reaches it. One child serves both, recording each request, until it is told
+# to stop. The secret is registered as a caller's is: as the apikey. Answers
+# the response, the error and what arrived.
 sub redirect_fetch {
   my ($options, $path, $fetchdef) = @_;
   require IO::Socket::INET;
@@ -524,6 +525,7 @@ sub redirect_fetch {
     my %routes = ('/out' => [302, "$otherbase/landed"], '/out307' => [307, "$otherbase/landed"],
       '/in' => [302, '/landed']);
     my $select = IO::Select->new($api, $other);
+    my @records;
     SERVE: while (my @ready = $select->can_read(20)) {
       for my $srv (@ready) {
         my $sock = $srv->accept or next;
@@ -536,7 +538,7 @@ sub redirect_fetch {
           $length = $value if 'content-length' eq lc $name;
         }
         read($sock, $sent, $length) if $length;
-        print {$seen_w} join("\t", $srv == $api ? 'api' : 'other', $method, $rpath, $sent, @headers), "\n";
+        push @records, join("\t", $srv == $api ? 'api' : 'other', $method, $rpath, $sent, @headers);
         my $hop = $srv == $api ? $routes{$rpath} : undef;
         my $body = $hop ? '' : '{"id":"r1"}';
         print {$sock} 'HTTP/1.1 ' . ($hop ? $hop->[0] : 200) . " X\r\n"
@@ -545,6 +547,11 @@ sub redirect_fetch {
         close $sock;
       }
     }
+    # Written once told to stop: perl's Windows pipe holds 512 bytes, and a
+    # record written before the answer blocks the child until the parent
+    # reads, which it does only after the stop.
+    print {$seen_w} "$_\n" for @records;
+    close $seen_w;
     # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
   }
@@ -866,7 +873,8 @@ runsection('operator', sub {
 # === param ===
 
 runsection('param', sub {
-  my ($view, $paramdef) = @_;
+  my ($view, $name) = @_;
+  my $paramdef = defined $name && !ref $name ? { name => $name } : $name;
   return $utility->{param}->(ProjectNameOmni::livectx($view), $paramdef);
 });
 
@@ -879,7 +887,9 @@ SKIP: {
   skip("this SDK's config declares no auth, so it places no credential", 2)
     unless exists ProjectNameConfig::make_config()->{options}{auth};
 
-  my $auth_client = ProjectNameSDK->test(undef, _def_setup('prepareAuth'));
+  my $setup = ProjectNameTestRunner::keyed(_def_setup('prepareAuth'));
+  skip(ProjectNameTestRunner::UNKEYED(), 2) unless defined $setup;
+  my $auth_client = ProjectNameSDK->test(undef, $setup);
 
   # The corpus writes the credential as `headers.authorization`: a
   # PLACEHOLDER each runner points at the container and name this API

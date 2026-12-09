@@ -13,8 +13,8 @@ import {
 // The canary sweep, as TestClean_ts emits it: every credential slot holds a
 // distinctive value, every diagnostic feature this SDK ships is switched on
 // with a capturing sink, a real operation runs through every outcome, and
-// every string that leaves is searched for the canaries and their forms; a
-// second sweep does the same for a body of bytes. Clean off MUST show both.
+// every string that leaves is searched for the canaries and their forms;
+// further sweeps search for bytes and a capability URL. Clean off MUST show each.
 const TestClean = cmp(function TestClean(props: any) {
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
@@ -84,6 +84,14 @@ class CleanTest extends TestCase
     // The marker a response of bytes carries.
     private const RESPONSE = 'CANARY-RESPONSE-k2m8q4w6z0';
 
+    // A capability URL: another origin's presigned address, with a marker in
+    // its path and in a query value.
+    private const CAP_HOST = 'files.example.net';
+    private const CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5';
+    private const CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3';
+    private const CAPABILITY = 'https://' . self::CAP_HOST . '/' . self::CAP_PATH . '/object.bin?sig=' .
+        self::CAP_SIG . '&x=1';
+
     // Every form a canary can travel in.
     private static function forms(): array
     {
@@ -120,6 +128,19 @@ class CleanTest extends TestCase
         foreach (self::forms() as $f) {
             if (str_contains($text, $f)) {
                 $found[] = $f;
+            }
+        }
+        return $found;
+    }
+
+    private static function capability_leaks(string $text): array
+    {
+        $found = [];
+        foreach ([self::CAP_PATH, self::CAP_SIG] as $v) {
+            foreach ([$v, base64_encode($v), rawurlencode($v)] as $f) {
+                if (str_contains($text, $f)) {
+                    $found[] = $f;
+                }
             }
         }
         return $found;
@@ -461,6 +482,15 @@ class CleanTest extends TestCase
         return array_merge($opts, ['test' => ['active' => true]]);
     }
 
+    // A signing scheme places no credential in the request: its signature is
+    // written on the transport's own copy, which no diagnostic reads.
+    private static function signs(): bool
+    {
+        $options = self::construct(['apikey' => self::CANARY['apikey'],
+            'secret' => self::CANARY['secret']])->options_map();
+        return 'hmac' === \\Voxgig\\Struct\\Struct::getpath($options, '__derived__.scheme.kind');
+    }
+
     // A client the sweep cannot build leaves nothing swept: a harness error,
     // not a leak.
     private static function construct(array $opts): ${Name}SDK
@@ -477,6 +507,35 @@ class CleanTest extends TestCase
         callable $respond, \\ArrayObject $sinks, ?array $cleanopts = null, array $extra = [],
         ?array $auth = null
     ): array
+    {
+        $feature = self::diagnostics($sinks);
+
+        $watcher = self::capture_feature($sinks);
+
+        $opts = [
+            'apikey' => self::CANARY['apikey'],
+            'secret' => self::CANARY['secret'],
+            'headers' => ['X-Custom-Token' => self::CANARY['header']],
+            'clean' => array_merge(['values' => self::CANARY['value']], $cleanopts ?? []),
+            'extend' => array_merge([$watcher], $extra),
+            'utility' => [
+                'fetcher' => function (${Name}Context $_ctx, string $url, array $fetchdef) use ($respond): array {
+                    return $respond($url, $fetchdef);
+                },
+            ],
+        ];
+        if (0 < count($feature)) {
+            $opts['feature'] = $feature;
+        }
+        if (null !== $auth) {
+            $opts['auth'] = $auth;
+        }
+
+        return [self::construct($opts), $watcher];
+    }
+
+    // Every diagnostic feature this SDK ships, on, each with a capturing sink.
+    private static function diagnostics(\\ArrayObject $sinks): array
     {
         $capture = function (string $name) use ($sinks): callable {
             return function (mixed $rec) use ($name, $sinks): void {
@@ -508,29 +567,7 @@ class CleanTest extends TestCase
         if (self::has_feature('clienttrack')) {
             $feature['clienttrack'] = ['active' => true];
         }
-
-        $watcher = self::capture_feature($sinks);
-
-        $opts = [
-            'apikey' => self::CANARY['apikey'],
-            'secret' => self::CANARY['secret'],
-            'headers' => ['X-Custom-Token' => self::CANARY['header']],
-            'clean' => array_merge(['values' => self::CANARY['value']], $cleanopts ?? []),
-            'extend' => array_merge([$watcher], $extra),
-            'utility' => [
-                'fetcher' => function (${Name}Context $_ctx, string $url, array $fetchdef) use ($respond): array {
-                    return $respond($url, $fetchdef);
-                },
-            ],
-        ];
-        if (0 < count($feature)) {
-            $opts['feature'] = $feature;
-        }
-        if (null !== $auth) {
-            $opts['auth'] = $auth;
-        }
-
-        return [self::construct($opts), $watcher];
+        return $feature;
     }
 
     // An entity accessor is a capitalised client method whose result answers
@@ -624,12 +661,7 @@ class CleanTest extends TestCase
                         || true !== ($body['binary'] ?? null)) {
                         continue;
                     }
-                    $match = [];
-                    foreach ((array)($point['args']['params'] ?? []) as $p) {
-                        if (is_string($p['name'] ?? null)) {
-                            $match[$p['name']] = 'p1';
-                        }
-                    }
+                    $match = self::given($point);
                     if (null !== ($point['select']['$action'] ?? null)) {
                         $match['$action'] = $point['select']['$action'];
                     }
@@ -655,6 +687,171 @@ class CleanTest extends TestCase
             },
             'file' => fn () => fopen($path, 'rb'),
         ];
+    }
+
+    // What a call on a point must give: each path parameter, and each field
+    // its selector requires.
+    private static function given(array $point): array
+    {
+        $match = [];
+        foreach ((array)($point['args']['params'] ?? []) as $p) {
+            if (is_string($p['name'] ?? null)) {
+                $match[$p['name']] = 'p1';
+            }
+        }
+        foreach ((array)($point['select']['exist'] ?? []) as $name) {
+            $match[(string)$name] ??= 'p1';
+        }
+        return $match;
+    }
+
+    // Every transfer this SDK can make: a slot's read and a slot's write, as
+    // the entity's own table (the generator's one definition of a slot)
+    // names them, with what its point needs filled in.
+    private static function binary_slots(): array
+    {
+        $plain = self::construct(['apikey' => self::CANARY['apikey']]);
+        $entities = ${Name}Config::shared_config()['entity'] ?? [];
+        $out = [];
+        foreach (self::accessors($plain) as $entname => $accessor) {
+            $class = new \\ReflectionClass($plain->$accessor());
+            $table = $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
+            foreach (['load', 'update', 'patch', 'create'] as $op) {
+                foreach ((array)($entities[$entname]['op'][$op]['points'] ?? []) as $point) {
+                    $res = $point['response'] ?? null;
+                    $body = $point['body'] ?? null;
+                    $slot = $table[(string)($point['select']['$action'] ?? '')] ?? [];
+                    $read = 'load' === $op && 'load' === ($slot['read'] ?? null) && is_array($res)
+                        && 'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null);
+                    $write = 'load' !== $op && $op === ($slot['write'] ?? null) && is_array($body)
+                        && 'raw' === ($body['kind'] ?? null) && true === ($body['binary'] ?? null);
+                    if (!$read && !$write) {
+                        continue;
+                    }
+                    $out[] = ['accessor' => $accessor, 'slot' => (string)($point['select']['$action'] ?? ''),
+                        'way' => $read ? 'read' : 'write', 'match' => self::given($point),
+                        'media' => $read ? ($res['media'] ?? null) : ($body['media'] ?? null)];
+                }
+            }
+        }
+        return $out;
+    }
+
+    private const FAR = ['ok', 'denied', 'transport'];
+
+    // The transport's exchange, scripted: the API redirects every request to
+    // the capability URL, and that origin answers as far says, in the shape
+    // the default transport hands on: a 2xx file read as a stream of chunks,
+    // anything else read whole, and a request that got no answer as the
+    // message the transport gives. The SDK's own redirect loop runs on it.
+    private static function far_fetch(string $far, array $slot, array &$hops): callable
+    {
+        return function (string $url, array $def) use ($far, $slot, &$hops): array {
+            $hops[] = $url;
+            if (!str_starts_with($url, 'https://' . self::CAP_HOST . '/')) {
+                $get = 'GET' === strtoupper((string)($def['method'] ?? 'GET'));
+                return [[
+                    'status' => $get ? 302 : 307,
+                    'statusText' => 'Found',
+                    'headers' => ['location' => self::CAPABILITY],
+                    'json' => fn () => null,
+                    'body' => '',
+                ], null];
+            }
+            $head = ['content-location' => $url];
+            if ('transport' === $far) {
+                return [null, 'Could not resolve host: ' . self::CAP_HOST . ' (URL was: "' . $url . '")'];
+            }
+            if ('denied' === $far) {
+                $denied = ['error' => 'signature expired', 'url' => $url];
+                return [['url' => $url, 'body' => json_encode($denied, JSON_UNESCAPED_SLASHES)] +
+                    self::response(403, $denied, $head), null];
+            }
+            if ('read' === $slot['way']) {
+                return [[
+                    'status' => 200,
+                    'statusText' => 'OK',
+                    'url' => $url,
+                    'headers' => $head + ['content-type' => (string)$slot['media']],
+                    'json' => fn () => null,
+                    'stream' => (function () { yield self::CONTENT; })(),
+                ], null];
+            }
+            return [self::response(200, ['id' => 'p1'], $head) + ['url' => $url], null];
+        };
+    }
+
+    // A live client, as a transfer's redirect is followed only live, sending
+    // through the scripted exchange; the other origin is one a write may
+    // follow to when listed.
+    private static function capability_sdk(
+        \\ArrayObject $sinks, bool $listed, callable $fetch, ?array $cleanopts = null
+    ): array
+    {
+        $feature = self::diagnostics($sinks);
+        $feature['binary'] = ['active' => false, 'hosts' => $listed ? [self::CAP_HOST] : []];
+        // Live, a signing scheme is refused without its feature.
+        if (self::signs()) {
+            $feature['hmac'] = ['active' => true];
+        }
+        $watcher = self::capture_feature($sinks);
+        try {
+            $sdk = new ${Name}SDK([
+                'base' => 'https://api.example.test',
+                'apikey' => self::CANARY['apikey'],
+                'secret' => self::CANARY['secret'],
+                'feature' => $feature,
+                'extend' => [$watcher],
+                'clean' => array_merge(['values' => self::CANARY['value']], $cleanopts ?? []),
+                'system' => ['fetch' => $fetch],
+            ]);
+        } catch (\\Throwable $e) {
+            throw new \\RuntimeException('clean harness: the client could not be constructed, ' .
+                'so nothing was swept: ' . $e->getMessage(), 0, $e);
+        }
+        return [$sdk, $watcher];
+    }
+
+    private static function transfer(
+        object $sdk, object $watcher, array $slot, array $ctrl, \\ArrayObject $sinks
+    ): ?\\Throwable
+    {
+        $held = $ctrl['explain'] ?? null;
+        $accessor = $slot['accessor'];
+        $entity = $sdk->$accessor();
+        $entity->data_set($slot['match']);
+        $entity->match_set($slot['match']);
+        $handle = '' === $slot['slot'] ? $entity->binary() : $entity->binary($slot['slot']);
+        $out = null;
+        $err = null;
+        try {
+            $out = 'read' === $slot['way'] ? $handle->bytes(null, $ctrl) : $handle->put(self::CONTENT, null, $ctrl);
+        } catch (\\Throwable $e) {
+            $err = $e;
+        }
+        foreach (array_merge(
+            null === $err ? [] : self::surfaces('error', $err),
+            null === $out ? [] : self::surfaces('result', $out),
+            self::surfaces('match', $entity->match_get())
+        ) as $s) {
+            $sinks[] = $s;
+        }
+        $last = $watcher->last;
+        $explain = null !== $last && is_array($last->ctrl->explain) ? $last->ctrl->explain : null;
+        if (null !== $explain) {
+            foreach (self::surfaces('explain', $explain) as $s) {
+                $sinks[] = $s;
+            }
+        }
+        if (null !== $held && $held !== $explain) {
+            foreach (self::surfaces('explain:held', $held) as $s) {
+                $sinks[] = $s;
+            }
+        }
+        foreach (self::surfaces('sdk', $sdk) as $s) {
+            $sinks[] = $s;
+        }
+        return $err;
     }
 
     private static function drive(
@@ -933,7 +1130,7 @@ class CleanTest extends TestCase
         $this->assertInstanceOf(${Name}Error::class, $notfound, 'the 404 scenario must throw');
         $this->assertSame(404, $notfound->status);
         $spec = $notfound->spec;
-        if (!self::AUTH['suppressed']) {
+        if (!self::AUTH['suppressed'] && !self::signs()) {
             if ('query' === self::AUTH['where']) {
                 $this->assertSame(self::MASK,
                     self::header(self::header($spec, 'query'), self::AUTH['name']));
@@ -1011,7 +1208,7 @@ class CleanTest extends TestCase
         }
         $this->assertGreaterThan(0, $leaked, 'with clean off, nothing showed the canary: the sweep is blind');
 
-        if (!self::AUTH['suppressed']) {
+        if (!self::AUTH['suppressed'] && !self::signs()) {
             $text = (string)json_encode($err instanceof ${Name}Error ? $err->spec : null);
             $this->assertTrue(
                 str_contains($text, self::CANARY['apikey'])
@@ -1249,6 +1446,97 @@ class CleanTest extends TestCase
             }
         }
         $this->assertGreaterThan(0, $leaked, 'with clean off, nothing showed the response: the sweep is blind');
+    }
+
+    public function test_no_capability_url_leaves_the_sdk_in_any_form(): void
+    {
+        $this->with_trace_args(fn () => $this->capability_sweep());
+    }
+
+    private function capability_sweep(): void
+    {
+        $slots = self::binary_slots();
+        if ([] === $slots) {
+            fwrite(STDERR, "clean: capability skipped, this SDK declares no binary slot\\n");
+            fwrite(STDERR, "clean: capability swept 0 surface(s), 0 leak(s)\\n");
+            $this->markTestSkipped('no slot of this SDK moves bytes; nothing to sweep');
+        }
+
+        $sinks = new \\ArrayObject();
+        $hops = [];
+        $errors = [];
+
+        foreach ($slots as $slot) {
+            // A write follows to another origin only where its host is listed.
+            foreach ('write' === $slot['way'] ? [true, false] : [false] as $listed) {
+                foreach (self::FAR as $far) {
+                    foreach (self::VARIANTS as $vname => $ctrl) {
+                        $key = $slot['way'] . '/' . $slot['slot'] . '/' . ($listed ? 'listed' : 'unlisted') .
+                            '/' . $far . '/' . $vname;
+                        [$sdk, $watcher] = self::capability_sdk($sinks, $listed, self::far_fetch($far, $slot, $hops));
+                        $err = self::transfer($sdk, $watcher, $slot, $ctrl, $sinks);
+                        if (null !== $err) {
+                            $errors[$key] = $err;
+                        }
+                    }
+                }
+            }
+        }
+
+        $leaked = [];
+        foreach ($sinks as $s) {
+            $found = self::capability_leaks($s['text']);
+            if (0 < count($found)) {
+                $leaked[] = $s['name'] . ' [' . implode(', ', $found) . ']';
+            }
+        }
+
+        // The one line the generator's compile lane reads.
+        fwrite(STDERR, sprintf("clean: capability swept %d surface(s), %d leak(s)\\n",
+            count($sinks), count($leaked)));
+
+        $this->assertSame(0, count($leaked),
+            'a capability URL leaked through: ' . implode('; ', array_unique($leaked)));
+
+        // The positive half: the redirect was followed, and what was refused says so.
+        $this->assertContains(self::CAPABILITY, $hops, 'no transfer reached the other origin: the sweep followed nothing');
+        foreach ($slots as $slot) {
+            if ('write' !== $slot['way']) {
+                continue;
+            }
+            $refused = $errors['write/' . $slot['slot'] . '/unlisted/ok/throw'] ?? null;
+            $this->assertSame('binary_redirect_refused',
+                $refused instanceof ${Name}Error ? $refused->sdk_code : (string)$refused,
+                'an unlisted write must refuse the redirect');
+        }
+    }
+
+    public function test_the_sweep_can_see_a_capability_url_clean_switched_off_shows_it(): void
+    {
+        $this->without_trace_args(fn () => $this->capability_control());
+    }
+
+    private function capability_control(): void
+    {
+        $slots = self::binary_slots();
+        if ([] === $slots) {
+            $this->markTestSkipped('no slot of this SDK moves bytes; nothing to sweep');
+        }
+
+        $sinks = new \\ArrayObject();
+        $hops = [];
+        [$sdk, $watcher] = self::capability_sdk($sinks, true, self::far_fetch('transport', $slots[0], $hops),
+            ['active' => false]);
+        $err = self::transfer($sdk, $watcher, $slots[0], ['explain' => ['on' => true]], $sinks);
+        $this->assertNotNull($err, 'a transport failure at the other origin must fail the transfer');
+
+        $leaked = 0;
+        foreach ($sinks as $s) {
+            if (0 < count(self::capability_leaks($s['text']))) {
+                $leaked++;
+            }
+        }
+        $this->assertGreaterThan(0, $leaked, 'with clean off, nothing showed the capability URL: the sweep is blind');
     }
 }
 `

@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems, entityListVar } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,6 +9,7 @@ import {
 
 // Type names come from the shared canonToType 'elixir' column (single source of truth).
 import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+import { fileLang } from './fileexample_elixir'
 
 
 const LIST_ALL = ' The match is optional — call `list(entity)` to list all records.'
@@ -272,11 +273,15 @@ ${updateLines}  # ${'patch' === opname ? 'Only the fields to change' : 'Fields t
               tier: codecTier(target),
               values: 'a binary',
               source: 'a source made by `' + Name + '.Binary.bytes(data, name: name, type: type)`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common functions

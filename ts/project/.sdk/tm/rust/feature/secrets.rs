@@ -82,7 +82,8 @@ pub struct SecretsState {
     rootctx: Weak<Context>,
 
     /// What prepare_auth was generated from: the config declares auth only
-    /// where it places a credential, and Basic only where it composes one.
+    /// where it places a credential, and composes Basic where the primary or a
+    /// scheme the caller may choose is Basic.
     declared: bool,
     basic: bool,
 
@@ -258,7 +259,9 @@ impl Feature for SecretsFeature {
         let config = ctx.config.borrow().clone();
         let declared = getpath(&["options", "auth"], &config);
         state.declared = matches!(declared, Value::Map(_));
-        state.basic = matches!(getp(&declared, "basic"), Value::Bool(true));
+        state.basic = matches!(getp(&declared, "basic"), Value::Bool(true))
+            || matches!(getp(&config, "schemes"), Value::List(l)
+                if l.borrow().iter().any(|s| matches!(getp(s, "kind"), Value::Str(k) if "basic" == k)));
 
         state.secretname = fopt_str(options, "name", "apikey");
         state.cache = fopt_bool(options, "cache", true);

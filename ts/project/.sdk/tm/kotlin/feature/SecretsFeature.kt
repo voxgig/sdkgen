@@ -42,7 +42,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
 //
-// WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.kt's
+// WHERE THE CREDENTIAL LIVES. Not in the options map. utility/PrepareAuth.kt's
 // prepareAuth calls `ctx.client.optionsMap()`, which is `Struct.clone(this
 // .options)`, on EVERY request - so a feature that wrote the resolved value
 // into the live options map would have one thread walking a
@@ -68,7 +68,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 // op proceeds, unauthenticated if nothing else supplies a credential. A
 // provider ERROR (unreachable vault, bad creds) FAILS the op: the wrapper
 // throws, and both wire paths catch it in-band (SdkClient.rawRequest ->
-// `ok: false` + `err`; utility/MakeReqRes.makeRequest -> `response.err`).
+// `ok: false` + `err`; utility/MakeRequest.makeRequest -> `response.err`).
 // A broken vault never degrades into an unauthenticated request.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
@@ -121,7 +121,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var liveopts: MutableMap<String, Any?> = linkedMapOf()
 
   // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and Basic only where it composes one.
+  // where it places a credential, and composes Basic where the primary or a
+  // scheme the caller may choose is Basic.
   private var declared: Boolean = false
   private var basic: Boolean = false
 
@@ -209,7 +210,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     val authdecl = (ctx.config?.get("options") as? Map<*, *>)?.get("auth") as? Map<*, *>
     this.declared = null != authdecl
-    this.basic = true == authdecl?.get("basic")
+    this.basic = true == authdecl?.get("basic") ||
+      (ctx.config?.get("schemes") as? List<*>).orEmpty().any { "basic" == (it as? Map<*, *>)?.get("kind") }
 
     if (!this.active) {
       return

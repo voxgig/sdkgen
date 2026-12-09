@@ -15,6 +15,7 @@ import (
 func main() {
 	transport := flag.String("transport", "stdio", "transport: stdio | http")
 	addr := flag.String("addr", ":8080", "listen address for http transport")
+	// #FilesFlag
 	flag.Parse()
 
 	// Configure from the environment, which a secrets vault can fill.
@@ -29,7 +30,11 @@ func main() {
 	}
 	client, err := sdk.NewProjectNameSDK(opts)
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		if line := unsetLine(err); "" != line {
+			log.Print(line)
+		}
+		os.Exit(1)
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{
@@ -39,6 +44,7 @@ func main() {
 		nil,
 	)
 	registerTools(server, client)
+	// #FilesTools
 
 	switch *transport {
 	case "stdio":

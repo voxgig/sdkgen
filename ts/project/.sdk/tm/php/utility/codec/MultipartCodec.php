@@ -10,18 +10,30 @@ class ProjectNameMultipartCodec
     public const MEDIA = 'multipart/form-data';
     public const OCTET = 'application/octet-stream';
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return string
+     */
     public static function boundary(ProjectNameContext $ctx): string
     {
         return bin2hex(random_bytes(16));
     }
 
     // Inside a quoted header parameter nothing may end the quote or the line.
+    /**
+     * @param string $text
+     * @return string
+     */
     public static function quoted(string $text): string
     {
         return strtr($text, ['\\' => '%5C', '"' => '%22', "\r" => '%0D', "\n" => '%0A']);
     }
 
     // A local path never leaves: only its last segment, and nothing for an empty one.
+    /**
+     * @param mixed $name
+     * @return ?string
+     */
     public static function baseName(mixed $name): ?string
     {
         if (!is_string($name)) {
@@ -38,7 +50,7 @@ class ProjectNameMultipartCodec
         $filename = null;
         $type = null;
         if (ProjectNameBinaryUtility::isSource($value)) {
-            $content = $value->data;
+            $content = $value instanceof ProjectNameBinarySource ? $value->data : $value;
             $filename = self::baseName($value->name);
             $type = $value->type;
         }
@@ -50,7 +62,8 @@ class ProjectNameMultipartCodec
             'name' => $name,
             'filename' => $filename,
             'type' => $type ?? $field['media'] ?? self::OCTET,
-            'content' => ProjectNameBinaryUtility::toBytes($content),
+            'content' => ProjectNameBinaryUtility::isSource($content) ? $content :
+                ProjectNameBinaryUtility::toBytes($content),
         ];
     }
 
@@ -60,11 +73,17 @@ class ProjectNameMultipartCodec
             'content' => ProjectNameBinaryUtility::toBytes($value)];
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $data
+     * @param array<string, mixed> $lifted
+     * @return array{type: string, body: string}|ProjectNameError
+     */
     public static function encode(ProjectNameContext $ctx, mixed $data, array $lifted): array|ProjectNameError
     {
         $body = \Voxgig\Struct\Struct::getprop($ctx->point, 'body');
         $boundary = (string)($ctx->utility->multipart_boundary)($ctx);
-        $out = '';
+        $out = [];
 
         foreach (ProjectNameBinaryUtility::bodyItems($body, $data, $lifted) as $item) {
             $part = $item['binary']
@@ -77,15 +96,22 @@ class ProjectNameMultipartCodec
                 return $ctx->make_error('binary_source_refused',
                     "The media type of the multipart field \"{$item['name']}\" contains a line break.");
             }
-            $out .= "--{$boundary}\r\nContent-Disposition: form-data; name=\"" . self::quoted($part['name']) . '"' .
+            $out[] = "--{$boundary}\r\nContent-Disposition: form-data; name=\"" . self::quoted($part['name']) . '"' .
                 (null === $part['filename'] ? '' : '; filename="' . self::quoted($part['filename']) . '"') . "\r\n" .
-                (null === $part['type'] ? '' : "Content-Type: {$part['type']}\r\n") . "\r\n" .
-                $part['content'] . "\r\n";
+                (null === $part['type'] ? '' : "Content-Type: {$part['type']}\r\n") . "\r\n";
+            $out[] = $part['content'];
+            $out[] = "\r\n";
         }
-        $out .= "--{$boundary}--\r\n";
+        $out[] = "--{$boundary}--\r\n";
 
         $media = \Voxgig\Struct\Struct::getprop($body, 'media');
         $declared = is_string($media) ? trim(explode(';', $media)[0]) : '';
-        return ['type' => ('' === $declared ? self::MEDIA : $declared) . '; boundary=' . $boundary, 'body' => $out];
+        $type = ('' === $declared ? self::MEDIA : $declared) . '; boundary=' . $boundary;
+        foreach ($out as $chunk) {
+            if (ProjectNameBinaryUtility::isSource($chunk)) {
+                return ['type' => $type, 'body' => new ProjectNameBodyPlan($out, $type)];
+            }
+        }
+        return ['type' => $type, 'body' => implode('', $out)];
     }
 }

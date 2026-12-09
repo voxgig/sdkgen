@@ -8,6 +8,7 @@ import time
 
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -77,18 +78,34 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         factor = 2 if opts.get("factor") is None else opts.get("factor")
 
         attempt = 0
+        streamed = callable(getattr(fetchdef.get("body"), "read", None))
+        reopen = fetchdef.get("reopen")
+        fdef = fetchdef
 
         while True:
             res = None
             err = None
             raised = None
             try:
-                res, err = inner(ctx, url, fetchdef)
+                res, err = inner(ctx, url, fdef)
             except Exception as e:
                 raised = e
 
             signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
-            if signal_set(signal) or not self._retryable(res, err, raised) or attempt >= retries:
+            cancelled = signal_set(signal)
+
+            # A stream body is sent again only from a fresh one, on a method
+            # that may be repeated; nothing buffers it to make it re-sendable.
+            if (not cancelled and streamed and self._retryable(res, err, raised)
+                    and attempt < retries):
+                if not _repeatable(ctx, fetchdef):
+                    if raised is not None:
+                        raise raised
+                    return res, err
+                if not callable(reopen):
+                    return None, _spent(ctx, res, err, raised)
+
+            if cancelled or not self._retryable(res, err, raised) or attempt >= retries:
                 # Out of attempts: re-raise a raised error to preserve
                 # pipeline semantics, otherwise return the last response.
                 if raised is not None:
@@ -100,6 +117,8 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
             if self._sleep(wait, fetchdef):
                 return None, self._aborted(ctx)
             attempt += 1
+            if streamed:
+                fdef = dict(fetchdef, body=reopen())
 
     def _retryable(self, res, err, raised):
         if raised is not None or err is not None:
@@ -163,3 +182,37 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
             "error": error,
             "wait": wait,
         })
+
+
+_REPEATABLE = ("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")
+
+
+# A method whose request may be sent again with the same effect, or one the
+# idempotency feature keyed.
+def _repeatable(ctx, fetchdef):
+    if str(fetchdef.get("method") or "GET").upper() in _REPEATABLE:
+        return True
+    name = vs.getpath(getattr(ctx, "options", None), ["feature", "idempotency", "header"])
+    name = name.lower() if isinstance(name, str) and name else "idempotency-key"
+    headers = fetchdef.get("headers")
+    return isinstance(headers, dict) and any(
+        str(k).lower() == name and v not in (None, "") for k, v in headers.items())
+
+
+# The first retryable failure of a stream that cannot be sent again; the
+# failure is its cause.
+def _spent(ctx, res, err, raised):
+    failure = raised if raised is not None else err
+    status = res.get("status") if isinstance(res, dict) else None
+    why = str(failure) if failure is not None else "status " + str(status)
+    spent = ctx.make_error("binary_source_spent", "The request failed (" + why + ") and is not "
+                           "retried: its body is a stream, which cannot be sent again.")
+    spent.__cause__ = failure if isinstance(failure, BaseException) else _FailedStatus(res, why)
+    return spent
+
+
+# A failure that was an answer, not an error: its status, as the cause.
+class _FailedStatus(Exception):
+    def __init__(self, res, why):
+        super().__init__(why)
+        self.status = res.get("status") if isinstance(res, dict) else None

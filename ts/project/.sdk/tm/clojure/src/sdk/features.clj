@@ -21,6 +21,7 @@
 ;; requires nothing from here, so there is no cycle.
 (ns sdk.features
   (:require [sdk.core :as core]
+            [sdk.binary :as binary]
             [sdk.config :as config]
             [voxgig.struct :as vs]
             [clojure.string :as str]))
@@ -149,6 +150,249 @@
     (let [field (vs/getpath config (vs/jt "entity" entname "id" "field"))]
       (when (and (string? field) (not= field "") (not= field "id")) field))))
 
+;; ---- the byte store --------------------------------------------------------
+;;
+;; Bytes per [entity record-id slot], beside the record store and never in
+;; it: a slot read or write, and each binary field of a multipart write.
+
+(def ^:private SLOT-CHUNK 65536)
+
+;; Whether an entity's own bytes are read by an unnamed load point.
+(defn- unnamed-read? [config entname]
+  (let [points (when (string? entname) (vs/getpath config (str "entity." entname ".op.load.points")))]
+    (boolean (some #(let [rs (vs/getprop % "response")]
+                      (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))
+                           (nil? (vs/getprop (vs/getprop % "select") "$action"))))
+                   (if (vs/islist points) (vec points) [])))))
+
+;; What a point moves: bytes out of a slot, bytes into one, or a multipart
+;; body whose binary fields each fill a slot. A raw body of bytes is a
+;; slot's only when named, or beside the entity's own unnamed read; else it
+;; is the operation's body, and the operation answers as for any record.
+(defn- slot-kind [point opname config entname]
+  (let [writes (contains? #{"create" "update" "patch"} opname)
+        res (vs/getprop point "response")
+        body (vs/getprop point "body")
+        fields (vs/getprop body "fields")]
+    (cond
+      (and (= "load" opname) (= "raw" (vs/getprop res "kind")) (true? (vs/getprop res "binary"))) "read"
+      (and writes (= "raw" (vs/getprop body "kind")) (true? (vs/getprop body "binary"))
+           (or (some? (vs/getprop (vs/getprop point "select") "$action")) (unnamed-read? config entname))) "write"
+      (and writes (= "multipart" (vs/getprop body "kind")) (vs/islist fields)
+           (some #(true? (vs/getprop % "binary")) (vec fields))) "parts"
+      :else nil)))
+
+(defn- seed-bytes ^bytes [v]
+  (cond
+    (bytes? v) v
+    (string? v) (.getBytes ^String v "UTF-8")
+    (or (vs/islist v) (sequential? v)) (byte-array (map #(unchecked-byte (long %)) (vec v)))
+    :else (byte-array 0)))
+
+;; `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
+;; content a string, bytes or a list of byte values; the unnamed slot is
+;; seeded as `$body`. A seed with no type is answered as the type its
+;; operation declares. A seeded digest is answered as given.
+(defn- seed-slots [seeds]
+  (let [entries (fn [v] (if (vs/ismap v) (map (fn [k] [k (vs/getprop v k)]) (vs/keysof v)) []))]
+    (into {} (for [[ent ids] (entries seeds) [id slots] (entries ids) [slot seed] (entries slots)]
+               (let [plain (vs/ismap seed)
+                     type (when plain (vs/getprop seed "type"))
+                     digest (when plain (vs/getprop seed "digest"))]
+                 [[(str ent) (str id) (if (= "$body" slot) "" (str slot))]
+                  (cond-> {:data (seed-bytes (if plain (vs/getprop seed "data") seed))
+                           :type (if (string? type) type "application/octet-stream")}
+                    (not (string? type)) (assoc :untyped true)
+                    (string? digest) (assoc :digest digest))])))))
+
+;; The strong etag (the first half of the SHA-256, hex) and the digest, made
+;; when first needed.
+(defn- tagged [stored]
+  (if (:etag stored)
+    stored
+    (let [sum (.digest (java.security.MessageDigest/getInstance "SHA-256") ^bytes (:data stored))]
+      (cond-> (assoc stored :etag (str "\"" (apply str (map #(format "%02x" (bit-and % 0xff)) (take 16 sum))) "\""))
+        (nil? (:digest stored)) (assoc :digest (str "sha-256=:" (.encodeToString (java.util.Base64/getEncoder) sum) ":"))))))
+
+(defn- describe-slot [stored]
+  (vs/jm "size" (alength ^bytes (:data stored)) "type" (:type stored) "etag" (:etag stored)))
+
+;; The unnamed slot is described under `$body`, as it is seeded.
+(defn- slots-view [fa]
+  (let [out (vs/jm)]
+    (doseq [[[ent id slot] stored] (:bytes @fa)]
+      (let [e (or (vs/getprop out ent) (let [m (vs/jm)] (.put ^java.util.Map out ent m) m))
+            r (or (vs/getprop e id) (let [m (vs/jm)] (.put ^java.util.Map e id m) m))]
+        (.put ^java.util.Map r (if (= "" slot) "$body" slot) (describe-slot (tagged stored)))))
+    out))
+
+(defn- slot-header [headers name]
+  (str/trim (str (or (some (fn [item] (when (= name (str/lower-case (str (vs/getprop item 0)))) (vs/getprop item 1)))
+                           (or (vs/items headers) []))
+                     ""))))
+
+;; The whole request body as bytes; a stream is read, as a server would.
+(defn- body-bytes ^bytes [body]
+  (cond
+    (nil? body) (byte-array 0)
+    (bytes? body) body
+    (string? body) (.getBytes ^String body "UTF-8")
+    (instance? java.io.InputStream body) (.readAllBytes ^java.io.InputStream body)
+    :else (.getBytes (str body) "UTF-8")))
+
+(defn- etag-list [header] (remove str/blank? (map str/trim (str/split header #","))))
+
+(defn- weak-eq [a b] (= (str/replace-first a #"^W/" "") (str/replace-first b #"^W/" "")))
+
+;; The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), if any.
+(defn- precondition [stored headers read]
+  (let [if-match (slot-header headers "if-match")
+        if-none (slot-header headers "if-none-match")]
+    (cond
+      (and (not= "" if-match) (or (nil? stored) (and (not= "*" if-match) (not (some #{(:etag stored)} (etag-list if-match))))))
+      412
+      (and (not= "" if-none) (some? stored) (or (= "*" if-none) (some #(weak-eq % (:etag stored)) (etag-list if-none))))
+      (if read 304 412)
+      :else nil)))
+
+;; One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`; anything else is
+;; ignored, as a server may.
+(defn- range-of [header size]
+  (when-let [[_ a b] (re-matches #"(?i)^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$" header)]
+    (cond
+      (and (= "" a) (= "" b)) nil
+      (= "" a) (let [n (Long/parseLong b)] (if (or (zero? n) (zero? size)) :none [(max 0 (- size n)) (dec size)]))
+      :else (let [start (Long/parseLong a)
+                  stop (if (= "" b) (dec size) (Long/parseLong b))]
+              (cond
+                (>= start size) :none
+                (< stop start) nil
+                :else [start (min stop (dec size))])))))
+
+(defn- slot-chunks [^bytes data]
+  (vec (for [at (range 0 (max 1 (alength data)) SLOT-CHUNK)]
+         (java.util.Arrays/copyOfRange data (int at) (int (min (alength data) (+ at SLOT-CHUNK)))))))
+
+(defn- bytes-answer [status text headers ^bytes data]
+  [(vs/jm "status" status "statusText" text "headers" (let [m (vs/jm)] (doseq [[k v] headers] (.put ^java.util.Map m k v)) m)
+          "json" (fn [] nil) "stream" (when data (slot-chunks data)))
+   nil])
+
+;; An upload's Repr-Digest in SHA-256 or SHA-512, where it sends one, must
+;; match what arrived.
+(defn- digest-holds? [header ^bytes data]
+  (every? (fn [[label alg]]
+            (if-let [[_ v] (re-find (re-pattern (str "(?i)(?:^|,)\\s*" label "\\s*=\\s*:([^:]*):")) header)]
+              (= v (.encodeToString (java.util.Base64/getEncoder)
+                                    (.digest (java.security.MessageDigest/getInstance alg) data)))
+              true))
+          [["sha-256" "SHA-256"] ["sha-512" "SHA-512"]]))
+
+(defn- put-slot! [fa key stored] (swap! fa update :bytes assoc key stored))
+
+(defn- explain-slot [fctx stored]
+  (when-let [ex (core/oget (core/oget fctx :ctrl) :explain)]
+    (let [t (or (vs/getprop ex "test") (let [m (vs/jm)] (.put ^java.util.Map ex "test" m) m))]
+      (.put ^java.util.Map t "slot" (describe-slot stored)))))
+
+(declare test-build-args)
+
+;; The record a slot point names by its path parameters.
+(defn- slot-record [fctx op entmap]
+  (let [names (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %)))
+                    (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))]
+    (when (seq names)
+      (let [args (vs/jm)]
+        (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
+        (let [ent (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0)]
+          (when ent (vs/delprop ent "$KEY"))
+          ent)))))
+
+(defn- read-slot [fctx stored headers]
+  (if (nil? stored)
+    (bytes-answer 404 "Not found" [] nil)
+    (let [size (alength ^bytes (:data stored))
+          media (vs/getprop (vs/getprop (core/oget fctx :point) "response") "media")
+          type (if (and (:untyped stored) (string? media)) media (:type stored))
+          tags [["etag" (:etag stored)] ["accept-ranges" "bytes"] ["repr-digest" (:digest stored)]]]
+      (explain-slot fctx stored)
+      (case (precondition stored headers true)
+        412 (bytes-answer 412 "Precondition Failed" [] nil)
+        304 (bytes-answer 304 "Not Modified" [["etag" (:etag stored)]] nil)
+        (let [if-range (slot-header headers "if-range")
+              r (when (or (= "" if-range) (= if-range (:etag stored))) (range-of (slot-header headers "range") size))]
+          (cond
+            (= :none r) (bytes-answer 416 "Range Not Satisfiable" [["content-range" (str "bytes */" size)]] nil)
+            (vector? r) (let [[a b] r]
+                          (bytes-answer 206 "Partial Content"
+                                        (into tags [["content-type" type] ["content-length" (str (inc (- b a)))]
+                                                    ["content-range" (str "bytes " a "-" b "/" size)]])
+                                        (java.util.Arrays/copyOfRange ^bytes (:data stored) (int a) (int (inc b)))))
+            :else (bytes-answer 200 "OK" (into tags [["content-type" type] ["content-length" (str size)]])
+                                (:data stored))))))))
+
+(defn- slot-answer [fa fctx op entmap fetchdef way respond]
+  (let [ent (slot-record fctx op entmap)]
+    (if (nil? ent)
+      (respond 404 nil (vs/jm "statusText" "Not found"))
+      (let [slot (str (or (vs/getprop (vs/getprop (core/oget fctx :point) "select") "$action") ""))
+            key [(str (core/op-entity op)) (str (vs/getprop ent "id")) slot]
+            headers (vs/getprop fetchdef "headers")
+            stored (some-> (get (:bytes @fa) key) tagged)]
+        (if (= "write" way)
+          (let [data (body-bytes (vs/getprop fetchdef "body"))]
+            (cond
+              (some? (precondition stored headers false)) (respond 412 nil (vs/jm "statusText" "Precondition Failed"))
+              (not (digest-holds? (slot-header headers "repr-digest") data)) (respond 400 nil (vs/jm "statusText" "Digest Mismatch"))
+              :else (let [ctype (slot-header headers "content-type")
+                          stored (tagged {:data data :type (if (= "" ctype) "application/octet-stream" ctype)})]
+                      (put-slot! fa key stored)
+                      (explain-slot fctx stored)
+                      (respond 200 (vs/clone ent) (vs/jm "headers" (vs/jm "etag" (:etag stored)))))))
+          (read-slot fctx stored headers))))))
+
+;; A multipart write fills a slot per binary field, named for the field; a
+;; list field keeps its last part.
+(defn- store-parts! [fa fctx op id fetchdef]
+  (let [fields (vs/getprop (vs/getprop (core/oget fctx :point) "body") "fields")
+        binary (set (for [f (vec fields) :when (true? (vs/getprop f "binary"))] (vs/getprop f "name")))
+        ctype (slot-header (vs/getprop fetchdef "headers") "content-type")]
+    (if-let [[_ q b] (re-find #"(?i)boundary=(?:\"([^\"]+)\"|([^;\s]+))" ctype)]
+      (let [text (String. (body-bytes (vs/getprop fetchdef "body")) "ISO-8859-1")
+            delim (str "--" (or q b))]
+        (doseq [part (rest (str/split text (re-pattern (java.util.regex.Pattern/quote delim)) -1))
+                :when (str/starts-with? part "\r\n")
+                :let [rest-part (subs part 2)
+                      at (str/index-of rest-part "\r\n\r\n")]
+                :when at
+                :let [head (subs rest-part 0 at)
+                      data (subs rest-part (+ at 4))
+                      n (second (re-find #"(?im)^content-disposition:[^\r\n]*;\s*name=\"([^\"]*)\"" head))]
+                :when (contains? binary n)]
+          (let [data (subs data 0 (max 0 (- (count data) 2)))
+                ptype (or (second (re-find #"(?im)^content-type:\s*([^\r\n]*)$" head)) "application/octet-stream")]
+            (put-slot! fa [(str (core/op-entity op)) (str id) n]
+                       (tagged {:data (.getBytes ^String data "ISO-8859-1") :type ptype})))))
+      :unreadable)))
+
+;; The created or updated record's id, through any envelope the point declares.
+(defn- record-id [rec]
+  (cond
+    (not (vs/ismap rec)) nil
+    (some? (vs/getprop rec "id")) (vs/getprop rec "id")
+    :else (some (fn [k] (record-id (vs/getprop rec k))) (vs/keysof rec))))
+
+;; A multipart write's answer, once the record is made: its binary fields
+;; fill their slots under the record's id; a body that is not multipart is a 400.
+(defn- doto-answer [_fctx way store [res err :as out]]
+  (if (and (= "parts" way) (nil? err) (= 200 (vs/getprop res "status")))
+    (let [jf (vs/getprop res "json")
+          rec (when (fn? jf) (jf))]
+      (if (and (some? (record-id rec)) (= :unreadable (store rec)))
+        (bytes-answer 400 "Bad Request" [] nil)
+        out))
+    out))
+
 (defn test-feature []
   (let [fa (new-feature "test" true "0.0.1")]
     (swap! fa assoc
@@ -164,8 +408,14 @@
                                    (when-let [id-field (declared-id-field (core/oget ctx :config) (vs/getelem path 0))]
                                      (.put ^java.util.Map val id-field key)))
                                  val))
+               (swap! fa assoc :bytes (seed-slots (vs/getprop options "binary")))
+               (swap! fa assoc
+                      "slots" (fn [] (slots-view fa))
+                      ;; More slots, in the shape of the `binary` option, for a
+                      ;; test that reads content it did not write.
+                      "seed-slots" (fn [seeds] (swap! fa update :bytes merge (seed-slots seeds))))
                (let [test-fetcher
-                     (fn [fctx _fullurl _fetchdef]
+                     (fn [fctx _fullurl fetchdef]
                        ;; THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
                        ;; `transform.res: `body.item`` describes an API that answers
                        ;; {"item": {...}}, and the response transform unwraps that key
@@ -198,9 +448,21 @@
                                                        (.put ^java.util.Map out (vs/getprop item 0) (vs/getprop item 1))))
                                          [out nil]))
                              op (core/oget fctx :op)
-                             entmap (let [em (vs/getprop entity (core/op-entity op))] (if (vs/ismap em) em (vs/jm)))
-                             opn (core/op-name op)]
-                         (cond
+                             ;; An entity no seed named keeps what is created for it.
+                             entmap (let [em (vs/getprop entity (core/op-entity op))]
+                                      (if (vs/ismap em) em
+                                          (let [made (vs/jm)]
+                                            (when (string? (core/op-entity op)) (.put ^java.util.Map entity (core/op-entity op) made))
+                                            made)))
+                             opn (core/op-name op)
+                             way (slot-kind (core/oget fctx :point) opn (core/oget fctx :config) (core/op-entity op))]
+                         (doto-answer
+                          fctx way
+                          (fn [rec] (store-parts! fa fctx op (record-id rec) fetchdef))
+                          (cond
+                           (#{"read" "write"} way)
+                           (slot-answer fa fctx op entmap fetchdef way respond)
+
                            (= opn "load")
                            (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
                                  found (vs/select entmap args)
@@ -234,7 +496,7 @@
                              (respond 200 nil nil))
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
-                               (let [id (or ((core/uget fctx :param) fctx "id")
+                               (let [id (or (core/param-value fctx (core/oget fctx :point) "id")
                                             (format "%04x%04x%04x%04x" (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000)))
                                      ent (vs/clone (core/oget fctx :reqdata))]
                                  (if (vs/ismap ent)
@@ -247,7 +509,7 @@
                                        (vs/delprop ent "$KEY")
                                        (respond 200 (vs/clone ent) nil))
                                    (respond 200 ent nil))))
-                           :else (respond 404 nil (vs/jm "statusText" "Unknown operation")))))
+                           :else (respond 404 nil (vs/jm "statusText" "Unknown operation"))))))
                      net (let [nn (vs/getprop options "net")] (when (vs/ismap nn) nn))]
                  (core/oset! (core/oget ctx :utility) :fetcher
                              (if (nil? net) test-fetcher (make-netsim fa net test-fetcher)))))))
@@ -307,7 +569,7 @@
             is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
                         (not (vs/isempty (vs/select reqd-query key))))]
         (when (or is-id is-reqd)
-          (let [v ((core/uget ctx :param) ctx key)
+          (let [v (core/param-value ctx (core/oget ctx :point) key)
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
                 qor (vs/jt (vs/jm key v))]
@@ -331,7 +593,12 @@
                                :else (let [mn (long (or (mget l "min") 0))
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (bit-shift-right (- mx mn) 1)))))))
-        do-sleep (fn [ms fetchdef] (cancel-wait fa ms fetchdef (mget net "sleep")))]
+        do-sleep (fn [ms fetchdef] (cancel-wait fa ms fetchdef (mget net "sleep")))
+        faults (let [b (mget net "body")] (when (vs/ismap b) (core/body-faults b (mget net "sleep"))))
+        inner (if (nil? faults) inner
+                  (fn [fctx fullurl fetchdef]
+                    (let [[res err] (inner fctx fullurl fetchdef)]
+                      [(if (some? res) (faults fctx res fetchdef) res) err])))]
     (fn [fctx fullurl fetchdef]
       (swap! fa update :netcalls inc)
       (let [call (:netcalls @fa)
@@ -411,6 +678,15 @@
               jitter (if (= false (opt fa "jitter")) 0 (long (Math/floor (* (rand) min-delay))))]
           (min max-delay (+ base jitter))))))
 
+;; A spent stream's failure, with the failure as its cause (in the error's
+;; metadata, out of every printer).
+(defn- retry-spent [ctx res err]
+  (let [failed (if (some? err) (core/err-msg err) (str "status " (vs/getprop res "status")))]
+    (vary-meta (core/ctx-error ctx "binary_source_spent"
+                               (str "The request failed (" failed ") and is not retried: its body is a stream, "
+                                    "which cannot be sent again."))
+               assoc :cause (or err res))))
+
 (defn retry-feature []
   (let [fa (new-feature "retry" false "0.0.1")
         with-retry
@@ -419,10 +695,23 @@
                 min-delay (opt fa "minDelay" 50)
                 max-delay (opt fa "maxDelay" 2000)
                 factor (opt fa "factor" 2)]
-            (loop [attempt 0]
-              (let [[res err] (inner ctx url fetchdef)]
-                (if (or (aborted? fetchdef) (not (retry-retryable? fa res err)) (>= attempt max))
+            ;; A stream body is sent again only from its reopen, and only where
+            ;; the request may be repeated; nothing buffers it.
+            (loop [attempt 0 fetchdef fetchdef]
+              (let [[res err] (inner ctx url fetchdef)
+                    streamed (core/transfer-streamed? fetchdef)
+                    reopen (vs/getprop fetchdef "reopen")]
+                (cond
+                  (or (aborted? fetchdef) (not (retry-retryable? fa res err)) (>= attempt max))
                   [res err]
+
+                  (and streamed (not (core/transfer-idempotent? ctx fetchdef)))
+                  [res err]
+
+                  (and streamed (not (fn? reopen)))
+                  [nil (retry-spent ctx res err)]
+
+                  :else
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
                     (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
                       (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
@@ -432,7 +721,10 @@
                                    "error" (when (some? err) (core/err-msg err)) "wait" wait)))
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
-                      (recur (inc attempt)))))))))]
+                      (recur (inc attempt)
+                             (if streamed
+                               (doto (java.util.LinkedHashMap. ^java.util.Map fetchdef) (.put "body" (reopen)))
+                               fetchdef)))))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -453,7 +745,9 @@
         with-timeout
         (fn [ctx url fetchdef inner]
           (let [ms (opt fa "ms" 30000)]
-            (if (<= ms 0) (inner ctx url fetchdef)
+            ;; A file transfer is held to its connect and idle limits, which the
+            ;; core fetcher applies, and never to a deadline on the whole exchange.
+            (if (or (<= ms 0) (some? (core/transfer-of ctx fetchdef))) (inner ctx url fetchdef)
                 ;; The deadline runs from here, not from the deref below: a
                 ;; caller paused between the two would otherwise find a late
                 ;; response complete and take it. The future notes when it
@@ -1307,7 +1601,12 @@
 
 (defn metrics-feature []
   (let [fa (new-feature "metrics" false "0.0.1")
-        bump! (fn [bucket ok dur]
+        bump! (fn [bucket ok dur moved]
+                ;; A bucket gains its byte counts with the first transfer it records.
+                (when (number? (get moved "bytes"))
+                  (let [b (or (mget bucket "bytes") (let [b (vs/jm "read" 0 "written" 0)] (.put ^java.util.Map bucket "bytes" b) b))
+                        way (if (= "read" (get moved "direction")) "read" "written")]
+                    (.put ^java.util.Map b way (+ (long (mget b way)) (long (get moved "bytes"))))))
                 (.put ^java.util.Map bucket "count" (inc (long (mget bucket "count"))))
                 (.put ^java.util.Map bucket (if ok "ok" "err") (inc (long (mget bucket (if ok "ok" "err")))))
                 (.put ^java.util.Map bucket "totalMs" (+ (long (mget bucket "totalMs")) (long dur)))
@@ -1329,9 +1628,10 @@
                         (let [key (core/op-file-key ctx)
                               opm (or (mget (mget m "ops") key)
                                       (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
-                                        (.put ^java.util.Map (mget m "ops") key b) b))]
-                          (bump! (mget m "total") ok dur)
-                          (bump! opm ok dur)
+                                        (.put ^java.util.Map (mget m "ops") key b) b))
+                              moved (core/transfer-moved ctx)]
+                          (bump! (mget m "total") ok dur moved)
+                          (bump! opm ok dur moved)
                           (let [sink (opt fa "sink")]
                             (when (fn? sink) (try (sink (counters ctx m)) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
@@ -1500,6 +1800,11 @@
                                     "outcome" outcome "status" (when result (core/oget result :status))
                                     "correlationId" (core/oget ctx :id))
                        _ (when-let [action (core/op-action ctx)] (.put ^java.util.Map entry "action" action))
+                       _ (when-let [moved (core/transfer-moved ctx)]
+                           (.put ^java.util.Map entry "slot" (get moved "slot"))
+                           (if (true? (get moved "streamed"))
+                             (.put ^java.util.Map entry "streamed" true)
+                             (.put ^java.util.Map entry "bytes" (get moved "bytes"))))
                        record (core/ucall ctx :clean entry)
                        track (track-ensure! fa "_audit" (vs/jm "records" (vs/jt)))
                        recs (mget track "records")
@@ -1673,7 +1978,10 @@
                       [(respond fail-status nil (vs/jm "statusText" "Simulated Failure")) nil])
                   (let [latency (pick-latency)]
                     (.put ^java.util.Map applied "latency" latency) (track! ctx applied)
-                    (if (do-sleep latency) (aborted ctx) (inner ctx url fetchdef))))))))
+                    (if (do-sleep latency) (aborted ctx)
+                        (let [[res err] (inner ctx url fetchdef)
+                              faults (:body-faults @fa)]
+                          [(if (and (some? res) faults) (faults ctx res fetchdef) res) err]))))))))
         simulate (fn [ctx url fetchdef inner]
                    (let [out (simulate ctx url fetchdef inner)]
                      (if (aborted? fetchdef) (aborted ctx) out)))]
@@ -1683,7 +1991,9 @@
                     (let [seed0 (long (or (mget options "seed") 0))]
                       (swap! fa assoc :client (core/oget ctx :client)
                              :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options)
-                             :seed (if (= 0 seed0) 1 seed0) :calls 0))
+                             :seed (if (= 0 seed0) 1 seed0) :calls 0
+                             :body-faults (let [b (mget options "body")]
+                                            (when (vs/ismap b) (core/body-faults b (mget options "sleep"))))))
                     (when (active? fa)
                       (wrap-fetcher! ctx (fn [fctx url fd inner] (simulate fctx url fd inner))))))
     fa))
@@ -1741,6 +2051,47 @@
   (if (and (map? record) (:data-get record))
     (or ((:data-get record)) record)
     record))
+
+;; What validate sees of a lifted binary field: its description, never the
+;; content; ::none where the value is not file content.
+(defn- validate-describe [value]
+  (cond
+    (binary/source? value) (binary/describe value)
+    (bytes? value) (vs/jm "binary$" "bytes" "size" (alength ^bytes value))
+    (string? value) (vs/jm "binary$" "bytes" "size" (alength (.getBytes ^String value "UTF-8")))
+    (binary/stream? value) (vs/jm "binary$" "stream")
+    (or (instance? java.util.List value) (sequential? value))
+    (let [descs (mapv validate-describe (remove nil? (vec value)))]
+      (if (some #{::none} descs) ::none (apply vs/jt descs)))
+    :else ::none))
+
+(defn- validate-type-name [value]
+  (cond
+    (or (instance? java.util.List value) (sequential? value)) "a list holding other values"
+    (boolean? value) "boolean"
+    (number? value) "number"
+    (instance? java.util.Map value) "object"
+    :else (.getSimpleName (class value))))
+
+;; The lift has moved each binary field's value out of the data: each is
+;; checked here as file content, and the spec takes it as `$ANY` with the
+;; payload holding its description.
+(defn- validate-lifted [ctx opspec data]
+  (let [sources (or (core/oget ctx :sources) {})
+        names (sort (remove #{"$body"} (keys sources)))]
+    (if (empty? names)
+      [opspec data []]
+      (let [spec (vs/clone opspec)
+            errs (vec (for [n names
+                            :let [v (get sources n)
+                                  desc (validate-describe v)]
+                            msg (do (.put ^java.util.Map spec n (str (char 96) "$ANY" (char 96)))
+                                    (.put ^java.util.Map data n (when-not (= ::none desc) desc))
+                                    (when (= ::none desc)
+                                      [(str "Expected field " n " to be file content (a binary source, bytes or "
+                                            "a string), but found " (validate-type-name v) ".")]))]
+                        msg))]
+        [spec data errs]))))
 
 (defn validate-feature []
   (let [fa (new-feature "validate" false "0.0.1")
@@ -1836,7 +2187,8 @@
                (let [op (opname ctx)
                      opspec (mget (mget (espec ctx) "op") op)]
                  (when (some? opspec)
-                   (let [errs (check ctx (payload ctx op) opspec "request")]
+                   (let [[checked data contenterrs] (validate-lifted ctx opspec (payload ctx op))
+                         errs (into contenterrs (check ctx data checked "request"))]
                      (when (and (seq errs) (not= "report" (:mode @fa)))
                        (let [err (core/ctx-error ctx "validate_failed"
                                                  (str "Invalid " op " request for entity \""
@@ -1894,6 +2246,188 @@
                          err))))))))
     fa))
 
+;; ---------------------------------------------------------------------------
+;; hmac
+;; ---------------------------------------------------------------------------
+
+;; The chosen scheme's format; none where the client authenticates some other way.
+(defn hmac-signing-format [options]
+  (let [scheme (vs/getpath options "__derived__.scheme")]
+    (when (and (some? (mget options "auth")) (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
+      (let [f (mget scheme "hmac")] (when (vs/ismap f) f)))))
+
+(defn- hmac-header-value [headers name]
+  (or (some (fn [[k v]] (when (= name (str/lower-case (str k))) (if (nil? v) "" (str v))))
+            (when (instance? java.util.Map headers) (seq headers)))
+      ""))
+
+;; The bytes the transport sends, or the kind of a body it would have to buffer.
+(defn hmac-body-bytes [ctx fetchdef]
+  (let [body (mget fetchdef "body")
+        spec (core/oget ctx :spec)]
+    (cond
+      (or (instance? java.io.InputStream body)
+          (and (instance? clojure.lang.IDeref spec) (instance? java.io.InputStream (:body @spec))))
+      "stream"
+      (or (= "multipart" (vs/getpath (core/oget ctx :point) "body.kind"))
+          (str/starts-with? (str/lower-case (hmac-header-value (mget fetchdef "headers") "content-type"))
+                            "multipart/"))
+      "multipart"
+      (nil? body) (byte-array 0)
+      (bytes? body) body
+      :else (.getBytes (str body) "UTF-8"))))
+
+(defn hmac-key-bytes [^String secret decode]
+  (case decode
+    "hex" (when (re-matches #"(?:[0-9a-fA-F]{2})+" secret)
+            (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 secret))))
+    "base64" (try (.decode (java.util.Base64/getDecoder) secret)
+                  (catch IllegalArgumentException _ nil))
+    (.getBytes secret "UTF-8")))
+
+(defn hmac-fill [parts values]
+  (apply str (map-indexed (fn [i part] (if (even? i) (str part) (get values (str part) ""))) parts)))
+
+(defn hmac-encode [^bytes bs output]
+  (case output
+    "hex" (apply str (map #(format "%02x" (bit-and % 0xff)) bs))
+    "base64url" (.encodeToString (.withoutPadding (java.util.Base64/getUrlEncoder)) bs)
+    (.encodeToString (java.util.Base64/getEncoder) bs)))
+
+;; toISOString's form: milliseconds always shown.
+(def ^:private hmac-iso
+  (.withZone (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+             java.time.ZoneOffset/UTC))
+
+(defn hmac-stamp [ms time]
+  (case time
+    "unixms" (str (long ms))
+    "iso" (.format ^java.time.format.DateTimeFormatter hmac-iso (java.time.Instant/ofEpochMilli (long ms)))
+    (str (Math/floorDiv (long ms) 1000))))
+
+(defn hmac-digest [name ^bytes data]
+  (.digest (java.security.MessageDigest/getInstance (if (= "sha512" name) "SHA-512" "SHA-256")) data))
+
+(defn hmac-mac [name ^bytes key ^bytes data]
+  (let [algorithm (if (= "sha512" name) "HmacSHA512" "HmacSHA256")
+        mac (javax.crypto.Mac/getInstance algorithm)]
+    (.init mac (javax.crypto.spec.SecretKeySpec. key algorithm))
+    (.doFinal mac data)))
+
+(def ^:private hmac-random (java.security.SecureRandom.))
+
+;; The URL's host, its port shown only where it is not the scheme's default.
+(defn- hmac-host [^java.net.URI at]
+  (let [h (.getHost at) port (.getPort at) scheme (.getScheme at)]
+    (cond (nil? h) ""
+          (or (= -1 port) (and (= "http" scheme) (= 80 port)) (and (= "https" scheme) (= 443 port))) h
+          :else (str h ":" port))))
+
+;; A copy, so the signature never lands in the spec a later attempt starts from.
+(defn- hmac-with-header [headers name value]
+  (let [out (vs/jm)]
+    (when (instance? java.util.Map headers)
+      (doseq [[k v] headers]
+        (when (not= name (str/lower-case (str k))) (.put ^java.util.Map out (str k) v))))
+    (.put ^java.util.Map out name value)
+    out))
+
+;; Each attempt that reaches the base transport is signed afresh, with a new
+;; nonce and timestamp, so a retry is never a replay; a response that never
+;; reaches the transport is never signed.
+(defn hmac-feature []
+  (let [fa (new-feature "hmac" false "0.0.1")
+        refuse (fn [ctx code why]
+                 (swap! fa update :refused inc)
+                 [nil (core/ctx-error ctx code why)])
+        ;; The secrets feature, where this SDK carries it, holds what it resolved or bought.
+        held (fn []
+               (some (fn [f] (when (and (= "secrets" (:name @f)) (true? (:active @f)))
+                               (let [c (:cred @f)] (when (string? c) c))))
+                     (some-> (:client @fa) core/client-features deref)))
+        sign
+        (fn [ctx url fetchdef inner]
+          (let [fmt (:format @fa)
+                options (or (core/oget ctx :options) (vs/jm))
+                testmode (true? (vs/getpath options "__derived__.testmode"))
+                h (held)
+                id (if (and (string? h) (seq h)) h (let [k (mget options "apikey")] (if (string? k) k "")))
+                secret (let [s (mget options "secret")] (if (string? s) s ""))
+                sign-parts (vec (mget fmt "sign"))
+                value-parts (vec (mget fmt "value"))
+                hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
+            (if (or (= "" id) (= "" secret))
+              (if testmode
+                (inner ctx url fetchdef)
+                (refuse ctx "hmac_credential"
+                        (str "the hmac scheme signs with the apikey and secret options, and "
+                             (if (not= "" id) "secret" "apikey") " is not set")))
+              (let [key (hmac-key-bytes secret (mget fmt "decode"))
+                    body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
+                (cond
+                  (nil? key) (refuse ctx "hmac_secret" (str "the secret option is not " (mget fmt "decode")))
+                  (string? body) (refuse ctx "hmac_body"
+                                         (str "the hmac scheme hashes the body it signs, and a " body
+                                              " body cannot be hashed without buffering it"))
+                  :else
+                  (let [seam (when testmode (mget options "system"))
+                        nonce (mget fmt "nonce")
+                        body-format (mget fmt "body")
+                        at (java.net.URI. url)
+                        path (or (.getRawPath at) "")
+                        query (or (.getRawQuery at) "")
+                        seam-nonce (mget seam "nonce")
+                        seam-now (mget seam "now")
+                        values {"method" (str/upper-case (let [m (mget fetchdef "method")] (if (string? m) m "GET")))
+                                "path" (str path (when (and (= "path+query" (mget fmt "path")) (not= "" query))
+                                                   (str "?" query)))
+                                "query" query
+                                "host" (hmac-host at)
+                                "contenttype" (hmac-header-value (mget fetchdef "headers") "content-type")
+                                "nonce" (if (string? seam-nonce) seam-nonce
+                                            (let [bs (byte-array (long (mget nonce "bytes")))]
+                                              (.nextBytes ^java.security.SecureRandom hmac-random bs)
+                                              (hmac-encode bs (mget nonce "output"))))
+                                "timestamp" (hmac-stamp (if (number? seam-now) (long (* 1000 (double seam-now)))
+                                                            (System/currentTimeMillis))
+                                                        (mget fmt "time"))
+                                "bodyhash" (if hashed
+                                             (hmac-encode (hmac-digest (mget body-format "digest") body)
+                                                          (mget body-format "output"))
+                                             "")
+                                "id" id}
+                        values (assoc values "signature"
+                                      (hmac-encode (hmac-mac (mget fmt "digest") key
+                                                             (.getBytes ^String (hmac-fill sign-parts values) "UTF-8"))
+                                                   (mget fmt "output")))
+                        out (vs/jm)]
+                    (swap! fa update :signed inc)
+                    (.putAll ^java.util.Map out fetchdef)
+                    (.put ^java.util.Map out "headers"
+                          (hmac-with-header (mget fetchdef "headers") (str (mget fmt "header"))
+                                            (hmac-fill value-parts values)))
+                    (inner ctx url out)))))))]
+    (swap! fa assoc :signed 0 :refused 0 :format nil
+           "init" (fn [ctx options]
+                    (swap! fa assoc :client (core/oget ctx :client)
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options))
+                    (when (active? fa)
+                      (when-let [fmt (hmac-signing-format (core/oget ctx :options))]
+                        (swap! fa assoc :format fmt)
+                        ;; The signature's header is masked by its name, as a credential header is.
+                        (let [header (str (mget fmt "header"))
+                              cfg (core/oget ctx :cleancfg)]
+                          (when (and (instance? java.util.Map cfg)
+                                     (not (core/ucall ctx :clean-secret header "")))
+                            (.add ^java.util.List (mget cfg "keys")
+                                  (str/lower-case (str/replace header #"[-_]" "")))))
+                        (wrap-fetcher! ctx (fn [fctx url fd inner] (sign fctx url fd inner)))
+                        ;; The base transport asks it to sign each redirect hop it follows itself:
+                        ;; the signed definition, or the refusal's [nil err].
+                        (some-> (core/oget ctx :client) :signer
+                                (reset! (fn [fctx url fd] (sign fctx url fd (fn [_ _ out] out)))))))))
+    fa))
+
 ;; Every feature is compiled in, since this target cannot be trimmed;
 ;; make-options refuses to activate one the config does not carry.
 (defn make-feature [name]
@@ -1918,6 +2452,7 @@
     "validate" (validate-feature)
     "netsim" (netsim-feature)
     "cost" (cost-feature)
+    "hmac" (hmac-feature)
     (if-let [ctor (get config/feature-extra name)]
       (ctor)
       (base-feature))))

@@ -61,6 +61,10 @@ const Main = cmp(async function Main(props: any) {
       SHARED_SEKRETO_PLUGINS.map((f) => esc(f)).join('|') + ')[^/]+$'))
   }
 
+  // feature.trim is false here, so the binary feature's files go by name when it is off.
+  const binaryExcludes: RegExp[] = null == (feature as any).binary ?
+    [/(^|\/)feature\/BinaryFeature\.scala$/, /(^|\/)feature\/binary\//] : []
+
   Package({ target })
 
   Gitignore({})
@@ -79,6 +83,7 @@ const Main = cmp(async function Main(props: any) {
       ...inactiveFeatureExcludes(props.ctx$, target),
       ...pluginExcludes(model),
       ...pluginDirExcludes,
+      ...binaryExcludes,
       ...codecExcludes(model),
     ],
     replace: {

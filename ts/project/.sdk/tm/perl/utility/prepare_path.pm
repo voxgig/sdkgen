@@ -15,6 +15,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> Str
 $REGISTRY{prepare_path} = sub {
   my ($ctx) = @_;
   my $point = $ctx->{point};

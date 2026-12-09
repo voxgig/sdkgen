@@ -24,11 +24,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const name = authFact.name
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.pm' }, () => {
-      Content(render({ Name: model.const.Name, active, where, name, basic }))
+      Content(render({ Name: model.const.Name, active, where, name, basic, signed }))
     })
   })
 })
@@ -40,6 +42,17 @@ type AuthSpec = {
   where: string,
   name: string,
   basic: boolean,
+  signed: boolean,
+}
+
+
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(spec: AuthSpec): string {
+  return !spec.signed ? '' : `
+  if ('hmac' eq (${spec.Name}Helpers::gpath($options, '__derived__.scheme.kind') // '')) {
+${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);
+  }
+`
 }
 
 
@@ -75,6 +88,7 @@ our %REGISTRY;
 # to place. The entry stays in the registry because make_spec calls it
 # unconditionally, and still guards the spec so the auth_no_spec contract
 # holds for every SDK.
+# (${spec.Name}Context $ctx) -> (${spec.Name}Spec|undef, ${spec.Name}Error|undef)
 $REGISTRY{prepare_auth} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};
@@ -130,7 +144,8 @@ my $auth_name = sub {
   my $name = ${spec.Name}Helpers::gpath($options, 'auth.name');
   return (defined $name && !ref $name && '' ne $name) ? ${'header' === spec.where ? 'lc($name)' : '$name'} : $CRED_NAME;
 };
-${cookieHelper(spec)}
+${credentialMark(spec)}${cookieHelper(spec)}
+# (${spec.Name}Context $ctx) -> (${spec.Name}Spec|undef, ${spec.Name}Error|undef)
 $REGISTRY{prepare_auth} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};
@@ -146,14 +161,16 @@ ${'header' !== spec.where ? '' : `
   if (@own) {
     # A redirect to another origin drops what the registry knows.
     $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_->[2])) for @own;
+    $credential_mark->($ctx, $options, 1);
     return ($spec, undef);
   }
 `}
   # Public APIs that need no auth omit the options.auth block entirely.
   if (!defined ${spec.Name}Helpers::gp($options, 'auth')) {
-${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);
+${clear(spec, '$CRED_NAME', '    ')}    $credential_mark->($ctx, $options, 0);
+    return ($spec, undef);
   }
-
+${signedBlock(spec)}
   my $name = $auth_name->($options);
 
   # A credential left under the declared name would travel beside the renamed one.
@@ -174,17 +191,61 @@ ${basicBlock(spec, wantBasic)}${credBlock(spec)}
 // "no credential" shapes it distinguishes (undef, the NONE sentinel, a
 // JSON null, the not-found marker or an empty string) keep behaving
 // identically.
-const MISSING = `  if (!defined $apikey || Voxgig::Struct::is_none($apikey)
+const MISSING = `!defined $apikey || Voxgig::Struct::is_none($apikey)
     || Voxgig::Struct::is_jnull($apikey)
-    || (!ref $apikey && ($apikey eq $NOT_FOUND || $apikey eq ''))) {`
+    || (!ref $apikey && ($apikey eq $NOT_FOUND || $apikey eq ''))`
 
 
 function credBlock(spec: AuthSpec): string {
   return `
-${MISSING}
-${clear(spec, '$name', '    ')}  }
-  else {
+  my $sent = !(${MISSING});
+  if ($sent) {
 ${place(spec)}  }
+  else {
+${clear(spec, '$name', '    ')}  }
+
+  $credential_mark->($ctx, $options, $sent);
+`
+}
+
+
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error of a 401 or 403. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+function credentialMark(spec: AuthSpec): string {
+  const header = 'header' === spec.where
+  return (!header ? '' : `
+# A header the caller set under the scheme's name in another case is not
+# cleared, and goes out.
+my $own_spelled = sub {
+  my ($headers, $options) = @_;
+  my %named = ($CRED_NAME => 1, $auth_name->($options) => 1);
+  return ref($headers) eq 'HASH' && grep { $named{lc $_} } keys %$headers;
+};
+`) + `
+my $credential_mark = sub {
+  my ($ctx, $options, $sent) = @_;
+  return unless ref($ctx->{out}) eq 'HASH';
+  return if secrets_active($options);
+` + (!header ? '' : `  return if !$sent && $own_spelled->(ref($ctx->{spec}) ? $ctx->{spec}{headers} : undef, $options);
+`) + `  if ($sent) {
+    $ctx->{out}{credential} = { sent => Voxgig::Struct::JTRUE() };
+    return;
+  }
+  my $needs = ${spec.Name}Helpers::gpath($options, '__derived__.scheme.needs');
+  $needs = ${spec.Name}Helpers::gp($ctx->{config}, 'needs') unless Voxgig::Struct::islist($needs);
+  $needs = Voxgig::Struct::islist($needs) ? [@$needs] : [];
+  my @unset = grep {
+    my $value = ${spec.Name}Helpers::gp($options, $_);
+    !defined($value) || ref($value) || '' eq $value
+  } @$needs;
+  $ctx->{out}{credential} = {
+    sent => Voxgig::Struct::JFALSE(),
+    off => Voxgig::Struct::jbool(!defined ${spec.Name}Helpers::gp($options, 'auth')),
+    needs => $needs,
+    unset => [@unset],
+  };
+};
 `
 }
 
@@ -325,6 +386,7 @@ function basicBlock(spec: AuthSpec, wantBasic: boolean): string {
         ('' eq $auth_prefix) ? $b64 : "$auth_prefix $b64";
     }
 
+    $credential_mark->($ctx, $options, !$no_apikey);
     return ($spec, undef);
   }
 `

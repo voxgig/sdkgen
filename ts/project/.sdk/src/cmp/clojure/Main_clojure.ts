@@ -33,7 +33,7 @@ import { PrepareAuth } from './PrepareAuth_clojure'
 import { CodecIndex } from './CodecIndex_clojure'
 
 
-const CONTAINED = ['secrets']
+const CONTAINED = ['binary', 'secrets']
 
 
 const Main = cmp(async function Main(props: any) {
@@ -93,8 +93,11 @@ const Main = cmp(async function Main(props: any) {
   (:require [sdk.client :as client]
             [sdk.binary :as binary]${requires}))
 
-;; Builds the file sources a binary field or a raw body takes.
+;; Builds the file sources a binary field or a raw body takes: bytes in
+;; core, streams and paths through the binary feature's plugins.
 (def binary-bytes binary/bytes)
+(def binary-stream client/binary-stream)
+(def binary-path client/binary-path)
 
 (def make-sdk client/make-sdk)
 (def test-sdk client/test-sdk)

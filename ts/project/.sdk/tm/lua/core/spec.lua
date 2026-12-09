@@ -1,5 +1,6 @@
 -- ProjectName SDK spec
 
+---@class ProjectNameSpec
 local Spec = {}
 Spec.__index = Spec
 

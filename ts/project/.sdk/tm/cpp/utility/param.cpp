@@ -77,16 +77,8 @@ Value directDefault(CtxPtr ctx, const std::string& name) {
 
 }  // namespace
 
-Value param(CtxPtr ctx, const Value& paramdef) {
-  int pt = Struct::typify(paramdef);
-
-  std::string key;
-  if (0 < (Struct::T_string & pt)) {
-    key = paramdef.is_string() ? paramdef.as_string() : "";
-  } else {
-    Value k = getp(paramdef, "name");
-    key = k.is_string() ? k.as_string() : "";
-  }
+Value param(CtxPtr ctx, const ParamDef& paramdef) {
+  const std::string& key = paramdef.name;
 
   std::string akey = paramAlias(ctx->point, key);
   if (ctx->spec && !akey.empty() &&

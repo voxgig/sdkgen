@@ -13,6 +13,7 @@ import {
 
 const EXTRA: Record<string, { ns: string, ctor: string }> = {
   secrets: { ns: 'sdk.feature.secrets', ctor: 'secrets-feature' },
+  binary: { ns: 'sdk.feature.binary', ctor: 'binary-feature' },
 }
 
 

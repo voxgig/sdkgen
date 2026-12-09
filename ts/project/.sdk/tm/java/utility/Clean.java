@@ -24,6 +24,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
@@ -539,8 +540,11 @@ final class Clean {
       return mask(cfg);
     }
 
-    if (val instanceof BinarySource) {
-      return ((BinarySource) val).describe();
+    if (val instanceof BinarySourceBase) {
+      return ((BinarySourceBase) val).describe();
+    }
+    if (val instanceof BodyPlan) {
+      return ((BodyPlan) val).describe();
     }
 
     Object desc = describeBinary(val, bin);

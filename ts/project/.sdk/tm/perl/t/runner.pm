@@ -270,4 +270,38 @@ sub live_observe {
   return;
 }
 
+# The content a file flow moves, by the rule apidef writes its steps with:
+# bytes as a byte string, text as characters.
+# A test of where the credential goes needs a scheme that places one. Where a
+# client of these options would sign, they are pinned to the first declared
+# scheme placing a key where the primary does; undef where there is none.
+use constant UNKEYED => 'a client of these options signs, and this SDK declares no scheme '
+  . 'placing a credential where its primary does';
+
+sub keyed {
+  my ($opts) = @_;
+  $opts = {} unless 'HASH' eq ref $opts;
+  my %scope = map { exists $opts->{$_} ? ($_ => $opts->{$_}) : () } qw(auth server base);
+  my $kind = ProjectNameHelpers::gpath(
+    ProjectNameSDK->test(undef, \%scope)->options_map(), '__derived__.scheme.kind') // '';
+  return $opts unless 'hmac' eq $kind;
+
+  my $config = ProjectNameConfig::make_config();
+  my $where = sub { my ($auth) = @_; ('HASH' eq ref $auth ? $auth->{in} : undef) // 'header' };
+  my $primary = $where->(ProjectNameHelpers::gpath($config, 'options.auth'));
+  for my $scheme (@{ $config->{schemes} // [] }) {
+    next if 'hmac' eq ($scheme->{kind} // '') || $primary ne $where->($scheme->{auth});
+    my %auth = ('HASH' eq ref $opts->{auth} ? %{ $opts->{auth} } : (), 'scheme' => $scheme->{name});
+    return { %$opts, 'auth' => \%auth };
+  }
+  return undef;
+}
+
+sub file_content {
+  my ($content, $size, $seed) = @_;
+  my $n = 'text' eq $content ? 96 : 256;
+  my @k = map { ($seed + 7 * int($_ / 2)) % $n } 0 .. $size - 1;
+  return 'text' eq $content ? join('', map { 95 == $_ ? "\n" : chr(32 + $_) } @k) : pack('C*', @k);
+}
+
 1;

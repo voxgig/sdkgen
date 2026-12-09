@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/httpjson.c)
-// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (c/plugins/httpjson.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Just enough HTTP to ask a vault for a secret: the shared HTTP-JSON
  * helper every store above it is written against.

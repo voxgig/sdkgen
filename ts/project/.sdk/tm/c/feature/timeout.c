@@ -1,7 +1,8 @@
 // Per-request timeout (mirrors feature/timeout.rs). The active transport is
 // wrapped with a deadline of `ms` milliseconds (default 30000; <= 0
-// disables). The transport is synchronous, so the elapsed (injectable `now`)
-// clock is checked around the inner call: when the call took longer than the
+// disables), passed to the default transport as fetchdef `timeout`. The
+// transport is synchronous, so the elapsed (injectable `now`) clock is also
+// checked around the inner call: when the call took longer than the
 // deadline its result is discarded and a `timeout` error is returned instead.
 
 #include "sdk.h"
@@ -36,14 +37,27 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   TimeoutState* st = (TimeoutState*)self->state;
   voxgig_value* options = st->options;
 
+  // A file transfer is bounded by its connect and idle limits instead,
+  // which the core fetcher applies.
+  TransferView view;
   int64_t ms = fopt_int(options, "ms", 30000);
-  if (ms <= 0) {
+  if (ms <= 0 || transfer_view(ctx, fetchdef, &view)) {
     return st->inner->fn(st->inner, ctx, url, fetchdef, err);
   }
 
+  // The deadline also bounds the default transport's own wait.
+  voxgig_value* def = voxgig_new_map();
+  if (voxgig_is_map(fetchdef)) {
+    voxgig_map* fm = voxgig_as_map(fetchdef);
+    for (size_t i = 0; i < fm->len; i++) {
+      setp(def, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+    }
+  }
+  setp(def, "timeout", v_num((double)ms));
+
   int64_t start = fopt_now_call(options);
   PNError* e = NULL;
-  voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
+  voxgig_value* out = st->inner->fn(st->inner, ctx, url, def, &e);
 
   if (fopt_now_call(options) - start > ms) {
     st->track->count += 1;

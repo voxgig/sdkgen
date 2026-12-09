@@ -38,6 +38,8 @@ type Context struct {
 	Sources map[string]any
 	Entity  Entity
 	Shared  map[string]any
+	// A binary handle's transfer: the control's own record, counted in place.
+	Transfer *Transfer
 }
 
 func NewContext(ctxmap map[string]any, basectx *Context) *Context {
@@ -94,6 +96,9 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 				}
 			}
 			ctx.Ctrl.Transfer = transferOf(cm["transfer"])
+			if p, ok := cm["progress"].(func(map[string]any)); ok {
+				ctx.Ctrl.Progress = p
+			}
 			if s, ok := cm["signal"].(context.Context); ok {
 				ctx.Ctrl.Signal = s
 			}
@@ -247,6 +252,8 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	// Resolve operation
 	opname, _ := getCtxProp(ctxmap, "opname").(string)
 	ctx.Op = ctx.resolveOp(opname)
+
+	ctx.Transfer = ctx.Ctrl.Transfer
 
 	return ctx
 }

@@ -18,6 +18,7 @@ my $CRLF = "\r\n";
 
 # A boundary of random bits from the operating system's source; rand() is
 # not one.
+# () -> Str
 sub multipart_boundary {
   my $bytes = '';
   if (open(my $fh, '<:raw', '/dev/urandom')) {
@@ -51,7 +52,8 @@ sub _file_part {
   my ($ctx, $name, $field, $value) = @_;
   my ($content, $filename, $type) = ($value, undef, undef);
   if (is_source($value)) {
-    ($content, $filename, $type) = ($value->data, _base_name($value->name), $value->type);
+    ($content, $filename, $type) =
+      (in_memory($value) ? $value->data : $value, _base_name($value->name), $value->type);
   }
   if (is_stream_value($content)) {
     return (undef, $ctx->make_error('binary_feature_inactive', 'The multipart field "' . $name
@@ -60,7 +62,8 @@ sub _file_part {
   my $media = ProjectNameHelpers::gp($field, 'media');
   $type //= defined $media && !ref $media ? $media : $OCTET_MEDIA;
   return ({ filename => $filename, type => $type,
-    content => ProjectNameBinary::to_bytes(item_text($content)) }, undef);
+    content => is_source($content) ? $content : ProjectNameBinary::to_bytes(item_text($content)) },
+    undef);
 }
 
 sub _text_part {
@@ -70,12 +73,14 @@ sub _text_part {
     content => ProjectNameBinary::to_bytes(item_text($value)) };
 }
 
-# Answers ({ type, body }, undef) or (undef, error); the body is bytes.
+# Answers ({ type, body }, undef) or (undef, error); the body is bytes, or a
+# body plan when a part is a source read as it is sent.
+# (ProjectNameContext $ctx, Any $data, HashRef $lifted) -> ({type => Str, body => Str}|undef, ProjectNameError|undef)
 sub encode_multipart {
   my ($ctx, $data, $lifted) = @_;
   my $body = ProjectNameHelpers::gp($ctx->{point}, 'body');
   my $boundary = $ctx->{utility}{multipart_boundary}->($ctx);
-  my $out = '';
+  my @parts = ('');
 
   for my $item (body_items($body, $data, $lifted)) {
     my ($part, $err) = $item->{binary}
@@ -89,22 +94,28 @@ sub encode_multipart {
         . '" contains a line break.'));
     }
 
-    $out .= ProjectNameBinary::to_bytes('--' . $boundary . $CRLF
+    $parts[-1] .= ProjectNameBinary::to_bytes('--' . $boundary . $CRLF
       . 'Content-Disposition: form-data; name="' . _quoted($item->{name}) . '"'
       . (defined $part->{filename} ? '; filename="' . _quoted($part->{filename}) . '"' : '')
       . $CRLF . (defined $part->{type} ? 'Content-Type: ' . $part->{type} . $CRLF : '')
       . $CRLF);
-    $out .= $part->{content} . $CRLF;
+    if (ref $part->{content}) {
+      push @parts, $part->{content}, $CRLF;
+    }
+    else {
+      $parts[-1] .= $part->{content} . $CRLF;
+    }
   }
 
-  $out .= '--' . $boundary . '--' . $CRLF;
+  $parts[-1] .= '--' . $boundary . '--' . $CRLF;
 
   my $media = ProjectNameHelpers::gp($body, 'media');
   my ($declared) = split /;/, (defined $media && !ref $media ? "$media" : '');
   $declared = defined $declared ? $declared : '';
   $declared =~ s/^\s+|\s+$//g;
   my $type = ('' eq $declared ? $MULTIPART_MEDIA : $declared) . '; boundary=' . $boundary;
-  return ({ type => $type, body => $out }, undef);
+  return ({ type => $type, body => (1 < @parts ? ProjectNameBodyPlan->new(\@parts, $type) : $parts[0]) },
+    undef);
 }
 
 1;

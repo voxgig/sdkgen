@@ -12,6 +12,8 @@ export function registerBearer(fastify, token) {
         const route = request.routeOptions.url;
         if (undefined != route && !route.startsWith('/api/'))
             return;
+        if (undefined == route && /^\/debug(\/|$)/.test(request.url))
+            return;
         if (!bearerMatches(request.headers.authorization, token)) {
             throw new HttpError(401, 'Unauthorized', 'A valid bearer credential is required', {
                 'www-authenticate': 'Bearer realm="podcastdemo"',

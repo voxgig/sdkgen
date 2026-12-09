@@ -1,6 +1,6 @@
 {
   "name": "@voxgig/sdkgen",
-  "version": "4.60.0",
+  "version": "4.64.0",
   "main": "dist/sdkgen.js",
   "type": "commonjs",
   "engines": {
@@ -43,7 +43,7 @@
     "voxgig-sdkgen": "bin/voxgig-sdkgen"
   },
   "scripts": {
-    "test": "node ../tools/comment-gate.cjs && node ../tools/dep-gate.cjs && node --test ../tools/dep-gate.test.cjs && node --enable-source-maps --test dist-test/**/*.test.js",
+    "test": "node ../tools/comment-gate.cjs && node ../tools/dep-gate.cjs && node --test ../tools/dep-gate.test.cjs && node --test ../tools/auth-shapes.test.cjs && node --enable-source-maps --test dist-test/**/*.test.js",
     "test-some": "node --enable-source-maps --test-name-pattern=\"$npm_config_pattern\" --test dist-test/**/*.test.js",
     "golden": "npm run build && SDKGEN_GOLDEN_UPDATE=1 node --test dist-test/characterize.test.js",
     "textguard": "SDKGEN_TEXTGUARD_FULL=1 node --test dist-test/textguard.test.js",

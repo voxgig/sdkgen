@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, opTypeName, entitySlots,
+  entityClassName, entityCollection, opTypeName, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -45,6 +45,7 @@ const Entity = cmp(function Entity(props: any) {
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
   const slots = entitySlots(entity)
+  const session = entitySession(entity)
   const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
     action: slot.action,
     ...(null == slot.read ? {} : { read: slot.read }),
@@ -94,6 +95,30 @@ const Entity = cmp(function Entity(props: any) {
             `    # An entity's bytes never enter its data: they are reached by slot.
     def binary(self${slotParam}) -> BinaryHandle:
         return BinaryHandle(self, BINARY_SLOTS${slotArg})
+`,
+
+          '# #SessionDriver': null == session ? '' :
+            `    # An upload session: send() moves a whole source through the entity's own
+    # operations, from the offset the server holds.
+    BINARY_SESSION = ${JSON.stringify(session)}
+
+    def send(self, source, opts=None, ctrl=None) -> ${cls}:
+        return self._binary_session()["send"](source, opts, ctrl)
+
+    # What resumes this session in another process: plain data, and a capability.
+    def token(self) -> dict:
+        return self._binary_session()["token"]()
+
+    def resume(self, token) -> ${cls}:
+        return self._binary_session()["resume"](token)
+
+    def _binary_session(self):
+        feature = getattr(self._client, "_binary", None)
+        if feature is None:
+            raise self._entctx.make_error(
+                "binary_feature_inactive", 'Entity "${entity.name}" is an upload session: send(), '
+                "token() and resume() need the binary feature.")
+        return feature.session(self, self.BINARY_SESSION)
 `,
 
           // Feature-hook markers. jostraca's built-in `#Name-Tag` pattern is

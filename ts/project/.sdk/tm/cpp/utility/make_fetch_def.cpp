@@ -3,10 +3,48 @@
 #include <memory>
 
 #include "media.hpp"
+#include "transfer.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
 namespace util {
+
+namespace {
+
+// A plan's body as the transport contract's function: each call answers the
+// next chunk, undef at the end; a source's failure is thrown through it.
+Value planReader(const BodyPlanPtr& plan) {
+  return Value(vs::Injector([plan](vs::Injection&, const Value&, const std::string&,
+                                   const Value&) -> Value {
+    std::string chunk = plan->read();
+    return chunk.empty() ? Value::undef() : Value(chunk);
+  }));
+}
+
+// A body streamed from its sources: sized where every part is, and opened
+// again for another attempt only where every source can be read again.
+void planBody(CtxPtr ctx, const BodyPlanPtr& plan, Value fetchdef) {
+  plan->begin(ctx);
+  Value headers = vmap();
+  Value given = getp(fetchdef, "headers");
+  if (given.is_map()) {
+    for (const auto& kv : *given.as_map()) {
+      if ("content-length" != lowerOf(kv.first)) map_put(headers, kv.first, kv.second);
+    }
+  }
+  if (0 <= plan->size()) map_put(headers, "content-length", Value(std::to_string(plan->size())));
+  map_put(fetchdef, "headers", headers);
+  map_put(fetchdef, "body", planReader(plan));
+  if (plan->replayable()) {
+    map_put(fetchdef, "reopen", Value(vs::Injector([plan, ctx](vs::Injection&, const Value&,
+        const std::string&, const Value&) -> Value {
+      plan->begin(ctx);
+      return planReader(plan);
+    })));
+  }
+}
+
+}  // namespace
 
 Value makeFetchDef(CtxPtr ctx) {
   SpecPtr spec = ctx->spec;
@@ -26,6 +64,32 @@ Value makeFetchDef(CtxPtr ctx) {
   map_put(fetchdef, "method", Value(spec->method));
   map_put(fetchdef, "headers", spec->headers);
   if (ctx->ctrl && ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
+
+  if (ctx->transfer) map_put(fetchdef, "transfer", binaryTransferValue(ctx->transfer));
+
+  // The core read asks for the bytes as stored; the feature's transfer asks
+  // for itself.
+  TransferView view = transferView(ctx, Value::undef());
+  if (view.present && !view.record && "read" == view.direction) {
+    Value headers = vmap();
+    Value given = getp(fetchdef, "headers");
+    if (given.is_map()) {
+      for (const auto& kv : *given.as_map()) {
+        if ("accept-encoding" != lowerOf(kv.first)) map_put(headers, kv.first, kv.second);
+      }
+    }
+    map_put(headers, "accept-encoding", Value("identity"));
+    map_put(fetchdef, "headers", headers);
+  }
+
+  if (spec->plan) {
+    if (spec->plan->spent()) {
+      throw ctx->makeError("binary_source_spent", "A stream source is read once, and this one "
+        "has been: build a new one to send it again.");
+    }
+    planBody(ctx, spec->plan, fetchdef);
+    return fetchdef;
+  }
 
   // A map or a list is JSON, and so is a scalar on a point that declares a
   // JSON body. Anything else goes as given.

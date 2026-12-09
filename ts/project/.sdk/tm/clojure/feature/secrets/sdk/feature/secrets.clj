@@ -613,11 +613,15 @@
            :active (= true (vs/getprop options "active")))
 
     ;; What u-prepare-auth was generated from: the config declares auth only
-    ;; where it places a credential, and Basic only where it composes one.
-    (let [declared (vs/getpath (core/oget ctx :config) "options.auth")]
+    ;; where it places a credential, and composes Basic where the primary or
+    ;; a scheme the caller may choose is Basic.
+    (let [declared (vs/getpath (core/oget ctx :config) "options.auth")
+          schemes (vs/getpath (core/oget ctx :config) "schemes")]
       (swap! fa assoc
              :declared (vs/ismap declared)
-             :basic (and (vs/ismap declared) (= true (vs/getprop declared "basic")))))
+             :basic (or (and (vs/ismap declared) (= true (vs/getprop declared "basic")))
+                        (and (vs/islist schemes)
+                             (boolean (some #(= "basic" (vs/getprop % "kind")) (vec schemes)))))))
 
     (when (st fa :active)
       (let [secretname (sopt options "name" "apikey")

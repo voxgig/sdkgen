@@ -11,6 +11,8 @@ class Control {
     this.signal = getprop(ctrlmap, 'signal')
     // Set by an entity's binary handle: the slot and the direction its bytes move.
     this.transfer = getprop(ctrlmap, 'transfer')
+    // Called as a binary transfer moves, at most every 100 ms and once at the end.
+    this.progress = getprop(ctrlmap, 'progress')
   }
 }
 

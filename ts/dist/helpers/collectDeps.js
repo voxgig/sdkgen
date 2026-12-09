@@ -1,9 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.collectDeps = collectDeps;
+exports.optionalDeps = optionalDeps;
 const applicability_1 = require("./applicability");
 const jostraca_1 = require("jostraca");
-function collectDeps(model, targetName, targetDeps, log) {
+// Every dependency the target takes, optional ones included. A name declared
+// more than once is optional only if every declaration says so.
+function gatherDeps(model, targetName, targetDeps, log) {
     const out = [];
     // Gated: a feature that does not apply to this target must not flow a
     // dependency into its generated manifest.
@@ -13,8 +16,12 @@ function collectDeps(model, targetName, targetDeps, log) {
         const name = dep.key$;
         if (null == name)
             return;
+        const optional = 'feature' === source && true === dep.optional;
         const prev = seen[name];
         if (null != prev) {
+            if (!optional) {
+                prev.optional = false;
+            }
             if (log?.warn && prev.version !== dep.version) {
                 log.warn({
                     point: 'dep-version-conflict', target: targetName, dep: name,
@@ -30,6 +37,8 @@ function collectDeps(model, targetName, targetDeps, log) {
             name,
             version: dep.version,
             source,
+            owner,
+            optional,
             raw: dep,
         };
         seen[name] = entry;
@@ -69,5 +78,11 @@ function collectDeps(model, targetName, targetDeps, log) {
         });
     }
     return out;
+}
+function collectDeps(model, targetName, targetDeps, log) {
+    return gatherDeps(model, targetName, targetDeps, log).filter((dep) => !dep.optional);
+}
+function optionalDeps(model, targetName, targetDeps) {
+    return gatherDeps(model, targetName, targetDeps).filter((dep) => dep.optional);
 }
 //# sourceMappingURL=collectDeps.js.map

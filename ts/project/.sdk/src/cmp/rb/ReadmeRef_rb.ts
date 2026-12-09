@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { rbListArgs } from './utility_rb'
+import { fileLang } from './fileexample_rb'
 
 
 // A type-correct Ruby literal for a field's canonical type — the create body
@@ -342,6 +343,7 @@ ${updateLines}  # ${'patch' === opname ? 'Only the fields to change' : 'Fields t
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'a `String`, or an IO that responds to `read`',
               once: 'an IO',
               source: 'a source made by `client.binary.bytes(data, { "name" => name, "type" => type })`',
@@ -351,6 +353,8 @@ ${updateLines}  # ${'patch' === opname ? 'Only the fields to change' : 'Fields t
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       Content(`### Common Methods
 

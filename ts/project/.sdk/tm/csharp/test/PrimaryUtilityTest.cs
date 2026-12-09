@@ -89,7 +89,7 @@ public class PrimaryUtilityTest
     // of a shared oracle lost without a single red test. (The guard lives
     // here rather than in the runner, which is vendored verbatim; the
     // shared corpus is a v0 spec, and v0 tolerates an empty set.)
-    private static void runsection(string name, OmniResolver.Subject subject)
+    private static void runsection(string name, OmniResolver.Subject subject, object? scheme = null)
     {
         var run = Run();
         var section = run.Spec.TryGetValue(name, out var s)
@@ -110,7 +110,7 @@ public class PrimaryUtilityTest
         }
         if (name == "prepareAuth")
         {
-            var cred = AuthCredential.Discover();
+            var cred = AuthCredential.Discover(scheme);
             Assert.True(null != cred, "prepareAuth placed no credential in headers or query");
             basic = (Dictionary<string, object?>)AuthCredential.Retarget(basic, cred!)!;
         }
@@ -1085,7 +1085,8 @@ public class PrimaryUtilityTest
             }
 
             var ctx = OmniResolver.OmniCtx(args[0], GetClient(), GetUtil());
-            var paramdef = args[1];
+            // The corpus names the parameter; param takes its record.
+            var paramdef = args[1] is string name ? new ParamDef(name) : ParamDef.Of(args[1]) ?? new ParamDef(null);
 
             var result = GetUtil().Param(ctx, paramdef);
 
@@ -1109,10 +1110,17 @@ public class PrimaryUtilityTest
             return;
         }
 
-        var setupOpts = TestRunner.GetSpec(Run().Spec, "prepareAuth", "DEF", "setup", "a");
+        var setupOpts = TestRunner.Keyed(TestRunner.GetSpec(Run().Spec, "prepareAuth", "DEF", "setup", "a"));
+        if (setupOpts == null)
+        {
+            Console.WriteLine("SKIP PrepareAuthBasic: " + TestRunner.Unkeyed);
+            return;
+        }
         var authClient = ProjectNameSDK.TestSDK(null, setupOpts);
         var authUtility = authClient.GetUtility();
 
+        // The probe asks prepareAuth under the scheme this client was pinned to.
+        var scheme = (setupOpts.GetValueOrDefault("auth") as Dictionary<string, object?>)?.GetValueOrDefault("scheme");
         runsection("prepareAuth", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], authClient, authUtility);
@@ -1122,7 +1130,7 @@ public class PrimaryUtilityTest
             OmniResolver.OmniSyncCtx(args[0], ctx);
 
             return null;
-        });
+        }, scheme);
     }
 
     [Fact]

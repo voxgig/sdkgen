@@ -110,6 +110,51 @@ defmodule ProjectName.Omni do
   def cases, do: Process.get(@counter, 0)
   defp tally, do: Process.put(@counter, Process.get(@counter, 0) + 1)
 
+  # --- a client that places a key ------------------------------------------
+  #
+  # A test of where the credential goes needs a scheme that places one. Where
+  # a client of these options would sign, they are pinned to the first
+  # declared scheme placing a key where the primary does; nil where there is
+  # none.
+
+  def unkeyed,
+    do:
+      "a client of these options signs, and this SDK declares no scheme " <>
+        "placing a credential where its primary does"
+
+  def keyed(opts \\ nil) do
+    given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
+    scope = S.jm([])
+
+    Enum.each(["auth", "server", "base"], fn key ->
+      if key in S.keysof(given), do: S.setprop(scope, key, S.getprop(given, key))
+    end)
+
+    config = ProjectName.Config.shared_config()
+    found = S.getprop(config, "schemes")
+    schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+    name = S.getpath(ProjectName.options_map(ProjectName.test(nil, scope)), "auth.scheme")
+
+    if "hmac" != S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind") do
+      given
+    else
+      primary = placement(S.getpath(config, "options.auth"))
+
+      case Enum.find(schemes, &("hmac" != S.getprop(&1, "kind") and primary == placement(S.getprop(&1, "auth")))) do
+        nil ->
+          nil
+
+        scheme ->
+          auth = if S.ismap(S.getprop(given, "auth")), do: S.getprop(given, "auth"), else: S.jm([])
+          S.setprop(auth, "scheme", S.getprop(scheme, "name"))
+          S.setprop(given, "auth", auth)
+          given
+      end
+    end
+  end
+
+  defp placement(auth), do: S.getprop(auth, "in") || "header"
+
   # --- decision 1: omni's model -> the SDK's -------------------------------
 
   @doc "Convert one omni value into the SDK's struct model."

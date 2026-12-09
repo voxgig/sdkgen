@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, cdTarget, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, cdTarget, directRoute, fact } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -12,6 +12,10 @@ import { scalaVarName, scalaLit } from './utility_scala'
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
 
   const SDK = model.const.Name + 'SDK'
 
@@ -123,7 +127,7 @@ val mockFetch: java.util.function.BiFunction[String, java.util.Map[String, Objec
         res
     }
 
-val options = new java.util.LinkedHashMap[String, Object]()
+val options = new java.util.LinkedHashMap[String, Object]()${credential.map(([name, env]) => `\noptions.put("${name}", System.getenv("${env}"))`).join('')}
 options.put("base", "http://localhost:8080")
 options.put("system", java.util.Map.of("fetch", mockFetch))
 val client = new ${SDK}(options)

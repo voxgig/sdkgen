@@ -39,6 +39,7 @@ const Test = cmp(function Test(props: any) {
     TestClean({ target, scalapackage })
 
     const entities: { Name: string; entity: boolean; direct: boolean }[] = []
+    const fileEntities: string[] = []
 
     const entity = each(entityCollection(model))
       .filter((e: any) => false !== e.active)
@@ -48,7 +49,11 @@ const Test = cmp(function Test(props: any) {
 
       const basicflow: any =
         getModelPath(model, `main.${KIT}.flow.Basic${EntityName}Flow`)
-      const hasEntity = null != basicflow && true === basicflow.active
+      const fileflow: any =
+        getModelPath(model, `main.${KIT}.flow.File${EntityName}Flow`, { required: false })
+      const hasFile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+      const hasEntity = (null != basicflow && true === basicflow.active) || hasFile
+      if (hasFile) fileEntities.push(EntityName)
 
       const opnames = Object.keys(entity.op || {})
       const hasDirect = opnames.includes('load') || opnames.includes('list')
@@ -95,6 +100,24 @@ object SdkEntityTestMain {
     ReadmeExamplesTest.run(rep)
 
     rep.finish("ENTITY")
+  }
+}
+`)
+    })
+
+    // The file flows alone, with the content rule they read.
+    File({ name: 'SdkFileFlowTestMain.' + target.ext }, () => {
+      Content(`// The file flows of every entity that has one, and the content rule.
+// Run: scala-cli run . --main-class SdkFileFlowTestMain
+
+object SdkFileFlowTestMain {
+
+  def main(args: Array[String]): Unit = {
+    val rep = new SdkTestReport()
+    FileContentTest.run(rep)
+${fileEntities.map((Name) => `    ${Name}EntityTest.runFile(rep)
+`).join('')}
+    rep.finish("FILE")
   }
 }
 `)

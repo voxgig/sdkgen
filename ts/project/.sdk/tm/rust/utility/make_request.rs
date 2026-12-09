@@ -12,8 +12,11 @@ use crate::utility::voxgigstruct::Value;
 pub fn make_request_util(
     ctx: &Rc<Context>,
 ) -> Result<Rc<RefCell<Response>>, ProjectNameError> {
-    if let Some(OutVal::Response(resp)) = ctx.out_get("request") {
-        return Ok(resp);
+    match ctx.out_get("request") {
+        Some(OutVal::Response(resp)) => return Ok(resp),
+        // A PreRequest hook (the binary feature's switches) refuses here.
+        Some(OutVal::Err(err)) => return Err(err),
+        _ => {}
     }
 
     let response = Rc::new(RefCell::new(Response::new(&Value::empty_map())));
@@ -37,8 +40,17 @@ pub fn make_request_util(
     {
         let ctrl = ctx.ctrl.borrow().clone();
         let c = ctrl.borrow();
+        // A copy without the transfer: what it later holds is never shown.
         if c.has_explain() {
-            setp(&c.explain, "fetchdef", fetchdef.clone());
+            let shown = Value::empty_map();
+            if let Value::Map(m) = &fetchdef {
+                for (k, v) in m.borrow().iter() {
+                    if "transfer" != k && "reopen" != k {
+                        setp(&shown, k, v.clone());
+                    }
+                }
+            }
+            setp(&c.explain, "fetchdef", shown);
         }
     }
 
@@ -67,7 +79,12 @@ pub fn make_request_util(
             response.borrow_mut().err = Some(fetch_err);
             response
         }
-        Ok(Value::Map(fm)) => Rc::new(RefCell::new(Response::new(&Value::Map(fm)))),
+        Ok(Value::Map(fm)) => {
+            let fetched = Value::Map(fm);
+            crate::utility::transfer::register_location(
+                ctx, &url, &crate::core::helpers::getp(&fetched, "headers"));
+            Rc::new(RefCell::new(Response::new(&fetched)))
+        }
         Ok(Value::Noval) | Ok(Value::Null) => {
             let r = Rc::new(RefCell::new(Response::new(&Value::empty_map())));
             r.borrow_mut().err =
@@ -81,8 +98,41 @@ pub fn make_request_util(
         }
     };
 
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    let failure = ctx.plan.borrow().as_ref().and_then(|p| p.failure.borrow().clone());
+    // Read before the write below: a borrow in the condition lives through the block.
+    let failed = response.borrow().err.is_some();
+    if let (Some(failure), true) = (failure, failed) {
+        response.borrow_mut().err = Some(failure);
+    }
+    response.borrow_mut().stream = ctx.stream_in.borrow_mut().take();
+    if let Some(plan) = ctx.plan.borrow().as_ref() {
+        plan.release();
+    }
+    bound_error_body(ctx, &response);
+
     spec.borrow_mut().step = "postrequest".to_string();
     *ctx.response.borrow_mut() = Some(response.clone());
 
     Ok(response)
+}
+
+// A failed answer to a file transfer is read to a small bound for the
+// error's preview; the rest of its body is let go.
+fn bound_error_body(ctx: &Rc<Context>, response: &Rc<RefCell<Response>>) {
+    use std::io::Read;
+    if ctx.transfer().is_none() || response.borrow().status < 400 {
+        return;
+    }
+    let Some(stream) = response.borrow_mut().stream.take() else {
+        return;
+    };
+    let mut bytes = Vec::new();
+    let _ = stream.take(crate::utility::transfer::ERROR_BODY_MAX).read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    let parsed = crate::utility::jsonparse::json_parse(&text).unwrap_or(Value::Noval);
+    let mut r = response.borrow_mut();
+    r.json = crate::core::helpers::json_thunk(parsed);
+    r.body = Value::str(text);
 }

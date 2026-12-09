@@ -88,6 +88,10 @@ function declaredRecord(id, rec) {
     if (undefined !== rec.default) {
         out.default = clone(rec.default);
     }
+    const required = rec.when?.required?.desc;
+    if ('string' === typeof required && '' !== required) {
+        out.when = { required: { desc: required } };
+    }
     return out;
 }
 // A project's record for a derived one changes only what it sets.
@@ -120,6 +124,9 @@ function overridden(base, rec) {
     }
     if (undefined !== own.default) {
         out.default = own.default;
+    }
+    if (undefined !== own.when) {
+        out.when = own.when;
     }
     return out;
 }
@@ -249,6 +256,9 @@ function adoptLegacy(records, kit) {
             }
             if (true === doc.credential) {
                 fields.secret = true;
+            }
+            if ('string' === typeof doc.required && '' !== doc.required) {
+                fields.when = { required: { desc: doc.required } };
             }
             Object.assign(rec, fields);
             adopted.push({ from, write: recordText(rec.name, fields) });

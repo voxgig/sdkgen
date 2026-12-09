@@ -1,5 +1,7 @@
 # ProjectName SDK utility: done
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Object]
   Done = ->(ctx) {
     CleanExplain.call(ctx)
     if ctx.result && ctx.result.ok
@@ -14,6 +16,8 @@ module ProjectNameUtilities
   # it, and a stream copies only its ctrl), so the cleaned copy is written
   # back INTO it: assigning a fresh hash would leave the caller holding the
   # raw one.
+  # @param ctx [ProjectNameContext]
+  # @return [void]
   CleanExplain = ->(ctx) {
     explain = ctx.ctrl.explain
     return unless explain.is_a?(Hash)
@@ -33,6 +37,9 @@ module ProjectNameUtilities
   # The body is serialised here, where clean cannot mask a field by its name,
   # so only its size is kept; explain.spec.body holds the payload. A record
   # cleaned before has no body left, and keeps the size it was given.
+  # @param cleaned [Hash]
+  # @param live [Hash]
+  # @return [Hash]
   def self.sent_fetchdef(cleaned, live)
     fetchdef = cleaned.slice("url", "method", "headers")
     body = live["body"]

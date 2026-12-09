@@ -1,15 +1,19 @@
 # ProjectName SDK utility: make_url
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
 
 _PLACEHOLDER = re.compile(r"\{[^{}/]+\}")
 
 
-def make_url_util(ctx):
+def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
     spec = ctx.spec
     result = ctx.result
 
@@ -21,7 +25,7 @@ def make_url_util(ctx):
             "Expected context result property to be defined.")
 
     url = vs.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", True)
-    resmatch = {}
+    resmatch: dict[str, Any] = {}
 
     # Sent with the request, never recorded as the entity's match.
     authquery = getattr(spec, "authquery", None) or []

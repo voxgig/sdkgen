@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/struct 0.2.1 (c/src/regex.c)
-// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
+// Source: https://github.com/voxgig/struct @ e515988779e8cb0417d3981a3c04b9455bdc386b  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
  *

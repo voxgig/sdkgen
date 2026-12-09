@@ -2,10 +2,11 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{allowed, getp, getpath, op_action, op_keys, to_map};
+use crate::core::helpers::{allowed, getp, getpath, to_map};
 use crate::core::types::OutVal;
 use crate::utility::binary::{bytes_refused, lift_sources};
 use crate::utility::make_url::placeholders;
+use crate::utility::op_key::{op_action, op_keys};
 use crate::utility::param::param_value;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;

@@ -23,6 +23,11 @@ class ProjectNameClean
     // Clean a value on its way out. A string is redacted; a Throwable is
     // redacted IN PLACE (it is about to be thrown, and its identity matters
     // to the caller); anything else comes back as a masked plain-data copy.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $val
+     * @return mixed a cleaned plain-data copy
+     */
     public static function call(?ProjectNameContext $ctx, mixed $val): mixed
     {
         $cfg = self::config_of($ctx);
@@ -48,6 +53,11 @@ class ProjectNameClean
 
     // Register a secret value (clean_add). Idempotent; shorter than `min` is
     // not a secret the SDK can mask without blanking ordinary text.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $value
+     * @return void
+     */
     public static function add(?ProjectNameContext $ctx, mixed $value): void
     {
         $cfg = self::config_of($ctx);
@@ -71,6 +81,11 @@ class ProjectNameClean
     // Every scalar under a sensitive name, at any depth and of any shape: a
     // credential mistyped as a map or a number is still a credential, and
     // the validation error that rejects it quotes it.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $val
+     * @return void
+     */
     public static function add_sensitive(?ProjectNameContext $ctx, mixed $val): void
     {
         $seen = [];
@@ -108,6 +123,11 @@ class ProjectNameClean
     // its settings count, so `secrets` does not make every setting a secret.
     // Entity blocks (per-entity settings, seeded records) hold no credential,
     // and nor do rbac's rules, keyed by entity and operation names.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param array<string, mixed> $opts
+     * @return void
+     */
     public static function add_options(?ProjectNameContext $ctx, array $opts): void
     {
         $feature = $opts['feature'] ?? null;
@@ -136,12 +156,21 @@ class ProjectNameClean
     }
 
     // Whether `call` cleans for this context: off, it returns what it is given.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @return bool
+     */
     public static function active(?ProjectNameContext $ctx): bool
     {
         return false !== self::config_of($ctx)->active;
     }
 
     // Is this key name sensitive under the context's clean configuration?
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $key
+     * @return bool
+     */
     public static function key(?ProjectNameContext $ctx, mixed $key): bool
     {
         return self::sensitive_key(self::config_of($ctx), $key);
@@ -151,6 +180,10 @@ class ProjectNameClean
     // OBJECT, deliberately: every context copies the options array, and the
     // registry must be one shared, mutable thing for a feature to add to
     // after construction.
+    /**
+     * @param array<string, mixed>|\stdClass|null $cleanopts
+     * @return \stdClass
+     */
     public static function config(mixed $cleanopts): \stdClass
     {
         $opts = is_object($cleanopts) ? get_object_vars($cleanopts)
@@ -167,6 +200,10 @@ class ProjectNameClean
 
     // The comma-separated literal values a caller registers; a list is taken
     // as-is for a caller that has one.
+    /**
+     * @param mixed $values
+     * @return list<string>
+     */
     public static function splitvalues(mixed $values): array
     {
         if (is_array($values)) {
@@ -310,6 +347,12 @@ class ProjectNameClean
                 'type' => '' === $type ? null : $type,
                 'sized' => true,
             ];
+        }
+
+        // What a binary handle read into memory travels in its transfer record.
+        $read = null === $ctx->transfer ? null : ($ctx->transfer['bytes'] ?? null);
+        if (is_string($read)) {
+            $bodies[] = ['live' => $known([$read]), 'type' => null, 'sized' => true];
         }
 
         $response = $ctx->response ?? null;
@@ -551,6 +594,12 @@ class ProjectNameClean
     // Whether a named value is a secret (clean_secret): by its name, or by a
     // registered value it holds. Answered with clean off too: a redirect
     // asks, not a diagnostic.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $key
+     * @param mixed $value
+     * @return bool
+     */
     public static function secret(?ProjectNameContext $ctx, mixed $key, mixed $value): bool
     {
         $cfg = self::config_of($ctx);

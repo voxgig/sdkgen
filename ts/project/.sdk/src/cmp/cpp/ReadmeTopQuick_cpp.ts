@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -30,20 +30,21 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
   const Name = model.const.Name
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const ctorFields = [
-    ...(authActive ? [`{"apikey", Value(apikey ? apikey : "")},`] : []),
-    ...(fact(model.main[KIT], 'auth').secret ? [`{"secret", Value(secret ? secret : "")},`] : []),
+    ...(showKey ? [`{"apikey", Value(apikey ? apikey : "")},`] : []),
+    ...(showSecret ? [`{"secret", Value(secret ? secret : "")},`] : []),
     ...(0 === svars.length ? [] : [`{"server", vmap({` +
       svars.map((v: any) => `{"${v.name}", Value("<${v.name}>")}`).join(', ') + `})},`]),
   ]
   const ctor = 0 === ctorFields.length
     ? `auto client = ${Name}SDK::create();`
-    : (authActive ? `const char* apikey = std::getenv("${envName(model)}_APIKEY");\n` : '') +
-      (fact(model.main[KIT], 'auth').secret ? `const char* secret = std::getenv("${envName(model)}_SECRET");\n` : '') +
+    : (showKey ? `const char* apikey = std::getenv("${envName(model)}_APIKEY");\n` : '') +
+      (showSecret ? `const char* secret = std::getenv("${envName(model)}_SECRET");\n` : '') +
       `auto client = std::make_shared<${Name}SDK>(vmap({${ctorFields.map((f: string) => '\n    ' + f).join('')}\n}));`
-  const ctorIncludes = authActive
+  const ctorIncludes = showKey
     ? `#include <cstdlib>
 #include "core/sdk.hpp"`
     : `#include "core/sdk.hpp"`

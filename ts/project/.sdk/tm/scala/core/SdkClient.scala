@@ -12,9 +12,19 @@ abstract class SdkClient(options0: JMap[String, Object]) {
   var mode: String = "live"
   var features: JList[Feature] = new ArrayList[Feature]()
 
+  // Signs a redirect hop the transport follows; set by a signing feature.
+  // Declared before the features are initialised, which set it.
+  var signer: (Context, String, JMap[String, Object]) => JMap[String, Object] = null
+
   protected var options: JMap[String, Object] = null
   protected var utility: Utility = new Utility()
   protected var rootctx: Context = null
+
+  // The active binary feature, set by its init; null while it is off.
+  var binaryFeature: BinaryTransfers = null
+
+  // Builds the file sources a binary field or a raw body takes.
+  lazy val binary: BinarySources = new BinarySources(this)
 
   locally {
     // The process-wide config (sdkgen rung L2): read-only on the request path,
@@ -104,9 +114,17 @@ abstract class SdkClient(options0: JMap[String, Object]) {
       if (!seen && on) this.utility.featureAdd(this.rootctx, f)
     }
 
-    // Initialize features.
-    val fit = new ArrayList[Feature](this.features).iterator()
-    while (fit.hasNext) this.utility.featureInit(this.rootctx, fit.next())
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    val cfgfeature = Helpers.toMapAny(config.get("feature"))
+    def role(f: Feature): Object = {
+      val fm = if (cfgfeature == null) null else Helpers.toMapAny(cfgfeature.get(f.getName()))
+      if (fm == null) null else fm.get("transport")
+    }
+    val all = this.features.toArray(new Array[Feature](0)).toList
+    val (signers, rest) = all.partition(f => "sign" == role(f))
+    val at = rest.lastIndexWhere(f => "base" == role(f)) + 1
+    for (f <- rest.take(at) ++ signers ++ rest.drop(at)) this.utility.featureInit(this.rootctx, f)
 
     this.utility.featureHook(this.rootctx, "PostConstruct")
   }

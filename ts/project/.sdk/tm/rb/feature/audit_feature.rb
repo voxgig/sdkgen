@@ -10,6 +10,7 @@
 # operation (emit-once).
 
 require_relative 'base_feature'
+require_relative '../utility/transfer'
 require_relative '../utility/op_key'
 
 class ProjectNameAuditFeature < ProjectNameBaseFeature
@@ -72,6 +73,12 @@ class ProjectNameAuditFeature < ProjectNameBaseFeature
     }
     action = ProjectNameUtilities.op_action(ctx)
     entry["action"] = action unless action.nil?
+    moved = ProjectNameUtilities.transfer_moved(ctx)
+    unless moved.nil?
+      entry["slot"] = moved["slot"]
+      entry["bytes"] = moved["bytes"] if moved["bytes"].is_a?(Numeric)
+      entry["streamed"] = true if moved["streamed"] == true
+    end
     record = ctx.utility.clean.call(ctx, entry)
 
     track = @client.instance_variable_get(:@_audit)

@@ -1,12 +1,18 @@
 # ProjectName SDK utility: prepare_body
 
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any
+
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary import is_source
+from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
 from projectname_sdk.utility.binary import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
-def prepare_body_util(ctx):
+
+def prepare_body_util(ctx: ProjectNameContext) -> Any:
     op = ctx.op
 
     if op.input == "data":
@@ -16,7 +22,12 @@ def prepare_body_util(ctx):
 
         if is_raw_request(ctx.point):
             raw = (ctx.sources or {}).get(RAW_BODY)
-            return raw.data if is_source(raw) else raw_body(ctx.sources)
+            if in_memory(raw):
+                return raw.data
+            if is_source(raw):
+                return BodyPlan([raw], raw.type)
+            data, err = raw_body(ctx, ctx.sources)
+            return ctx.utility.make_error(ctx, err) if err is not None else data
 
         body = ctx.utility.transform_request(ctx)
 
@@ -34,7 +45,7 @@ def prepare_body_util(ctx):
 
 # The encoded body, with its content type replacing any the headers carry:
 # a multipart boundary is the encoder's alone to choose.
-def _encode_body(ctx, kind, data):
+def _encode_body(ctx: ProjectNameContext, kind: str, data: Any) -> Any:
     encode = (ctx.utility.codec or {}).get(kind)
     if not callable(encode):
         return ctx.utility.make_error(ctx, ctx.make_error(
@@ -56,7 +67,7 @@ def _encode_body(ctx, kind, data):
 # A list, load or remove routed to a method with a body sends the match
 # fields that body declares, never a path parameter, and never a header,
 # cookie or query argument the body does not also declare as a field.
-def _match_body(ctx, fields):
+def _match_body(ctx: ProjectNameContext, fields: list[Any]) -> dict[str, Any]:
     point = ctx.point
     params = vs.getprop(point, "params")
     routed = list(params) if isinstance(params, list) else []
@@ -66,7 +77,7 @@ def _match_body(ctx, fields):
             routed += [vs.getprop(ad, "name") for ad in defs
                        if kind == "params" or vs.getprop(ad, "field") is not True]
 
-    body = {}
+    body: dict[str, Any] = {}
     for name in fields:
         val = vs.getprop(ctx.reqmatch or {}, name)
         if val is not None and name != "$action" and name not in routed:

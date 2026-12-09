@@ -16,6 +16,7 @@ my $FORM_MEDIA = 'application/x-www-form-urlencoded';
 
 # application/x-www-form-urlencoded byte serialisation: alphanumerics and
 # `*-._` as they are, a space as `+`, every other byte as %HH.
+# (Str $bytes) -> Str
 sub form_escape {
   my ($bytes) = @_;
   my $out = "$bytes";
@@ -27,8 +28,8 @@ sub form_escape {
 
 sub _form_value {
   my ($ctx, $name, $value) = @_;
-  my $content = is_source($value) ? $value->data : $value;
-  if (is_stream_value($content)) {
+  my $content = in_memory($value) ? $value->data : $value;
+  if (is_stream_value($content) || is_source($content)) {
     return (undef, $ctx->make_error('binary_source_refused', 'The form field "' . $name
       . '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.'));
   }
@@ -36,6 +37,7 @@ sub _form_value {
 }
 
 # Answers ({ type, body }, undef) or (undef, error).
+# (ProjectNameContext $ctx, Any $data, HashRef $lifted) -> ({type => Str, body => Str}|undef, ProjectNameError|undef)
 sub encode_form {
   my ($ctx, $data, $lifted) = @_;
   my $body = ProjectNameHelpers::gp($ctx->{point}, 'body');

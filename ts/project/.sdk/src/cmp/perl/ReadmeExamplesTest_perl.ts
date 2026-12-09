@@ -1,11 +1,24 @@
 
-import { cmp, each, File, Content, fact } from '@voxgig/sdkgen'
+import { cmp, each, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { fileSeed } from './fileexample_perl'
+import { perlStringLiteral } from './utility_perl'
+
+
+function perlData(v: any): string {
+  if (null == v) return 'undef'
+  if ('boolean' === typeof v) return v ? '1' : '0'
+  if ('number' === typeof v) return String(v)
+  if ('string' === typeof v) return perlStringLiteral(v)
+  if (Array.isArray(v)) return '[' + v.map(perlData).join(', ') + ']'
+  return '{ ' + Object.keys(v).map((k) => perlStringLiteral(k) + ' => ' + perlData(v[k])).join(', ') + ' }'
+}
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -35,6 +48,15 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => `  '${e.name}' => '${String(e.id.field).replace(/[\\']/g, '\\$&')}',`)
     .join('\n')
 
+  const files = fileSeed(model, entities.filter((e: any) => 'string' === typeof e.name), target)
+  const sessions = entities.filter((e: any) => null != entitySession(e))
+    .map((e: any) => nom(e, 'Name')).sort()
+  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    ", { 'feature' => { 'binary' => { 'active' => 1 } } }" : ''
+  const kit = model.main[KIT]
+  const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
+    .flatMap((s: any) => s.needs))].sort()
+
   // Perl test files use the `.t` extension (run by `prove`), not target.ext
   // (`pl`); this component is invoked inside the `t/` folder by Test_perl.
   File({ name: 'readme_examples.t' }, () => {
@@ -54,9 +76,20 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      a real perl-level error (undefined subroutine, no such method, ...)
 #      REGARDLESS of exit code, so a bug an example's own eval swallows and
 #      prints cannot slip through. Expected not-found domain errors are
-#      tolerated.
+#      tolerated. Each block runs in a directory of its own, removed after,
+#      since a file example writes where it runs. A block that drives an
+#      upload session is syntax-checked only: the mock answers no session.
+#      Each ${sdkClass}->new the block runs is also built as written, outside
+#      test mode, and a client the SDK refuses with its own error FAILS the
+#      block: a reader running it would get that error. An environment
+#      variable the block reads, unset here, and a credential option it passes
+#      empty, hold a placeholder for that build. A construction whose one
+#      argument is a name the block never assigns is a signature, and runs
+#      seeded only; one whose arguments cannot be evaluated here, or that
+#      fails with any other error, is not judged.
 #   3. COMPLETENESS - every block is partitioned into exactly one of
-#      {executed, syntaxchecked-nonrunnable, illustration}; the counts must sum
+#      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
+#      illustration}; the counts must sum
 #      to the total. A runnable-looking block that was not executed belongs to
 #      no bucket and FAILS the gate.
 #
@@ -69,7 +102,10 @@ use Test::More;
 use File::Temp ();
 use File::Basename ();
 use File::Spec ();
+use File::Path ();
 use Cwd ();
+use Data::Dumper ();
+use JSON::PP ();
 
 my $TEST_DIR = File::Basename::dirname(Cwd::abs_path(__FILE__));
 my $PKG_ROOT = Cwd::abs_path(File::Spec->catdir($TEST_DIR, '..'));
@@ -93,6 +129,32 @@ ${entityLines}
 my %ID_FIELDS = (
 ${idFieldLines}
 );
+
+# Fixture key => the records a file example addresses, by id.
+my %FILE_RECORDS = %{ +${perlData(files.entity)} };
+
+# Fixture key => the slot content those records hold.
+my %FILE_BINARY = %{ +${perlData(files.binary)} };
+
+# The simulated network the seed adds, where a file example resumes a download.
+my %FILE_NET = %{ +${perlData(files.net ?? {})} };
+
+# A block that drives an upload session, which the mock does not answer.
+my $SESSION_CALL = ${0 === sessions.length ? 'undef' :
+    'qr/\\$client->(?:' + sessions.join('|') + ')\\b[\\s\\S]*->(?:send|resume)\\b/'};
+
+# The client options every seeded constructor adds.
+my $SDK_OPTS = ${perlStringLiteral(sdkopts)};
+
+# The options a scheme of this SDK authenticates with. A block's own
+# construction is built as written; where it passes one of these empty, or
+# reads an environment variable unset here, that build gets $PLACEHOLDER: a
+# reader has the real value.
+my @CREDENTIALS = qw(${credentials.join(' ')});
+my $PLACEHOLDER = 'readme-placeholder';
+my $BUILT = '@@VOXBUILT';
+my $REFUSED = '@@VOXREFUSED ';
+my $UNJUDGED = '@@VOXUNJUDGED';
 
 # Documented SDK method names - used only to recognise the NARROW
 # signature/method-table "illustration" class.
@@ -165,10 +227,17 @@ sub all_blocks {
 # an entity operation. Every runnable block MUST be executed.
 sub runnable {
   my ($b) = @_;
+  return 0 if session($b);
   return 1 if $b =~ /\\Q$SDK_CLASS\\E->(?:new|test)\\b/;
   return 1 if $b =~ /\\\$client\\b/;
   return 1 if $b =~ /->(?:load|list|create|update|patch|remove)\\b/;
   return 0;
+}
+
+
+sub session {
+  my ($b) = @_;
+  return defined $SESSION_CALL && $b =~ $SESSION_CALL ? 1 : 0;
 }
 
 
@@ -202,6 +271,7 @@ sub illustration {
 
 sub classify {
   my ($b) = @_;
+  return 'syntaxchecked_session' if session($b);
   return 'executed' if runnable($b);
   return 'illustration' if illustration($b);
   return 'syntaxchecked_nonrunnable' unless looks_sdk($b);
@@ -211,8 +281,9 @@ sub classify {
 
 # --- execution -------------------------------------------------------------
 
-# Build the SDK 'entity' fixture option (as Perl source) for the entities a
-# block references, falling back to seeding all entities when none are named.
+# Build the SDK test option (as Perl source) for the entities a block
+# references, falling back to seeding all entities when none are named: one
+# record each, the records a file example addresses, and their slot content.
 sub fixtures_literal {
   my ($block) = @_;
   my %refs;
@@ -220,32 +291,151 @@ sub fixtures_literal {
     $refs{$name} = $ENTITIES{$name} if $block =~ /->\\Q$name\\E\\b/;
   }
   %refs = %ENTITIES unless %refs;
-  my @pairs;
-  for my $name (sort keys %refs) {
-    my $storage = $refs{$name};
-    my $extra = exists $ID_FIELDS{$storage} ? ", '" . $ID_FIELDS{$storage} . "' => 'test01'" : '';
-    push @pairs, "'" . $storage . "' => { 'test01' => { 'id' => 'test01'" . $extra . " } }";
+  my %entity;
+  my %binary;
+  for my $storage (values %refs) {
+    my $record = { 'id' => 'test01' };
+    $record->{ $ID_FIELDS{$storage} } = 'test01' if exists $ID_FIELDS{$storage};
+    $entity{$storage} = { 'test01' => $record, %{ $FILE_RECORDS{$storage} || {} } };
+    $binary{$storage} = $FILE_BINARY{$storage} if exists $FILE_BINARY{$storage};
   }
-  return "{ 'entity' => { " . join(', ', @pairs) . " } }";
+  my $seed = { 'entity' => \\%entity };
+  $seed->{binary} = \\%binary if %binary;
+  $seed->{net} = \\%FILE_NET if %binary && %FILE_NET;
+  local $Data::Dumper::Terse = 1;
+  local $Data::Dumper::Indent = 0;
+  local $Data::Dumper::Sortkeys = 1;
+  return Data::Dumper::Dumper($seed);
 }
 
 
 # Rewrite a runnable block into an executable offline test-mode program: the
-# SDK lib is put on \@INC by absolute path; any real ->new/->test constructor,
+# SDK lib is put on \\@INC by absolute path; any real ->new/->test constructor,
 # its argument list matched to the parenthesis that balances it, becomes
-# ${sdkClass}->test(<fixtures>); a block that only uses \$client gets such a
-# constructor prepended.
+# ${sdkClass}->test(<fixtures>), each ->new but a signature built as written
+# first; a block that only uses \\$client gets such a constructor prepended.
+# Answers the program and how many signatures it holds.
 sub to_runner {
   my ($block) = @_;
   my $fixtures = fixtures_literal($block);
+  my $seeded = "$SDK_CLASS->test($fixtures$SDK_OPTS)";
+  my $signatures = 0;
   my $body;
   if ($block =~ /\\Q$SDK_CLASS\\E->(?:new|test)\\b/) {
-    ($body = $block) =~ s/\\Q$SDK_CLASS\\E->(?:new|test)(?:\\s*(?<args>\\((?:[^()]++|(?&args))*\\)))?/$SDK_CLASS->test($fixtures)/g;
+    ($body = $block) =~ s{\\Q$SDK_CLASS\\E->(?<how>new|test)(?:\\s*(?<args>\\((?:[^()]++|(?&args))*\\)))?}
+      {constructor($+{how}, $+{args} // '()', $block, $seeded, \\$signatures)}ge;
   }
   else {
-    $body = "my \\\$client = $SDK_CLASS->test($fixtures);\\n" . $block;
+    $body = "my \\$client = $seeded;\\n" . $block;
   }
-  return "use lib '$LIB';\\nuse $SDK_CLASS;\\n" . $body;
+  return ("use lib '$LIB';\\nuse $SDK_CLASS;\\n" . as_written($block, $seeded) . $body, $signatures);
+}
+
+
+# A constructor as the runner calls it: seeded for ->test and a signature,
+# else built as written over a thunk of its own arguments.
+sub constructor {
+  my ($how, $args, $block, $seeded, $signatures) = @_;
+  my $inner = substr($args, 1, -1);
+  return $seeded if 'test' eq $how;
+  if (signature($inner, $block)) {
+    $$signatures++;
+    return $seeded;
+  }
+  return '$::readme_as_written->(sub { (' . $inner . ') })';
+}
+
+
+# A construction whose whole argument list is one name the block never
+# assigns is a signature, the parameter named under its heading.
+sub signature {
+  my ($inner, $block) = @_;
+  return 0 unless $inner =~ /\\A\\s*([\\$%@]?)([A-Za-z_]\\w*)\\s*\\z/ && 'undef' ne $2;
+  my $name = quotemeta($1 . $2);
+  return $block !~ /$name\\s*=(?![=~>])|\\b(?:my|our|local|state)\\s*\\(?[^;=]*$name\\b|\\bforeach?\\s+(?:my\\s+)?$name\\b/;
+}
+
+
+# The build as written, and a placeholder for each environment variable the
+# block reads that is unset here.
+sub as_written {
+  my ($block, $seeded) = @_;
+  my %seen;
+  my $env = join '', map {
+    "\\$ENV{'$_'} = '$PLACEHOLDER' unless defined \\$ENV{'$_'} && length \\$ENV{'$_'};\\n"
+  } grep { !$seen{$_}++ } ($block =~ /\\$ENV\\{\\s*['"]?(\\w+)['"]?\\s*\\}/g);
+  my $helper = <<'HELPER';
+$::readme_as_written = sub {
+  my ($thunk) = @_;
+  my @args;
+  unless (eval { @args = $thunk->(); 1 }) {
+    print "\\n", __UNJUDGED__, "\\n";
+    return __SEEDED__;
+  }
+  if ('HASH' eq ref $args[0]) {
+    my %given = %{ $args[0] };
+    for my $name (@{ __CREDENTIALS__ }) {
+      $given{$name} = __PLACEHOLDER__
+        if exists $given{$name} && (!defined $given{$name} || '' eq $given{$name});
+    }
+    $args[0] = \\%given;
+  }
+  if (eval { __SDKCLASS__->new(@args); 1 }) {
+    print "\\n", __BUILT__, "\\n";
+  }
+  else {
+    my $err = $@;
+    if (Scalar::Util::blessed($err) && 'HASH' eq Scalar::Util::reftype($err) && $err->{is_sdk_error}
+      && defined $err->{code} && '' ne $err->{code}) {
+      my $said = "$err->{code}: $err";
+      $said =~ s/\\s+\\z//;
+      print "\\n", __REFUSED__, JSON::PP->new->ascii->allow_nonref->encode($said), "\\n";
+    }
+    else {
+      print "\\n", __UNJUDGED__, "\\n";
+    }
+  }
+  return __SEEDED__;
+};
+HELPER
+  my %fill = (
+    __CREDENTIALS__ => '[' . join(', ', map { "'$_'" } @CREDENTIALS) . ']',
+    __PLACEHOLDER__ => "'$PLACEHOLDER'",
+    __SDKCLASS__ => $SDK_CLASS,
+    __BUILT__ => "'$BUILT'",
+    __REFUSED__ => "'$REFUSED'",
+    __UNJUDGED__ => "'$UNJUDGED'",
+    __SEEDED__ => $seeded,
+  );
+  $helper =~ s/(__[A-Z]+__)/$fill{$1}/g;
+  return "use Scalar::Util ();\\nuse JSON::PP ();\\n" . $env . $helper;
+}
+
+
+# The builds a block's output reports, counted in the tally, and a failure
+# for each client the SDK refused.
+sub as_written_failures {
+  my ($out, $blk, $tally) = @_;
+  my @failures;
+  for my $line (split /\\n/, $out) {
+    $line =~ s/^\\s+|\\s+$//g;
+    if ($line eq $BUILT) {
+      $tally->{built}++;
+    }
+    elsif ($line eq $UNJUDGED) {
+      $tally->{unjudged}++;
+    }
+    elsif (0 == index($line, $REFUSED)) {
+      $tally->{built}++;
+      my $said = JSON::PP->new->allow_nonref->decode(substr($line, length $REFUSED));
+      my $fix = 0 == index($said, 'auth_required: ')
+        ? 'Pass the credential it names, or auth => undef for a client that calls only operations needing none.'
+        : 'Change the options as the error says.';
+      push @failures, "$blk->{doc} #$blk->{n} builds a client the SDK refuses outside test mode, "
+        . "as a reader running it would see:\\n    $said\\n  $fix\\n\\n$blk->{code}";
+    }
+  }
+  return @failures;
 }
 
 
@@ -288,42 +478,64 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
 # of nothing but a not-found.
 {
   my $ran = 0;
+  my %tally = (built => 0, signatures => 0, unjudged => 0);
   my @failures;
   for my $blk (@BLOCKS) {
     next unless runnable($blk->{code});
     $ran++;
-    my $path = write_temp(to_runner($blk->{code}));
+    my ($program, $signatures) = to_runner($blk->{code});
+    $tally{signatures} += $signatures;
+    my $path = write_temp($program);
+    # A file example writes where it runs: a directory of its own.
+    my $home = Cwd::getcwd();
+    my $run = File::Temp::tempdir('readme_run_XXXXXX', DIR => File::Spec->tmpdir);
+    chdir $run or die "cannot enter $run: $!";
     my $out = qx{"$^X" -I"$LIB" "$path" 2>&1};
+    my $status = $?;
+    chdir $home or die "cannot return to $home: $!";
+    File::Path::remove_tree($run);
+    $? = $status;
     my $uncaught = 0 != $? && $out !~ $NOT_FOUND;
     if ($out =~ $FATAL || $uncaught) {
       push @failures, "$blk->{doc} #$blk->{n} (exit @{[ $? >> 8 ]}):\\n$out\\n$blk->{code}";
     }
+    push @failures, as_written_failures($out, $blk, \\%tally);
   }
+  diag("readme: built $tally{built} as written, $tally{signatures} signatures, $tally{unjudged} not evaluable");
   ok($ran > 0, 'at least one runnable perl example executed');
   is(scalar(@failures), 0, 'perl doc examples run offline without programming errors')
     or diag(join("\\n\\n", @failures));
 }
 
 
-# 3. COMPLETENESS gate: every block is executed, syntaxchecked-nonrunnable, or
-# a narrow illustration - nothing is silently dropped.
+# 3. COMPLETENESS gate: every block is executed, syntaxchecked-nonrunnable,
+# syntaxchecked-session, or a narrow illustration - nothing is silently
+# dropped.
 {
   my %buckets = (
-    executed => [], syntaxchecked_nonrunnable => [], illustration => [], unclassified => []);
+    executed => [], syntaxchecked_nonrunnable => [], syntaxchecked_session => [],
+    illustration => [], unclassified => []);
   my %per_doc;
   for my $blk (@BLOCKS) {
     my $cls = classify($blk->{code});
     push @{ $buckets{$cls} }, $blk;
-    $per_doc{$blk->{doc}} ||= { total => 0, executed => 0, syntaxchecked_nonrunnable => 0, illustration => 0, unclassified => 0 };
+    $per_doc{$blk->{doc}} ||= { total => 0, executed => 0, syntaxchecked_nonrunnable => 0,
+      syntaxchecked_session => 0, illustration => 0, unclassified => 0, ran => [], session => [] };
     $per_doc{$blk->{doc}}{total}++;
     $per_doc{$blk->{doc}}{$cls}++;
+    push @{ $per_doc{$blk->{doc}}{ran} }, $blk->{n} if 'executed' eq $cls;
+    push @{ $per_doc{$blk->{doc}}{session} }, $blk->{n} if 'syntaxchecked_session' eq $cls;
   }
 
   for my $doc (sort keys %per_doc) {
     my $c = $per_doc{$doc};
     note(sprintf('%-16s total=%d executed=%d syntaxchecked=%d illustration=%d%s',
-      $doc, $c->{total}, $c->{executed}, $c->{syntaxchecked_nonrunnable}, $c->{illustration},
-      $c->{unclassified} ? ' UNCLASSIFIED=' . $c->{unclassified} : ''));
+      $doc, $c->{total}, $c->{executed}, $c->{syntaxchecked_nonrunnable} + $c->{syntaxchecked_session},
+      $c->{illustration}, $c->{unclassified} ? ' UNCLASSIFIED=' . $c->{unclassified} : ''));
+    note(sprintf('%-16s executed blocks %s%s', $doc,
+      @{ $c->{ran} } ? join(', ', @{ $c->{ran} }) : 'none',
+      @{ $c->{session} } ? '; syntax-checked only, as the mock answers no upload session: '
+        . join(', ', @{ $c->{session} }) : ''));
   }
 
   my @unclassified = map { "$_->{doc} #$_->{n}:\\n$_->{code}" } @{ $buckets{unclassified} };
@@ -334,6 +546,7 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
   my $total = scalar(@BLOCKS);
   my $sum = scalar(@{ $buckets{executed} })
     + scalar(@{ $buckets{syntaxchecked_nonrunnable} })
+    + scalar(@{ $buckets{syntaxchecked_session} })
     + scalar(@{ $buckets{illustration} });
   is($sum, $total,
     'every perl block is executed, syntaxchecked-nonrunnable, or illustration');

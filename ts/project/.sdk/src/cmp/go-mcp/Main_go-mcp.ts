@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, listMatchArg, dataArg, idLiteral,
-  consumedTarget, fact, targetFeatures,
+  consumedTarget, fact, targetFeatures, entitySlots,
   File, Content, Fragment, Slot, goModule, goVersion, packageVersion, MCP_WRITE_OPS
 } from '@voxgig/sdkgen'
 
@@ -181,6 +181,56 @@ function environment(model: any): Need[] {
 }
 
 
+// The variables that set the options the scheme takes. None where the primary
+// scheme signs: the hmac feature refuses before sending while one is unset.
+function credentialNames(model: any): string[] {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+    return []
+  }
+  return (fact(kit, 'auth').needs as string[]).map((need) => env[need]).filter((name) => null != name)
+}
+
+
+// The README's sentence on the line a refusal adds, where a credential is read
+// from the environment.
+function unsetText(names: string[], what: string, says: string, where: string, stop: string): string {
+  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  return 0 === names.length ? '' : `
+When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) => '`' + name + '`'))
+    .replace(' and ', ' or ')} is unset, ${says} \`${line}${stop}\`${1 < names.length ?
+    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+`
+}
+
+
+// Whether the project requires its credential, so a client without it is
+// refused before any request.
+function requiresCredential(model: any): boolean {
+  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
+}
+
+
+// The README's sentence on the line a refused client adds.
+function refusedText(names: string[], says: string, where: string): string {
+  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  return 0 === names.length ? '' : `
+With ${phrase(names.map((name) => '`' + name + '`')).replace(' and ', ' or ')} unset, the client is
+refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
+    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+`
+}
+
+
+// The variables the credential is read from, as a Go slice; empty for an API
+// with no scheme that takes an option, or whose primary scheme signs.
+function credentialVars(model: any): string {
+  const names = credentialNames(model)
+  return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
+}
+
+
 // Go that reads the credential and the server variables into the SDK options.
 function readOptions(model: any): string {
   const kit = model.main[KIT]
@@ -204,6 +254,53 @@ function readOptions(model: any): string {
 }
 
 
+// The file tools this server can offer, the entities they reach, and why it
+// has none where it has none: the SDK's binary feature, its fs plugin and a
+// slot in the model must all be there. An upload is a write tool.
+function fileTools(model: any, sdkName: string, slug: string, write: boolean) {
+  const binary = targetFeatures(model, sdkName).binary
+  const entities = each(getModelPath(model, `main.${KIT}.entity`) || {})
+    .filter((ent: any) => null != ent && false !== ent.active)
+  const slotted = entities.map((ent: any) => ({ ent, slots: entitySlots(ent) }))
+    .filter((item: any) => 0 < item.slots.length)
+  const shipped = null != binary && false !== binary.active && 0 < slotted.length
+  const fsOn = shipped && true === binary.plugin?.fs?.active
+  const readers = slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.read))
+  const writers = slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.write))
+  const tools = !fsOn ? [] : [
+    ...(0 < readers.length ? [
+      { name: slug + '_save_file', kind: 'save', type: 'SaveFileArgs', entities: readers },
+      { name: slug + '_save_file_into', kind: 'saveinto', type: 'SaveFileIntoArgs', entities: readers },
+    ] : []),
+    ...(write && 0 < writers.length ?
+      [{ name: slug + '_put_file', kind: 'put', type: 'PutFileArgs', entities: writers }] : []),
+  ]
+  return { tools, slotted, needsFs: shipped && !fsOn, uploads: 0 < writers.length }
+}
+
+
+const FILE_TOOL_TEXT: Record<string, { verb: string, args: string, returns: string, hints: string, annotations: string }> = {
+  save: {
+    verb: 'Download a slot of a record into a file',
+    args: '`entity`, `slot`, `query`, `path` (required), `overwrite`',
+    returns: 'What was written: path under the root, size, type, etag, digest, name',
+    hints: 'additive', annotations: 'DestructiveHint: hint(false)',
+  },
+  saveinto: {
+    verb: "Download a slot of a record into a directory, under the server's file name made safe",
+    args: '`entity`, `slot`, `query`, `dir` (required; `""` is the root), `name`, `overwrite`',
+    returns: 'What was written: path under the root, size, type, etag, digest, name',
+    hints: 'additive', annotations: 'DestructiveHint: hint(false)',
+  },
+  put: {
+    verb: 'Upload a file as a slot of a record',
+    args: '`entity`, `slot`, `query`, `path` (required), `if_match`',
+    returns: 'What was sent: path under the root, size',
+    hints: 'destructive', annotations: 'DestructiveHint: hint(true)',
+  },
+}
+
+
 const Main = cmp(function Main(props: any) {
   const { target } = props
   const { model } = props.ctx$
@@ -224,6 +321,7 @@ const Main = cmp(function Main(props: any) {
   const tools = mcpTools(model, target.name)
   const write = true === target.tool?.write
   const paging = null != targetFeatures(model, sdk.name).paging
+  const files = fileTools(model, sdk.name, slugLower, write)
 
   const FRAGMENT = Path.normalize(__dirname + '/../../../src/cmp/go-mcp/fragment')
 
@@ -244,6 +342,12 @@ const Main = cmp(function Main(props: any) {
   const needs = environment(model)
   const keyed = needs.some((need) => 'apikey' === need.kind)
   const servered = needs.some((need) => 'server' === need.kind)
+  // What the server is set up with before its first call: the credential only
+  // where the facts show it for the calls its tools can make.
+  const quick = fact(model.main[KIT], 'quick').surface
+  const setup = quick.key ? needs : needs.filter((need) => 'apikey' !== need.kind && 'secret' !== need.kind)
+  const setupKeyed = quick.key && keyed
+  const said = quick.text.env.text
 
   const toggle = `\`main: kit: target: '${target.name}': tool: write: true\``
   const writeOps = tools.map((tool) => tool.op).filter((op) => MCP_WRITE_OPS.includes(op))
@@ -348,18 +452,18 @@ ${exampleCalls}
 `
 
   // The tutorial's steps, numbered by what the API needs set first.
-  const tutorialEnv = 0 === needs.length ? '' : `2. **Set ${phrase([
-    ...(keyed ? ['your API key'] : []),
-    ...(needs.some((need) => 'secret' === need.kind) ? ['secret'] : []),
+  const tutorialEnv = 0 === setup.length ? '' : `2. **Set ${phrase([
+    ...(setupKeyed ? ['your API key'] : []),
+    ...(setup.some((need) => 'secret' === need.kind) ? ['secret'] : []),
     ...(servered ? ['the server variables'] : []),
   ])}:**
 
    \`\`\`sh
-${needs.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
+${setup.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
    \`\`\`
 
 `
-  const installStep = 0 === needs.length ? 2 : 3
+  const installStep = 0 === setup.length ? 2 : 3
 
   const restart = null == first ?
     `${installStep + 1}. **Restart Claude Code.** The server registers no tools for this SDK, so
@@ -422,6 +526,54 @@ curl -sN -X POST http://localhost:18080 \\
 \`\`\`
 `
 
+  const fileHowto = 0 < files.tools.length ? `### Give the agent files
+
+The file tools exist only when the server is started with a root directory,
+and every path an agent names is confined to it:
+
+\`\`\`sh
+./${bin} -transport stdio -files-root ./agent-files
+\`\`\`
+
+Without \`-files-root\` the tool list is exactly as above, with nothing about
+files. With it, ${phrase(files.tools.map((tool: any) => '\`' + tool.name + '\`'))} appear. A path is
+relative to the root: an absolute path, \`..\` and a link that leads out of
+the root are refused before any request, and the root is never listed. A file
+is never replaced unless the call says \`overwrite\`, a name the server chose is
+made safe and kept inside the directory named, and a transfer is complete or
+leaves no file. A tool answers with what it moved (its path under the root,
+size, type and, where the server gave them, etag, digest and name), never the
+file's bytes.${files.uploads && !write ? `
+
+The upload tool is a write tool: it appears only with ${toggle}.` : ''}
+
+` : files.needsFs ? `### Give the agent files
+
+The SDK's model has file slots, but its binary feature's \`fs\` plugin is off,
+so this server has no file tools. Turn it on with
+\`main: kit: feature: binary: plugin: fs: active: true\` and regenerate.
+
+` : ''
+  const fileRef = 0 === files.tools.length ? '' : `### File tools
+
+Listed only when the server runs with \`-files-root\`:
+
+| Tool | Args | Returns | MCP hints |
+|------|------|---------|-----------|
+${files.tools.map((tool: any) => {
+    const text = FILE_TOOL_TEXT[tool.kind]
+    return '| \`' + tool.name + '\` | ' + text.args + ' | ' + text.returns + ' | ' + text.hints + ' |'
+  }).join('\n')}
+
+The slots each entity has, by the \`slot\` argument (empty for the entity's own):
+
+| Entity | Slots |
+|--------|-------|
+${files.slotted.map((item: any) => '| \`' + String(item.ent.name).toLowerCase() + '\` | ' +
+    item.slots.map((slot: any) => '' === slot.name ? 'its own' : '\`' + slot.name + '\`').join(', ') + ' |').join('\n')}
+
+`
+
   File({ name: 'README.md' }, () => Content(`# ${model.name}-mcp
 
 [MCP](https://modelcontextprotocol.io) server exposing the ${model.Name} SDK as
@@ -439,8 +591,8 @@ ${writeText}
 # 1. Build a native binary (-> dist/<os>-<arch>/${bin})
 make build
 
-${0 === needs.length ? '' : `# 2. ${keyed ? 'Provide credentials' : 'Configure it'} via the environment
-${needs.map((need) => `export ${need.name}=${need.value}`).join('\n')}
+${0 === setup.length ? '' : `# 2. ${setupKeyed ? 'Provide credentials' : 'Configure it'} via the environment
+${setup.map((need) => `export ${need.name}=${need.value}`).join('\n')}
 
 `}# ${installStep}a. Install into Claude Code over stdio (most common)
 claude mcp add --scope user ${slugLower} \\
@@ -450,7 +602,7 @@ claude mcp add --scope user ${slugLower} \\
 ./${bin} -transport http -addr :8080
 \`\`\`
 
-${callText}> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
+${'' === said ? '' : said + '\n\n'}${callText}> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
 > a hands-on **Tutorial**, task-focused **How-to guides**, a factual
 > **Reference**, and background **Explanation**.
 
@@ -494,7 +646,7 @@ Streamable HTTP lets several agents share one running process; stdio (the
 default) spawns a fresh process per client.
 
 ${howtoCalls}
-${toggleHowto}### Cross-compile release binaries
+${fileHowto}${toggleHowto}### Cross-compile release binaries
 
 \`\`\`sh
 make build       # native binary for this machine
@@ -503,12 +655,13 @@ make build-all   # linux/darwin/windows x amd64/arm64, under dist/<os>-<arch>/
 
 ${installHowto}## Reference
 
-${toolRef}### Transports & flags
+${toolRef}${fileRef}### Transports & flags
 
 | Flag | Default | Purpose |
 |------|---------|---------|
 | \`-transport\` | \`stdio\` | \`stdio\` (spawnable) or \`http\` (streamable HTTP). |
-| \`-addr\` | \`:8080\` | Listen address for the \`http\` transport. |
+| \`-addr\` | \`:8080\` | Listen address for the \`http\` transport. |${0 === files.tools.length ? '' : `
+| \`-files-root\` | none | The directory the file tools are confined to; without it there are none. |`}
 
 ### Environment variables
 
@@ -517,7 +670,9 @@ ${toolRef}### Transports & flags
 ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${baseEnv}\` | ${servered ?
     'The whole API base URL, in place of the server variables.' :
     'Optional override of the API base URL.'} |
-${smoke}
+${requiresCredential(model)
+  ? refusedText(credentialNames(model), 'the server logs the SDK\'s error, then', 'and exits')
+  : unsetText(credentialNames(model), 'a tool call', 'the tool\'s error text ends with', 'on a line of its own', '.')}${smoke}
 ## Explanation
 
 ### How tools map to the SDK
@@ -610,12 +765,98 @@ clean:
           GOMODULE: sdkModule,
           BASEENVVAR: env.base,
           '/[ \\t]*\\/\\/ #Options\\n/': () => Content(readOptions(model)),
+          '/[ \\t]*\\/\\/ #FilesFlag\\n/': () => Content(0 === files.tools.length ? '' :
+            '\tfilesRoot := flag.String("files-root", "", "directory the file tools are confined to; without it there are none")\n'),
+          '/[ \\t]*\\/\\/ #FilesTools\\n/': () => Content(0 === files.tools.length ? '' :
+            '\tif err := registerFileTools(server, opts, *filesRoot); err != nil {\n\t\tlog.Fatal(err)\n\t}\n'),
         },
       },
       () => {
         Slot({ name: 'serverName' }, () => Content(slugLower))
         // The version the deploy tags this port with.
         Slot({ name: 'serverVersion' }, () => Content(packageVersion(model, target.name)))
+      },
+    )
+  })
+
+  const lower = (ent: any) => String(ent.name).toLowerCase()
+  const slotHelp = files.slotted.map((item: any) => lower(item.ent) + ': ' +
+    item.slots.map((slot: any) => '' === slot.name ? 'empty, its own' : slot.name).join(', ')).join('; ')
+  if (0 < files.tools.length) File({ name: 'files.go' }, () => {
+    Fragment(
+      {
+        from: Path.join(FRAGMENT, 'files.fragment.go'),
+        replace: {
+          ...props.ctx$.stdrep,
+          GOMODULE: sdkModule,
+        },
+      },
+      () => {
+        Slot({ name: 'fileSlots' }, () => Content(files.slotted.map((item: any) =>
+          `\t${JSON.stringify(lower(item.ent))}: {\n` + item.slots.map((slot: any) =>
+            `\t\t${JSON.stringify(slot.name)}: {read: ${null != slot.read}, write: ${null != slot.write}},\n`)
+            .join('') + '\t},').join('\n')))
+        const arg = (field: string, json: string, help: string, type = 'string') =>
+          [field, type, `\`json:"${json}" jsonschema:"${tagText(help)}"\``]
+        const struct = (rows: string[][]) => {
+          const width = Math.max(...rows.map((row) => row[0].length))
+          return rows.map(([field, type, tag]) => `\t${field.padEnd(width)} ${type.padEnd(14)} ${tag}`).join('\n')
+        }
+        const common = (ents: any[]) => [
+          arg('Entity', 'entity', 'one of: ' + ents.map(lower).join(' | ')),
+          arg('Slot', 'slot,omitempty', 'the slot, by entity (empty for the entity\'s own): ' + slotHelp),
+          arg('Query', 'query', 'match map naming the record', 'map[string]any'),
+        ]
+        const readers = files.slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.read))
+          .map((item: any) => item.ent)
+        const writers = files.slotted.filter((item: any) => item.slots.some((slot: any) => null != slot.write))
+          .map((item: any) => item.ent)
+        Slot({ name: 'fileArgs' }, () => Content(`// SaveFileArgs is what an agent sends to save a slot into a file.
+type SaveFileArgs struct {
+${struct([...common(readers),
+    arg('Path', 'path', 'the file to write, relative to the file root'),
+    arg('Overwrite', 'overwrite,omitempty', 'true replaces an existing file', 'bool')])}
+}
+
+// SaveFileIntoArgs is what an agent sends to save a slot into a directory.
+type SaveFileIntoArgs struct {
+${struct([...common(readers),
+    arg('Dir', 'dir', 'the directory to save into, relative to the file root; empty for the root'),
+    arg('Name', 'name,omitempty', 'the file name to use when the server gives none'),
+    arg('Overwrite', 'overwrite,omitempty', 'true replaces an existing file', 'bool')])}
+}
+
+// PutFileArgs is what an agent sends to upload a file as a slot.
+type PutFileArgs struct {
+${struct([...common(0 < writers.length ? writers : readers),
+    arg('Path', 'path', 'the file to send, relative to the file root'),
+    arg('IfMatch', 'if_match,omitempty', 'send only if the slot still has this etag')])}
+}`))
+        Slot({ name: 'fileRegistrations' }, () => Content(files.tools.map((tool: any) => {
+          const text = FILE_TOOL_TEXT[tool.kind]
+          const run = ({ save: 'saveFile', saveinto: 'saveFileInto', put: 'putFile' } as any)[tool.kind]
+          return `	mcp.AddTool(server, &mcp.Tool{
+		Name:        ${JSON.stringify(tool.name)},
+		Description: ${JSON.stringify(text.verb + ' of ' + model.Name + '. ')} + sandboxText + ${JSON.stringify(' Returns a description of the file as JSON, never its bytes.')},
+		Annotations: &mcp.ToolAnnotations{${text.annotations}},
+		InputSchema: entitySchema[${tool.type}](${tool.entities.map((item: any) => JSON.stringify(lower(item.ent))).join(', ')}),
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args ${tool.type}) (*mcp.CallToolResult, any, error) {
+		return ${run}(ctx, files, root, args)
+	})`
+        }).join('\n')))
+        Slot({ name: 'fileHandles' }, () => Content(files.slotted.map((item: any) => {
+          const own = item.slots.every((slot: any) => '' === slot.name)
+          const named = item.slots.some((slot: any) => '' === slot.name) ? '...string' : 'string'
+          return `\tcase ${JSON.stringify(lower(item.ent))}:
+\t\tent := client.${item.ent.Name}(nil)
+\t\tent.Data(record)
+\t\tent.Match(record)
+\t\tif slotted, ok := ent.(interface {
+\t\t\tBinary(${own ? '' : named}) *codec.BinaryHandle
+\t\t}); ok {
+\t\t\treturn slotted.Binary(${own ? '' : 'slot'})
+\t\t}`
+        }).join('\n')))
       },
     )
   })
@@ -627,6 +868,7 @@ clean:
         replace: {
           ...props.ctx$.stdrep,
           GOMODULE: sdkModule,
+          '/[ \\t]*\\/\\/ #CredentialVars\\n/': () => Content(credentialVars(model)),
         },
       },
       () => {

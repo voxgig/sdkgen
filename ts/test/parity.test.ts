@@ -454,10 +454,9 @@ function makeOptionsFile(lang: string): string | undefined {
         found.push(p)
       }
       // Not every target names the file for the function: scala keeps
-      // make_options in utility/Make.scala and elixir in
-      // lib/<name>/utility.ex. A name match alone silently reported
-      // "no make_options template" and skipped the clone check entirely, so
-      // fall back to whichever file actually mentions cfgopts.
+      // make_options in utility/Make.scala. A name match alone silently
+      // reported "no make_options template" and skipped the clone check
+      // entirely, so fall back to whichever file actually mentions cfgopts.
       else if (/\.(scala|ex|zig|rs|ml|hs|clj)$/.test(e.name) &&
         /cfgopts/.test(readFileSync(p, 'utf8'))) {
         byContent.push(p)
@@ -878,9 +877,9 @@ describe('config representation is chosen by size', () => {
     ['rb', 'utility/make_options.rb'],
     ['rust', 'utility/make_options.rs'],
     ['zig', 'core/utility.zig'],
-    ['elixir', 'lib/projectname/utility.ex'],
+    ['elixir', 'lib/projectname/make_options.ex'],
     ['clojure', 'src/sdk/core.clj'],
-    ['ocaml', 'sdk_runtime.ml'],
+    ['ocaml', 'sdk_make_options.ml'],
     ['csharp', 'utility/MakeOptions.cs'],
   ]
 

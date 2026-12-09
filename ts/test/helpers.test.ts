@@ -1,12 +1,14 @@
 
 import { test, describe } from 'node:test'
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
 import {
+  pluginExcludesFor,
   pluginExcludes,
   collectDeps,
+  optionalDeps,
   buildIdNames,
   getMatchEntries,
   safeVarName,
@@ -192,6 +194,66 @@ describe('helpers', () => {
       const a = out.find((d) => d.name === 'github.com/t/a')
       strictEqual(a?.raw.replace, './local')
     })
+
+    function optionalModel() {
+      const model: any = makeModel()
+      model.main.kit.feature.station = {
+        active: true,
+        name: 'station',
+        deps: { go: { 'github.com/x/station': { active: true, version: 'v0.5.0', optional: true } } },
+      }
+      return model
+    }
+
+    test('an optional feature dep is left out, and optionalDeps names it', () => {
+      const model = optionalModel()
+      deepStrictEqual(collectDeps(model, 'go', undefined).map((d) => d.name), ['github.com/x/auth'])
+      deepStrictEqual(optionalDeps(model, 'go', undefined).map((d) =>
+        [d.name, d.version, d.source, d.owner, d.optional]),
+      [['github.com/x/station', 'v0.5.0', 'feature', 'station', true]])
+      deepStrictEqual(optionalDeps(makeModel(), 'go', undefined), [])
+    })
+
+    test('an inactive optional dep is neither required nor optional', () => {
+      const model = optionalModel()
+      model.main.kit.feature.station.deps.go['github.com/x/station'].active = false
+      deepStrictEqual(collectDeps(model, 'go', undefined).map((d) => d.name), ['github.com/x/auth'])
+      deepStrictEqual(optionalDeps(model, 'go', undefined), [])
+    })
+
+    // Features are read in sorted-key order, so 'aaa' declares the name
+    // before 'station' and 'zzz' after it.
+    for (const other of ['aaa', 'zzz']) {
+      test('a dep is optional only if every declaration says so (' + other + ')', () => {
+        const model = optionalModel()
+        model.main.kit.feature[other] = {
+          active: true,
+          name: other,
+          deps: { go: { 'github.com/x/station': { active: true, version: 'v0.5.0' } } },
+        }
+        deepStrictEqual(collectDeps(model, 'go', undefined).map((d) => d.name).sort(),
+          ['github.com/x/auth', 'github.com/x/station'])
+        deepStrictEqual(optionalDeps(model, 'go', undefined), [])
+      })
+    }
+
+    test('a target dep is required, and makes a feature dep of its name required', () => {
+      const targetDeps: any = {
+        'github.com/t/a': { version: 'v5', optional: true },
+        'github.com/x/station': { version: 'v0.5.0' },
+      }
+      deepStrictEqual(collectDeps(optionalModel(), 'go', targetDeps).map((d) => d.name).sort(),
+        ['github.com/t/a', 'github.com/x/auth', 'github.com/x/station'])
+      deepStrictEqual(optionalDeps(optionalModel(), 'go', targetDeps), [])
+    })
+
+    test('an optional plugin dep is named by its feature and plugin', () => {
+      const model = pluginModel(true)
+      model.main.kit.feature.secrets.plugin.minivault.deps.rust.ring.optional = true
+      deepStrictEqual(collectDeps(model, 'rust', undefined), [])
+      deepStrictEqual(optionalDeps(model, 'rust', undefined).map((d) => [d.name, d.owner]),
+        [['ring', 'secrets.minivault']])
+    })
   })
 
 
@@ -267,6 +329,14 @@ describe('helpers', () => {
         deps: { ts: { '@voxgig/station': { active: true, version: '*' } } },
       })
       strictEqual(stationLibrary(model, 'c'), undefined)
+    })
+
+    test('an optional dep is still the library', () => {
+      const model = makeStationModel({
+        active: true,
+        deps: { ts: { '@voxgig/station': { active: true, version: '>=0.5.0', optional: true } } },
+      })
+      strictEqual(stationLibrary(model, 'ts'), '@voxgig/station')
     })
 
     test('inactive dep entries are not the library', () => {
@@ -927,6 +997,16 @@ describe('pluginExcludes', () => {
   test('an active plugin is kept', () => {
     deepStrictEqual(
       pluginExcludes(model({ dotenv: { name: 'dotenv', active: true } })), [])
+  })
+
+  // A declared path ending in a slash is a folder and everything under it.
+  test('a declared folder path excludes the folder, from either copy', () => {
+    const plugins = { fs: { name: 'fs', active: false, path: ['src/feature/secrets/plugin/fs/'] } }
+    const main = pluginExcludes(model(plugins))
+    const own = pluginExcludesFor(model(plugins), 'secrets')
+    ok(main.some((re: RegExp) => re.test('src/feature/secrets/plugin/fs/FsPlugin.ts')), String(main))
+    ok(own.some((re: RegExp) => re.test('plugin/fs/FsPlugin.ts')), String(own))
+    ok(!own.some((re: RegExp) => re.test('plugin/fsx/FsPlugin.ts')), String(own))
   })
 
   test('a feature with no plugins excludes nothing', () => {

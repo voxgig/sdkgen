@@ -102,10 +102,12 @@ out, with `ERESOLVE`. Then take the safe path.
 
 ## Upgrade to 4.58.0
 
-4.58.0 refuses a client made without the credential its API needs, lets a
-client choose a server by name and set path and query parameters once, and
-drops `pino` from the TS and JS SDKs. Move the packages the generator works
-with, regenerate, then change what calls the SDK.
+4.58.0 lets a client choose a server by name and set path and query
+parameters once, and drops `pino` from the TS and JS SDKs. Move the packages
+the generator works with, regenerate, then change what calls the SDK. The
+refusal of a client made without its credential came later, in
+[4.61.0](#pass-the-credential-or-build-without-one), and
+[4.63.0](#upgrade-to-4630) leaves it to the project.
 
 ### Move apidef, the language pack and docgen with the generator
 
@@ -173,31 +175,6 @@ source:
 (cd ../js && npm install)
 ```
 
-### Pass the credential, or build without one
-
-A client of an API whose scheme takes a credential at construction (HTTP
-Basic, a bearer token or an API key) is refused when it is made without
-that credential, with the error code `auth_required`, where earlier
-releases made the client. The message names each missing option:
-`apikey`, and `secret` as well under HTTP Basic. Three clients still
-construct without it:
-
-- One built with `auth: null`, for an application that calls only
-  endpoints needing no credential. The message spells this in the SDK's
-  own language, and the Lua SDK takes `auth = false`.
-- One in test mode.
-- One with the `secrets` feature active, which supplies the credential
-  later.
-
-Look for each place the application makes a client, and each component or
-template the project keeps in `.sdk` that makes one, and pass the
-credential or say there is none. `ts/test/construction.test.ts` pins the
-refusal and the three exemptions.
-A README's quick start constructs the client in its first step, so run it
-with the variables set. In C++ the refusal is an exception the steps do not
-catch, and the program ends on it.
-
-
 ### Choose a server by name
 
 The `server` option also takes the name of a server the API declares, and
@@ -234,9 +211,11 @@ rule, and `ts/test/paramdefault.test.ts` pins it.
 rename or an old add leaves behind, raises the generator's peers in the
 same install, keeps the request body out of the explain record, fills a
 `direct()` placeholder from the `params` option, refuses a feature the SDK
-does not generate, and keeps a field the language reserves in the typed
-models. [The safe path](#the-safe-path) is the whole upgrade. What follows
-is what a project then changes.
+does not generate, refuses a client made without the credential its API
+needs, and keeps a field the language reserves in the typed models. It also narrows the `param` utility to a parameter record in every
+target, and gives every target's pipeline utilities a typed signature in the
+language's own form. [The safe path](#the-safe-path) is the whole upgrade.
+What follows is what a project then changes.
 
 ### Link the C++ library
 
@@ -365,6 +344,656 @@ compile. The typed models now keep it: backquoted in Scala and Kotlin, and
 with a trailing underscore in Java and C++, which have no escaped form. An
 application reads such a field from the typed model under that spelling;
 the wire name is unchanged.
+
+### Pass `param` a parameter record
+
+The `param` utility took either a parameter record from a point's
+`args.params` or a bare parameter name. It now takes the record alone,
+`param(ctx, paramdef)`, and the string form is gone. A feature, hook, or
+custom utility that looks a value up by name calls the lookup by name
+instead, which reads the call's match, then its data, then the client's
+`params` option, as `param` does. In TS:
+
+```ts
+import { paramValue } from '../../utility/ParamUtility'
+
+const id = paramValue(ctx, ctx.point, 'id')
+```
+
+The same call in each other target:
+
+| Target | The lookup by name |
+| --- | --- |
+| JS | `paramValue(ctx, ctx.point, 'id')` |
+| Go | `utility.ParamValue(ctx, ctx.Point, "id")` |
+| Python | `param_value(ctx, ctx.point, "id")` |
+| PHP | `ProjectNameParam::value($ctx, $ctx->point, 'id')` |
+| Ruby | `ProjectNameUtilities.param_value(ctx, ctx.point, "id")` |
+| Lua | `helpers.param_value(ctx, ctx.point, "id")`, with `helpers = require("core.helpers")` |
+| C# | `SdkUtility.ParamValue(ctx, ctx.Point, "id")` |
+| Java | `Param.paramValue(ctx, ctx.point, "id")` |
+| Kotlin | `paramValue(ctx, ctx.point, "id")` |
+| Scala | `Param.paramValue(ctx, ctx.point, "id")` |
+| Swift | `paramValue(ctx, ctx.point, "id")` |
+| Rust | `param_value(ctx, &ctx.point.borrow().clone(), "id")` |
+| C | `param_value(ctx, ctx->point, "id")` |
+| C++ | `util::paramValue(ctx, ctx->point, "id")` |
+| Zig | `utilmod.param_value(ctx, ctx.point, "id")` |
+| Perl | `ProjectNameUtilities::param_value($ctx, $ctx->{point}, 'id')` |
+| Clojure | `(core/param-value ctx (core/oget ctx :point) "id")` |
+| Elixir | `Utility.param_value(ctx, S.getprop(ctx, "point"), "id")` |
+| OCaml | `param_value ctx ctx.c_point "id"` |
+
+A project that supplies its own `param` through `options.utility` now
+receives the record, never a name. `param` still records a parameter the
+point aliases in `spec.alias`. `ts/test/paramcall.test.ts` fails on a
+template that calls `param` with a name, in any target.
+
+### Read the utility types
+
+Every target names the parameter record. It is `ParamDef` in TS, JS, Go,
+Java, Kotlin, Scala, C#, Swift, Rust, C, C++, and Zig, and `param_def` in
+OCaml and Elixir. Python declares it as a `ParamDef` typed dictionary, PHP
+as a `ParamDef` array shape, and Lua as a `ParamDef` table class. Ruby and
+Perl document the hash, and Clojure the map. Its fields are `name`, `orig`,
+`type`, `kind`, `reqd`, and `example`. In Zig and Swift the record is a new
+public type of the SDK.
+
+The TS utilities declare their parameters and results with the SDK's own
+types, `Context`, `Point`, `Spec`, `Result`, and `Response`, in place of
+`any`. Code that calls a utility directly and relied on its `any` result
+now reads the declared type, and may need a narrowing check, such as for
+the `Error` that `makeFetchDef` can return. The JS utilities carry the same
+types as JSDoc, and `tsc --allowJs --checkJs` reads them without errors.
+The Python utilities carry type hints that `mypy --strict` accepts; the
+Elixir utilities carry `@spec` declarations the compiler checks. The Ruby,
+PHP, Perl, Lua, and Clojure utilities document their types in YARD tags,
+PHP comment blocks, signature comments, annotations, and documentation
+strings, which no checker reads. In the compiled targets the `param` slot's type is the
+record, so a custom `param` that took a string no longer compiles.
+
+### Pass the credential, or build without one
+
+In 4.61.0 and 4.62.0, a client of an API whose scheme takes a credential at
+construction (HTTP Basic, a bearer token or an API key) is refused when it
+is made without that credential, with the error code `auth_required`, where
+earlier releases made the client. [4.63.0](#upgrade-to-4630) refuses it only
+where the project asks, so a project going straight to 4.63.0 or later skips
+this step. The message names each missing option: `apikey`, and `secret` as
+well under HTTP Basic. Three clients still construct without it:
+
+- One built with `auth: null`, for an application that calls only
+  endpoints needing no credential. The message spells this in the SDK's
+  own language, and the Lua SDK takes `auth = false`.
+- One in test mode.
+- One with the `secrets` feature active, which supplies the credential
+  later.
+
+Look for each place the application makes a client, and each component or
+template the project keeps in `.sdk` that makes one, and pass the
+credential or say there is none. `ts/test/construction.test.ts` pins the
+refusal and the three exemptions.
+A README's quick start constructs the client in its first step, so run it
+with the variables set. In C++ the refusal is an exception the steps do not
+catch, and the program ends on it.
+
+## Upgrade to 4.62.0
+
+4.62.0 puts files in the entity model: a stream or a path as the source of a
+file, beside bytes, progress and resumption for a transfer, and the `binary`
+feature that carries them, as
+[How to move files with a generated SDK](move-files.md) describes. A project
+that does not add the feature is refused a stream or a path source, with
+`binary_feature_inactive`. Four things that 4.61.0 generated for it change
+all the same, and each is below. The call the reference documents,
+`client.binary.bytes(...)`, is not among them.
+
+### Name the client's `binary` builder by its new type
+
+The builder of file sources is made for each client, so that a stream or a
+path source reaches the `binary` feature of the client that asked for it.
+Its type changed with that in these targets:
+
+| Target | 4.61.0 | 4.62.0 |
+| --- | --- | --- |
+| `ts` | `binary = binary`, one builder for every client | `binary: BinarySources = makeBinary(this)` |
+| `js` | `binary = binary` | `binary = makeBinary(this)` |
+| `java` | `public final Binary binary` | `public final BinarySources binary`, and the `Binary` class is gone |
+| `kotlin` | `val binary: Binary` | `val binary: BinarySources`, and the `Binary` class is gone |
+| `php` | `binary(): <Name>Binary` | `binary(): <Name>BinaryMaker` |
+| `rb` | `binary` returns the `<Name>Binary` module | `binary` returns a `<Name>BinaryMaker` |
+| `py` | `binary` is an attribute of the class, from `<package>.core.binary` | `binary` is an attribute of each client, from `<package>.core.binary_source` |
+
+Change code that names the builder's type, that reads `binary` from the
+Python class, or that imports `<package>.core.binary`. The `bytes` method
+takes what it took in each of them. The Scala client gains a builder,
+`lazy val binary: BinarySources`. Every other target keeps the builder and
+the functions it had.
+
+### Send a file with the operation, not through `data()`
+
+An entity's `data()` refuses a record that holds a binary source anywhere in
+it, with `binary_source_refused`, and keeps the record it had. 4.61.0
+refused such a source later, when the request was made. Go's `Data()` panics
+with the error. The refusal is in `ts`, `js`, `go`, `py`, `rb`, `php`,
+`perl`, `lua`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `clojure` and
+`elixir`. Pass the source in the data of the operation that declares the
+field, or through the entity's `binary` slot, as the message says.
+
+### Let the upgrade remove four templates
+
+4.62.0 no longer provides `tm/go/core/binary.go`, `tm/java/core/Binary.java`,
+`tm/kotlin/core/Binary.kt` or `tm/py/pkg/core/binary.py`. `package update`
+removes the project's copies, and the next `generate` removes the files they
+wrote. Where `doctor` still reports one as superseded,
+[Leftover output and model files](#leftover-output-and-model-files) clears
+it. A project that changed one of those copies moves its change to the file
+that replaces it, in the same folder: `binary_source.go`,
+`BinarySources.java`, `BinarySources.kt` or `binary_source.py`.
+
+### Rebuild the Rust SDK's lockfile
+
+The Rust SDK's `Cargo.toml` takes `ureq` without its default features,
+`ureq = { version = "2", default-features = false, features = ["tls"] }`,
+and adds `ring = "0.17"`. Without the `gzip` feature of `ureq`, a request no
+longer carries `Accept-Encoding: gzip`. An application that pins the SDK's
+dependencies rebuilds its `Cargo.lock`.
+
+## Upgrade to 4.63.0
+
+4.63.0 creates a client with or without its credential. 4.61.0 and 4.62.0
+refused a client made without the credential its API's scheme takes, with
+`auth_required`; 4.63.0 refuses one only where the project asks. A client
+made without a credential sends none: no header, query parameter, or cookie
+carries an empty one. Most projects need do nothing beyond
+[the safe path](#the-safe-path).
+
+### Keep the refusal where the API needs the credential
+
+A project whose API needs the credential on every operation can keep the
+refusal, so a client made without it fails at construction rather than at
+its first call. Add one line to the project's own model,
+`.sdk/model/project.aontu`, and regenerate:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
+
+The refusal then reads as it did in 4.62.0: the error code
+`auth_required`, a message naming each missing option, and the same three
+exemptions, as [Pass the credential, or build without
+one](#pass-the-credential-or-build-without-one) lists them. The
+[model reference](../reference/model.md#mainkitconfig-from-apidef)
+describes the key.
+
+### Keep `auth: null` where it is
+
+`auth: null`, and `auth = false` in Lua, still sends no credential, even
+where one is set. An application that passes it for a client calling only
+endpoints needing none keeps working, and needs no change.
+
+## Upgrade to 4.63.1
+
+4.63.1 corrects the Python SDK's own feature suite. In an SDK that 4.62.0
+or 4.63.0 generated for a project without the `netsim` feature, ten tests in
+`test/test_feature.py` fail with `ModuleNotFoundError`, because the suite
+imported that feature without asking whether the SDK has it. The client is
+not affected. [The safe path](#the-safe-path) is the whole upgrade.
+
+## Upgrade to 4.64.0
+
+4.64.0 changes what the generated documents show of the credential, what
+the `py-data` package does without one, and what the README example tests
+check. A README's quick start shows
+the API key only where the calls it demonstrates need one, as the API's
+definition says of each operation; that changes documents, and nothing an
+SDK client does. The `py-data` quickstart notebook writes its placeholder
+key on the same terms, so a notebook run as written no longer sends
+`your-api-key` where its call needs no key. And `data()` builds its client
+when it finds no credential, as the Python SDK it wraps does, leaving to the
+SDK whether to refuse: up to 4.63.1 it raised `ValueError` wherever the API
+declares a scheme, so a notebook or script that relied on that error to stop
+before its first call now gets a client, which sends no credential, and the
+API answers or refuses each call itself. Where the project requires the
+credential, `data()` raises only where the SDK refuses, and no longer with
+`auth=None`, in test mode, or with an active `secrets` feature.
+In a project that requires its credential, the how-to guides pass it to
+each client they build outside test mode, as the quick starts do.
+The README example tests of seven targets build each client a block
+constructs as written, outside test mode, so an example that the project's
+own credential refusal stops now fails its README test. apidef 8.39.0
+is the first release to record what an operation needs, so move it with the
+generator, as [Move apidef, the language pack and docgen with the
+generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes. Under an older apidef the quick starts and the notebook read as
+they did, and `data()`, the how-to guides and the README tests change all the same.
+
+### Read what a regeneration changes in a README
+
+Each quick start reads what the definition says of the calls it makes:
+
+| The calls | The quick start |
+| --- | --- |
+| At least one needs the credential | Sets the key, as before. |
+| None needs it, and the definition says nothing of at least one | Sets the key, as before, and adds a sentence saying the definition does not say which calls need it. |
+| None needs it, and at least one takes it as optional | Makes the client without the key, and adds a sentence naming the option the API also accepts. |
+| None takes it | Makes the client without the key, and says nothing of it. |
+
+The root README judges the calls of its own quick starts, a target's README
+those of its tutorial, and the README of `go-cli` or `go-mcp` every
+operation, since a consumer sets its credential once. The `py-data`
+notebook and README judge the call that loads their first table, as
+[A notebook sets a placeholder key only where its call needs
+one](#a-notebook-sets-a-placeholder-key-only-where-its-call-needs-one)
+describes. A project that sets
+`main: kit: config: auth: required: true` keeps the key in every quick
+start, with no sentence. So does an API that authenticates by a cookie or
+by an `oauth2` scheme. The
+[model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
+has the whole rule.
+
+### Know which generated files change
+
+A regeneration with 4.64.0 changes these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target | its config file, in the table below | Each operation point gains a `credential` entry, what apidef records of the operation: `required`, `optional`, `none` or `unspecified`, and `unspecified` under an apidef older than 8.39.0. No runtime reads it. |
+| Each SDK target | `README.md` | The tutorial's client and the sentence introducing it, where the definition says its calls need no key or does not say. |
+| The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
+| `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
+| `py-data` | `<name>_data/__init__.py` | `data()` leaves a credential it did not find out of the client's options and lets the SDK decide whether to refuse the client; where the SDK refuses, `data()` raises `ValueError` with the message that says where to set the key. Its documentation comment says which applies. |
+| `py-data` | `README.md` | The Credentials section says whether `data()` needs the key: where the project requires it, that `data()` raises without it unless the SDK exempts the client; elsewhere, that it builds a client that sends none. It shows the assignment of a placeholder key only where the first table's call needs the key, or, with no table, where any operation does, and names the variable where that call takes the key as optional. |
+| `py-data` | The package's guide for coding agents | The same, in one sentence. |
+| `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step, whose code cell writing a placeholder key is left out where the first table's call needs no key, or, with no table, where no operation does. |
+| `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that the SDK refuses and `data()` says where to set the key where the project requires the credential. It also builds `data()` with `auth=None`, in test mode, and with an active `secrets` feature, each of which the SDK exempts. |
+| `c`, `clojure`, `csharp`, `elixir`, `go`, `java`, `kotlin`, `lua`, `ocaml`, `perl`, `php`, `py`, `rb`, `rust`, `scala`, `swift`, `zig` | `README.md` | In a project that requires its credential, the clients of the how-to guides, as [Read the how-to guides of a project that requires its credential](#read-the-how-to-guides-of-a-project-that-requires-its-credential) lists. |
+| `go`, `lua`, `perl`, `php`, `py`, `rb`, `ts` | the README test | It builds each client a block constructs as written too, as [Build each README client as a reader would](#build-each-readme-client-as-a-reader-would) describes. |
+
+Under an apidef older than 8.39.0 no quick start changes, so only the config
+files, the `py-data` package's files, the how-to guides of a project that
+requires its credential and the README tests change. The config file of each
+SDK target:
+
+| Target | Config file |
+| --- | --- |
+| `c` | `core/config.c` |
+| `clojure` | `src/sdk/config.clj` |
+| `cpp` | `core/config.hpp` |
+| `csharp` | `core/Config.cs` |
+| `elixir` | `lib/config.ex` |
+| `go` | `core/config.go` |
+| `java` | `core/Config.java` |
+| `js` | `src/Config.js` |
+| `kotlin` | `core/Config.kt` |
+| `lua` | `config.lua` |
+| `ocaml` | `sdk_config.ml` |
+| `perl` | `config.pm` |
+| `php` | `config.php` |
+| `py` | `<name>_sdk/config.py` |
+| `rb` | `config.rb` |
+| `rust` | `core/config.rs` |
+| `scala` | `core/Config.scala` |
+| `swift` | `Sources/<Name>Sdk/core/Config.swift` |
+| `ts` | `src/Config.ts` |
+| `zig` | `core/config.zig` |
+
+In a project that carries a language pack target, that target's config
+file gains the same entry on each point: `lib/Config.dart` for `dart`,
+`src/SdkConfig.hs` for `haskell` and `src/SdkConfig.lean` for `lean`.
+
+### A notebook sets a placeholder key only where its call needs one
+
+The `py-data` quickstart notebook writes a placeholder key, `your-api-key`,
+into the environment where it finds none, and the package's README shows
+the same assignment. From 4.64.0 both do so only where the call that loads
+the notebook's first table needs the key, by the rule every other quick
+start follows: where the definition says the call needs it, where nothing
+records whether it does, and where the project requires the credential.
+Where the package has no table, the notebook makes no call, and its
+credentials step sets the key for whatever the reader calls next, so it is
+judged on every operation: the placeholder stays where any operation needs
+the key or nothing records whether it does, or where the API has no
+operation. Elsewhere a notebook run as written no longer sends
+`your-api-key`, a key the API never issued and may refuse even on a call
+that needs none. Where the first table's call takes the key as optional,
+the step names the variable that sets it. A notebook that relied on the
+placeholder to reach `data()` needs no change: `data()` builds its client
+without a key.
+
+### Settle an API whose definition does not say
+
+The sentence "The API takes a credential, but its definition does not record
+which calls need it" follows a quick start where a scheme is declared and
+nothing records whether its calls need it. The scheme may be one the
+definition declares, or one the project's guide declares under `security`
+over a definition that declares no security, in which case every operation
+reads that way. Where you know better, say so in the project's own model.
+Where the API needs the key on every operation, the opt-in below keeps the
+key in every quick start and also makes a client created without the key
+fail with `auth_required`, as [Keep the refusal where the API needs the
+credential](#keep-the-refusal-where-the-api-needs-the-credential) describes:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
+
+No setting shows the key without that refusal. For that, and where the
+definition is wrong or silent about an operation, correct the operation's
+`security` in the guide, keyed as the generated `base-guide.aontu` keys the
+operation. An empty list says the operation needs no credential:
+
+```aontu
+# .sdk/model/guide/guide.aontu
+guide: entity: age: path: '/': op: load: contract: security: []
+```
+
+A requirement naming a scheme, `[{ <scheme>: [] }]`, says it needs one. The
+guide has no default requirement for every operation: apidef 8.39.0 reads
+one only from each operation's own `contract: security`. So a project whose
+definition declares no security writes one entry per operation, 25 entries
+for an API with 25 operations, or sets the preceding `required` line and
+accepts its refusal. Regenerate after either change.
+
+### Keep the error where the API needs the credential
+
+The opt-in that keeps the SDK's refusal keeps this one too. Where the
+project's own model sets `main: kit: config: auth: required: true`,
+`data()` raises the same `ValueError` as before when it finds no key, and
+the message still says where to set it.
+[Keep the refusal where the API needs the
+credential](#keep-the-refusal-where-the-api-needs-the-credential) describes
+the line.
+
+### `data()` refuses only where the SDK does
+
+Up to 4.63.1, and in a project that requires the credential, `data()`
+decided the refusal itself, before it built the SDK, and so raised where
+the SDK builds its client: with `auth=None`, in test mode, and with an
+active `secrets` feature that holds the credential. From 4.64.0 the SDK
+decides: `data()` passes what it found, and turns the SDK's refusal into
+the same `ValueError`, whose message says where to set the key. In those
+three cases `data()` no longer raises, and returns the client the SDK
+builds. A caller that passes `auth=None` reaches the operations that need
+no credential, as it does with the SDK alone.
+
+### Read the how-to guides of a project that requires its credential
+
+In a project that sets `main: kit: config: auth: required: true`, a how-to
+guide that builds a client outside test mode now passes each option the
+credential fact (`main.kit.fact.auth.credential`) names, read from the
+environment as the target's quick start reads it. Until 4.64.0 those
+clients had no credential, and a reader running one got `auth_required`.
+These files change, and only in a project that requires its credential:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `c` | `README.md` | The clients of "Use a custom fetch function" and "Point at a different server", and the count each options map is built with. |
+| `rust`, `zig` | `README.md` | The client of "Point at a different server". |
+| `clojure`, `csharp`, `elixir`, `go`, `java`, `kotlin`, `lua`, `ocaml`, `perl`, `php`, `rb`, `scala`, `swift` | `README.md` | The client of "Use a custom fetch function". |
+| `py` | `README.md` | The client of "Use a custom fetch function", and the `import os` before it. |
+
+In a project that does not require its credential these files are the
+same, byte for byte. The how-to guides of `ts` and `js` already pass the
+key, and that of `cpp` builds only a test client.
+
+### Build each README client as a reader would
+
+The README example tests of the TypeScript, Python, Ruby, PHP, Lua, Perl
+and Go SDKs now build each client a block constructs twice. The first
+build uses the options the block wrote, outside test mode. The second is
+the seeded test client, which runs the block's calls with no network, as
+before. Until 4.64.0 the test built only the seeded client, which the
+credential refusal exempts, so a quick start that a reader could not run
+passed. Each target's README test is regenerated:
+
+| Target | README test |
+| --- | --- |
+| `go` | `test/readme_examples_test.go` |
+| `lua` | `test/readme_examples_test.lua` |
+| `perl` | `t/readme_examples.t` |
+| `php` | `test/ReadmeExamplesTest.php` |
+| `py` | `test/test_readme_examples.py` |
+| `rb` | `test/readme_examples_test.rb` |
+| `ts` | `test/readme_examples.test.ts` |
+
+A project that requires its credential and keeps an example building its
+client without it now has a failing README test. So does a project whose
+example passes an option the SDK refuses for any other reason, an unknown
+server name for instance. The failure quotes the block and the error, and
+says how to fix it:
+
+```text
+snippet 3 builds a client the SDK refuses outside test mode, as a reader running it would see:
+    auth_required: Acme: the API requires a credential: set the apikey option, or, for a client that calls only endpoints needing no credential, pass auth: null
+  Pass the credential it names, or auth: null for a client that calls only operations needing none.
+```
+
+Two rules keep the check to what a block shows on its own:
+
+- A construction whose whole argument list is one name the block never
+  assigns is a signature, such as `client = AcmeSDK(options)` under a
+  Reference heading. The test does not build it as written, and runs it
+  seeded, as before. The rule also covers a README that sets `options` in
+  one block and builds the client in the next.
+- Only a refusal by the client itself fails the test: the SDK's own error,
+  with its code, such as `auth_required`. Any other error raised while the
+  arguments are evaluated or passed, a name another block defines or a
+  missing file for instance, means the test cannot evaluate that
+  construction. It counts the construction and passes.
+
+Each test prints one line with three counts, in the same words in every
+language:
+
+```text
+readme: built 7 as written, 2 signatures, 0 not evaluable
+```
+
+A construction the line counts as `not evaluable` is an example that a
+reader cannot run as it stands, so read the line after a change to a
+README. `make test` shows it for every target but Python, where `pytest`
+keeps what a passing test prints. There, run
+`python -m pytest test/test_readme_examples.py -s`.
+
+Change the block, not the test. Pass the credential, from an environment
+variable if you like: a variable the block reads and the test machine
+lacks holds a placeholder for that build, as does a credential option the
+block passes empty. Or pass `auth: null`, and `auth = false` in Lua, for a
+client that calls only operations needing none. A block that means to
+show test mode writes `<Name>SDK.test(...)`, which the test leaves alone.
+In Go the check covers the complete programs and the file examples, the
+blocks the test runs, and not the fragments it only compiles.
+
+## Upgrade to 4.65.0
+
+4.65.0 changes the message of the `request_status` error that a `401` or
+`403` fails with, where the auth step put no credential on the request: the
+message can end by naming the options the scheme takes that are not set on
+the client, or by saying that auth is switched off. The request, the
+error's code and its status stay as they were. A client whose `secrets`
+feature is active keeps the message it had. It also brings `swift` to the
+`resumable` tier of the file transfer feature.
+
+### Read the message of a 401 or 403 sent without a credential
+
+When the auth step put no credential on an operation's request and the
+server answers `401` or `403`, the message of the `request_status` error it
+fails with gains an ending. It names the options the scheme takes that are
+not set on the client as a non-empty string:
+
+```text
+request: 401: Unauthorized: the apikey option is not set
+```
+
+For HTTP Basic with neither option set, the ending reads
+`the apikey and secret options are not set`, and with only `secret` set,
+`the apikey option is not set`. Where every option the scheme takes is set,
+there is no ending. A client with auth switched off, `auth: null` or
+`auth = false` in Lua, gets `auth is switched off for this client` instead.
+
+The ending states a fact about the client's options. It does not say what
+reached the server: a credential the caller puts on the request another
+way, as another header, a cookie or through a transport of its own, does
+not change it, and neither does a credential a hook adds after the auth
+step.
+
+The auth step decides the ending: at its exit it marks the call's own
+context with whether it put a credential on the request. The message text
+differs only for that error: a `401` or `403` to an operation of an SDK
+whose scheme takes the credential from the client's options, when the auth
+step put none on the request. These keep the message they had:
+
+- a request the auth step put a credential on, from the `apikey` option or
+  a header the call passed;
+- a request that carries a header the caller set in the client's `headers`
+  option under the scheme's own header name, in any spelling;
+- every request of a client whose `secrets` feature is active, whatever
+  its provider chain resolves and whether or not it buys a token;
+- any other status;
+- a scheme that signs with the `hmac` feature, a cookie the API sets, an
+  `oauth2` scheme, and an API that declares no scheme;
+- `direct()`, which returns a `401` as a status and no error, and a binary
+  handle's transfer.
+
+A scheme that signs gets no ending: the `hmac` feature writes the signature
+on each attempt, after the auth step, so that step places nothing and
+decides nothing. The README leaves its paragraph on the message out where
+the API's primary scheme signs, and, where a scheme the caller may choose
+signs, says that a request under it gets neither ending.
+
+The `secrets` feature places its credential after the auth step, at the
+transport in most targets, so where the feature is active the auth step
+leaves no mark. A mark written where the feature places the credential
+could be wrong: in the nine targets whose `timeout` feature runs each
+attempt on another thread, an attempt it abandons can keep running with the
+caller's context.
+
+The mark records what the auth step did, and nothing that happens to the
+request after that step:
+
+- a credential that a hook of the project's own adds after the auth step:
+  a `401` still names the options that are not set;
+- a credential that a transport the caller supplies adds, which reads the
+  same way;
+- the request the `paging` feature sends to follow a `next` link, under a
+  scheme that places the credential in the query: it carries the mark of
+  the call's first request, whatever query the link brings;
+- a redirect the transport follows to another origin, which may not carry
+  the credential header: a `401` from there reads as before.
+
+A credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still gets the ending. Under the scheme's own
+header name, in any spelling, the message is bare, since the auth step
+leaves no mark where the request already carries that header. A scheme that
+places the credential in the query has no header to look for, so a
+credential the caller puts in the query some other way still gets the
+ending.
+
+The error code `request_status`, the status on the error, `notFound` and
+the leading `request: <status>: <statusText>` do not change, and no request
+is added, retried, refused or altered: the server still decides. Code that
+reads the code or the status needs no change. Code that compares the whole
+message with `request: 401: Unauthorized` compares its start instead. The
+`go-cli` and `go-mcp` commands print the SDK's error as it is. After a
+`401` or `403` they add a line of their own, which the status and their
+environment decide, never the SDK's text. For an API whose scheme takes a
+credential option, while the variable that sets it is unset, the CLI
+prints `<NAME>_APIKEY is not set` after the error, and the MCP server ends
+the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
+own. Where a scheme takes two, the line names each that is unset. With the
+variables set, on any other status, and for an API whose scheme takes no
+option from the caller, neither adds anything. For an API whose primary
+scheme signs each request, neither adds anything. Where the project
+requires its credential, a client with a variable unset is refused before
+any request, and the line follows that refusal: the CLI prints it after
+the SDK's error, and the MCP server logs it after the error and exits. A
+script that reads the error output of the CLI gets the line after the
+error. The `py-data` package's `data()` passes an operation's error on as
+the SDK made it, so it shows the ending with no change of its own. The
+language pack's Dart, Haskell and Lean targets do not add the ending yet.
+A language pack target that writes the config sdkgen builds, as Haskell's
+`src/SdkConfig.hs` does, gains `needs` in that file, and nothing there
+reads it.
+
+### `swift` reaches the `resumable` tier
+
+4.65.0 also brings the `swift` target to the `resumable` tier of the file
+transfer feature, where every other bundled SDK target already was: with
+the `binary` feature's `resume` plugin a download that broke continues,
+and with a session dialect plugin an upload session continues from the
+offset the server holds, as
+[How to move files with a generated SDK](move-files.md) describes. A
+regeneration of a `swift` SDK therefore changes many more files than the
+message does, among them `REFERENCE.md`, its transport, its transfer and
+result utilities, each entity's file, and, where the project has the
+`binary` feature, that feature's files and suites. Its error type gains
+`resume`, a failed download's resume token. Its `stream()` now records its
+transfer as handed over, as
+[the features reference](../reference/features.md#the-handle) describes for every
+target: an `audit` entry for it has `streamed: true` in place of `bytes`,
+and `metrics` adds nothing to its byte totals for it.
+
+A call of a `swift` handle's `info()` now needs `try`. The method is
+declared `throws`, since it refuses a slot the entity does not have, as
+the handle's other calls do, so a call written without `try` no longer
+compiles against the regenerated SDK. Only an SDK whose API has a binary
+slot has a handle.
+
+4.65.0 also changes generated test files in seventeen targets: their
+codec, `binary`, transfer and clean suites take the reference's cases and
+words, with its timing margins. No SDK source changes with them.
+
+### Know which generated files change in 4.65.0
+
+For the bundled targets, the message, and the line the commands add,
+change these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target | its config file | The config gains `needs`, the names of the options that set the credential: at its top where the scheme takes any, and in each scheme it lists. The auth step copies it into its mark, beside those of them the client has not set. |
+| Each SDK target | its options step | The check that lets a client whose `secrets` feature is active go without its credential becomes a function of its own, which the auth step calls too. |
+| Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active, or, where it placed none, unless the request already carries a header under the scheme's own name in any spelling. It places, removes and signs nothing it did not before. |
+| Each SDK target | its result step | A `401` or `403` whose mark says nothing was sent adds the ending that [Read the message of a 401 or 403 sent without a credential](#read-the-message-of-a-401-or-403-sent-without-a-credential) describes to the `request_status` message. |
+| Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says: with every option the scheme takes unset, and where it takes two, with all but the first set. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
+| Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
+| Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
+| Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. Where the project requires its credential, the paragraph promises only the ending for auth switched off, since a client with an option unset is refused. |
+| `go-cli` | `main.go`, `words.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the CLI prints a line naming each credential variable that is unset. For an API whose scheme takes no option, `main.go` lists no variable. Where the project requires its credential, the line follows the client's refusal instead. |
+| `go-cli` | `README.md` | Under "Environment variables", a paragraph on that line. |
+| `go-mcp` | `main.go`, `tools.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the tool's error text ends with a sentence naming each credential variable that is unset. Where the project requires its credential, the server logs that line after the client's refusal and exits. |
+| `go-mcp` | `README.md` | Under "Environment variables", a paragraph on that sentence. |
+
+For an API that declares no scheme, the auth step and the README's "Error
+handling" section do not change. The files of each SDK target, where
+`<name>` and `<Name>` are the project's:
+
+| Target | Config | Options step | Auth step | Result step | Construction test | Corpus runner | Secrets feature test |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `c` | `core/config.c` | `utility/make_options.c`, `core/sdk.h` | `utility/prepare_auth.c` | `utility/result_basic.c` | `tests/construction_test.c` | `tests/primary_corpus_test.c` | `tests/feature/secrets/secrets_test.c` |
+| `clojure` | `src/sdk/config.clj` | `src/sdk/core.clj` | `src/sdk/prepare_auth.clj` | `src/sdk/core.clj` | `test/sdk/test/construction.clj` | `test/sdk/test/primary.clj` | `test/sdk/test/feature/secrets.clj` |
+| `cpp` | `core/config.hpp` | `utility/make_options.cpp`, `utility/make_options.hpp` | `utility/prepare_auth.cpp` | `utility/result_basic.cpp` | `test/construction_test.cpp` | `test/runner_support.hpp` | `test/feature/secrets/secrets_test.cpp` |
+| `csharp` | `core/Config.cs` | `utility/MakeOptions.cs` | `utility/PrepareAuth.cs` | `utility/ResultBasic.cs` | `test/ConstructionTest.cs` | `test/OmniResolver.cs` | `test/feature/secrets/SecretsFeatureTest.cs` |
+| `elixir` | `lib/config.ex` | `lib/<name>/make_options.ex` | `lib/<name>/prepare_auth.ex` | `lib/<name>/result_basic.ex` | `test/construction_test.exs` | `test/primary_utility_test.exs` | `test/feature/secrets/secrets_test.exs` |
+| `go` | `core/config.go` | `utility/make_options.go` | `utility/prepare_auth.go` | `utility/result_basic.go` | `test/construction_test.go` | `test/omniresolver_test.go` | `test/feature/secrets/secrets_feature_test.go` |
+| `java` | `core/Config.java` | `utility/MakeOptions.java` | `utility/PrepareAuth.java` | `utility/ResultBasic.java` | `test/ConstructionTest.java` | `test/OmniResolver.java` | `test/feature/secrets/SecretsFeatureTest.java` |
+| `js` | `src/Config.js` | `src/utility/MakeOptionsUtility.js` | `src/utility/PrepareAuthUtility.js` | `src/utility/ResultBasicUtility.js` | `test/construction.test.js` | `test/omni.js` | `test/feature/secrets/Secrets.test.js` |
+| `kotlin` | `core/Config.kt` | `utility/MakeOptions.kt` | `utility/PrepareAuth.kt` | `utility/ResultBasic.kt` | `test/ConstructionTest.kt` | `test/OmniResolver.kt` | `test/feature/secrets/SecretsTest.kt` |
+| `lua` | `config.lua` | `core/helpers.lua`, `utility/make_options.lua` | `utility/prepare_auth.lua` | `utility/result_basic.lua` | `test/construction_test.lua` | `test/primary_utility_test.lua` | `test/feature/secrets/secrets_feature_test.lua` |
+| `ocaml` | `sdk_config.ml` | `sdk_helpers.ml`, `sdk_make_options.ml` | `sdk_prepare_auth.ml` | `sdk_result_basic.ml` | `test/t_construction.ml` | `test/primary_utility_test.ml` | `test/feature/secrets/t_secrets.ml` |
+| `perl` | `config.pm` | `utility/make_options.pm` | `utility/prepare_auth.pm` | `utility/result_basic.pm` | `t/construction.t` | `t/omni.pm` | `t/feature/secrets/secrets.t` |
+| `php` | `config.php` | `utility/MakeOptions.php` | `utility/PrepareAuth.php` | `utility/ResultBasic.php` | `test/ConstructionTest.php` | `test/Omni.php` | `test/feature/secrets/SecretsTest.php` |
+| `py` | `<name>_sdk/config.py` | `<name>_sdk/utility/make_options.py` | `<name>_sdk/utility/prepare_auth.py` | `<name>_sdk/utility/result_basic.py` | `test/test_construction.py` | `test/omni.py` | `test/feature/secrets/test_secrets.py` |
+| `rb` | `config.rb` | `utility/make_options.rb` | `utility/prepare_auth.rb` | `utility/result_basic.rb` | `test/construction_test.rb` | `test/omni.rb` | `test/feature/secrets/secrets_feature_test.rb` |
+| `rust` | `core/config.rs` | `utility/make_options.rs` | `utility/prepare_auth.rs` | `utility/result_basic.rs` | `tests/construction_test.rs` | `tests/common/mod.rs` | `tests/feature/secrets/main.rs` |
+| `scala` | `core/Config.scala` | `utility/Make.scala` | `utility/PrepareAuth.scala` | `utility/Results.scala` | `sdktest/ConstructionTest.scala` | `sdktest/PrimaryCorpus.scala` | `sdktest/feature/secrets/SecretsTestMain.scala` |
+| `swift` | `Sources/<Name>Sdk/core/Config.swift` | `Sources/<Name>Sdk/utility/MakeOptions.swift` | `Sources/<Name>Sdk/utility/PrepareAuth.swift` | `Sources/<Name>Sdk/utility/ResultUtil.swift` | `Tests/<Name>SdkTests/ConstructionTest.swift` | `Tests/<Name>SdkTests/Runner.swift` | `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` |
+| `ts` | `src/Config.ts` | `src/utility/MakeOptionsUtility.ts` | `src/utility/PrepareAuthUtility.ts` | `src/utility/ResultBasicUtility.ts` | `test/construction.test.ts` | `test/omni.ts` | `test/feature/secrets/Secrets.test.ts` |
+| `zig` | `core/config.zig` | `core/helpers.zig`, `core/utility.zig` | `core/prepare_auth.zig` | `core/utility.zig` | `test/pipeline_test.zig` | `test/primary_utility_test.zig` | `test/feature/secrets/secrets_test.zig` |
+
+A project that changed its copy of one of these templates takes the change
+by the three-way merge `package update` makes.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

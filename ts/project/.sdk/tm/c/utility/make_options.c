@@ -215,9 +215,8 @@ static bool mo_require_known_features(voxgig_value* opts, voxgig_value* config,
 
 /* Refused without the credential the API's scheme needs, unless auth is off,
  * the client is in test mode, or the secrets feature supplies it later. */
-static bool mo_require_credential(voxgig_value* opts, voxgig_value* config,
+static bool mo_require_credential(voxgig_value* opts, voxgig_value* credential,
     voxgig_value* cleancfg, const char* sdkname, bool exempt, PNError** err) {
-  voxgig_value* credential = getp(config, "credential");
   if (exempt || !v_is_list(credential)) return true;
 
   voxgig_list* cl = voxgig_as_list(credential);
@@ -254,6 +253,143 @@ static bool mo_require_credential(voxgig_value* opts, voxgig_value* config,
   free(msg);
   free(missing);
   return false;
+}
+
+static const char* mo_text(voxgig_value* val, const char* key) {
+  const char* text = get_str(val, key);
+  return NULL == text ? "" : text;
+}
+
+bool make_options_secrets_active(voxgig_value* options) {
+  return mo_true(getpath3(options, "feature", "secrets", "active"));
+}
+
+/* The digests the signer carries: the vendored crypto has SHA-256 alone. */
+static const char* const SIGN_DIGESTS[] = { "sha256", NULL };
+
+const char* make_options_uncarried_digest(voxgig_value* scheme) {
+  const char* digests[2] = {
+    get_str(getp(scheme, "hmac"), "digest"),
+    get_str(getpath2(scheme, "hmac", "body"), "digest"),
+  };
+  for (int d = 0; d < 2; d++) {
+    if (NULL == digests[d]) continue;
+    bool carried = false;
+    for (int i = 0; NULL != SIGN_DIGESTS[i]; i++) {
+      if (0 == strcmp(SIGN_DIGESTS[i], digests[d])) carried = true;
+    }
+    if (!carried) return digests[d];
+  }
+  return NULL;
+}
+
+char* make_options_digest_refusal(const char* sdkname, const char* scheme, const char* digest) {
+  const char* fmt = "%s: the auth scheme '%s' signs with %s, which this SDK's language does not"
+    " carry yet: choose another scheme with auth.scheme";
+  int mlen = snprintf(NULL, 0, fmt, sdkname, scheme, digest);
+  char* msg = (char*)malloc((size_t)mlen + 1);
+  snprintf(msg, (size_t)mlen + 1, fmt, sdkname, scheme, digest);
+  return msg;
+}
+
+static bool mo_refuse_fmt(voxgig_value* cleancfg, const char* code, PNError** err,
+    const char* fmt, const char* a, const char* b, const char* c, const char* d) {
+  int mlen = snprintf(NULL, 0, fmt, a, b, c, d);
+  char* msg = (char*)malloc((size_t)mlen + 1);
+  snprintf(msg, (size_t)mlen + 1, fmt, a, b, c, d);
+  if (err) *err = mo_refuse(cleancfg, code, msg);
+  free(msg);
+  return false;
+}
+
+/* The schemes' names, comma separated: those of one kind, where a kind is given. */
+static char* mo_names(voxgig_list* list, const char* kind) {
+  size_t nl = 5;
+  for (size_t i = 0; i < list->len; i++) nl += strlen(mo_text(list->items[i], "name")) + 2;
+  char* names = (char*)malloc(nl);
+  names[0] = '\0';
+  for (size_t i = 0; i < list->len; i++) {
+    const char* name = mo_text(list->items[i], "name");
+    if ('\0' == name[0] || (NULL != kind && 0 != strcmp(kind, mo_text(list->items[i], "kind")))) {
+      continue;
+    }
+    if ('\0' != names[0]) strcat(names, ", ");
+    strcat(names, name);
+  }
+  if ('\0' == names[0]) strcpy(names, "none");
+  return names;
+}
+
+static const char* mo_place(voxgig_value* auth) {
+  const char* in = get_str(auth, "in");
+  return NULL == in || '\0' == in[0] ? "header" : in;
+}
+
+/* The caller's scheme, else the named server's, else the default server's
+ * where the caller gave no base, else the primary. */
+static bool mo_auth_scheme(voxgig_value* config, voxgig_value* given, bool suppressed,
+    voxgig_value* cleancfg, const char* sdkname, voxgig_value** scheme, PNError** err) {
+  *scheme = NULL;
+  voxgig_value* schemes = getp(config, "schemes");
+  if (suppressed || !v_is_list(schemes) || 0 == voxgig_as_list(schemes)->len) return true;
+  voxgig_list* sl = voxgig_as_list(schemes);
+
+  voxgig_value* servers = getp(config, "servers");
+  voxgig_list* vl = v_is_list(servers) ? voxgig_as_list(servers) : NULL;
+  voxgig_value* server = NULL;
+  const char* named = get_str(given, "server");
+  if (NULL != named) {
+    for (size_t i = 0; NULL != vl && i < vl->len && NULL == server; i++) {
+      if (0 == strcmp(named, mo_text(vl->items[i], "name"))) server = vl->items[i];
+    }
+  } else if ('\0' == mo_text(given, "base")[0] && NULL != vl && 0 < vl->len) {
+    server = vl->items[0];
+  }
+  const char* name = mo_text(getp(given, "auth"), "scheme");
+  if ('\0' == name[0] && NULL != server) name = mo_text(server, "scheme");
+  if ('\0' == name[0]) {
+    *scheme = sl->items[0];
+    return true;
+  }
+
+  // A declared name, else a kind exactly one scheme has.
+  voxgig_value* found = NULL;
+  voxgig_value* kinded = NULL;
+  size_t kinds = 0;
+  for (size_t i = 0; i < sl->len; i++) {
+    if (NULL == found && 0 == strcmp(name, mo_text(sl->items[i], "name"))) found = sl->items[i];
+    if (0 == strcmp(name, mo_text(sl->items[i], "kind"))) {
+      kinds++;
+      if (NULL == kinded) kinded = sl->items[i];
+    }
+  }
+  if (NULL == found && 1 == kinds) found = kinded;
+  if (NULL == found) {
+    char* names = mo_names(sl, 1 < kinds ? name : NULL);
+    char count[24];
+    snprintf(count, sizeof(count), "%zu", kinds);
+    if (1 < kinds) {
+      mo_refuse_fmt(cleancfg, "scheme_ambiguous", err,
+        "%s: the API declares %s '%s' schemes: name one of %s", sdkname, count, name, names);
+    } else {
+      mo_refuse_fmt(cleancfg, "scheme_unknown", err,
+        "%s: no auth scheme is named '%s': the API declares %s%s", sdkname, name, names, "");
+    }
+    free(names);
+    return false;
+  }
+
+  // prepare_auth places a credential where the primary scheme does, and nowhere else.
+  const char* own = mo_place(getp(found, "auth"));
+  const char* primary = mo_place(getpath2(config, "options", "auth"));
+  if (0 != strcmp("hmac", mo_text(found, "kind")) && 0 != strcmp(own, primary)) {
+    return mo_refuse_fmt(cleancfg, "scheme_placement", err,
+      "%s: the auth scheme '%s' sends its credential in the %s, and this client places one in the %s",
+      sdkname, name, own, primary);
+  }
+
+  *scheme = found;
+  return true;
 }
 
 static bool mo_resolve_base(voxgig_value* opts, voxgig_value* server, const char* sdkname,
@@ -509,6 +645,19 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
     }
   }
 
+  const char* sdkname = get_str(getp(config, "main"), "name");
+  if (NULL == sdkname || '\0' == sdkname[0]) sdkname = "SDK";
+
+  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  voxgig_value* scheme = NULL;
+  if (!mo_auth_scheme(config, options, auth_suppressed, cleancfg, sdkname, &scheme, err)) {
+    return NULL;
+  }
+  if (NULL != scheme && v_is_map(getp(scheme, "auth"))) {
+    cfgopts = voxgig_clone(cfgopts);
+    setp(cfgopts, "auth", voxgig_clone(getp(scheme, "auth")));
+  }
+
   // Preserve system.fetch before merge/validate (validation strips it).
   voxgig_value* sys_fetch = getpath2(opts, "system", "fetch");
 
@@ -567,16 +716,37 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
 
   bool testmode = mo_true(getpath2(opts, "test", "active"))
     || mo_true(getpath3(opts, "feature", "test", "active"));
-  const char* sdkname = get_str(getp(config, "main"), "name");
-  if (NULL == sdkname || '\0' == sdkname[0]) sdkname = "SDK";
   voxgig_value* server = to_map(getp(opts, "server"));
 
   if (!mo_named_server(options, opts, config, cleancfg, sdkname, &server, err)) return NULL;
   if (!mo_resolve_base(opts, server, sdkname, testmode, err)) return NULL;
   if (!mo_require_known_features(opts, config, cleancfg, sdkname, err)) return NULL;
-  bool exempt = auth_suppressed || testmode
-    || mo_true(getpath3(opts, "feature", "secrets", "active"));
-  if (!mo_require_credential(opts, config, cleancfg, sdkname, exempt, err)) return NULL;
+  bool exempt = auth_suppressed || testmode || make_options_secrets_active(opts);
+  voxgig_value* credential = NULL == scheme || !v_is_list(getp(scheme, "credential"))
+    ? getp(config, "credential") : getp(scheme, "credential");
+  if (!mo_require_credential(opts, credential, cleancfg, sdkname, exempt, err)) return NULL;
+
+  if (NULL != scheme) {
+    const char* name = mo_text(scheme, "name");
+    if (v_is_map(getp(opts, "auth"))) setp(getp(opts, "auth"), "scheme", v_str(name));
+    if (0 == strcmp("hmac", mo_text(scheme, "kind")) && !testmode) {
+      if (!mo_true(getpath3(opts, "feature", "hmac", "active"))) {
+        mo_refuse_fmt(cleancfg, "hmac_inactive", err,
+          "%s: the auth scheme '%s' signs every request, and the hmac feature that signs %s"
+          " choose another scheme with auth.scheme%s", sdkname, name,
+          v_is_map(getpath2(config, "feature", "hmac"))
+            ? "is not active: set feature.hmac.active, or" : "is not in this SDK:", "");
+        return NULL;
+      }
+      const char* digest = make_options_uncarried_digest(scheme);
+      if (NULL != digest) {
+        char* msg = make_options_digest_refusal(sdkname, name, digest);
+        if (err) *err = mo_refuse(cleancfg, "hmac_digest", msg);
+        free(msg);
+        return NULL;
+      }
+    }
+  }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and
   // the names it leaves out follow it test-first, then sorted, so the outcome
@@ -626,7 +796,9 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
     }
   }
 
-  setp(opts, "__derived__", cmap(1, "featureorder", feature_order));
+  voxgig_value* derived = cmap(2, "featureorder", feature_order, "testmode", v_bool(testmode));
+  if (NULL != scheme) setp(derived, "scheme", voxgig_clone(scheme));
+  setp(opts, "__derived__", derived);
 
   // Beside the options, not in them: options_map hands them to callers.
   ctx->cleancfg = v_share(cleancfg);

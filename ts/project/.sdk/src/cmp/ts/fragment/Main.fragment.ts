@@ -11,7 +11,8 @@ import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { allowed } from './utility/PrepareMethodUtility'
 import { directParams } from './utility/ParamUtility'
-import { BinarySource, binary } from './utility/BinaryUtility'
+import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
+import type { BinarySources } from './utility/BinaryUtility'
 
 
 import { BaseFeature } from './feature/base/BaseFeature'
@@ -37,7 +38,7 @@ class ProjectNameSDK {
   // #SecretsField
 
   // Builds the file sources a binary field or a raw body takes.
-  binary = binary
+  binary: BinarySources = makeBinary(this)
 
   constructor(options?: any) {
 
@@ -105,7 +106,13 @@ class ProjectNameSDK {
       }
     }
 
-    for (let f of this._features) {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    const role = (f: any) => this._rootctx.config.feature[f.name]?.transport
+    const rest = this._features.filter((f: any) => 'sign' !== role(f))
+    const at = rest.map(role).lastIndexOf('base') + 1
+    const signers = this._features.filter((f: any) => 'sign' === role(f))
+    for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
       featureInit(this._rootctx, f)
     }
 
@@ -126,7 +133,7 @@ class ProjectNameSDK {
   // #SecretsAccessor
 
 
-  async prepare(fetchargs?: any) {
+  async prepare(fetchargs?: any): Promise<any> {
     const utility = this._utility
     const struct = utility.struct
     const clone = struct.clone

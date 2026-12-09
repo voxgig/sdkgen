@@ -1,10 +1,13 @@
 
-import { cmp, File, Content, fact } from '@voxgig/sdkgen'
+import { cmp, File, Content, fact, featureDocs, entitySession, phpEntityAccessor } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileSeed } from './fileexample_php'
+import { formatPhpArray } from './utility_php'
 
 
 // A PHP single-quoted literal: no interpolation, whatever the name holds.
@@ -43,6 +46,19 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => `        ${phpQuote(e.name)} => ${phpQuote(e.id.field)},`)
     .join('\n')
 
+  const files = fileSeed(model, Object.values(entity)
+    .filter((e: any) => e && e.active !== false && 'string' === typeof e.name), target)
+  const sessions = Object.values(entity)
+    .filter((e: any) => e && e.active !== false && null != entitySession(e))
+    .map((e: any) => phpEntityAccessor(e.Name)).sort()
+  const sessionCall = 0 === sessions.length ? 'null' :
+    phpQuote('/\\$client->(?:' + sessions.join('|') + ')\\(\\)[\\s\\S]*->(?:send|resume)\\(/')
+  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    "['feature' => ['binary' => ['active' => true]]]" : 'null'
+  const kit = model.main[KIT]
+  const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
+    .flatMap((s: any) => s.needs))].sort()
+
   File({ name: 'ReadmeExamplesTest.' + target.ext }, () => {
     Content(`<?php
 declare(strict_types=1);
@@ -63,10 +79,20 @@ declare(strict_types=1);
 //      PHP-level error (undefined method, wrong-arg-count, TypeError, ...)
 //      REGARDLESS of exit code, so a bug a documented try/catch swallows and
 //      echoes cannot slip through. Expected not-found domain errors are
-//      tolerated.
+//      tolerated. Each runs in a directory of its own as the current one, as
+//      a file example writes there. A block that drives an upload session is
+//      syntax-checked only: the mock answers no session. Each
+//      new ${model.const.Name}SDK the block runs is also built as written,
+//      outside test mode, and a client the SDK refuses with its own error
+//      FAILS the block: a reader running it would get that error. An
+//      environment variable the block reads, unset here, and a credential
+//      option it passes empty, hold a placeholder for that build. A
+//      construction whose one argument is a name the block never assigns is a
+//      signature, and runs seeded only; one whose arguments cannot be
+//      evaluated here, or that fails with any other error, is not judged.
 //   3. COMPLETENESS — every block is partitioned into exactly one of
-//      {executed, syntaxchecked-nonrunnable, illustration}; the counts must sum
-//      to the total. A runnable-looking block that was not executed belongs to
+//      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
+//      illustration}; the counts must sum to the total. A runnable-looking block that was not executed belongs to
 //      no bucket and FAILS the gate.
 //
 // PHP is dynamically typed, so syntax + actually running every example is the
@@ -93,6 +119,32 @@ ${entityLines}
     private const ID_FIELDS = [
 ${idFieldLines}
     ];
+
+    // Fixture key => the records a file example addresses, by id.
+    private const FILE_RECORDS = ${formatPhpArray(files.entity, 2)};
+
+    // Fixture key => the slot content those records hold.
+    private const FILE_BINARY = ${formatPhpArray(files.binary, 2)};
+
+    // The simulated network the seed adds, where a file example resumes a download.
+    private const FILE_NET = ${formatPhpArray(files.net ?? {}, 2)};
+
+    // A block that drives an upload session, which the mock does not answer.
+    private const SESSION_CALL = ${sessionCall};
+
+    // The client options every seeded constructor adds.
+    private const SDK_OPTS = ${sdkopts};
+
+    // The options a scheme of this SDK authenticates with. A block's own
+    // construction is built as written; where it passes one of these empty,
+    // or reads an environment variable unset here, that build gets
+    // PLACEHOLDER: a reader has the real value.
+    private const CREDENTIALS = [${credentials.map((c: string) => "'" + c + "'").join(', ')}];
+    private const PLACEHOLDER = 'readme-placeholder';
+    private const BUILT = '@@VOXBUILT';
+    private const REFUSED = '@@VOXREFUSED ';
+    private const UNJUDGED = '@@VOXUNJUDGED';
+    private const ENV_READ = '/\\b(?:getenv\\s*\\(\\s*|\\$_(?:ENV|SERVER)\\s*\\[\\s*)[\\x22\\x27]([^\\x22\\x27]+)[\\x22\\x27]/';
 
     // Documented SDK method names — used only to recognise the NARROW
     // signature/method-table "illustration" class.
@@ -155,11 +207,19 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
      */
     private function isRunnable(string $b): bool
     {
+        if ($this->isSession($b)) {
+            return false;
+        }
         $cls = preg_quote(self::SDK_CLASS, '/');
         return preg_match('/new\\s+' . $cls . '\\b/', $b) === 1
             || preg_match('/' . $cls . '::test\\b/', $b) === 1
             || preg_match('/\\$client\\s*->/', $b) === 1
             || preg_match('/->\\s*(?:load|list|create|update|patch|remove)\\s*\\(/', $b) === 1;
+    }
+
+    private function isSession(string $b): bool
+    {
+        return null !== self::SESSION_CALL && preg_match(self::SESSION_CALL, $b) === 1;
     }
 
     /**
@@ -212,9 +272,12 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
         return false;
     }
 
-    /** Partition label for a block: exactly one of the four. */
+    /** Partition label for a block: exactly one of the five. */
     private function classify(string $b): string
     {
+        if ($this->isSession($b)) {
+            return 'syntaxchecked_session';
+        }
         if ($this->isRunnable($b)) {
             return 'executed';
         }
@@ -287,15 +350,23 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
         $refs = [];
         foreach (self::ENTITIES as $name => $storage) {
             if (preg_match('/\\$client->' . preg_quote($name, '/') . '\\b/', $block)) {
-                $refs[$storage] = ["test01" => self::seedRecord($storage)];
+                $refs[$storage] = ["test01" => self::seedRecord($storage)] + (self::FILE_RECORDS[$storage] ?? []);
             }
         }
         if (empty($refs)) {
             foreach (self::ENTITIES as $storage) {
-                $refs[$storage] = ["test01" => self::seedRecord($storage)];
+                $refs[$storage] = ["test01" => self::seedRecord($storage)] + (self::FILE_RECORDS[$storage] ?? []);
             }
         }
-        return ["entity" => $refs];
+        $seed = ["entity" => $refs];
+        $binary = array_intersect_key(self::FILE_BINARY, $refs);
+        if ([] !== $binary) {
+            $seed["binary"] = $binary;
+            if ([] !== self::FILE_NET) {
+                $seed["net"] = self::FILE_NET;
+            }
+        }
+        return $seed;
     }
 
     /**
@@ -303,13 +374,16 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
      * doc's own require of the SDK file is stripped (we require it by absolute
      * path); any real client constructor (new <Sdk>SDK / <Sdk>SDK::test), its
      * argument list matched to the parenthesis that balances it, becomes
-     * <Sdk>SDK::test(<fixtures>); a block that only uses \\$client gets such a
-     * constructor prepended.
+     * <Sdk>SDK::test(<fixtures>), each new <Sdk>SDK but a signature built as
+     * written first; a block that only uses \\$client gets such a constructor
+     * prepended. Answers the program and how many signatures it holds.
      */
-    private function toRunner(string $block, string $sdk): string
+    private function toRunner(string $block, string $sdk): array
     {
+        $signatures = 0;
         $cls = self::SDK_CLASS;
-        $fixtures = var_export($this->fixturesFor($block), true);
+        $fixtures = var_export($this->fixturesFor($block), true) . ', ' . var_export(self::SDK_OPTS, true);
+        $seeded = 'fn() => ' . $cls . '::test(' . $fixtures . ')';
         $body = preg_replace('/^\\s*<\\?php\\s*/', '', $block);
         // Drop the doc's own require of the SDK file; we require it by absolute path.
         $body = preg_replace(
@@ -317,15 +391,133 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
             '',
             $body
         );
-        $ctorRe = '/(?:new\\s+' . preg_quote($cls, '/') . '|' . preg_quote($cls, '/') . '::test)(?<args>\\((?:[^()]++|(?&args))*\\))?/';
+        $ctorRe = '/(?<how>new\\s+' . preg_quote($cls, '/') . '|' . preg_quote($cls, '/') . '::test)(?<args>\\((?:[^()]++|(?&args))*\\))?/';
         if (preg_match($ctorRe, $body)) {
-            $body = preg_replace_callback($ctorRe, function () use ($cls, $fixtures) {
-                return $cls . '::test(' . $fixtures . ')';
+            $body = preg_replace_callback($ctorRe, function ($m) use ($cls, $fixtures, $seeded, $block, &$signatures) {
+                if (!str_starts_with($m['how'], 'new')) {
+                    return $cls . '::test(' . $fixtures . ')';
+                }
+                $args = trim(substr($m['args'] ?? '()', 1, -1));
+                if ($this->isSignature($args, $block)) {
+                    $signatures++;
+                    return $cls . '::test(' . $fixtures . ')';
+                }
+                return 'readme_as_written(' . $seeded . ', fn() => readme_args(' . $args . '))';
             }, $body);
         } else {
             $body = '$client = ' . $cls . '::test(' . $fixtures . ");\\n" . $body;
         }
-        return "<?php\\nrequire_once " . var_export($sdk, true) . ";\\n" . $body;
+        return ["<?php\\nrequire_once " . var_export($sdk, true) . ";\\n" . $this->asWritten($block) . $body,
+            $signatures];
+    }
+
+    /**
+     * A construction whose whole argument list is one name the block never
+     * assigns is a signature, the parameter named under its heading.
+     */
+    private function isSignature(string $args, string $block): bool
+    {
+        if (preg_match('/^\\$?[A-Za-z_]\\w*$/', $args) !== 1 || in_array(strtolower($args), ['null', 'true', 'false'], true)) {
+            return false;
+        }
+        $name = preg_quote($args, '/');
+        return preg_match('/' . $name . '\\s*=(?![=>])|\\bas\\s+(?:\\$\\w+\\s*=>\\s*)?' . $name . '\\b|\\b(?:global|static)\\s+[^;]*' .
+            $name . '\\b/', $block) !== 1;
+    }
+
+    /**
+     * The build as written, and a placeholder for each environment variable
+     * the block reads that is unset here; the batch driver puts each back.
+     */
+    private function asWritten(string $block): string
+    {
+        $env = '';
+        preg_match_all(self::ENV_READ, $block, $read);
+        foreach (array_unique($read[1]) as $name) {
+            $n = var_export($name, true);
+            $env .= 'if ((string) getenv(' . $n . ') === \\'\\') { $GLOBALS[\\'__readme_env\\'][' . $n . '] = getenv(' . $n . '); ' .
+                'putenv(' . $n . " . '=' . " . var_export(self::PLACEHOLDER, true) . '); ' .
+                '$_ENV[' . $n . '] = $_SERVER[' . $n . '] = ' . var_export(self::PLACEHOLDER, true) . "; }\\n";
+        }
+        $tpl = <<<'HELPER'
+if (!function_exists('readme_as_written')) {
+    function readme_args(...$args)
+    {
+        return $args;
+    }
+
+    function readme_as_written(\\Closure $seeded, \\Closure $thunk)
+    {
+        set_error_handler(function ($no, $str) {
+            throw new \\ErrorException($str, 0, $no);
+        });
+        try {
+            $args = $thunk();
+        } catch (\\Throwable $e) {
+            $args = null;
+        } finally {
+            restore_error_handler();
+        }
+        if (null === $args) {
+            echo "\\n" . __VOX_UNJUDGED__ . "\\n";
+            return $seeded();
+        }
+        $at = array_key_exists('options', $args) ? 'options' : 0;
+        if (is_array($args[$at] ?? null)) {
+            foreach (__VOX_CREDENTIALS__ as $name) {
+                if (array_key_exists($name, $args[$at]) && in_array($args[$at][$name], [null, '', false], true)) {
+                    $args[$at][$name] = __VOX_PLACEHOLDER__;
+                }
+            }
+        }
+        try {
+            new __VOX_CLASS__(...$args);
+            echo "\\n" . __VOX_BUILT__ . "\\n";
+        } catch (\\Throwable $e) {
+            if (isset($e->is_sdk_error, $e->sdk_code) && true === $e->is_sdk_error && is_string($e->sdk_code) && '' !== $e->sdk_code) {
+                echo "\\n" . __VOX_REFUSED__ . json_encode($e->sdk_code . ': ' . $e->getMessage(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\\n";
+            } else {
+                echo "\\n" . __VOX_UNJUDGED__ . "\\n";
+            }
+        }
+        return $seeded();
+    }
+}
+
+HELPER;
+        return $env . str_replace(
+            ['__VOX_CREDENTIALS__', '__VOX_PLACEHOLDER__', '__VOX_CLASS__', '__VOX_BUILT__', '__VOX_REFUSED__',
+                '__VOX_UNJUDGED__'],
+            [var_export(self::CREDENTIALS, true), var_export(self::PLACEHOLDER, true), self::SDK_CLASS,
+                var_export(self::BUILT, true), var_export(self::REFUSED, true), var_export(self::UNJUDGED, true)],
+            $tpl
+        );
+    }
+
+    /**
+     * The builds a block's output reports, counted in the tally, and a failure
+     * for each client the SDK refused.
+     */
+    private function asWrittenFailures(string $seg, array $blk, array &$tally): array
+    {
+        $failures = [];
+        foreach (explode("\\n", $seg) as $line) {
+            $line = trim($line);
+            if ($line === self::BUILT) {
+                $tally['built']++;
+            } elseif ($line === self::UNJUDGED) {
+                $tally['unjudged']++;
+            } elseif (str_starts_with($line, self::REFUSED)) {
+                $tally['built']++;
+                $said = (string) json_decode(substr($line, strlen(self::REFUSED)));
+                $fix = str_starts_with($said, 'auth_required: ')
+                    ? "Pass the credential it names, or 'auth' => null for a client that calls only operations needing none."
+                    : 'Change the options as the error says.';
+                $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' builds a client the SDK refuses outside test mode, ' .
+                    "as a reader running it would see:\\n    " . $said . "\\n  " . $fix . "\\n\\n" . $blk['code'];
+            }
+        }
+        return $failures;
     }
 
     /**
@@ -339,6 +531,7 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
     public function test_php_examples_run_offline(): void
     {
         $ran = 0;
+        $tally = ['built' => 0, 'signatures' => 0, 'unjudged' => 0];
         $failures = [];
         $sdk = __DIR__ . '/../${sdkfile}';
 
@@ -374,20 +567,24 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
             $paths = [];
             foreach ($runnable as $i => $blk) {
                 $f = $dir . '/snip_' . $i . '.php';
-                file_put_contents($f, $this->toRunner($blk['code'], $sdk));
+                [$program, $signatures] = $this->toRunner($blk['code'], $sdk);
+                $tally['signatures'] += $signatures;
+                file_put_contents($f, $program);
                 $paths[$i] = $f;
             }
 
             $driver = $dir . '/_driver.php';
-            file_put_contents($driver, $this->batchDriver($paths));
-            [$text, $rc] = $this->runOutput('php ' . escapeshellarg($driver));
+            file_put_contents($driver, $this->batchDriver($paths, $dir));
+            [$text, $rc] = $this->runOutput('php ' . escapeshellarg($driver), $dir);
 
             foreach ($runnable as $i => $blk) {
                 $seg = $this->batchSegment($text, $i);
                 if ($seg === null) {
                     // No END marker: the batch died inside or before this
                     // snippet. Re-run it alone so the verdict is isolated.
-                    [$seg, $src] = $this->runOutput('php ' . escapeshellarg($paths[$i]));
+                    $alone = $dir . '/alone_' . $i;
+                    @mkdir($alone, 0700, true);
+                    [$seg, $src] = $this->runOutput('php ' . escapeshellarg($paths[$i]), $alone);
                     $rc = $src;
                 }
                 $uncaught = preg_match(self::UNCAUGHT, $seg, $raised) === 1 &&
@@ -395,12 +592,13 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
                 if (preg_match(self::FATAL, $seg) === 1 || $uncaught) {
                     $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' (exit ' . $rc . "):\\n" . $seg . "\\n" . $blk['code'];
                 }
+                array_push($failures, ...$this->asWrittenFailures($seg, $blk, $tally));
             }
 
-            foreach ($paths as $f) { @unlink($f); }
-            @unlink($driver);
-            @rmdir($dir);
+            self::removeTree($dir);
         }
+        fwrite(STDERR, "\\nreadme: built " . $tally['built'] . " as written, " . $tally['signatures'] .
+            " signatures, " . $tally['unjudged'] . " not evaluable\\n");
         $this->assertGreaterThan(0, $ran, 'expected at least one runnable example to execute');
         $this->assertSame([], $failures, "docs php examples raised a real error when run offline:\\n" . implode("\\n\\n", $failures));
     }
@@ -412,11 +610,11 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
      * in flight, so the harness can tell "this one died" from "the batch
      * stopped before reaching it", and re-run only what it must.
      */
-    private function runOutput(string $command): array
+    private function runOutput(string $command, string $cwd): array
     {
         // A printed entity can include the client graph. Scan the stream;
         // retaining all output (and a second joined copy) exhausts PHP's heap.
-        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $cwd);
         if (!is_resource($process)) throw new \RuntimeException('Could not run README example');
         $summary = '';
         $tail = '';
@@ -426,6 +624,10 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
                 $summary .= "\\n" . $marker[0] . "\\n";
                 if ($marker[1] === 'BEGIN') $reported = false;
                 $tail = '';
+            }
+            if (str_starts_with($chunk, self::BUILT) || str_starts_with($chunk, self::REFUSED) ||
+                str_starts_with($chunk, self::UNJUDGED)) {
+                $summary .= "\\n" . trim($chunk) . "\\n";
             }
             $window = $tail . $chunk;
             if (preg_match(self::UNCAUGHT, $chunk) === 1) {
@@ -442,7 +644,21 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
         return [$summary, proc_close($process)];
     }
 
-    private function batchDriver(array $paths): string
+    private static function removeTree(string $path): void
+    {
+        if (is_dir($path) && !is_link($path)) {
+            foreach (scandir($path) ?: [] as $name) {
+                if ('.' !== $name && '..' !== $name) {
+                    self::removeTree($path . '/' . $name);
+                }
+            }
+            @rmdir($path);
+        } else {
+            @unlink($path);
+        }
+    }
+
+    private function batchDriver(array $paths, string $dir): string
     {
         // NOWDOC, not heredoc. The driver is PHP source that must survive
         // being embedded verbatim: a heredoc interpolates it, and $e['message']
@@ -463,17 +679,26 @@ register_shutdown_function(function () use (&$__current) {
 });
 foreach ($__files as $__i => $__f) {
     $__current = $__i;
+    // A file example writes where it runs: a directory of its own.
+    $__run = __VOX_DIR__ . '/run_' . $__i;
+    @mkdir($__run, 0700, true);
+    chdir($__run);
     echo "\\n@@VOXBEGIN " . $__i . "\\n";
     try {
         (function ($__path) { include $__path; })($__f);
     } catch (\\Throwable $__t) {
         echo "\\nFATAL: " . get_class($__t) . ": " . $__t->getMessage() . "\\n";
     }
+    foreach ($GLOBALS['__readme_env'] ?? [] as $__n => $__v) {
+        putenv(false === $__v ? $__n : $__n . '=' . $__v);
+        unset($_ENV[$__n], $_SERVER[$__n]);
+    }
+    $GLOBALS['__readme_env'] = [];
     echo "\\n@@VOXEND " . $__i . "\\n";
     $__current = null;
 }
 DRIVER;
-        return str_replace('__VOX_FILES__', var_export($paths, true), $tpl);
+        return str_replace(['__VOX_FILES__', '__VOX_DIR__'], [var_export($paths, true), var_export($dir, true)], $tpl);
     }
 
     /**
@@ -499,8 +724,8 @@ DRIVER;
 
     /**
      * COMPLETENESS GATE: every fenced php block is partitioned into exactly one
-     * of {executed, syntaxchecked-nonrunnable, illustration}. The three counts
-     * must sum to the total. A block that references the SDK but is neither
+     * of {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
+     * illustration}. The counts must sum to the total. A block that references the SDK but is neither
      * runnable (so not executed) nor a narrow signature illustration is
      * "unclassified" — a runnable-looking example that would be silently skipped
      * — and fails the gate.
@@ -511,6 +736,7 @@ DRIVER;
         $buckets = [
             'executed' => [],
             'syntaxchecked_nonrunnable' => [],
+            'syntaxchecked_session' => [],
             'illustration' => [],
             'unclassified' => [],
         ];
@@ -520,18 +746,31 @@ DRIVER;
             $buckets[$cls][] = $blk;
             $doc = $blk['doc'];
             if (!isset($perDoc[$doc])) {
-                $perDoc[$doc] = ['total' => 0, 'executed' => 0, 'syntaxchecked_nonrunnable' => 0, 'illustration' => 0, 'unclassified' => 0];
+                $perDoc[$doc] = ['total' => 0, 'executed' => 0, 'syntaxchecked_nonrunnable' => 0,
+                    'syntaxchecked_session' => 0, 'illustration' => 0, 'unclassified' => 0,
+                    'ran' => [], 'session' => []];
             }
             $perDoc[$doc]['total']++;
             $perDoc[$doc][$cls]++;
+            if ('executed' === $cls) {
+                $perDoc[$doc]['ran'][] = $blk['n'];
+            } elseif ('syntaxchecked_session' === $cls) {
+                $perDoc[$doc]['session'][] = $blk['n'];
+            }
         }
 
         $summary = "ReadmeExamplesTest — php example coverage:\\n";
         foreach ($perDoc as $doc => $c) {
             $summary .= sprintf(
                 "  %-14s total=%d executed=%d syntaxchecked=%d illustration=%d%s\\n",
-                $doc, $c['total'], $c['executed'], $c['syntaxchecked_nonrunnable'], $c['illustration'],
-                $c['unclassified'] > 0 ? ' UNCLASSIFIED=' . $c['unclassified'] : ''
+                $doc, $c['total'], $c['executed'], $c['syntaxchecked_nonrunnable'] + $c['syntaxchecked_session'],
+                $c['illustration'], $c['unclassified'] > 0 ? ' UNCLASSIFIED=' . $c['unclassified'] : ''
+            );
+            $summary .= sprintf(
+                "  %-14s executed blocks %s%s\\n",
+                $doc, [] === $c['ran'] ? 'none' : implode(', ', $c['ran']),
+                [] === $c['session'] ? '' : '; syntax-checked only, as the mock answers no upload session: ' .
+                    implode(', ', $c['session'])
             );
         }
         fwrite(STDERR, "\\n" . $summary);
@@ -547,6 +786,7 @@ DRIVER;
         $total = count($blocks);
         $sum = count($buckets['executed'])
             + count($buckets['syntaxchecked_nonrunnable'])
+            + count($buckets['syntaxchecked_session'])
             + count($buckets['illustration']);
         $this->assertSame($total, $sum,
             "every php block must be executed, syntaxchecked-nonrunnable, or illustration.\\n" . $summary);

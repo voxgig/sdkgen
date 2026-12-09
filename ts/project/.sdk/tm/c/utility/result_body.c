@@ -2,6 +2,27 @@
 
 #include "sdk.h"
 
+#include <stdlib.h>
+
+#define ERROR_BODY_MAX 65536
+
+static void error_preview(Response* response) {
+  char* text = (char*)malloc(ERROR_BODY_MAX + 1);
+  size_t len = 0;
+  PNError* err = NULL;
+  while (len < ERROR_BODY_MAX) {
+    size_t got = response_body_read(response, (uint8_t*)text + len, ERROR_BODY_MAX - len, &err);
+    if (NULL != err || 0 == got) break;
+    len += got;
+  }
+  response_body_cancel(response);
+  text[len] = '\0';
+  response->body = voxgig_new_string_n(text, len);
+  voxgig_value* parsed = json_parse(text);
+  if (!v_is_noval(parsed)) response->json = json_thunk(parsed);
+  free(text);
+}
+
 SdkResult* result_body_util(Context* ctx) {
   Response* response = ctx->response;
   SdkResult* result = ctx->result;
@@ -11,6 +32,12 @@ SdkResult* result_body_util(Context* ctx) {
         NULL == response->err && result->status < 400) {
       result->err = codec_table.raw(ctx);
       return result;
+    }
+    // An error answer to a file point is read to a bound for its preview;
+    // the rest is let go.
+    if (binary_raw_response(ctx->point) && 400 <= result->status &&
+        voxgig_is_func(response->stream)) {
+      error_preview(response);
     }
     voxgig_value* json = response->json;
     voxgig_value* body = response->body;

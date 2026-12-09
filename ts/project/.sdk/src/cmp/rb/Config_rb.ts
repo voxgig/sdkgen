@@ -57,7 +57,9 @@ function rbPlugins(model: any, feature: any) {
       // load, rather than one that merely carries too much.
       if (false === plugin.active || null == plugin.active) return
 
-      for (const [sym, one] of Object.entries(plugin.def?.rb || {})) {
+      for (const [given, one] of Object.entries(plugin.def?.rb || {})) {
+        // A plugin of the SDK's own is named for the project, as its templates are.
+        const sym = given.replace(/^ProjectName/, model.const.Name)
         const path = String(one)
         ; (bypath[path] = bypath[path] || []).push(sym)
         syms.push(sym)
@@ -224,12 +226,16 @@ end
 
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options it needs and sets, and its schemes.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `      "servers" => ${templateSafe('rb', formatRubyHash(configDef.servers, 3))},\n`) +
     (null == configDef.credential ? '' :
-      `      "credential" => ${formatRubyHash(configDef.credential, 3)},\n`)
+      `      "credential" => ${formatRubyHash(configDef.credential, 3)},\n`) +
+    (null == configDef.needs ? '' :
+      `      "needs" => ${formatRubyHash(configDef.needs, 3)},\n`) +
+    (null == configDef.schemes ? '' :
+      `      "schemes" => ${templateSafe('rb', formatRubyHash(configDef.schemes, 3))},\n`)
 }
 
 

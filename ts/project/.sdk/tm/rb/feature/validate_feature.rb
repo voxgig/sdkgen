@@ -21,6 +21,7 @@
 # knows and nothing more.
 
 require_relative 'base_feature'
+require_relative '../utility/binary'
 require_relative '../schema'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/transform_request'
@@ -81,7 +82,9 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
 
     return if opspec.nil?
 
-    errs = _check(ctx, _payload(ctx, opname), opspec, "request")
+    payload = _payload(ctx, opname)
+    checked, contenterrs = _lifted_content(ctx, opspec, payload)
+    errs = contenterrs + _check(ctx, payload, checked, "request")
     return if errs.empty? || @mode == "report"
 
     err = ctx.make_error("validate_failed",
@@ -175,6 +178,40 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     out.delete("$body")
 
     body ? ProjectNameUtilities.canonical_request(ctx.point, out) : out
+  end
+
+  ANY = "`$ANY`"
+
+  # A binary field's value was lifted out of the data before this hook: it is
+  # checked as file content and described in the payload, never typed as text.
+  def _lifted_content(ctx, opspec, payload)
+    sources = ctx.sources.is_a?(Hash) ? ctx.sources : {}
+    names = sources.keys.reject { |name| name == "$body" }
+    return [opspec, []] if names.empty? || !opspec.is_a?(Hash)
+    spec = opspec.dup
+    errs = []
+    names.each do |name|
+      desc = _describe_content(sources[name])
+      if desc.nil?
+        found = sources[name].is_a?(Array) ? "a list holding other values" : sources[name].class.name.downcase
+        errs << "Expected field #{name} to be file content (a binary source, bytes or a string), " \
+          "but found #{found}."
+      end
+      spec[name] = ANY
+      payload[name] = desc
+    end
+    [spec, errs]
+  end
+
+  def _describe_content(value)
+    if value.is_a?(Array)
+      items = value.compact.map { |item| _describe_content(item) }
+      return items.include?(nil) ? nil : items
+    end
+    return value.to_h if ProjectNameUtilities.source?(value)
+    return { "binary$" => "bytes", "size" => value.bytesize } if value.is_a?(String)
+    return { "binary$" => "stream" } if ProjectNameUtilities.stream?(value)
+    nil
   end
 
   def _entity_spec(ctx)

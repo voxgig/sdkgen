@@ -1,0 +1,719 @@
+// ProjectName SDK utility: transfer - what a file transfer is held to on the
+// wire: the hop rule for a redirect, connect and idle limits instead of a
+// deadline, a retry that never replays a spent stream, and the bytes it moved.
+
+import Foundation
+
+let transferConnect = 10000
+let transferIdle = 30000
+
+private let loopbackHosts: Set<String> = ["127.0.0.1", "[::1]", "::1", "localhost"]
+
+private let idempotentMethods: Set<String> = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]
+
+private let nullBodyStatus: Set<Int64> = [101, 103, 204, 205, 304]
+
+// The transfer record a request carries: the fetch definition's mark, else
+// the call's own.
+func transferOf(_ ctx: Context?, _ fetchdef: VMap? = nil) -> VMap? {
+  return gp(fetchdef, "transfer").asMap ?? ctx?.transfer ?? ctx?.ctrl.transfer
+}
+
+private func binaryOption(_ ctx: Context?, _ name: String) -> Value {
+  let options = ctx?.options ?? ctx?.client?.optionsMap()
+  return gpath(options, "feature", "binary", name)
+}
+
+// The largest integer every target holds exactly: 2^53 - 1.
+let safeIntegerMax: Int64 = 9007199254740991
+
+// A whole number of at least min and at most 2^53 - 1, else the fallback.
+func numericOption(_ value: Value, _ fallback: Int64, _ min: Int64 = 0) -> Int64 {
+  switch value {
+  case .int(let n) where min <= n && n <= safeIntegerMax:
+    return n
+  case .double(let d) where d.isFinite && d == d.rounded() && Double(min) <= d &&
+    d <= Double(safeIntegerMax):
+    return Int64(d)
+  default:
+    return fallback
+  }
+}
+
+// What a numeric header says, read the same way wherever one is read.
+enum HeaderInteger: Equatable {
+  case undeclared
+  case unfit
+  case value(Int64)
+}
+
+func headerInteger(_ headers: Value, _ name: String) -> HeaderInteger {
+  let text = Response.headerValue(headers, name).trimmingCharacters(in: .whitespaces)
+  guard let read = wholeNumber(text) else {
+    return .undeclared
+  }
+  guard let n = read else {
+    return .unfit
+  }
+  return .value(n)
+}
+
+// ASCII digits only: nil when it is not, .some(nil) when it does not fit a
+// safe integer.
+func wholeNumber(_ text: String) -> Int64?? {
+  if text.isEmpty || !text.utf8.allSatisfy({ 0x30 <= $0 && $0 <= 0x39 }) {
+    return nil
+  }
+  var n: Int64 = 0
+  for digit in text.utf8 {
+    let next = n.multipliedReportingOverflow(by: 10)
+    if next.overflow {
+      return .some(nil)
+    }
+    let sum = next.partialValue.addingReportingOverflow(Int64(digit - 0x30))
+    if sum.overflow || safeIntegerMax < sum.partialValue {
+      return .some(nil)
+    }
+    n = sum.partialValue
+  }
+  return .some(n)
+}
+
+// `bytes <first>-<last>/<total or *>`, digits only and within a safe integer,
+// first <= last < total; nil for anything else.
+func contentRange(_ header: String) -> (first: Int64, last: Int64, total: Int64?)? {
+  let text = header.trimmingCharacters(in: .whitespaces)
+  guard text.hasPrefix("bytes ") else {
+    return nil
+  }
+  let rest = text.dropFirst("bytes ".count)
+  let halves = rest.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+  guard 2 == halves.count else {
+    return nil
+  }
+  let span = halves[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+  guard 2 == span.count, let first = wholeNumber(String(span[0])) ?? nil,
+    let last = wholeNumber(String(span[1])) ?? nil, first <= last
+  else {
+    return nil
+  }
+  if halves[1] == "*" {
+    return (first: first, last: last, total: nil)
+  }
+  guard let total = wholeNumber(String(halves[1])) ?? nil, last < total else {
+    return nil
+  }
+  return (first: first, last: last, total: total)
+}
+
+// A 206's range is the one asked for: `{ start, length }` from its start to
+// its end, or the file's end; `{ last }` the file's last bytes, all of them.
+func rangeAnswered(_ asked: VMap?, _ answered: (first: Int64, last: Int64, total: Int64?)?) -> Bool {
+  guard let asked = asked, let answered = answered else {
+    return false
+  }
+  if let last = asked.entries["last"]?.asInt {
+    guard let total = answered.total else {
+      return false
+    }
+    return answered.last == total - 1 && answered.first == max(0, total - last)
+  }
+  guard let start = asked.entries["start"]?.asInt, let length = asked.entries["length"]?.asInt,
+    0 <= start, 1 <= length, length <= safeIntegerMax - start + 1
+  else {
+    return false
+  }
+  let end = start + length - 1
+  return answered.first == start &&
+    answered.last == (answered.total.map { Swift.min(end, $0 - 1) } ?? end)
+}
+
+// A failure while a body was read, as the SDK's own: one it already coded
+// stands; anything else is a truncated transfer, the cause kept unseen.
+func bodyFailure(_ ctx: Context, _ err: Error, _ count: Int64, _ total: Int64?) -> Error {
+  if let own = err as? ProjectNameError,
+    own.code.hasPrefix("binary_") || own.code == "timeout" || own.code == "request_aborted"
+  {
+    return own
+  }
+  let failed = ctx.makeError("binary_truncated", "The transfer stopped after \(count)" +
+    (total.map { " of \($0)" } ?? "") + " bytes.")
+  failed.cause = err
+  return failed
+}
+
+func essence(_ type: String) -> String {
+  return (type.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first
+    .map(String.init) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+}
+
+// The codings an answer lists, "" where it lists none but identity.
+func contentCoding(_ headers: Value) -> String {
+  return Response.headerValue(headers, "content-encoding").split(separator: ",")
+    .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+    .filter { !$0.isEmpty && $0 != "identity" }.joined(separator: ", ")
+}
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+func declaredType(_ point: VMap?, _ answered: String) -> Bool {
+  var declared = [essence(gpath(point, "response", "media").asString ?? "")]
+  for alt in gpath(point, "response", "alternatives").asList?.items ?? [] {
+    declared.append(essence(gp(alt, "media").asString ?? ""))
+  }
+  return !answered.isEmpty && declared.filter { !$0.isEmpty }.contains { media in
+    media == answered || media == "*/*" ||
+      (media.hasSuffix("/*") && answered.hasPrefix(String(media.dropLast())))
+  }
+}
+
+// What a file answer must be before a byte of it is taken: uncoded where
+// identity holds, and of a type the operation declares. Its essence.
+func answeredFile(_ ctx: Context, _ headers: Value, _ identity: Bool) throws -> String {
+  let coding = contentCoding(headers)
+  if !coding.isEmpty && identity {
+    throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed " +
+      "(content-encoding " + coding + "), which a file transfer never decodes.")
+  }
+  let type = essence(Response.headerValue(headers, "content-type"))
+  if !declaredType(ctx.point, type) {
+    throw ctx.makeError("binary_type_unexpected", "The server answered " +
+      (type.isEmpty ? "no media type" : type) + " where the operation declares " +
+      essence(gpath(ctx.point, "response", "media").asString ?? "") + ".")
+  }
+  return type
+}
+
+// A body's count against its declared length: past it as it arrives, short
+// of it at the end.
+func lengthFailure(_ ctx: Context, _ count: Int64, _ length: Int64?, _ ended: Bool) -> Error? {
+  guard let length = length else {
+    return nil
+  }
+  if length < count {
+    return ctx.makeError("binary_truncated", "The server sent more than the \(length) bytes it declared.")
+  }
+  if ended && count != length {
+    return ctx.makeError("binary_truncated", "The server sent \(count) of the \(length) bytes it declared.")
+  }
+  return nil
+}
+
+// Only a 200, or a 206 where a part may be asked for, carries a file: any
+// other answer is the ordinary error for its status, before anything is written.
+func fileStatus(_ ctx: Context, _ response: Response, _ partial: Bool) throws {
+  if 200 == response.status || (partial && 206 == response.status) {
+    return
+  }
+  response.cancel?()
+  let err = ctx.makeError("request_status", "request: \(response.status): \(response.statusText)")
+  err.status = response.status
+  throw err
+}
+
+// A transfer, or a request whose body was built from a binary source.
+func carriesFile(_ ctx: Context?) -> Bool {
+  return 0 < (ctx?.sources?.entries.count ?? 0)
+}
+
+func governed(_ ctx: Context?, _ fetchdef: VMap?) -> Bool {
+  return transferOf(ctx, fetchdef) != nil || carriesFile(ctx)
+}
+
+// Zero switches a limit off.
+func transferLimits(_ ctx: Context?) -> (connect: Int, idle: Int) {
+  return (Int(numericOption(binaryOption(ctx, "connect"), Int64(transferConnect))),
+    Int(numericOption(binaryOption(ctx, "idle"), Int64(transferIdle))))
+}
+
+func transferHosts(_ ctx: Context?) -> [String] {
+  return (binaryOption(ctx, "hosts").asList?.items ?? []).compactMap { host -> String? in
+    guard let name = host.asString?.trimmingCharacters(in: .whitespaces), !name.isEmpty else {
+      return nil
+    }
+    return name.lowercased()
+  }
+}
+
+func isUpload(_ transfer: VMap?, _ fetchdef: VMap?) -> Bool {
+  return gp(transfer, "direction").asString == "write" || !isNil(gp(fetchdef, "body"))
+}
+
+// The bytes a transfer moved, for a record of it; never the bytes themselves.
+// A stream handed to the caller is read after the record: it has no count.
+func transferMoved(_ ctx: Context) -> (slot: String, direction: String, bytes: Int64?, streamed: Bool)? {
+  guard let transfer = transferOf(ctx) else {
+    return nil
+  }
+  let direction = gp(transfer, "direction").asString ?? ""
+  if gp(transfer, "streamed").asBool == true {
+    return (slot: gp(transfer, "slot").asString ?? "", direction: direction, bytes: nil, streamed: true)
+  }
+  var bytes: Int64 = 0
+  if let count = gp(transfer, "count").asInt {
+    bytes = count
+  } else {
+    let body = direction == "read" ? gp(transfer, "bytes") : (ctx.spec?.body ?? .noval)
+    if let text = body.asString {
+      bytes = Int64(text.utf8.count)
+    } else if let data = bytesOf(body) {
+      bytes = Int64(data.count)
+    }
+  }
+  return (slot: gp(transfer, "slot").asString ?? "", direction: direction, bytes: bytes, streamed: false)
+}
+
+// A capability URL on another origin is a secret from the moment it is
+// seen: the whole of it, and what its query carries.
+func registerCapability(_ ctx: Context?, _ url: String) {
+  guard let ctx = ctx, let add = ctx.utility?.cleanAdd, let parts = URLComponents(string: url) else {
+    return
+  }
+  add(ctx, .string(url))
+  let host = (parts.host ?? "") + (parts.port.map { ":\($0)" } ?? "")
+  let query = parts.percentEncodedQuery ?? ""
+  add(ctx, .string(host + parts.percentEncodedPath + (query.isEmpty ? "" : "?" + query)))
+  if !query.isEmpty {
+    add(ctx, .string(query))
+    for item in parts.queryItems ?? [] {
+      if let value = item.value, !value.isEmpty {
+        add(ctx, .string(value))
+      }
+    }
+  }
+}
+
+// A Location an answer gives on another origin than the request's names a
+// resource there, such as an upload session: a capability from the moment
+// the answer arrives.
+func registerLocation(_ ctx: Context?, _ requested: String, _ answer: Value) {
+  let location = Response.headerValue(gp(answer, "headers"), "location")
+  guard !location.isEmpty, let to = resolveLocation(requested, location),
+    let source = URLComponents(string: requested), let target = URLComponents(string: to)
+  else {
+    return
+  }
+  if originKey(source) != originKey(target) {
+    registerCapability(ctx, to)
+  }
+}
+
+private func isLoopback(_ parts: URLComponents) -> Bool {
+  return loopbackHosts.contains((parts.host ?? "").lowercased())
+}
+
+private func originKey(_ parts: URLComponents) -> String {
+  let scheme = parts.scheme?.lowercased() ?? ""
+  return scheme + "://" + (parts.host ?? "").lowercased() + ":" +
+    String(parts.port ?? (scheme == "https" ? 443 : 80))
+}
+
+// Why a file transfer may not take a redirect hop, or nil.
+func hopRefusal(_ ctx: Context?, _ transfer: VMap?, _ fetchdef: VMap?, _ from: String, _ to: String)
+  -> String?
+{
+  guard let source = URLComponents(string: from), let target = URLComponents(string: to) else {
+    return "it leaves http and https"
+  }
+  let scheme = target.scheme?.lowercased() ?? ""
+  if scheme != "http" && scheme != "https" {
+    return "it leaves http and https"
+  }
+  if source.scheme?.lowercased() == "https" && scheme == "http" {
+    return "it leaves https for http"
+  }
+  if originKey(source) == originKey(target) {
+    return nil
+  }
+  let hosts = transferHosts(ctx)
+  let host = (target.host ?? "").lowercased()
+  let listed = hosts.contains(host) || hosts.contains(host + (target.port.map { ":\($0)" } ?? ""))
+  if isUpload(transfer, fetchdef) && !listed {
+    return "an upload never follows a redirect to another origin"
+  }
+  if !hosts.isEmpty && !listed {
+    return "its host is not one the binary feature's hosts option names"
+  }
+  if scheme == "http" && !listed && !(isLoopback(source) && isLoopback(target)) {
+    return "another origin is reached only over https"
+  }
+  return nil
+}
+
+func redirectRefused(_ ctx: Context?, _ status: Int64, _ why: String) -> ProjectNameError {
+  let message = "The file transfer was answered by a redirect (\(status)) that it does not follow: " +
+    why + "."
+  return ctx?.makeError("binary_redirect_refused", message) ??
+    ProjectNameError("binary_redirect_refused", message, nil)
+}
+
+// A method whose request may be sent again with the same effect, or one the
+// idempotency feature keyed.
+func isIdempotent(_ ctx: Context?, _ fetchdef: VMap?) -> Bool {
+  let given = (gp(fetchdef, "method").asString ?? "GET").uppercased()
+  if idempotentMethods.contains(given.isEmpty ? "GET" : given) {
+    return true
+  }
+  let options = ctx?.options ?? ctx?.client?.optionsMap()
+  let configured = gpath(options, "feature", "idempotency", "header").asString ?? ""
+  let name = (configured.isEmpty ? "idempotency-key" : configured).lowercased()
+  return (gp(fetchdef, "headers").asMap?.entries.keys ?? []).contains { $0.lowercased() == name }
+}
+
+// A body read as it is sent, which cannot be read again.
+func isStreamBody(_ body: Value) -> Bool {
+  return body.asNative is (() throws -> Data?)
+}
+
+// The body for another attempt: a stream only from its reopen, never a
+// stream read twice and never one buffered to make it re-sendable.
+func resendBody(_ fetchdef: VMap?) -> (body: Value, spent: Bool) {
+  let body = gp(fetchdef, "body")
+  if !isStreamBody(body) {
+    return (body: body, spent: false)
+  }
+  if let reopen = gp(fetchdef, "reopen").asNative as? () -> (() throws -> Data?) {
+    return (body: .nat(reopen()), spent: false)
+  }
+  return (body: .noval, spent: true)
+}
+
+func transferTimeout(_ ctx: Context?, _ kind: String, _ ms: Int) -> ProjectNameError {
+  let message = "File transfer " + (kind == "connect" ?
+    "did not start within its connect timeout" : "moved no byte within its idle timeout") +
+    " of \(ms)ms"
+  let err = ctx?.makeError("timeout", message) ?? ProjectNameError("timeout", message, nil)
+  err.timeout = vm(("kind", .string(kind)), ("ms", .int(Int64(ms))))
+  return err
+}
+
+// The clock of one timed exchange: connect until the first byte moves either
+// way, then idle between bytes. Each wait in the exchange asks it whether a
+// limit has lapsed, so an expiry fails the read waiting on it.
+final class TransferWatch {
+  private let lock = NSLock()
+  // Weak: the context holds the response whose reader holds this watch.
+  private weak var ctx: Context?
+  private let connect: Int
+  private let idle: Int
+  private var last = Date()
+  private var started = false
+  private(set) var expired: ProjectNameError? = nil
+
+  init(_ ctx: Context?, _ connect: Int, _ idle: Int) {
+    self.ctx = ctx
+    self.connect = connect
+    self.idle = idle
+  }
+
+  func moved() {
+    lock.lock()
+    started = true
+    last = Date()
+    lock.unlock()
+  }
+
+  // A read begins to wait on the network: the idle limit counts from here,
+  // never across a reader that took its time before asking.
+  func waiting() {
+    lock.lock()
+    if started {
+      last = Date()
+    }
+    lock.unlock()
+  }
+
+  // The lapsed limit, once and for good.
+  func lapsed() -> ProjectNameError? {
+    lock.lock()
+    defer { lock.unlock() }
+    if expired == nil {
+      let ms = started ? idle : connect
+      if 0 < ms && Double(ms) / 1000 <= Date().timeIntervalSince(last) {
+        expired = transferTimeout(ctx, started ? "idle" : "connect", ms)
+      }
+    }
+    return expired
+  }
+}
+
+// A reader asked on a thread of its own, one chunk for each read, so a read
+// that never returns still lets its waiter see a lapsed limit, and nothing is
+// read ahead of the caller.
+private final class TimedReader {
+  // What the asking thread shares with the reads, never the reader itself.
+  private final class Shared {
+    let lock = NSLock()
+    let wanted = DispatchSemaphore(value: 0)
+    let ready = DispatchSemaphore(value: 0)
+    var chunk: Data? = nil
+    var failure: Error? = nil
+    var answered = false
+    var done = false
+    var stopped = false
+  }
+
+  private let shared = Shared()
+  private var asked = false
+
+  init(_ source: @escaping () throws -> Data?) {
+    let shared = self.shared
+    Thread.detachNewThread {
+      while true {
+        shared.wanted.wait()
+        shared.lock.lock()
+        let stop = shared.stopped
+        shared.lock.unlock()
+        if stop {
+          return
+        }
+        var got: Data? = nil
+        var failed: Error? = nil
+        do {
+          got = try source()
+        } catch {
+          failed = error
+        }
+        shared.lock.lock()
+        shared.chunk = got
+        shared.failure = failed
+        shared.answered = true
+        if got == nil {
+          shared.done = true
+        }
+        shared.lock.unlock()
+        shared.ready.signal()
+        if got == nil {
+          return
+        }
+      }
+    }
+  }
+
+  deinit {
+    stop()
+  }
+
+  func stop() {
+    shared.lock.lock()
+    let running = !shared.done && !shared.stopped
+    shared.stopped = true
+    shared.lock.unlock()
+    if running {
+      shared.wanted.signal()
+    }
+  }
+
+  func next(_ watch: TransferWatch) throws -> Data? {
+    shared.lock.lock()
+    let over = shared.done && !shared.answered
+    shared.lock.unlock()
+    if over {
+      return nil
+    }
+    if !asked {
+      asked = true
+      shared.wanted.signal()
+    }
+    watch.waiting()
+    while true {
+      if let lapsed = watch.lapsed() {
+        throw lapsed
+      }
+      shared.lock.lock()
+      if shared.answered {
+        let chunk = shared.chunk
+        let failure = shared.failure
+        shared.answered = false
+        shared.chunk = nil
+        shared.failure = nil
+        shared.lock.unlock()
+        asked = false
+        if let failure = failure {
+          throw failure
+        }
+        if chunk != nil {
+          watch.moved()
+        }
+        return chunk
+      }
+      shared.lock.unlock()
+      _ = shared.ready.wait(timeout: .now() + .milliseconds(50))
+    }
+  }
+}
+
+// One exchange of a file transfer through a supplied fetch, under its
+// connect and idle limits: the call waits for its answer within connect,
+// and the answer's reader waits for each chunk within idle. The platform
+// transport keeps its own watch (Response.Exchange).
+func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) throws -> Value) throws
+  -> Value
+{
+  let limits = transferLimits(ctx)
+  if 0 >= limits.connect && 0 >= limits.idle {
+    return try send(fetchdef)
+  }
+  let watch = TransferWatch(ctx, limits.connect, limits.idle)
+
+  final class Answer: @unchecked Sendable {
+    var value: Value = .noval
+    var error: Error? = nil
+  }
+  let answer = Answer()
+  let arrived = DispatchSemaphore(value: 0)
+  Thread.detachNewThread {
+    do {
+      answer.value = try send(fetchdef)
+    } catch {
+      answer.error = error
+    }
+    arrived.signal()
+  }
+  while arrived.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+    if let lapsed = watch.lapsed() {
+      throw lapsed
+    }
+  }
+  if let error = answer.error {
+    throw error
+  }
+  watch.moved()
+
+  guard let res = answer.value.asMap,
+    let reader = gp(res, "stream").asNative as? (() throws -> Data?),
+    !nullBodyStatus.contains(gp(res, "status").asInt ?? 0)
+  else {
+    return answer.value
+  }
+  let pumped = TimedReader(reader)
+  let cancel = gp(res, "cancel").asNative as? () -> Void
+  let lock = NSLock()
+  var released = false
+  let release: () -> Void = {
+    lock.lock()
+    let first = !released
+    released = true
+    lock.unlock()
+    pumped.stop()
+    if first {
+      cancel?()
+    }
+  }
+  let timed: () throws -> Data? = {
+    do {
+      return try pumped.next(watch)
+    } catch {
+      release()
+      throw error
+    }
+  }
+  let out = VMap(res.entries)
+  out.entries["stream"] = .nat(timed)
+  out.entries["cancel"] = .nat(release)
+  return .map(out)
+}
+
+// Faults inside a body, for netsim and the test feature's `net` block alike:
+// `cut` fails the body once `after` bytes have passed, `stall` waits `ms`
+// after `after` bytes, `corrupt` flips the byte `at`. Each counts down its
+// `times` per answer it applied to: a 2xx with a body, of a transfer.
+func bodyFaults(_ spec: VMap?, _ sleep: @escaping (Int) -> Void) -> (Context, Value, VMap?) -> Value {
+  let kinds = ["cut", "stall", "corrupt"]
+  let lock = NSLock()
+  var left: [String: Int64] = [:]
+  for kind in kinds {
+    left[kind] = gp(spec, kind).asMap == nil ? 0 : numericOption(gpath(spec, kind, "times"), 1)
+  }
+  return { ctx, answered, fetchdef in
+    guard let spec = spec, let res = answered.asMap, transferOf(ctx, fetchdef) != nil else {
+      return answered
+    }
+    let status = gp(res, "status").asInt ?? 0
+    let reader = gp(res, "stream").asNative as? () throws -> Data?
+    let bytes = reader == nil ? bytesOf(gp(res, "body")) : nil
+    guard 200 <= status && status < 300, reader != nil || bytes != nil else {
+      return answered
+    }
+    var apply: [String: VMap] = [:]
+    lock.lock()
+    for kind in kinds {
+      if let n = left[kind], 0 < n, let fault = gp(spec, kind).asMap {
+        left[kind] = n - 1
+        apply[kind] = fault
+      }
+    }
+    lock.unlock()
+    if apply.isEmpty {
+      return answered
+    }
+    var pending = bytes
+    var source: () throws -> Data? = {
+      let chunk = pending
+      pending = nil
+      return chunk
+    }
+    if let given = reader {
+      source = given
+    }
+    let out = VMap(res.entries)
+    _ = out.entries.removeValue(forKey: "body")
+    out.entries["stream"] = .nat(faultyBody(ctx, source, apply, sleep))
+    return .map(out)
+  }
+}
+
+// Each chunk split at the marks, so a cut or a stall falls on its byte.
+private func faultyBody(
+  _ ctx: Context, _ source: @escaping () throws -> Data?, _ apply: [String: VMap],
+  _ sleep: @escaping (Int) -> Void
+) -> () throws -> Data? {
+  let cut = apply["cut"].map { numericOption(gp($0, "after"), 0) }
+  let stall = apply["stall"].map { numericOption(gp($0, "after"), 0) }
+  let pause = Int(apply["stall"].map { numericOption(gp($0, "ms"), 0) } ?? 0)
+  let corrupt = apply["corrupt"].map { numericOption(gp($0, "at"), 0) }
+  let marks = [cut, stall].compactMap { $0 }
+  var at: Int64 = 0
+  var rest = Data()
+  var stalled = false
+  var finished = false
+  let severed = { ctx.makeError("netsim_cut", "Simulated connection cut after \(cut ?? 0) bytes") }
+  return {
+    if finished {
+      return nil
+    }
+    while rest.isEmpty {
+      guard let next = try source() else {
+        finished = true
+        if let cut = cut, cut <= at {
+          throw severed()
+        }
+        return nil
+      }
+      rest = next
+    }
+    let end = at + Int64(rest.count)
+    var piece = rest
+    if let mark = marks.filter({ at < $0 && $0 < end }).min() {
+      let n = Int(mark - at)
+      piece = Data(rest.prefix(n))
+      rest = Data(rest.dropFirst(n))
+    } else {
+      rest = Data()
+    }
+    if let corrupt = corrupt, at <= corrupt && corrupt < at + Int64(piece.count) {
+      var flipped = [UInt8](piece)
+      flipped[Int(corrupt - at)] ^= 0xff
+      piece = Data(flipped)
+    }
+    if let cut = cut, cut <= at {
+      finished = true
+      throw severed()
+    }
+    if let stall = stall, !stalled && stall <= at {
+      stalled = true
+      sleep(pause)
+    }
+    at += Int64(piece.count)
+    return piece
+  }
+}

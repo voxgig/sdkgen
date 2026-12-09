@@ -44,7 +44,7 @@
   "generation substitutes): a top-level `VoxgigStruct` is one constant per",
   "process, so a second SDK, or the gem itself, reopened the first's copy."
  ],
- "tag": "sdk-20261130-1801-0",
+ "tag": "sdk-20261205-1346-0",
  "ignorenote": [
   "What a routed directory is EXPECTED to hold that is not vendored.",
   "--audit reports every OTHER unrouted file, so this list is what keeps a",
@@ -2031,6 +2031,121 @@
    }
   },
   {
+   "lib": "sekreto",
+   "port": "rust-hmac",
+   "lang": "rust",
+   "version": "0.1.0",
+   "note": "The hmac feature's digest: the same upstream file the aws plugin carries, placed beside the signer so an SDK without the secrets feature has it.",
+   "dir": [
+    "tm/rust/feature/hmac"
+   ],
+   "file": {
+    "rust/plugins/aws/src/crypto.rs": "tm/rust/feature/hmac/crypto.rs"
+   }
+  },
+  {
+   "lib": "sekreto",
+   "port": "c-hmac",
+   "lang": "c",
+   "note": "The hmac feature's digest. Its plugin header is replaced by the feature's own, which renames the file's names apart from the secrets feature's copy.",
+   "dir": [
+    "tm/c/feature/hmac"
+   ],
+   "file": {
+    "c/plugins/sha256.c": "tm/c/feature/hmac/sha256.c"
+   },
+   "adapt": [
+    {
+     "match": "feature/hmac/sha256\\.c$",
+     "from": "#include \"support.h\"",
+     "to": "#include \"hmac.h\""
+    }
+   ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "cpp-hmac",
+   "lang": "cpp",
+   "note": "The hmac feature's digest, in a namespace and a file of its own so it never meets the secrets feature's copy at link time or in the archive, which keys a member by its file name.",
+   "dir": [
+    "tm/cpp/feature/hmac"
+   ],
+   "file": {
+    "cpp/plugins/Crypto.hpp": "tm/cpp/feature/hmac/HmacCrypto.hpp",
+    "cpp/plugins/Crypto.cpp": "tm/cpp/feature/hmac/HmacCrypto.cpp"
+   },
+   "adapt": [
+    {
+     "match": "feature/hmac/HmacCrypto\\.(hpp|cpp)$",
+     "from": "namespace sekreto {",
+     "to": "namespace hmaccrypto {"
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.cpp$",
+     "from": "#include \"Crypto.hpp\"",
+     "to": "#include \"HmacCrypto.hpp\""
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.hpp$",
+     "from": "SEKRETO_PLUGINS_CRYPTO_HPP",
+     "to": "SDK_FEATURE_HMAC_CRYPTO_HPP"
+    }
+   ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "swift-hmac",
+   "lang": "swift",
+   "note": "The hmac feature's digest. One module holds both this copy and the secrets feature's, so the file and its public functions are renamed apart.",
+   "dir": [
+    "tm/swift/Sources/ProjectNameSDK/feature/hmac"
+   ],
+   "file": {
+    "swift/plugins/Crypto.swift": "tm/swift/Sources/ProjectNameSDK/feature/hmac/HmacCrypto.swift"
+   },
+   "adapt": [
+    {
+     "match": "feature/hmac/HmacCrypto\\.swift$",
+     "from": "hmacsha256(",
+     "to": "hmacSHA256("
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.swift$",
+     "from": "sha256(",
+     "to": "digestSHA256("
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.swift$",
+     "from": "public func hex(",
+     "to": "public func hexDigest("
+    }
+   ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "ocaml-hmac",
+   "lang": "ocaml",
+   "note": "The hmac feature's digest, as a module of its own name so it never meets the secrets feature's Crypto.",
+   "dir": [
+    "tm/ocaml/feature/hmac"
+   ],
+   "file": {
+    "ocaml/plugins/crypto.ml": "tm/ocaml/feature/hmac/hmac_crypto.ml"
+   }
+  },
+  {
+   "lib": "sekreto",
+   "port": "lua-hmac",
+   "lang": "lua",
+   "note": "The hmac feature's digest, beside the signer.",
+   "dir": [
+    "tm/lua/feature/hmac"
+   ],
+   "file": {
+    "lua/src/sekreto/plugins/crypto.lua": "tm/lua/feature/hmac/crypto.lua"
+   }
+  },
+  {
    "lib": "struct",
    "port": "c",
    "lang": "c",
@@ -2204,7 +2319,7 @@
    "lib": "struct",
    "port": "php",
    "lang": "php",
-   "version": "0.2.1",
+   "version": "0.2.3",
    "dir": [
     "tm/php/utility/struct"
    ],
@@ -2280,7 +2395,7 @@
    "lib": "struct",
    "port": "swift",
    "lang": "swift",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/swift/Sources/ProjectNameSDK/Struct"
    ],
@@ -2299,59 +2414,7 @@
     "swift/Sources/VoxgigStruct/Validate.swift": "tm/swift/Sources/ProjectNameSDK/Struct/Validate.swift",
     "swift/Sources/VoxgigStruct/Value.swift": "tm/swift/Sources/ProjectNameSDK/Struct/Value.swift",
     "swift/Sources/VoxgigStruct/Walk.swift": "tm/swift/Sources/ProjectNameSDK/Struct/Walk.swift"
-   },
-   "adapt": [
-    {
-     "match": "Struct/Value\\.swift$",
-     "from": "public let DELETE = Sentinel(tag: \"DELETE\", marker: \"`$DELETE`\")\n\n// MARK: - Collection wrappers (reference-stable lists and maps)\n",
-     "to": "public let DELETE = Sentinel(tag: \"DELETE\", marker: \"`$DELETE`\")\n\n// PATCH (the SDK's opaque native case, pending upstream fix): a `.native`\n// Value carries a runtime value that is not JSON data, such as an SDK\n// closure. It compares by reference and clones by sharing the reference.\npublic final class NativeRef: @unchecked Sendable {\n  public let value: Any\n  public init(_ value: Any) { self.value = value }\n}\n\n// MARK: - Collection wrappers (reference-stable lists and maps)\n"
-    },
-    {
-     "match": "Struct/Value\\.swift$",
-     "from": "  case sentinel(Sentinel)\n\n  // MARK: Convenience constructors\n\n",
-     "to": "  case sentinel(Sentinel)\n  case native(NativeRef)  // PATCH (the SDK's opaque native case, pending upstream fix)\n\n  // MARK: Convenience constructors\n\n  public static func nat(_ v: Any) -> Value { .native(NativeRef(v)) }\n"
-    },
-    {
-     "match": "Struct/Value\\.swift$",
-     "from": "  public var isFunction: Bool { if case .function = self { return true } else { return false } }\n",
-     "to": "  public var isFunction: Bool {  // PATCH (the SDK's opaque native case, pending upstream fix)\n    if case .function = self { return true }\n    if case .native = self { return true }\n    return false\n  }\n  public var isNative: Bool { if case .native = self { return true } else { return false } }\n"
-    },
-    {
-     "match": "Struct/Value\\.swift$",
-     "from": "  public var asSentinel: Sentinel? {\n    if case .sentinel(let s) = self { return s } else { return nil }\n  }\n\n",
-     "to": "  public var asSentinel: Sentinel? {\n    if case .sentinel(let s) = self { return s } else { return nil }\n  }\n  public var asNative: Any? {  // PATCH (the SDK's opaque native case, pending upstream fix)\n    if case .native(let n) = self { return n.value } else { return nil }\n  }\n\n"
-    },
-    {
-     "match": "Struct/Value\\.swift$",
-     "from": "    case (.sentinel(let a), .sentinel(let b)): return a === b\n    case (.function, .function): return false\n",
-     "to": "    case (.sentinel(let a), .sentinel(let b)): return a === b\n    case (.native(let a), .native(let b)): return a === b  // PATCH (the SDK's opaque native case, pending upstream fix)\n    case (.function, .function): return false\n"
-    },
-    {
-     "match": "Struct/Minor\\.swift$",
-     "from": "  case .function: return T_scalar | T_function\n",
-     "to": "  case .function, .native: return T_scalar | T_function  // PATCH (the SDK's opaque native case, pending upstream fix)\n"
-    },
-    {
-     "match": "Struct/Minor\\.swift$",
-     "from": "  case .function: s = \"<function>\"\n",
-     "to": "  case .function, .native: s = \"<function>\"  // PATCH (the SDK's opaque native case, pending upstream fix)\n"
-    },
-    {
-     "match": "Struct/Minor\\.swift$",
-     "from": "  case .function: out += \"\\\"<function>\\\"\"\n",
-     "to": "  case .function, .native: out += \"\\\"<function>\\\"\"  // PATCH (the SDK's opaque native case, pending upstream fix)\n"
-    },
-    {
-     "match": "Struct/JSON\\.swift$",
-     "from": "    case .function: out += \"\\\"<function>\\\"\"\n",
-     "to": "    case .function, .native: out += \"\\\"<function>\\\"\"  // PATCH (the SDK's opaque native case, pending upstream fix)\n"
-    },
-    {
-     "match": "Struct/Inject\\.swift$",
-     "from": "        case .function: out += \"<function>\"\n",
-     "to": "        case .function, .native: out += \"<function>\"  // PATCH (the SDK's opaque native case, pending upstream fix)\n"
-    }
-   ]
+   }
   },
   {
    "lib": "struct",

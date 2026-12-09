@@ -60,7 +60,7 @@ const REGISTRIES: Registry[] = [
   },
   {
     target: 'kotlin',
-    file: 'kotlin/utility/CoreUtil.kt',
+    file: 'kotlin/utility/Clean.kt',
     touch: /\bcfg\.values\b/,
     monitor: /\bsynchronized\s*\(\s*cfg\s*\)\s*$/,
     unguard: ['synchronized(cfg) { cfg.values.toList() }', 'cfg.values.toList()'],

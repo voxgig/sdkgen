@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/plugin sdk-20261130-1801-0 (lua/src/plugin/json.lua)
--- Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261130-1801-0]
+-- VENDORED: @voxgig/plugin sdk-20261205-1346-0 (lua/src/plugin/json.lua)
+-- Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261205-1346-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The JSON parser, and the only one this port has.
 --

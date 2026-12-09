@@ -80,7 +80,8 @@ public final class SecretsFeature: BaseFeature {
   private var liveopts: VMap = VMap()
 
   // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and Basic only where it composes one.
+  // where it places a credential, and composes Basic where the primary or a
+  // scheme the caller may choose is Basic.
   private var declared = false
   private var basic = false
 
@@ -198,10 +199,15 @@ public final class SecretsFeature: BaseFeature {
     let authdecl = gp(gp(ctx.config, "options"), "auth").asMap
     declared = nil != authdecl
     basic = true == gp(authdecl, "basic").asBool
+      || (gp(ctx.config, "schemes").asList?.items ?? []).contains { "basic" == gp($0, "kind").asString }
 
     if !active {
       return
     }
+
+    // The hmac feature signs with what this feature holds, without naming it.
+    let held: () -> String = { [weak self] in self?.credential() ?? "" }
+    ctx.shared?.entries["secrets"] = .nat(held)
 
     secretname = foptStr(options, "name", "apikey")
     cache = foptBool(options, "cache", true)

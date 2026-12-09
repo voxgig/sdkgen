@@ -20,7 +20,11 @@ public class Control {
   // (`read` or `write`), and after a read the bytes themselves.
   public Map<String, Object> transfer;
 
-  // Cancels the request: done, by cancel or completion, cancels the call.
+  // Called as a binary transfer moves, at most every 100 ms and once at the end.
+  public java.util.function.Consumer<Map<String, Object>> progress;
+
+  // Cancels the request: done, by cancel or completion, cancels the call,
+  // and a binary transfer between its chunks.
   public java.util.concurrent.Future<?> signal;
 
   public boolean cancelled() {

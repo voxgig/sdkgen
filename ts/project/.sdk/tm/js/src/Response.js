@@ -1,5 +1,6 @@
 
 const { getprop } = require('./utility/StructUtility')
+const { isStream } = require('./utility/MediaUtility')
 
 
 class Response {
@@ -10,6 +11,8 @@ class Response {
     this.text = readText(resmap)
     this.json = readJson(resmap, this.text)
     this.body = getprop(resmap, 'body')
+    // A reader of the body, its headers readable before the first byte.
+    this.stream = getprop(resmap, 'stream') ?? (isStream(this.body) ? this.body : undefined)
     this.err = getprop(resmap, 'err')
   }
 }

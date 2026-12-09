@@ -1,5 +1,5 @@
 
-import { Context } from '../types'
+import { Context, Point } from '../types'
 
 import { callArgs } from './ParamUtility'
 
@@ -81,7 +81,7 @@ function canonical(data: any, fields: [string, string][]): any {
 
 // The request data read the way the transform reads it, as a copy holding each
 // field of a flat transform under its canonical name only.
-function canonicalRequest(point: any, data: any): any {
+function canonicalRequest(point: Point | undefined, data: any): any {
   const fields = bodyFields(point?.transform?.req)
   if (null == fields || !isPlainMap(data)) {
     return data
@@ -118,7 +118,7 @@ function passThrough(ctx: Context, data: any, body: any, fields: [string, string
 
 
 // Every name, in either spelling, of a point's arguments and its id alias.
-function pointNames(point: any): string[] {
+function pointNames(point: Point | undefined): string[] {
   const names: string[] = []
   for (const kind of ['params', 'header', 'cookie', 'query']) {
     for (const arg of point?.args?.[kind] || []) {

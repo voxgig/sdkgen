@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert'
 
 import { X509Certificate } from 'node:crypto'
@@ -12,8 +12,9 @@ import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 
 import { memfs } from 'memfs'
 
-import { SdkGen } from '../dist/sdkgen.js'
+import { SdkGen, findFeatureSources } from '../dist/sdkgen.js'
 import { npmCommand } from '../dist/helpers/npm'
+import { shippedProvides } from '../dist/helpers/applicability'
 
 
 const PKG = Path.resolve(__dirname, '..')
@@ -32,8 +33,14 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import { test, describe } from './lanepart'
+import { heldLines } from './heldwords'
+import {
+  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
+} from './hmacvectors'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
   mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
@@ -58,7 +65,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { CODEC_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -66,6 +73,10 @@ import {
   GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, GETONLY_VAULT_PATH,
   getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
+
+// HTTP Basic, every call of which the definition leaves open: the quick
+// starts make the client without the key and the secret.
+const BASIC_OPEN = BASIC_TEMPLATED + "main: kit: entity: &: op: &: points: [&: { cr: 'optional' }]\n"
 
 
 // A list requiring a Lua keyword and `__proto__`, which an object literal must compute.
@@ -201,7 +212,9 @@ function run(
       ...opts,
     })
 
-  return outcome(cmd, timeoutMs, String(res.stdout || '') + String(res.stderr || ''),
+  // stdout last: a runner's verdict is there, and a tail of the whole has to
+  // show it past a compiler's warnings.
+  return outcome(cmd, timeoutMs, String(res.stderr || '') + String(res.stdout || ''),
     res.status, res.signal, res.error)
 }
 
@@ -354,10 +367,11 @@ function tsc(cwd: string, project: string) {
 
 
 // `top` also writes the project's root files (the root README.md) into the
-// directory above `root`, where a generated suite reading them looks.
+// directory above `root`, where a generated suite reading them looks. `api`
+// replaces the fixture API, as apiSource answers one.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean },
+  project?: { name?: string, top?: boolean, api?: string }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -368,10 +382,12 @@ async function generateTo(
     pino: makeLog(),
   })
 
+  const model = makeModel([target], project?.name, extra, features, undefined, project?.api)
+  adjust?.(model)
+
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
-  const res = await sdkgen.generate({
-    model: makeModel([target], project?.name, extra, features), root: makeRoot() })
+  const res = await sdkgen.generate({ model, root: makeRoot() })
   process.chdir(cwd)
   strictEqual(res.ok, true, target + ': generation did not report ok')
 
@@ -427,13 +443,14 @@ async function generateAway(
 
 // Several targets of one model, each in its own directory under root, as a
 // consumer target's go.work replace expects of the SDK it wraps.
-async function generateBeside(targets: string[], root: string, extra?: string): Promise<void> {
+async function generateBeside(targets: string[], root: string, extra?: string, features?: string[]):
+  Promise<void> {
   const { fs, vol } = memfs({})
   const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
   try {
-    const res = await sdkgen.generate({ model: makeModel(targets, undefined, extra), root: makeRoot() })
+    const res = await sdkgen.generate({ model: makeModel(targets, undefined, extra, features), root: makeRoot() })
     strictEqual(res.ok, true, targets.join(', ') + ': generation did not report ok')
   }
   finally {
@@ -765,6 +782,93 @@ describe('dotnet test failure reports', () => {
 // The secrets suites assert the key the SDK sends, so the API takes one.
 const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault: active: true }\n' +
   'main: kit: config: auth: active: true'
+
+
+// Vendored zig that zig fmt would change, by its path in a generated SDK. Each
+// is fixed upstream and arrives with the next checkpoint.
+const ZIG_FMT_UPSTREAM = [
+  'feature/secrets/plugins/minivault.zig',
+]
+
+
+// The definition whose every operation needs its credential, so a project
+// may require it.
+const HQ_SHAPE = AUTH_SHAPES.find((shape) => 'hq-live-sports' === shape.slug)!
+
+// An SDK of that definition with the test feature alone, every other feature
+// declared off, in a project that requires its credential or does not.
+async function generateAsWritten(
+  target: string, sdkroot: string, required: boolean, api: string, ctor = /new HqLiveSportsSDK\(/,
+): Promise<Record<string, string>> {
+  const off = EVERY_FEATURE.filter((feature) => 'test' !== feature)
+    .map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join('')
+  const files = await generateTo(target, sdkroot, (required ? AUTH_REQUIRED : '') + off, ['test'],
+    { top: true, api })
+  deepStrictEqual(findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
+    .map((source: { name: string }) => source.name).filter((name: string) => 'test' !== name), [],
+  target + ': the SDK carries the source of a feature other than test')
+  ok(ctor.test(String(files['README.md'])),
+    target + ': the README builds no HqLiveSportsSDK, so the blocks below test nothing')
+  return files
+}
+
+// Blocks a README might hold, for that SDK: a client built with no credential,
+// one given its key from an environment variable read first or in the options,
+// and one told to send none.
+const AS_WRITTEN_TS = {
+  keyless: 'const client = new HqLiveSportsSDK()\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  envRead: 'const apikey = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
+    'if (null == apikey || \'\' === apikey) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
+    'const client = new HqLiveSportsSDK({ apikey })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  envOption: 'const client = new HqLiveSportsSDK({ apikey: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  authNull: 'const client = new HqLiveSportsSDK({ auth: null })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  assigned: 'const options = { base: \'http://localhost:8080\' }\n' +
+    'const client = new HqLiveSportsSDK(options)\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+}
+
+// The line each README example test prints, in the same words in every
+// language: the clients it built as written, the constructions it read as a
+// signature, and those it could not evaluate.
+const README_SUMMARY = /^[#\s]*readme: built (\d+) as written, (\d+) signatures, (\d+) not evaluable\s*$/m
+
+function readmeSummary(out: string): { built: number, signatures: number, unjudged: number } {
+  const m = README_SUMMARY.exec(out)
+  ok(null != m, 'the README example test printed no summary line:\n' + tail(out, 40))
+  return { built: Number(m![1]), signatures: Number(m![2]), unjudged: Number(m![3]) }
+}
+
+// The signatures the generator writes in a target's documents: calls in the
+// blocks its README test runs whose whole argument list is one name (`call`
+// captures it) the block never assigns.
+function signaturesWritten(sdkroot: string, fence: string, call: RegExp,
+  runs: (code: string) => boolean = () => true): number {
+  return docBlocks(sdkroot, fence).filter((block) => runs(block.code)).flatMap((block) =>
+    [...block.code.matchAll(call)].map((m) => m[1]).filter((name) => {
+      const at = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return !new RegExp('(?<![\\w$.])' + at + '\\s*(?::=|=(?![=>~]))').test(block.code) &&
+        !new RegExp('\\b(?:my|our|local|const|let|var)\\b[^\\n;=]*' + at + '\\b').test(block.code)
+    })).length
+}
+
+// The summary of a generated README run unedited: something built as written,
+// nothing it could not evaluate, and the signatures the generator writes.
+function generatedSummary(t: any, out: string, written: number, what: string): void {
+  const summary = readmeSummary(out)
+  t.diagnostic(what + ': ' + README_SUMMARY.exec(out)![0].replace(/^[#\s]+/, ''))
+  ok(0 < summary.built && 0 === summary.unjudged && written === summary.signatures,
+    what + ': expected at least 1 built, 0 not evaluable and ' + written + ' signatures, got ' +
+    JSON.stringify(summary) + ':\n' + tail(out, 40))
+}
 
 
 describe('generated SDK compiles', () => {
@@ -1235,12 +1339,46 @@ pub fn main() void {
   })
 
 
+  // A generated zig SDK's `make lint` is `zig fmt --check .`, here over every
+  // feature and plugin. A vendored file is formatted upstream, so its pin
+  // fails once the file is clean.
+  test('zig: the generated SDK passes zig fmt --check', async (t) => {
+    const zig = toolchain('zig')
+    if (null == zig) return t.skip('no zig toolchain here (zig)')
+    const version = run(zig, ['version'], tmp)
+    const found = version.out.trim().split(/\r?\n/)[0] || ''
+    if (!version.ok || !/^0\.16\./.test(found)) {
+      return t.skip('zig 0.16 is required by the generated build.zig; found: ' +
+        (found || tail(version.out, 3)))
+    }
+
+    const sdkroot = Path.join(tmp, 'zig-fmt')
+    await generateTo('zig', sdkroot, binaryModel([], true) + mixed('zig'), FULLSET_FEATURES,
+      undefined, (model: any) => {
+        for (const feature of Object.values(model.main.kit.feature) as any[]) {
+          for (const plugin of Object.values(feature?.plugin ?? {}) as any[]) {
+            if (null != plugin && 'object' === typeof plugin) plugin.active = true
+          }
+        }
+      })
+
+    for (const file of ZIG_FMT_UPSTREAM) {
+      ok(Fs.existsSync(Path.join(sdkroot, file)), file + ' is pinned but not generated')
+      ok(!run(zig, ['fmt', '--check', file], sdkroot).ok, file + ' is formatted now: remove its pin')
+    }
+    const exclude = ZIG_FMT_UPSTREAM.flatMap((file) => ['--exclude', file])
+    const checked = run(zig, ['fmt', '--check', ...exclude, '.'], sdkroot)
+    ok(checked.ok, 'zig fmt --check names files the generated SDK holds unformatted:\n' +
+      tail(checked.out))
+  })
+
+
   // The README example tests find `tsc` and strip a snippet's types through
   // the TypeScript installed beside the SDK, which here is sdkgen's own. They
   // compile the snippets in the OS temp directory, whose mtime moves while the
   // SDK's own folders keep theirs. FOLD_ENTITY's contacts_field has a PATCH
   // beside its PUT, and the crud model's tutorial patches its first entity.
-  for (const [what, dir, extra] of [
+  for (const [what, dir, extra, features] of [
     ['the examples', 'ts-readme', undefined],
     ['the examples, with a patch', 'ts-readme-patch', FOLD_ENTITY],
     ['the examples, with a patch in the tutorial', 'ts-readme-crud', CRUD_MODEL],
@@ -1266,13 +1404,27 @@ pub fn main() void {
     ['examples with HTTP Basic in the header and a templated server URL', 'ts-readme-basic-templated',
       BASIC_TEMPLATED],
     ['examples with HTTP Basic in the query', 'ts-readme-basic-query', BASIC_QUERY],
-  ] as [string, string, string | undefined][]) {
+    ['examples with HTTP Basic whose every call is open, built without the key', 'ts-readme-basic-open',
+      BASIC_OPEN],
+    // An entity's files as the README and the reference show them: by the
+    // handle alone, and with the feature, its plugins and an upload session.
+    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples, with the binary feature', 'ts-readme-files',
+      () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
+  ] as [string, string, string | undefined | (() => string), string[]?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
-      await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      const files = 'function' === typeof extra
+      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true })
       linkDeps(sdkroot)
+      if (files) {
+        const pages = ['README.md', 'REFERENCE.md']
+          .map((f) => Fs.readFileSync(Path.join(sdkroot, f), 'utf8')).join('\n')
+        ok(/\.binary\(/.test((pages.match(/```ts\n[\s\S]*?```/g) ?? []).join('\n')),
+          'the pages show no file example, so this tests none')
+      }
       if (FOLD_ENTITY === extra || CRUD_MODEL === extra) {
         ok(Fs.readFileSync(Path.join(sdkroot, 'REFERENCE.md'), 'utf8').includes('.patch({'),
           'the reference has no patch example')
@@ -1284,6 +1436,15 @@ pub fn main() void {
           /apikey:/.test(code) && /secret:/.test(code) && /tenant:/.test(code) && !/region:/.test(code) :
           /apikey:/.test(code) && !/secret:/.test(code),
           'the README examples do not pass exactly what the constructor needs')
+      }
+      if (BASIC_OPEN === extra) {
+        const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
+        const at = readme.indexOf('\n## Tutorial: your first API call\n')
+        ok(-1 < at, 'the README has no tutorial')
+        const tutorial = readme.slice(at + 1, readme.indexOf('\n## ', at + 4))
+        const code = (tutorial.match(/```[a-z]*\n[\s\S]*?```/g) ?? []).join('\n')
+        ok(!/apikey:|secret:/.test(code) && /tenant:/.test(code),
+          'the README tutorial passes a key no call it makes needs')
       }
 
       const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
@@ -1357,6 +1518,82 @@ pub fn main() void {
     ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
     ok(/^\s*ok \d+ - .*every runnable example executes/m.test(suite.out),
       'the README example tests did not run the examples:\n' + tail(suite.out, 40))
+  })
+
+
+  // Each client a block constructs is built as written too, outside test mode,
+  // where the project's credential refusal applies.
+  let hqSource: Promise<string> | undefined
+  const asWrittenSuite = async (dir: string, required: boolean, blocks: string[]) => {
+    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+    hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
+    const sdkroot = Path.join(tmp, dir, 'ts')
+    await generateAsWritten('ts', sdkroot, required, await hqSource)
+    linkDeps(sdkroot)
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+      blocks.map((block) => '\n```ts\n' + block + '\n```\n').join(''))
+    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+    return run(process.execPath,
+      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+      sdkroot, nestedTestEnv())
+  }
+
+  test('typescript: the README example tests fail a block whose client the project refuses without its credential',
+    async () => {
+      const suite = await asWrittenSuite('ts-readme-keyless-required', true, [AS_WRITTEN_TS.keyless])
+      ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+        /Pass the credential it names, or auth: null/.test(suite.out) &&
+        suite.out.includes('const client = new HqLiveSportsSDK()'),
+      'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
+    })
+
+  test('typescript: the README example tests pass that block where the project does not require the credential',
+    async () => {
+      const suite = await asWrittenSuite('ts-readme-keyless-open', false, [AS_WRITTEN_TS.keyless])
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
+        tail(suite.out, 40))
+    })
+
+  test('typescript: the README example tests pass blocks that pass the credential from the environment, or auth: null',
+    async () => {
+      const blocks = [AS_WRITTEN_TS.envRead, AS_WRITTEN_TS.envOption, AS_WRITTEN_TS.authNull]
+      const suite = await asWrittenSuite('ts-readme-credential-required', true, blocks)
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      ok(blocks.length < readmeSummary(suite.out).built,
+        'the README example tests did not build these blocks as written:\n' + tail(suite.out, 40))
+    })
+
+  for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+    test('typescript: the README example tests pass the generated README of a project that ' + project +
+      ' its credential', async (t) => {
+      const dir = 'ts-readme-generated-' + (required ? 'required' : 'open')
+      const suite = await asWrittenSuite(dir, required, [])
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      generatedSummary(t, suite.out, signaturesWritten(Path.join(tmp, dir, 'ts'), 'ts',
+        /\bnew HqLiveSportsSDK\(\s*([A-Za-z_$][\w$]*)\s*\)/g), 'typescript')
+    })
+  }
+
+  test('typescript: the README example tests build a client from options the block assigns, and fail ' +
+    'it where those hold no credential the project requires', async () => {
+    const suite = await asWrittenSuite('ts-readme-assigned-required', true, [AS_WRITTEN_TS.assigned])
+    ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
+    ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+      suite.out.includes('const client = new HqLiveSportsSDK(options)'),
+    'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
+    ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
+      tail(suite.out, 40))
+  })
+
+  test('typescript: the README example tests report every client the project refuses', async () => {
+    const suite = await asWrittenSuite('ts-readme-every-refusal', true, [AS_WRITTEN_TS.keyless, AS_WRITTEN_TS.assigned])
+    ok(!suite.ok, 'the README example tests passed clients the SDK refuses:\n' + tail(suite.out, 60))
+    ok(suite.out.includes('const client = new HqLiveSportsSDK()') &&
+      suite.out.includes('const client = new HqLiveSportsSDK(options)'),
+    'the failure does not quote each refused block:\n' + tail(suite.out, 80))
   })
 
 
@@ -2039,6 +2276,7 @@ describe('auth null', () => {
     clientGrant('js', probe.out)
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
+    refusalBare('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2092,18 +2330,8 @@ describe('auth null', () => {
       }
     }
 
-    // The native build: the generated Makefile compiles the helper
-    // because a plugin group is active. A machine with lua but no C
-    // compiler or OpenSSL headers skips rather than fails - that is an
-    // environment gap, not a generator defect - but a compiler that IS
-    // here and fails is a defect.
-    const built = run(make, ['build'], sdkroot)
-    if (!built.ok &&
-      /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
-      return t.skip('lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
-        tail(built.out, 10))
-    }
-    ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+    const unbuilt = luaNativeUnbuilt(sdkroot)
+    if (null != unbuilt) return t.skip(unbuilt)
     ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekreto-net')),
       'lua: make build did not produce feature/secrets/native/sekreto-net')
 
@@ -2139,6 +2367,7 @@ describe('auth null', () => {
     clientGrant('lua', out)
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
+    refusalBare('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2198,6 +2427,7 @@ describe('auth null', () => {
     clientGrant('rb', probe.out)
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
+    refusalBare('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2307,6 +2537,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     clientGrant('c', out)
     refreshExpiry('c', out)
     exchangeUrl('c', out)
+    refusalBare('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2713,6 +2944,7 @@ int main(void) {
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
+    refusalBare('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -2781,6 +3013,7 @@ int main(void) {
     clientGrant('zig', out)
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
+    refusalBare('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -2850,6 +3083,7 @@ int main(void) {
     clientGrant('swift', probe.out)
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
+    refusalBare('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -3004,6 +3238,7 @@ func TestTypesProbe(t *testing.T) {
     clientGrant('csharp', probe.out)
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
+    refusalBare('csharp', probe.out)
   })
 
 
@@ -3055,6 +3290,7 @@ func TestTypesProbe(t *testing.T) {
     clientGrant('cpp', out)
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
+    refusalBare('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3100,7 +3336,7 @@ namespace {
  $run = new \\ReflectionMethod($suite, 'runOutput');
  $segment = new \\ReflectionMethod($suite, 'batchSegment');
  foreach (['clean', 'error'] as $kind) {
-  [$summary, $rc] = $run->invoke($suite, escapeshellarg(PHP_BINARY) . ' -d memory_limit=16M ' . escapeshellarg(__DIR__ . '/writer.php') . ' ' . $kind);
+  [$summary, $rc] = $run->invoke($suite, escapeshellarg(PHP_BINARY) . ' -d memory_limit=16M ' . escapeshellarg(__DIR__ . '/writer.php') . ' ' . $kind, __DIR__);
   $text = $segment->invoke($suite, $summary, 0);
   if ($text === null || strlen($summary) > 2048 || $rc !== ($kind === 'error' ? 7 : 0)) exit(1);
   if (str_contains($text, 'Call to undefined method') !== ($kind === 'error')) exit(2);
@@ -3404,6 +3640,7 @@ echo get_class($client->ContactsField(null)), ' ',
     clientGrant('clojure', probe.out)
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
+    refusalBare('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3473,6 +3710,7 @@ echo get_class($client->ContactsField(null)), ' ',
     clientGrant('ocaml', out)
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
+    refusalBare('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -3509,7 +3747,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug', 'telemetry',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac',
 ]
 
 
@@ -3552,7 +3790,7 @@ function inertLine(name: string): RegExp {
 
 // Sections of the fixture whose feature the lane does NOT generate, to pin
 // the inert line. Every other section must run.
-const CORPUS_INERT = ['audit']
+const CORPUS_INERT = ['audit', 'binary']
 
 // Sections whose feature the lane generates and whose every case composes one
 // it does not, as a timeout case composing netsim does in an SDK without
@@ -3562,6 +3800,20 @@ const CORPUS_CASES_INERT: Record<string, string[]> = { log: ['audit'] }
 function casesInertLine(name: string, lacking: string[]): RegExp {
   return new RegExp('feature\\.' + name + ': inert \\(every case needs a feature this SDK ' +
     'does not generate: ' + lacking.join(', ') + '\\)')
+}
+
+// The signer applies only to a target providing `sign`: there the API signs
+// with the vendor's scheme, and elsewhere the hmac section is inert.
+function signs(target: string): boolean {
+  return shippedProvides(target).includes('sign')
+}
+
+function corpusModel(target: string): string {
+  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' : '')
+}
+
+function corpusInert(target: string): string[] {
+  return signs(target) ? CORPUS_INERT : [...CORPUS_INERT, 'hmac']
 }
 
 // A case that composes a feature the SDK lacks is skipped, by name, while the
@@ -3679,9 +3931,55 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 }
 
 
+// Each secrets suite answers 401 to the credential its chain resolved, to a
+// token the exchange bought and to none, and says how each message read: with
+// the feature active the auth step leaves no mark, so each reads bare.
+const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
+  'after a purchase: (\\d+), with none: (\\d+)')
+
+function refusalBare(target: string, out: string) {
+  const line = BARE_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
+    tail(out))
+  ok(0 < Number(line![1]), target + ': no 401 to a resolved credential read bare')
+  ok(0 < Number(line![2]), target + ': no 401 after a purchase read bare')
+  ok(0 < Number(line![3]), target + ': no 401 with no credential read bare')
+}
+
+
+// The lines of a failed run that say what failed, then its tail. A runner
+// prints its verdicts on stdout, which run() puts before stderr, so a
+// compiler's warnings and a log feature's lines can fill the whole tail.
+function failureExcerpt(out: string, lines = 40): string {
+  const said = out.split(/\r?\n/)
+    .filter((l) => /^(hmac: |\s*FAIL\b|SKIP |not ok|SOME TESTS FAILED)|FAILED|Exception|[Ee]rror[: ]/.test(l) &&
+      !/\[warn\]|warning:/.test(l))
+    .slice(0, lines)
+  return (0 < said.length ? said.join('\n') + '\n...\n' : '') + tail(out, lines)
+}
+
+
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
   return all.length <= lines ? out : all.slice(-lines).join('\n')
+}
+
+
+// A long suite's tail shows how it ended, not which case failed: the lines
+// that name a failure, each with what follows it as far as its message, and
+// then the tail.
+const FAILED_CASE = /^\s*(not ok\b|✖|#\s+Failed test\b|FAIL(ED|URE)?\b|\S.*\bFAIL(ED|URE)?\b|-{3} FAIL\b|Failed\s|\d+\) |.*\berror(\[\w+\])?:|\[\S*error\S*\])/
+
+function failedTail(out: string, lines = 60): string {
+  const all = out.split(/\r?\n/)
+  const named: string[] = []
+  for (let i = 0; i < all.length && named.length < 240; i++) {
+    if (FAILED_CASE.test(all[i])) {
+      named.push(...all.slice(i, i + 16))
+      i += 15
+    }
+  }
+  return (0 === named.length ? '' : named.join('\n') + '\n[...]\n') + tail(out, lines)
 }
 
 
@@ -4917,6 +5215,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     clientGrant('elixir', out)
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
+    refusalBare('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5225,6 +5524,194 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
 
 
 
+// Every port's secrets suite, run as its other lanes run it.
+type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'prepare' | 'command' | 'basic'> & {
+  // Why the exchange cases did not run, where the suite itself skipped them.
+  unrun?: (out: string) => string | null,
+  // A failed build that says this machine lacks what it needs, not a defect.
+  unbuildable?: RegExp,
+}
+
+const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
+  ...SECRETS_SKIP_LANES,
+  {
+    target: 'ts',
+    suite: 'test/feature/secrets/Secrets.test.ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      const src = tsc(sdkroot, 'src')
+      return src.ok ? tsc(sdkroot, 'test') : src
+    },
+    command: () => Fs.existsSync(TSC)
+      ? {
+        bin: process.execPath,
+        args: ['--test', '--test-reporter=tap',
+          Path.join('dist-test', 'feature', 'secrets', 'Secrets.test.js')],
+        env: nestedTestEnv(),
+      }
+      : null,
+  },
+  {
+    target: 'py',
+    suite: 'test/feature/secrets/test_secrets.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/feature/secrets/test_secrets.py', '-q', '-s', '-rs']),
+    unrun: (out) => /SKIPPED.*the default transport needs the requests module/.test(out)
+      ? 'the exchange tests skipped: no requests module here' : null,
+  },
+  {
+    target: 'php',
+    suite: 'test/feature/secrets/SecretsTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/feature/secrets/SecretsTest.php']),
+  },
+  {
+    target: 'java',
+    suite: 'test/feature/secrets/SecretsFeatureTest.java',
+    needs: 'java and maven',
+    command: () => {
+      const mvn = toolchain('mvn')
+      return null == mvn || null == toolchain('java') ? null : {
+        bin: mvn,
+        args: ['-q', '-B', 'test', '-Dtest=SecretsFeatureTest', '-DfailIfNoSpecifiedTests=false'],
+      }
+    },
+  },
+  {
+    target: 'kotlin',
+    suite: 'test/feature/secrets/SecretsTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*SecretsTest*'),
+  },
+  {
+    target: 'scala',
+    suite: 'sdktest/feature/secrets/SecretsTestMain.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SecretsTestMain'] }
+    },
+  },
+  {
+    target: 'lua',
+    suite: 'test/feature/secrets/secrets_feature_test.lua',
+    needs: 'lua 5.4 with busted, the dkjson rock, make and the OpenSSL headers',
+    prepare: (sdkroot) => run(toolchain('make')!, ['build'], sdkroot),
+    unbuildable: /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/,
+    command: () => {
+      const lua = toolchain('lua5.4')
+      return null == lua || null == toolchain('make') || !probeOk(lua, ['-e', 'require "dkjson"'])
+        ? null : busted(['-p', '_test', Path.join('test', 'feature', 'secrets')])
+    },
+  },
+  {
+    target: 'elixir',
+    suite: 'test/feature/secrets/secrets_test.exs',
+    needs: 'elixir + mix',
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'secrets', 'secrets_test.exs')]),
+  },
+  {
+    target: 'clojure',
+    suite: 'test/sdk/test/feature/secrets.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift',
+    suite: 'Tests/DemoSdkTests/feature/secrets/SecretsFeatureTest.swift',
+    needs: 'swift',
+    prepare: (sdkroot) => run(toolchain('swift')!, ['build', '--build-tests', '-j', '2'],
+      sdkroot, undefined, 30 * 60 * 1000),
+    command: () => swiftTest('SecretsFeatureTest'),
+  },
+  {
+    target: 'csharp',
+    suite: 'test/feature/secrets/SecretsFeatureTest.cs',
+    needs: 'dotnet',
+    prepare: (sdkroot) => run(toolchain('dotnet')!, ['build', '--nologo', '-v', 'quiet', 'test'],
+      sdkroot, undefined, 30 * 60 * 1000),
+    command: () => dotnetTest('SecretsFeatureTest', 'detailed'),
+  },
+]
+
+
+// PayConex as its project declares it, the secrets feature on beside the
+// signer. A client of the primary signs, so each suite pins the HTTP Basic
+// alternative, and a token bought on a refusal must be placed as prepareAuth
+// places it for the same options: a Basic pair, not the raw token.
+describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-secrets-signing-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of SECRETS_SUITE_LANES) {
+    test(lane.target + ': the secrets suite runs where the primary signs and HTTP Basic is beside it',
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ON,
+          ['test', 'log', 'secrets', 'hmac'])
+        ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
+          lane.target + ': the gated secrets suite was not generated')
+
+        const cmd = lane.command(sdkroot)
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        if (null != lane.prepare) {
+          const built = lane.prepare(sdkroot)
+          if (built.timedOut) return t.skip(lane.target + ': ' + built.out)
+          if (!built.ok && null != lane.unbuildable && lane.unbuildable.test(built.out)) {
+            return t.skip(lane.target + ': not buildable here:\n' + tail(built.out, 10))
+          }
+          ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
+        }
+
+        const probe = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+        if (probe.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' +
+            tail(probe.out, 3))
+        }
+        if (probe.timedOut) return t.skip(lane.target + ': ' + probe.out)
+        const gap = UNUSABLE.find((re) => re.test(probe.out))
+        if (null != gap && !probe.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+            tail(probe.out))
+        }
+
+        const out = probe.out.replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '')
+        ok(probe.ok, lane.target + ' secrets suite failed where the primary signs:\n' +
+          failureExcerpt(out))
+        const unrun = lane.unrun?.(out)
+        if (null != unrun) return t.skip(lane.target + ': ' + unrun)
+        ok(!out.includes(UNKEYED_REASON),
+          lane.target + ': the secrets suite found no scheme to pin:\n' + tail(out))
+        authOff(lane.target, out, 'option')
+        clientGrant(lane.target, out)
+        refreshExpiry(lane.target, out)
+        exchangeUrl(lane.target, out)
+        refusalBare(lane.target, out)
+        ok(null == lane.basic || lane.basic.test(out),
+          lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
+        removeTree(sdkroot)
+      })
+  }
+})
+
+
 const AUTHNULL_STANDALONE = ['go', 'js', 'elixir']
 
 
@@ -5501,7 +5988,8 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
   // one of these frameworks. Each runner prints how many cases it ran,
   // in the same wording, precisely so this can read it - once per
   // section, so a section that silently skips still fails.
-  for (const name of CORPUS_INERT) {
+  const inert = corpusInert(lane.target)
+  for (const name of inert) {
     ok(inertLine(name).test(ran.out),
       'the ' + lane.target + ' corpus runner did not say that ' +
       'feature.' + name + ' is inert:\n' + tail(ran.out))
@@ -5513,10 +6001,10 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       ' is inert, every case composing ' + lacking.join(', ') + ':\n' + tail(ran.out))
   }
 
-  const inert = (name: string) => CORPUS_INERT.includes(name) || null != CORPUS_CASES_INERT[name]
+  const skipped = (name: string) => inert.includes(name) || null != CORPUS_CASES_INERT[name]
 
   for (const name of Object.keys(CORPUS_FIXTURE.feature)) {
-    if (inert(name)) continue
+    if (skipped(name)) continue
     const counted = ran.out.match(ranLine(name))
     ok(null != counted,
       'the ' + lane.target + ' corpus runner did not report running ' +
@@ -5530,7 +6018,7 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
 
   // Every case runs but the one composing a feature no lane generates.
   for (const [name, section] of Object.entries(CORPUS_FIXTURE.feature)) {
-    if (inert(name)) continue
+    if (skipped(name)) continue
     const cases = section.basic.set
     const counted = ran.out.match(ranLine(name))!
     t.diagnostic(lane.target + ': ' + counted[0])
@@ -5568,7 +6056,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, CORPUS_MODEL, CORPUS_FEATURES)
+          lane.target, sdkroot, corpusModel(lane.target), CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files)
@@ -5582,7 +6070,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       const lane = CORPUS_LANES.find((l) => 'ts' === l.target)!
       const away = Path.join(tmp, 'away')
       const sdkroot = Path.join(away, 'ts')
-      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, CORPUS_MODEL)
+      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, corpusModel('ts'))
 
       writeCorpus(Path.join(away, 'project'))
       return runCorpus(t, lane, sdkroot, files)
@@ -5606,6 +6094,604 @@ describe('the feature corpus runs from a generated SDK', () => {
   })
 
 
+})
+
+
+// The targets whose corpus runner drives the binary section.
+const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
+
+// The binary section runs where the SDK has the feature and a slot: generated
+// from the codec model, with that section alone.
+describe('the binary corpus section runs from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-bincorpus-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    Fs.writeFileSync(Path.join(testdir, 'test.json'),
+      JSON.stringify({ feature: { binary: { basic: { set: BINARY_CASES } } } }, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of BINCORPUS_TARGETS) {
+    test(target + ': the binary corpus section executes against the generated client', async (t) => {
+      const lane = CORPUS_LANES.find((l) => target === l.target)!
+      const sdkroot = Path.join(tmp, target)
+      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
+      ok(null != files[lane.runner], target + ': no corpus runner')
+      const cmd = lane.command()
+      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, target + ': ' + notready)
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      ok(ran.ok, target + ': the binary corpus FAILED:\n' + failedTail(ran.out))
+      const counted = ran.out.match(ranLine('binary'))
+      ok(null != counted, target + ': the runner did not run feature.binary:\n' + tail(ran.out))
+      strictEqual(Number(counted![1]), BINARY_CASES.length, counted![0])
+      strictEqual(Number(counted![2]), BINARY_CASES.length, counted![0])
+    })
+  }
+})
+
+
+// The feature.binary section, as create-sdkgen would compile it. `#SLOT1` is
+// a slot the runner finds on the client and `#MEDIA` the type its read
+// declares; a body is text or a repeat rule.
+const BINARY_HEAD = { 'content-type': '#MEDIA' }
+const BINARY_CASES: any[] = [
+  {
+    name: 'bytes() reads the whole body and records what the server said',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '5', etag: '"v1"',
+      'content-disposition': 'attachment; filename="take.wav"' }, body: 'RIFF!' }],
+    slot: { call: 'bytes' },
+    out: { bytes: 'RIFF!', info: { status: 200, size: 5, etag: '"v1"', name: 'take.wav' },
+      sent: { headers: { 'accept-encoding': 'identity' } } },
+  },
+  {
+    name: 'a range is asked for and its partial answer taken',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 206, headers: { ...BINARY_HEAD, 'content-range': 'bytes 2-4/10',
+      'content-length': '3' }, body: 'abc' }],
+    slot: { call: 'bytes', opts: { range: { start: 2, length: 3 } } },
+    out: { bytes: 'abc', info: { range: { start: 2, end: 4, total: 10 } },
+      sent: { headers: { range: 'bytes=2-4' } } },
+  },
+  {
+    name: 'a range answered whole is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '10' }, body: '0123456789' }],
+    slot: { call: 'bytes', opts: { range: { last: 2 } } },
+    out: { err: 'binary_range_ignored' },
+  },
+  {
+    name: 'a range answered whole is taken with acceptWhole',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '10' }, body: '0123456789' }],
+    slot: { call: 'bytes', opts: { range: { last: 2 }, acceptWhole: true } },
+    out: { bytes: '0123456789' },
+  },
+  {
+    name: 'a partial answer for another range is a failed transfer',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 206, headers: { ...BINARY_HEAD, 'content-range': 'bytes 3-5/10' }, body: 'def' }],
+    slot: { call: 'bytes', opts: { range: { start: 2, length: 3 } } },
+    out: { err: 'binary_truncated' },
+  },
+  {
+    name: 'an undeclared media type is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { 'content-type': 'text/html' }, body: '<html>' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_type_unexpected' },
+  },
+  {
+    name: 'a compressed answer is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-encoding': 'gzip' }, body: 'zz' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_type_unexpected' },
+  },
+  {
+    name: 'fewer bytes than declared is a failed transfer',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '9' }, body: 'short' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_truncated' },
+  },
+  {
+    name: 'past maxBuffer in memory is refused',
+    feature: [{ name: 'binary', active: true }],
+    options: { maxBuffer: 8 },
+    res: [{ status: 200, headers: BINARY_HEAD, body: { repeat: 'x', times: 9 } }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_too_large' },
+  },
+  {
+    name: 'requireDigest refuses a body with no SHA-2 digest, MD5 included',
+    feature: [{ name: 'binary', active: true, requireDigest: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'repr-digest': 'md5=:XUFAKrxLKna5cZ2REBfFkg==:' },
+      body: 'hello' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_digest_required' },
+  },
+  {
+    name: 'read: false refuses a download before any request',
+    feature: [{ name: 'binary', active: true, read: false }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_denied', sent: 0 },
+  },
+  {
+    name: 'a string sent as a slot body is content, never a path',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { 'content-type': 'application/json' }, body: '{"id":"p1"}' }],
+    slot: { call: 'put', source: '/etc/passwd' },
+    out: { sent: { body: '/etc/passwd' } },
+  },
+  {
+    name: 'put() is conditional',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 412, headers: { 'content-type': 'application/json' }, body: '{}' }],
+    slot: { call: 'put', source: 'v2', opts: { ifMatch: '"v1"' } },
+    out: { err: 'status:412', sent: { headers: { 'if-match': '"v1"' } } },
+  },
+  {
+    name: 'write: false refuses an upload before any request',
+    feature: [{ name: 'binary', active: true, write: false }],
+    slot: { call: 'put', source: 'x' },
+    out: { err: 'binary_denied', sent: 0 },
+  },
+]
+
+
+// The shipped hmac suite, in an SDK whose API signs as the vendor's example
+// does and which carries every feature the suite composes. Node's runner
+// passes a skipped test, so every test must run.
+const HMAC_SUITE_FEATURES = [
+  'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
+]
+
+// PayConex as its project declares it: the signing scheme first, HTTP Basic
+// beside it, and the signer on for every client.
+const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
+  'main: kit: feature: hmac: config: options: active: true\n'
+
+// What a suite prints, skipping, where a client of its options would sign
+// and no declared scheme places a key where the primary does.
+const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
+  'placing a credential where its primary does'
+
+// The suite where the API declares the scheme, and again where the project
+// also switches the signer on, which a test that wants a client without the
+// feature must then switch off itself.
+const HMAC_SUITE_MODELS = [
+  { name: '', dir: '', extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' },
+  { name: ', with the signer on by default', dir: '-on', extra: SIGNING_ON },
+]
+
+const HMAC_SUITE_TESTS = 11
+
+type HmacSuiteLane = {
+  target: string,
+  needs: string,
+  // A suite that has gained tests its ports have yet to follow.
+  tests?: number,
+  // A build step, for targets that have one.
+  prepare?: (sdkroot: string) => string | null,
+  command: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  // How many tests passed and how many skipped, from the runner's own tally.
+  tally: (out: string) => { passed: number, skipped: number } | null,
+}
+
+function tapTally(out: string) {
+  const passed = /^# pass (\d+)$/m.exec(out)
+  const skipped = /^# skipped (\d+)$/m.exec(out)
+  return null == passed || null == skipped ? null
+    : { passed: Number(passed[1]), skipped: Number(skipped[1]) }
+}
+
+function nodeSuite(suite: string) {
+  return () => ({ bin: process.execPath, args: ['--test', '--test-reporter=tap', suite],
+    env: nestedTestEnv() })
+}
+
+const HMAC_SUITE_LANES: HmacSuiteLane[] = [
+  {
+    target: 'ts',
+    needs: 'the local typescript (run `npm install`)',
+    tests: 14,
+    prepare: (sdkroot) => {
+      for (const tree of ['src', 'test']) {
+        const built = tsc(sdkroot, tree)
+        if (!built.ok) return 'the generated ' + tree + ' does not compile:\n' + tail(built.out)
+      }
+      return null
+    },
+    command: (sdkroot) => Fs.existsSync(TSC)
+      ? nodeSuite(Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js'))() : null,
+    tally: tapTally,
+  },
+  {
+    target: 'js',
+    needs: 'node',
+    tests: 14,
+    command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
+    tally: tapTally,
+  },
+  {
+    target: 'go',
+    needs: 'go',
+    tests: 14,
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null
+        : { bin: go, args: ['test', './test/feature/hmac/', '-v', '-count=1'] }
+    },
+    tally: (out) => ({
+      passed: (out.match(/^--- PASS: TestHmac/mg) || []).length,
+      skipped: (out.match(/^--- SKIP: /mg) || []).length,
+    }),
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    tests: 14,
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q'],
+        env: pythonEnv() }
+    },
+    tally: (out) => {
+      const line = /^(\d+) passed(?:, (\d+) skipped)? in /m.exec(out)
+      return null == line ? null : { passed: Number(line[1]), skipped: Number(line[2] || 0) }
+    },
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    tests: 14,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: ['-Ilib', '-Itest',
+        Path.join('test', 'feature', 'hmac', 'hmac_feature_test.rb')], env: rubyEnv() }
+    },
+    tally: (out) => {
+      const line = /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, (\d+) skips$/m.exec(out)
+      return null == line ? null
+        : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
+    tests: 14,
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
+    tally: (out) => {
+      const ok = /^OK \((\d+) tests?, /m.exec(out)
+      const some = /^Tests: (\d+), Assertions: \d+(?:, [^\n]*?)?(?:, Skipped: (\d+))?\.$/m.exec(out)
+      return null != ok ? { passed: Number(ok[1]), skipped: 0 }
+        : null == some ? null
+        : { passed: Number(some[1]) - Number(some[2] || 0), skipped: Number(some[2] || 0) }
+    },
+  },
+  {
+    target: 'perl',
+    needs: 'perl with Test::More',
+    tests: 14,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
+        : { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'hmac', 'hmac.t')] }
+    },
+    tally: (out) => !/^1\.\.\d+$/m.test(out) ? null : {
+      passed: (out.match(/^ok \d+ - /mg) || []).length,
+      skipped: (out.match(/^ok \d+ # skip/mg) || []).length,
+    },
+  },
+  {
+    target: 'java',
+    needs: 'java and maven',
+    tests: 14,
+    command: () => maven(['-Dtest=HmacFeatureTest']),
+    tally: (out) => {
+      const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
+        .exec(out)
+      return null == line ? null
+        : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
+    },
+  },
+]
+
+// A suite that prints its own count of cases, and of checks failed.
+// A suite with no run-time skip prints one, so a SKIP line fails the count,
+// except the one the c suite prints on Windows, where its local server's
+// POSIX sockets do not exist: that case is the platform's to skip.
+const PLATFORM_SKIP = /^SKIP hmac: this platform has no POSIX sockets for a local server$/mg
+
+function platformSkips(out: string): number {
+  return 'win32' === process.platform ? (out.match(PLATFORM_SKIP) ?? []).length : 0
+}
+
+function printedSkip(out: string): boolean {
+  return (out.match(/^SKIP hmac:.*$/mg) ?? []).length > platformSkips(out)
+}
+
+function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number | null {
+  const ran = out.match(/^hmac: ran (\d+) case\(s\)$/m)
+  return null == ran || printedSkip(out) || !clean.test(out) ? null : Number(ran[1])
+}
+
+describe('the shipped hmac suite runs against a generated SDK', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmac-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_SUITE_LANES) {
+    for (const model of HMAC_SUITE_MODELS) {
+      test(lane.target + ': every test of the hmac suite runs and passes' + model.name, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + model.dir)
+        const command = lane.command(sdkroot)
+        if (null == command) return t.skip('needs ' + lane.needs)
+        await generateTo(lane.target, sdkroot, model.extra, HMAC_SUITE_FEATURES)
+        if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
+        const failed = lane.prepare?.(sdkroot)
+        ok(null == failed, lane.target + ': ' + failed)
+        const ran = run(command.bin, command.args, sdkroot, command.env)
+        ok(ran.ok, lane.target + ': the hmac suite failed' + model.name + ':\n' +
+          failureExcerpt(ran.out))
+        const counted = lane.tally(ran.out)
+        const tests = lane.tests ?? HMAC_SUITE_TESTS
+        t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
+        ok(null != counted && tests === counted.passed && 0 === counted.skipped,
+          lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
+          tail(ran.out))
+      })
+    }
+  }
+})
+
+
+// The same suite in each port that has no node runner: built and run by the
+// target's own toolchain, every test counted, none skipped.
+const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
+  {
+    target: 'kotlin',
+    runner: 'test/feature/hmac/HmacTest.kt',
+    tests: 14,
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*.HmacTest'),
+    passed: (out) => counted(out,
+      /<testsuite name="[^"]*\.HmacTest" tests="(\d+)" skipped="0" failures="0" errors="0"/),
+    report: (sdkroot) => junitReport(sdkroot, 'HmacTest'),
+  },
+  {
+    target: 'csharp',
+    runner: 'test/feature/hmac/HmacFeatureTest.cs',
+    tests: 14,
+    needs: 'dotnet',
+    prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter', 'FullyQualifiedName~.HmacFeatureTest.',
+          'test'],
+      }
+    },
+    // xunit 2 has no runtime skip: a skipped test passes, having printed why.
+    passed: (out) => /^\s*SKIP \w+: /m.test(out) ? null
+      : counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
+  },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/hmac/HmacTestMain.scala',
+    tests: 14,
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'HmacTestMain'] }
+    },
+    passed: (out) => counted(out, /^hmac: passed (\d+) of \1, skipped 0, failed 0$/m),
+  },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/hmac.clj',
+    tests: 14,
+    needs: 'the clojure CLI (`clojure`)',
+    // The runner has no entry point for one suite, so it runs the SDK's own
+    // suites and counts this one's checks.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    passed: (out) => /^SDK: PASS \d+ {2}FAIL 0$/m.test(out) && !/^SKIP hmac: /m.test(out)
+      ? counted(out, /^feature\.hmac: ran (\d+) check\(s\)$/m) : null,
+  },
+  {
+    target: 'elixir',
+    runner: 'test/feature/hmac/hmac_test.exs',
+    needs: 'elixir + mix',
+    tests: 14,
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
+    // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
+    passed: (out) => {
+      const m = out.match(/^(?:(\d+) tests?, 0 failures|Result: (\d+) passed)\b(.*)$/m)
+      return null == m || /skipped|excluded|invalid|failed/.test(m[3]) || /^SKIP hmac: /m.test(out)
+        ? null : Number(m[1] ?? m[2])
+    },
+  },
+  {
+    target: 'zig',
+    runner: 'test/feature/hmac/hmac_test.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    tests: 13,
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-hmac', '--summary', 'all'] }
+        : null
+    },
+    // Either spelling of zig's tally, with nothing skipped, failed or crashed.
+    passed: (out) => {
+      const m = out.match(/(\d+)\/(\d+) tests passed((?: \([^)]*\))?(?:; \d+ skipped)?)/)
+      return null == m || m[1] !== m[2] || /skipped|failed|crashed|timed out/.test(m[3]) ||
+        /^ {2}SKIP hmac: /m.test(out) ? null : Number(m[1])
+    },
+  },
+  {
+    target: 'rust',
+    runner: 'tests/feature/hmac/main.rs',
+    needs: 'cargo',
+    tests: 14,
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'hmac_feature', '--', '--nocapture'] }
+    },
+    passed: (out) => {
+      const res = out.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored/)
+      return null == res || printedSkip(out) ? null : Number(res[1])
+    },
+  },
+  {
+    target: 'c',
+    runner: 'tests/feature/hmac/hmac_test.c',
+    needs: 'make and a C compiler',
+    tests: 14,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == secretsCC() ? null
+      : { bin: Path.join('tests', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: ranCases,
+  },
+  {
+    target: 'cpp',
+    runner: 'test/feature/hmac/hmac_test.cpp',
+    needs: 'make and a C++ compiler',
+    tests: 13,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: (out) => ranCases(out, /^hmac: \d+ tests, \d+ checks, 0 failures$/m),
+  },
+  {
+    target: 'ocaml',
+    runner: 'test/feature/hmac/t_hmac.ml',
+    needs: 'make and ocamlc',
+    tests: 13,
+    command: () => {
+      const make = toolchain('make')
+      return null == make || null == toolchain('ocamlc') ? null
+        : { bin: make, args: ['OCAMLC=' + toolchain('ocamlc'), 'test-sdk'] }
+    },
+    passed: (out) => ranCases(out, /^SDK PASS \d+ {2}FAIL 0$/m),
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/hmac/hmac_feature_test.lua',
+    needs: 'lua5.4 with busted, dkjson and luasocket',
+    tests: 14,
+    command: () => {
+      const lua = toolchain('lua5.4')
+      const busted = toolchain('busted')
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"; require "socket"']) ? null
+        : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
+    },
+    passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift',
+    runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
+    needs: 'swift',
+    tests: 14,
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : { bin: swift, args: ['test', '-j', '2', '--filter', 'HmacFeatureTest'] }
+    },
+    passed: (out) => {
+      const res = [...out.matchAll(/Executed (\d+) tests?, with (.*)$/gm)].pop()
+      return null == res || /skipped/.test(res[2]) || !/^0 failures/.test(res[2])
+        ? null : Number(res[1])
+    },
+  },
+]
+
+describe('the shipped hmac suite runs in each port', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmacport-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_PORT_LANES) {
+    for (const model of HMAC_SUITE_MODELS) {
+      test(lane.target + ': every test of the hmac suite runs and passes' + model.name, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + model.dir)
+        const files = await generateTo(lane.target, sdkroot, model.extra, HMAC_SUITE_FEATURES)
+        ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
+          'expected ' + lane.runner)
+
+        const cmd = lane.command(files[lane.runner])
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        if (null != gap && !ran.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+            tail(ran.out))
+        }
+
+        ok(ran.ok, lane.target + ': the hmac suite failed' + model.name + ':\n' +
+          failureExcerpt(ran.out))
+        const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+          (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+        const tests = lane.tests ?? HMAC_SUITE_TESTS
+        strictEqual(lane.passed(seen), tests,
+          lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+        const skipped = platformSkips(seen)
+        t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
+          (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
+      })
+    }
+  }
 })
 
 
@@ -5637,6 +6723,18 @@ describe('py: the default transport through a CONNECT proxy', () => {
 })
 
 
+// A client with the vendor example's credentials; and one at its host, signing
+// at its time with its nonce.
+const HMAC_KEYED = {
+  apikey: PAYCONEX_GET.apikey, secret: PAYCONEX_GET.secret, auth: { scheme: '#HMAC' },
+}
+
+const HMAC_VENDOR = {
+  ...HMAC_KEYED, base: PAYCONEX_GET.base, prefix: '', suffix: '',
+  system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
+}
+
+
 // A corpus in the shape create-sdkgen compiles: one section per shipped
 // feature whose behaviour is observable from its activity record. `#OP1` is
 // substituted by the runner with an operation found on the generated client.
@@ -5644,6 +6742,8 @@ describe('py: the default transport through a CONNECT proxy', () => {
 // the section and fails on the missing ran line.
 const CORPUS_FIXTURE: { feature: Record<string, any> } = {
   feature: {
+    // Not generated by the lane (see CORPUS_INERT); the binary corpus lane runs it.
+    binary: { basic: { set: BINARY_CASES } },
     // Not generated by the lane (see CORPUS_INERT): pins the inert line. Its
     // name is not ASCII, so every runner must read the corpus as UTF-8.
     audit: {
@@ -6301,6 +7401,78 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
         ],
       },
     },
+    // `#HMAC` is the scheme that signs, and a case carrying `format` runs only
+    // where that scheme signs with exactly it.
+    hmac: {
+      basic: {
+        set: [
+          {
+            name: 'nothing is signed where the client chose no scheme',
+            feature: [{ name: 'hmac', active: true }],
+            options: { auth: null },
+            op: [{ op: '#OP1' }],
+            out: { signed: 0, refused: 0 },
+          },
+          {
+            name: 'a test client without its credentials is sent unsigned',
+            feature: [{ name: 'hmac', active: true }],
+            options: { auth: { scheme: '#HMAC' } },
+            op: [{ op: '#OP1' }],
+            out: { signed: 0, refused: 0 },
+          },
+          {
+            name: 'a GET is signed as the vendor example is',
+            feature: [{ name: 'hmac', active: true }],
+            format: PAYCONEX_FORMAT,
+            options: HMAC_VENDOR,
+            op: [{ direct: { method: 'GET', path: PAYCONEX_GET.path } }],
+            sent: [{ path: PAYCONEX_GET.path, headers: { authorization: PAYCONEX_GET.header } }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'a POST is signed over the hash of the body as sent',
+            feature: [{ name: 'hmac', active: true }],
+            format: PAYCONEX_FORMAT,
+            options: HMAC_VENDOR,
+            op: [{ direct: { method: 'POST', path: PAYCONEX_GET.path, body: PAYCONEX_POST.body } }],
+            sent: [{
+              path: PAYCONEX_GET.path, body: PAYCONEX_POST.body,
+              headers: { authorization: PAYCONEX_POST.header },
+            }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'each attempt is signed inside the retry that wraps it',
+            feature: [{ name: 'hmac', active: true }, { name: 'retry', active: true, minDelay: 1, maxDelay: 1 }],
+            options: HMAC_KEYED,
+            res: [{ status: 503 }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { signed: 2, refused: 0 },
+          },
+          {
+            name: 'activated after retry, the signer still signs each attempt',
+            feature: [{ name: 'retry', active: true, minDelay: 1, maxDelay: 1 }, { name: 'hmac', active: true }],
+            options: HMAC_KEYED,
+            res: [{ status: 503 }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { signed: 2, refused: 0 },
+          },
+          {
+            name: 'a response the cache serves is never signed',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }, { name: 'hmac', active: true }],
+            options: HMAC_KEYED,
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'a live client of a signing scheme is refused without the feature',
+            feature: [{ name: 'hmac', active: false }],
+            options: { ...HMAC_KEYED, test: { active: false } },
+            refused: 'signs every request',
+          },
+        ],
+      },
+    },
   },
 }
 
@@ -6599,38 +7771,54 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
 // credential, so its corpus step must skip the section and say why.
 const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig', 'elixir', 'ocaml']
 
+// The one model whose project requires the credential, where a client built
+// without it is refused; in every other one it is created without it.
+const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
+
+// A client of the primary signs rather than placing a key, so only the corpus
+// step runs, on the alternative its runner pins.
+const CREDNAME_SIGNING = 'a signing primary with an HTTP Basic alternative, the signer on'
+
+// `names` is what the keyless client's error names after a 401: the options
+// that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
-  name: string, extra: string, lanes?: string[], public?: boolean,
+  name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
+  features?: string[], signs?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
 `,
+    names: 'apikey',
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
 `,
+    names: 'apikey and secret',
   },
   {
     name: 'a credential carried as a cookie',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }
 `,
+    names: 'no option',
   },
   {
     name: 'a credential carried in the query',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }
 `,
+    names: 'apikey',
   },
   {
     name: 'a query credential whose name keeps its case',
     extra: `
 main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
 `,
+    names: 'apikey',
     lanes: CREDNAME_STRICT,
   },
   {
@@ -6638,6 +7826,7 @@ main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
     extra: `
 main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
 `,
+    names: 'apikey',
     lanes: CREDNAME_STRICT,
   },
   {
@@ -6645,9 +7834,54 @@ main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
     extra: `
 main: kit: config: auth: { active: false }
 `,
+    names: 'no option',
     public: true,
   },
+  {
+    name: CREDNAME_REQUIRED,
+    extra: `
+main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
+`,
+    names: 'apikey and secret',
+    required: true,
+  },
+  {
+    name: CREDNAME_SIGNING,
+    extra: SIGNING_ON,
+    names: 'apikey and secret',
+    features: ['test', 'log', 'hmac'],
+    signs: true,
+  },
 ]
+
+// What each SDK's keyless construction test prints once it has passed: the
+// one request a client built with no credential sent, carrying none; or,
+// where the project requires the credential, the options it was refused
+// without. A test that skipped prints neither.
+const KEYLESS_SENT = /keyless: sent 1 request, no credential/
+const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
+
+// What the same test prints once a 401 has answered it: the options the keyless
+// client's error names, and with all but the first set, that only the first is;
+// that auth switched off says so; the keyed client's error, unchanged; and how
+// often its own header under the scheme's name went out, read bare, or was
+// removed. A header scheme must count two.
+function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
+  const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
+  const [first, ...rest] = model.names.split(' and ')
+  return [
+    ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
+    ...(model.required || 0 === rest.length ? [] :
+      [new RegExp('keyless: 401 with ' + rest.join(' and ') + ' set names ' + first + '\\r?$', 'm')]),
+    ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
+    /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
+    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
+      (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
+  ]
+}
+
+// The models a lane with no prepareAuth step runs its keyless test under.
+const KEYLESS_MODELS = [CREDNAME_MODELS[0].name, CREDNAME_REQUIRED]
 
 
 // The prepareAuth corpus section, in the shape create-sdkgen compiles. The
@@ -6703,6 +7937,11 @@ type CredNameStep = {
   // For a public API, what the step prints in place of `ran`: the corpus
   // step skips the section and says why. Null where the step cannot run.
   public?: RegExp | null,
+  // The keyless construction test, whose line `ran` is not: KEYLESS_SENT,
+  // or KEYLESS_REFUSED under the model whose project requires the credential.
+  keyless?: boolean,
+  // Builds what a later step runs, so it runs before the keyless test alone.
+  builds?: boolean,
 }
 
 type CredNameLane = {
@@ -6710,6 +7949,8 @@ type CredNameLane = {
   needs: string,
   prepare?: (sdkroot: string) => string | null,
   steps: CredNameStep[],
+  // The models the lane runs, where not every one.
+  only?: string[],
 }
 
 
@@ -6754,6 +7995,18 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^\s*ok \d+ - auth-basic/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => Fs.existsSync(TSC)
+          ? {
+            bin: process.execPath,
+            args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'construction.test.js')],
+            env: nestedTestEnv(),
+          }
+          : null,
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6784,6 +8037,16 @@ const CREDNAME_LANES: CredNameLane[] = [
         }),
         ran: /^\s*ok \d+ - auth-basic/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => ({
+          bin: process.execPath,
+          args: ['--test', '--test-reporter=tap', Path.join('test', 'construction.test.js')],
+          env: nestedTestEnv(),
+        }),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -6816,6 +8079,15 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic/,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
+      {
+        name: 'the construction suite, keyless test and refusals',
+        keyless: true,
+        cmd: () => {
+          const go = toolchain('go')
+          return null == go ? null : { bin: go, args: ['test', './test/', '-run', 'TestConstruction', '-v'] }
+        },
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6834,6 +8106,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /1 passed/,
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => pytest(['test/test_construction.py', '-q', '-s']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6851,6 +8129,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => minitest(['test/primary_utility_test.rb', '-v', '-n', 'test_prepare_auth_basic']),
         ran: /1 runs, \d+ assertions, 0 failures, 0 errors/,
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => minitest(['test/construction_test.rb', '-v']),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -6872,6 +8156,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         // differently, so the summary is what is read.
         public: /Tests: 1, Assertions: \d+, Skipped: 1\./,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => phpunit(['test/ConstructionTest.php']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6891,6 +8181,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => busted(['--filter', 'prepareAuth', 'test/primary_utility_test.lua']),
         ran: /1 success \/ 0 failures \/ 0 errors/,
         public: /^(?=[\s\S]*0 successes \/ 0 failures \/ 0 errors \/ 1 pending)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => busted(['test/construction_test.lua']),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -6921,6 +8217,15 @@ const CREDNAME_LANES: CredNameLane[] = [
         public: /^ok \d+ # skip this SDK's config declares no auth, so it places no credential$/m,
         byline: true,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const perl = toolchain('perl')
+          return null == perl ? null : { bin: perl, args: ['-Ilib', 't/construction.t'] }
+        },
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6940,6 +8245,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /test result: ok\. 1 passed; 0 failed/,
         public: /^SKIP prepareAuth: this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => cargoTest(['--test', 'construction_test', '--', '--nocapture']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6951,12 +8262,14 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the suites build',
+        builds: true,
         cmd: () => {
           const make = toolchain('make')
           const cc = cCompiler()
           return null == make || null == cc ? null : {
             bin: make,
-            args: ['CC=' + cc, 'tests/pipeline_test.out', 'tests/primary_corpus_test.out'],
+            args: ['CC=' + cc, 'tests/pipeline_test.out', 'tests/primary_corpus_test.out',
+              'tests/construction_test.out'],
           }
         },
         ran: /primary_corpus_test\.out/,
@@ -6975,6 +8288,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\(s\) FAILED$/m,
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'tests', 'construction_test.out'), args: [] }),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -6983,12 +8302,14 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the suites build',
+        builds: true,
         cmd: () => {
           const make = toolchain('make')
           const cxx = cxxCompiler()
           return null == make || null == cxx ? null : {
             bin: make,
-            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out'],
+            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out',
+              'test/construction_test.out'],
           }
         },
         ran: /primary_utility_test\.out/,
@@ -7006,6 +8327,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         }),
         ran: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'test', 'construction_test.out'), args: [] }),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7035,6 +8362,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^\s*Total tests: 1\s*\n\s*Passed: 1\s*$/m,
         public: /SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => dotnetTest('ConstructionTest', 'detailed'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7054,6 +8387,13 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => junitReport(sdkroot, 'PrimaryUtilityTest'),
         ran: /<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"/,
         public: /^(?=[\s\S]*<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")(?=[\s\S]*config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => gradleTest('*ConstructionTest*'),
+        report: (sdkroot) => junitReport(sdkroot, 'ConstructionTest'),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7080,6 +8420,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /Executed 1 test, with 0 failures/,
         public: /^(?=[\s\S]*Executed 1 test, with 1 test skipped and 0 failures)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => swiftTest('ConstructionTest'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7098,6 +8444,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /primary prepareAuth: [1-9]\d* case/,
         public: /SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => zigTest('construction keyless'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7115,6 +8467,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => mixTest([Path.join('test', 'primary_utility_test.exs'), '--only', 'prepare_auth']),
         ran: /^PRIMARY prepareAuth: CASES [1-9]\d* /m,
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => mixTest([Path.join('test', 'construction_test.exs')]),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7136,6 +8494,13 @@ const CREDNAME_LANES: CredNameLane[] = [
         // no case but the one a public API skips.
         public: null,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        // Linked into the sdk suite, which this reruns, built.
+        cmd: () => ocamlMake('test-sdk'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7154,6 +8519,46 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
         ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => maven(['-Dtest=ConstructionTest']),
+        report: (sdkroot) => surefireReport(sdkroot, 'ConstructionTest'),
+        ran: KEYLESS_SENT,
+      },
+    ],
+  },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    only: KEYLESS_MODELS,
+    steps: [
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const scalacli = toolchain('scala-cli')
+          return null == scalacli ? null
+            : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConstructionTestMain'] }
+        },
+        ran: KEYLESS_SENT,
+      },
+    ],
+  },
+  {
+    target: 'clojure',
+    needs: 'the clojure CLI (`clojure`)',
+    only: KEYLESS_MODELS,
+    steps: [
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const clj = toolchain('clojure')
+          return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+        },
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7321,7 +8726,10 @@ describe('generated auth tests discover the credential name', () => {
     const strict = CREDNAME_STRICT.includes(lane.target)
     for (const model of CREDNAME_MODELS) {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
-      const steps = lane.steps.filter((step) => !(model.public && null === step.public))
+      if (null != lane.only && !lane.only.includes(model.name)) continue
+      const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
+        !(model.signs && !step.corpus && !step.builds))
+      if (model.signs && !steps.some((step) => step.corpus)) continue
 
     test(lane.target + ': ' + model.name,
       async (t) => {
@@ -7329,7 +8737,7 @@ describe('generated auth tests discover the credential name', () => {
           JSON.stringify(strict ? credNameCorpusKeeping() : CREDNAME_CORPUS, null, 2))
         const sdkroot = Path.join(tmp, lane.target)
         removeTree(sdkroot)
-        await generateTo(lane.target, sdkroot, model.extra)
+        await generateTo(lane.target, sdkroot, model.extra, model.features)
 
         const cmds = steps.map((step) => step.cmd(sdkroot))
         if (cmds.some((cmd) => null == cmd)) {
@@ -7359,11 +8767,27 @@ describe('generated auth tests discover the credential name', () => {
           }
 
           ok(true === step.byline || ran.ok,
-            lane.target + ': ' + step.name + ' FAILED for ' + model.name +
-            ' - the generated test names the credential instead of reading ' +
-            'where prepareAuth put it:\n' + tail(ran.out))
+            lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
+              ? ' - a client built without its credential was refused, or sent one,' +
+                ' or a construction case failed:\n'
+              : model.signs
+                ? ' - the case ran on the signing scheme, which places no key, instead of' +
+                  ' one that does:\n'
+                : ' - the generated test names the credential instead of reading ' +
+                  'where prepareAuth put it:\n') + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.keyless) {
+            const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+            ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
+              (model.required ? 'refusing' : 'sending no credential for') +
+              ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+            for (const said of keyless401({ ...model, header: /\bin: 'header'/.test(model.extra) })) {
+              ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
+                '401 to it says (' + said.source + '):\n' + tail(ran.out))
+            }
+            continue
+          }
           if (model.public && null != step.public) {
             ok(step.public.test(seen),
               lane.target + ': ' + step.name + ' did not report what a public API ' +
@@ -7375,11 +8799,154 @@ describe('generated auth tests discover the credential name', () => {
             'prepareAuth case (' + step.ran.source + ') - it matched nothing ' +
             'and skipped, which every one of these frameworks exits zero ' +
             'for:\n' + tail(ran.out))
+          ok(!seen.includes(UNKEYED_REASON), lane.target + ': ' + step.name +
+            ' found no scheme to pin for ' + model.name + ':\n' + tail(ran.out))
         }
       })
     }
   }
 
+})
+
+
+// The keyless construction test again, on SDKs generated from the real
+// definitions in test/fixture/authshape/ as apidef models them, so each
+// target builds what an API's own operations make of it. The definition
+// whose every operation needs its credential runs once more in a project
+// that requires it, which refuses the client naming only that credential.
+const AUTHSHAPE_UNITS = [
+  ...AUTH_SHAPES.map((shape) => ({ shape, required: false })),
+  ...AUTH_SHAPES.filter((shape) => shape.file.startsWith('all-required.'))
+    .map((shape) => ({ shape, required: true })),
+]
+
+describe('SDKs generated from real definitions, built without their credential', () => {
+
+  let tmp = ''
+  const sources = new Map<string, Promise<string>>()
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-authshape-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // One apidef run per definition, whichever units of it this process runs.
+  function source(shape: { file: string, slug: string }): Promise<string> {
+    if (!sources.has(shape.file)) {
+      sources.set(shape.file, apiSource(Path.join(tmp, 'def', shape.slug), shape))
+    }
+    return sources.get(shape.file)!
+  }
+
+  for (const lane of CREDNAME_LANES) {
+    const steps = lane.steps.filter((step) => step.keyless || step.builds)
+    for (const { shape, required } of AUTHSHAPE_UNITS) {
+      const line = required
+        ? new RegExp('keyless: refused without ' + shape.needs.join(', ') + '(?![\\w,])')
+        : KEYLESS_SENT
+
+    test(lane.target + ': the ' + shape.slug + ' definition' +
+      (required ? ', in a project that requires its credential' : ''),
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        removeTree(sdkroot)
+        await generateTo(lane.target, sdkroot, required ? AUTH_REQUIRED : undefined, undefined,
+          { api: await source(shape) })
+
+        const cmds = steps.map((step) => step.cmd(sdkroot))
+        if (cmds.some((cmd) => null == cmd)) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        if (null != notready) {
+          return t.skip(lane.target + ': ' + notready)
+        }
+
+        for (let at = 0; at < steps.length; at++) {
+          const step = steps[at]
+          const cmd = cmds[at]!
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' +
+              tail(ran.out, 3))
+          }
+
+          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          if (null != gap && !ran.ok) {
+            return t.skip(lane.target + ': toolchain present but not usable (' +
+              gap.source + '):\n' + tail(ran.out))
+          }
+
+          ok(true === step.byline || ran.ok,
+            lane.target + ': ' + step.name + ' FAILED for the ' + shape.file + ' definition:\n' +
+            tail(ran.out))
+
+          const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          const want = step.keyless ? line : step.ran
+          ok(want.test(seen), lane.target + ': ' + step.name + ' did not print ' + want.source +
+            ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
+          const said = step.keyless ? keyless401({
+            names: 0 === shape.needs.length ? 'no option' : shape.needs.join(' and '), required,
+            header: null != shape.absent.header && 0 < shape.needs.length,
+          }) : []
+          for (const hint of said) {
+            ok(hint.test(seen), lane.target + ': ' + step.name + ' did not report what a 401 to it says (' +
+              hint.source + ') for the ' + shape.file + ' definition:\n' + tail(ran.out))
+          }
+        }
+      })
+    }
+  }
+
+})
+
+
+// py-data's data() builds its client the way the SDK's keyless construction
+// test does, through the same stub: created and sending no credential, or,
+// where the project requires the credential, refused by the SDK. Each of the
+// SDK's exemptions builds it in either project, so the SDK carries the
+// features they need.
+const DATA_EXEMPT = [
+  /keyless: auth=None, sent 1 request, no credential/,
+  /keyless: test mode, built the client/,
+  /keyless: secrets, sent 1 request with the credential it held/,
+]
+
+describe('data() without a credential, as the SDK it wraps', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
+  after(() => { if ('' !== tmp) removeTree(tmp) })
+
+  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name))) {
+    test('py-data: data() without a credential, ' + model.name, async (t) => {
+      const cmd = pytest(['test/test_keyless.py', '-q', '-s'])
+      if (null == cmd) return t.skip('no python with pytest here')
+      if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
+
+      const root = Path.join(tmp, model.required ? 'required' : 'open')
+      removeTree(root)
+      await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
+      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
+      ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
+      const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+      for (const said of ran.out.match(/keyless: [^\n]*/g) ?? ['no keyless line']) {
+        t.diagnostic('py-data: ' + said)
+      }
+      ok(line.test(ran.out), 'py-data: data() did not report ' +
+        (model.required ? 'refusing' : 'sending no credential for') +
+        ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      for (const exempt of DATA_EXEMPT) {
+        ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
+      }
+    })
+  }
 })
 
 
@@ -7399,6 +8966,19 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
+
+// The fourth: a capability URL, the Location of a redirect to another origin.
+// A sweep whose transport cannot run where it is follows no redirect and
+// says so.
+const CLEAN_CAPABILITY_LINE =
+  /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
+
+// The targets whose sweep carries the capability canary.
+const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+// The targets whose transport is a library a machine may lack: only their
+// sweep may say that it had no redirect to follow.
+const CAPABILITY_NO_TRANSPORT = ['lua']
 
 // An operation that sends a raw body the model marks binary, which no
 // fixture entity has and the content sweep needs: an action point, as
@@ -7461,7 +9041,10 @@ main: kit: flow: BasicScanFlow: {
 
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
-const CLEAN_MODELS: { name: string, server: string, extra: string, features?: string[] }[] = [
+const CLEAN_MODELS: {
+  name: string, server: string, extra: string, features?: string[],
+  mixed?: boolean, only?: (target: string) => boolean,
+}[] = [
   {
     name: 'header',
     server: 'no server variable',
@@ -7477,6 +9060,8 @@ main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'api_key
 main: kit: info: servers: [{ url: 'https://api.example.test/bot{token}', variables: { token: { default: '' } } }]
 `,
   },
+  // This one also holds entities of every other shape and ships the binary
+  // feature, for the targets whose sweep takes any shape.
   {
     name: 'basic',
     server: 'server variable with no declaration',
@@ -7484,6 +9069,7 @@ main: kit: info: servers: [{ url: 'https://api.example.test/bot{token}', variabl
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 main: kit: info: servers: [{ url: 'http://{{base_url}}' }]
 `,
+    mixed: true,
   },
   // No feature that records traffic: each sweep's clean-off controls must
   // then see a body and a response through the SDK's own surfaces.
@@ -7494,6 +9080,14 @@ main: kit: info: servers: [{ url: 'http://{{base_url}}' }]
 main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }
 `,
     features: ['test'],
+  },
+  // A primary scheme that signs places no credential in the request.
+  {
+    name: 'hmac',
+    server: 'a server for each scheme',
+    extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: signs,
   },
 ]
 
@@ -7861,6 +9455,83 @@ const CLEAN_LANES: CleanLane[] = [
 ]
 
 
+// One sweep: the SDK generated from `model`, its shipped sweep run, and each
+// line it prints required.
+async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: string,
+  features: string[], label: string): Promise<string | undefined> {
+  const files = await generateTo(lane.target, sdkroot, model, features)
+
+  ok(null != files[lane.runner],
+    'the sweep was not generated into the SDK: expected ' + lane.runner +
+    ' among ' + Object.keys(files).length + ' files')
+
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+  ok(null == notready, lane.target + ': ' + notready)
+
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+
+  if (ran.unlaunchable) {
+    return t.skip(lane.target + ': the toolchain could not be started here: ' +
+      tail(ran.out, 3))
+  }
+
+  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  if (null != gap && !ran.ok) {
+    return t.skip(lane.target + ': toolchain present but not usable (' +
+      gap.source + '):\n' + tail(ran.out))
+  }
+
+  ok(ran.ok, 'the canary sweep FAILED against the generated ' + lane.target +
+    ' SDK (' + label + '):\n' + tail(ran.out, 60))
+
+  const swept = ran.out.match(CLEAN_LINE)
+  ok(null != swept, 'the ' + lane.target + ' sweep did not report what it swept:\n' +
+    tail(ran.out))
+  ok(0 < Number(swept![1]), 'the ' + lane.target + ' sweep swept nothing')
+  strictEqual(Number(swept![2]), 0, 'the ' + lane.target + ' sweep found leaks')
+
+  const content = ran.out.match(CLEAN_CONTENT_LINE)
+  ok(null != content, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a body of bytes:\n' + tail(ran.out))
+  ok(0 < Number(content![1]), 'the ' + lane.target + ' sweep sent no body of bytes')
+  strictEqual(Number(content![2]), 0,
+    'the ' + lane.target + ' sweep found a body of bytes that left the SDK')
+
+  const answered = ran.out.match(CLEAN_RESPONSE_LINE)
+  ok(null != answered, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a response of bytes:\n' + tail(ran.out))
+  ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
+  strictEqual(Number(answered![2]), 0,
+    'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
+
+  if (CAPABILITY_TARGETS.includes(lane.target)) {
+    const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
+    ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a capability URL:\n' + tail(ran.out))
+    if (null != capability![3]) {
+      ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
+        'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
+      strictEqual(Number(capability![1]), 0)
+    }
+    else {
+      ok(0 < Number(capability![1]),
+        'the ' + lane.target + ' sweep followed no redirect to another origin')
+    }
+    strictEqual(Number(capability![2]), 0,
+      'the ' + lane.target + ' sweep found a capability URL that left the SDK')
+  }
+
+  const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
+  strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+  return ran.out
+}
+
+
 describe('the canary sweep runs from a generated SDK', () => {
 
   let tmp = ''
@@ -7874,65 +9545,16 @@ describe('the canary sweep runs from a generated SDK', () => {
   })
 
   for (const lane of CLEAN_LANES) {
-    for (const auth of CLEAN_MODELS) {
+    for (const auth of CLEAN_MODELS.filter((m) => null == m.only || m.only(lane.target))) {
       test(lane.target + ': no credential leaves the SDK (' + auth.name + ' auth, ' +
         auth.server + ')',
         async (t) => {
           const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
             (null == auth.features ? '' : '-bare'))
-          const files = await generateTo(lane.target, sdkroot, auth.extra + CLEAN_BINARY,
-            auth.features ?? CLEAN_FEATURES)
-
-          ok(null != files[lane.runner],
-            'the sweep was not generated into the SDK: expected ' + lane.runner +
-            ' among ' + Object.keys(files).length + ' files')
-
-          const cmd = lane.command()
-          if (null == cmd) {
-            return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-          }
-
-          const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-          ok(null == notready, lane.target + ': ' + notready)
-
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-
-          if (ran.unlaunchable) {
-            return t.skip(lane.target + ': the toolchain could not be started here: ' +
-              tail(ran.out, 3))
-          }
-
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
-          if (null != gap && !ran.ok) {
-            return t.skip(lane.target + ': toolchain present but not usable (' +
-              gap.source + '):\n' + tail(ran.out))
-          }
-
-          ok(ran.ok, 'the canary sweep FAILED against the generated ' + lane.target +
-            ' SDK (' + auth.name + ' auth):\n' + tail(ran.out, 60))
-
-          const swept = ran.out.match(CLEAN_LINE)
-          ok(null != swept, 'the ' + lane.target + ' sweep did not report what it swept:\n' +
-            tail(ran.out))
-          ok(0 < Number(swept![1]), 'the ' + lane.target + ' sweep swept nothing')
-          strictEqual(Number(swept![2]), 0, 'the ' + lane.target + ' sweep found leaks')
-
-          const content = ran.out.match(CLEAN_CONTENT_LINE)
-          ok(null != content, 'the ' + lane.target + ' sweep did not report a search ' +
-            'for a body of bytes:\n' + tail(ran.out))
-          ok(0 < Number(content![1]), 'the ' + lane.target + ' sweep sent no body of bytes')
-          strictEqual(Number(content![2]), 0,
-            'the ' + lane.target + ' sweep found a body of bytes that left the SDK')
-
-          const answered = ran.out.match(CLEAN_RESPONSE_LINE)
-          ok(null != answered, 'the ' + lane.target + ' sweep did not report a search ' +
-            'for a response of bytes:\n' + tail(ran.out))
-          ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
-          strictEqual(Number(answered![2]), 0,
-            'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
-
-          const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
-          strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+          const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
+          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+            shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
+            auth.name + ' auth')
         })
     }
   }
@@ -9362,11 +10984,44 @@ describe('the go concurrency lane', () => {
 })
 
 
+// A feature suite names the features it drives, and must pass in an SDK that
+// lacks some by skipping their tests. Each lane below runs with its whole
+// set, then with these left out: netsim, which a project carries only where
+// it adds it, and all but the test feature.
+const FEATURE_SUITE_LEAVES: { title: string, keep: (feature: string) => boolean }[] = [
+  { title: ' in an SDK without netsim', keep: (feature) => 'netsim' !== feature },
+  { title: ' in an SDK with the test feature alone', keep: (feature) => 'test' === feature },
+]
+
+// Generates an SDK with part of a feature set. The rest is declared and off:
+// generation drops the source and tests of a declared feature only, which
+// leaves the SDK as `target add` leaves a project that never added it. A lane
+// whose SDK still carries that source proves nothing, so it must be gone.
+async function generateLeaving(
+  target: string, sdkroot: string, features: string[], keep: (feature: string) => boolean,
+): Promise<Record<string, string>> {
+  const on = features.filter(keep)
+  const off = EVERY_FEATURE.filter((feature) => !on.includes(feature))
+  const files = await generateTo(target, sdkroot,
+    off.map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join(''),
+    on)
+  const left = findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
+    .filter((source: { name: string }) => off.includes(source.name))
+    .map((source: { path: string }) => source.path)
+  deepStrictEqual(left, [], target + ': the SDK still carries the source of a feature that is off')
+  return files
+}
+
 // The feature suite a generated SDK ships drives each present feature through
 // the SDK's own offline harness, which no other lane runs.
 const FEATURE_SUITE_LANES: { target: string, runner: string }[] = [
   { target: 'ts', runner: Path.join('dist-test', 'feature.test.js') },
   { target: 'js', runner: Path.join('test', 'feature.test.js') },
+]
+
+// netsim too: the audit test, and the failure-path tests, skip without it.
+const FEATURE_SUITE_FEATURES = [
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout',
 ]
 
 // The features that pass what they record through clean, and the cache, which
@@ -9411,6 +11066,8 @@ type FeatureSuiteLane = {
   target: string,
   runner: string,
   needs: string,
+  // A suite that has gained tests other ports have yet to follow.
+  tests?: number,
   prepare?: (sdkroot: string) => string | null,
   // The suite's source, for the names a filter selects it by.
   command: (suite: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
@@ -9693,9 +11350,7 @@ describe('the feature suite runs from a generated SDK', () => {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
       }
       const sdkroot = Path.join(tmp, lane.target)
-      // netsim too: the audit test, and the failure-path tests, skip without it.
-      await generateTo(lane.target, sdkroot, undefined,
-        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout'])
+      await generateTo(lane.target, sdkroot, undefined, FEATURE_SUITE_FEATURES)
       const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
       ok(null == notready, lane.target + ': ' + notready)
 
@@ -9714,6 +11369,26 @@ describe('the feature suite runs from a generated SDK', () => {
       strictEqual(tapRan(ran.out, 'action-keys-clean'), FEATURE_SUITE_ACTION_KEY_CLEAN_TESTS,
         lane.target + ': not every test of a cleaned action ran in the generated feature suite:\n' +
         tail(ran.out))
+    })
+
+    FEATURE_SUITE_LEAVES.forEach((leaves, at) => {
+      test(lane.target + ': the generated feature suite passes' + leaves.title, async (t) => {
+        const clean = CLEAN_LANES.find((l) => l.target === lane.target)!
+        if (null == clean.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + at)
+        await generateLeaving(lane.target, sdkroot, FEATURE_SUITE_FEATURES, leaves.keep)
+        const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(process.execPath, ['--test', '--test-reporter=tap', lane.runner],
+          sdkroot, nestedTestEnv())
+        ok(ran.ok, 'the generated ' + lane.target + ' feature suite FAILED' + leaves.title + ':\n' +
+          tail(ran.out, 60))
+        ok(/^# pass [1-9]\d*$/m.test(ran.out), lane.target + ': the feature suite ran no test' +
+          leaves.title + ':\n' + tail(ran.out))
+      })
     })
   }
 
@@ -9945,6 +11620,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
+      refusalBare(lane.target, ran.out)
     })
   }
 
@@ -11819,12 +13495,308 @@ describe('the README examples run for a slug carrying the word client', () => {
 })
 
 
+// The blocks below, in each target that runs its README examples: a client
+// built with no credential, one given its key from an environment variable
+// read first or in the options, and one told to send none. go runs only a
+// complete program, so its blocks are programs importing the module its
+// README does.
+const GO_PROGRAM = (readme: string, body: string, os = false) => '```go\npackage main\n\nimport (\n\t"fmt"\n' +
+  (os ? '\t"os"\n' : '') + '\t' + /^\s*(sdk "[^"]+")$/m.exec(readme)![1] + '\n)\n\nfunc main() {\n' + body +
+  '\tif err != nil {\n\t\tpanic(err)\n\t}\n' +
+  '\tfeature, err := client.Feature(nil).Load(map[string]any{"feature": "example_feature", "sport": "example_sport"}, nil)\n' +
+  '\tif err != nil {\n\t\tpanic(err)\n\t}\n\tfmt.Println(feature.(sdk.Entity).Data())\n}\n```'
+
+const AS_WRITTEN_LANES: {
+  target: string,
+  // How the README builds a client.
+  ctor: RegExp,
+  // The fence of the target's blocks, a construction from one name (captured),
+  // and which blocks its README test builds as written.
+  fence: string,
+  signature: RegExp,
+  runs?: (code: string) => boolean,
+  command?: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  keyless: (readme: string) => string,
+  // The line of the keyless block a failure quotes.
+  quoted: string,
+  envRead: (readme: string) => string,
+  envOption: (readme: string) => string,
+  authNull: (readme: string) => string,
+  // A client built from options the block assigns, holding no credential.
+  assigned: (readme: string) => string,
+  assignedQuoted: string,
+}[] = [
+  {
+    target: 'py',
+    ctor: /HqLiveSportsSDK\(/,
+    fence: 'python',
+    signature: /(?<![\w.])HqLiveSportsSDK\(\s*([A-Za-z_]\w*)\s*\)/g,
+    // Its summary goes to stdout, which pytest keeps for a failure alone.
+    command: () => pytest(['test/test_readme_examples.py', '-q', '-s']),
+    keyless: () => '```python\nclient = HqLiveSportsSDK()\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    quoted: 'client = HqLiveSportsSDK()',
+    envRead: () => '```python\nimport os\n\napikey = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if not apikey:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
+      'client = HqLiveSportsSDK({"apikey": apikey})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    envOption: () => '```python\nimport os\n\n' +
+      'client = HqLiveSportsSDK({"apikey": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": None})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    assigned: () => '```python\noptions = {"base": "http://localhost:8080"}\nclient = HqLiveSportsSDK(options)\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    assignedQuoted: 'client = HqLiveSportsSDK(options)',
+  },
+  {
+    target: 'rb',
+    ctor: /HqLiveSportsSDK\.new/,
+    fence: 'ruby',
+    signature: /HqLiveSportsSDK\.new\(\s*([A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```ruby\nclient = HqLiveSportsSDK.new\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    quoted: 'client = HqLiveSportsSDK.new',
+    envRead: () => '```ruby\napikey = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
+      'raise "set HQ_LIVE_SPORTS_README_KEY" if apikey.to_s.empty?\n' +
+      'client = HqLiveSportsSDK.new({ "apikey" => apikey })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "apikey" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => nil })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    assigned: () => '```ruby\noptions = { "base" => "http://localhost:8080" }\n' +
+      'client = HqLiveSportsSDK.new(options)\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    assignedQuoted: 'client = HqLiveSportsSDK.new(options)',
+  },
+  {
+    target: 'php',
+    ctor: /new HqLiveSportsSDK\(/,
+    fence: 'php',
+    signature: /new HqLiveSportsSDK\(\s*(\$?[A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```php\n<?php\n$client = new HqLiveSportsSDK();\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    quoted: '$client = new HqLiveSportsSDK();',
+    envRead: () => '```php\n<?php\n$apikey = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
+      'if ($apikey === false || $apikey === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
+      '$client = new HqLiveSportsSDK(["apikey" => $apikey]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["apikey" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => null]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    assigned: () => '```php\n<?php\n$options = ["base" => "http://localhost:8080"];\n' +
+      '$client = new HqLiveSportsSDK($options);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    assignedQuoted: '$client = new HqLiveSportsSDK($options);',
+  },
+  {
+    target: 'lua',
+    ctor: /sdk\.new\(/,
+    fence: 'lua',
+    signature: /\bsdk\.new\(\s*([A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```lua\nlocal client = sdk.new()\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    quoted: 'local client = sdk.new()',
+    envRead: () => '```lua\nlocal apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if apikey == nil or apikey == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
+      'local client = sdk.new({ apikey = apikey })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    envOption: () => '```lua\nlocal client = sdk.new({ apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    // A lua table holds no nil: false asks for no credential.
+    authNull: () => '```lua\nlocal client = sdk.new({ auth = false })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    assigned: () => '```lua\nlocal options = { base = "http://localhost:8080" }\nlocal client = sdk.new(options)\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    assignedQuoted: 'local client = sdk.new(options)',
+  },
+  {
+    target: 'perl',
+    ctor: /HqLiveSportsSDK->new/,
+    fence: 'perl',
+    signature: /HqLiveSportsSDK->new\(\s*([$%@]?[A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```perl\nmy $client = HqLiveSportsSDK->new();\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    quoted: 'my $client = HqLiveSportsSDK->new();',
+    envRead: () => '```perl\nmy $apikey = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
+      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $apikey && length $apikey;\n' +
+      'my $client = HqLiveSportsSDK->new({ \'apikey\' => $apikey });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'apikey\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => undef });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    assigned: () => '```perl\nmy $options = { \'base\' => \'http://localhost:8080\' };\n' +
+      'my $client = HqLiveSportsSDK->new($options);\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    assignedQuoted: 'my $client = HqLiveSportsSDK->new($options);',
+  },
+  {
+    target: 'go',
+    ctor: /sdk\.NewHqLiveSportsSDK\(/,
+    fence: 'go',
+    signature: /sdk\.NewHqLiveSportsSDK\(\s*([A-Za-z_]\w*)\s*\)/g,
+    // A complete program, or a file example, runs; any other fragment compiles.
+    runs: (code) => code.includes('func main') || code.includes('.Binary('),
+    keyless: (readme) => GO_PROGRAM(readme, '\tclient, err := sdk.NewHqLiveSportsSDK(nil)\n'),
+    quoted: 'client, err := sdk.NewHqLiveSportsSDK(nil)',
+    envRead: (readme) => GO_PROGRAM(readme, '\tapikey := os.Getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      '\tif apikey == "" {\n\t\tpanic("set HQ_LIVE_SPORTS_README_KEY")\n\t}\n' +
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": apikey})\n', true),
+    envOption: (readme) => GO_PROGRAM(readme,
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
+    authNull: (readme) => GO_PROGRAM(readme,
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"auth": nil})\n'),
+    assigned: (readme) => GO_PROGRAM(readme, '\toptions := map[string]any{"base": "http://localhost:8080"}\n' +
+      '\tclient, err := sdk.NewHqLiveSportsSDK(options)\n'),
+    assignedQuoted: 'client, err := sdk.NewHqLiveSportsSDK(options)',
+  },
+]
+
+
+describe('the README examples build each client as written', () => {
+
+  let tmp = ''
+  let hqSource: Promise<string> | undefined
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-aswritten-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // The target's README suite, run over its generated README with the blocks
+  // appended, or null where the toolchain is missing.
+  const asWrittenLane = async (t: any, lane: typeof AS_WRITTEN_LANES[number], dir: string,
+    required: boolean, blocks: ((readme: string) => string)[]) => {
+    const readme = README_LANES.find((row) => row.target === lane.target)!
+    hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
+    const sdkroot = Path.join(tmp, dir, lane.target)
+    const files = await generateAsWritten(lane.target, sdkroot, required, await hqSource, lane.ctor)
+    ok(null != files[readme.runner], lane.target + ': ' + readme.runner + ' was not generated')
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+      blocks.map((block) => '\n' + block(String(files['README.md'])) + '\n').join(''))
+
+    const cmd = (lane.command ?? readme.command)()
+    if (null == cmd) {
+      t.skip('no usable ' + lane.target + ' toolchain here (' + readme.needs + ')')
+      return null
+    }
+    const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    if (ran.unlaunchable) {
+      t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      return null
+    }
+    return { ...ran, lane: readme }
+  }
+
+  for (const lane of AS_WRITTEN_LANES) {
+    test(lane.target + ': the README example tests fail a block whose client the project refuses ' +
+      'without its credential', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-keyless-required', true, [lane.keyless])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+        ran.out.includes('Pass the credential it names') && ran.out.includes(lane.quoted),
+      lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
+    })
+
+    test(lane.target + ': the README example tests pass that block where the project does not require ' +
+      'the credential', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-keyless-open', false, [lane.keyless])
+      if (null == ran) return
+      ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+      ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+      ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
+        tail(ran.out, 40))
+    })
+
+    test(lane.target + ': the README example tests pass blocks that pass the credential from the ' +
+      'environment, or ask for none', async (t) => {
+      const blocks = [lane.envRead, lane.envOption, lane.authNull]
+      const ran = await asWrittenLane(t, lane, lane.target + '-credential-required', true, blocks)
+      if (null == ran) return
+      ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+      ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+      ok(blocks.length < readmeSummary(ran.out).built, lane.target + ': the README suite did not build these ' +
+        'blocks as written:\n' + tail(ran.out, 40))
+    })
+
+    for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+      test(lane.target + ': the README example tests pass the generated README of a project that ' +
+        project + ' its credential', async (t) => {
+        const dir = lane.target + '-generated-' + (required ? 'required' : 'open')
+        const ran = await asWrittenLane(t, lane, dir, required, [])
+        if (null == ran) return
+        ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+        ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+        generatedSummary(t, ran.out, signaturesWritten(Path.join(tmp, dir, lane.target), lane.fence,
+          lane.signature, lane.runs), lane.target)
+      })
+    }
+
+    test(lane.target + ': the README example tests build a client from options the block assigns, and ' +
+      'fail it where those hold no credential the project requires', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-assigned-required', true, [lane.assigned])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+        ran.out.includes(lane.assignedQuoted),
+      lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
+      ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
+        tail(ran.out, 40))
+    })
+
+    test(lane.target + ': the README example tests report every client the project refuses', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-every-refusal', true, [lane.keyless, lane.assigned])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed clients the SDK refuses:\n' + tail(ran.out, 60))
+      ok(ran.out.includes(lane.quoted) && ran.out.includes(lane.assignedQuoted),
+        lane.target + ': the failure does not quote each refused block:\n' + tail(ran.out, 80))
+    })
+  }
+})
+
+
 // The documented examples of the languages below, compiled against the
 // generated SDK: each block in the target's language in its README, its
 // REFERENCE and the root README. A fragment is compiled inside a function, with
 // the client and the arguments a signature names in scope, and with the first
 // imports its page shows when it has none of its own.
-type DocBlock = { doc: string, line: number, code: string }
+type DocBlock = {
+  doc: string, line: number, code: string,
+  // The last line of prose before the block.
+  lead: string,
+}
 
 const DOC_PAGES = ['../README.md', 'README.md', 'REFERENCE.md']
 
@@ -11842,9 +13814,12 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
     let step = false
     let steps: DocBlock | null = null
     let stepsIn = -1
+    let prose = ''
+    let lead = ''
     lines.forEach((line, i) => {
       const mark = /^\s*```\s*(\S*)\s*$/.exec(line)
       if (null == mark) {
+        if (open < 0 && '' !== line.trim()) prose = line.trim()
         if (open < 0 && /^## /.test(line)) {
           section = i
           step = false
@@ -11855,6 +13830,7 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
       if (open < 0) {
         open = i
         lang = mark[1]
+        lead = prose
         return
       }
       if (fence === lang) {
@@ -11863,7 +13839,7 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
           steps.code += join + code
         }
         else {
-          const block = { doc, line: open + 1, code }
+          const block = { doc, line: open + 1, code, lead }
           blocks.push(block)
           steps = step ? block : null
           stepsIn = section
@@ -12213,6 +14189,8 @@ const DOC_LANES: {
   join?: string,
   // A block calling a method the SDK lacks, which the lane must refuse.
   bogus: string,
+  // How a block reaches a slot's handle, where the pages show files.
+  handle?: RegExp,
   // Writes the examples into the SDK, and returns how to compile them, or
   // null when this machine has no toolchain for them.
   compile: (sdkroot: string, blocks: DocBlock[]) => DocCompile[] | null,
@@ -12222,6 +14200,7 @@ const DOC_LANES: {
     fence: 'c',
     needs: 'C compiler',
     bogus: 'no_such_function(client);',
+    handle: /\w+_binary\(\w+/,
     compile: (sdkroot, blocks) => {
       const cc = cCompiler()
       const make = toolchain('make')
@@ -12254,6 +14233,7 @@ const DOC_LANES: {
     fence: 'cpp',
     needs: 'C++ compiler',
     bogus: 'client.noSuchMethod();',
+    handle: /\w+->binary\(/,
     compile: (sdkroot, blocks) => {
       const cxx = cleanCxx()
       if (null == cxx) return null
@@ -12279,6 +14259,7 @@ const DOC_LANES: {
     fence: 'rust',
     needs: 'cargo',
     bogus: 'client.no_such_method();',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const cargo = toolchain('cargo')
       if (null == cargo) return null
@@ -12301,6 +14282,7 @@ const DOC_LANES: {
     fence: 'zig',
     needs: 'zig 0.16',
     bogus: '_ = client.no_such_method();',
+    handle: /\w+\.binary\("/,
     manifest: (block) => /^\s*\./.test(block.code.replace(/^\s*\n/, '')),
     compile: (sdkroot, blocks) => {
       const zig = toolchain('zig')
@@ -12325,6 +14307,7 @@ const DOC_LANES: {
     needs: 'ocamlc and make',
     join: '\n;;\n',
     bogus: 'let _ = Sdk_client.no_such_function client',
+    handle: /\.binary (~slot:\S+ )?\w+/,
     compile: (sdkroot, blocks) => {
       const ocamlc = toolchain('ocamlc')
       const make = toolchain('make')
@@ -12346,6 +14329,7 @@ const DOC_LANES: {
     fence: 'csharp',
     needs: 'dotnet',
     bogus: 'client.NoSuchMethod();',
+    handle: /\b(?!client\b)\w+\.Binary\(/,
     compile: (sdkroot, blocks) => {
       const dotnet = toolchain('dotnet')
       if (null == dotnet) return null
@@ -12388,6 +14372,7 @@ const DOC_LANES: {
     fence: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const scalacli = toolchain('scala-cli')
       if (null == scalacli) return null
@@ -12412,6 +14397,7 @@ const DOC_LANES: {
     // The Package.swift dependency entry is shown in a swift block.
     manifest: (block) => /^\s*dependencies:\s*\[/.test(block.code),
     bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const swift = toolchain('swift')
       if (null == swift) return null
@@ -12459,6 +14445,7 @@ const DOC_LANES: {
     // The deps.edn entries are shown in clojure blocks.
     manifest: (block) => /^;; deps\.edn/.test(block.code),
     bogus: '(api/no-such-function client)',
+    handle: /\(e-[\w-]+\/binary \w+/,
     compile: (sdkroot, blocks) => {
       const clj = toolchain('clojure')
       if (null == clj) return null
@@ -12489,6 +14476,39 @@ const DOC_LANES: {
 ]
 
 
+// What the shared components put before each file example, by page.
+const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boolean, code?: RegExp }[]> = {
+  'README.md': [
+    { lead: 'Read the slot:', shows: 'a read of a slot', handle: true },
+  ],
+  'REFERENCE.md': [
+    { lead: 'Read a slot:', shows: 'a read of a slot', handle: true },
+    { lead: 'Write a slot:', shows: 'a write of a slot', handle: true },
+    { lead: 'Resume a download:', shows: 'a broken download resumed', handle: true, code: /keepPartial/ },
+    { lead: 'Send content, and resume the upload from its token:', shows: 'an upload session',
+      code: /token/ },
+  ],
+}
+
+// The blocks a lane compiles hold every file example its pages show.
+function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void {
+  for (const [doc, expected] of Object.entries(DOC_FILE_LEADS)) {
+    for (const want of expected) {
+      const found = blocks.filter((b) => b.doc === doc && b.lead === want.lead)
+      ok(0 < found.length, lane.target + ': ' + doc + ': no compiled block shows ' + want.shows +
+        ' (none after "' + want.lead + '")')
+      ok(true !== want.handle || null != lane.handle, lane.target + ': the lane names no slot handle to look for')
+      for (const block of found) {
+        ok(true !== want.handle || lane.handle!.test(block.code), lane.target + ': ' + doc + ':' +
+          block.line + ' (' + want.shows + ') reaches no slot handle ' + lane.handle)
+        ok(null == want.code || want.code.test(block.code), lane.target + ': ' + doc + ':' + block.line +
+          ' is not ' + want.shows + ': no ' + want.code)
+      }
+    }
+  }
+}
+
+
 describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and clojure examples compile', () => {
 
   let tmp = ''
@@ -12501,41 +14521,63 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
     if ('' !== tmp) removeTree(tmp)
   })
 
-  // The last model names a load parameter and a create field a"b\c.
-  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')]]
+  const docLane = async (t: any, lane: typeof DOC_LANES[number], shape: string, extra?: string,
+    features?: string[], check?: (blocks: DocBlock[]) => void) => {
+    const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
+    await generateTo(lane.target, sdkroot, extra, features, { top: true })
+
+    const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
+    for (const doc of DOC_PAGES) {
+      ok(blocks.some((b) => b.doc === doc),
+        lane.target + ': ' + doc + ' shows no ' + lane.fence + ' example, so nothing checks it')
+    }
+    const code = blocks.map((b) => b.code).join('\n')
+    if ('basic-templated' === shape) {
+      ok(/APIKEY/.test(code) && /SECRET/.test(code) && /"tenant"/.test(code) && !/region/.test(code),
+        lane.target + ': the examples do not build the client with its key, secret and server variable')
+    }
+    if ('basic-query' === shape) {
+      ok(/APIKEY/.test(code) && !/SECRET/.test(code),
+        lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
+    }
+    if ('basic-open' === shape) {
+      ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
+        lane.target + ': the examples build the client with a key no call they make needs')
+    }
+
+    check?.(blocks)
+
+    const compiles = lane.compile(sdkroot, blocks)
+    if (null == compiles) return t.skip('no ' + lane.needs + ' here')
+
+    const failed: string[] = []
+    for (const c of compiles) {
+      const res = run(c.bin, c.args, sdkroot, c.env, c.timeoutMs)
+      if (res.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+      }
+      if (!res.ok) failed.push(c.label + ':\n' + tail(res.out, 40))
+    }
+    ok(0 === failed.length, lane.target + ': ' + failed.length + ' of ' + compiles.length +
+      ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
+  }
+
+  // The last two: a load parameter and a create field named a"b\c, and Basic
+  // with every call open, whose quick starts make the client without the key.
+  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
+    ['basic-open', BASIC_OPEN]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
-      await generateTo(lane.target, sdkroot, extra, undefined, { top: true })
+      await docLane(t, lane, shape, extra)
+    })
+  }
 
-      const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
-      for (const doc of DOC_PAGES) {
-        ok(blocks.some((b) => b.doc === doc),
-          lane.target + ': ' + doc + ' shows no ' + lane.fence + ' example, so nothing checks it')
-      }
-      const code = blocks.map((b) => b.code).join('\n')
-      if ('basic-templated' === shape) {
-        ok(/APIKEY/.test(code) && /SECRET/.test(code) && /"tenant"/.test(code) && !/region/.test(code),
-          lane.target + ': the examples do not build the client with its key, secret and server variable')
-      }
-      if ('basic-query' === shape) {
-        ok(/APIKEY/.test(code) && !/SECRET/.test(code),
-          lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
-      }
-
-      const compiles = lane.compile(sdkroot, blocks)
-      if (null == compiles) return t.skip('no ' + lane.needs + ' here')
-
-      const failed: string[] = []
-      for (const c of compiles) {
-        const res = run(c.bin, c.args, sdkroot, c.env, c.timeoutMs)
-        if (res.unlaunchable) {
-          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
-        }
-        if (!res.ok) failed.push(c.label + ':\n' + tail(res.out, 40))
-      }
-      ok(0 === failed.length, lane.target + ': ' + failed.length + ' of ' + compiles.length +
-        ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
+  // Binary slots, every plugin of the binary feature and both upload
+  // sessions: the pages show a slot's handle, a resume and a session.
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, files first', async (t) => {
+      await docLane(t, lane, 'files', binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true),
+        ['test', 'log', 'binary'], (blocks) => docFileBlocks(lane, blocks))
     })
   }
 
@@ -12669,6 +14711,15 @@ const PROBE_LANES: ProbeLane[] = [
     seam: () => !probeOk(mediaLua()!, ['-e', 'require "socket.http"']),
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.lua', probe.source.lua)
+      // The secrets feature sends through a compiled helper the generated
+      // Makefile builds, so an SDK carrying the feature is built first.
+      const native = Path.join(sdkroot, 'feature', 'secrets', 'native')
+      const make = toolchain('make')
+      if (null != make && Fs.existsSync(native + '.mk') &&
+        !Fs.existsSync(Path.join(native, 'sekreto-net'))) {
+        const built = run(make, ['build'], sdkroot)
+        if (!built.ok) return built
+      }
       return run(mediaLua()!, [probe.name + '_probe.lua'], sdkroot, env)
     },
   },
@@ -12833,6 +14884,25 @@ function mediaLua(): string | null {
 }
 
 
+// The native build: the generated Makefile compiles the sekreto helper where
+// a plugin group is active, and a provider that reaches the network runs it.
+// A machine with no C compiler or OpenSSL headers is an environment gap and
+// skips; a compiler that is here and fails is a defect.
+function luaNativeUnbuilt(sdkroot: string): string | null {
+  if (!Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk'))) return null
+  const make = toolchain('make')
+  if (null == make) return 'lua: no make here to build the sekreto helper'
+  const built = run(make, ['build'], sdkroot)
+  if (!built.ok &&
+    /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
+    return 'lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
+      tail(built.out, 10)
+  }
+  ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+  return null
+}
+
+
 function mediaPython(): string | null {
   return toolchain('python3') || toolchain('python')
 }
@@ -12935,6 +15005,8 @@ const TLS_UNPINNED: Record<string, string> = {
 
 // What a target's https needs beyond its toolchain.
 const TLS_READY: Record<string, () => string | null> = {
+  lua: () => probeOk(mediaLua()!, ['-e', 'require "socket.http"; require "ssl.https"'])
+    ? null : 'lua: luasocket and luasec are not both installed here',
   perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
     ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
   // The Makefile binds OpenSSL where the compiler finds its headers (macos
@@ -13023,19 +15095,23 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 // Each target's SDK is generated once, and every probe runs beside it.
 // The exchange runs over each SDK's default transport, which some machines
-// cannot supply: lua's needs luasocket, c's and
-// the vendored client cpp and ocaml fall back to POSIX sockets, and that
-// client the OpenSSL headers.
+// cannot supply: lua's needs luasocket and its compiled secrets helper (make,
+// a C compiler, the OpenSSL headers); c's and the vendored client cpp and
+// ocaml fall back to POSIX sockets, and that client the OpenSSL headers.
 function liveExchangeUnready(target: string): string | null {
   if ('win32' === process.platform && ('c' === target || 'cpp' === target)) {
     return 'the default transport needs POSIX sockets, which windows lacks'
   }
   if ('lua' === target) {
     const lua = mediaLua()
-    return null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])
-      ? 'needs lua with luasocket to send the exchange' : null
+    if (null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])) {
+      return 'needs lua with luasocket to send the exchange'
+    }
+    if (null == toolchain('make') || null == authProbeCc()) {
+      return 'needs make and a C compiler to build the secrets transport helper'
+    }
   }
-  if ('cpp' === target || 'ocaml' === target) {
+  if ('cpp' === target || 'ocaml' === target || 'lua' === target) {
     const cc = 'cpp' === target ? cleanCxx() : authProbeCc()
     if (null == cc) return null
     const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ssl-'))
@@ -13043,7 +15119,9 @@ function liveExchangeUnready(target: string): string | null {
       const probe = Path.join(dir, 'cpp' === target ? 'ssl.cpp' : 'ssl.c')
       Fs.writeFileSync(probe, '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
       const hdr = run(cc, ['-fsyntax-only', probe], dir)
-      return hdr.ok ? null : 'the vendored client needs the OpenSSL development headers'
+      return hdr.ok ? null : 'lua' === target
+        ? 'the secrets transport helper needs the OpenSSL development headers'
+        : 'the vendored client needs the OpenSSL development headers'
     }
     finally {
       removeTree(dir)
@@ -13651,6 +15729,10 @@ describe('probes driven through a generated SDK', () => {
           ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
 
           const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          // The vault login is sekreto's own request, which lua's runs through
+          // the compiled helper.
+          const unbuilt = 'lua' === lane.target ? luaNativeUnbuilt(sdkroot) : null
+          if (null != unbuilt) return t.skip(unbuilt)
           const probe = (guard: boolean, offline = false, vault = false) => async () => {
             const server = await mediaServer(sdkroot)
             try {
@@ -13777,9 +15859,26 @@ type CodecLane = {
   needs: string
   prepare?: (sdkroot: string) => string | null
   command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+  // Where a session entity's source lands, when not at a name the default
+  // pattern knows.
+  session?: RegExp
 }
 
 const CODEC_LINE = /codec: ran (\d+) case\(s\), (\d+) failed/
+
+const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+), leaked (\d+) credential\(s\)/
+
+// The targets whose codec suite also proves the rule for other origins. One
+// that ships no transport joins once its own redirect rule runs around the
+// supplied fetch.
+const ORIGINS_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+// The auth an API may declare, under which the codec suite runs again: the
+// origins run then looks for the credential where that auth puts it.
+const CODEC_AUTH: [string, string][] = [
+  ['bearer', "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"],
+  ['basic', "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true }"],
+]
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -13897,11 +15996,11 @@ const CODEC_LANES: CodecLane[] = [
   {
     target: 'py',
     runner: 'test/test_codec.py',
-    needs: 'python3 with pytest and requests',
+    needs: 'python3 with pytest',
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py) return null
-      if (!probeOk(py, ['-c', 'import pytest, requests'])) return null
+      if (!probeOk(py, ['-c', 'import pytest'])) return null
       return { bin: py, args: ['-m', 'pytest', 'test/test_codec.py', '-q', '-s'],
         env: pythonEnv() }
     },
@@ -13930,6 +16029,7 @@ const CODEC_LANES: CodecLane[] = [
     target: 'ocaml',
     runner: 'test/codec_test.ml',
     needs: 'ocamlc with its unix and threads libraries, and make',
+    session: /sdk_entity_(upload|part)\.ml$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
       return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
@@ -13945,6 +16045,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'rust',
     runner: 'tests/codec_test.rs',
     needs: 'cargo',
+    // A session entity's source is entity/<name>.rs.
+    session: /(^|\/)entity\/(upload|part)\.rs$/,
     // cargo hides a passing test's stdout; the case line must reach the lane.
     command: () => cargoTest(['--test', 'codec_test', '--', '--nocapture']),
   },
@@ -13952,6 +16054,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'zig',
     runner: 'test/codec_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
+    // zig names an entity's source after the entity alone.
+    session: /(^|\/)entity\/(upload|part)\.zig$/,
     // The suite prints its line with std.debug.print; `run` merges stderr
     // into the output it hands back.
     command: () => {
@@ -13973,6 +16077,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'clojure',
     runner: 'test/sdk/test/codec_test.clj',
     needs: 'the clojure CLI (`clojure`)',
+    // A session entity's source is its namespace's file.
+    session: /(^|\/)src\/sdk\/entity\/(upload|part)\.clj$/,
     // sdk.test-runner requires the codec suite where it shipped and prints
     // its line; --sdk-only skips the corpus steps.
     command: () => {
@@ -14006,6 +16112,7 @@ const CODEC_LANES: CodecLane[] = [
     target: 'c',
     runner: 'tests/codec_test.c',
     needs: 'make, sh and a C compiler with POSIX sockets',
+    session: /(^|\/)entity\/(upload|part)\.c$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
@@ -14018,6 +16125,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'cpp',
     runner: 'test/codec_test.cpp',
     needs: 'make and a C++17 compiler',
+    // cpp names an entity's source after the entity alone.
+    session: /(^|\/)entity\/(upload|part)\.hpp$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
@@ -14026,6 +16135,169 @@ const CODEC_LANES: CodecLane[] = [
       : { bin: toolchain('sh')!, args: ['-c', './test/codec_test.out'] },
   },
 ]
+
+
+// The js utilities' JSDoc, checked by tsc. The vendored struct port and the
+// non-utility sources tsc reaches through a require are not held to it.
+const CHECKJS_LINE = /^checkjs: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const CHECKJS_VENDORED = ['src/utility/StructUtility.js']
+
+const CHECKJS_PROBE = 'src/utility/CheckProbe.js'
+
+const CHECKJS_MODELS: [string, string | undefined][] = [
+  ['auth off', undefined],
+  ...AUTH_MODELS.filter((m) => ['cookie', 'header', 'query'].includes(m.name))
+    .map((m): [string, string] => ['auth ' + m.name, m.extra]),
+  ['body codecs', CODEC_MODEL],
+]
+
+
+function checkJs(sdkroot: string): { line: string, errors: string[], probed: boolean } {
+  const files = listFiles(Path.join(sdkroot, 'src', 'utility'), '.js')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !CHECKJS_VENDORED.includes(file))
+    .sort()
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  Fs.writeFileSync(Path.join(sdkroot, CHECKJS_PROBE),
+    "/** @typedef {InstanceType<typeof import('../types').Context>} Context */\n" +
+    '/**\n * @param {Context} ctx\n * @returns {string}\n */\n' +
+    'function probe(ctx) {\n  return ctx.nosuchfield\n}\n\nmodule.exports = { probe }\n')
+
+  const ran = run(process.execPath, [TSC, '--allowJs', '--checkJs', '--noEmit', '--strict',
+    '--target', 'es2022', '--module', 'commonjs', '--types', 'node', ...files, CHECKJS_PROBE],
+  sdkroot)
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^src\/.*\(\d+,\d+\): error TS\d+/.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + '(')))
+  const probed = diagnostics.some((line) =>
+    line.startsWith(CHECKJS_PROBE + '(') && line.includes("'nosuchfield'"))
+
+  return { line: 'checkjs: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the js utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-checkjs-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra] of CHECKJS_MODELS) {
+    test('js: ' + name + ': the utilities pass tsc --checkJs', async () => {
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('js', sdkroot, extra)
+      linkDeps(sdkroot)
+
+      const checked = checkJs(sdkroot)
+      console.log(checked.line)
+
+      ok(checked.probed, 'js: tsc did not report the probe; the check ran on nothing')
+      const line = checked.line.match(CHECKJS_LINE)
+      ok(null != line && 0 < Number(line[1]), 'js: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'js: the utilities fail tsc --checkJs:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
+
+
+// The py utilities' type hints, checked by mypy in strict mode. The vendored
+// struct port is skipped, and the modules mypy reaches through an import are
+// checked without reporting, as the js lane reaches the non-utility sources.
+const MYPY_LINE = /^mypy: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const MYPY_PROBE = 'check_probe.py'
+
+const MYPY_MODELS: [string, string | undefined, string[] | undefined][] = [
+  ...CHECKJS_MODELS.map(([name, extra]): [string, string | undefined, undefined] => [name, extra, undefined]),
+  ['auth basic', BASIC_TEMPLATED, undefined],
+  ['secrets', undefined, ['test', 'secrets']],
+  ['hmac', PAYCONEX_MODEL, ['test', 'hmac']],
+]
+
+
+function mypyCommand(): { bin: string, args: string[] } | null {
+  const mypy = toolchain('mypy')
+  if (null != mypy) return { bin: mypy, args: [] }
+  const py = toolchain('python3') || toolchain('python')
+  if (null != py && probeOk(py, ['-m', 'mypy', '--version'])) return { bin: py, args: ['-m', 'mypy'] }
+  return null
+}
+
+
+function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
+  { line: string, errors: string[], probed: boolean } {
+  const pkg = Fs.readdirSync(sdkroot).find((name) =>
+    name.endsWith('_sdk') && Fs.existsSync(Path.join(sdkroot, name, 'utility')))!
+  const context = Fs.readFileSync(Path.join(sdkroot, pkg, 'core', 'context.py'), 'utf8')
+  const ctxclass = context.match(/^class (\w+Context)\b/m)![1]
+
+  const files = listFiles(Path.join(sdkroot, pkg, 'utility'), '.py')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !file.includes('/voxgig_struct/'))
+    .sort()
+
+  Fs.writeFileSync(Path.join(sdkroot, 'mypy.ini'),
+    '[mypy]\nstrict = True\nfollow_imports = silent\n\n' +
+    '[mypy-' + pkg + '.utility.voxgig_struct.*]\nfollow_imports = skip\n')
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  const probe = pkg + '/utility/' + MYPY_PROBE
+  Fs.writeFileSync(Path.join(sdkroot, probe),
+    'from __future__ import annotations\n\n' +
+    'from ' + pkg + '.core.context import ' + ctxclass + '\n\n\n' +
+    'def probe(ctx: ' + ctxclass + ') -> str:\n    return ctx.nosuchfield\n')
+
+  const ran = run(mypy.bin, [...mypy.args, '--config-file', 'mypy.ini', '--no-error-summary',
+    ...files, probe], sdkroot, pythonEnv())
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^[\w/]+\.py:\d+: error: /.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + ':')))
+  const probed = diagnostics.some((line) => line.startsWith(probe + ':') && line.includes('"nosuchfield"'))
+
+  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the py utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-mypy-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra, features] of MYPY_MODELS) {
+    test('py: ' + name + ': the utilities pass mypy --strict', async (t) => {
+      const mypy = mypyCommand()
+      if (null == mypy) return t.skip('mypy is not installed')
+
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('py', sdkroot, extra, features)
+
+      const checked = mypyCheck(sdkroot, mypy)
+      console.log(checked.line)
+
+      ok(checked.probed, 'py: mypy did not report the probe; the check ran on nothing')
+      const line = checked.line.match(MYPY_LINE)
+      ok(null != line && 0 < Number(line[1]), 'py: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'py: the utilities fail mypy --strict:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
 
 
 describe('the body codecs run from a generated SDK', () => {
@@ -14043,10 +16315,19 @@ describe('the body codecs run from a generated SDK', () => {
   for (const lane of CODEC_LANES) {
     test(lane.target + ': codec lane: every body point round-trips through a listener', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL)
+      // A session entity's raw append is not a slot: the suite must pass beside one.
+      const sessions = SESSION_TARGETS.includes(lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target))
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
+      if (sessions) {
+        // A session entity's own source, by the name each target gives it.
+        const surface = Object.entries(files).filter(([f, text]) =>
+          (lane.session ?? /(upload|part)_?entity\.\w+$/i).test(f) && /\bsend\b/i.test(text))
+        strictEqual(surface.length, 2, 'the ' + lane.target + ' codec SDK has no session entity')
+      }
 
       const cmd = lane.command()
       if (null == cmd) {
@@ -14062,12 +16343,53 @@ describe('the body codecs run from a generated SDK', () => {
       }
 
       ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
-        tail(ran.out, 60))
+        failedTail(ran.out))
       const line = ran.out.match(CODEC_LINE)
       ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
         tail(ran.out))
       ok(0 < Number(line![1]), 'the ' + lane.target + ' codec suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+
+      if (!ORIGINS_TARGETS.includes(lane.target)) return
+
+      // A slot's transfer redirected to another origin: refused for an
+      // upload, followed bare for a download, and nothing leaked.
+      const origins = ran.out.match(ORIGINS_LINE)
+      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+        tail(ran.out))
+      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
+    })
+  }
+
+  for (const [shape, auth] of CODEC_AUTH) for (const lane of CODEC_LANES) {
+    test(lane.target + ': codec lane under ' + shape + ' auth: the credential reaches the API alone', async (t) => {
+      const sdkroot = Path.join(tmp, shape, lane.target)
+      await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + auth +
+        (SESSION_TARGETS.includes(lane.target) ? '\n' + SESSION_MODEL : ''))
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK under ' +
+        shape + ' auth:\n' + failedTail(ran.out))
+      const origins = ran.out.match(ORIGINS_LINE)
+      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+        tail(ran.out))
+      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
     })
   }
 
@@ -14081,6 +16403,2409 @@ describe('the body codecs run from a generated SDK', () => {
       ok(!files.includes(lane.runner), lane.target + ' ships a codec suite with no codec to run')
     }
   })
+})
+
+
+// A file flow apidef writes beside a basic flow runs as the generated entity
+// test `file`, through the mock's byte store, and prints what it moved.
+const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live run/g
+
+
+const C_FILEFLOW_TESTS = ['tests/episode_entity_test.out', 'tests/artwork_entity_test.out',
+  'tests/filecontent_test.out']
+
+
+// The cpp entity tests of the codec model's file flows, and the content rule's.
+const CPP_FILEFLOW_TESTS = ['test/episode_entity_test.out', 'test/artwork_entity_test.out',
+  'test/filecontent_test.out']
+
+
+// A row per target: build the generated SDK, then run the tests of each
+// entity with a file flow, and the content rule's own test.
+type FileFlowLane = {
+  target: string
+  needs: string
+  prepare: (sdkroot: string) => string | null
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+}
+
+const fileFlowTests = (dir: string) => [
+  Path.join(dir, 'entity', 'episode', 'EpisodeEntity.test.js'),
+  Path.join(dir, 'entity', 'artwork', 'ArtworkEntity.test.js'),
+  Path.join(dir, 'filecontent.test.js'),
+]
+
+const FILEFLOW_LANES: FileFlowLane[] = [
+  {
+    target: 'ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      for (const tree of ['src', 'test']) {
+        const built = tsc(sdkroot, tree)
+        if (!built.ok) return 'the generated ' + tree + ' does not compile:\n' + tail(built.out)
+      }
+      return null
+    },
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...fileFlowTests('dist-test')],
+      env: nestedTestEnv(),
+    } : null,
+  },
+  {
+    target: 'js',
+    needs: 'node',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      return null
+    },
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...fileFlowTests('test')],
+      env: nestedTestEnv(),
+    }),
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc and make',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
+    },
+    command: () => {
+      const make = toolchain('make')
+      const ocamlc = toolchain('ocamlc')
+      return null == make || null == ocamlc ? null
+        : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-sdk'] }
+    },
+  },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    // scala's entity tests are objects driven by one main; this one runs the
+    // file flows and the content rule alone.
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkFileFlowTestMain'] }
+    },
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    prepare: () => null,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return {
+        bin: rb,
+        args: ['-e', 'files = ARGV.dup; ARGV.clear; files.each { |f| require File.expand_path(f) }',
+          Path.join('test', 'episode_entity_test.rb'), Path.join('test', 'artwork_entity_test.rb'),
+          Path.join('test', 'filecontent_test.rb')],
+        env: rubyEnv(),
+      }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    prepare: () => null,
+    command: () => {
+      const php = toolchain('php')
+      if (null == php) return null
+      const phar = process.env.PHPUNIT
+      const phpunit = null != phar && '' !== phar && Fs.existsSync(phar) ? [php, phar] : [toolchain('phpunit')]
+      if (null == phpunit[0]) return null
+      // A run per file: an older PHPUnit takes one test file a run.
+      return {
+        bin: php,
+        args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
+          '" --no-configuration " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
+          phpunit.map((p) => "'" + p + "'").join(' '),
+          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
+      }
+    },
+  },
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    // Built here, under the budget a restore needs; the tests then run
+    // `--no-build`, and the detailed console logger shows their lines.
+    prepare: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter',
+          'FullyQualifiedName~EpisodeEntityTest|FullyQualifiedName~ArtworkEntityTest|' +
+          'FullyQualifiedName~FileContentTest', 'test'],
+      }
+    },
+  },
+  {
+    target: 'go',
+    needs: 'go',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : {
+        bin: go,
+        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|FileContent)$', '-v', '-count=1'],
+      }
+    },
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    prepare: (sdkroot) => {
+      const py = toolchain('python3') || toolchain('python')
+      const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
+      return {
+        bin: py,
+        args: ['-m', 'pytest', 'test/test_episode_entity.py', 'test/test_artwork_entity.py',
+          'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
+        env: pythonEnv(),
+      }
+    },
+  },
+  {
+    target: 'rust',
+    needs: 'cargo',
+    prepare: () => null,
+    // cargo hides a passing test's stdout; the file lines must reach the lane.
+    command: () => cargoTest(['--test', 'episode_entity_test', '--test', 'artwork_entity_test',
+      '--test', 'filecontent_test', '--', '--nocapture']),
+  },
+  {
+    target: 'perl',
+    needs: 'perl',
+    prepare: () => null,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : {
+        bin: perl,
+        args: ['-e', 'for (@ARGV) { system($^X, "-Ilib", $_) == 0 or exit 1 }',
+          ...['episode_entity.t', 'artwork_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
+      }
+    },
+  },
+  {
+    target: 'lua',
+    needs: 'lua with busted, dkjson and luasocket',
+    prepare: () => null,
+    command: () => {
+      const lua = mediaLua()
+      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork']
+        .map((e) => Path.join('test', e + '_entity_test.lua')), Path.join('test', 'filecontent_test.lua')])
+      return null == lua || null == suite ? null : { ...suite, env: { ...process.env, LUA: lua } }
+    },
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    prepare: () => null,
+    command: () => mixTest([Path.join('test', 'episode_entity_test.exs'),
+      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'filecontent_test.exs')]),
+  },
+  {
+    target: 'clojure',
+    needs: 'the clojure CLI (`clojure`)',
+    prepare: () => null,
+    // The generated checks, the file flows and the content rule's rows among
+    // them, run within the SDK's own runner; --sdk-only skips the corpus.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+  },
+  {
+    target: 'java',
+    needs: 'java and maven',
+    prepare: () => null,
+    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,FileContentTest']),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    prepare: () => null,
+    command: () => {
+      const gradle = toolchain('gradle')
+      return 'win32' === process.platform || null == gradle ? null : {
+        bin: gradle,
+        args: ['--console=plain', 'test', '--tests', '*EpisodeEntityTest*', '--tests',
+          '*ArtworkEntityTest*', '--tests', '*FileContentTest*'],
+      }
+    },
+  },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(), ...C_FILEFLOW_TESTS], sdkroot)
+      return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', C_FILEFLOW_TESTS.map((t) => './' + t).join(' && ')] },
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++17 compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
+      return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', CPP_FILEFLOW_TESTS.map((t) => './' + t).join(' && ')] },
+  },
+]
+
+// One target's entity tests for `artwork` and `episode`, generated from
+// `model` under `base`: each file flow must move something.
+async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: string) {
+  const root = Path.join(base, lane.target)
+  await generateTo(lane.target, root, model)
+
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const notready = lane.prepare(root)
+  ok(null == notready, lane.target + ': ' + notready)
+
+  const res = run(cmd.bin, cmd.args, root, cmd.env)
+  if (res.unlaunchable) {
+    return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+  }
+
+  ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
+  const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
+  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
+  ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
+}
+
+
+describe('the codec model\'s file flows run as generated entity tests', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
+    writeEntityData(tmp, makeModel(['ts'], undefined, CODEC_MODEL))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of FILEFLOW_LANES) {
+    test(lane.target + ': file flow lane: every file step runs', async (t) => {
+      await fileFlowRun(t, lane, tmp, CODEC_MODEL)
+    })
+  }
+})
+
+
+// A target at the streamed tier ships the binary feature, its plugins and a
+// suite that moves every slot through the feature against a local listener,
+// and prints `binary: ran N case(s), F failed`. Adding a target is a row here,
+// its tier and `provides.binary` in its model, and its row in GATED.
+type BinaryLane = {
+  target: string
+  runner: string
+  needs: string
+  prepare: (sdkroot: string) => string | null
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+  // Runs a script of the client's surface against the generated SDK.
+  probe: (sdkroot: string, script: string) => Run
+  // Where the feature's own source lands, when not at a path the default
+  // pattern knows.
+  feature?: string | RegExp
+  // Core files a name scan would mistake for the feature's.
+  core?: RegExp
+}
+
+// Whether a generated file is the binary feature's own source.
+function binaryFeatureFile(lane: BinaryLane, file: string): boolean {
+  return null == lane.feature ? /(^|\/)feature\/(binary\/)?binary_?feature\./i.test(file) :
+    'string' === typeof lane.feature ? file.includes(lane.feature) : lane.feature.test(file)
+}
+
+const BINARY_LINE = /binary: ran (\d+) case\(s\), (\d+) failed/
+
+const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
+
+// The targets whose binary suite also runs against the test feature's byte
+// store.
+const STORE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
+
+// The targets whose binary suite resumes a broken save(): their lane
+// requires the resume line. Another joins as its resume port lands.
+const RESUME_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
+
+// A resumed save writes a file, and cpp's fs plugin is built on POSIX files:
+// only its suite may leave the resume block out, where it says there are none.
+const RESUME_NEEDS_POSIX = ['cpp']
+
+const NO_POSIX_LINE = /binary: fs cases skipped, this platform has no POSIX files/
+
+// The targets whose binary suite holds the hardening rules H1 to H21: their
+// lane requires the hardening line. Another joins as its hardening lands.
+const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
+
+// The same targets' transport cases: a server that ends a body early, a
+// reader slower than the network, a file's request met by a redirect.
+const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
+
+const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
+  (sessions ? SESSION_MODEL + '\n' : '') +
+  plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
+
+// The targets whose binary suite drives upload sessions, in both dialects:
+// their lane generates the session entities and turns the dialect plugins on.
+const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+const SESSION_PLUGINS = ['session-rufh', 'session-tus']
+
+const lanePlugins = (target: string) =>
+  [...BINARY_PLUGINS, ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : [])]
+
+// Go cannot run the JavaScript probe: the same calls, in Go, against
+// the generated SDK without the feature. GOMODULE is the SDK's module path.
+const BINARY_OFF_PROBE_GO = `package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+
+	sdk "GOMODULE"
+	"GOMODULE/entity"
+)
+
+func code(err error) string {
+	var rec struct{ Code string }
+	raw, _ := json.Marshal(err)
+	json.Unmarshal(raw, &rec)
+	return rec.Code
+}
+
+func main() {
+	client, _ := sdk.New()
+	h := client.Episode(nil).(*entity.EpisodeEntity).Binary("audio")
+	codes := []string{}
+	_, err := h.Save(context.Background(), "x", nil, nil)
+	codes = append(codes, code(err))
+	_, err = h.Stream(context.Background(), nil, nil)
+	codes = append(codes, code(err))
+	_, err = client.Binary.Path("x", nil)
+	codes = append(codes, code(err))
+	_, err = client.Binary.Stream(bytes.NewReader(nil), nil)
+	codes = append(codes, code(err))
+	// An upload session's Send, where the SDK has the session entity.
+	if accessor := reflect.ValueOf(client).MethodByName("Upload"); accessor.IsValid() {
+		ent := reflect.ValueOf(accessor.Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].Interface())
+		if send := ent.MethodByName("Send"); send.IsValid() {
+			none := reflect.Zero(reflect.TypeOf(map[string]any(nil)))
+			out := send.Call([]reflect.Value{reflect.ValueOf(context.Background()),
+				reflect.ValueOf([]byte("x")), none, none})
+			err, _ = out[1].Interface().(error)
+			codes = append(codes, code(err))
+		}
+	}
+	fmt.Println("BINARY-OFF " + strings.Join(codes, ","))
+}
+`
+
+
+// Python cannot run the JavaScript probe: the same calls, in Python, against
+// the generated SDK without the feature. SDKPKG is the SDK's package name.
+const BINARY_OFF_PROBE_PY = `import io
+import SDKPKG as sdk
+
+SDK = next(v for k, v in vars(sdk).items() if isinstance(v, type) and k.endswith("SDK"))
+client = SDK({"base": "http://127.0.0.1:1"})
+ent = client.Episode()
+codes = []
+
+def tryit(fn):
+    try:
+        fn()
+        codes.append("none")
+    except Exception as err:
+        codes.append(getattr(err, "code", None))
+
+tryit(lambda: ent.binary("audio").save("x"))
+tryit(lambda: ent.binary("audio").stream())
+tryit(lambda: client.binary.path("x"))
+tryit(lambda: client.binary.stream(io.BytesIO(b"")))
+print("BINARY-OFF " + ",".join(str(c) for c in codes))
+`
+
+
+// BINARY_OFF_PROBE in ocaml: the client's surface without the feature.
+const OCAML_BINARY_OFF_PROBE = `open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+
+let () =
+  let client = Sdk_client.make (jo [("base", Str "http://127.0.0.1:1")]) in
+  match Sdk_client.entity client "episode" Noval with
+  | None -> print_endline "BINARY-OFF no episode entity"
+  | Some ent ->
+    let codes = ref [] in
+    let tryit f =
+      codes := (try f (); "none" with Sdk_error_exc e -> e.err_code) :: !codes in
+    tryit (fun () -> ignore ((ent.e_binary (Some "audio")).bh_save "x"));
+    tryit (fun () -> ignore ((ent.e_binary (Some "audio")).bh_stream ()));
+    tryit (fun () -> ignore (Sdk_binary.path client "x"));
+    tryit (fun () -> ignore (Sdk_binary.stream client (fun () -> None)));
+    print_endline ("BINARY-OFF " ^ String.concat "," (List.rev !codes))
+`
+
+
+// The rb peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
+// and the client refuses path and stream, each by the feature's name.
+const BINARY_OFF_PROBE_RB = `
+require_relative 'Demo_sdk'
+client = DemoSDK.new({ "base" => "http://127.0.0.1:1" })
+ent = client.Episode
+codes = []
+tryit = lambda do |&fn|
+  fn.call
+  codes << "none"
+rescue DemoError => e
+  codes << e.code
+end
+tryit.call { ent.binary("audio").save("x") }
+tryit.call { ent.binary("audio").stream }
+tryit.call { client.binary.path("x") }
+tryit.call { client.binary.stream([]) }
+puts "BINARY-OFF " + codes.join(",")
+`
+
+
+// The php peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
+// and the client refuses path and stream, each by the feature's name.
+const BINARY_OFF_PROBE_PHP = `<?php
+require_once __DIR__ . '/demo_sdk.php';
+$client = new DemoSDK(['base' => 'http://127.0.0.1:1']);
+$ent = $client->Episode();
+$codes = [];
+$tryit = function (callable $fn) use (&$codes) {
+    try {
+        $fn();
+        $codes[] = 'none';
+    } catch (DemoError $e) {
+        $codes[] = $e->sdk_code;
+    }
+};
+$tryit(fn () => $ent->binary('audio')->save('x'));
+$tryit(fn () => $ent->binary('audio')->stream());
+$tryit(fn () => $client->binary()->path('x'));
+$tryit(fn () => $client->binary()->stream([]));
+echo 'BINARY-OFF ' . implode(',', $codes) . "\\n";
+`
+
+
+
+// The csharp twin of BINARY_OFF_PROBE, as a test of the generated SDK.
+const BINARY_OFF_PROBE_CSHARP = `using Xunit;
+using Xunit.Abstractions;
+
+using DemoSdk;
+
+namespace DemoSdk.Test;
+
+public class BinaryOffProbe
+{
+    private readonly ITestOutputHelper _out;
+
+    public BinaryOffProbe(ITestOutputHelper output)
+    {
+        _out = output;
+    }
+
+    [Fact]
+    public void Probe()
+    {
+        var client = new DemoSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var ent = (DemoSdk.Entity.EpisodeEntity)client.Episode(null);
+        var codes = new List<string>();
+        void Try(Action fn)
+        {
+            try { fn(); codes.Add("none"); }
+            catch (DemoError e) { codes.Add(e.Code); }
+        }
+        Try(() => ent.Binary("audio").Save("x"));
+        Try(() => ent.Binary("audio").Stream());
+        Try(() => BinarySource.Path(client, "x"));
+        Try(() => BinarySource.Stream(client, new List<byte[]>()));
+        var line = "BINARY-OFF " + string.Join(",", codes);
+        Console.WriteLine(line);
+        _out.WriteLine(line);
+    }
+}
+`
+
+
+// The trim lane's probe in scala: the SDK's package and client class are
+// read from the generated client, since both follow the model's name.
+function scalaBinaryOffProbe(sdkroot: string): string {
+  const core = Path.join(sdkroot, 'core')
+  const file = Fs.readdirSync(core).find((f: string) => /SDK\.scala$/.test(f))!
+  const src = Fs.readFileSync(Path.join(core, file), 'utf8')
+  const pkg = src.match(/^package\s+([\w.]+)\.core/m)![1]
+  const cls = file.replace(/\.scala$/, '')
+  return `import ${pkg}.core.{${cls}, SdkError}
+import ${pkg}.entity.EpisodeEntity
+
+object BinaryOffProbe {
+  def main(args: Array[String]): Unit = {
+    val client = new ${cls}(java.util.Map.of("base", "http://127.0.0.1:1"))
+    val ent = client.episode(null).asInstanceOf[EpisodeEntity]
+    def tryit(f: => Any): String =
+      try { f; "none" } catch { case e: SdkError => e.code; case e: Throwable => "other:" + e }
+    val codes = Seq(
+      tryit(ent.binary("audio").save("x")),
+      tryit(ent.binary("audio").stream()),
+      tryit(client.binary.path("x")),
+      tryit(client.binary.stream(Iterator.empty))) ++
+      // An upload session's send(), where the SDK has the session entity.
+      client.getClass.getMethods.toSeq.filter(m => 1 == m.getParameterCount &&
+          "upload".equalsIgnoreCase(m.getName)).take(1).map { upload =>
+        val session = upload.invoke(client, Seq[Object](null)*)
+        tryit {
+          try session.getClass.getMethod("send", classOf[Object], classOf[java.util.Map[?, ?]],
+            classOf[java.util.Map[?, ?]]).invoke(session, Array[Byte](), null, null)
+          catch { case e: java.lang.reflect.InvocationTargetException => throw e.getCause }
+        }
+      }
+    println("BINARY-OFF " + codes.mkString(","))
+  }
+}
+`
+}
+
+
+// The perl form of BINARY_OFF_PROBE.
+const PERL_BINARY_OFF_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+my ($pm) = glob('lib/*SDK.pm');
+require "./$pm";
+(my $cls = $pm) =~ s{.*/|\\.pm$}{}g;
+my $client = $cls->new({ base => 'http://127.0.0.1:1' });
+my $ent = $client->Episode;
+my @codes;
+for my $fn (sub { $ent->binary('audio')->save('x') }, sub { $ent->binary('audio')->stream },
+  sub { $client->binary->path('x') }, sub { $client->binary->stream(sub { undef }) }) {
+  my $ok = eval { $fn->(); 1 };
+  push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
+}
+# An upload session's send(), where the SDK has a session entity.
+my ($session) = grep { ref $_ && $_->can('resume') }
+  map { my $m = $_; eval { $client->$m() } } grep { /^[A-Z]/ && !/^[A-Z_]+$/ && $cls->can($_) } do { no strict 'refs'; sort keys %{$cls . '::'} };
+if ($session) {
+  my $ok = eval { $session->send('x'); 1 };
+  push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
+}
+print 'BINARY-OFF ' . join(',', @codes) . "\\n";
+`
+
+
+// The lua form of BINARY_OFF_PROBE.
+const LUA_BINARY_OFF_PROBE = `
+local ls = io.popen('ls *_sdk.lua')
+local mod = ls:read('*l'):gsub('%.lua$', '')
+ls:close()
+local sdk = require(mod)
+local client = sdk.new({ base = 'http://127.0.0.1:1' })
+local ent = client:Episode()
+local codes = {}
+local function code(fn)
+  local ok, out, err = pcall(fn)
+  local e = (not ok) and out or err
+  codes[#codes + 1] = e == nil and 'none' or (type(e) == 'table' and e.code or tostring(e))
+end
+code(function() return ent:binary('audio'):save('x') end)
+code(function() return ent:binary('audio'):stream() end)
+code(function() return client.binary.path('x') end)
+code(function() return client.binary.stream(function() return nil end) end)
+print('BINARY-OFF ' .. table.concat(codes, ','))
+`
+
+
+// The probe of BINARY_OFF_PROBE, for a crate: the entity's slot refuses
+// save and stream by the feature's name, the client's constructors theirs.
+const BINARY_OFF_PROBE_RUST = `
+use SDKCRATE::Value;
+
+#[test]
+fn probe() {
+    let client = SDKCRATE::new().expect("a client");
+    let ent = client.episode(Value::Noval);
+    let mut codes: Vec<String> = vec![
+        ent.binary("audio").save("x", Value::Noval, Value::Noval).err().map(|e| e.code),
+        ent.binary("audio").stream(Value::Noval, Value::Noval).err().map(|e| e.code),
+        client.binary().path("x", None, None).err().map(|e| e.code),
+        client.binary().stream(std::io::empty(), None, None, None).err().map(|e| e.code),
+    ]
+    .into_iter()
+    .map(|c| c.unwrap_or_else(|| "none".to_string()))
+    .collect();
+    // SESSION-SEND
+    println!("BINARY-OFF {}", codes.join(","));
+}
+`
+
+
+// The probe of BINARY_OFF_PROBE, for zig, through the generated entity table.
+const BINARY_OFF_PROBE_ZIG = `
+const std = @import("std");
+const sdk = @import("sdk");
+const ents = @import("codec_entities.zig");
+
+fn code(r: anytype) []const u8 {
+    return switch (r) {
+        .err => |x| x.code,
+        .ok => "none",
+    };
+}
+
+test "probe" {
+    const client = switch (sdk.SDK.new(sdk.h.jo(&.{.{ "base", sdk.h.vstr("http://127.0.0.1:1") }}))) {
+        .ok => |c| c,
+        .err => |e| std.debug.panic("{s}", .{e.msg}),
+    };
+    const e = ents.entity(client, "episode").?;
+    const off = e.inactive.?(e.ptr, "audio");
+    // An upload session's send(), where the SDK has a session entity.
+    const session: []const u8 = blk: {
+        const u = ents.entity(client, "upload") orelse break :blk "";
+        const ops = u.session orelse break :blk "";
+        break :blk switch (ops.send(u.ptr, sdk.BinarySource.bytes("x", null, null), sdk.h.vnull(), .{})) {
+            .err => |x| x.code,
+            .ok => "none",
+        };
+    };
+    std.debug.print("BINARY-OFF {s},{s},{s},{s}{s}{s}\\n", .{
+        if (off[0]) |x| x.code else "none",
+        if (off[1]) |x| x.code else "none",
+        code(client.Binary().path("x", null, null)),
+        code(client.Binary().stream(sdk.binary.bytesReader(""), null, null, null)),
+        if (0 < session.len) "," else "",
+        session,
+    });
+}
+`
+
+
+// The trim probe in elixir: the client's surface without the feature, each
+// refusal by its code. The project's module is read from its mix project.
+const BINARY_OFF_PROBE_ELIXIR = `
+alias Voxgig.Struct, as: S
+sdk = Module.concat([Macro.camelize(to_string(Mix.Project.config()[:app]))])
+client = sdk.new(S.jm(["base", "http://127.0.0.1:1"]))
+ent = sdk.episode(client, nil)
+h = S.getprop(ent, "_module").binary(ent, "audio")
+handle = Module.concat(sdk, BinaryHandle)
+bin = Module.concat(sdk, Binary)
+tryit = fn f -> try do f.(); "none" rescue e -> Map.get(e, :code) || inspect(e) end end
+codes = [tryit.(fn -> handle.save(h, "x") end), tryit.(fn -> handle.stream(h) end),
+  tryit.(fn -> bin.path(client, "x") end), tryit.(fn -> bin.stream(client, ["x"]) end)]
+IO.puts("BINARY-OFF " <> Enum.join(codes, ","))
+`
+
+
+// The trim probe in clojure: the client's surface without the feature, each
+// refusal by its code.
+const BINARY_OFF_PROBE_CLOJURE = `
+(require '[voxgig.struct :as vs] '[sdk.core :as core] '[sdk.client :as client]
+         '[sdk.codec.handle :as handle] '[sdk.entity.episode :as ep])
+(let [c (client/make-sdk (vs/jm "base" "http://127.0.0.1:1"))
+      h (ep/binary (ep/make c nil) "audio")
+      code (fn [f] (try (f) "none" (catch Throwable e (or (:code (core/ex->sdk e)) (str e)))))]
+  (println (str "BINARY-OFF " (clojure.string/join "," (concat [(code #(handle/save h "x")) (code #(handle/stream h))
+                                                                 (code #(client/binary-path c "x"))
+                                                                 (code #(client/binary-stream c [(.getBytes "x")]))]
+                                                                (when-let [send (try (requiring-resolve 'sdk.entity.upload/send)
+                                                                                     (catch Throwable _ nil))]
+                                                                  [(code #(send ((requiring-resolve 'sdk.entity.upload/make) c nil)
+                                                                                (byte-array 0)))])))))
+  (shutdown-agents))
+`
+
+
+// The swift twin of BINARY_OFF_PROBE, as a test of the generated SDK. Swift
+// finds no accessor by name, so the handle is the generated table's.
+const BINARY_OFF_PROBE_SWIFT = `import Foundation
+import XCTest
+
+@testable import DemoSdk
+
+final class BinaryOffProbe: XCTestCase {
+  func testProbe() {
+    let client = DemoSDK(vm(("base", .string("http://127.0.0.1:1"))))
+    var codes: [String] = []
+    func attempt(_ fn: () throws -> Void) {
+      do {
+        try fn()
+        codes.append("none")
+      } catch let err as DemoError {
+        codes.append(err.code)
+      } catch {
+        codes.append("other")
+      }
+    }
+    let handle = CodecEntities.handle(client.Episode(), "audio")
+    attempt { _ = try handle?.save("x", nil, nil) }
+    attempt { _ = try handle?.stream(nil, nil) }
+    attempt { _ = try BinarySource.path(client, "x") }
+    attempt { _ = try BinarySource.stream(client, [Data]()) }
+    // An upload session's send, where the SDK has the session entity.
+    if let make = CodecEntities.entities["upload"], let session = CodecEntities.session(make(client)) {
+      attempt { _ = try session.send(Data("x".utf8), nil, nil) }
+    }
+    print("BINARY-OFF " + codes.joined(separator: ","))
+  }
+}
+`
+
+
+// The java form of BINARY_OFF_PROBE: an SDK without the binary feature
+// refuses save(), stream(), binary.path() and binary.stream() by name.
+const BINARY_OFF_PROBE_JAVA = `
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class BinaryOffProbe {
+  interface Call { void run() throws Exception; }
+
+  static void tryit(List<String> codes, Call call) {
+    try {
+      call.run();
+      codes.add("none");
+    }
+    catch (Exception e) {
+      Throwable t = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+      try {
+        codes.add(String.valueOf(t.getClass().getField("code").get(t)));
+      }
+      catch (Exception f) {
+        codes.add(String.valueOf(t));
+      }
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", "http://127.0.0.1:1");
+    SDKCLASS client = new SDKCLASS(opts);
+    Object ent = null;
+    for (java.lang.reflect.Method m : client.getClass().getMethods()) {
+      if (1 == m.getParameterCount() && Map.class == m.getParameterTypes()[0]
+          && "episode".equalsIgnoreCase(m.getName())) {
+        ent = m.invoke(client, new Object[] {null});
+      }
+    }
+    Object h = ent.getClass().getMethod("binary", String.class).invoke(ent, "audio");
+    List<String> codes = new ArrayList<>();
+    tryit(codes, () -> h.getClass().getMethod("save", Object.class).invoke(h, "x"));
+    tryit(codes, () -> h.getClass().getMethod("stream").invoke(h));
+    tryit(codes, () -> client.binary.path("x"));
+    tryit(codes, () -> client.binary.stream(List.of()));
+    for (java.lang.reflect.Method m : client.getClass().getMethods()) {
+      if (1 == m.getParameterCount() && Map.class == m.getParameterTypes()[0]
+          && "upload".equalsIgnoreCase(m.getName())) {
+        Object up = m.invoke(client, new Object[] {null});
+        tryit(codes, () -> up.getClass().getMethod("send", Object.class, Map.class, Map.class)
+            .invoke(up, new byte[0], null, null));
+      }
+    }
+    System.out.println("BINARY-OFF " + String.join(",", codes));
+  }
+}
+`
+
+
+// The kotlin form of BINARY_OFF_PROBE, as a test the lane runs by name: an
+// SDK without the binary feature refuses save(), stream(), binary.path() and
+// binary.stream() by name.
+const BINARY_OFF_PROBE_KOTLIN = `
+import org.junit.jupiter.api.Test
+
+class BinaryOffProbe {
+  private fun code(run: () -> Unit): String = try {
+    run()
+    "none"
+  } catch (e: Throwable) {
+    val t = if (e is java.lang.reflect.InvocationTargetException) e.cause!! else e
+    try {
+      t.javaClass.getMethod("getCode").invoke(t).toString()
+    } catch (f: Exception) {
+      t.toString()
+    }
+  }
+
+  @Test
+  fun probe() {
+    val client = SDKCLASS(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1"))
+    val accessor = client.javaClass.methods.first {
+      1 == it.parameterCount && Map::class.java == it.parameterTypes[0] &&
+        "episode".equals(it.name, ignoreCase = true)
+    }
+    val ent = accessor.invoke(client, *arrayOf<Any?>(null))
+    val h = ent.javaClass.getMethod("binary", String::class.java).invoke(ent, "audio")
+    val m = Map::class.java
+    val codes = listOf(
+      code { h.javaClass.getMethod("save", Any::class.java, m, m).invoke(h, "x", null, null) },
+      code { h.javaClass.getMethod("stream", m, m).invoke(h, null, null) },
+      code { client.binary.path("x") },
+      code { client.binary.stream(listOf<ByteArray>()) },
+    ).toMutableList()
+    // An upload session's send, where the SDK has the session entity.
+    client.javaClass.methods.firstOrNull {
+      1 == it.parameterCount && Map::class.java == it.parameterTypes[0] &&
+        "upload".equals(it.name, ignoreCase = true)
+    }?.let { upload ->
+      val session = upload.invoke(client, *arrayOf<Any?>(null))
+      codes.add(code { session.javaClass.getMethod("send", Any::class.java, m, m)
+        .invoke(session, "x".toByteArray(), null, null) })
+    }
+    println("BINARY-OFF " + codes.joinToString(","))
+  }
+}
+`
+
+
+// The c lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE,
+// against an SDK generated without the binary feature.
+const C_BINARY_OFF_PROBE = `#include "ctest.h"
+
+static size_t none(void* user, uint8_t* buf, size_t n) {
+  (void)user; (void)buf; (void)n;
+  return 0;
+}
+
+int main(void) {
+  Entity* ent = sdk_entity(test_sdk(NULL, NULL), "episode", NULL);
+  BinaryHandle h = entity_binary(ent, "audio");
+  PNError* errs[5] = { NULL, NULL, NULL, NULL, NULL };
+  int n = 4;
+  binary_handle_save(&h, "x", NULL, NULL, &errs[0]);
+  binary_handle_stream(&h, NULL, NULL, &errs[1]);
+  binary_path(test_sdk(NULL, NULL), "x", NULL, NULL, &errs[2]);
+  binary_stream(test_sdk(NULL, NULL), none, NULL, -1, NULL, NULL, &errs[3]);
+  // An upload session's send, where the SDK has the session entity.
+  Entity* up = sdk_entity(test_sdk(NULL, NULL), "upload", NULL);
+  if (NULL != up && NULL != up->vt->session) {
+    entity_session_send(up, binary_bytes("x", 1, NULL, NULL), NULL, NULL, &errs[n++]);
+  }
+  printf("BINARY-OFF");
+  for (int i = 0; i < n; i++) printf("%s%s", 0 == i ? " " : ",", NULL == errs[i] ? "none" : errs[i]->code);
+  printf("\\n");
+  return 0;
+}
+`
+
+
+// The cpp lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE, against
+// an SDK generated without the binary feature. CLIENTCLASS is the generated
+// client's class, read from core/client.hpp.
+const CPP_BINARY_OFF_PROBE = `#include <iostream>
+#include <optional>
+#include <string>
+
+#include "../core/sdk.hpp"
+
+using namespace sdk;
+
+template <typename F>
+static std::string codeOf(F fn) {
+  try {
+    fn();
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+  return "none";
+}
+
+int main() {
+  auto client = CLIENTCLASS::testSDK();
+  auto h = binaryHandle(client->entityByName("episode"), std::string("audio"));
+  std::cout << "BINARY-OFF " << codeOf([&]() { h.save("x"); }) << ","
+            << codeOf([&]() { h.stream(); }) << ","
+            << codeOf([&]() { binary::path(*client, "x"); }) << ","
+            << codeOf([&]() { binary::stream(*client, []() { return std::optional<std::string>(); }); });
+  SdkEntityPtr upload = client->entityByName("upload");
+  if (BinarySessionEntity* up = binarySessionOf(upload.get())) {
+    std::cout << "," << codeOf([&]() { up->send(binary::bytes(std::string("x"))); });
+  }
+  std::cout << "\\n";
+  return 0;
+}
+`
+
+
+const BINARY_LANES: BinaryLane[] = [
+  {
+    target: 'ts',
+    runner: 'test/feature/binary/Binary.test.ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      const src = tsc(sdkroot, 'src')
+      if (!src.ok) return 'generated src does not compile:\n' + tail(src.out)
+      const suite = tsc(sdkroot, 'test')
+      return suite.ok ? null : 'the generated test suite does not compile:\n' + tail(suite.out)
+    },
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'Binary.test.js')],
+      env: nestedTestEnv(),
+    } : null,
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
+      return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+  {
+    target: 'js',
+    runner: 'test/feature/binary/Binary.test.js',
+    needs: 'node',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      return null
+    },
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'Binary.test.js')],
+      env: nestedTestEnv(),
+    }),
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
+      return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+  {
+    target: 'go',
+    runner: 'test/feature/binary/binary_test.go',
+    needs: 'go',
+    core: /^utility\/binary\.go$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : {
+        bin: go,
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
+      }
+    },
+    probe: (sdkroot, _script) => {
+      const mod = Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8').match(/^module (.+)$/m)![1]
+      Fs.mkdirSync(Path.join(sdkroot, 'zz_probe'), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe', 'main.go'),
+        BINARY_OFF_PROBE_GO.replace(/GOMODULE/g, mod))
+      return run(toolchain('go')!, ['run', './zz_probe'], sdkroot)
+    },
+  },
+  {
+    target: 'py',
+    runner: 'test/feature/binary/test_binary.py',
+    needs: 'python3 with pytest',
+    core: /^[^/]+\/utility\/binary\.py$/,
+    prepare: (sdkroot) => {
+      const py = toolchain('python3') || toolchain('python')
+      const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary/test_binary.py', '-q', '-s',
+        '-p', 'no:cacheprovider'], env: pythonEnv() }
+    },
+    probe: (sdkroot, _script) => {
+      const pkg = Fs.readdirSync(sdkroot).find((f) => f.endsWith('_sdk'))!
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg)
+        .replace('print("BINARY-OFF', 'if hasattr(client, "Upload"):\n    tryit(lambda: client.Upload().send(b"x"))\nprint("BINARY-OFF'))
+      return run((toolchain('python3') || toolchain('python'))!, ['zz_probe.py'], sdkroot, pythonEnv())
+    },
+  },
+  {
+    target: 'ocaml',
+    runner: 'test/feature/binary/binary_test.ml',
+    needs: 'ocamlc with its unix library, and make',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
+    },
+    command: () => {
+      const make = toolchain('make')
+      const ocamlc = toolchain('ocamlc')
+      return null == make || null == ocamlc ? null
+        : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-binary'] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'binary_off_probe.ml'), OCAML_BINARY_OFF_PROBE.replace(
+        '    print_endline ("BINARY-OFF ',
+        '    (match Sdk_client.entity client "upload" Noval with\n' +
+        '     | Some ({ e_session = Some _; _ } as up) ->\n' +
+        '       tryit (fun () -> ignore (Sdk_binary.session_send up (Sdk_binary.bytes "x")))\n' +
+        '     | _ -> ());\n' +
+        '    print_endline ("BINARY-OFF '))
+      Fs.writeFileSync(Path.join(sdkroot, 'binary_off_probe.mk'), 'include Makefile\n' +
+        'run_binary_off_probe: $(SDK) test/binary_off_probe.ml\n' +
+        '\t$(OCAMLC) $(INC) $(FEATURE_LIB) $(SDK) test/binary_off_probe.ml ' +
+        '$(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_off_probe\n')
+      const built = run(toolchain('make')!, ['-f', 'binary_off_probe.mk',
+        'OCAMLC=' + toolchain('ocamlc'), 'run_binary_off_probe'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'run_binary_off_probe'), [], sdkroot) : built
+    },
+  },
+  {
+    target: 'rb',
+    runner: 'test/feature/binary/binary_test.rb',
+    needs: 'ruby with minitest',
+    core: /^utility\/binary\.rb$/,
+    prepare: () => null,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: [Path.join('test', 'feature', 'binary', 'binary_test.rb')], env: rubyEnv() }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
+        'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
+      return run(toolchain('ruby')!, ['probe.rb'], sdkroot, rubyEnv())
+    },
+  },
+  {
+    target: 'php',
+    runner: 'test/feature/binary/BinaryTest.php',
+    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    core: /^utility\/Binary\.php$/,
+    prepare: () => null,
+    command: () => {
+      const php = toolchain('php')
+      if (null == php) return null
+      const suite = Path.join('test', 'feature', 'binary', 'BinaryTest.php')
+      const phar = process.env.PHPUNIT
+      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
+        return { bin: php, args: [phar, '--no-configuration', suite] }
+      }
+      const phpunit = toolchain('phpunit')
+      return null == phpunit ? null : { bin: phpunit, args: ['--no-configuration', suite] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
+        "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))
+      return run(toolchain('php')!, ['probe.php'], sdkroot)
+    },
+  },
+  {
+    target: 'csharp',
+    runner: 'test/feature/binary/BinaryTest.cs',
+    needs: 'dotnet',
+    core: /^utility\/Binary\.cs$/,
+    // The core sits where every csharp feature does, beside its plugin folders.
+    feature: /(^|\/)feature\/BinaryFeature\.cs$/,
+    // Built here, under the budget a restore needs; the suite then runs
+    // `--no-build`, and the detailed console logger shows its line.
+    prepare: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed',
+          '--filter', 'FullyQualifiedName~BinaryTest', 'test'],
+      }
+    },
+    // Its own probe, a test of the generated SDK: the script given is js.
+    probe: (sdkroot) => {
+      const dotnet = toolchain('dotnet')!
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), BINARY_OFF_PROBE_CSHARP.replace(
+        '        var line = "BINARY-OFF',
+        '        if (client.GetType().GetMethod("Upload")?.Invoke(client, new object?[] { null }) is IBinarySession up)\n' +
+        '        {\n' +
+        '            Try(() => up.Send(new byte[] { 1 }));\n' +
+        '        }\n' +
+        '        var line = "BINARY-OFF'))
+      return run(dotnet, ['test', '--nologo', '-v', 'quiet', '--logger', 'console;verbosity=detailed',
+        '--filter', 'FullyQualifiedName~BinaryOffProbe', 'test'], sdkroot, undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'swift',
+    runner: 'Tests/DemoSdkTests/feature/binary/BinaryTest.swift',
+    needs: 'swift',
+    core: /^Sources\/[^/]+\/utility\/Binary\.swift$/,
+    // The core sits where every swift feature does, beside its plugin folders.
+    feature: /(^|\/)feature\/BinaryFeature\.swift$/,
+    // Built here, under the budget a first SwiftPM build needs; the filtered
+    // run is then quick, and XCTest shows the line the suite prints.
+    prepare: (sdkroot) => {
+      const swift = toolchain('swift')
+      if (null == swift) return null
+      const built = run(swift, ['build', '--build-tests', '-j', '2'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated swift package does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift
+        ? null
+        : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'BinaryTest'] }
+    },
+    // Its own probe, a test of the generated SDK: the script given is js.
+    probe: (sdkroot) => {
+      const swift = toolchain('swift')!
+      Fs.writeFileSync(Path.join(sdkroot, 'Tests', 'DemoSdkTests', 'BinaryOffProbe.swift'),
+        BINARY_OFF_PROBE_SWIFT)
+      return run(swift, ['test', '-j', '2', '--filter', 'BinaryOffProbe'], sdkroot, undefined,
+        30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/binary/BinaryTest.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    core: /^utility\/Binary\.scala$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkBinaryTestMain'] }
+    },
+    // The JS probe cannot run here: scala's own, in the SDK's package.
+    probe: (sdkroot, _script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'BinaryOffProbe.scala'), scalaBinaryOffProbe(sdkroot))
+      return run(toolchain('scala-cli')!, ['run', '.', '--main-class', 'BinaryOffProbe'], sdkroot,
+        undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'perl',
+    runner: 't/feature/binary/binary_test.t',
+    // The suite's listener forks per connection, and a perl that forks
+    // threads shares the socket with the parent that closes it: the suite
+    // says so there and runs no case.
+    needs: 'perl with a POSIX fork',
+    core: /^utility\/binary\.pm$/,
+    prepare: () => null,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl || 'win32' === process.platform ? null :
+        { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary', 'binary_test.t')] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'), PERL_BINARY_OFF_PROBE)
+      return run(toolchain('perl')!, ['probe.pl'], sdkroot)
+    },
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/binary/binary_test.lua',
+    needs: 'lua with busted, dkjson and luasocket',
+    core: /^utility\/binary\.lua$/,
+    prepare: () => null,
+    command: () => {
+      const lua = mediaLua()
+      const suite = busted(['--no-auto-insulate', Path.join('test', 'feature', 'binary', 'binary_test.lua')])
+      if (null == lua || null == suite || !probeOk(lua, ['-e', 'require "socket"'])) return null
+      return { ...suite, env: { ...process.env, LUA: lua } }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LUA_BINARY_OFF_PROBE
+        .replace("print('BINARY-OFF", "if client.Upload ~= nil then\n" +
+          "  code(function() return client:Upload():send('x') end)\nend\nprint('BINARY-OFF"))
+      return run(mediaLua()!, ['probe.lua'], sdkroot)
+    },
+  },
+  {
+    target: 'rust',
+    runner: 'tests/feature/binary/test_binary.rs',
+    needs: 'cargo',
+    feature: 'feature/binary.rs',
+    core: /^utility\/binary\.rs$/,
+    prepare: (sdkroot) => {
+      const cargo = toolchain('cargo')
+      if (null == cargo) return 'no cargo'
+      const built = run(cargo, ['build'], sdkroot,
+        { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') })
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    // cargo hides a passing test's stdout; the case line must reach the lane.
+    command: () => cargoTest(['--test', 'binary_feature', '--', '--nocapture']),
+    probe: (sdkroot, _script) => {
+      const lib = /\[lib\][^[]*name\s*=\s*"([^"]+)"/.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))?.[1] ?? ''
+      // An upload session's send(), where the SDK has the session entity.
+      const upload = Path.join(sdkroot, 'entity', 'upload.rs')
+      const session = Fs.existsSync(upload) && /pub fn send\(/.test(Fs.readFileSync(upload, 'utf8')) ?
+        'codes.push(client.upload(Value::Noval).send(SDKCRATE::BinarySource::bytes(b"x".to_vec(), None, None), ' +
+        'Value::Noval, Value::Noval).err().map(|e| e.code).unwrap_or_else(|| "none".to_string()));' : ''
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'binary_off_probe.rs'),
+        BINARY_OFF_PROBE_RUST.replace('// SESSION-SEND', session).replace(/SDKCRATE/g, lib))
+      const cmd = cargoTest(['--test', 'binary_off_probe', '--', '--nocapture'])!
+      return run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    },
+  },
+  {
+    target: 'zig',
+    runner: 'test/feature/binary/test_binary.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    feature: 'feature/binary.zig',
+    core: /^core\/binary\.zig$/,
+    // zig builds what a step reaches, so the suite's own step is the build.
+    prepare: () => null,
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-binary', '--summary', 'all'] }
+        : null
+    },
+    // Without the feature there is no binary step: the probe stands in for
+    // the codec suite, whose step and entity table such an SDK still has.
+    probe: (sdkroot, _script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'codec_test.zig'), BINARY_OFF_PROBE_ZIG)
+      const zig = toolchain('zig')!
+      return run(zig, ['build', 'test-codec', '--summary', 'all'], sdkroot)
+    },
+  },
+  {
+    target: 'elixir',
+    runner: 'test/feature/binary/binary_test.exs',
+    needs: 'elixir + mix',
+    core: /^lib\/[^/]+\/binary\.ex$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('mix')!, ['compile'], sdkroot, { ...process.env, MIX_ENV: 'test' })
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => mixTest([Path.join('test', 'feature', 'binary', 'binary_test.exs')]),
+    probe: (sdkroot) => {
+      // An upload session's send, where the SDK has the session entity.
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.exs'), BINARY_OFF_PROBE_ELIXIR.replace('IO.puts("BINARY-OFF',
+        'codes = if function_exported?(sdk, :upload, 2), do: codes ++ [tryit.(fn -> u = sdk.upload(client, nil); ' +
+        'S.getprop(u, "_module").send(u, "x") end)], else: codes\nIO.puts("BINARY-OFF'))
+      return run(toolchain('mix')!, ['run', 'probe.exs'], sdkroot, { ...process.env, MIX_ENV: 'test' })
+    },
+  },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/binary/binary_test.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    core: /^src\/sdk\/binary\.clj$/,
+    // The SDK's own runner loads every namespace, so a build failure fails it.
+    prepare: () => null,
+    // sdk.test-runner requires the binary suite where it shipped and prints
+    // its line; --sdk-only skips the corpus steps.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.clj'), BINARY_OFF_PROBE_CLOJURE)
+      return run(toolchain('clojure')!, ['-M', 'probe.clj'], sdkroot)
+    },
+  },
+  {
+    target: 'java',
+    runner: 'test/feature/binary/BinaryTest.java',
+    needs: 'java and maven',
+    core: /^utility\/Binary\.java$/,
+    prepare: (sdkroot) => {
+      const classes = Path.join(sdkroot, 'zz-classes')
+      Fs.mkdirSync(classes, { recursive: true })
+      const sources = listFiles(sdkroot, '.java').filter((f) => !f.split(Path.sep).includes('test'))
+      const built = run(toolchain('javac')!, ['-d', classes, ...sources], sdkroot)
+      return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('javac') ? null : maven(['-Dtest=BinaryTest']),
+    probe: (sdkroot) => {
+      const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.java$/.test(f))!
+      const pkg = /^package\s+([\w.]+)\s*;/m.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'BinaryOffProbe.java'),
+        BINARY_OFF_PROBE_JAVA.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, '')))
+      const classes = Path.join(sdkroot, 'zz-classes')
+      const built = run(toolchain('javac')!, ['-cp', classes, '-d', classes,
+        'BinaryOffProbe.java'], sdkroot)
+      if (!built.ok) return built
+      return run(toolchain('java')!, ['-cp', classes, 'BinaryOffProbe'], sdkroot)
+    },
+  },
+  {
+    target: 'kotlin',
+    runner: 'test/feature/binary/BinaryTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    core: /^utility\/Binary\.kt$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('gradle')!, ['--console=plain', 'compileTestKotlin'], sdkroot)
+      return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
+    },
+    // gradle hangs on windows rather than failing, as the other kotlin lanes note.
+    command: () => gradleTest('*.BinaryTest'),
+    probe: (sdkroot) => {
+      const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.kt$/.test(f))!
+      const pkg = /^package\s+([\w.]+)/m.exec(Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.kt'),
+        BINARY_OFF_PROBE_KOTLIN.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.kt$/, '')))
+      return run(toolchain('gradle')!, ['--console=plain', 'cleanTest', 'test',
+        '--tests', '*BinaryOffProbe*'], sdkroot)
+    },
+  },
+  {
+    target: 'c',
+    runner: 'tests/feature/binary/binary_test.c',
+    needs: 'make and a C compiler with POSIX sockets',
+    core: /^utility\/binary\.c$/,
+    prepare: (sdkroot) => {
+      const suite = Fs.existsSync(Path.join(sdkroot, 'tests', 'feature', 'binary', 'binary_test.c'))
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(),
+        suite ? 'tests/feature/binary/binary_test.out' : 'libsdk.a'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ||
+      !cHasHeaders(cCompiler()!, ['sys/socket.h']) ? null
+      : { bin: toolchain('sh')!, args: ['-c', './tests/feature/binary/binary_test.out'] },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'off_probe.c'), C_BINARY_OFF_PROBE)
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/off_probe.out'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'tests', 'off_probe.out'), [], sdkroot) : built
+    },
+  },
+  {
+    target: 'cpp',
+    runner: 'test/feature/binary/binary_test.cpp',
+    needs: 'make and a C++17 compiler',
+    core: /^utility\/binary\.(hpp|cpp)$/,
+    prepare: (sdkroot) => {
+      const suite = Fs.existsSync(Path.join(sdkroot, 'test', 'feature', 'binary', 'binary_test.cpp'))
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(),
+        suite ? 'test/feature/binary/binary_test.out' : 'test/codec_test.out'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', './test/feature/binary/binary_test.out'] },
+    probe: (sdkroot) => {
+      const header = Fs.readFileSync(Path.join(sdkroot, 'core', 'client.hpp'), 'utf8')
+      const cls = /class (\w+) : public SdkClient/.exec(header)?.[1] ?? 'SdkClient'
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'off_probe.cpp'),
+        CPP_BINARY_OFF_PROBE.replace('CLIENTCLASS', cls))
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'test', 'off_probe.out'), [], sdkroot) : built
+    },
+  },
+]
+
+
+// Without the feature an entity's slot answers bytes() and put() and refuses
+// the rest by the feature's name, and the client's plugin constructors refuse
+// by theirs.
+const BINARY_OFF_PROBE = `
+const sdk = require('SDKPATH')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const client = new SDK({ base: 'http://127.0.0.1:1' })
+const ent = client.Episode()
+const codes = []
+const tryit = async (fn) => { try { await fn(); codes.push('none') } catch (e) { codes.push(e.code) } }
+;(async () => {
+  await tryit(() => ent.binary('audio').save('x'))
+  await tryit(() => ent.binary('audio').stream())
+  await tryit(() => client.binary.path('x'))
+  await tryit(() => client.binary.stream((async function* () {})()))
+  if ('function' === typeof client.Upload) await tryit(() => client.Upload().send(new Uint8Array(1)))
+  console.log('BINARY-OFF ' + codes.join(','))
+})()
+`
+
+
+// The example app's episode, as apidef would model it: a record and its
+// audio slot, the slot answering bytes.
+const PODCAST_MODEL = `
+main: kit: entity: pod: {
+  alias: field: {}
+  name: "pod"
+  id: { field: "id", name: "id" }
+  field: {
+    id:      { name: "id",      kind: "field", type: "\`$STRING\`", required: true }
+    show_id: { name: "show_id", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "show_id": { h: 'ShowId', n: "show_id", r: false, t: "\`$STRING\`" }
+  }
+  op: { load: { name: "load", points: [
+    {
+      g: { params: [
+        { k: "param", n: "show_id", or: "show_id", r: true, t: "\`$STRING\`", ex: "studio" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "pilot" }
+      ] }
+      m: "GET", o: "/api/show/{show_id}/episode/{id}"
+      s: [{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    }
+    {
+      g: { params: [
+        { k: "param", n: "show_id", or: "show_id", r: true, t: "\`$STRING\`", ex: "studio" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "pilot" }
+      ] }
+      m: "GET", o: "/api/show/{show_id}/episode/{id}/audio"
+      s: [{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" },
+        { lit: "audio" }]
+      q: { "$action": "audio", exist: ["id"] }
+      rs: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    }
+  ] } }
+}
+main: kit: flow: BasicPodFlow: { entity: "pod", kind: "basic", name: "BasicPodFlow", step: [] }
+main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, resume: active: true }
+`
+
+
+// A generated SDK's save() against the example app's own faults: a cut body
+// resumed, and a file replaced between attempts restarted rather than joined.
+describe('a resumed download against the example app', () => {
+  const APP = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+  const esm = new Function('url', 'return import(url)') as (url: string) => Promise<any>
+
+  test('ts: resume against the example app: a cut and a changed file', async (t) => {
+    if (!Fs.existsSync(Path.join(APP, 'node_modules', 'fastify'))) {
+      return t.skip('the example app\'s dependencies are not installed (npm ci in ' + APP + ')')
+    }
+    if (!Fs.existsSync(TSC)) {
+      return t.skip('no usable ts toolchain here (the local typescript)')
+    }
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-podcast-'))
+    const helpers = await esm(require('node:url').pathToFileURL(Path.join(APP, 'dist', 'test', 'helpers.js')).href)
+    const app = await helpers.start({ config: { faults: true } })
+    try {
+      const sdkroot = Path.join(tmp, 'ts')
+      await generateTo('ts', sdkroot, PODCAST_MODEL, ['test', 'log', 'binary'])
+      linkDeps(sdkroot)
+      const built = tsc(sdkroot, 'src')
+      ok(built.ok, 'the generated SDK does not compile:\n' + tail(built.out))
+      const main = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8')).main
+      const SDK: any = Object.values(require(Path.join(sdkroot, main)))
+        .find((v: any) => 'function' === typeof v && /SDK$/.test(v.name))
+
+      const path = '/api/show/studio/episode/pilot/audio'
+      const audio = async () => Buffer.from(await (await app.call(path)).arrayBuffer())
+      const arm = async (fault: any) => {
+        const res = await fetch(app.base + '/debug/fault', { method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ match: { method: 'GET', path }, ...fault }) })
+        strictEqual(res.status, 201, await res.text())
+      }
+      const fired = async () => (await (await fetch(app.base + '/debug/fault')).json()).fired
+        .map((f: any) => f.fault)
+      const save = async (file: string) => {
+        const client = new SDK({ base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+          feature: { binary: { active: true } } })
+        const ent = client.Pod()
+        ent.data({ show_id: 'studio', id: 'pilot' })
+        ent.match({ show_id: 'studio', id: 'pilot' })
+        await ent.binary('audio').save(file)
+        return ent.binary('audio').info()
+      }
+
+      const before = await audio()
+      await arm({ fault: 'cut', after: 200000 })
+      const info = await save(Path.join(tmp, 'cut.wav'))
+      ok(Fs.readFileSync(Path.join(tmp, 'cut.wav')).equals(before), 'the resumed file differs')
+      deepStrictEqual(await fired(), ['cut'])
+      deepStrictEqual(info.digest, { algorithm: 'sha-256', verified: true })
+
+      await fetch(app.base + '/debug/fault', { method: 'DELETE' })
+      await arm({ fault: 'cut', after: 300000 })
+      await arm({ fault: 'retag' })
+      await save(Path.join(tmp, 'retag.wav'))
+      const after = await audio()
+      ok(!after.equals(before), 'the retag fault did not change the file')
+      ok(Fs.readFileSync(Path.join(tmp, 'retag.wav')).equals(after),
+        'the saved file is not the new version whole')
+      deepStrictEqual(await fired(), ['cut', 'retag'])
+    }
+    finally {
+      await app.close()
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+
+
+// The real example app, in process, when its dependencies are installed: a
+// generated ts SDK opens an upload session there and sends a file through
+// it, past a failed append the app is armed to answer, and the file the app
+// stores is the one sent.
+const PODCASTDEMO = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+
+const APP_SESSION_PROBE = `
+const sdk = require('.')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const base = process.env.APP_BASE
+const authorization = 'Bearer ' + process.env.APP_TOKEN
+const size = 20000
+const bytes = Buffer.alloc(size)
+for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 7) & 255
+;(async () => {
+  const client = new SDK({ base, headers: { authorization },
+    feature: { binary: { active: true, session: { chunk: 6000 } } } })
+  const up = client.Upload()
+  await up.create({ show_id: 'studio', episode_id: 'pilot', slot: 'audio', size })
+  const armed = await fetch(base + '/debug/fault', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization },
+    body: JSON.stringify({ fault: 'status', match: { method: 'PATCH' }, status: 503 }) })
+  if (201 !== armed.status) throw new Error('fault not armed: ' + armed.status)
+  await up.send(bytes)
+  const fired = await (await fetch(base + '/debug/fault', { headers: { authorization } })).json()
+  const res = await fetch(base + '/api/show/studio/episode/pilot/audio', { headers: { authorization } })
+  const got = Buffer.from(await res.arrayBuffer())
+  console.log('APP-SESSION ' + JSON.stringify({ status: res.status, same: 0 === Buffer.compare(got, bytes),
+    fired: fired.fired.length }))
+})().catch((err) => { console.log('APP-SESSION-ERROR ' + err.code + ' ' + err.message); process.exit(1) })
+`
+
+describe('an upload session runs against the example app', () => {
+
+  test('ts: a session sends a file to the example app, past a failed append', async (t) => {
+    if (!Fs.existsSync(Path.join(PODCASTDEMO, 'node_modules', 'fastify'))) {
+      return t.skip('the example app\'s dependencies are not installed (npm ci in ' +
+        'ts/test/podcastdemo/app)')
+    }
+    const load = new Function('p', 'return import(p)')
+    const helpers = await load(require('node:url').pathToFileURL(
+      Path.join(PODCASTDEMO, 'dist', 'test', 'helpers.js')).href)
+    const app = await helpers.start({ config: { faults: true } })
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-appsession-'))
+    try {
+      const root = Path.join(tmp, 'ts')
+      await generateTo('ts', root, APP_SESSION_MODEL + '\n' +
+        "main: kit: feature: binary: plugin: 'session-tus': active: true", ['test', 'log', 'binary'])
+      linkDeps(root)
+      const built = tsc(root, 'src')
+      ok(built.ok, 'ts: the generated src does not compile:\n' + tail(built.out))
+      Fs.writeFileSync(Path.join(root, 'probe.js'), APP_SESSION_PROBE)
+      // Asynchronously: the app answers from this process.
+      const ran = await runWatched(process.execPath, ['probe.js'], root, 'APP-SESSION',
+        { ...nestedTestEnv(), APP_BASE: app.base, APP_TOKEN: helpers.TOKEN })
+      const line = /APP-SESSION (\{.*\})/.exec(ran.out)
+      ok(null != line, 'the probe did not finish:\n' + tail(ran.out))
+      deepStrictEqual(JSON.parse(line![1]), { status: 200, same: true, fired: 1 })
+    }
+    finally {
+      await app.close()
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+
+describe('the binary feature runs from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-binary-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of BINARY_LANES) {
+    test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target), ['test', 'log', 'binary'])
+
+      ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
+        lane.runner + ' among ' + Object.keys(files).length + ' files')
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+        failedTail(ran.out))
+      const line = ran.out.match(BINARY_LINE)
+      ok(null != line, 'the ' + lane.target + ' binary suite did not report what it ran:\n' +
+        tail(ran.out))
+      ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
+      strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
+
+      if (HARDENED_TARGETS.includes(lane.target)) {
+        const hardened = ran.out.match(HARDENED_LINE)
+        ok(null != hardened, 'the ' + lane.target + ' binary suite did not run its hardening ' +
+          'block:\n' + tail(ran.out))
+        ok(0 < Number(hardened![1]), 'the ' + lane.target + ' hardening block ran nothing')
+        strictEqual(Number(hardened![2]), 0, 'the ' + lane.target + ' hardening block reported failures')
+
+        const transport = ran.out.match(TRANSPORT_LINE)
+        ok(null != transport, 'the ' + lane.target + ' binary suite did not run its transport ' +
+          'block:\n' + tail(ran.out))
+        ok(0 < Number(transport![1]), 'the ' + lane.target + ' transport block ran nothing')
+        strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
+      }
+
+      // A broken save() resumed, against a listener and the store's faults.
+      const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
+      if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
+        const resumed = ran.out.match(RESUME_LINE)
+        ok(null != resumed, 'the ' + lane.target + ' binary suite did not run its resume block:\n' +
+          tail(ran.out))
+        ok(0 < Number(resumed![1]), 'the ' + lane.target + ' resume block ran nothing')
+        strictEqual(Number(resumed![2]), 0, 'the ' + lane.target + ' resume block reported failures')
+      }
+
+      if (SESSION_TARGETS.includes(lane.target)) {
+        const session = ran.out.match(SESSION_LINE)
+        ok(null != session, 'the ' + lane.target + ' binary suite did not run its session block:\n' +
+          tail(ran.out))
+        ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
+        strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
+      }
+
+      if (!STORE_TARGETS.includes(lane.target)) return
+
+      // The same handle against the test feature's byte store, offline.
+      const store = ran.out.match(STORE_LINE)
+      ok(null != store, 'the ' + lane.target + ' binary suite did not run its store block:\n' +
+        tail(ran.out))
+      ok(0 < Number(store![1]), 'the ' + lane.target + ' store block ran nothing')
+      strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
+    })
+
+    test(lane.target + ': binary trim: the feature leaves nothing behind when off', async (t) => {
+      if (null == lane.command()) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const offroot = Path.join(tmp, lane.target + '-off')
+      const offsessions = SESSION_TARGETS.includes(lane.target)
+      const off = await generateTo(lane.target, offroot,
+        CODEC_MODEL + (offsessions ? '\n' + SESSION_MODEL : ''), ['test', 'log', 'binary'],
+        undefined, (model: any) => { model.main.kit.feature.binary.active = false })
+      deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f) &&
+        !(lane.core?.test(f) ?? false)), [],
+        lane.target + ': the binary feature shipped without being on')
+      ok(null == lane.prepare(offroot), lane.target + ': the SDK without the feature does not build')
+      const probed = lane.probe(offroot, BINARY_OFF_PROBE)
+      ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
+        'binary_feature_inactive,binary_feature_inactive' +
+        (offsessions ? ',binary_feature_inactive' : '')), tail(probed.out))
+    })
+
+    for (const without of lanePlugins(lane.target)) {
+      test(lane.target + ': binary trim: the ' + without + ' plugin leaves nothing behind', async (t) => {
+        if (null == lane.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const root = Path.join(tmp, lane.target + '-no-' + without)
+        const files = await generateTo(lane.target, root,
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without),
+            SESSION_TARGETS.includes(lane.target)),
+          ['test', 'log', 'binary'])
+        // A plugin's folder takes an underscore where a module name takes no hyphen.
+        const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
+        deepStrictEqual(Object.keys(files).filter((f) => folders.some((d) => f.includes(d))),
+          [], lane.target + ': the ' + without + ' plugin shipped while off')
+        ok(Object.keys(files).some((f) => binaryFeatureFile(lane, f)),
+          lane.target + ': the feature itself was trimmed with its ' + without + ' plugin')
+        const notready = lane.prepare(root)
+        ok(null == notready, lane.target + ' without ' + without + ': ' + notready)
+        const cmd = lane.command()!
+        const ran = run(cmd.bin, cmd.args, root, cmd.env)
+        ok(ran.ok, lane.target + ' without ' + without + ': the binary suite FAILED:\n' + failedTail(ran.out))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
+          lane.target + ' without ' + without + ':\n' + tail(ran.out))
+      })
+    }
+  }
+})
+
+
+// The consumer targets move a file only through the SDK they wrap. Each is
+// generated beside it from the codec model with the binary feature and its
+// plugins, and driven against a local file API.
+describe('the consumer targets move files through the SDK they wrap', () => {
+
+  let tmp = ''
+  const FILES_PLUGINS = 'digest,fs,stream'.split(',')
+    .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+  const FILES_MODEL = CODEC_MODEL + '\n' + FILES_PLUGINS
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
+  after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
+
+  async function generateFiles(targets: string[], root: string, extra: string,
+    features = ['test', 'log', 'binary']): Promise<Record<string, string>> {
+    const { fs, vol } = memfs({})
+    const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+    const cwd = process.cwd()
+    process.chdir(SCAFFOLD)
+    try {
+      const res = await sdkgen.generate({
+        model: makeModel(targets, undefined, extra, features), root: makeRoot() })
+      strictEqual(res.ok, true, targets.join(', ') + ': generation did not report ok')
+    }
+    finally {
+      process.chdir(cwd)
+    }
+    const files: Record<string, string> = {}
+    for (const [path, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
+      const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
+      if (!rel.includes('.jostraca/') && targets.some((target) => rel.startsWith(target + '/'))) {
+        files[rel] = content
+      }
+    }
+    materialise(files, root)
+    return files
+  }
+
+  // A file API: a read answers the bytes of its URL under a name that leads
+  // out of any directory, and every request is kept.
+  type FileApi = { base: string, seen: { method: string, url: string, body: string }[], close: () => void }
+
+  function fileApi(): Promise<FileApi> {
+    const seen: FileApi['seen'] = []
+    const server = Http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8') })
+        if ('GET' === req.method) {
+          const data = 'FILE ' + req.url
+          res.writeHead(200, {
+            'content-type': String(req.url).includes('/audio') ? 'audio/wav' : 'image/png',
+            'content-length': Buffer.byteLength(data),
+            'content-disposition': 'attachment; filename="../../escape.bin"',
+            etag: '"v1"',
+          })
+          return res.end(data)
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"id":"a01"}')
+      })
+    })
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as Net.AddressInfo).port
+      resolve({ base: 'http://127.0.0.1:' + port, seen, close: () => server.close() })
+    }))
+  }
+
+  // run(), without blocking the file API this process serves.
+  function runAsync(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv):
+    Promise<{ code: number | null, out: string }> {
+    return new Promise((resolve) => {
+      const proc = spawn(cmd, args, { cwd, env })
+      let out = ''
+      const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+      proc.stdout.on('data', (c) => { out += String(c) })
+      proc.stderr.on('data', (c) => { out += String(c) })
+      proc.on('close', (code) => { clearTimeout(timer); resolve({ code, out }) })
+      proc.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, out: String(err) }) })
+    })
+  }
+
+  // Each case is run and kept; the lane requires the count line and no failure.
+  async function fileCases(t: any, label: string, cases: [string, () => Promise<void>][]) {
+    const failed: string[] = []
+    for (const [name, check] of cases) {
+      try {
+        await check()
+      }
+      catch (err: any) {
+        failed.push(name + ': ' + String(err?.message ?? err))
+      }
+    }
+    const line = `files: ran ${cases.length} case(s), ${failed.length} failed`
+    t.diagnostic(label + ' ' + line)
+    console.log(label + ' ' + line)
+    deepStrictEqual(failed, [], label + ' ' + line)
+  }
+
+  test('go-cli: the file words save, refuse to overwrite, name safely and send', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const off = await generateFiles(['go', 'go-cli'], Path.join(tmp, 'cli-nofs'),
+      CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
+    const root = Path.join(tmp, 'cli')
+    await generateFiles(['go', 'go-cli'], root, FILES_MODEL)
+    const cli = Path.join(root, 'go-cli')
+    const bin = Path.join(cli, 'demo-cli' + ('win32' === process.platform ? '.exe' : ''))
+    goWork(cli)
+    const built = run(go, ['build', '-o', bin, '.'], cli)
+    ok(built.ok, 'go-cli with file words does not build:\n' + tail(built.out))
+
+    const api = await fileApi()
+    const work = Path.join(tmp, 'cli-work')
+    Fs.mkdirSync(Path.join(work, 'dl'), { recursive: true })
+    const env = { ...process.env, DEMO_BASE: api.base }
+    const cliRun = (...args: string[]) => runAsync(bin, args, work, env)
+    const requests = () => api.seen.length
+    try {
+      await fileCases(t, 'go-cli', [
+        ['without the fs plugin no file word is generated', async () => {
+          ok(null == off['go-cli/files.go'], 'files.go generated')
+          ok(/fs` plugin is off/.test(off['go-cli/README.md']), 'the README does not say why')
+        }],
+        ['a download is written to the file named', async () => {
+          const res = await cliRun('save', '{id:"a01","$to":"art.png"}', 'artwork')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+          ok(/path:'art.png'/.test(res.out) && /size:17/.test(res.out), res.out)
+          ok(!res.out.includes('FILE /artwork'), 'the bytes reached the output: ' + res.out)
+        }],
+        ['an existing file is kept, and nothing is requested', async () => {
+          const before = requests()
+          const res = await cliRun('save', '{id:"a01","$to":"art.png"}', 'artwork')
+          ok(0 !== res.code && /exists/.test(res.out), res.out)
+          strictEqual(requests(), before)
+          strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        }],
+        ['a name the server chose is made safe, inside the directory named', async () => {
+          const res = await cliRun('saveinto', '{id:"e01","$action":"audio","$dir":"dl"}', 'episode')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(work, 'escape.bin')) && !Fs.existsSync(Path.join(tmp, 'escape.bin')),
+            'a file was written outside the directory')
+        }],
+        ['an upload sends the file named', async () => {
+          Fs.writeFileSync(Path.join(work, 'up.png'), 'NEW ART')
+          const res = await cliRun('put', '{id:"a01","$from":"up.png"}', 'artwork')
+          strictEqual(res.code, 0, res.out)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['a slot the entity does not have is refused before any request', async () => {
+          const before = requests()
+          const res = await cliRun('save', '{id:"a01","$action":"cover","$to":"x.png"}', 'artwork')
+          ok(0 !== res.code && /has no slot "cover"/.test(res.out), res.out)
+          strictEqual(requests(), before)
+          ok(!Fs.existsSync(Path.join(work, 'x.png')))
+        }],
+      ])
+    }
+    finally {
+      api.close()
+    }
+  })
+
+  // An MCP server over stdio, asked one thing at a time.
+  function mcpClient(bin: string, args: string[], env: NodeJS.ProcessEnv) {
+    const proc = spawn(bin, ['-transport', 'stdio', ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    let seen = ''
+    let errors = ''
+    let id = 0
+    const waiting = new Map<number, (msg: any) => void>()
+    proc.stderr!.on('data', (chunk) => { errors += String(chunk) })
+    proc.stdin!.on('error', () => undefined)
+    proc.on('exit', (code) => {
+      for (const done of waiting.values()) done({ id: -1, error: { exited: code, stderr: errors } })
+      waiting.clear()
+    })
+    proc.stdout!.on('data', (chunk) => {
+      seen += String(chunk)
+      const lines = seen.split('\n')
+      seen = lines.pop()!
+      for (const line of lines.filter((l) => '' !== l.trim())) {
+        const msg = JSON.parse(line)
+        waiting.get(msg.id)?.(msg)
+        waiting.delete(msg.id)
+      }
+    })
+    const ask = (method: string, params: any): Promise<any> => new Promise((resolve, reject) => {
+      const n = ++id
+      const timer = setTimeout(() => reject(new Error('no answer to ' + method)), RUN_TIMEOUT_MS)
+      waiting.set(n, (msg) => { clearTimeout(timer); resolve(msg) })
+      proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n')
+    })
+    return {
+      async start() {
+        const init = await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {},
+          clientInfo: { name: 'lane', version: '0' } })
+        ok(null == init.error, 'the MCP server did not start: ' + JSON.stringify(init.error))
+        proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+      },
+      async tools(): Promise<any[]> { return (await ask('tools/list', {})).result.tools },
+      async call(name: string, args: any): Promise<{ error: boolean, text: string }> {
+        const msg = await ask('tools/call', { name, arguments: args })
+        const result = msg.result || {}
+        return { error: true === result.isError || null != msg.error,
+          text: null != msg.error ? JSON.stringify(msg.error) :
+            (result.content || []).map((c: any) => c.text).join('\n') }
+      },
+      stop() { proc.kill('SIGKILL') },
+    }
+  }
+
+  test('go-mcp: the file tools are off by default, and confined to the root when on', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const root = Path.join(tmp, 'mcp')
+    await generateFiles(['go', 'go-mcp'], root, FILES_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
+    const server = Path.join(root, 'go-mcp')
+    const bin = Path.join(server, 'demo-mcp' + ('win32' === process.platform ? '.exe' : ''))
+    goWork(server)
+    const built = run(go, ['build', '-o', bin, '.'], server)
+    ok(built.ok, 'go-mcp with file tools does not build:\n' + tail(built.out))
+
+    const api = await fileApi()
+    const sandbox = Path.join(tmp, 'mcp-root')
+    const outside = Path.join(tmp, 'mcp-outside')
+    Fs.mkdirSync(sandbox, { recursive: true })
+    Fs.mkdirSync(outside, { recursive: true })
+    Fs.writeFileSync(Path.join(outside, 'secret.png'), 'OUTSIDE')
+    Fs.writeFileSync(Path.join(sandbox, 'up.png'), 'NEW ART')
+    Fs.symlinkSync(outside, Path.join(sandbox, 'away'))
+    Fs.symlinkSync(Path.join(outside, 'secret.png'), Path.join(sandbox, 'leak.png'))
+    const env = { ...process.env, DEMO_BASE: api.base }
+    const plain = mcpClient(bin, [], env)
+    const files = mcpClient(bin, ['-files-root', sandbox], env)
+    const requests = () => api.seen.length
+    const refused = async (name: string, args: any, why: RegExp) => {
+      const before = requests()
+      const res = await files.call(name, args)
+      ok(res.error && why.test(res.text), res.text)
+      strictEqual(requests(), before, 'a request was made')
+      deepStrictEqual(Fs.readdirSync(outside).sort(), ['secret.png'], 'something was written outside the root')
+    }
+    try {
+      await plain.start()
+      await files.start()
+      await fileCases(t, 'go-mcp', [
+        ['without -files-root no file tool is listed or described', async () => {
+          const tools = await plain.tools()
+          deepStrictEqual(tools.filter((tool: any) => /file/.test(tool.name + ' ' + tool.description)), [])
+        }],
+        ['with a root the file tools are listed, and say what the sandbox is', async () => {
+          const tools = (await files.tools()).filter((tool: any) => /_file/.test(tool.name))
+          deepStrictEqual(tools.map((tool: any) => tool.name).sort(),
+            ['demo_put_file', 'demo_save_file', 'demo_save_file_into'])
+          ok(tools.every((tool: any) => /file root/.test(tool.description)), JSON.stringify(tools))
+        }],
+        ['a download is written under the root and described, never returned', async () => {
+          const res = await files.call('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' })
+          ok(!res.error, res.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+          ok(/"path": "art.png"/.test(res.text) && /"size": 17/.test(res.text) &&
+            !res.text.includes('FILE /artwork'), res.text)
+        }],
+        ['an existing file is kept, and nothing is requested', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' }, /exists/)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        }],
+        ['a name the server chose is made safe, inside the root', async () => {
+          const res = await files.call('demo_save_file_into',
+            { entity: 'episode', slot: 'audio', query: { id: 'e01' }, dir: '' })
+          ok(!res.error, res.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(tmp, 'escape.bin')), 'a file was written outside the root')
+        }],
+        ['an upload sends a file under the root', async () => {
+          const res = await files.call('demo_put_file', { entity: 'artwork', query: { id: 'a01' }, path: 'up.png' })
+          ok(!res.error, res.text)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['.. is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
+          await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' },
+            path: '../mcp-outside/secret.png' }, /stay inside/)
+        }],
+        ['an absolute path is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' },
+            path: Path.join(outside, 'abs.png') }, /stay inside/)
+        }],
+        ['a link that leads out of the root is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'away/x.png' }, /leads out/)
+          await refused('demo_save_file_into', { entity: 'artwork', query: { id: 'a01' }, dir: 'away' }, /leads out/)
+          await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' }, path: 'leak.png' }, /leads out/)
+        }],
+      ])
+    }
+    finally {
+      plain.stop()
+      files.stop()
+      api.close()
+    }
+  })
+
+  test('py-data: a slot saved per record into a directory, never over a file, never as a cell', async (t) => {
+    const py = toolchain('python3') || toolchain('python')
+    if (null == py) {
+      return t.skip('no python toolchain here')
+    }
+    const pandas = run(py, ['-c', 'import pandas, pytest'], tmp, pythonEnv())
+    if (!pandas.ok) {
+      return t.skip('no pandas and pytest for this python here')
+    }
+
+    const bare = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-bare'), CODEC_MODEL, ['test', 'log'])
+    const nofs = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-nofs'),
+      CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
+    const root = Path.join(tmp, 'data')
+    const files = await generateFiles(['py', 'py-data'], root, FILES_MODEL)
+    const dir = Path.join(root, 'py-data')
+    const DRIVER = `import json, os, sys
+sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
+from demo_data import data
+ad = data(base_url=os.environ["DEMO_BASE"])
+if "methods" == sys.argv[1]:
+    print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
+    sys.exit(0)
+try:
+    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None)
+except ValueError as err:
+    print("REFUSED " + str(err))
+    sys.exit(3)
+print(df.to_json(orient="records"))
+`
+    Fs.writeFileSync(Path.join(dir, 'files_driver.py'), DRIVER)
+
+    const api = await fileApi()
+    const work = Path.join(tmp, 'data-work')
+    Fs.mkdirSync(Path.join(work, 'dl'), { recursive: true })
+    const env = pythonEnv({ ...process.env, DEMO_BASE: api.base })
+    const drive = async (...args: string[]) => {
+      const res = await runAsync(py, ['files_driver.py', ...args], dir, env)
+      return { ...res, rows: 0 === res.code ? JSON.parse(res.out.trim().split('\n').pop()!) : null }
+    }
+    const requests = () => api.seen.length
+    try {
+      await fileCases(t, 'py-data', [
+        ['without the binary feature nothing about files is generated', async () => {
+          ok(null == bare['py-data/demo_data/files.py'], 'files.py generated')
+          ok(!/save_|## Files/.test(bare['py-data/demo_data/entity_frames.py'] + bare['py-data/README.md']),
+            'a file method or section was generated')
+        }],
+        ['without the fs plugin no file method is generated, and the README says why', async () => {
+          ok(null == nofs['py-data/demo_data/files.py'], 'files.py generated')
+          ok(!/def save_/.test(nofs['py-data/demo_data/entity_frames.py']), 'a save method was generated')
+          ok(/`fs`\s+plugin off/.test(nofs['py-data/README.md']), 'the README does not say why')
+        }],
+        ['the generated file tests pass', async () => {
+          const res = run(py, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test/test_files.py'], dir, pythonEnv())
+          ok(res.ok && /\b6 passed\b/.test(res.out), tail(res.out))
+        }],
+        ['a slot is saved per record into the directory, under the server\'s name made safe', async () => {
+          const res = await drive('save_episode_slot', 'e01', Path.join(work, 'dl'), 'audio')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(work, 'escape.bin')) && !Fs.existsSync(Path.join(tmp, 'escape.bin')),
+            'a file was written outside the directory')
+          const row = res.rows[0]
+          deepStrictEqual([row.id, row.slot, row.path, row.size, row.type, row.error],
+            ['e01', 'audio', Path.join(work, 'dl', 'escape.bin'), 23, 'audio/wav', null])
+          ok(!res.out.includes('FILE /episode'), 'the bytes reached the frame: ' + res.out)
+        }],
+        ['a file the server names is never replaced', async () => {
+          const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(res.rows[0].error, 'binary_exists', res.out)
+          strictEqual(res.rows[0].path, null, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+        }],
+        ['a slot the entity does not have is refused before any request', async () => {
+          const before = requests()
+          const res = await drive('save_episode_slot', 'e01', Path.join(work, 'dl'), 'cover')
+          ok(3 === res.code && /no slot 'cover'/.test(res.out), res.out)
+          strictEqual(requests(), before)
+        }],
+        ['no upload is generated: a file is sent with the SDK', async () => {
+          const res = await runAsync(py, ['files_driver.py', 'methods'], dir, env)
+          strictEqual(res.code, 0, res.out)
+          const names: string[] = JSON.parse(res.out.trim().split('\n').pop()!)
+          ok(names.includes('save_episode_slot') && names.includes('save_artwork_slot') && names.includes('slots'),
+            res.out)
+          deepStrictEqual(names.filter((name) => /put|upload|send/.test(name)), [])
+          ok(null != files['py-data/demo_data/files.py'])
+        }],
+      ])
+    }
+    finally {
+      api.close()
+    }
+  })
+})
+
+
+
+
+// A 401 or 403, or a refusal for a required credential, while a variable is
+// unset gets a line of the command's own naming it after the SDK's error.
+// Nothing is added with the variable set, on another status, for an API whose
+// scheme takes no option, or for one whose primary scheme signs.
+describe('the consumer targets name a credential variable that is unset', () => {
+
+  const SIGNS = `main: kit: info: security: {
+  scheme: 'hmac', type: 'hmac'
+  hmac: {
+    header: 'authorization'
+    value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+    sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+    digest: 'sha256', key: 'utf8', output: 'hex'
+    body: { digest: 'sha256', output: 'hex' }
+    nonce: { bytes: 32, output: 'hex' }
+    time: 'unix', path: 'path'
+  }
+}
+main: kit: config: auth: active: true
+main: kit: feature: hmac: config: options: active: true
+`
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-unset-')) })
+  after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
+
+  test('go-cli and go-mcp: a refusal names the credential variable that is unset',
+    async (t) => {
+      const go = toolchain('go')
+      if (null == go) {
+        return t.skip('no go toolchain here')
+      }
+
+      let status = 401
+      let requests = 0
+      const api = Http.createServer((_req, res) => {
+        requests++
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end('{}')
+      })
+      await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+      const base = 'http://127.0.0.1:' + (api.address() as any).port
+      const exe = 'win32' === process.platform ? '.exe' : ''
+      const env = (set: Record<string, string>) => {
+        const out: Record<string, string> = { ...process.env as any, DEMO_BASE: base }
+        delete out.DEMO_APIKEY
+        delete out.DEMO_SECRET
+        return { ...out, ...set }
+      }
+      const cliRun = (bin: string, set: Record<string, string>): Promise<string> =>
+        new Promise((resolve) => {
+          const proc = spawn(bin, ['list', 'planet'], { env: env(set) })
+          let out = ''
+          const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+          proc.stdout.on('data', (c) => { out += String(c) })
+          proc.stderr.on('data', (c) => { out += String(c) })
+          proc.on('close', () => { clearTimeout(timer); resolve(out) })
+          proc.on('error', (err) => { clearTimeout(timer); resolve(String(err)) })
+        })
+      const mcpExit = (bin: string, set: Record<string, string>): Promise<{ code: number | null, err: string }> =>
+        new Promise((resolve) => {
+          const proc = spawn(bin, ['-transport', 'stdio'], { env: env(set) })
+          let err = ''
+          const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+          proc.stderr.on('data', (c) => { err += String(c) })
+          proc.on('close', (code) => { clearTimeout(timer); resolve({ code, err }) })
+          proc.on('error', (e) => { clearTimeout(timer); resolve({ code: null, err: String(e) }) })
+          proc.stdin.end()
+        })
+      const named = (out: string) => (/^DEMO_\w+( and DEMO_\w+)* (is|are) not set\r?$/m.exec(out) ?? ['nothing'])[0]
+      const call = { name: 'demo_list', arguments: { entity: 'planet' } }
+      const said = async (bin: string, set: Record<string, string>) => {
+        const answer = (await mcpSession(bin, [call], env(set))).answers[0]
+        ok(404 === status || true === answer.result?.isError,
+          'go-mcp: the refusal is not a tool error: ' + JSON.stringify(answer))
+        return String(answer.result?.content?.[0]?.text)
+      }
+
+      try {
+        const auth = (config: string) => 'main: kit: config: auth: ' + config + '\n'
+        for (const [label, model, names, features, required] of [
+          ['a key', auth("{ active: true, prefix: '', in: 'header', name: 'X-Api-Key' }"), ['DEMO_APIKEY']],
+          ['HTTP Basic', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }"),
+            ['DEMO_APIKEY', 'DEMO_SECRET']],
+          ['a cookie the API sets', auth("{ active: true, prefix: '', in: 'cookie', name: 'session' }"), []],
+          ['no scheme', auth('{ active: false }'), []],
+          ['a scheme that signs', SIGNS, [], ['test', 'log', 'hmac']],
+          ['HTTP Basic, required', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', " +
+            "name: 'X-Api-Key', required: true }"), ['DEMO_APIKEY', 'DEMO_SECRET'], undefined, true],
+        ] as [string, string, string[], string[]?, boolean?][]) {
+          const root = Path.join(tmp, label.replace(/\W+/g, '-'))
+          await generateBeside(['go', 'go-cli', 'go-mcp'], root, model, features)
+          const cliBin = Path.join(root, 'go-cli', 'demo-cli' + exe)
+          const mcpBin = Path.join(root, 'go-mcp', 'demo-mcp' + exe)
+          for (const [dir, bin] of [[Path.join(root, 'go-cli'), cliBin], [Path.join(root, 'go-mcp'), mcpBin]]) {
+            goWork(dir)
+            const built = run(go, ['build', '-o', bin, '.'], dir)
+            ok(built.ok, dir + ' does not build:\n' + tail(built.out))
+          }
+          const line = 0 === names.length ? 'nothing' :
+            names.join(' and ') + (1 < names.length ? ' are' : ' is') + ' not set'
+          const keys = Object.fromEntries(names.map((name) => [name, 'k1']))
+          const readme = (dir: string) => Fs.readFileSync(Path.join(root, dir, 'README.md'), 'utf8')
+          if (required) {
+            for (const dir of ['go-cli', 'go-mcp']) {
+              ok(readme(dir).includes('`' + line + '`') && readme(dir).includes('refused before any request is sent'),
+                dir + ', ' + label + ': the README does not show the line after the refusal')
+              ok(!readme(dir).includes('refused with `401`'), dir + ', ' + label + ': the README promises it after a 401')
+            }
+          }
+          else if (0 < names.length) {
+            ok(readme('go-cli').includes('`' + line + '`'), 'go-cli, ' + label + ': the README does not show ' + line)
+            ok(readme('go-mcp').includes('`' + line + '.`'), 'go-mcp, ' + label + ': the README does not show ' + line)
+          }
+          else {
+            ok(!/not set|is unset/.test(readme('go-cli') + readme('go-mcp')), label + ': a README shows the line')
+          }
+
+          // The client is refused before any request while a variable is unset.
+          if (required) {
+            status = 401
+            for (const set of [{}, { [names[0]]: 'k1' }, { [names[1]]: 'k1' }] as Record<string, string>[]) {
+              const unset = names.filter((name) => null == set[name])
+              const want = unset.join(' and ') + (1 < unset.length ? ' are' : ' is') + ' not set'
+              const before = requests
+              const out = await cliRun(cliBin, set)
+              const lines = out.trim().split(/\r?\n/)
+              ok(1 < lines.length && want === lines[lines.length - 1] && !lines[0].includes(want),
+                'go-cli, ' + label + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + out)
+              const exit = await mcpExit(mcpBin, set)
+              const logged = exit.err.trim().split(/\r?\n/)
+              ok(0 !== exit.code && 1 < logged.length && logged[logged.length - 1].endsWith(' ' + want),
+                'go-mcp, ' + label + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + exit.err)
+              strictEqual(requests, before, label + ', ' + JSON.stringify(set) + ': a refused client sent a request')
+            }
+            const out = await cliRun(cliBin, keys)
+            ok(/request: 401: /.test(out) && 'nothing' === named(out), 'go-cli, ' + label + ', set: ' + out)
+            ok(!/not set/.test(await said(mcpBin, keys)), 'go-mcp, ' + label + ', set')
+            const report = 'unset: ' + label + ': refused before any request, then go-cli and go-mcp name ' +
+              'each variable unset; with both set, a 401 and nothing'
+            t.diagnostic(report)
+            console.log(report)
+            continue
+          }
+
+          // The hmac feature refuses before sending while an option is unset,
+          // so a refusal follows only a request that carried both.
+          if (null != features) {
+            const both: Record<string, string> = { DEMO_APIKEY: 'k1', DEMO_SECRET: 's1' }
+            for (const code of [401, 403]) {
+              status = code
+              for (const set of [{}, { DEMO_APIKEY: 'k1' }, { DEMO_SECRET: 's1' }, both] as Record<string, string>[]) {
+                const out = await cliRun(cliBin, set)
+                strictEqual(named(out), 'nothing', 'go-cli, ' + label + ', ' + code + ', ' + JSON.stringify(set) + ': ' + out)
+                strictEqual(set === both, new RegExp('request: ' + code + ': ').test(out),
+                  'go-cli, ' + label + ', ' + code + ', ' + JSON.stringify(set) + ': ' + out)
+                ok(!/\nDEMO_\w+( and DEMO_\w+)* (is|are) not set\.$/.test(await said(mcpBin, set)),
+                  'go-mcp, ' + label + ', ' + code + ', ' + JSON.stringify(set))
+              }
+            }
+            const report = 'unset: ' + label + ': after 401 and 403 go-cli and go-mcp name nothing, ' +
+              'with neither, one or both variables set'
+            t.diagnostic(report)
+            console.log(report)
+            continue
+          }
+
+          for (const code of [401, 403]) {
+            status = code
+            const out = await cliRun(cliBin, {})
+            ok(new RegExp('request: ' + code + ': ').test(out), 'go-cli: the SDK error is missing: ' + out)
+            strictEqual(named(out), line, 'go-cli, ' + label + ', ' + code + ': ' + out)
+            const text = await said(mcpBin, {})
+            strictEqual((/\n(DEMO_\w+( and DEMO_\w+)* (is|are) not set)\.$/.exec(text) ?? [])[1] ?? 'nothing', line,
+              'go-mcp, ' + label + ', ' + code + ': ' + text)
+            if (0 < names.length) {
+              strictEqual(named(await cliRun(cliBin, keys)), 'nothing', 'go-cli, ' + label + ', ' + code + ', set')
+              ok(!/not set/.test(await said(mcpBin, keys)), 'go-mcp, ' + label + ', ' + code + ', set')
+            }
+          }
+          if (1 < names.length) {
+            status = 401
+            strictEqual(named(await cliRun(cliBin, { [names[0]]: 'k1' })), names[1] + ' is not set',
+              'go-cli, ' + label + ': only the unset variable is named')
+            ok((await said(mcpBin, { [names[0]]: 'k1' })).endsWith('\n' + names[1] + ' is not set.'),
+              'go-mcp, ' + label + ': only the unset variable is named')
+          }
+          status = 404
+          strictEqual(named(await cliRun(cliBin, {})), 'nothing', 'go-cli, ' + label + ': a 404 names a variable')
+          ok(!/not set/.test(await said(mcpBin, {})), 'go-mcp, ' + label + ': a 404 names a variable')
+          const report = 'unset: ' + label + ': after 401 and 403 go-cli and go-mcp name ' + line +
+            ', nothing when set or after 404'
+          t.diagnostic(report)
+          console.log(report)
+        }
+      }
+      finally {
+        api.closeAllConnections()
+        await new Promise<void>((resolve) => api.close(() => resolve()))
+      }
+    })
+
 })
 
 
@@ -14531,6 +19256,10 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
 // Each generated SDK's own suites, run as its consumer runs them. The targeted
 // lanes above read one line each; these read the exit of a whole suite.
 
+const NATIVE_FEATURE_SUITE_FEATURES = [
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout',
+]
+
 // The feature suites of the dynamic targets, beside the ts and js lane above.
 const NATIVE_FEATURE_SUITE_LANES: {
   target: string,
@@ -14618,22 +19347,27 @@ describe('the native feature suites run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
+  const whole = { title: '', keep: null as null | ((feature: string) => boolean) }
   for (const lane of NATIVE_FEATURE_SUITE_LANES) {
-    test(lane.target + ': the generated feature suite passes', async (t) => {
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
-      const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, undefined,
-        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout'])
-      ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
-        'expected ' + lane.runner)
+    [whole, ...FEATURE_SUITE_LEAVES].forEach((leaves, at) => {
+      const what = 'feature suite' + leaves.title
+      test(lane.target + ': the generated feature suite passes' + leaves.title, async (t) => {
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + at)
+        const files = null == leaves.keep
+          ? await generateTo(lane.target, sdkroot, undefined, NATIVE_FEATURE_SUITE_FEATURES)
+          : await generateLeaving(lane.target, sdkroot, NATIVE_FEATURE_SUITE_FEATURES, leaves.keep)
+        ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
+          'expected ' + lane.runner)
 
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      const skip = suiteVerdict(lane.target, 'feature suite', ran)
-      if (null != skip) return t.skip(skip)
-      ok(lane.ran.test(ran.out), lane.target + ': the feature suite ran no test:\n' + tail(ran.out))
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        const skip = suiteVerdict(lane.target, what, ran)
+        if (null != skip) return t.skip(skip)
+        ok(lane.ran.test(ran.out), lane.target + ': the ' + what + ' ran no test:\n' + tail(ran.out))
+      })
     })
   }
 })
@@ -15359,3 +20093,323 @@ function unlinkDeps(sdkroot: string) {
     Fs.rmdirSync(nm)
   }
 }
+
+
+// Every lane above generates from one model, and a generated suite ships to
+// whoever has the API: it must pass whatever that API holds, and say what
+// it left out. These lanes generate from APIs of other shapes.
+const SHAPES_ON = '1' === process.env.SDKGEN_SHAPES
+const SHAPES_OFF = 'set SDKGEN_SHAPES=1 to run every shape (the nightly runs some of them)'
+
+const shapeId = (ex: string) =>
+  `{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "${ex}" }`
+
+const shapeEntity = (name: string, ops: string) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    label: { name: "label", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {${ops}
+  }
+}
+
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}
+
+const shapeLoad = (name: string, ex: string, more = '') => `
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${shapeId(ex)} ] }
+          m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }${more}
+      ]
+    }`
+
+// The entity is its bytes, and they are only read.
+const SHAPE_POSTER = shapeEntity('poster', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [ ${shapeId('p01')} ] }
+        m: "GET", o: "/poster/{id}", s: [{ lit: "poster" }, { var: "id" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A record whose update takes raw bytes: a plain body, not a slot.
+const SHAPE_MEMO = shapeEntity('memo', shapeLoad('memo', 'm01') + `
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('m01')} ] }
+        m: "PUT", o: "/memo/{id}", s: [{ lit: "memo" }, { var: "id" }]
+        rb: { kind: "raw", media: "application/pdf", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A record made by sending raw bytes.
+const SHAPE_DROP = shapeEntity('drop', shapeLoad('drop', 'r01') + `
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/drop", s: [{ lit: "drop" }]
+        rb: { kind: "raw", media: "application/octet-stream", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A named slot that is read, beside a plain raw body.
+const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
+        {
+          g: { params: [ ${shapeId('d01')} ] }
+          m: "GET", o: "/doc/{id}/thumb", s: [{ lit: "doc" }, { var: "id" }, { lit: "thumb" }]
+          q: { "$action": "thumb", exist: ["id"] }
+          rs: { kind: "raw", media: "image/png", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`) + `
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('d01')} ] }
+        m: "PUT", o: "/doc/{id}", s: [{ lit: "doc" }, { var: "id" }]
+        rb: { kind: "raw", media: "application/pdf", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+
+// A model apidef built from one of its own definitions (the file says
+// which), as model text. `rename` takes only the entities it names, each
+// under another name, with its flows.
+function apidefShape(file: string, rename?: Record<string, string>): string {
+  const built = JSON.parse(Fs.readFileSync(Path.resolve(__dirname, '..', 'test', file), 'utf8'))
+  const cap = (s: string) => s.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
+  // The name is in a flow's refs and ids too, so the text is renamed whole.
+  const renamed = (text: string, from: string, to: string) => from === to ? text : text
+    .replace(new RegExp('(?<![A-Za-z])' + from + '(?![A-Za-z])', 'g'), to)
+    .replace(new RegExp('(?<![A-Za-z])' + cap(from) + '(?![a-z])', 'g'), cap(to))
+  const names: Record<string, string> = rename ??
+    Object.fromEntries(Object.keys(built.entity).map((name) => [name, name]))
+
+  let text = ''
+  for (const [from, to] of Object.entries(names)) {
+    text += 'main: kit: entity: ' + JSON.stringify(to) + ': ' +
+      renamed(JSON.stringify(built.entity[from], null, 1), from, to) + '\n\n'
+    for (const flow of Object.values(built.flow) as any[]) {
+      if (from !== flow.entity) continue
+      const name = ('file' === flow.kind ? 'File' : 'Basic') + cap(to) + 'Flow'
+      text += 'main: kit: flow: ' + JSON.stringify(name) + ': ' +
+        renamed(JSON.stringify({ ...flow, name }, null, 1), from, to) + '\n\n'
+    }
+  }
+  return text
+}
+
+
+type Shape = {
+  key: string
+  holds: string
+  model: () => string
+  // Whether this API has a point the codec suite is generated for.
+  codec: boolean
+  // Whether this API has a binary slot: its binary suite must then run a case.
+  slot: boolean
+  // The suites the nightly runs this shape for; the others wait for SDKGEN_SHAPES.
+  nightly: string[]
+}
+
+const SHAPES: Shape[] = [
+  { key: 'written', holds: 'only a slot that is written', model: () => CLEAN_BINARY,
+    codec: true, slot: true, nightly: ['binary'] },
+  { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
+    codec: true, slot: true, nightly: [] },
+  { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
+    codec: true, slot: false, nightly: [] },
+  // An append is a raw request body, but its session driver's, so no codec
+  // suite is generated for it.
+  { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
+    codec: false, slot: false, nightly: ['binary'] },
+  { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
+    model: () => apidefShape('shape-file-slot.json'), codec: true, slot: true, nightly: [] },
+  { key: 'request-body', holds: 'what apidef builds from its request-body definition',
+    model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
+    nightly: ['codec'] },
+  // A client with no credential is refused, so every client a suite builds
+  // carries one or says it needs none.
+  { key: 'credential', holds: 'a credential every call needs',
+    model: () => SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
+    codec: true, slot: true, nightly: ['binary', 'codec'] },
+]
+
+// The file-flow lanes run the entity tests of `artwork` and `episode` by
+// name, so a flow shape gives those names to entities of another shape.
+const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
+  { key: 'plain-update', holds: 'an update that takes a plain raw body',
+    model: () => apidefShape('shape-file-slot.json', { part: 'artwork', track: 'episode' }),
+    nightly: false },
+  { key: 'plain-create', holds: 'a create that takes a plain raw body',
+    model: () => apidefShape('shape-request-body.json', { upload: 'artwork', render: 'episode' }),
+    nightly: true },
+]
+
+// The targets whose suites take any shape. Another joins as its suites are
+// ported; the others were written to the lanes' model alone.
+const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
+
+// Every line of a suite's run that begins `binary: `, `codec: ` or `clean: `,
+// logged; any that is no tally must be the reference's words for what was
+// left out, or a platform line of its target.
+function heldToWords(t: any, target: string, out: string): void {
+  const { lines, strange } = heldLines(target, out)
+  for (const line of lines) t.diagnostic(line)
+  deepStrictEqual(strange, [], 'the ' + target + ' suite said what it left out in words ' +
+    'that are not the reference\'s')
+}
+
+const shapePlugins = (names: string[]) =>
+  names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+// The other shapes at once, beside a lane's own model: for a target whose
+// suites take any shape, every run of its lanes then holds them.
+const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC].join('\n')
+
+const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
+
+const CLEAN_MIXED = '\n' + [SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
+  '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
+
+
+describe('a generated suite passes whatever its API holds', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-shape-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const off = (nightly: boolean) => SHAPES_ON || (WHOLE_SUITES && nightly) ? null : SHAPES_OFF
+
+  for (const shape of SHAPES) {
+    for (const lane of BINARY_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the binary suite passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('binary'))
+        if (null != skip) return t.skip(skip)
+
+        const sdkroot = Path.join(tmp, 'binary-' + shape.key, lane.target)
+        const files = await generateTo(lane.target, sdkroot,
+          shape.model() + '\n' + shapePlugins(lanePlugins(lane.target)), ['test', 'log', 'binary'])
+        ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
+          lane.runner + ' among ' + Object.keys(files).length + ' files')
+
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
+          ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
+        strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        heldToWords(t, lane.target, ran.out)
+        // A suite whose client could not be built would say the API has no slot.
+        ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
+          ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
+      })
+    }
+
+    for (const lane of CODEC_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the codec suite passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('codec'))
+        if (null != skip) return t.skip(skip)
+
+        const sdkroot = Path.join(tmp, 'codec-' + shape.key, lane.target)
+        const files = await generateTo(lane.target, sdkroot, shape.model())
+        strictEqual(null != files[lane.runner], shape.codec, 'the codec suite is ' +
+          (shape.codec ? 'not ' : '') + 'generated for this API: ' + lane.runner)
+        if (!shape.codec) return
+
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(CODEC_LINE)
+        ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
+          tail(ran.out))
+        strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+        heldToWords(t, lane.target, ran.out)
+      })
+    }
+
+    for (const lane of CLEAN_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the clean sweep passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('clean'))
+        if (null != skip) return t.skip(skip)
+
+        // Beside the lanes' own entity, which gives the sweep a body of bytes
+        // to send, with the binary feature and its plugins shipped.
+        const model = CLEAN_MODELS[0].extra + ('written' === shape.key ? '' : CLEAN_BINARY + '\n') +
+          shape.model() + '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
+        const out = await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
+          [...CLEAN_FEATURES, 'binary'], shape.key)
+        if (null != out) heldToWords(t, lane.target, out)
+      })
+    }
+  }
+
+  for (const shape of FLOW_SHAPES) {
+    for (const lane of FILEFLOW_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the file flows pass for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly)
+        if (null != skip) return t.skip(skip)
+
+        const base = Path.join(tmp, 'flow-' + shape.key + '-' + lane.target)
+        const model = shape.model()
+        writeEntityData(base, makeModel(['ts'], undefined, model))
+        await fileFlowRun(t, lane, base, model)
+      })
+    }
+  }
+})

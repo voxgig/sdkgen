@@ -564,6 +564,10 @@ sub sdkhooks {
     my $ctx = ProjectNameContext->new($ctxmap, undef);
     enrich($ctxmap, $ctx);
     $ctx->{utility} = $utility;
+    # A context starts with no step output; a case may set some, such as the auth step's mark.
+    if (Voxgig::Struct::ismap($ctxmap->{out}) && !Scalar::Util::blessed($ctxmap->{out})) {
+      $ctx->{out}{$_} = $ctxmap->{out}{$_} for keys %{ $ctxmap->{out} };
+    }
     $ctx->{options} = $sdk->options_map if !defined $ctx->{options};
     return objview($ctx);
   };

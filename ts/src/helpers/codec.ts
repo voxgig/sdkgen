@@ -1,5 +1,5 @@
 
-import { modelCodecs } from './opShape'
+import { modelCodecs, modelRawBody } from './opShape'
 
 
 // A target's body codec sources live in a directory named `codec`, one file
@@ -39,12 +39,20 @@ function codecsUsed(model: any): Record<CodecName, boolean> {
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 
-// The codec sources a model does not use, and the suite when it uses none.
+// Whether the SDK ships the codec suite: a codec it uses, or a raw body,
+// sent or answered.
+function codecSuite(model: any): boolean {
+  const used = codecsUsed(model)
+  return CODECS.some((name) => used[name]) || modelRawBody(model)
+}
+
+
+// The codec sources a model does not use, and the suite where codecSuite says no.
 function codecExcludes(model: any): RegExp[] {
   const used = codecsUsed(model)
   const out = CODECS.filter((name) => !used[name]).map((name) => new RegExp(
     '(^|/)' + CODEC_DIR + '/' + esc(name) + '([_-]?codec)?(\\.[^/.]+)+$', 'i'))
-  if (!CODECS.some((name) => used[name])) {
+  if (!codecSuite(model)) {
     out.push(/(^|\/)(test_?codec|codec[._-]?test)(\.[^/.]+)+$/i)
   }
   return out
@@ -62,6 +70,7 @@ export {
   CODEC_TIERS,
   atTier,
   codecExcludes,
+  codecSuite,
   codecTier,
   codecsUsed,
 }

@@ -6,6 +6,8 @@ import { ENTITYSPEC } from '../../Schema'
 import { canonicalRequest } from '../../utility/TransformRequestUtility'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { isBytes, isSource } from '../../utility/BinaryUtility'
+import { RAW_BODY, isStream } from '../../utility/MediaUtility'
 
 
 class ValidateFeature extends BaseFeature {
@@ -53,7 +55,9 @@ class ValidateFeature extends BaseFeature {
       return
     }
 
-    const errs = this._check(ctx, this._payload(ctx, opname), opspec, 'request')
+    const payload = this._payload(ctx, opname)
+    const { spec: checked, errs: contenterrs } = liftedContent(ctx, opspec, payload)
+    const errs = [...contenterrs, ...this._check(ctx, payload, checked, 'request')]
     if (0 === errs.length || 'report' === this._mode) {
       return
     }
@@ -170,6 +174,53 @@ class ValidateFeature extends BaseFeature {
 }
 
 
+// A binary field's value was lifted out of the data before this hook: it is
+// checked as file content and described in the payload, never typed as text.
+function liftedContent(ctx: any, opspec: any, payload: Record<string, any>):
+  { spec: any, errs: string[] } {
+  const sources = ctx.sources || {}
+  const names = Object.keys(sources).filter((name) => RAW_BODY !== name)
+  if (0 === names.length) {
+    return { spec: opspec, errs: [] }
+  }
+  const spec = { ...opspec }
+  const errs: string[] = []
+  for (const name of names) {
+    const desc = describeContent(sources[name])
+    if (undefined === desc) {
+      errs.push('Expected field ' + name + ' to be file content (a binary source, bytes or ' +
+        'a string), but found ' + (Array.isArray(sources[name]) ? 'a list holding other values' :
+          typeof sources[name]) + '.')
+    }
+    spec[name] = ANY
+    payload[name] = desc
+  }
+  return { spec, errs }
+}
+
+
+function describeContent(value: any): any {
+  if (Array.isArray(value)) {
+    const items = value.filter((item: any) => null != item).map(describeContent)
+    return items.includes(undefined) ? undefined : items
+  }
+  if (isSource(value)) {
+    return 'function' === typeof value.toJSON ? value.toJSON() :
+      { binary$: 'bytes', size: value.size, ...(value.type ? { type: value.type } : {}) }
+  }
+  if (isBytes(value)) {
+    return { binary$: 'bytes', size: value.byteLength }
+  }
+  if ('string' === typeof value) {
+    return { binary$: 'bytes', size: new TextEncoder().encode(value).byteLength }
+  }
+  if (isStream(value)) {
+    return { binary$: 'stream' }
+  }
+  return undefined
+}
+
+
 function unwrap(record: any): any {
   if (null != record && 'function' === typeof record.data) {
     const data = record.data()
@@ -209,6 +260,7 @@ function close(node: any): any {
 
 // Built rather than written, so the backticks cannot be lost in an edit.
 const OPEN = String.fromCharCode(96) + '$OPEN' + String.fromCharCode(96)
+const ANY = String.fromCharCode(96) + '$ANY' + String.fromCharCode(96)
 
 
 export {

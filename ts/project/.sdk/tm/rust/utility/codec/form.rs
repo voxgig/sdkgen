@@ -28,24 +28,32 @@ pub fn form_escape(bytes: &[u8]) -> String {
     out
 }
 
-// A source here is bytes alone: rust has no Blob or stream to refuse.
+// A stream or a file source cannot be form-encoded without reading it whole.
 pub fn encode_form(
     ctx: &Rc<Context>,
     data: &Value,
     lifted: &[(String, Lifted)],
 ) -> Result<Encoded, ProjectNameError> {
     let body = getp(&ctx.point.borrow(), "body");
-    let pairs: Vec<String> = body_items(&body, data, lifted)
-        .into_iter()
-        .map(|item| {
-            let value = match &item.value {
-                ItemValue::Source(src) => src.data.clone(),
-                ItemValue::Data(v) => value_bytes(v),
-            };
-            form_escape(item.name.as_bytes()) + "=" + &form_escape(&value)
-        })
-        .collect();
+    let mut pairs: Vec<String> = Vec::new();
+    for item in body_items(&body, data, lifted) {
+        let value = match &item.value {
+            ItemValue::Source(src) if src.streams() => {
+                return Err(ctx.make_error(
+                    "binary_source_refused",
+                    &format!(
+                        "The form field \"{}\" holds a Blob or a stream, which a form body cannot \
+                         carry: pass its bytes.",
+                        item.name
+                    ),
+                ));
+            }
+            ItemValue::Source(src) => src.data.clone(),
+            ItemValue::Data(v) => value_bytes(v),
+        };
+        pairs.push(form_escape(item.name.as_bytes()) + "=" + &form_escape(&value));
+    }
 
     let media = get_str(&body, "media").filter(|m| !m.is_empty()).unwrap_or(FORM_MEDIA.to_string());
-    Ok(Encoded { ty: media, body: Value::str(pairs.join("&")) })
+    Ok(Encoded { ty: media, body: Value::str(pairs.join("&")), plan: None })
 }

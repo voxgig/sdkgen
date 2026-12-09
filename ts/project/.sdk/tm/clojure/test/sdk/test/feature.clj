@@ -197,6 +197,237 @@
 ;; The suite.
 ;; ---------------------------------------------------------------------------
 
+
+;; ---- file transfers: retry, metrics, audit, validate, the byte store ----------
+
+;; A body read once: each call to the result makes a new one, counted.
+(defn- counted-stream [opened]
+  (fn [] (swap! opened inc) (java.io.ByteArrayInputStream. (.getBytes "stream" "UTF-8"))))
+
+(defn- retry-run [method fresh reopen? statuses & [headers]]
+  (let [[server calls] (recording-server
+                        (fn [n fd]
+                          (let [b (vs/getprop fd "body")]
+                            (when (instance? java.io.InputStream b) (.readAllBytes ^java.io.InputStream b)))
+                          [(make-response (nth statuses (dec n) 200) (vs/jm "n" n) nil) nil]))
+        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 0 "maxDelay" 0 "jitter" false)] :server server)
+        body (fresh)
+        fd (vs/jm "method" method "headers" (or headers (vs/jm)) "body" body)]
+    (when (instance? java.io.InputStream body) (.put ^java.util.Map fd "duplex" "half"))
+    (when reopen? (.put ^java.util.Map fd "reopen" fresh))
+    [((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd) (count @calls)]))
+
+;; The validate feature's PreSpec, given what the lift left: a spec where
+;; `audio` is a string, as the model types a binary field.
+(defn- validate-lifted [sources & kvs]
+  (let [seen (atom 0)
+        h (make-harness [(apply fspec "validate" "onInvalid"
+                                (fn [rec] (when (str/includes? (pr-str rec) "SECRETAUDIO") (swap! seen inc)))
+                                kvs)])
+        f (h-feature h "validate")
+        tick (char 96)]
+    (swap! f assoc :spec (vs/jm "episode" (vs/jm "op" (vs/jm "create" (vs/jm (str tick "$OPEN" tick) true
+                                                                          "title" (str tick "$STRING" tick)
+                                                                          "audio" (str tick "$STRING" tick))))))
+    (let [ctx (core/make-context (vs/jm "opname" "create" "entity" (fake-entity "episode") "ctrl" (vs/jm)
+                                        "reqdata" (vs/jm "title" "t") "reqmatch" (vs/jm)) (:rootctx h))]
+      (core/oset! ctx :sources sources)
+      ((get @f "PreSpec") ctx)
+      [(core/out-get ctx "spec") @seen])))
+
+(declare concat-bytes)
+
+(defn- store-harness []
+  (let [h (make-harness [(fspec "test"
+                                "entity" (vs/jm "doc" (vs/jm "d1" (vs/jm "title" "t")))
+                                "binary" (vs/jm "doc" (vs/jm "d1" (vs/jm "file" (vs/jm "data" "0123456789" "type" "text/plain")))))])]
+    [h (h-feature h "test")]))
+
+;; One request to the mock transport, as an operation on a slot point sends it.
+(defn- slot-call [h way headers & {:keys [body id slot explain] :or {id "d1" slot "file"}}]
+  (let [[opname side] (if (= "read" way) ["load" "response"] ["update" "body"])
+        point (vs/jm "parts" (vs/jt "doc" "{id}" "file") "select" (vs/jm "$action" slot)
+                     side (vs/jm "kind" "raw" "binary" true))
+        ctx (core/make-context (vs/jm "opname" opname "entity" (fake-entity "doc")
+                                      "reqmatch" (vs/jm "id" id) "reqdata" (vs/jm "id" id)
+                                      "ctrl" (if explain (vs/jm "explain" explain) (vs/jm))) (:rootctx h))
+        hs (vs/jm)]
+    (core/oset! ctx :op (atom {:name opname :entity "doc" :alias nil}))
+    (core/oset! ctx :point point)
+    (doseq [[k v] headers] (.put ^java.util.Map hs k v))
+    (let [[res _] ((core/uget ctx :fetcher) ctx "http://api.test/doc/d1/file"
+                   (vs/jm "method" (if (= "read" way) "GET" "PUT") "headers" hs "body" body))
+          chunks (vs/getprop res "stream")]
+      [(vs/getprop res "status") (vs/getprop res "headers")
+       (when chunks (String. ^bytes (apply concat-bytes chunks) "ISO-8859-1"))])))
+
+(defn- concat-bytes [& chunks]
+  (let [out (java.io.ByteArrayOutputStream.)] (doseq [^bytes c chunks] (.write out c)) (.toByteArray out)))
+
+(defn- etag-of [^String data]
+  (let [sum (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes data "ISO-8859-1"))]
+    (str "\"" (apply str (map #(format "%02x" (bit-and % 0xff)) (take 16 sum))) "\"")))
+
+(defn- sha256-b64 [^String data]
+  (.encodeToString (java.util.Base64/getEncoder)
+                   (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes data "ISO-8859-1"))))
+
+(defn- file-transfer-checks [check]
+  (check "retry-sends-a-stream-again-only-from-its-reopen" "retry"
+         (fn []
+           (let [opened (atom 0)
+                 [[res err] n] (retry-run "PUT" (counted-stream opened) true [503 503 200])]
+             (t/is-nil err "no error")
+             (t/is-eq (vs/getprop res "status") 200 "200")
+             (t/is-eq n 3 "three calls")
+             (t/is-eq @opened 3 "each a different stream"))
+           (let [[[res err] n] (retry-run "PUT" (counted-stream (atom 0)) false [503])]
+             (t/is-nil res "no response")
+             (t/is-eq n 1 "one call")
+             (t/is-eq (:code err) "binary_source_spent" "spent")
+             (t/is-true (and (str/includes? (:msg err) "status 503") (str/includes? (:msg err) "cannot be sent again")) (:msg err))
+             (t/is-eq (vs/getprop (:cause (meta err)) "status") 503 "cause")
+             (t/is-false (str/includes? (pr-str err) "cause") "the cause is out of the printed error"))
+           (let [[[res _] n] (retry-run "POST" (counted-stream (atom 0)) true [503])]
+             (t/is-eq [n (vs/getprop res "status")] [1 503] "POST is not repeated"))
+           (let [[[res _] n] (retry-run "POST" (counted-stream (atom 0)) true [503 200] (vs/jm "Idempotency-Key" "k1"))]
+             (t/is-eq [n (vs/getprop res "status")] [2 200] "a keyed POST is"))
+           (let [[[res _] n] (retry-run "POST" (fn [] (.getBytes "bytes" "UTF-8")) false [503 503 200])]
+             (t/is-eq [n (vs/getprop res "status")] [3 200] "bytes keep today's retry"))))
+
+  (check "retry-never-asks-again-for-a-download-that-fails-inside-its-body" "retry"
+         (fn []
+           (let [[server calls] (recording-server
+                                 (fn [_n _fd]
+                                   (let [res (make-response 200 nil nil)]
+                                     (.put ^java.util.Map res "stream"
+                                           (proxy [java.io.InputStream] []
+                                             (read ([] (throw (java.io.IOException. "half")))
+                                               ([b] (throw (java.io.IOException. "half")))
+                                               ([b o l] (throw (java.io.IOException. "half"))))))
+                                     [res nil])))
+                 h (make-harness [(fspec "retry" "minDelay" 0 "jitter" false)] :server server)
+                 [res err] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x"
+                            (vs/jm "method" "GET" "headers" (vs/jm) "transfer" (vs/jm "direction" "read")))]
+             (t/is-nil err "no error")
+             (t/is-eq (count @calls) 1 "one call")
+             (t/is-true (try (.read ^java.io.InputStream (vs/getprop res "stream")) false (catch java.io.IOException _ true))
+                        "reading the body fails"))))
+
+  (check "timeout-leaves-a-file-transfer-to-its-limits" "timeout"
+         (fn []
+           (let [server (fn [_ _ _] (Thread/sleep 120) [(make-response 200 (vs/jm "ok" true) nil) nil])
+                 h (make-harness [(fspec "timeout" "ms" 50)] :server server)
+                 fetch (core/uget (:rootctx h) :fetcher)
+                 [res _] (fetch (:rootctx h) "http://api.test/x"
+                                (vs/jm "method" "GET" "headers" (vs/jm) "transfer" (vs/jm "slot" "file" "direction" "read")))
+                 [_ err] (fetch (:rootctx h) "http://api.test/x" (vs/jm "method" "GET" "headers" (vs/jm)))]
+             (t/is-eq (vs/getprop res "status") 200 "the transfer is not held to the deadline")
+             (t/is-eq (:code err) "timeout" "the record request is")
+             (t/is-nil (:timeout err) "with the feature's own error"))))
+
+  (check "metrics-and-audit-count-the-bytes-a-transfer-moved" "metrics"
+         (fn []
+           (when (present? "audit")
+             (let [h (make-harness [(fspec "metrics") (fspec "audit")])
+                   audio (fn [] (vs/jm "$action" "audio"))
+                   tr (fn [& kv] (vs/jm "transfer" (apply vs/jm kv)))]
+               (h-op h :entity "episode" :reqmatch (audio) :ctrl (tr "slot" "audio" "direction" "read" "count" 5))
+               (h-op h :entity "episode" :reqmatch (audio) :ctrl (tr "slot" "audio" "direction" "read" "bytes" (.getBytes "XYZ" "UTF-8")))
+               (h-op h :entity "episode" :opname "update" :reqdata (audio) :body "WXYZ"
+                     :ctrl (tr "slot" "audio" "direction" "write"))
+               (h-op h :entity "episode" :opname "list")
+               (let [m (h-track h "_metrics")
+                     ops (mget m "ops")]
+                 (t/is-deep (vs/getpath m "total.bytes") (vs/jm "read" 8 "written" 4) "total")
+                 (t/is-deep (vs/getprop (mget ops "episode.load:audio") "bytes") (vs/jm "read" 8 "written" 0) "load:audio")
+                 (t/is-nil (vs/getprop (mget ops "episode.list") "bytes") "list keeps its shape")
+                 (let [recs (vec (mget (h-track h "_audit") "records"))]
+                   (t/is-eq (mapv (fn [r] [(mget r "op") (mget r "slot") (mget r "bytes")]) recs)
+                            [["load" "audio" 5] ["load" "audio" 3] ["update" "audio" 4] ["list" nil nil]] "audit")
+                   (t/is-false (.containsKey ^java.util.Map (last recs) "slot") "a plain record has no slot")
+                   (t/is-false (str/includes? (str (vs/jsonify m) (vs/jsonify (mget (h-track h "_audit") "records"))) "XYZ")
+                               "nothing holds the bytes")))))))
+
+  (check "validate-checks-a-lifted-binary-field-as-file-content" "validate"
+         (fn []
+           (let [src (sdk.binary/bytes (.getBytes "SECRETAUDIO" "UTF-8"))]
+             (t/is-eq (validate-lifted {"audio" src}) [nil 0] "a source")
+             (t/is-eq (validate-lifted {"audio" src} "strict" true) [nil 0] "strict")
+             (t/is-eq (validate-lifted {"audio" [src (.getBytes "SECRETAUDIO" "UTF-8") "text"]}) [nil 0] "a list")
+             (let [[err leaked] (validate-lifted {"audio" 7})]
+               (t/is-eq (:code err) "validate_failed" "code")
+               (t/is-true (str/includes? (:msg err) "audio to be file content") (:msg err))
+               (t/is-eq leaked 0 "onInvalid never receives the content"))
+             (let [[err _] (validate-lifted {})]
+               (t/is-eq (:code err) "validate_failed" "required")
+               (t/is-true (str/includes? (:msg err) "audio") (:msg err))))))
+
+  (check "the-lift-refuses-a-source-in-a-field-not-declared-binary" nil
+         (fn []
+           (let [ctx (core/make-context (vs/jm "opname" "create" "ctrl" (vs/jm)
+                                               "reqdata" (vs/jm "title" (sdk.binary/bytes (.getBytes "x" "UTF-8")) "audio" "a")
+                                               "reqmatch" (vs/jm)) nil)]
+             (core/oset! ctx :point (vs/jm "body" (vs/jm "kind" "multipart" "fields"
+                                                         (vs/jt (vs/jm "name" "audio" "binary" true) (vs/jm "name" "title")))))
+             (let [[code msg] (sdk.binary/lift-sources! ctx)]
+               (t/is-eq code "binary_source_refused" "code")
+               (t/is-true (str/includes? msg "title") msg)))))
+
+  (check "test-mock-keeps-a-slot's-bytes-apart-and-answers-ranges-and-conditions" "test"
+         (fn []
+           (let [[h f] (store-harness)
+                 etag (etag-of "0123456789")
+                 get-slot (fn [hs] (slot-call h "read" hs))
+                 put-slot (fn [hs body] (slot-call h "write" hs :body body))]
+             (let [[status hs body] (get-slot {})]
+               (t/is-eq [status body] [200 "0123456789"] "GET")
+               (t/is-eq (vs/getprop hs "content-length") "10" "length")
+               (t/is-eq (vs/getprop hs "accept-ranges") "bytes" "ranges")
+               (t/is-eq [(vs/getprop hs "etag") (count etag)] [etag 34] "etag")
+               (t/is-eq (vs/getprop hs "repr-digest") (str "sha-256=:" (sha256-b64 "0123456789") ":") "digest"))
+             (doseq [[r body cr] [["bytes=2-4" "234" "bytes 2-4/10"] ["bytes=7-" "789" "bytes 7-9/10"]
+                                  ["bytes=-3" "789" "bytes 7-9/10"] ["bytes=8-20" "89" "bytes 8-9/10"]
+                                  ["bytes=-20" "0123456789" "bytes 0-9/10"]]]
+               (let [[status hs got] (get-slot {"range" r})]
+                 (t/is-eq [status got (vs/getprop hs "content-range") (vs/getprop hs "content-length")]
+                          [206 body cr (str (count body))] r)))
+             (doseq [r ["bytes=10-" "bytes=-0"]]
+               (let [[status hs got] (get-slot {"range" r})]
+                 (t/is-eq [status got (vs/getprop hs "content-range")] [416 nil "bytes */10"] r)))
+             (doseq [r ["bytes=4-2" "bytes=0-1,4-5"]]
+               (let [[status _ got] (get-slot {"range" r})] (t/is-eq [status got] [200 "0123456789"] r)))
+             (doseq [inm [etag (str "\"other\", W/" etag)]]
+               (let [[status hs got] (get-slot {"if-none-match" inm})]
+                 (t/is-eq [status (vec (vs/keysof hs)) got] [304 ["etag"] nil] inm)))
+             (t/is-eq (first (get-slot {"if-none-match" "\"other\""})) 200 "inm other")
+             (t/is-eq (first (get-slot {"if-match" "\"other\""})) 412 "im other")
+             (t/is-eq (first (get-slot {"if-match" etag})) 200 "im etag")
+             (t/is-eq (first (get-slot {"if-match" (str "W/" etag)})) 412 "strong comparison")
+             (t/is-eq (nth (get-slot {"range" "bytes=0-0" "if-range" "\"other\""}) 2) "0123456789" "if-range other")
+             (t/is-eq (first (get-slot {"range" "bytes=0-0" "if-range" etag})) 206 "if-range etag")
+             (t/is-eq (first (put-slot {"if-match" "\"other\""} "x")) 412 "PUT im")
+             (t/is-eq (first (put-slot {"if-none-match" "*"} "x")) 412 "PUT inm *")
+             (t/is-eq (first (put-slot {"repr-digest" "sha-256=:AAAA:"} "x")) 400 "PUT digest")
+             (let [png (byte-array [0 -1 1])
+                   [status hs _] (put-slot {"content-type" "image/png" "if-match" etag} png)]
+               (t/is-eq status 200 "PUT")
+               (t/is-eq (vs/getprop hs "etag") (etag-of (String. png "ISO-8859-1")) "new etag")
+               (let [[status hs got] (get-slot {})]
+                 (t/is-eq [status got (vs/getprop hs "content-type")] [200 (String. png "ISO-8859-1") "image/png"] "read back")))
+             (t/is-eq (first (put-slot {"repr-digest" (str "sha-256=:" (sha256-b64 "abc") ":")}
+                                       (java.io.ByteArrayInputStream. (.getBytes "abc" "UTF-8")))) 200 "PUT a stream")
+             (t/is-eq (nth (get-slot {}) 2) "abc" "the stream read back")
+             (let [[status _ got] (slot-call h "read" {} :slot "never")] (t/is-eq [status got] [404 nil] "never written"))
+             (t/is-eq (first (slot-call h "read" {"if-match" "*"} :slot "never")) 404 "never written, if-match *")
+             (t/is-eq (first (slot-call h "write" {} :id "d2" :body "x")) 404 "missing record")
+             (let [explain (vs/jm)]
+               (slot-call h "read" {} :explain explain)
+               (t/is-eq (sort (vs/keysof (vs/getpath explain "test.slot"))) ["etag" "size" "type"] "explain")
+               (t/is-eq (sort (vs/keysof (vs/getpath ((get @f "slots")) "doc.d1.file"))) ["etag" "size" "type"] "slots")
+               (t/is-false (str/includes? (str (vs/jsonify ((get @f "slots"))) (vs/jsonify explain)) "abc") "no content")))))
+  nil)
+
 (defn run [rec]
   (letfn [(check [name skip-feat thunk]
             (t/run-check rec name
@@ -975,4 +1206,6 @@
                       (t/is-eq (get (h-op h :path "/w") "ok") true "1")
                       (t/is-eq (get (h-op h :path "/w") "ok") true "2 (cache hit)")
                       (t/is-eq (mget (h-track h "_netsim") "calls") 1 "1 netsim call")))))
+
+    (file-transfer-checks check)
     nil))

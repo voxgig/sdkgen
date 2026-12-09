@@ -9,7 +9,7 @@ import { fact } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
-import { KIT, SCAFFOLD, makeModel, BASIC_TEMPLATED } from './generateharness'
+import { KIT, SCAFFOLD, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED } from './generateharness'
 
 
 const BT = String.fromCharCode(96)
@@ -37,7 +37,9 @@ describe('option records: the shipped set', () => {
     deepStrictEqual(at('server.name'), [true, 'server'])
     deepStrictEqual(at('server.variable'), [false, 'server'])
     deepStrictEqual(at('token'), [false, 'apikey'])
-    deepStrictEqual(at('auth.scheme'), [false, 'auth.scheme'])
+    deepStrictEqual(at('auth.scheme'), [true, 'auth.scheme'])
+    deepStrictEqual(at('system.now'), [true, 'system.now'])
+    deepStrictEqual(at('system.nonce'), [true, 'system.nonce'])
   })
 
   test('every record has a group and a description, every feature\'s included', () => {
@@ -126,15 +128,16 @@ main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
       [true, false])
   })
 
-  test('the credential the constructor needs is named by the records\' paths', () => {
-    strictEqual(JSON.stringify(fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'auth')
-      .credential), '["apikey","secret"]')
-    const moved = makeModel(['ts'], undefined, BASIC_TEMPLATED + `
-main: kit: option: password: path: 'key'`)
-    deepStrictEqual(fact(moved.main[KIT], 'auth').credential, ['apikey', 'key'])
-    const none = makeModel(['ts'], undefined, BASIC_TEMPLATED + `
-main: kit: option: password: active: false`)
-    deepStrictEqual(fact(none.main[KIT], 'auth').credential, ['apikey'])
+  test('the options a scheme needs, and those a project requires, are named by the records\' paths', () => {
+    const auth = (extra: string) =>
+      fact(makeModel(['ts'], undefined, BASIC_TEMPLATED + extra).main[KIT], 'auth')
+    const moved = `main: kit: option: password: path: 'key'\n`
+    const none = `main: kit: option: password: active: false\n`
+    deepStrictEqual([auth('').needs, auth('').credential], [['apikey', 'secret'], []])
+    deepStrictEqual(auth(AUTH_REQUIRED).credential, ['apikey', 'secret'])
+    deepStrictEqual([auth(moved).needs, auth(AUTH_REQUIRED + moved).credential],
+      [['apikey', 'key'], ['apikey', 'key']])
+    deepStrictEqual([auth(none).needs, auth(AUTH_REQUIRED + none).credential], [['apikey'], ['apikey']])
   })
 })
 

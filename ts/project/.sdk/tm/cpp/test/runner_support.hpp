@@ -314,6 +314,12 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
     }
   }
 
+  // A context starts with no step output; a case may set some, such as the auth step's mark.
+  Value outMap = Helpers::toMapAny(getp(ctxmap, "out"));
+  if (outMap.is_map()) {
+    for (const auto& kv : *outMap.as_map()) ctx->out.extra[kv.first] = kv.second;
+  }
+
   return ctx;
 }
 

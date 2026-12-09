@@ -1,0 +1,780 @@
+-- ProjectName SDK utility: transfer
+
+local vs = require("utility.struct.struct")
+local media = require("utility.media")
+
+local M = {}
+
+-- A file transfer is bounded by connect and idle time, never by a deadline on
+-- the whole exchange.
+M.CONNECT = 10000
+M.IDLE = 30000
+
+local LOOPBACK = { ["127.0.0.1"] = true, ["[::1]"] = true, ["::1"] = true, localhost = true }
+local IDEMPOTENT = { GET = true, HEAD = true, OPTIONS = true, PUT = true, DELETE = true, TRACE = true }
+
+-- The limits a fetch definition is sent under, by identity.
+local LIMITS = setmetatable({}, { __mode = "k" })
+
+
+-- The transfer record a request carries: the fetch definition's mark, else
+-- the call's own.
+---@param ctx ProjectNameContext?
+---@param fetchdef table?
+---@return table?
+function M.transfer_of(ctx, fetchdef)
+  if type(fetchdef) == "table" and type(fetchdef["transfer"]) == "table" then
+    return fetchdef["transfer"]
+  end
+  if type(ctx) == "table" then
+    if type(ctx.transfer) == "table" then
+      return ctx.transfer
+    end
+    if type(ctx.ctrl) == "table" and type(ctx.ctrl.transfer) == "table" then
+      return ctx.ctrl.transfer
+    end
+  end
+  return nil
+end
+
+
+local function binary_options(ctx)
+  local opts = type(ctx) == "table" and ctx.options or nil
+  local b = type(opts) == "table" and vs.getpath(opts, "feature.binary") or nil
+  return type(b) == "table" and b or {}
+end
+
+
+-- A numeric option: a whole number within 2^53 - 1, at least `min`;
+-- anything else, a string included, takes the default and never "no limit".
+---@param value any
+---@param fallback any
+---@param min integer?
+---@return any
+function M.numeric_option(value, fallback, min)
+  local n = math.type(value) == "float" and math.tointeger(value) or value
+  if math.type(n) ~= "integer" or n < (min or 0) or n > media.MAX_SAFE then
+    return fallback
+  end
+  return n
+end
+
+
+-- Zero switches a limit off.
+---@param ctx ProjectNameContext
+---@return integer connect
+---@return integer idle
+function M.limits(ctx)
+  local opts = binary_options(ctx)
+  return M.numeric_option(opts.connect, M.CONNECT), M.numeric_option(opts.idle, M.IDLE)
+end
+
+
+-- `bytes <first>-<last>/<total or *>`, digits only and within 2^53 - 1,
+-- first <= last < total; nil for anything else.
+---@param header string?
+---@return table?
+function M.content_range(header)
+  local text = string.match(tostring(header or ""), "^%s*(.-)%s*$")
+  local first, last, total = string.match(text, "^bytes (%d+)%-(%d+)/(%d+)$")
+  if first == nil then
+    first, last = string.match(text, "^bytes (%d+)%-(%d+)/%*$")
+  end
+  if first == nil or not media.safe_digits(first) or not media.safe_digits(last)
+      or (total ~= nil and not media.safe_digits(total)) then
+    return nil
+  end
+  first, last = math.tointeger(tonumber(first)), math.tointeger(tonumber(last))
+  total = total ~= nil and math.tointeger(tonumber(total)) or nil
+  if last < first or (total ~= nil and total <= last) then
+    return nil
+  end
+  return { first = first, last = last, total = total }
+end
+
+
+-- A 206's range is the one asked for: `{ start, length }` from its start to
+-- its end, or the file's end; `{ last }` the file's last bytes, all of them.
+---@param asked table?
+---@param answered table?
+---@return boolean
+function M.range_answered(asked, answered)
+  if type(asked) ~= "table" or type(answered) ~= "table" then
+    return false
+  end
+  local total = answered.total
+  if asked.last ~= nil then
+    return total ~= nil and answered.last == total - 1
+      and answered.first == math.max(0, total - asked.last)
+  end
+  local finish = asked.start + asked.length - 1
+  if total ~= nil then
+    finish = math.min(finish, total - 1)
+  end
+  return answered.first == asked.start and answered.last == finish
+end
+
+
+local function code_of(err)
+  return type(err) == "table" and type(err.code) == "string" and err.code or ""
+end
+
+
+-- A failure while a body was read, as the SDK's own: one it already coded
+-- stands; anything else is a truncated transfer, the cause kept unseen.
+---@param ctx ProjectNameContext
+---@param err any
+---@param count integer
+---@param total integer?
+---@return ProjectNameError
+function M.body_failure(ctx, err, count, total)
+  local code = code_of(err)
+  if string.match(code, "^binary_") or code == "timeout" or code == "request_aborted" then
+    return err
+  end
+  local failed = ctx:make_error("binary_truncated", "The transfer stopped after " ..
+    string.format("%d", count) .. (total ~= nil and " of " .. string.format("%d", total) or "") ..
+    " bytes.")
+  if type(failed.cause) == "function" then
+    failed:cause(err)
+  end
+  return failed
+end
+
+
+---@param mtype string?
+---@return string
+function M.essence(mtype)
+  local e = string.match(tostring(mtype or ""), "^[^;]*") or ""
+  return string.lower((string.gsub(e, "^%s*(.-)%s*$", "%1")))
+end
+
+
+-- The codings an answer lists, "" where it lists none but identity.
+---@param headers table?
+---@return string
+function M.content_coding(headers)
+  local out = {}
+  for item in string.gmatch(media.header_value(headers, "content-encoding"), "[^,]+") do
+    local c = string.lower((string.gsub(item, "^%s*(.-)%s*$", "%1")))
+    if c ~= "" and c ~= "identity" then
+      out[#out + 1] = c
+    end
+  end
+  return table.concat(out, ", ")
+end
+
+
+-- A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+---@param point table?
+---@param answered string
+---@return boolean
+function M.declared_type(point, answered)
+  if answered == "" then
+    return false
+  end
+  local res = vs.getprop(point, "response")
+  local declared = { M.essence(vs.getprop(res, "media")) }
+  local alts = vs.getprop(res, "alternatives")
+  for _, alt in ipairs(type(alts) == "table" and alts or {}) do
+    declared[#declared + 1] = M.essence(vs.getprop(alt, "media"))
+  end
+  for _, m in ipairs(declared) do
+    if m ~= "" and (m == answered or m == "*/*"
+        or (m:sub(-2) == "/*" and answered:sub(1, #m - 1) == m:sub(1, -2))) then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- What a file answer must be before a byte of it is taken: uncoded where
+-- `identity` holds, and of a type the operation declares. Its essence, else
+-- nil and the error.
+---@param ctx ProjectNameContext
+---@param headers table?
+---@param identity boolean
+---@return string?
+---@return ProjectNameError?
+function M.answered_file(ctx, headers, identity)
+  local coding = M.content_coding(headers)
+  if coding ~= "" and identity then
+    return nil, ctx:make_error("binary_type_unexpected", "The server answered a file compressed " ..
+      "(content-encoding " .. coding .. "), which a file transfer never decodes.")
+  end
+  local mtype = M.essence(media.header_value(headers, "content-type"))
+  if not M.declared_type(ctx.point, mtype) then
+    return nil, ctx:make_error("binary_type_unexpected", "The server answered " ..
+      (mtype == "" and "no media type" or mtype) .. " where the operation declares " ..
+      M.essence(vs.getpath(ctx.point, "response.media")) .. ".")
+  end
+  return mtype, nil
+end
+
+
+-- A body's count against its declared length: past it as it arrives, short
+-- of it at the end.
+---@param ctx ProjectNameContext
+---@param count integer
+---@param length integer?
+---@param ended boolean
+---@return ProjectNameError?
+function M.length_failure(ctx, count, length, ended)
+  if length == nil then
+    return nil
+  end
+  if length < count then
+    return ctx:make_error("binary_truncated", "The server sent more than the " ..
+      string.format("%d", length) .. " bytes it declared.")
+  end
+  if ended and count ~= length then
+    return ctx:make_error("binary_truncated", "The server sent " .. string.format("%d", count) ..
+      " of the " .. string.format("%d", length) .. " bytes it declared.")
+  end
+  return nil
+end
+
+
+---@param ctx ProjectNameContext
+---@return string[]
+function M.hosts(ctx)
+  local out = {}
+  local hosts = binary_options(ctx).hosts
+  if type(hosts) == "table" then
+    for _, h in ipairs(hosts) do
+      if type(h) == "string" and h ~= "" then
+        out[#out + 1] = string.lower((string.gsub(h, "^%s*(.-)%s*$", "%1")))
+      end
+    end
+  end
+  return out
+end
+
+
+---@param transfer table?
+---@param fetchdef table?
+---@return boolean
+function M.is_upload(transfer, fetchdef)
+  if type(transfer) == "table" and transfer.direction == "write" then
+    return true
+  end
+  return type(fetchdef) == "table" and fetchdef["body"] ~= nil
+end
+
+
+-- The bytes a transfer moved, for a record of it; never the bytes themselves.
+---@param ctx ProjectNameContext
+---@return table?
+function M.moved(ctx)
+  local transfer = M.transfer_of(ctx)
+  if type(transfer) ~= "table" then
+    return nil
+  end
+  -- A stream handed to the caller is read after the record: it has no count.
+  if transfer.streamed == true then
+    return { slot = tostring(transfer.slot or ""), direction = tostring(transfer.direction or ""),
+      streamed = true }
+  end
+  local bytes = transfer.count
+  if type(bytes) ~= "number" then
+    local body = transfer.direction == "read" and transfer.bytes or (ctx.spec and ctx.spec.body)
+    bytes = type(body) == "string" and #body or 0
+  end
+  return { slot = tostring(transfer.slot or ""), direction = tostring(transfer.direction or ""),
+    bytes = bytes }
+end
+
+
+-- A URL's parts: scheme, host (with any port), host name, port, path, query.
+---@param u string
+---@return table?
+function M.parse_url(u)
+  local scheme, rest = string.match(tostring(u), "^([%a][%w+.-]*):(.*)$")
+  if scheme == nil then
+    return nil
+  end
+  local host, path, query = "", rest, nil
+  local auth, after = string.match(rest, "^//([^/?#]*)(.*)$")
+  if auth ~= nil then
+    host, path = auth, after
+  end
+  path = string.gsub(path, "#.*$", "")
+  local p, q = string.match(path, "^([^?]*)%?(.*)$")
+  if p ~= nil then
+    path, query = p, q
+  end
+  host = string.lower((string.gsub(host, "^[^@]*@", "")))
+  local name, port = string.match(host, "^(%[[^%]]*%])(.*)$")
+  if name == nil then
+    name, port = string.match(host, "^([^:]*)(.*)$")
+  end
+  port = string.match(port or "", "^:(%d+)$")
+  scheme = string.lower(scheme)
+  return { scheme = scheme, host = host, hostname = name, path = path ~= "" and path or "/",
+    query = query, port = tonumber(port) or (scheme == "https" and 443 or 80) }
+end
+
+
+local function url_origin(u)
+  return u.scheme .. "://" .. u.hostname .. ":" .. tostring(u.port)
+end
+
+M.url_origin = url_origin
+
+
+-- A reference resolved against the URL it was given by. Dot segments are
+-- kept as given: they never change the origin.
+---@param base string
+---@param ref string
+---@return string?
+function M.resolve_url(base, ref)
+  ref = string.gsub(tostring(ref), "%s", "")
+  if string.match(ref, "^[%a][%w+.-]*:") then
+    return ref
+  end
+  local scheme, auth, path = string.match(tostring(base), "^([%a][%w+.-]*)://([^/?#]*)([^?#]*)")
+  if scheme == nil then
+    return nil
+  end
+  if string.sub(ref, 1, 2) == "//" then
+    return scheme .. ":" .. ref
+  end
+  if string.sub(ref, 1, 1) == "/" then
+    return scheme .. "://" .. auth .. ref
+  end
+  if ref == "" or string.sub(ref, 1, 1) == "?" or string.sub(ref, 1, 1) == "#" then
+    return scheme .. "://" .. auth .. path .. ref
+  end
+  return scheme .. "://" .. auth .. (string.match(path, "^(.*/)") or "/") .. ref
+end
+
+
+local function unescape(s)
+  s = string.gsub(s, "+", " ")
+  return (string.gsub(s, "%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+
+-- A capability URL on another origin is a secret from the moment it is
+-- seen: the whole of it, and what its query carries.
+---@param ctx ProjectNameContext
+---@param u string
+function M.register_capability(ctx, u)
+  local add = type(ctx) == "table" and type(ctx.utility) == "table" and ctx.utility.clean_add or nil
+  local parsed = M.parse_url(u)
+  if type(add) ~= "function" or parsed == nil then
+    return
+  end
+  add(ctx, tostring(u))
+  local query = (parsed.query ~= nil and parsed.query ~= "") and ("?" .. parsed.query) or ""
+  local rawhost = string.match(tostring(u), "^[^:]*://([^/?#]*)") or parsed.host
+  add(ctx, rawhost .. parsed.path .. query)
+  if query ~= "" then
+    add(ctx, parsed.query)
+    for pair in string.gmatch(parsed.query, "[^&]+") do
+      local value = string.match(pair, "^[^=]*=(.*)$")
+      if value ~= nil and value ~= "" then
+        add(ctx, unescape(value))
+      end
+    end
+  end
+end
+
+
+-- A Location an answer gives on another origin than the request's names a
+-- resource there, such as an upload session: a capability from the moment
+-- the answer arrives.
+---@param ctx ProjectNameContext
+---@param requested string
+---@param response table?
+function M.register_location(ctx, requested, response)
+  local location = media.header_value(type(response) == "table" and response.headers or nil, "location")
+  if location == "" then
+    return
+  end
+  local to = M.resolve_url(requested, location)
+  local from, there = M.parse_url(requested), to ~= nil and M.parse_url(to) or nil
+  if from ~= nil and there ~= nil and url_origin(from) ~= url_origin(there) then
+    M.register_capability(ctx, to)
+  end
+end
+
+
+-- Why a file transfer may not take a redirect hop, or nil.
+---@param ctx ProjectNameContext
+---@param transfer table?
+---@param fetchdef table
+---@param fromurl string
+---@param tourl string
+---@return string?
+function M.hop_refusal(ctx, transfer, fetchdef, fromurl, tourl)
+  local from, to = M.parse_url(fromurl), M.parse_url(tourl)
+  if to == nil or (to.scheme ~= "http" and to.scheme ~= "https") then
+    return "it leaves http and https"
+  end
+  if from.scheme == "https" and to.scheme == "http" then
+    return "it leaves https for http"
+  end
+  if url_origin(from) == url_origin(to) then
+    return nil
+  end
+  local hosts = M.hosts(ctx)
+  local listed = false
+  for _, h in ipairs(hosts) do
+    if h == to.hostname or h == to.host then
+      listed = true
+    end
+  end
+  if M.is_upload(transfer, fetchdef) and not listed then
+    return "an upload never follows a redirect to another origin"
+  end
+  if #hosts > 0 and not listed then
+    return "its host is not one the binary feature's hosts option names"
+  end
+  if to.scheme == "http" and not listed and not (LOOPBACK[from.hostname] and LOOPBACK[to.hostname]) then
+    return "another origin is reached only over https"
+  end
+  return nil
+end
+
+
+---@param ctx ProjectNameContext
+---@param status integer
+---@param why string
+---@return ProjectNameError
+function M.redirect_refused(ctx, status, why)
+  return ctx:make_error("binary_redirect_refused", "The file transfer was answered by a redirect (" ..
+    tostring(status) .. ") that it does not follow: " .. why .. ".")
+end
+
+
+-- A method whose request may be sent again with the same effect, or one the
+-- idempotency feature keyed.
+---@param ctx ProjectNameContext
+---@param fetchdef table
+---@return boolean
+function M.idempotent(ctx, fetchdef)
+  local method = string.upper(tostring(fetchdef["method"] or "GET"))
+  if IDEMPOTENT[method] then
+    return true
+  end
+  local name = type(ctx.options) == "table" and vs.getpath(ctx.options, "feature.idempotency.header")
+  name = string.lower(type(name) == "string" and name or "idempotency-key")
+  for k in pairs(fetchdef["headers"] or {}) do
+    if type(k) == "string" and string.lower(k) == name then
+      return true
+    end
+  end
+  return false
+end
+
+
+---@param body any
+---@return boolean
+function M.is_stream_body(body)
+  return type(body) == "function"
+end
+
+
+-- The body for another attempt: a stream only from its reopen, never a stream
+-- read twice and never one buffered to make it re-sendable. Answers
+-- (body, spent).
+---@param fetchdef table
+---@return any body
+---@return boolean spent
+function M.resend_body(fetchdef)
+  if not M.is_stream_body(fetchdef["body"]) then
+    return fetchdef["body"], false
+  end
+  if type(fetchdef["reopen"]) == "function" then
+    return fetchdef["reopen"](), false
+  end
+  return nil, true
+end
+
+
+---@param ctx ProjectNameContext
+---@param kind string
+---@param ms integer
+---@return ProjectNameError
+function M.timeout_error(ctx, kind, ms)
+  local err = ctx:make_error("timeout", "File transfer " .. (kind == "connect"
+    and "did not start within its connect timeout" or "moved no byte within its idle timeout") ..
+    " of " .. tostring(ms) .. "ms")
+  err.timeout = { kind = kind, ms = ms }
+  return err
+end
+
+
+-- The limits the transport applies to a fetch definition, or nil.
+---@param fetchdef table
+---@return table?
+function M.limits_of(fetchdef)
+  return LIMITS[fetchdef]
+end
+
+
+-- A copy of a fetch definition keeps the limits it is sent under.
+---@param from table
+---@param to table
+---@return table
+function M.carry_limits(from, to)
+  LIMITS[to] = LIMITS[from]
+  return to
+end
+
+
+-- A socket under a transfer's limits: the connect limit until the first byte
+-- moves either way (a request body chunk pulled or a response byte read),
+-- then the idle limit on every read and write. luasocket bounds each socket
+-- call, so the limits are socket timeouts; the phase a timeout falls in is
+-- kept on the limits for the error.
+---@param create fun(): any, any
+---@param limits table
+---@return fun(): any, any
+function M.timed_create(create, limits)
+  local seconds = function(ms) return ms > 0 and ms / 1000 or nil end
+  return function()
+    local sock, err = create()
+    if sock == nil then
+      return nil, err
+    end
+    local proxy = setmetatable({}, { __index = function(_, k)
+      local v = sock[k]
+      if type(v) == "function" then
+        return function(_, ...) return v(sock, ...) end
+      end
+      return v
+    end })
+    limits.moved = function()
+      if limits.phase == "connect" then
+        limits.phase = "idle"
+        sock:settimeout(seconds(limits.idle))
+      end
+    end
+    -- A caller polling with timeouts of its own counts idle time itself.
+    proxy.settimeout = function(_, t)
+      if limits.phase ~= "connect" then
+        limits.polled = true
+        return sock:settimeout(t)
+      end
+      return 1
+    end
+    proxy.connect = function(_, host, port)
+      sock:settimeout(seconds(limits.connect))
+      return sock:connect(host, port)
+    end
+    proxy.receive = function(_, ...)
+      local data, rerr, partial = sock:receive(...)
+      if data ~= nil or (partial ~= nil and partial ~= "") then
+        limits.moved()
+      elseif rerr == "timeout" and not limits.polled then
+        limits.expired = limits.expired or limits.phase
+      end
+      return data, rerr, partial
+    end
+    proxy.send = function(_, ...)
+      local n, serr, last = sock:send(...)
+      if serr == "timeout" and not limits.polled then
+        limits.expired = limits.expired or limits.phase
+      end
+      return n, serr, last
+    end
+    return proxy
+  end
+end
+
+
+-- Runs one exchange of a file transfer under its connect and idle limits.
+-- The default transport reads the limits from the fetch definition and puts
+-- them on its socket; a supplied system.fetch cannot be interrupted, so its
+-- exchange runs unbounded and only its body source is ticked.
+---@param ctx ProjectNameContext
+---@param fetchdef table
+---@param send fun(def: table): table?, any
+---@return table?
+---@return any
+function M.timed_transfer(ctx, fetchdef, send)
+  local connect, idle = M.limits(ctx)
+  if LIMITS[fetchdef] ~= nil or (connect <= 0 and idle <= 0) then
+    return send(fetchdef)
+  end
+  local limits = { connect = connect, idle = idle, phase = "connect" }
+  local tick = function(source)
+    return function(...)
+      local chunk, err = source(...)
+      if limits.moved then
+        limits.moved()
+      else
+        limits.phase = "idle"
+      end
+      return chunk, err
+    end
+  end
+  local def = {}
+  for k, v in pairs(fetchdef) do
+    def[k] = v
+  end
+  if type(fetchdef["body"]) == "function" then
+    def["body"] = tick(fetchdef["body"])
+  end
+  if type(fetchdef["reopen"]) == "function" then
+    def["reopen"] = function() return tick(fetchdef["reopen"]()) end
+  end
+  LIMITS[def] = limits
+
+  local res, err = send(def)
+  if limits.expired ~= nil then
+    if type(res) == "table" and type(res.cancel) == "function" then
+      res.cancel()
+    end
+    return nil, M.timeout_error(ctx, limits.expired, limits.expired == "connect" and connect or idle)
+  end
+  if err ~= nil or type(res) ~= "table" or type(res.stream) ~= "function" then
+    return res, err
+  end
+  local stream = res.stream
+  local stalled = M.timeout_error(ctx, "idle", idle)
+  res.stream = function()
+    local chunk, serr = stream()
+    if chunk == nil and serr == "timeout" then
+      return nil, stalled
+    end
+    return chunk, serr
+  end
+  return res, err
+end
+
+
+local BODY_FAULTS = { "cut", "stall", "corrupt" }
+
+
+-- A body faulted as `apply` says, as a reader: each chunk split at the
+-- marks, so a cut or a stall falls on its byte.
+local function faulty_body(ctx, raw, apply, sleep)
+  local cut = apply.cut ~= nil and M.numeric_option(apply.cut.after, 0) or nil
+  local stall = apply.stall ~= nil and M.numeric_option(apply.stall.after, 0) or nil
+  local corrupt = apply.corrupt ~= nil and M.numeric_option(apply.corrupt.at, 0) or nil
+  local marks = {}
+  if cut ~= nil then marks[#marks + 1] = cut end
+  if stall ~= nil then marks[#marks + 1] = stall end
+  local stalled = false
+  local at = 0
+  local held = ""
+  local ended = false
+  local function cutting()
+    return ctx:make_error("netsim_cut", "Simulated connection cut after " ..
+      string.format("%d", cut) .. " bytes")
+  end
+  local function source()
+    if type(raw) == "string" then
+      local whole = raw
+      raw = nil
+      return whole
+    end
+    if type(raw) ~= "function" then
+      return nil
+    end
+    local chunk, err = raw()
+    if chunk == nil and err ~= nil then
+      error(err, 0)
+    end
+    return chunk
+  end
+
+  return function()
+    while held == "" do
+      if ended then
+        return nil
+      end
+      local chunk = source()
+      if chunk == nil then
+        ended = true
+        if cut ~= nil and cut <= at then
+          error(cutting(), 0)
+        end
+        return nil
+      end
+      held = chunk
+    end
+    local mark = nil
+    for _, m in ipairs(marks) do
+      if at < m and m < at + #held and (mark == nil or m < mark) then
+        mark = m
+      end
+    end
+    local piece = mark == nil and held or string.sub(held, 1, mark - at)
+    held = mark == nil and "" or string.sub(held, mark - at + 1)
+    if corrupt ~= nil and at <= corrupt and corrupt < at + #piece then
+      local i = corrupt - at + 1
+      piece = string.sub(piece, 1, i - 1) .. string.char(string.byte(piece, i) ~ 0xff) ..
+        string.sub(piece, i + 1)
+    end
+    if cut ~= nil and cut <= at then
+      ended = true
+      held = ""
+      error(cutting(), 0)
+    end
+    if stall ~= nil and not stalled and stall <= at then
+      stalled = true
+      sleep(M.numeric_option(apply.stall.ms, 0))
+    end
+    at = at + #piece
+    return piece
+  end
+end
+
+
+-- Faults inside an answer's body, for a simulated network: the body fails
+-- after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+-- applies to the next `times` answers (default 1) to a file transfer that
+-- have a 2xx status and a body; any other answer passes untouched and
+-- leaves the count as it was.
+---@param spec table?
+---@param sleep fun(ms: integer)
+---@return fun(ctx: ProjectNameContext, res: table?, fetchdef: table?): table?
+function M.body_faults(spec, sleep)
+  spec = type(spec) == "table" and spec or nil
+  local left = {}
+  for _, kind in ipairs(BODY_FAULTS) do
+    local fault = spec ~= nil and spec[kind] or nil
+    left[kind] = type(fault) == "table" and M.numeric_option(fault.times, 1) or 0
+  end
+
+  return function(ctx, res, fetchdef)
+    if spec == nil or type(res) ~= "table" or M.transfer_of(ctx, fetchdef) == nil then
+      return res
+    end
+    local raw = res.stream
+    if raw == nil then
+      raw = res.body
+    end
+    local status = res.status
+    if not (type(raw) == "string" or type(raw) == "function") or type(status) ~= "number"
+        or status < 200 or 300 <= status then
+      return res
+    end
+    local apply = nil
+    for _, kind in ipairs(BODY_FAULTS) do
+      if 0 < left[kind] then
+        left[kind] = left[kind] - 1
+        apply = apply or {}
+        apply[kind] = spec[kind]
+      end
+    end
+    if apply == nil then
+      return res
+    end
+    local out = {}
+    for k, v in pairs(res) do
+      out[k] = v
+    end
+    out.body = nil
+    out.stream = faulty_body(ctx, raw, apply, sleep)
+    return out
+  end
+end
+
+
+return M

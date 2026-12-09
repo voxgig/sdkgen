@@ -3,12 +3,36 @@
 use strict;
 use warnings;
 
+use File::Basename ();
+use Cwd ();
 use Scalar::Util ();
+
+my $__dir;
+BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
+require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 
 package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# A 401 or 403 to a request the auth step marked as sent without a
+# credential names the options the scheme takes that the client has not set,
+# or says auth is switched off. No mark, no hint.
+my $credential_hint = sub {
+  my ($ctx, $status) = @_;
+  my $mark = ref($ctx->{out}) eq 'HASH' ? $ctx->{out}{credential} : undef;
+  $mark = {} unless Voxgig::Struct::ismap($mark);
+  my $needs = Voxgig::Struct::islist($mark->{needs}) ? $mark->{needs} : [];
+  my $unset = Voxgig::Struct::islist($mark->{unset}) ? $mark->{unset} : [];
+  return '' if ($status != 401 && $status != 403)
+    || !ProjectNameHelpers::is_false($mark->{sent}) || !@$needs;
+  return ': auth is switched off for this client' if ProjectNameHelpers::is_true($mark->{off});
+  return '' unless @$unset;
+  return ': the ' . join(' and ', @$unset) . (1 < @$unset ? ' options are' : ' option is') . ' not set';
+};
+
+# (ProjectNameContext $ctx) -> ProjectNameResult|undef
 $REGISTRY{result_basic} = sub {
   my ($ctx) = @_;
   my $response = $ctx->{response};
@@ -17,7 +41,8 @@ $REGISTRY{result_basic} = sub {
     $result->{status} = $response->{status};
     $result->{status_text} = $response->{status_text};
     if (($result->{status} || 0) >= 400) {
-      my $msg = "request: $result->{status}: $result->{status_text}";
+      my $msg = "request: $result->{status}: $result->{status_text}"
+        . $credential_hint->($ctx, $result->{status});
       if ($result->{err}) {
         my $prev = (Scalar::Util::blessed($result->{err})
           && $result->{err}->isa('ProjectNameError'))

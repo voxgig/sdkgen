@@ -7,5 +7,14 @@ namespace util {
 
 Value makeOptions(CtxPtr ctx);
 
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+bool secretsActive(const Value& options);
+
+// The first digest a signing scheme needs that this SDK cannot compute, or "".
+std::string uncarriedDigest(const Value& scheme);
+std::string digestRefusal(const std::string& sdkname, const std::string& scheme,
+                          const std::string& digest);
+
 }  // namespace util
 }  // namespace sdk

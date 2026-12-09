@@ -82,7 +82,11 @@ public:
     Value opspec = getp(getp(entitySpec(ctx), "op"), opname);
     if (is_nullish(opspec)) return;
 
-    std::vector<std::string> errs = check(ctx, payload(ctx, opname), opspec, "request");
+    Value data = payload(ctx, opname);
+    std::vector<std::string> content;
+    Value checked = liftedContent(ctx, opspec, data, content);
+    std::vector<std::string> errs = check(ctx, data, checked, "request");
+    errs.insert(errs.begin(), content.begin(), content.end());
     if (errs.empty() || "report" == mode) return;
 
     ctx->out.specError = ctx->makeError("validate_failed",
@@ -188,6 +192,72 @@ private:
     map_remove(out, "$body");
 
     return body ? util::canonicalRequest(ctx->point, out) : out;
+  }
+
+  // A lifted value as file content, described: a string's bytes, or a list of
+  // them; undef for anything else. A list of numbers is not content.
+  static Value describeContent(const Value& v) {
+    if (v.is_string()) {
+      return vmap({{"binary$", Value("bytes")}, {"size", Value((long long) v.as_string().size())}});
+    }
+    if (!v.is_list()) return Value::undef();
+    Value out = vlist();
+    for (const auto& item : *v.as_list()) {
+      if (is_nullish(item)) continue;
+      Value d = item.is_string() ? describeContent(item) : Value::undef();
+      if (d.is_undef()) return d;
+      out.as_list()->push_back(d);
+    }
+    return out;
+  }
+
+  static std::string typeWord(const Value& v) {
+    return v.is_list() ? "a list holding other values" : v.is_number() ? "number"
+      : v.is_bool() ? "boolean" : v.is_map() ? "object" : "a value of another type";
+  }
+
+  // A binary field's value was lifted out of the data before this hook, or
+  // given as a source beside it: checked as file content and described in
+  // the payload, never typed as text. Answers the spec to check against.
+  static Value liftedContent(CtxPtr ctx, const Value& opspec, Value payload,
+                             std::vector<std::string>& errs) {
+    Value found = vmap();
+    if (ctx->given) {
+      for (const auto& kv : *ctx->given) {
+        if (kv.first.empty() || "$body" == kv.first) continue;
+        Value desc = kv.second.describe();
+        Value had = getp(found, kv.first);
+        if (had.is_undef()) {
+          map_put(found, kv.first, desc);
+        } else {
+          if (!had.is_list()) {
+            had = vlist({had});
+            map_put(found, kv.first, had);
+          }
+          had.as_list()->push_back(desc);
+        }
+      }
+    }
+    if (ctx->lifted.is_map()) {
+      for (const auto& kv : *ctx->lifted.as_map()) {
+        if ("$body" == kv.first || !getp(found, kv.first).is_undef()) continue;
+        Value desc = describeContent(kv.second);
+        if (desc.is_undef()) {
+          errs.push_back("Expected field " + kv.first + " to be file content (a binary source, "
+            "bytes or a string), but found " + typeWord(kv.second) + ".");
+          desc = Value(nullptr);
+        }
+        map_put(found, kv.first, desc);
+      }
+    }
+    if (found.as_map()->empty() || !opspec.is_map()) return opspec;
+    Value out = vmap();
+    for (const auto& kv : *opspec.as_map()) map_put(out, kv.first, kv.second);
+    for (const auto& kv : *found.as_map()) {
+      map_put(out, kv.first, Value("`$ANY`"));
+      map_put(payload, kv.first, kv.second);
+    }
+    return out;
   }
 
   Value entitySpec(CtxPtr ctx) { return getp(spec, entName(ctx)); }

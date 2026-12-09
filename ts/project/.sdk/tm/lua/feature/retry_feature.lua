@@ -88,6 +88,24 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
       return res, err
     end
 
+    -- A stream is sent again only from its reopen, and only where sending
+    -- again has the same effect.
+    local transfer = require("utility.transfer")
+    if transfer.is_stream_body(fetchdef["body"]) then
+      if not transfer.idempotent(ctx, fetchdef) then
+        return res, err
+      end
+      if type(fetchdef["reopen"]) ~= "function" then
+        return nil, self:_spent(ctx, res, err)
+      end
+      local copy = {}
+      for k, v in pairs(fetchdef) do
+        copy[k] = v
+      end
+      copy["body"] = fetchdef["reopen"]()
+      fetchdef = copy
+    end
+
     local wait = self:_backoff(res, attempt, min_delay, max_delay, factor)
     self:_track(ctx, attempt + 1, res, err, wait)
     if self:_sleep(wait, fetchdef) then
@@ -95,6 +113,16 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
     end
     attempt = attempt + 1
   end
+end
+
+
+function RetryFeature:_spent(ctx, res, err)
+  local why = err ~= nil and tostring(type(err) == "table" and (err.msg or err.message) or err)
+    or ("status " .. tostring(res and res["status"]))
+  local spent = ctx:make_error("binary_source_spent", "The request failed (" .. why ..
+    ") and is not retried: its body is a stream, which cannot be sent again.")
+  spent.cause = err or res
+  return spent
 end
 
 

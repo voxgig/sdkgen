@@ -2,12 +2,17 @@
 
 local json = require("dkjson")
 
+---@class ProjectNameError
 local ProjectNameError = {}
 ProjectNameError.__index = ProjectNameError
 
 -- Reachable for a debugger, absent from the table itself: the context holds
 -- the live spec and options, and an error is what gets dumped or encoded.
 local CONTEXT = setmetatable({}, { __mode = "k" })
+
+-- What a failure was caused by, kept for a debugger and out of every dump:
+-- a platform message can hold a path.
+local CAUSE = setmetatable({}, { __mode = "k" })
 
 
 function ProjectNameError.new(code, msg, ctx)
@@ -26,6 +31,14 @@ end
 
 function ProjectNameError:context()
   return CONTEXT[self]
+end
+
+
+function ProjectNameError:cause(...)
+  if select("#", ...) > 0 then
+    CAUSE[self] = ...
+  end
+  return CAUSE[self]
 end
 
 

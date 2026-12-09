@@ -31,6 +31,14 @@ import {
 } from './utility_php'
 
 
+// A sekreto provider is a function of its plugins namespace; a plugin of the
+// SDK's own is a `Class::method`, named for the project as its templates are.
+function phpPluginCall(sym: string, Name: string): string {
+  return sym.includes('::') ? '\\' + sym.replace(/^ProjectName/, Name) + '()' :
+    '\\Voxgig\\Sekreto\\Plugins\\' + sym + '()'
+}
+
+
 function phpPlugins(model: any, feature: any) {
   const defs: Record<string, { paths: string[], syms: string[] }> = {}
   let declared = false
@@ -120,7 +128,7 @@ const Config = cmp(async function Config(props: any) {
     (one: string) => `                require_once __DIR__ . '/${one}';\n`).join('') +
 `                return [
 ` + pluginDefs[fname].syms.map(
-    (sym: string) => `                    \\Voxgig\\Sekreto\\Plugins\\${sym}(),\n`).join('') +
+    (sym: string) => `                    ${phpPluginCall(sym, model.const.Name)},\n`).join('') +
 `                ];
 `).join('') + `        }
 
@@ -288,12 +296,18 @@ ${featurePluginsBlock}
 
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options a client is refused without, the
+// options that set its credential, and the security schemes it can choose
+// between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `            "servers" => ${templateSafe('php', formatPhpArray(configDef.servers, 3))},\n`) +
     (null == configDef.credential ? '' :
-      `            "credential" => ${formatPhpArray(configDef.credential, 3)},\n`)
+      `            "credential" => ${formatPhpArray(configDef.credential, 3)},\n`) +
+    (null == configDef.needs ? '' :
+      `            "needs" => ${formatPhpArray(configDef.needs, 3)},\n`) +
+    (null == configDef.schemes ? '' :
+      `            "schemes" => ${templateSafe('php', formatPhpArray(configDef.schemes, 3))},\n`)
 }
 
 

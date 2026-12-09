@@ -79,11 +79,47 @@ public class RetryFeature extends BaseFeature {
         return res;
       }
 
+      // A stream body is sent again only from its reopen, and only where the
+      // method may be repeated; nothing buffers it to make it so.
+      boolean streamed = fetchdef.get("body") instanceof java.io.InputStream;
+      if (streamed && !JAVAPACKAGE.utility.Transfer.idempotent(ctx, fetchdef)) {
+        if (err != null) {
+          throw err;
+        }
+        return res;
+      }
+      if (streamed && !(fetchdef.get("reopen") instanceof java.util.function.Supplier)) {
+        throw spent(ctx, res, err);
+      }
+
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
       sleep(ctx, fetchdef, wait);
       attempt++;
+
+      if (streamed) {
+        Map<String, Object> next = new LinkedHashMap<>(fetchdef);
+        next.put("body", JAVAPACKAGE.utility.Transfer.resendBody(fetchdef)[0]);
+        fetchdef = next;
+      }
     }
+  }
+
+  private static RuntimeException spent(Context ctx, Object res, RuntimeException err) {
+    int status = FeatureOptions.fresStatus(res);
+    String failed = err != null ? String.valueOf(err.getMessage()) : "status " + status;
+    JAVAPACKAGE.core.SdkError out = ctx.makeError("binary_source_spent", "The request failed ("
+        + failed + ") and is not retried: its body is a stream, which cannot be sent again.");
+    if (err != null) {
+      out.initCause(err);
+    }
+    else {
+      JAVAPACKAGE.core.SdkError cause =
+          new JAVAPACKAGE.core.SdkError("request_status", "status " + status, null);
+      cause.status = status;
+      out.initCause(cause);
+    }
+    return out;
   }
 
   private boolean retryable(Object res, RuntimeException err) {

@@ -15,10 +15,12 @@ import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
-import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The bounded reader of a raw response body. */
+@SuppressWarnings({"unchecked"})
 public final class RawCodec {
 
   private static final long DEFAULT_MAX = 16777216L;
@@ -62,12 +64,19 @@ public final class RawCodec {
   // The whole body, refused past the bound: by its declared length before a
   // byte is read, else by the count as it arrives.
   public static byte[] readBounded(Context ctx, Response response, long max, String code) {
-    Object body = response == null ? null : response.body;
-    String length = Response.headerValue(response == null ? null : response.headers,
-        "content-length").trim();
-    Long declared = length.matches("\\d+") && length.length() < 19 ? Long.valueOf(length) : null;
+    return readBounded(ctx, response, max, code, false);
+  }
 
-    if (declared != null && max < declared) {
+  // A file's body (`file`) is held to its declared length too, and a read
+  // that fails is a truncated transfer.
+  public static byte[] readBounded(Context ctx, Response response, long max, String code,
+      boolean file) {
+    Object body = response == null ? null : response.body;
+    long stated = Transfer.headerInteger(response == null ? null : response.headers,
+        "content-length");
+    Long declared = stated < 0 ? null : Long.valueOf(stated);
+
+    if (Transfer.UNFIT == stated || (declared != null && max < declared)) {
       cancel(body);
       throw tooLarge(ctx, code, max, declared);
     }
@@ -78,8 +87,13 @@ public final class RawCodec {
       try {
         if (in != null) {
           byte[] chunk = new byte[8192];
-          for (int n = in.read(chunk); 0 <= n; n = in.read(chunk)) {
+          for (int n = read(ctx, in, chunk, file, out.size(), declared); 0 <= n;
+              n = read(ctx, in, chunk, file, out.size(), declared)) {
             take(ctx, code, max, out, chunk, n);
+            SdkError over = file ? Transfer.lengthFailure(ctx, out.size(), declared, false) : null;
+            if (over != null) {
+              throw over;
+            }
           }
         }
         else {
@@ -99,11 +113,28 @@ public final class RawCodec {
       }
     }
     else if (body != null) {
-      byte[] bytes = Sources.isBytes(body) ? Sources.toBytes(body)
+      byte[] bytes = Binary.isBytes(body) ? Binary.toBytes(body)
           : String.valueOf(body).getBytes(StandardCharsets.UTF_8);
       take(ctx, code, max, out, bytes, bytes.length);
     }
+    SdkError shortOf = file ? Transfer.lengthFailure(ctx, out.size(), declared, true) : null;
+    if (shortOf != null) {
+      throw shortOf;
+    }
     return out.toByteArray();
+  }
+
+  private static int read(Context ctx, InputStream in, byte[] chunk, boolean file, long count,
+      Long declared) throws IOException {
+    if (!file) {
+      return in.read(chunk);
+    }
+    try {
+      return in.read(chunk);
+    }
+    catch (IOException | RuntimeException err) {
+      throw Transfer.bodyFailure(ctx, err, count, declared);
+    }
   }
 
   private static void take(Context ctx, String code, long max, ByteArrayOutputStream out,
@@ -124,8 +155,28 @@ public final class RawCodec {
 
     if (Boolean.TRUE.equals(Struct.getprop(Struct.getprop(ctx.point, "response"), "binary"))) {
       result.body = null;
-      if (transfer != null && "read".equals(transfer.get("direction"))) {
-        transfer.put("bytes", readBounded(ctx, response, max, "binary_too_large"));
+      Object receive = transfer == null ? null : transfer.get("receive");
+      if (receive instanceof java.util.function.BiConsumer) {
+        ((java.util.function.BiConsumer<Context, Response>) receive).accept(ctx, response);
+      }
+      else if (transfer != null && "read".equals(transfer.get("direction"))) {
+        // A file is a 200's body; any other answer is its status's error.
+        int status = response == null ? -1 : response.status;
+        if (200 != status) {
+          cancel(response == null ? null : response.body);
+          SdkError failed = ctx.makeError("request_status", "request: " + status + ": "
+              + (response == null || response.statusText == null ? "" : response.statusText));
+          failed.status = status;
+          throw failed;
+        }
+        try {
+          Transfer.answeredFile(ctx, response.headers, true);
+        }
+        catch (RuntimeException err) {
+          cancel(response.body);
+          throw err;
+        }
+        transfer.put("bytes", readBounded(ctx, response, max, "binary_too_large", true));
       }
       else {
         cancel(response == null ? null : response.body);

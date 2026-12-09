@@ -10,10 +10,14 @@ type DepEntry = {
   name: string
   version: string
   source: 'feature' | 'target'
+  owner: string
+  optional: boolean
   raw: ModelDep
 }
 
-function collectDeps(
+// Every dependency the target takes, optional ones included. A name declared
+// more than once is optional only if every declaration says so.
+function gatherDeps(
   model: SdkModel,
   targetName: string,
   targetDeps: Record<string, ModelDep> | undefined,
@@ -30,8 +34,13 @@ function collectDeps(
     const name = dep.key$
     if (null == name) return
 
+    const optional = 'feature' === source && true === dep.optional
+
     const prev = seen[name]
     if (null != prev) {
+      if (!optional) {
+        prev.optional = false
+      }
       if (log?.warn && prev.version !== dep.version) {
         log.warn({
           point: 'dep-version-conflict', target: targetName, dep: name,
@@ -48,6 +57,8 @@ function collectDeps(
       name,
       version: dep.version,
       source,
+      owner,
+      optional,
       raw: dep,
     }
     seen[name] = entry
@@ -92,10 +103,30 @@ function collectDeps(
 }
 
 
+function collectDeps(
+  model: SdkModel,
+  targetName: string,
+  targetDeps: Record<string, ModelDep> | undefined,
+  log?: any,
+): DepEntry[] {
+  return gatherDeps(model, targetName, targetDeps, log).filter((dep) => !dep.optional)
+}
+
+
+function optionalDeps(
+  model: SdkModel,
+  targetName: string,
+  targetDeps: Record<string, ModelDep> | undefined,
+): DepEntry[] {
+  return gatherDeps(model, targetName, targetDeps).filter((dep) => dep.optional)
+}
+
+
 export type {
   DepEntry,
 }
 
 export {
   collectDeps,
+  optionalDeps,
 }

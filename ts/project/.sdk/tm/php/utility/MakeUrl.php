@@ -5,6 +5,10 @@ declare(strict_types=1);
 
 class ProjectNameMakeUrl
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: string, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $spec = $ctx->spec;

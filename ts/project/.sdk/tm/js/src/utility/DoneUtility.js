@@ -1,6 +1,12 @@
 
 const { clean } = require('./CleanUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
+/**
+ * @param {Context} ctx
+ * @returns {any}
+ */
 function done(ctx) {
   const error = ctx.utility.makeError
 
@@ -14,6 +20,10 @@ function done(ctx) {
 }
 
 // In place: the caller may hold the record, and a stream copies only its ctrl.
+/**
+ * @param {Context} ctx
+ * @returns {void}
+ */
 function cleanExplain(ctx) {
   const explain = ctx.ctrl.explain
   if (null == explain || 'object' !== typeof explain) {
@@ -34,7 +44,13 @@ function cleanExplain(ctx) {
 // The body is serialised here, where clean cannot mask a field by its name,
 // so only its size is kept; explain.spec.body holds the payload. A record
 // cleaned before has no body left, and keeps the size it was given.
+/**
+ * @param {Record<string, any>} cleaned
+ * @param {Record<string, any>} live
+ * @returns {Record<string, any>}
+ */
 function sentFetchdef(cleaned, live) {
+  /** @type {Record<string, any>} */
   const fetchdef = {}
   for (const key of ['url', 'method', 'headers']) {
     if (undefined !== cleaned[key]) {
@@ -49,6 +65,10 @@ function sentFetchdef(cleaned, live) {
 }
 
 // Characters of a string, bytes of a byte value; none for any other body.
+/**
+ * @param {any} body
+ * @returns {number | undefined}
+ */
 function bodySize(body) {
   if ('string' === typeof body) {
     return body.length

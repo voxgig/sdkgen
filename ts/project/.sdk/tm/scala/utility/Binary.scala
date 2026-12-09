@@ -52,7 +52,7 @@ object Binary {
       seen: IdentityHashMap[Object, Object]): String = {
     if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) return null
     value match {
-      case _: BinarySource => return path
+      case _: BinarySourceBase => return path
       case _ if isBytes(value) || isStream(value) => return null
       case _ =>
     }
@@ -77,6 +77,9 @@ object Binary {
     }
     null
   }
+
+  // The dotted path of the first source anywhere in a value, or null.
+  def sourceIn(value: Object): String = sourceAt(value, "", 0, new IdentityHashMap[Object, Object]())
 
   private def fieldsOf(body: Object): Seq[JMap[String, Object]] =
     Struct.getprop(body, "fields") match {

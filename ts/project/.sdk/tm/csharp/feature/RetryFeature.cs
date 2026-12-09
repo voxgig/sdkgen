@@ -5,6 +5,8 @@
 // (default: 408, 425, 429, 500, 502, 503, 504). An HTTP 429/503 with a
 // `Retry-After` header overrides the computed backoff.
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -75,11 +77,45 @@ public class RetryFeature : BaseFeature
                 return res;
             }
 
+            // A stream body is sent again only from its reopen, and only where
+            // the method may be repeated; nothing buffers it to make it so.
+            var streamed = fetchdef.GetValueOrDefault("body") is Stream;
+            if (streamed && !SdkUtility.IsIdempotent(ctx, fetchdef))
+            {
+                if (err != null)
+                {
+                    throw err;
+                }
+                return res;
+            }
+            if (streamed && fetchdef.GetValueOrDefault("reopen") is not Func<Stream>)
+            {
+                throw Spent(ctx, res, err);
+            }
+
             var wait = Backoff(res, attempt, minDelay, maxDelay, factor);
             Track(attempt + 1, res, err, wait);
             SleepMs(ctx, fetchdef, wait);
             attempt++;
+
+            if (streamed)
+            {
+                fetchdef = new Dictionary<string, object?>(fetchdef)
+                {
+                    ["body"] = SdkUtility.ResendBody(fetchdef).Body,
+                };
+            }
         }
+    }
+
+    private static ProjectNameError Spent(Context ctx, object? res, Exception? err)
+    {
+        var (status, _) = FresStatus(res);
+        var failed = err != null ? err.Message : "status " + status;
+        var spent = ctx.MakeError("binary_source_spent", "The request failed (" + failed +
+            ") and is not retried: its body is a stream, which cannot be sent again.");
+        spent.Cause = (object?)err ?? res;
+        return spent;
     }
 
     private bool Retryable(object? res, Exception? err)

@@ -146,6 +146,18 @@ function cStringLiteral(json: string, chunkSize: number = 2000): string {
     .join('\n')
 }
 
+// A type-correct C expression constructing a voxgig struct Value.
+function cLit(type: any, placeholder: string = 'example'): string {
+  const k = canonScalarKey(type)
+  if ('NULL' === k) return 'v_null()'
+  if ('INTEGER' === k || 'NUMBER' === k) return 'v_num(1)'
+  if ('BOOLEAN' === k) return 'v_bool(true)'
+  if ('ARRAY' === k) return 'v_list()'
+  if ('OBJECT' === k) return 'v_map()'
+  return `v_str(${cString(placeholder)})`
+}
+
+
 // A list's required route and query parameters, as the match it is called with.
 function cListMatch(entity: any): string {
   const lit = (type: any): string =>
@@ -159,6 +171,7 @@ function cListMatch(entity: any): string {
 
 export {
   cListMatch,
+  cLit,
   cString,
   cStringLiteral,
   clean,

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -33,6 +33,7 @@ const Entity = cmp(function Entity(props: any) {
 
   // The entity's binary slots, by name; '' is its own bytes, reached with no name.
   const slots = entitySlots(entity)
+  const session = entitySession(entity)
   const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
     action: slot.action,
     ...(null == slot.read ? {} : { read: slot.read }),
@@ -90,6 +91,8 @@ ${slotDoc}    # @return [${model.const.Name}BinaryHandle]
       ${model.const.Name}BinaryHandle.new(self, BINARY_SLOTS${'' === param ? '' : ', slot'})
     end`,
 
+          '# #SessionDriver': null == session ? '' : sessionDriver(entity, session, cls),
+
           ...opfrags,
         }
       })
@@ -98,6 +101,41 @@ ${slotDoc}    # @return [${model.const.Name}BinaryHandle]
   })
 })
 
+
+
+function sessionDriver(entity: any, session: any, cls: string): string {
+  return `BINARY_SESSION = ${rbHash(session, '    ')}.freeze
+
+    # An upload session: send() moves a whole source through the entity's own
+    # operations, from the offset the server holds. It takes the name of
+    # Object#send, which a Symbol still reaches, as do public_send and __send__.
+    # @return [${cls}]
+    def send(source, *rest, &block)
+      return super if source.is_a?(Symbol)
+      opts, ctrl = rest
+      _binary_session["send"].call(source, opts, ctrl)
+    end
+
+    # What resumes this session in another process: plain data, and a capability.
+    # @return [Hash]
+    def token
+      _binary_session["token"].call
+    end
+
+    # @return [${cls}] a new instance, ready to send
+    def resume(token)
+      _binary_session["resume"].call(token)
+    end
+
+    private def _binary_session
+      feature = @_client._binary
+      if feature.nil?
+        raise @_entctx.make_error("binary_feature_inactive", ${JSON.stringify('Entity "' + entity.name +
+          '" is an upload session: send(), token() and resume() need the binary feature.')})
+      end
+      feature.session(self, BINARY_SESSION)
+    end`
+}
 
 
 function rbHash(value: any, indent: string): string {

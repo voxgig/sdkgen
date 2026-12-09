@@ -11,7 +11,7 @@
 -- tests.
 
 local BaseFeature = require("feature.base_feature")
-local helpers = require("core.helpers")
+local op_key = require("utility.op_key")
 
 local MetricsFeature = {}
 MetricsFeature.__index = MetricsFeature
@@ -97,7 +97,7 @@ function MetricsFeature:_record(ctx, ok)
 
   local client = self.client
   local m = client._metrics
-  local key = helpers.op_file_key(ctx)
+  local key = op_key.op_file_key(ctx)
 
   local op = m.ops[key]
   if op == nil then
@@ -107,6 +107,16 @@ function MetricsFeature:_record(ctx, ok)
 
   self:_bump(m.total, ok, dur)
   self:_bump(op, ok, dur)
+
+  -- Bytes a file transfer moved, beside the counts; never the bytes.
+  local moved = require("utility.transfer").moved(ctx)
+  if moved ~= nil and moved.bytes ~= nil then
+    local way = moved.direction == "read" and "read" or "written"
+    for _, bucket in ipairs({ m.total, op }) do
+      bucket.bytes = bucket.bytes or { read = 0, written = 0 }
+      bucket.bytes[way] = bucket.bytes[way] + moved.bytes
+    end
+  end
 
   local sink = self.options["sink"]
   if type(sink) == "function" then

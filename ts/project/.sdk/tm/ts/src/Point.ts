@@ -1,9 +1,11 @@
 
 import { getprop } from './utility/StructUtility'
 
+import type { ParamDef } from './types'
+
 
 class Point {
-  args: { params: any[] }
+  args: { params: ParamDef[], [kind: string]: ParamDef[] | undefined }
   // Transport this point speaks: 'http' (default) or 'graphql'. GraphQL
   // points carry their operation document in `graphql` and address the
   // single endpoint, so method is always POST and parts is empty.
@@ -21,6 +23,8 @@ class Point {
   transform: { req: any, res: any }
   // The fields a list, load or remove sends in a request body.
   fields?: string[]
+  body?: Record<string, any>
+  response?: Record<string, any>
 
   constructor(altmap: Record<string, any>) {
     this.args = getprop(altmap, 'args', { params: [] })
@@ -39,6 +43,8 @@ class Point {
     this.alias = getprop(altmap, 'alias', {})
     this.transform = getprop(altmap, 'transform', { req: undefined, res: undefined })
     this.fields = getprop(altmap, 'fields')
+    this.body = getprop(altmap, 'body')
+    this.response = getprop(altmap, 'response')
   }
 }
 

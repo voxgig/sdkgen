@@ -4,6 +4,8 @@
 // finish on its own task (its result is discarded), matching how the ts
 // feature lets the losing racer resolve unobserved.
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -43,6 +45,12 @@ public class TimeoutFeature : BaseFeature
     private object? WithTimeout(Context ctx, string url, Dictionary<string, object?> fetchdef,
         FetcherFunc inner)
     {
+        // A file transfer is bounded by its connect and idle limits instead.
+        if (SdkUtility.TransferOf(ctx, fetchdef) != null)
+        {
+            return SdkUtility.TimedTransfer(ctx, fetchdef, def => inner(ctx, url, def));
+        }
+
         var ms = FoptInt(_options, "ms", 30000);
         if (ms <= 0)
         {

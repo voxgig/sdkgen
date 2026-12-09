@@ -100,13 +100,29 @@ describe('client options table', () => {
   // the reader passes it as has a row of its own, ahead of its members.
   test('a block optdoc describes is a row too, with its members\' defaults as its own', async () => {
     const rows = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
-    deepStrictEqual(rows.auth.slice(0, 2), ['map', "`{basic: true, in: '', name: '', prefix: 'Basic'}`"])
+    deepStrictEqual(rows.auth.slice(0, 2),
+      ['map', "`{basic: true, in: '', name: '', prefix: 'Basic', scheme: ''}`"])
     ok(rows.auth[2].includes('Null sends no credential'), rows.auth[2])
 
     const described = table(await render(makeModel(['ts'], undefined,
       PROBE + "main: kit: optdoc: probe: desc: 'The probe.'")))
     deepStrictEqual(described.probe, ['map', "`{depth: 2, label: 'x'}`", 'The probe.'])
     ok(described['probe.depth'], 'a described block lost its members')
+  })
+
+  // A client is refused without its credential only in a project that requires it.
+  test('the auth row says a client is created without a credential only where one is required', async () => {
+    const plain = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
+    strictEqual(plain.auth[2], 'How the client sends its credential, set key by key in the ' +
+      '`auth.*` rows. Null sends no credential, even where one is set.')
+
+    const required = table(await render(makeModel(['ts'], undefined,
+      BASIC_TEMPLATED + 'main: kit: config: auth: required: true\n')))
+    strictEqual(required.auth[2], 'How the client sends its credential, set key by key in the ' +
+      '`auth.*` rows. Null sends no credential, so a client that calls only endpoints needing ' +
+      'none is created without one.')
+    strictEqual(fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'optdoc').auth.required,
+      undefined, 'the required text is left beside the desc')
   })
 
   test('a default is the project configuration where it sets one, else the schema\'s', async () => {

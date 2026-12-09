@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::setp;
+use crate::core::helpers::{jo, setp};
 use crate::core::result::SdkResult;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -34,6 +34,77 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
         if let Value::Func(_) = signal {
             setp(&fetchdef, "signal", signal);
         }
+    }
+
+    // A transport wrapper reads the record itself from ctx.transfer(); the
+    // fetch definition names it, as a description.
+    if let Some(t) = ctx.transfer() {
+        let t = t.borrow();
+        setp(&fetchdef, "transfer", jo(vec![
+            ("slot", Value::str(t.slot.clone())),
+            ("direction", Value::str(t.direction.clone())),
+        ]));
+        // A file read in core asks for the bytes as stored; the feature asks for itself.
+        if "read" == t.direction && t.receive.is_none() {
+            let headers = spec.borrow().headers.clone();
+            if let Value::Map(m) = &headers {
+                let named: Vec<String> =
+                    m.borrow().keys().filter(|k| k.eq_ignore_ascii_case("accept-encoding")).cloned().collect();
+                for k in named {
+                    m.borrow_mut().shift_remove(&k);
+                }
+                setp(&headers, "accept-encoding", Value::str("identity"));
+            }
+        }
+    }
+
+    // A body that streams stays beside the definition, in ctx.plan, as the
+    // closed value union cannot carry a reader: the transport opens it there,
+    // and opens it again for another attempt only when it is replayable.
+    let plan = ctx.plan.borrow().clone();
+    if let Some(plan) = plan {
+        if plan.spent() {
+            return Err(ctx.make_error(
+                "binary_source_spent",
+                "A stream source is read once, and this one has been: build a new one to send it again.",
+            ));
+        }
+        let headers = spec.borrow().headers.clone();
+        if let Value::Map(m) = &headers {
+            let named: Vec<String> =
+                m.borrow().keys().filter(|k| k.eq_ignore_ascii_case("content-length")).cloned().collect();
+            for k in named {
+                m.borrow_mut().shift_remove(&k);
+            }
+            if let Some(size) = plan.size() {
+                setp(&headers, "content-length", Value::str(size.to_string()));
+            }
+        }
+        setp(&fetchdef, "headers", headers);
+        setp(&fetchdef, "body", plan.to_value());
+        // A fresh body for another attempt, only where every source can be
+        // read again. Values hold no reader, so it answers the body read
+        // whole, which only a supplied fetch needs.
+        if plan.replayable() {
+            let weak = Rc::downgrade(ctx);
+            let again = plan.clone();
+            setp(&fetchdef, "reopen", crate::core::helpers::vfn(move |_| {
+                use std::io::Read;
+                let ctx = match weak.upgrade() {
+                    Some(c) => c,
+                    None => return Value::Noval,
+                };
+                let mut bytes = Vec::new();
+                match again.open(&ctx).read_to_end(&mut bytes) {
+                    Ok(_) => match String::from_utf8(bytes) {
+                        Ok(text) => Value::str(text),
+                        Err(e) => crate::utility::media::bytes_value(e.as_bytes()),
+                    },
+                    Err(_) => Value::Noval,
+                }
+            }));
+        }
+        return Ok(fetchdef);
     }
 
     // A list is a raw or encoded body's bytes. A map, any other list, and a scalar on a

@@ -26,4 +26,8 @@ typedef void (*ValidateReportFn)(voxgig_value* report, void* ud);
 
 void feature_validate_on_invalid(Feature* f, ValidateReportFn fn, void* ud);
 
+// The entity specs checked against, in place of the model's own: for a
+// suite that brings a spec of its own. Applies `strict` as init did.
+void feature_validate_spec(Feature* f, voxgig_value* spec);
+
 #endif // PROJECTNAME_FEATURE_VALIDATE_H

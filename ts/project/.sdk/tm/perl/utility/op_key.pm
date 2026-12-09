@@ -16,6 +16,7 @@ package ProjectNameUtilities;
 
 # The custom action a call names: `$action` in its own request argument,
 # never in a response.
+# (ProjectNameContext $ctx) -> Str|undef
 sub op_action {
   my ($ctx) = @_;
   my $op = $ctx->{op} || {};
@@ -27,6 +28,7 @@ sub op_action {
 
 # The keys an operation is looked up and filed by, most specific first:
 # `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
+# (ProjectNameContext $ctx) -> ArrayRef[Str]
 sub op_keys {
   my ($ctx) = @_;
   my $op = $ctx->{op} || {};
@@ -44,6 +46,7 @@ sub op_keys {
 # The key a call is filed under where a consumer reads it: the first key,
 # with the action cleaned as the `action` field of a record, so a sensitive
 # key name masks it as well as a registered value.
+# (ProjectNameContext $ctx) -> Str
 sub op_file_key {
   my ($ctx) = @_;
   my @keys = op_keys($ctx);

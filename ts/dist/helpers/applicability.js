@@ -85,6 +85,8 @@ const TAGS = [
     // A vendored sekreto port lives in this target's feature container.
     'sekreto',
     'schema',
+    'binary',
+    'sign',
 ];
 exports.TAGS = TAGS;
 // The tags named by `needs`/`provides` that are not in the vocabulary.

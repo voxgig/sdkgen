@@ -30,6 +30,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
   var reqmatch: JMap[String, Object] = null
   // The values of the point's binary fields, lifted out of reqdata.
   var sources: JMap[String, Object] = null
+  // A binary handle's transfer: the control's own record, counted in place.
+  var transfer: JMap[String, Object] = null
   var entity: Entity = null
   var shared: JMap[String, Object] = null
 
@@ -54,6 +56,7 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
           m.get("accept") match { case a: String => ctrl.accept = a; case _ => }
           m.get("paging") match { case p: JMap[_, _] => ctrl.paging = p.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("transfer") match { case t: JMap[_, _] => ctrl.transfer = t.asInstanceOf[JMap[String, Object]]; case _ => }
+          ctrl.progress = m.get("progress")
           m.get("signal") match { case s: java.util.concurrent.Future[_] => ctrl.signal = s; case _ => }
         case c: Control => ctrl = c
         case _ =>
@@ -125,6 +128,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     // Resolve operation
     val opname = Helpers.getCtxProp(ctxmap, "opname") match { case s: String => s; case _ => "" }
     op = resolveOp(opname)
+
+    transfer = ctrl.transfer
   }
 
   private def resolveOp(opname: String): Operation = {

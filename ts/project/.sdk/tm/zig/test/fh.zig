@@ -40,6 +40,56 @@ pub fn live_client(opts: Value) *sdk.SDK {
 
 // ---- feature presence guard (mirrors rust fh_present) -------------------
 
+// A test of where the credential goes needs a scheme that places one. Where a
+// client of these options would sign, they are pinned to the first declared
+// scheme placing a key where the primary does; null where there is none.
+pub const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
+    "placing a credential where its primary does";
+
+fn placement(auth: Value) []const u8 {
+    const in = h.get_str(auth, "in") orelse "";
+    return if (0 == in.len) "header" else in;
+}
+
+pub fn keyed(opts: Value) ?Value {
+    const given = h.omap();
+    if (opts == .object) {
+        var it = opts.object.iterator();
+        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    const scope = h.omap();
+    for ([_][]const u8{ "auth", "server", "base" }) |key| {
+        if (given.object.get(key)) |val| h.setp(scope, key, val);
+    }
+    const config = sdk.make_config();
+    const schemes = h.getp(config, "schemes");
+    if (schemes != .array) return given;
+    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return given;
+    var signs = false;
+    for (schemes.array.data.items) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
+            signs = std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
+            break;
+        }
+    }
+    if (!signs) return given;
+    const primary = placement(h.getpath(&.{ "options", "auth" }, config));
+    for (schemes.array.data.items) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
+        if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
+        const auth = h.omap();
+        const was = h.getp(given, "auth");
+        if (was == .object) {
+            var it = was.object.iterator();
+            while (it.next()) |kv| h.setp(auth, kv.key_ptr.*, kv.value_ptr.*);
+        }
+        h.setp(auth, "scheme", h.getp(s, "name"));
+        h.setp(given, "auth", auth);
+        return given;
+    }
+    return null;
+}
+
 pub fn fh_has_feature(name: []const u8) bool {
     const cfg = sdk.make_config();
     const fm = h.getp(cfg, "feature");
@@ -316,6 +366,8 @@ pub const FhOpSpec = struct {
     ctrl: Value = .{ .null = {} },
     reqmatch: Value = .{ .null = {} },
     reqdata: Value = .{ .null = {} },
+    // A streamed body's fresh copy for another attempt, as makeFetchDef sets it.
+    reopen: Value = .{ .null = {} },
 };
 
 pub const FhOpResult = struct {
@@ -482,6 +534,7 @@ pub const FhHarness = struct {
             h.setp(fetchdef, "body", spec.body);
         }
         if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
+        if (o.reopen == .function) h.setp(fetchdef, "reopen", o.reopen);
         ctx.out_set("fetchdef", .{ .val = fetchdef });
 
         var fetched_val: Value = h.vnull();

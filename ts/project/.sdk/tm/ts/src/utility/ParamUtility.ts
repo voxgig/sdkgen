@@ -1,24 +1,14 @@
+import { Context, ParamDef, Point } from '../types'
 
-import { Context } from '../types'
 
-function param(ctx: Context, paramdef: any) {
+function param(ctx: Context, paramdef: ParamDef): any {
   const point = ctx.point
   const spec = ctx.spec
 
-  const utility = ctx.utility
-  const struct = utility.struct
+  const getprop = ctx.utility.struct.getprop
+  const setprop = ctx.utility.struct.setprop
 
-  const getprop = struct.getprop
-  const setprop = struct.setprop
-
-  const typify = struct.typify
-  const T_string = struct.T_string
-
-  const pt = typify(paramdef)
-
-
-  const key = 0 < (T_string & pt) ? paramdef : getprop(paramdef, 'name')
-
+  const key = paramdef.name
   const akey = getprop(point.alias, key)
 
   if (null != spec && null != akey &&
@@ -32,7 +22,7 @@ function param(ctx: Context, paramdef: any) {
 
 // The value the call or its entity gives a point's parameter, under its name
 // or the point's alias for it, else the client's default for a declared one.
-function paramValue(ctx: Context, point: any, key: string): any {
+function paramValue(ctx: Context, point: Point | undefined, key: string): any {
   const getprop = ctx.utility.struct.getprop
   const akey = getprop(point?.alias, key)
 
@@ -63,7 +53,7 @@ function paramValue(ctx: Context, point: any, key: string): any {
   }
 
   if (null == val) {
-    const pd = (point?.args?.params || []).find((p: any) => key === p?.name)
+    const pd = (point?.args?.params || []).find((p) => key === p?.name)
     if (null != pd) {
       val = paramDefault(ctx, key, pd.orig)
     }
@@ -143,7 +133,7 @@ function directDefault(ctx: Context, name: string): any {
 
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
-function directParams(ctx: Context, path: string, params: any): Record<string, any> {
+function directParams(ctx: Context, path: string, params?: Record<string, any>): Record<string, any> {
   const struct = ctx.utility.struct
   const out: Record<string, any> = { ...(params || {}) }
 

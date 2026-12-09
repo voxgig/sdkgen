@@ -31,7 +31,11 @@ class ProjectNameControl
     // One of the point's declared response types, sent as Accept.
     public ?string $accept;
     // Cancels the request: a callable of no arguments, true once cancelled.
+    // Also checked between the chunks of a binary transfer.
     public mixed $signal;
+
+    // Called as a binary transfer moves, at most every 100 ms and once at the end.
+    public mixed $progress;
 
     public function __construct(array $opts = [])
     {
@@ -41,6 +45,7 @@ class ProjectNameControl
         $this->actor = $opts['actor'] ?? null;
         $this->paging = $opts['paging'] ?? null;
         $this->transfer = $opts['transfer'] ?? null;
+        $this->progress = $opts['progress'] ?? null;
         $this->accept = isset($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : null;
         $this->signal = $opts['signal'] ?? null;
     }

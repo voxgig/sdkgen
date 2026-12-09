@@ -1,7 +1,10 @@
 # ProjectName SDK utility: make_fetch_def
 require_relative 'media'
+require_relative 'binary'
 require_relative '../core/result'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   MakeFetchDef = ->(ctx) {
     spec = ctx.spec
     return nil, ctx.make_error("fetchdef_no_spec", "Expected context spec property to be defined.") unless spec
@@ -15,9 +18,43 @@ module ProjectNameUtilities
     spec.url = url
 
     fetchdef = { "url" => url, "method" => spec.method, "headers" => spec.headers }
+    fetchdef["transfer"] = ctx.transfer unless ctx.transfer.nil?
+
+    # The core read of a file asks for its bytes as stored.
+    transfer = ctx.transfer
+    if transfer.is_a?(Hash) && transfer["direction"] == "read" && !transfer["receive"].respond_to?(:call)
+      headers = (spec.headers || {}).reject { |k, _| k.to_s.downcase == "accept-encoding" }
+      headers["accept-encoding"] = "identity"
+      spec.headers = headers
+      fetchdef["headers"] = headers
+    end
     fetchdef["signal"] = ctx.ctrl.signal unless ctx.ctrl&.signal.nil?
-    fetchdef["body"] = ProjectNameUtilities.request_body(ctx.point, spec.body) unless spec.body.nil?
+
+    if spec.body.is_a?(ProjectNameBodyPlan)
+      if spec.body.spent
+        return nil, ctx.make_error("binary_source_spent", "A stream source is read once, and this " \
+          "one has been: build a new one to send it again.")
+      end
+      ProjectNameUtilities.plan_body(ctx, spec.body, fetchdef)
+    elsif !spec.body.nil?
+      fetchdef["body"] = ProjectNameUtilities.request_body(ctx.point, spec.body)
+    end
 
     return fetchdef, nil
   }
+
+  # A body streamed from its sources: sized where every part is, and opened
+  # again for another attempt only where every source can be read again.
+  # @param ctx [ProjectNameContext]
+  # @param plan [ProjectNameBodyPlan]
+  # @param fetchdef [Hash]
+  # @return [void]
+  def self.plan_body(ctx, plan, fetchdef)
+    fetchdef["body"] = plan.open(ctx)
+    size = plan.size
+    headers = (fetchdef["headers"] || {}).reject { |k, _| k.to_s.downcase == "content-length" }
+    headers["content-length"] = size.to_s unless size.nil?
+    fetchdef["headers"] = headers
+    fetchdef["reopen"] = -> { plan.open(ctx) } if plan.replayable
+  end
 end

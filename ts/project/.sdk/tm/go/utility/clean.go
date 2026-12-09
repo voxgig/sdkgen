@@ -459,6 +459,12 @@ func (cfg *cleanConfig) sensitive(key string) bool {
 	return false
 }
 
+// AddKey masks every value under a name like key, as clean.keys does: the
+// hmac feature names its signature header this way.
+func (cfg *cleanConfig) AddKey(key string) {
+	cfg.keys = append(cfg.keys, cleanNormKey(key))
+}
+
 func (c *cleaner) sensitiveKey(key string) bool {
 	return c.cfg.sensitive(key)
 }
@@ -797,6 +803,9 @@ func cleanUtil(ctx *core.Context, val any) any {
 		v.Code = c.cleanString(v.Code)
 		v.Result = c.item(v.Result, 0)
 		v.Spec = c.item(v.Spec, 0)
+		if nil != v.Resume {
+			v.Resume, _ = c.item(v.Resume, 0).(map[string]any)
+		}
 		return v
 	case error:
 		return &cleanedError{msg: c.cleanString(v.Error()), cause: v}

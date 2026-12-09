@@ -1,6 +1,9 @@
+use std::cell::RefCell;
+use std::io::{Read, Write};
 use std::rc::Rc;
 
 use crate::core::context::Context;
+use crate::core::control::{tick, BinaryCtrl, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo, setp};
 use crate::utility::media::RAW_BODY;
@@ -9,13 +12,57 @@ use crate::utility::voxgigstruct::Value;
 
 pub const DEFAULT_MAX_BUFFER: usize = 16777216;
 
+// What a source beyond bytes answers: its size when known, whether it can
+// be read again for another attempt, and a fresh reader for one attempt. Only
+// a plugin of the binary feature makes one.
+pub trait SourceContent {
+    fn kind(&self) -> &'static str;
+    fn size(&self) -> Option<u64>;
+    fn replayable(&self) -> bool;
+    fn spent(&self) -> bool {
+        false
+    }
+    fn open(&self, ctx: &Context) -> Result<Box<dyn Read>, ProjectNameError>;
+    // A reader from `offset`, for one attempt. A source that cannot seek
+    // reads the bytes before it and drops them, and is read once either way.
+    fn open_at(&self, ctx: &Context, offset: u64) -> Result<Box<dyn Read>, ProjectNameError> {
+        let mut reader = self.open(ctx)?;
+        let skipped = std::io::copy(&mut (&mut reader).take(offset), &mut std::io::sink())
+            .map_err(|e| sdk_error(&e).unwrap_or_else(|| stream_failed(&e)))?;
+        if skipped < offset {
+            return Err(ProjectNameError::new(
+                "binary_source_refused",
+                &format!("The source ended {} bytes before the offset it was opened at.", offset - skipped),
+            ));
+        }
+        Ok(reader)
+    }
+    // Lets go of what the source holds once its request has ended, read or not.
+    fn release(&self) {}
+}
+
 // File content a caller hands the SDK, held as given. A string is content,
-// sent as its UTF-8: nothing here reads a path.
-#[derive(Clone, PartialEq)]
+// sent as its UTF-8: nothing here reads a path. `content` is a plugin's
+// stream or file, read only as it is sent.
+#[derive(Clone)]
 pub struct BinarySource {
     pub data: Vec<u8>,
     pub name: Option<String>,
     pub ty: Option<String>,
+    pub content: Option<Rc<dyn SourceContent>>,
+}
+
+impl PartialEq for BinarySource {
+    fn eq(&self, other: &BinarySource) -> bool {
+        self.data == other.data
+            && self.name == other.name
+            && self.ty == other.ty
+            && match (&self.content, &other.content) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
 }
 
 impl BinarySource {
@@ -24,19 +71,70 @@ impl BinarySource {
             data: data.into(),
             name: name.map(String::from),
             ty: ty.filter(|t| !t.is_empty()).map(String::from),
+            content: None,
         }
+    }
+
+    pub fn from_content(
+        content: Rc<dyn SourceContent>,
+        name: Option<&str>,
+        ty: Option<&str>,
+    ) -> BinarySource {
+        BinarySource { content: Some(content), ..BinarySource::bytes(Vec::new(), name, ty) }
     }
 
     pub fn size(&self) -> usize {
         self.data.len()
     }
 
-    // A source serialised anywhere is described, never copied.
+    pub fn kind(&self) -> &'static str {
+        self.content.as_ref().map_or("bytes", |c| c.kind())
+    }
+
+    pub fn known_size(&self) -> Option<u64> {
+        match &self.content {
+            Some(c) => c.size(),
+            None => Some(self.data.len() as u64),
+        }
+    }
+
+    pub fn replayable(&self) -> bool {
+        self.content.as_ref().map_or(true, |c| c.replayable())
+    }
+
+    pub fn spent(&self) -> bool {
+        self.content.as_ref().map_or(false, |c| c.spent())
+    }
+
+    // Read as it is sent, never held whole: a plugin's stream or file.
+    pub fn streams(&self) -> bool {
+        self.content.is_some()
+    }
+
+    pub fn open(&self, ctx: &Context) -> Result<Box<dyn Read>, ProjectNameError> {
+        match &self.content {
+            Some(c) => c.open(ctx),
+            None => Ok(Box::new(std::io::Cursor::new(self.data.clone()))),
+        }
+    }
+
+    pub fn open_at(&self, ctx: &Context, offset: u64) -> Result<Box<dyn Read>, ProjectNameError> {
+        match &self.content {
+            Some(c) => c.open_at(ctx, offset),
+            None => {
+                let from = (offset as usize).min(self.data.len());
+                Ok(Box::new(std::io::Cursor::new(self.data[from..].to_vec())))
+            }
+        }
+    }
+
+    // A source serialised anywhere is described, never copied, and never
+    // names a path.
     pub fn to_value(&self) -> Value {
-        let desc = jo(vec![
-            ("binary$", Value::str("bytes")),
-            ("size", Value::Num(self.size() as f64)),
-        ]);
+        let desc = jo(vec![("binary$", Value::str(self.kind()))]);
+        if let Some(size) = self.known_size() {
+            setp(&desc, "size", Value::Num(size as f64));
+        }
         if let Some(ty) = &self.ty {
             setp(&desc, "type", Value::str(ty.clone()));
         }
@@ -50,13 +148,384 @@ impl std::fmt::Debug for BinarySource {
     }
 }
 
-// The one source core builds, as `client.binary().bytes(data, name, type)`.
-pub struct Binary;
+// A client's source constructors, `client.binary()`. Those beyond bytes
+// belong to a plugin of the binary feature, reached while it is active.
+pub struct Binary {
+    pub ext: Option<Rc<dyn BinaryExt>>,
+}
 
 impl Binary {
     pub fn bytes(&self, data: impl Into<Vec<u8>>, name: Option<&str>, ty: Option<&str>) -> BinarySource {
         BinarySource::bytes(data, name, ty)
     }
+
+    pub fn stream(
+        &self,
+        reader: impl Read + 'static,
+        size: Option<u64>,
+        name: Option<&str>,
+        ty: Option<&str>,
+    ) -> Result<BinarySource, ProjectNameError> {
+        match &self.ext {
+            Some(ext) => ext.stream_source(Box::new(reader), size, name, ty),
+            None => Err(plugin_inactive("client.binary.stream()", "stream")),
+        }
+    }
+
+    pub fn path(&self, path: &str, name: Option<&str>, ty: Option<&str>) -> Result<BinarySource, ProjectNameError> {
+        match &self.ext {
+            Some(ext) => ext.path_source(path, name, ty),
+            None => Err(plugin_inactive("client.binary.path()", "fs")),
+        }
+    }
+}
+
+pub fn plugin_inactive(what: &str, plugin: &str) -> ProjectNameError {
+    ProjectNameError::new(
+        "binary_feature_inactive",
+        &format!(
+            "{} needs the binary feature's {} plugin, which this SDK does not have active.",
+            what, plugin
+        ),
+    )
+}
+
+// A source's or a sink's own error, carried through the io traits a reader
+// and a writer speak, and taken back out where the pipeline reports it.
+#[derive(Debug)]
+struct SdkIo {
+    code: String,
+    msg: String,
+    // A lapsed limit's kind and its ms, which the value union cannot carry
+    // across threads.
+    timeout: Option<(String, f64)>,
+}
+
+impl std::fmt::Display for SdkIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for SdkIo {}
+
+pub fn io_error(err: ProjectNameError) -> std::io::Error {
+    let timeout = get_str(&err.timeout, "kind").map(|kind| {
+        let ms = match getp(&err.timeout, "ms") {
+            Value::Num(n) => n,
+            _ => 0.0,
+        };
+        (kind, ms)
+    });
+    std::io::Error::other(SdkIo { code: err.code, msg: err.msg, timeout })
+}
+
+pub fn sdk_error(err: &std::io::Error) -> Option<ProjectNameError> {
+    err.get_ref().and_then(|e| e.downcast_ref::<SdkIo>()).map(|e| {
+        let mut out = ProjectNameError::new(&e.code, &e.msg);
+        if let Some((kind, ms)) = &e.timeout {
+            out.timeout = jo(vec![("kind", Value::str(kind.clone())), ("ms", Value::Num(*ms))]);
+        }
+        out
+    })
+}
+
+pub enum PlanPart {
+    Bytes(Vec<u8>),
+    Source(BinarySource),
+}
+
+// A body that streams from its sources, read part by part per attempt. Only
+// a source of the binary feature's plugins makes one.
+pub struct BodyPlan {
+    pub parts: Vec<PlanPart>,
+    pub ty: Option<String>,
+    // What a source threw while the transport read it, which the transport
+    // reports as its own failure.
+    pub failure: RefCell<Option<ProjectNameError>>,
+}
+
+impl BodyPlan {
+    pub fn new(parts: Vec<PlanPart>, ty: Option<String>) -> BodyPlan {
+        BodyPlan { parts, ty, failure: RefCell::new(None) }
+    }
+
+    pub fn size(&self) -> Option<u64> {
+        let mut size = 0;
+        for part in &self.parts {
+            size += match part {
+                PlanPart::Bytes(b) => b.len() as u64,
+                PlanPart::Source(s) => s.known_size()?,
+            };
+        }
+        Some(size)
+    }
+
+    pub fn replayable(&self) -> bool {
+        self.parts.iter().all(|p| match p {
+            PlanPart::Source(s) => s.replayable(),
+            PlanPart::Bytes(_) => true,
+        })
+    }
+
+    pub fn spent(&self) -> bool {
+        self.parts.iter().any(|p| matches!(p, PlanPart::Source(s) if s.spent()))
+    }
+
+    // Each source lets go of what it holds: a caller's reader never read is
+    // dropped, not kept until the caller drops the source.
+    pub fn release(&self) {
+        for part in &self.parts {
+            if let PlanPart::Source(BinarySource { content: Some(c), .. }) = part {
+                c.release();
+            }
+        }
+    }
+
+    // One attempt's body, at constant memory.
+    pub fn open(self: &Rc<Self>, ctx: &Rc<Context>) -> PlanReader {
+        let transfer = ctx.transfer();
+        if let Some(t) = &transfer {
+            let mut t = t.borrow_mut();
+            t.attempt += 1;
+            t.count = 0;
+        }
+        PlanReader { plan: self.clone(), ctx: ctx.clone(), at: 0, cur: None, transfer }
+    }
+
+    pub fn to_value(&self) -> Value {
+        let desc = jo(vec![("binary$", Value::str("stream"))]);
+        if let Some(size) = self.size() {
+            setp(&desc, "size", Value::Num(size as f64));
+        }
+        if let Some(ty) = &self.ty {
+            setp(&desc, "type", Value::str(ty.clone()));
+        }
+        desc
+    }
+}
+
+pub struct PlanReader {
+    plan: Rc<BodyPlan>,
+    ctx: Rc<Context>,
+    at: usize,
+    cur: Option<Box<dyn Read>>,
+    transfer: Option<Rc<RefCell<Transfer>>>,
+}
+
+impl PlanReader {
+    fn fail(&self, err: ProjectNameError) -> std::io::Error {
+        *self.plan.failure.borrow_mut() = Some(err.clone());
+        io_error(err)
+    }
+}
+
+impl Read for PlanReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(t) = &self.transfer {
+                if t.borrow().cancelled() {
+                    return Err(self.fail(aborted()));
+                }
+            }
+            if let Some(cur) = self.cur.as_mut() {
+                let n = match cur.read(buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let err = sdk_error(&e).unwrap_or_else(|| stream_failed(&e));
+                        return Err(self.fail(err));
+                    }
+                };
+                if 0 < n {
+                    if let Some(t) = &self.transfer {
+                        t.borrow_mut().count += n as u64;
+                        tick(t, false);
+                    }
+                    return Ok(n);
+                }
+                self.cur = None;
+            }
+            let Some(part) = self.plan.parts.get(self.at) else {
+                return Ok(0);
+            };
+            self.at += 1;
+            self.cur = Some(match part {
+                PlanPart::Bytes(b) => Box::new(std::io::Cursor::new(b.clone())),
+                PlanPart::Source(s) => match s.open(&self.ctx) {
+                    Ok(r) => r,
+                    Err(err) => return Err(self.fail(err)),
+                },
+            });
+        }
+    }
+}
+
+// An io failure named by its errno, else its kind: never its text, which
+// can carry a path.
+pub fn io_name(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    let known = match e.kind() {
+        K::NotFound => "ENOENT",
+        K::PermissionDenied => "EACCES",
+        K::AlreadyExists => "EEXIST",
+        K::NotADirectory => "ENOTDIR",
+        K::IsADirectory => "EISDIR",
+        K::InvalidFilename => "ENAMETOOLONG",
+        K::StorageFull => "ENOSPC",
+        K::ReadOnlyFilesystem => "EROFS",
+        K::CrossesDevices => "EXDEV",
+        K::ResourceBusy => "EBUSY",
+        _ => "",
+    };
+    if known.is_empty() {
+        format!("{:?}", e.kind())
+    } else {
+        known.to_string()
+    }
+}
+
+// A caller's own source that failed mid-send, its message not repeated.
+pub fn stream_failed(e: &std::io::Error) -> ProjectNameError {
+    ProjectNameError::new(
+        "binary_source_refused",
+        &format!("The stream source failed while it was sent ({}).", io_name(e)),
+    )
+}
+
+// At most `max` bytes of UTF-8, never cut inside a character.
+pub fn cut_utf8(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+pub fn aborted() -> ProjectNameError {
+    ProjectNameError::new("request_aborted", "The request was aborted.")
+}
+
+// The call a binary handle hands the feature: the slot, its direction and
+// point selection, and one run of the entity's own operation.
+// What the last transfer of each slot recorded, and the token of its last
+// kept partial, by slot.
+#[derive(Default)]
+pub struct SlotRecords {
+    pub infos: std::collections::HashMap<String, TransferInfo>,
+    pub tokens: std::collections::HashMap<String, crate::core::control::ResumeToken>,
+}
+
+pub type SlotInfos = Rc<RefCell<SlotRecords>>;
+
+pub struct BinaryCall<'a> {
+    pub infos: SlotInfos,
+    pub entity_name: String,
+    // The entity's match, which a resume token names, read only when asked.
+    pub matched: &'a dyn Fn() -> std::collections::BTreeMap<String, String>,
+    pub slot: String,
+    pub direction: &'static str,
+    pub select: Value,
+    pub run: &'a dyn Fn(Value, Value, crate::core::types::OpWith) -> Result<(), ProjectNameError>,
+}
+
+// Where pipe() writes: a writer, or a callback per chunk.
+pub enum Sink<'a> {
+    Writer(&'a mut dyn Write),
+    Callback(&'a mut dyn FnMut(&[u8]) -> std::io::Result<()>),
+}
+
+// A download as it arrives, one chunk in memory. Its last read verifies the
+// length and the digest; it does not resume.
+pub struct BinaryReadStream {
+    inner: Option<Box<dyn Read>>,
+    transfer: Rc<RefCell<Transfer>>,
+}
+
+impl BinaryReadStream {
+    pub fn new(inner: Box<dyn Read>, transfer: Rc<RefCell<Transfer>>) -> BinaryReadStream {
+        BinaryReadStream { inner: Some(inner), transfer }
+    }
+
+    pub fn info(&self) -> Option<TransferInfo> {
+        self.transfer.borrow().info.clone()
+    }
+
+    pub fn cancel(&mut self) {
+        self.inner = None;
+    }
+}
+
+impl Read for BinaryReadStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Ok(0);
+        };
+        let n = inner.read(buf)?;
+        if 0 == n {
+            self.inner = None;
+            tick(&self.transfer, true);
+        }
+        Ok(n)
+    }
+}
+
+// The active binary feature, as the client holds it: the seam the handle and
+// the client's source constructors delegate to.
+pub trait BinaryExt {
+    fn stream_source(
+        &self,
+        reader: Box<dyn Read>,
+        size: Option<u64>,
+        name: Option<&str>,
+        ty: Option<&str>,
+    ) -> Result<BinarySource, ProjectNameError>;
+    fn path_source(&self, path: &str, name: Option<&str>, ty: Option<&str>) -> Result<BinarySource, ProjectNameError>;
+    fn bytes(self: Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: BinaryCtrl) -> Result<Vec<u8>, ProjectNameError>;
+    fn stream(self: Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: BinaryCtrl) -> Result<BinaryReadStream, ProjectNameError>;
+    fn pipe(self: Rc<Self>, call: &BinaryCall, sink: Sink, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
+    fn save(
+        self: Rc<Self>,
+        call: &BinaryCall,
+        path: &str,
+        resume: Option<&crate::core::control::ResumeToken>,
+        opts: &Value,
+        ctrl: BinaryCtrl,
+    ) -> Result<(), ProjectNameError>;
+    fn save_into(self: Rc<Self>, call: &BinaryCall, dir: &str, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
+    fn put(self: Rc<Self>, call: &BinaryCall, source: BinarySource, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
+    fn session_send(
+        self: Rc<Self>,
+        call: &SessionCall,
+        source: BinarySource,
+        opts: &Value,
+        ctrl: BinaryCtrl,
+    ) -> Result<(), ProjectNameError>;
+    fn session_token(&self, call: &SessionCall) -> Result<crate::core::control::SessionToken, ProjectNameError>;
+    fn session_resume(
+        &self,
+        call: &SessionCall,
+        token: &crate::core::control::SessionToken,
+    ) -> Result<crate::core::control::SessionState, ProjectNameError>;
+}
+
+// An upload session's entity, as the generator read its session: the
+// dialect, and the operations that append and read the offset.
+pub struct SessionDef {
+    pub dialect: &'static str,
+    pub append: &'static str,
+    pub offset: &'static str,
+}
+
+// What a session entity hands the feature: its record of the session, its
+// context, its data and match, and one run of one of its own operations.
+pub struct SessionCall<'a> {
+    pub entity_name: String,
+    pub def: &'static SessionDef,
+    pub state: crate::core::control::SessionCell,
+    pub ctx: Rc<Context>,
+    pub data: &'a dyn Fn() -> Value,
+    pub matched: &'a dyn Fn() -> Value,
+    pub run: &'a dyn Fn(&str, Value, Value, crate::core::types::OpWith) -> Result<(), ProjectNameError>,
 }
 
 // The request data is a closed value union with no variant for a source, so
@@ -74,22 +543,19 @@ pub enum Lifted {
 pub struct Encoded {
     pub ty: String,
     pub body: Value,
+    pub plan: Option<BodyPlan>,
 }
 
 pub type Encoder =
     fn(&Rc<Context>, &Value, &[(String, Lifted)]) -> Result<Encoded, ProjectNameError>;
 
 pub fn max_buffer(ctx: &Context) -> usize {
-    let declared = getp(&ctx.options.borrow(), "maxBuffer");
-    let spec = getp(&crate::core::schema::optspec(), "maxBuffer");
-    for val in [declared, spec] {
-        if let Value::Num(n) = val {
-            if n.is_finite() && 0.0 <= n {
-                return n as usize;
-            }
-        }
-    }
-    DEFAULT_MAX_BUFFER
+    let spec = crate::utility::transfer::numeric_option(
+        &getp(&crate::core::schema::optspec(), "maxBuffer"),
+        DEFAULT_MAX_BUFFER as u64,
+        0,
+    );
+    crate::utility::transfer::numeric_option(&getp(&ctx.options.borrow(), "maxBuffer"), spec, 0) as usize
 }
 
 // The data keys whose values are file content: a multipart or form body's
@@ -295,4 +761,17 @@ pub fn latin1(bytes: &[u8]) -> String {
 // string must be UTF-8.
 pub fn bytes_body(bytes: &[u8]) -> Value {
     crate::utility::media::bytes_value(bytes)
+}
+
+// A match as a token holds it: each value's text, by key.
+pub fn match_text(matched: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Value::Map(m) = matched {
+        for (k, v) in m.borrow().iter() {
+            if !v.is_nullish() {
+                out.insert(k.clone(), item_text(v));
+            }
+        }
+    }
+    out
 }

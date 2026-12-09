@@ -5,7 +5,10 @@
 # for a PrePoint short-circuit). `is_sdk_error` marks SDK-originated errors.
 
 defmodule ProjectName.Error do
-  defexception [:code, :msg, :sdk, :ctx, :result, :spec, is_sdk_error: true]
+  # `timeout` holds a transfer limit's kind and ms; `cause` the failure an
+  # error stands in for. Neither is printed. `resume` is a failed download's
+  # resume token, plain data.
+  defexception [:code, :msg, :sdk, :ctx, :result, :spec, :timeout, :cause, :resume, is_sdk_error: true]
 
   @impl true
   def message(%__MODULE__{msg: msg}), do: msg || ""

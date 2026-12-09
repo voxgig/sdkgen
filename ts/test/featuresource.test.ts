@@ -407,9 +407,12 @@ describe('target add feature trimming', () => {
         const scaffoldPath = Path.join(SCAFFOLD, path)
         if (!Fs.existsSync(scaffoldPath)) continue
 
+        // A spelling followed by more of an identifier names something else:
+        // the error code `binary_feature_inactive` is core's, not the feature.
         const text = Fs.readFileSync(scaffoldPath, 'utf8')
-        const named = dropped.filter((name: string) =>
-          spellings(name).some((s: string) => text.includes(s)))
+        const names = (s: string) => new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+          '(?![A-Za-z0-9_])').test(text)
+        const named = dropped.filter((name: string) => spellings(name).some(names))
 
         if (0 < named.length) {
           offenders.push(path + ' -> ' + named.join(', '))

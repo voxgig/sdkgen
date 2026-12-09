@@ -84,6 +84,7 @@ function isDirLayout(target) {
 }
 // Each feature's runtime template as discovery finds it in the target's tree,
 // skipping the empty `src/feature/<name>/` a flat-layout target also keeps.
+// Where a feature is a file with a folder beside it, the file is its entry.
 function featureTemplates(fs, target, features) {
     const dirLayout = isDirLayout(target);
     const out = {};
@@ -91,8 +92,9 @@ function featureTemplates(fs, target, features) {
     for (const s of found) {
         if (!dirLayout && s.path.startsWith('src/feature/'))
             continue;
-        if (null == out[s.name])
+        if (null == out[s.name] || (!s.folder && out[s.name].endsWith('/'))) {
             out[s.name] = s.path + (s.folder ? '/' : '');
+        }
     }
     return out;
 }

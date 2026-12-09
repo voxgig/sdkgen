@@ -18,6 +18,8 @@ pub struct Response {
     pub err: Option<ProjectNameError>,
     // Set by a transport that could not read a non-blank body as JSON.
     pub unreadable: bool,
+    // The body unread, when the transport hands it over as a reader.
+    pub stream: Option<Box<dyn std::io::Read>>,
 }
 
 impl Response {
@@ -41,6 +43,7 @@ impl Response {
             body,
             err: None,
             unreadable,
+            stream: None,
         }
     }
 }

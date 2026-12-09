@@ -20,10 +20,27 @@ public class MetricsBucket
     public long TotalMs;
     public long MaxMs;
 
-    public Dictionary<string, object?> Record() => new Dictionary<string, object?>
+    // Bytes the file transfers recorded here moved; null until one is.
+    public MetricsBytes? Bytes;
+
+    public Dictionary<string, object?> Record()
     {
-        ["count"] = Count, ["ok"] = Ok, ["err"] = Err, ["totalMs"] = TotalMs, ["maxMs"] = MaxMs,
-    };
+        var record = new Dictionary<string, object?>
+        {
+            ["count"] = Count, ["ok"] = Ok, ["err"] = Err, ["totalMs"] = TotalMs, ["maxMs"] = MaxMs,
+        };
+        if (Bytes != null)
+        {
+            record["bytes"] = new Dictionary<string, object?> { ["read"] = Bytes.Read, ["written"] = Bytes.Written };
+        }
+        return record;
+    }
+}
+
+public class MetricsBytes
+{
+    public long Read;
+    public long Written;
 }
 
 public class MetricsFeature : BaseFeature
@@ -101,6 +118,23 @@ public class MetricsFeature : BaseFeature
 
         Bump(Total, ok, dur);
         Bump(op, ok, dur);
+
+        // Bytes a file transfer moved, beside the counts; never the bytes.
+        if (SdkUtility.TransferMoved(ctx) is { Bytes: long count } moved)
+        {
+            foreach (var bucket in new[] { Total, op })
+            {
+                bucket.Bytes ??= new MetricsBytes();
+                if ("read" == moved.Direction)
+                {
+                    bucket.Bytes.Read += count;
+                }
+                else
+                {
+                    bucket.Bytes.Written += count;
+                }
+            }
+        }
 
         if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)
         {

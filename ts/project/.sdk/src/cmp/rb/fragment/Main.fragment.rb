@@ -91,8 +91,17 @@ class ProjectNameSDK
       utility.feature_add.call(@_rootctx, f)
     end
 
-    # Initialize features.
-    @features.each do |f|
+    # A signer wraps the base transport wherever it sits in the order: it
+    # inits after the last base feature and before every wrapping one.
+    role = ->(f) {
+      name = f.respond_to?(:get_name) ? f.get_name : nil
+      name.nil? ? nil : ProjectNameStruct.getpath(config, ["feature", name, "transport"])
+    }
+    rest = @features.reject { |f| role.(f) == "sign" }
+    last = rest.rindex { |f| role.(f) == "base" }
+    at = last.nil? ? 0 : last + 1
+    signers = @features.select { |f| role.(f) == "sign" }
+    (rest[0...at] + signers + rest[at..]).each do |f|
       utility.feature_init.call(@_rootctx, f)
     end
 
@@ -112,9 +121,12 @@ class ProjectNameSDK
     @_rootctx
   end
 
+  # The active binary feature, set by its init; nil without it.
+  attr_accessor :_binary
+
   # Builds the file sources a binary field or a raw body takes.
   def binary
-    ProjectNameBinary
+    @binary ||= ProjectNameBinaryMaker.new(self)
   end
 
   # The options and the root context both hold the credential, so the

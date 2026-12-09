@@ -23,11 +23,13 @@ const log: any = {
   child() { return log },
 }
 
-function makeModel() {
+function makeModel(config?: any, features: any = {}, info?: any) {
   return applyFacts({
     name: 'demo',
     const: { name: 'demo', Name: 'Demo' },
     main: { kit: {
+      ...(null == config ? {} : { config }),
+      ...(null == info ? {} : { info }),
       entity: {
         moon: {
           active: true, name: 'moon', fields: { id: { n: 'id' } },
@@ -38,6 +40,7 @@ function makeModel() {
         test: { active: true, name: 'test', title: 'Test mode (offline)', config: { options: { active: false } } },
         log: { active: true, name: 'log', title: 'Structured logging', config: { options: { active: true } } },
         retry: { active: false, name: 'retry', title: 'Retry', config: { options: { active: false } } },
+        ...features,
       },
     } },
   })
@@ -248,6 +251,93 @@ describe('ReadmeErrors', () => {
     deepStrictEqual(fences(cobol), [], 'an unknown origin borrows no code')
   })
 
+  test('a 401 or 403 to a request without a credential names the options not set', async () => {
+    const said = (out: string) => out.match(/Unauthorized: the [a-z ]+ not set/)?.[0]
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+    const basic = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' } }
+    for (const lang of ['ts', 'go', 'c']) {
+      strictEqual(said(await render(ReadmeErrors, lang, makeModel(key))),
+        'Unauthorized: the apikey option is not set', lang)
+      strictEqual(said(await render(ReadmeErrors, lang, makeModel(basic))),
+        'Unauthorized: the apikey and secret options are not set', lang + ': Basic')
+      const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
+      ok(!/not set|switched off/.test(none), lang + ': no scheme, no option to name')
+    }
+  })
+
+  // The hmac feature writes the signature after the auth step, so a request
+  // under a scheme that signs is never marked.
+  test('a scheme that signs gets no ending, and the paragraph says so or is left out', async () => {
+    const hmac = {
+      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
+    }
+    const key = { scheme: 'apiKey', type: 'apiKey', in: 'header', name: 'X-Api-Key' }
+    const signs = makeModel({ auth: { active: true } }, {}, { security: { scheme: 'hmac', type: 'hmac', hmac } })
+    deepStrictEqual(signs.main.kit.fact.auth.needs, ['apikey', 'secret'], 'the signing scheme takes both options')
+    const either = makeModel({ auth: { active: true } }, {},
+      { security: { ...key, alternatives: [[{ scheme: 'hmac', type: 'hmac', hmac }]] } })
+    const plain = makeModel({ auth: { active: true } }, {}, { security: key })
+    const line = /A request under a scheme that signs gets neither ending\./
+    for (const lang of ['ts', 'go', 'c']) {
+      const signed = await render(ReadmeErrors, lang, signs)
+      ok(!signed.includes('An operation answered'), lang + ': the primary scheme signs')
+      const chosen = await render(ReadmeErrors, lang, either)
+      ok(chosen.includes('An operation answered'), lang + ': a key scheme is the primary')
+      ok(line.test(chosen), lang + ': a scheme the caller may choose signs')
+      const paragraph = (await render(ReadmeErrors, lang, plain)).match(/An operation answered[^]*?\n\n/)?.[0]
+      strictEqual(paragraph, `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the client put no credential on
+the request and its \`apikey\` option is not set, the message ends by saying
+so:
+\`request: 401: Unauthorized: the apikey option is not set\`.
+With auth switched off, it ends \`auth is switched off for this client\`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the \`headers\` option under the
+scheme's own header name.
+
+`, lang + ': no scheme signs')
+    }
+  })
+
+  // A project that requires its credential refuses a client without it, so
+  // only the ending for auth switched off can reach a reader.
+  test('where the project requires its credential, only the auth-off ending is promised', async () => {
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key', required: true } }
+    const basic = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key',
+      required: true } }
+    const secrets = { secrets: { active: true, name: 'secrets', title: 'Secrets', config: { options: { active: false } } } }
+    for (const lang of ['ts', 'go', 'c']) {
+      const one = await render(ReadmeErrors, lang, makeModel(key))
+      ok(one.includes('A client made with its\n`apikey` option unset is refused, so outside test mode'), lang + ': ' + one)
+      ok(one.includes('`request: 401: Unauthorized: auth is switched off for this client`'), lang)
+      ok(!/not set|neither ending/.test(one), lang + ': an ending the client cannot reach')
+      const two = await render(ReadmeErrors, lang, makeModel(basic))
+      ok(two.includes('`apikey` or `secret` option unset is refused'), lang + ': Basic')
+      ok(!/not set/.test(two), lang + ': Basic, an ending the client cannot reach')
+      const kept = await render(ReadmeErrors, lang, makeModel(key, secrets))
+      ok(kept.includes('option unset is refused unless its `secrets` feature\nis active'), lang + ': secrets')
+      ok(/Nor does a client whose `secrets` feature is active/.test(kept), lang + ': secrets')
+    }
+  })
+
+  test('an SDK with the secrets feature says an active one leaves that message bare', async () => {
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+    const secrets = (active: boolean) => ({ secrets: {
+      active, name: 'secrets', title: 'Secrets', config: { options: { active: false } } } })
+    const line = /Nor does a client whose `secrets` feature is active/
+    for (const lang of ['ts', 'go', 'c']) {
+      ok(line.test(await render(ReadmeErrors, lang, makeModel(key, secrets(true)))), lang)
+      ok(!line.test(await render(ReadmeErrors, lang, makeModel(key))), lang + ': no secrets feature')
+      ok(!line.test(await render(ReadmeErrors, lang, makeModel(key, secrets(false)))), lang + ': secrets off')
+    }
+  })
+
   test('the c Error handling section shows c, never ts', async () => {
     const c = await renderErrors('c')
     ok(!c.includes('```ts'))
@@ -406,6 +496,54 @@ describe('ReadmeStation', () => {
     const target = { ts2: { name: 'ts2', origname: 'ts' } }
     const out = await renderStation(stationModel({ active: true }, true, target), target.ts2)
     match(out, /### Imperative: `connect\(\)`/)
+  })
+
+  // Whether installing the SDK brings the station library, and where an
+  // application gets it when it does not.
+  test('the README says how the station library is installed', async () => {
+    const LIB: Record<string, string> = {
+      ts: '@voxgig/station', js: '@voxgig/station-js', go: 'github.com/voxgig/station/go',
+      py: 'voxgig-station', rb: 'voxgig_station', php: 'voxgig/station',
+      elixir: 'voxgig_station', csharp: 'Voxgig.Station',
+    }
+    const render = async (name: string, optional: boolean, deps: boolean = true) => {
+      const target = { [name]: { name } }
+      const dep = { active: true, version: '0.5.0', kind: 'prod', optional }
+      const station = { active: true, deps: deps ? { [name]: { [LIB[name]]: dep } } : {} }
+      return renderStation(stationModel(station, true, target), target[name])
+    }
+    const COPY = /carries its own copy of the station library/
+    const REQUIRED = /The station library is a dependency of this SDK: `([^`]+)`\./
+    const NPM = /optional peer dependency, so an application that binds the SDK installs\s+it too, with `npm install ([^`]+)`\./
+    const CHECKOUT = /installs it from a checkout of\s+\[voxgig\/station\]\(https:\/\/github\.com\/voxgig\/station\), whose `(\w+)\/`/
+
+    for (const name of ['ts', 'js']) {
+      strictEqual((await render(name, true)).match(NPM)?.[1], LIB[name], name)
+      strictEqual((await render(name, false)).match(REQUIRED)?.[1], LIB[name], name)
+    }
+    const DIR: Record<string, string> = { py: 'python', rb: 'ruby', php: 'php', elixir: 'elixir' }
+    for (const [name, dir] of Object.entries(DIR)) {
+      const out = await render(name, true)
+      strictEqual(out.match(CHECKOUT)?.[1], dir, name)
+      ok(!REQUIRED.test(out) && !NPM.test(out), name)
+      strictEqual((await render(name, false)).match(REQUIRED)?.[1], LIB[name], name)
+    }
+    for (const name of ['go', 'csharp']) {
+      strictEqual((await render(name, false)).match(REQUIRED)?.[1], LIB[name], name)
+    }
+    const OTHER = /Installing this SDK does not install the station library,\s+`([^`]+)`: an application/
+    const go = await render('go', true)
+    strictEqual(go.match(OTHER)?.[1], LIB.go)
+    ok(![REQUIRED, NPM, CHECKOUT].some((re) => re.test(go)), go)
+    for (const name of ['perl', 'lua', 'c', 'cpp']) {
+      const out = await render(name, false, false)
+      match(out, COPY, name)
+      ok(!REQUIRED.test(out), name)
+    }
+
+    const none = await render('csharp', false, false)
+    match(none, /## Use with Station/)
+    ok(![COPY, REQUIRED, NPM, CHECKOUT].some((re) => re.test(none)), none)
   })
 })
 

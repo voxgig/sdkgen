@@ -10,6 +10,11 @@ type OptionRecord = {
     group: string;
     desc: string;
     target: string[];
+    when?: {
+        required: {
+            desc: string;
+        };
+    };
     feature?: string;
     key?: string;
 };

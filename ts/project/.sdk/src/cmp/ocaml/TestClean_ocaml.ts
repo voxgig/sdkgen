@@ -234,8 +234,17 @@ let construct (opts : value) : sdk_client =
     failwith ("clean harness: the client could not be constructed, so nothing was swept: "
               ^ Printexc.to_string e)
 
-let make_sdk ?(extra = []) ?(auth = Noval) (sc : scenario) (sinks : sinks)
-    (cleanopts : (string * value) list) : sdk_client =
+(* A signing scheme places no credential in the request: its signature is
+ * written on the transport's own copy, which no diagnostic reads. *)
+let signs () : bool =
+  let c = construct (jo [("apikey", Str (canary_of "apikey")); ("secret", Str (canary_of "secret"))]) in
+  let name = getpath_s c.cl_options "auth.scheme" in
+  match getp (Sdk_config.make_config ()) "schemes" with
+  | List r -> List.exists (fun s -> getp s "kind" = Str "hmac" && veq (getp s "name") name) !r
+  | _ -> false
+
+(* Every diagnostic feature this SDK ships, on, each with a capturing sink. *)
+let diagnostics (sinks : sinks) : value =
   let capture name = vfunc1 (fun record -> value_forms sinks name record; Noval) in
   let feature = empty_map () in
   let on name kvs = if Harness.has_feature name then setp feature name (jo (("active", Bool true) :: kvs)) in
@@ -246,6 +255,11 @@ let make_sdk ?(extra = []) ?(auth = Noval) (sc : scenario) (sinks : sinks)
   on "cost" [("sink", capture "cost")];
   on "metrics" [];
   on "clienttrack" [];
+  feature
+
+let make_sdk ?(extra = []) ?(auth = Noval) (sc : scenario) (sinks : sinks)
+    (cleanopts : (string * value) list) : sdk_client =
+  let feature = diagnostics sinks in
   let clean = jo [("values", Str (canary_of "value"))] in
   List.iter (fun (k, v) -> setp clean k v) cleanopts;
   let fetch = Func (fun _ args _ _ ->
@@ -275,7 +289,7 @@ let throw_feature ?(unexpected = false) () : feature =
         match name, unexpected with
         | "PreResponse", true ->
           raise (Sdk_error_exc { err_code = "throwhook"; err_msg = saw ctx;
-                                 err_result = Noval; err_spec = Noval })
+                                 err_result = Noval; err_spec = Noval; err_resume = None })
         | "PreResponse", false | "PreUnexpected", true -> failwith (saw ctx)
         | _ -> ()) }
 
@@ -302,7 +316,7 @@ let raise_feature () : feature =
     f_hook = (fun name _ ->
         if name = "PreResponse" then
           raise (Sdk_error_exc { err_code = "raised:" ^ canary_of "value"; err_msg = "raised";
-                                 err_result = Noval; err_spec = Noval })) }
+                                 err_result = Noval; err_spec = Noval; err_resume = None })) }
 
 (* A stream whose producer fails while the caller consumes it, quoting a
  * credential. *)
@@ -515,7 +529,7 @@ let () =
         | _ -> failwith "the 404 scenario must throw an SDK error" in
       check_vnum "status 404" (getp notfound.err_result "status") 404.;
       let spec = notfound.err_spec in
-      if not auth_suppressed then begin
+      if not auth_suppressed && not (signs ()) then begin
         if auth_where = "query" then
           check_vstr "query credential masked" (header (getp spec "query") auth_name) mask
         else if auth_where = "cookie" then
@@ -555,7 +569,7 @@ let () =
         (msg_of explained = msg_of err);
       match err with
       | Some (Sdk_error_exc e) ->
-        if not auth_suppressed then begin
+        if not auth_suppressed && not (signs ()) then begin
           let text = jsonify e.err_spec in
           check "the raw spec should carry the credential when clean is off"
             (substr_contains text (canary_of "apikey")
@@ -742,6 +756,193 @@ let () =
       check "a response of bytes must fail the operation" (err <> None);
       check "with clean off, nothing showed the response: the sweep is blind"
         (List.exists (fun (_, t) -> content_leaks ~marker:response_marker t <> []) !sinks))
+
+(* A capability URL: another origin's presigned address, with a marker in
+ * its path and in a query value. *)
+let cap_host = "files.example.net"
+let cap_path = "CANARY-CAPPATH-r6t1y8u3i5"
+let cap_sig = "CANARY-CAPSIG-o2p7a4s9d3"
+let capability = "https://" ^ cap_host ^ "/" ^ cap_path ^ "/object.bin?sig=" ^ cap_sig ^ "&x=1"
+
+let capability_leaks (text : string) : string list =
+  List.filter (fun f -> substr_contains text f)
+    (List.sort_uniq compare (List.concat_map (fun v -> [v; base64_encode v; escurl_s v]) [cap_path; cap_sig]))
+
+(* A slot's read or write, with the path parameters of its point. *)
+type slot = { sl_entity : string; sl_name : string; sl_way : string;
+              sl_params : string list; sl_media : value }
+
+(* A read is a load whose response is raw bytes; a write sends a raw body of bytes. *)
+let slot_way (op : string) (point : value) : string option =
+  let raw side = getp side "kind" = Str "raw" && getp side "binary" = Bool true in
+  if op = "load" && raw (getp point "response") then Some "read"
+  else if op <> "load" && raw (getp point "body") then Some "write"
+  else None
+
+(* Every transfer this SDK can make, from its config. The handle is reached
+ * through the entity record, since an SDK with no slot has no accessor. *)
+let binary_slots () : slot list =
+  let plain = construct (jo [("apikey", Str (canary_of "apikey"))]) in
+  let config = match plain.cl_rootctx with Some ctx -> ctx.c_config | None -> Noval in
+  let entities = getp config "entity" in
+  let found = List.concat_map (fun entname ->
+      List.concat_map (fun op ->
+          match getp (getp (getp (getp entities entname) "op") op) "points" with
+          | List r ->
+            List.filter_map (fun point ->
+                match slot_way op point with
+                | None -> None
+                | Some way ->
+                  (* Each path parameter, and each field the point's selector requires. *)
+                  let named l = match l with
+                    | List ps -> List.filter_map (fun p -> match p with
+                        | Str n -> Some n | _ -> (match getp p "name" with Str n -> Some n | _ -> None)) !ps
+                    | _ -> [] in
+                  let params = List.sort_uniq compare
+                      (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist")) in
+                  let name = match getp (getp point "select") "$action" with Str a -> a | _ -> "" in
+                  Some { sl_entity = entname; sl_name = name; sl_way = way; sl_params = params;
+                         sl_media = getp (getp point (if way = "read" then "response" else "body")) "media" })
+              !r
+          | _ -> []) ["load"; "update"; "patch"; "create"]) (List.sort compare (keysof entities)) in
+  (* A raw point of bytes is a slot only where the entity's handle knows it. *)
+  let held s = match Sdk_client.entity plain s.sl_entity Noval with
+    | Some ent -> (try ignore ((ent.e_binary (Some s.sl_name)).bh_info ()); true with Sdk_error_exc _ -> false)
+    | None -> false in
+  List.fold_left (fun acc s ->
+      if not (held s)
+      || List.exists (fun t -> t.sl_entity = s.sl_entity && t.sl_name = s.sl_name && t.sl_way = s.sl_way) acc
+      then acc else acc @ [s]) [] found
+
+(* What the other origin answers once the redirect is followed, as the
+ * client's fetch hands it on; a request that gets no answer fails beneath it. *)
+let far_answers : (string * (string -> slot -> value)) list =
+  let whole status text data url =
+    jo [("status", vint_of status); ("statusText", Str (if status < 400 then "OK" else "Error"));
+        ("url", Str url);
+        ("headers", jo [("content-type", Str "application/json"); ("content-location", Str url)]);
+        ("body", Str text); ("json", json_thunk data)] in
+  [ ("ok", (fun url s ->
+        if s.sl_way = "read" then
+          jo [("status", Num 200.); ("statusText", Str "OK"); ("url", Str url);
+              ("headers", jo [("content-type", (match s.sl_media with Str _ as m -> m | _ -> Str "application/octet-stream"));
+                              ("content-location", Str url)]);
+              ("body", Str content); ("json", json_thunk Noval); ("unreadable", Bool true)]
+        else whole 200 "{\\"id\\":\\"p1\\"}" (jo [("id", Str "p1")]) url));
+    (* Written unescaped, so the URL appears in the body exactly as it is. *)
+    ("denied", (fun url _ ->
+         whole 403 ("{\\"error\\":\\"signature expired\\",\\"url\\":\\"" ^ url ^ "\\"}")
+           (jo [("error", Str "signature expired"); ("url", Str url)]) url));
+    ("transport", (fun url _ ->
+         jo [("__err__", Str ("connection refused (URL was: \\"" ^ url ^ "\\")"))])) ]
+
+(* The client's own fetch, beneath its redirect loop: the API redirects every
+ * request to the capability URL, and that origin answers as far does. *)
+let scripted_fetch (far : string -> slot -> value) (s : slot) (hops : string list ref) : value =
+  let prefix = "https://" ^ cap_host ^ "/" in
+  Func (fun _ args _ _ ->
+      let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
+      let fetchdef = getelem args (Num 1.) in
+      hops := url :: !hops;
+      let meth = String.uppercase_ascii (match getp fetchdef "method" with Str m -> m | _ -> "GET") in
+      if String.length url >= String.length prefix && String.sub url 0 (String.length prefix) = prefix
+      then far url s
+      else
+        jo [("status", vint_of (if meth = "GET" then 302 else 307)); ("statusText", Str "Found");
+            ("headers", jo [("location", Str capability)]);
+            ("body", Str ""); ("json", json_thunk Noval)])
+
+(* A live client, as a transfer's redirect is followed only live; the other
+ * origin is one a write may follow to when listed. *)
+let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : value) : sdk_client =
+  let feature = diagnostics sinks in
+  setp feature "binary" (jo [("active", Bool false);
+                             ("hosts", ja (if listed then [Str cap_host] else []))]);
+  if signs () then setp feature "hmac" (jo [("active", Bool true)]);
+  let clean = jo [("values", Str (canary_of "value"))] in
+  List.iter (fun (k, v) -> setp clean k v) cleanopts;
+  let client = Sdk_client.make (jo [
+      ("base", Str "https://api.example.test");
+      ("apikey", Str (canary_of "apikey")); ("secret", Str (canary_of "secret"));
+      ("feature", feature); ("clean", clean);
+      ("system", jo [("fetch", fetch)])]) in
+  client.cl_features <- client.cl_features @ [capture_feature sinks];
+  client
+
+let transfer (sdk : sdk_client) (s : slot) (ctrl : value) (sinks : sinks) : exn option =
+  let held = getp ctrl "explain" in
+  let ent = match Sdk_client.entity sdk s.sl_entity Noval with
+    | Some e -> e
+    | None -> failwith ("clean harness: no entity " ^ s.sl_entity) in
+  ent.e_data_set (args s.sl_params);
+  ent.e_match_set (args s.sl_params);
+  let err =
+    try
+      let h = ent.e_binary (Some s.sl_name) in
+      if s.sl_way = "read" then (let got = h.bh_bytes ~ctrl () in push sinks "result" "bytes" (fun () -> got))
+      else value_forms sinks "result" ((h.bh_put ~ctrl (Sdk_binary.bytes content)).e_data_get ());
+      None
+    with e -> error_forms sinks "error" e; Some e in
+  value_forms sinks "match" (ent.e_match_get ());
+  (match getp ctrl "explain" with Map _ as ex -> value_forms sinks "explain" ex | _ -> ());
+  (match held, getp ctrl "explain" with
+   | Map h, Map now when h == now -> ()
+   | Map _, _ -> value_forms sinks "explain:held" held
+   | _ -> ());
+  value_forms sinks "sdk" (client_to_value sdk);
+  err
+
+let no_slot = "no slot of this SDK moves bytes; nothing to sweep"
+
+let () =
+  test "clean.no_capability_url_leaves_the_sdk" (fun () ->
+      match binary_slots () with
+      | [] ->
+        print_endline "clean: capability skipped, this SDK declares no binary slot";
+        print_endline "clean: capability swept 0 surface(s), 0 leak(s)";
+        Printf.printf "SKIP clean.no_capability_url_leaves_the_sdk: %s\\n%!" no_slot
+      | slots ->
+      let sinks : sinks = ref [] in
+      let hops = ref [] and errors = ref [] in
+      List.iter (fun s ->
+          (* A write follows to another origin only where its host is listed. *)
+          List.iter (fun listed ->
+              List.iter (fun (fname, far) ->
+                  List.iter (fun (vname, mkctrl) ->
+                      let key = String.concat "/" [s.sl_way; s.sl_name;
+                                                   (if listed then "listed" else "unlisted"); fname; vname] in
+                      let sdk = capability_sdk sinks listed (scripted_fetch far s hops) in
+                      match transfer sdk s (mkctrl ()) sinks with
+                      | Some e -> errors := (key, e) :: !errors
+                      | None -> ()) variants) far_answers)
+            (if s.sl_way = "write" then [true; false] else [false])) slots;
+      let leaked = List.filter (fun (_, text) -> capability_leaks text <> []) !sinks in
+      Printf.printf "clean: capability swept %d surface(s), %d leak(s)\\n%!" (List.length !sinks) (List.length leaked);
+      if leaked <> [] then
+        failwith ("a capability URL leaked through: "
+                  ^ String.concat "; " (List.map (fun (n, t) ->
+                      n ^ " [" ^ String.concat ", " (capability_leaks t) ^ "]") leaked));
+      (* The positive half: the redirect was followed, and what was refused says so. *)
+      check "no transfer reached the other origin: the sweep followed nothing" (List.mem capability !hops);
+      List.iter (fun s ->
+          if s.sl_way = "write" then begin
+            let refused = List.assoc_opt (String.concat "/" ["write"; s.sl_name; "unlisted"; "ok"; "throw"]) !errors in
+            check ("an unlisted write must refuse the redirect: " ^ code_of refused)
+              (code_of refused = "binary_redirect_refused")
+          end) slots)
+
+let () =
+  test "clean.the_sweep_can_see_a_capability_url" (fun () ->
+      match binary_slots () with
+      | [] -> Printf.printf "SKIP clean.the_sweep_can_see_a_capability_url: %s\\n%!" no_slot
+      | s :: _ ->
+      let sinks : sinks = ref [] in
+      let far = List.assoc "transport" far_answers in
+      let sdk = capability_sdk ~cleanopts:[("active", Bool false)] sinks true (scripted_fetch far s (ref [])) in
+      let err = transfer sdk s (jo [("explain", empty_map ())]) sinks in
+      check "a transport failure at the other origin must fail the transfer" (err <> None);
+      check "with clean off, nothing showed the capability URL: the sweep is blind"
+        (List.exists (fun (_, t) -> capability_leaks t <> []) !sinks))
 `
 }
 

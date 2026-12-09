@@ -13,6 +13,8 @@
 # turning scripted responses into a fetcher, through the documented
 # `utility.fetcher` override.
 
+import inspect
+import io
 import json
 import os
 import re
@@ -45,24 +47,27 @@ FEATURE_CORPUS_NAMES = _corpus_feature_names()
 # The standard operation names, in the order the runner prefers them.
 FEATURE_CORPUS_OPS = ["load", "list", "create", "update", "patch", "remove"]
 
+DIRECT = {"key": "direct", "accessor": "", "entity": "", "op": "direct"}
+
 
 def _load_corpus():
     with open(os.path.join(_TEST_DIR, "../SDKREL/.sdk/test/test.json"), "r", encoding="utf-8") as f:
         return json.loads(f.read())
 
 
-def _scripted_fetcher(res, sent=None, at=None):
+def _scripted_fetcher(res, sent=None, at=None, got=None):
     """A scripted transport built from a case's `res` list.
 
     Responses are consumed in order and the last one repeats, so a case that
     does not care how many attempts happen need only declare one. Each URL it
-    is sent is kept in `sent`, and when it arrived in `at`; a `cut` response
-    is one whose body stops before its end.
+    is sent is kept in `sent`, when it arrived in `at`, and its headers and
+    body in `got`; a `cut` response is one whose body stops before its end.
     """
     state = {"n": -1}
     lock = threading.Lock()
     sent = [] if sent is None else sent
     at = [] if at is None else at
+    got = [] if got is None else got
 
     def fetcher(ctx, fullurl, fetchdef):
         with lock:
@@ -70,6 +75,8 @@ def _scripted_fetcher(res, sent=None, at=None):
             n = state["n"]
             sent.append(fullurl)
             at.append(time.monotonic() * 1000)
+            got.append({"headers": dict((fetchdef or {}).get("headers") or {}),
+                        "body": (fetchdef or {}).get("body")})
         spec = {}
         if res:
             i = n
@@ -116,7 +123,7 @@ def _scripted_fetcher(res, sent=None, at=None):
     return fetcher
 
 
-def _client(kase, sent=None, at=None):
+def _client(kase, sent=None, at=None, got=None):
     """Build a client the way a caller would.
 
     ProjectNameSDK(...), not ProjectNameSDK.test(...): the `test` feature is
@@ -129,10 +136,10 @@ def _client(kase, sent=None, at=None):
     # construction (see make_options). It installs no transport, so the
     # scripted fetcher still stands - the FEATURE is transport: 'base' and
     # would shadow it, which is why this cannot just turn the feature on.
-    opts = {
-        "test": {"active": True},
-        "utility": {"fetcher": _scripted_fetcher(kase.get("res"), sent, at)},
-    }
+    # A case's `options` are client options beside its features: a
+    # credential, a seam, even `test` itself.
+    opts = dict({"test": {"active": True}}, **(kase.get("options") or {}))
+    opts["utility"] = {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}
     if kase.get("feature") is not None:
         opts["feature"] = kase["feature"]
     return ProjectNameSDK(opts)
@@ -315,7 +322,7 @@ def _sinks(node, sunk):
 def _refusal(kase, label):
     """A `refused` case builds no client: construction fails, naming the text."""
     try:
-        _client({"feature": _sinks(kase.get("feature"), [])})
+        _client({"feature": _sinks(kase.get("feature"), []), "options": kase.get("options")})
     except Exception as err:
         assert kase["refused"] in str(err), \
             "{}: refused with {!r}, which does not name {}".format(label, str(err), kase["refused"])
@@ -330,10 +337,18 @@ def _stream(client, op, ctrl, args=None):
     return sum(1 for _ in ent.stream(op["op"], dict(args or {}), {"ctrl": ctrl}))
 
 
-def _check_sent(sent, expect, label):
-    """Each request a case expects, in order: its path, and its whole query.
-    A path is compared without its leading slash, which an SDK with no base
-    omits."""
+def _signing_scheme(client, fmt):
+    """#HMAC: the name of a declared scheme that signs; where the case carries
+    `format`, one that signs with exactly that compiled format."""
+    return next((s for s in (client._rootctx.config.get("schemes") or [])
+                 if "hmac" == s.get("kind") and (fmt is None or s.get("hmac") == fmt)), None)
+
+
+def _check_sent(sent, got, expect, label):
+    """Each request a case expects, in order: its path, its whole query, the
+    headers it names, matched in any case and None where one must be absent,
+    and its body as the text sent. A path is compared without its leading
+    slash, which an SDK with no base omits."""
     assert len(sent) == len(expect), \
         "{}: {} request(s) sent, want {}: {}".format(label, len(sent), len(expect), " | ".join(sent))
     for i, want in enumerate(expect):
@@ -345,6 +360,15 @@ def _check_sent(sent, expect, label):
             query = dict(parse_qsl(url.query, keep_blank_values=True))
             assert query == want["query"], \
                 "{}: request {} query: got {!r}, want {!r}".format(label, i, query, want["query"])
+        for hname, hwant in (want.get("headers") or {}).items():
+            have = got[i]["headers"]
+            key = next((k for k in have if k.lower() == hname.lower()), None)
+            assert (None if key is None else have[key]) == hwant, \
+                "{}: request {} header {}: got {!r}, want {!r}".format(
+                    label, i, hname, None if key is None else have[key], hwant)
+        if want.get("body") is not None:
+            assert got[i]["body"] == want["body"], \
+                "{}: request {} body: got {!r}, want {!r}".format(label, i, got[i]["body"], want["body"])
 
 
 def _step(client, op, step, ctrl):
@@ -378,6 +402,12 @@ def _step_call(client, op, step, ctrl):
     if step.get("headers") is not None:
         options["headers"] = dict(prior or {}, **step["headers"])
     try:
+        # A `direct` step is a raw request, which fails unless it answers 2xx.
+        if step.get("direct") is not None:
+            res = client.direct(dict(step["direct"], ctrl=ctrl))
+            if res.get("ok") is not True:
+                raise res.get("err") or RuntimeError("direct: {}".format(res.get("status")))
+            return res
         if step.get("stream") is True:
             items = _stream(client, op, ctrl, step.get("args"))
             if step.get("items") is not None:
@@ -512,6 +542,199 @@ def _missing_feature(kase, have):
     return None
 
 
+# A binary slot the corpus can drive: the first read slot, by entity then
+# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+# is the media type its read declares.
+def _slot_of(point):
+    action = (point.get("select") or {}).get("$action")
+    return "" if action is None else str(action)
+
+
+def _raw_binary(part):
+    return isinstance(part, dict) and "raw" == part.get("kind") and part.get("binary") is True
+
+
+def _slot_for(client):
+    entities = shared_config().get("entity") or {}
+    accessor = {}
+    for op in _candidates(client):
+        accessor[op["key"].split(".")[0]] = op["accessor"]
+    for name in sorted(entities):
+        if name not in accessor:
+            continue
+        ops = (entities[name] or {}).get("op") or {}
+
+        def points(opname):
+            return [pt for pt in ((ops.get(opname) or {}).get("points") or [])
+                    if isinstance(pt, dict)]
+
+        writes = [_slot_of(pt) for opname in ("update", "patch", "create")
+                  for pt in points(opname) if _raw_binary(pt.get("body"))]
+        reads = sorted([pt for pt in points("load") if _raw_binary(pt.get("response"))],
+                       key=_slot_of)
+        for read in reads:
+            if _slot_of(read) not in writes:
+                continue
+            params = {}
+            for part in read.get("parts") or []:
+                found = re.match(r"^\{(.+)\}$", str(part))
+                if found is not None:
+                    params[found.group(1)] = "p1"
+            return {"accessor": accessor[name], "slot": _slot_of(read),
+                    "media": str(read["response"].get("media")), "params": params}
+    return None
+
+
+# The text a case states as a string or as a repeat rule.
+def _case_text(body):
+    if isinstance(body, str):
+        return body
+    if isinstance(body, dict) and body.get("repeat") is not None:
+        return str(body["repeat"]) * int(body.get("times") or 0)
+    return ""
+
+
+def _sent_text(body):
+    if body is None:
+        return ""
+    if isinstance(body, str):
+        return body
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        return bytes(body).decode("utf-8")
+    read = getattr(body, "read", None)
+    if callable(read):
+        data = read()
+        return data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else str(data)
+    if hasattr(body, "__iter__"):
+        return b"".join(bytes(chunk) if not isinstance(chunk, str) else chunk.encode("utf-8")
+                        for chunk in body).decode("utf-8")
+    return str(body)
+
+
+def _bytes_fetcher(res, sent):
+    """A scripted transport for byte bodies, answering as the real fetcher does.
+
+    A raw success body is a reader over the case's bytes; anything else is
+    text with a JSON thunk. Every request is kept as it was sent.
+    """
+    state = {"n": -1}
+
+    def fetcher(ctx, fullurl, fetchdef):
+        state["n"] += 1
+        headers = {str(k).lower(): str(v) for k, v in (fetchdef.get("headers") or {}).items()}
+        sent.append({"headers": headers, "body": _sent_text(fetchdef.get("body"))})
+        spec = res[min(state["n"], len(res) - 1)] or {}
+        status = 200 if spec.get("status") is None else int(spec["status"])
+        answer = {str(k).lower(): str(v) for k, v in (spec.get("headers") or {}).items()}
+        text = _case_text(spec.get("body"))
+        point = getattr(ctx, "point", None) or {}
+        if status < 400 and "raw" == (point.get("response") or {}).get("kind"):
+            return {
+                "status": status,
+                "statusText": "OK",
+                "headers": answer,
+                "body": io.BytesIO(text.encode("utf-8")),
+            }, None
+        parsed = None
+        unreadable = False
+        if text.strip():
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                unreadable = True
+        return {
+            "status": status,
+            "statusText": "OK" if status < 400 else "ERR",
+            "headers": answer,
+            "json": (lambda: parsed),
+            "body": text,
+            "unreadable": unreadable,
+        }, None
+
+    return fetcher
+
+
+def _run_binary_case(kase, ref):
+    """A feature.binary case: one handle call on #SLOT1.
+
+    What it resolved to, what it refused with, what the handle records, and
+    what was sent.
+    """
+    label = kase.get("name")
+    sent = []
+    opts = dict(kase.get("options") or {})
+    opts["test"] = {"active": True}
+    opts["feature"] = kase.get("feature")
+    opts["utility"] = {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}
+    client = ProjectNameSDK(opts)
+
+    ent = getattr(client, ref["accessor"])()
+    ent.data_set(ref["params"])
+    ent.match_set(ref["params"])
+    named = 0 < len(inspect.signature(ent.binary).parameters)
+    handle = ent.binary(ref["slot"]) if named else ent.binary()
+    call = kase.get("slot") or {}
+
+    got = None
+    err = None
+    try:
+        if "put" == call.get("call"):
+            handle.put(_case_text(call.get("source")), call.get("opts"), call.get("ctrl"))
+        else:
+            got = handle.bytes(call.get("opts"), call.get("ctrl"))
+    except Exception as e:
+        err = e
+
+    out = kase.get("out") or {}
+    if out.get("err") is None:
+        assert err is None, "{}: failed unexpectedly: {!r}".format(label, err)
+    else:
+        assert err is not None, "{}: was expected to fail, and did not".format(label)
+        status = re.match(r"^status:(\d+)$", str(out["err"]))
+        if status is not None:
+            assert getattr(err, "status", None) == int(status.group(1)), \
+                "{}: wrong status: got {!r}".format(label, err)
+        else:
+            assert getattr(err, "code", None) == out["err"], \
+                "{}: wrong error code: got {!r}, want {!r}".format(label, err, out["err"])
+    if out.get("bytes") is not None:
+        text = bytes(got or b"").decode("utf-8")
+        assert text == _case_text(out["bytes"]), \
+            "{}: bytes: got {!r}, want {!r}".format(label, text, _case_text(out["bytes"]))
+    if out.get("info") is not None:
+        _subset(handle.info(), out["info"], "{}: info".format(label))
+    sent_want = out.get("sent")
+    if isinstance(sent_want, (int, float)) and not isinstance(sent_want, bool):
+        assert len(sent) == sent_want, \
+            "{}: requests sent: got {}, want {}".format(label, len(sent), sent_want)
+    elif sent_want is not None:
+        assert 0 < len(sent), "{}: nothing was sent".format(label)
+        _subset(sent[-1], sent_want, "{}: sent".format(label))
+
+
+def _run_binary(cases):
+    ref = _slot_for(_client({}))
+    if ref is None:
+        print("feature.binary: this SDK has no binary slot to drive")
+        pytest.skip("this SDK has no binary slot the corpus can drive")
+    ran = 0
+    failed = []
+    for raw in cases:
+        kase = _resolve(raw, {"#SLOT1": ref["slot"], "#MEDIA": ref["media"]})
+        label = kase.get("name")
+        ran += 1
+        try:
+            _run_binary_case(kase, ref)
+        except Exception as err:
+            msg = str(err)
+            failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
+    print("feature.binary: ran {} of {} case(s) against slot {}".format(
+        ran, len(cases), json.dumps(ref["slot"])))
+    assert ran > 0, "every feature.binary case was skipped"
+    assert not failed, "feature.binary: {} case(s) failed:\n  {}".format(
+        len(failed), "\n  ".join(failed))
+
+
 class TestFeatureCorpus:
 
     def test_corpus_carries_a_feature_section(self):
@@ -550,6 +773,10 @@ class TestFeatureCorpus:
             print("feature.{}: inert (this SDK does not generate the feature)".format(name))
             pytest.skip("this SDK was generated without the {} feature".format(name))
 
+        if "binary" == name:
+            _run_binary(cases)
+            return
+
         ops = _usable_ops(2)
         by_key = {o["key"]: o for o in ops}
         pair = _usable_pair()
@@ -569,6 +796,7 @@ class TestFeatureCorpus:
         ran = 0
         failed = []
         have = {}
+        probe = _client({})
         for raw in cases:
             need = _tokens_used(raw)
             if need > len(ops):
@@ -583,7 +811,8 @@ class TestFeatureCorpus:
                 continue
             lacking = next((tok for tok, found in (
                 ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
-                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt))
+                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt),
+                ("#HMAC", _signing_scheme(probe, raw.get("format"))))
                 if found is None and re.search(tok + r"\b", json.dumps(raw))), None)
             if lacking is not None:
                 print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), lacking))
@@ -608,6 +837,9 @@ class TestFeatureCorpus:
                 tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1]
             if alt is not None:
                 tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1]
+            signing = _signing_scheme(probe, raw.get("format"))
+            if signing is not None:
+                tokens["#HMAC"] = signing["name"]
             kase = _resolve(raw, tokens)
             label = kase.get("name")
             ran += 1
@@ -620,24 +852,25 @@ class TestFeatureCorpus:
 
                 sent = []
                 at = []
+                got = []
                 sunk = []
-                client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at)
+                client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at, got)
 
                 # A case-level ctrl is one control object every step shares.
                 shared = kase.get("ctrl")
                 for step in (kase.get("op") or []):
-                    op = by_key.get(step["op"])
-                    assert op is not None, "{}: no operation {}".format(label, step["op"])
+                    op = DIRECT if step.get("direct") is not None else by_key.get(step.get("op"))
+                    assert op is not None, "{}: no operation {}".format(label, step.get("op"))
                     ctrl = step.get("ctrl") or (shared if shared is not None else {})
                     wanterr = step.get("err")
 
                     for err in _calls(client, op, step, ctrl):
                         if err is None:
                             assert wanterr is None, \
-                                "{}: {} was expected to fail, and did not".format(label, step["op"])
+                                "{}: {} was expected to fail, and did not".format(label, op["key"])
                             continue
                         assert wanterr is not None, \
-                            "{}: {} failed unexpectedly: {}".format(label, step["op"], err)
+                            "{}: {} failed unexpectedly: {}".format(label, op["key"], err)
                         if isinstance(wanterr, str):
                             # The CODE, not the message: makeError prefixes and
                             # humanises the text, so matching it would pass on any
@@ -655,7 +888,7 @@ class TestFeatureCorpus:
                             label, most, pace["ms"], pace["max"])
 
                 if kase.get("sent") is not None:
-                    _check_sent(sent, kase["sent"], label)
+                    _check_sent(sent, got, kase["sent"], label)
                 if kase.get("sink") is not None:
                     _subset(sunk, kase["sink"], "{}: sink".format(label))
                 _subset(_record(client, name), kase.get("out"), "{}: _{}".format(label, name))

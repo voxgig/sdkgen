@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_bool, get_str, getp, setp};
-use crate::utility::binary::{bytes_body, lift_sources, Lifted};
+use crate::utility::binary::{bytes_body, lift_sources, BodyPlan, Lifted, PlanPart};
 use crate::utility::media::{is_raw_request, RAW_BODY};
 use crate::utility::voxgigstruct::Value;
 
@@ -33,13 +33,20 @@ pub fn prepare_body_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     Ok(Value::Noval)
 }
 
-// A source is sent as its bytes; the data's own `$body` as it was.
+// A source is sent as its bytes, or streamed when a plugin's; the data's own
+// `$body` as it was.
 fn raw_body(ctx: &Rc<Context>) -> Value {
-    let sources = ctx.sources.borrow();
+    let sources = ctx.sources.borrow().clone();
     let lifted = sources.iter().flatten().filter(|(name, _)| RAW_BODY == name);
     let mut out = Value::Noval;
     for (_, value) in lifted {
         match value {
+            Lifted::Source(src) if src.streams() => {
+                let plan = BodyPlan::new(vec![PlanPart::Source(src.clone())], src.ty.clone());
+                let desc = plan.to_value();
+                *ctx.plan.borrow_mut() = Some(Rc::new(plan));
+                return desc;
+            }
             Lifted::Source(src) => return bytes_body(&src.data),
             Lifted::Data(v) => out = v.clone(),
         }
@@ -76,6 +83,9 @@ fn encode_body(ctx: &Rc<Context>, kind: &str, data: &Value) -> Result<Value, Pro
         }
     }
 
+    if let Some(plan) = encoded.plan {
+        *ctx.plan.borrow_mut() = Some(Rc::new(plan));
+    }
     Ok(encoded.body)
 }
 

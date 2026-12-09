@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -19,6 +20,7 @@ import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +85,17 @@ public class CodecTest {
     return PROBE.getRootCtx().config;
   }
 
+  // An upload session entity: its raw append is its driver's, not a slot.
+  private static boolean isSession(Method accessor) {
+    try {
+      return accessor.invoke(PROBE, new Object[] {null})
+          instanceof JAVAPACKAGE.core.BinaryDelegate.SessionEntity;
+    }
+    catch (ReflectiveOperationException | RuntimeException e) {
+      return false;
+    }
+  }
+
   // Entity name to the client method that builds one.
   private static Map<String, Method> accessors() {
     Map<String, Method> out = new TreeMap<>();
@@ -105,6 +118,8 @@ public class CodecTest {
     return out;
   }
 
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
   private static Map<String, Object> params(Map<String, Object> point) {
     Map<String, Object> out = new LinkedHashMap<>();
     Object parts = point.get("parts");
@@ -116,7 +131,54 @@ public class CodecTest {
         }
       }
     }
+    Object select = point.get("select");
+    Object exist = select instanceof Map ? ((Map<String, Object>) select).get("exist") : null;
+    for (Object key : exist instanceof List ? (List<Object>) exist : List.of()) {
+      out.putIfAbsent(String.valueOf(key), "p1");
+    }
     return out;
+  }
+
+  private static boolean rawBinary(Object part) {
+    return part instanceof Map && "raw".equals(((Map<String, Object>) part).get("kind"))
+        && Boolean.TRUE.equals(((Map<String, Object>) part).get("binary"));
+  }
+
+  // An entity's slots as the generator defines them, each to the ops that read
+  // and write it: a raw binary load reads one, a raw binary create, update or
+  // patch writes one, and an unnamed write is a slot only beside an unnamed read.
+  private static Map<String, List<String>> slots(Map<String, Object> ops) {
+    Map<String, List<String>> out = new TreeMap<>();
+    Object loads = ops.get("load") instanceof Map
+        ? ((Map<String, Object>) ops.get("load")).get("points") : null;
+    for (Object p : loads instanceof List ? (List<Object>) loads : List.of()) {
+      if (rawBinary(((Map<String, Object>) p).get("response"))) {
+        String name = action((Map<String, Object>) p) == null ? "" : action((Map<String, Object>) p);
+        out.computeIfAbsent(name, (k) -> new ArrayList<>(List.of("", ""))).set(0, "load");
+      }
+    }
+    for (String opname : List.of("update", "patch", "create")) {
+      Object pts = ops.get(opname) instanceof Map
+          ? ((Map<String, Object>) ops.get(opname)).get("points") : null;
+      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+        String name = action((Map<String, Object>) p) == null ? "" : action((Map<String, Object>) p);
+        if (!rawBinary(((Map<String, Object>) p).get("body"))
+            || ("".equals(name) && !out.containsKey(""))) {
+          continue;
+        }
+        List<String> slot = out.computeIfAbsent(name, (k) -> new ArrayList<>(List.of("", "")));
+        if ("".equals(slot.get(1))) {
+          slot.set(1, opname);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static boolean writesSlot(Map<String, Object> ops, String opname,
+      Map<String, Object> point) {
+    List<String> slot = slots(ops).get(action(point) == null ? "" : action(point));
+    return slot != null && opname.equals(slot.get(1)) && rawBinary(point.get("body"));
   }
 
   private static String action(Map<String, Object> point) {
@@ -325,29 +387,92 @@ public class CodecTest {
           }
 
           if ("raw".equals(rbkind) && WRITES.contains(opname)) {
-            boolean bin = Boolean.TRUE.equals(rb.get("binary"));
-            out.add(new Case(label + " sends a raw " + (bin ? "binary" : "text") + " body",
+            out.add(new Case(label + " refuses a bare stream past maxBuffer, read no further",
                 (client) -> {
-                  answer(200, "application/json", json());
-                  SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
+                  Map<String, Object> opts = new LinkedHashMap<>();
+                  opts.put("base", base);
+                  opts.put("auth", null);
+                  opts.put("maxBuffer", 1024);
+                  ProjectNameSDK small = new ProjectNameSDK(opts);
+                  int[] pulled = {0};
+                  InputStream stream = new InputStream() {
+                    public int read() {
+                      return -1;
+                    }
+
+                    public int read(byte[] buf, int off, int len) {
+                      if (64 <= pulled[0]) {
+                        return -1;
+                      }
+                      pulled[0]++;
+                      int n = Math.min(512, len);
+                      java.util.Arrays.fill(buf, off, off + n, (byte) 0);
+                      return n;
+                    }
+                  };
+                  SdkEntity ent = (SdkEntity) accessor.invoke(small, new Object[] {null});
                   ent.data(params(point));
                   ent.match(params(point));
-                  if (bin) {
-                    Object h = handle(ent, action(point));
-                    Object got = call(h, "put", new Class<?>[] {Object.class},
-                        client.binary.bytes(content(label), null, (String) rb.get("media")));
-                    assertSame(ent, got);
-                    assertArrayEquals(content(label), arrived().body());
-                  }
-                  else {
-                    Map<String, Object> data = select(point);
-                    data.put("$body", "text \"" + label + "\"\n");
+                  Map<String, Object> data = new LinkedHashMap<>(params(point));
+                  data.putAll(select(point));
+                  data.put("$body", stream);
+                  SdkError refused = null;
+                  try {
                     call(ent, opname, new Class<?>[] {Map.class, Map.class}, data, null);
-                    assertEquals("text \"" + label + "\"\n",
-                        new String(arrived().body(), StandardCharsets.UTF_8));
                   }
-                  assertEquals(rb.get("media"), arrived().type());
+                  catch (SdkError err) {
+                    refused = err;
+                  }
+                  assertNotNull(refused, "a bare stream past maxBuffer was sent");
+                  assertEquals("binary_too_large", refused.code);
+                  assertTrue(refused.getMessage().contains("client.binary.stream("),
+                      refused.getMessage());
+                  assertTrue(pulled[0] <= 4, "the stream was read on to chunk " + pulled[0]);
+                  synchronized (arrivals) {
+                    assertTrue(arrivals.isEmpty(), "the body was sent");
+                  }
+                  answer(200, "application/json", json());
+                  data.put("$body", new java.io.ByteArrayInputStream(new byte[1024]));
+                  call(ent, opname, new Class<?>[] {Map.class, Map.class}, data, null);
+                  assertEquals(1024, arrived().body().length);
                 }));
+            boolean bin = Boolean.TRUE.equals(rb.get("binary"));
+            boolean slot = writesSlot(ops, opname, point);
+            // An upload session's append is its driver's, not a slot.
+            if (!isSession(accessor)) {
+                out.add(new Case(label + " sends a raw " + (bin ? "binary" : "text") + " body",
+                  (client) -> {
+                    answer(200, "application/json", json());
+                    SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
+                    ent.data(params(point));
+                    ent.match(params(point));
+                    if (slot) {
+                      Object h = handle(ent, action(point));
+                      Object got = call(h, "put", new Class<?>[] {Object.class},
+                          client.binary.bytes(content(label), null, (String) rb.get("media")));
+                      assertSame(ent, got);
+                      assertArrayEquals(content(label), arrived().body());
+                    }
+                    else if (bin) {
+                      Map<String, Object> data = new LinkedHashMap<>(params(point));
+                      data.putAll(select(point));
+                      data.put("$body", client.binary.bytes(content(label), null,
+                          (String) rb.get("media")));
+                      assertSame(ent, call(ent, opname, new Class<?>[] {Map.class, Map.class},
+                          data, null));
+                      assertArrayEquals(content(label), arrived().body());
+                    }
+                    else {
+                      Map<String, Object> data = new LinkedHashMap<>(params(point));
+                      data.putAll(select(point));
+                      data.put("$body", "text \"" + label + "\"\n");
+                      call(ent, opname, new Class<?>[] {Map.class, Map.class}, data, null);
+                      assertEquals("text \"" + label + "\"\n",
+                          new String(arrived().body(), StandardCharsets.UTF_8));
+                    }
+                    assertEquals(rb.get("media"), arrived().type());
+                  }));
+            }
           }
 
           if ("raw".equals(rs.get("kind")) && "load".equals(opname)) {
@@ -392,6 +517,199 @@ public class CodecTest {
         }
       }
     }
+    out.addAll(storeCases(acc));
+    return out;
+  }
+
+  private static ProjectNameSDK offline(Map<String, Object> entity, Map<String, Object> binary) {
+    Map<String, Object> testopts = new LinkedHashMap<>();
+    testopts.put("entity", entity);
+    if (binary != null) {
+      testopts.put("binary", binary);
+    }
+    return ProjectNameSDK.testSDK(testopts, null);
+  }
+
+  private static Map<String, Object> nest(Object... pairs) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (int i = 0; i < pairs.length; i += 2) {
+      out.put((String) pairs[i], pairs[i + 1]);
+    }
+    return out;
+  }
+
+  private static Object store(ProjectNameSDK client) throws Exception {
+    for (Object f : client.features) {
+      if ("test".equals(((JAVAPACKAGE.core.Feature) f).getName())) {
+        return call(f, "slots", new Class<?>[] {});
+      }
+    }
+    return null;
+  }
+
+  // The test feature's byte store, offline: a slot never written, a seeded
+  // one, a round trip outside the record, and a multipart field's slot.
+  private static List<Case> storeCases(Map<String, Method> acc) {
+    List<Case> out = new ArrayList<>();
+    Map<String, Object> entities = (Map<String, Object>) config().get("entity");
+    for (Map.Entry<String, Method> ae : acc.entrySet()) {
+      String ename = ae.getKey();
+      Method accessor = ae.getValue();
+      Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities.get(ename))
+          .getOrDefault("op", Map.of());
+      Map<String, Map<String, Object>> reads = new TreeMap<>();
+      Object loads = ((Map<String, Object>) ops.getOrDefault("load", Map.of())).get("points");
+      for (Object p : loads instanceof List ? (List<Object>) loads : List.of()) {
+        Map<String, Object> point = (Map<String, Object>) p;
+        Object rs = point.get("response");
+        if (rs instanceof Map && "raw".equals(((Map<String, Object>) rs).get("kind"))
+            && Boolean.TRUE.equals(((Map<String, Object>) rs).get("binary"))) {
+          reads.put(action(point) == null ? "" : action(point), point);
+        }
+      }
+
+      if (!reads.isEmpty()) {
+        out.add(new Case(ename + ": data() refuses a binary source, and keeps the record it had",
+            (client) -> {
+              SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
+              ent.data(nest("title", "kept"));
+              SdkError refused = null;
+              try {
+                ent.data(nest("title", "lost", "meta", nest("file", client.binary.bytes("x"))));
+              }
+              catch (SdkError err) {
+                refused = err;
+              }
+              assertNotNull(refused, "data() took a source");
+              assertEquals("binary_source_refused", refused.code);
+              assertTrue(refused.getMessage().contains("meta.file"), refused.getMessage());
+              assertEquals(nest("title", "kept"), ent.data());
+            }));
+      }
+
+      for (Map.Entry<String, Map<String, Object>> re : reads.entrySet()) {
+        String slot = re.getKey();
+        Map<String, Object> point = re.getValue();
+        out.add(new Case(ename + ": slot \"" + slot + "\" never written answers 404, and a "
+            + "seeded one its bytes", (client) -> {
+              SdkEntity ent = (SdkEntity) accessor.invoke(
+                  offline(nest(ename, nest("p1", params(point))), null), new Object[] {null});
+              ent.data(params(point));
+              ent.match(params(point));
+              SdkError missing = null;
+              try {
+                handle(ent, "".equals(slot) ? null : slot);
+                call(handle(ent, "".equals(slot) ? null : slot), "bytes", new Class<?>[] {});
+              }
+              catch (SdkError err) {
+                missing = err;
+              }
+              assertNotNull(missing, "a slot never written answered");
+              assertEquals(404, missing.status);
+
+              Map<String, Object> rs = (Map<String, Object>) point.get("response");
+              SdkEntity seeded = (SdkEntity) accessor.invoke(offline(
+                  nest(ename, nest("p1", params(point))),
+                  nest(ename, nest("p1", nest("".equals(slot) ? "$body" : slot,
+                      nest("data", "seed\u0000" + slot, "type", rs.get("media")))))),
+                  new Object[] {null});
+              seeded.data(params(point));
+              seeded.match(params(point));
+              assertArrayEquals(("seed\u0000" + slot).getBytes(StandardCharsets.UTF_8),
+                  (byte[]) call(handle(seeded, "".equals(slot) ? null : slot), "bytes",
+                      new Class<?>[] {}));
+            }));
+      }
+
+      for (String opname : WRITES) {
+        Object pts = ((Map<String, Object>) ops.getOrDefault(opname, Map.of())).get("points");
+        for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+          Map<String, Object> point = (Map<String, Object>) p;
+          Map<String, Object> rb = point.get("body") instanceof Map
+              ? (Map<String, Object>) point.get("body") : Map.of();
+          String slot = action(point) == null ? "" : action(point);
+          if ("raw".equals(rb.get("kind")) && Boolean.TRUE.equals(rb.get("binary"))
+              && reads.containsKey(slot)) {
+            out.add(new Case(ename + "." + opname + ": slot \"" + slot
+                + "\" round-trips offline, outside the record", (client) -> {
+                  ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);
+                  SdkEntity ent = (SdkEntity) accessor.invoke(sdk, new Object[] {null});
+                  ent.data(params(point));
+                  ent.match(params(point));
+                  byte[] bytes = content("offline " + slot);
+                  Object h = handle(ent, "".equals(slot) ? null : slot);
+                  assertSame(ent, call(h, "put", new Class<?>[] {Object.class},
+                      sdk.binary.bytes(bytes, null, (String) rb.get("media"))));
+                  assertArrayEquals(bytes, (byte[]) call(h, "bytes", new Class<?>[] {}));
+                  assertFalse(String.valueOf(ent.data()).contains("offline"),
+                      "the bytes reached the record");
+                  Map<String, Object> desc = (Map<String, Object>) ((Map<String, Object>)
+                      ((Map<String, Object>) store(sdk)).get(ename)).get("p1");
+                  Map<String, Object> one = (Map<String, Object>) desc.get(slot);
+                  assertEquals(List.of("etag", "size", "type"), new ArrayList<>(new TreeMap<>(one)
+                      .keySet()));
+                  assertEquals(bytes.length, ((Number) one.get("size")).intValue());
+                }));
+          }
+          // A raw binary body that is no slot is the operation's own: in test
+          // mode the operation answers its record, and no bytes are kept.
+          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !isSession(accessor)) {
+            out.add(new Case(ename + "." + opname
+                + ": a plain raw binary body answers a record offline", (client) -> {
+                  ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);
+                  SdkEntity ent = (SdkEntity) accessor.invoke(sdk, new Object[] {null});
+                  if (!"create".equals(opname)) {
+                    ent.data(params(point));
+                    ent.match(params(point));
+                  }
+                  Map<String, Object> data = new LinkedHashMap<>(params(point));
+                  data.putAll(select(point));
+                  data.put("$body", sdk.binary.bytes(content("plain " + opname), null,
+                      (String) rb.get("media")));
+                  assertSame(ent, call(ent, opname, new Class<?>[] {Map.class, Map.class}, data,
+                      null));
+                  Map<String, Object> record = (Map<String, Object>) ent.data();
+                  assertNotNull(record, "no record was answered");
+                  assertNotNull(record.get("id"), "the record has no id: " + record);
+                  assertFalse(String.valueOf(record).contains("plain "), "the bytes reached the record");
+                  Object kept = ((Map<String, Object>) store(sdk)).get(ename);
+                  assertTrue(kept == null || ((Map<String, Object>) kept).isEmpty(),
+                      "bytes were kept: " + kept);
+                }));
+          }
+          if ("multipart".equals(rb.get("kind")) && "create".equals(opname)) {
+            Object fields = rb.get("fields");
+            for (Object f : fields instanceof List ? (List<Object>) fields : List.of()) {
+              Map<String, Object> field = (Map<String, Object>) f;
+              String name = String.valueOf(field.get("name"));
+              if (!Boolean.TRUE.equals(field.get("binary")) || !reads.containsKey(name)) {
+                continue;
+              }
+              out.add(new Case(ename + ".create: multipart field \"" + name
+                  + "\" fills its slot offline", (client) -> {
+                    ProjectNameSDK sdk = offline(nest(ename, new LinkedHashMap<>()), null);
+                    byte[] bytes = content("part " + name);
+                    SdkEntity ent = (SdkEntity) accessor.invoke(sdk, new Object[] {null});
+                    Map<String, Object> data = new LinkedHashMap<>(params(point));
+                    data.putAll(select(point));
+                    data.put(name, sdk.binary.bytes(bytes, null, (String) field.get("media")));
+                    ent.create(data, null);
+                    assertFalse(String.valueOf(ent.data()).contains("part "),
+                        "the bytes reached the record");
+                    Map<String, Object> made = (Map<String, Object>) ent.data();
+                    Map<String, Object> match = new LinkedHashMap<>();
+                    for (String key : params(reads.get(name)).keySet()) {
+                      match.put(key, made.containsKey(key) ? made.get(key) : made.get("id"));
+                    }
+                    ent.match(match);
+                    assertArrayEquals(bytes, (byte[]) call(handle(ent, name), "bytes",
+                        new Class<?>[] {}));
+                  }));
+            }
+          }
+        }
+      }
+    }
     return out;
   }
 
@@ -419,9 +737,225 @@ public class CodecTest {
   @AfterAll
   public static void report() {
     System.out.println("codec: ran " + ran + " case(s), " + failed + " failed");
-    if (server != null) {
-      server.stop(0);
+    if (originsRan) {
+      List<String> lack = new ArrayList<>();
+      if (!originRead) {
+        lack.add("no read slot to follow");
+      }
+      if (!originWrite) {
+        lack.add("no write slot to refuse");
+      }
+      if (!lack.isEmpty()) {
+        System.out.println("binary: origins has " + String.join(" and ", lack));
+      }
+      System.out.println("binary: origins refused " + refusedHops + " redirect(s), followed "
+          + followedHops + ", leaked " + leaked + " credential(s)");
     }
+    else {
+      System.out.println("binary: origins skipped, this SDK declares no binary slot");
+      System.out.println("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)");
+    }
+    for (HttpServer one : new HttpServer[] {server, api, other}) {
+      if (one != null) {
+        one.stop(0);
+      }
+    }
+  }
+
+  // A slot's transfer and other origins, through the client's own handle: the
+  // API redirects, a second origin records what reaches it. A download follows
+  // bare of every credential, an upload is refused, and the Location's query
+  // never reaches a diagnostic.
+
+  private static final String SECRET = "ORIGIN-SECRET-w2e3r4t5";
+
+  private static final String CAPABILITY = "CAPSIG-q1w2e3r4t5";
+
+  private record Hop(String where, String method, String url, Map<String, List<String>> headers) {}
+
+  private static final List<Hop> hops = new ArrayList<>();
+
+  private static HttpServer api;
+
+  private static HttpServer other;
+
+  private static boolean originsRan;
+
+  private static boolean originRead;
+
+  private static boolean originWrite;
+
+  private static int refusedHops;
+
+  private static int followedHops;
+
+  private static int leaked;
+
+  private static HttpServer origin(String where) throws Exception {
+    HttpServer one = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    one.createContext("/", (exchange) -> {
+      exchange.getRequestBody().readAllBytes();
+      String method = exchange.getRequestMethod();
+      synchronized (hops) {
+        hops.add(new Hop(where, method, String.valueOf(exchange.getRequestURI()),
+            new TreeMap<>(exchange.getRequestHeaders())));
+      }
+      if ("other".equals(where)) {
+        String want = exchange.getRequestHeaders().getFirst("x-want");
+        byte[] body = ("GET".equals(method) ? "FAR-BYTES" : "{}")
+            .getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("content-type",
+            want == null ? "application/octet-stream" : want);
+        exchange.sendResponseHeaders(200, body.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+          os.write(body);
+        }
+        return;
+      }
+      exchange.getResponseHeaders().set("location", "http://localhost:"
+          + other.getAddress().getPort() + "/far?sig=" + CAPABILITY);
+      exchange.sendResponseHeaders("GET".equals(method) ? 302 : 307, -1);
+      exchange.close();
+    });
+    one.start();
+    return one;
+  }
+
+  private static List<String> wheres() {
+    synchronized (hops) {
+      return hops.stream().map(Hop::where).toList();
+    }
+  }
+
+  // The credential where a listener may see it: where this API's own auth
+  // puts it (a header, a Basic pair, a cookie, the query), or in the header
+  // these cases set, which is all an API declaring no auth carries.
+  private static boolean carries(Hop h) {
+    if (String.valueOf(h.headers()).contains(SECRET) || h.url().contains(SECRET)) {
+      return true;
+    }
+    for (Map.Entry<String, List<String>> e : h.headers().entrySet()) {
+      if (!"authorization".equalsIgnoreCase(e.getKey())) {
+        continue;
+      }
+      for (String v : e.getValue()) {
+        Matcher m = Pattern.compile("(?i)^basic\\s+(\\S+)").matcher(v);
+        if (m.find() && new String(Base64.getDecoder().decode(m.group(1)),
+            StandardCharsets.UTF_8).contains(SECRET)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static void bare() {
+    synchronized (hops) {
+      assertTrue(hops.stream().anyMatch((h) -> "api".equals(h.where()) && carries(h)),
+          "the API itself was not sent the credential");
+      for (Hop h : hops) {
+        if ("other".equals(h.where()) && carries(h)) {
+          leaked++;
+        }
+      }
+    }
+    assertEquals(0, leaked, "a credential reached another origin");
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> origins() throws Exception {
+    if (api == null) {
+      api = origin("api");
+      other = origin("other");
+    }
+    String apibase = "http://127.0.0.1:" + api.getAddress().getPort();
+    Map<String, Object> entities = (Map<String, Object>) config().get("entity");
+    List<DynamicTest> out = new ArrayList<>();
+    for (Map.Entry<String, Method> ae : accessors().entrySet()) {
+      Method accessor = ae.getValue();
+      if (isSession(accessor)) {
+        continue;
+      }
+      Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
+          .get(ae.getKey())).getOrDefault("op", Map.of());
+      for (String opname : List.of("load", "update", "patch", "create")) {
+        Object pts = ((Map<String, Object>) ops.getOrDefault(opname, Map.of())).get("points");
+        for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+          Map<String, Object> point = (Map<String, Object>) p;
+          Map<String, Object> rs = point.get("response") instanceof Map
+              ? (Map<String, Object>) point.get("response") : Map.of();
+          Map<String, Object> rb = point.get("body") instanceof Map
+              ? (Map<String, Object>) point.get("body") : Map.of();
+          boolean read = "load".equals(opname) && "raw".equals(rs.get("kind"))
+              && Boolean.TRUE.equals(rs.get("binary"));
+          boolean write = !"load".equals(opname) && writesSlot(ops, opname, point);
+          if (!read && !write) {
+            continue;
+          }
+          originRead |= read;
+          originWrite |= write;
+          String slot = action(point);
+          out.add(DynamicTest.dynamicTest(ae.getKey() + " slot \"" + (slot == null ? "" : slot)
+              + "\": " + (read ? "a download follows to another origin, bare"
+              : "an upload never follows to another origin"), () -> {
+                synchronized (hops) {
+                  hops.clear();
+                }
+                Map<String, Object> headers = new LinkedHashMap<>();
+                headers.put("authorization", "Bearer " + SECRET);
+                headers.put("x-want", read ? rs.get("media") : "application/json");
+                Map<String, Object> opts = new LinkedHashMap<>();
+                opts.put("base", apibase);
+                opts.put("apikey", SECRET);
+                opts.put("secret", SECRET);
+                opts.put("clean", Map.of("values", SECRET));
+                opts.put("headers", headers);
+                ProjectNameSDK client = new ProjectNameSDK(opts);
+                SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
+                ent.data(params(point));
+                ent.match(params(point));
+                Object h = handle(ent, slot);
+                Map<String, Object> explain = new LinkedHashMap<>();
+                Map<String, Object> ctrl = new LinkedHashMap<>();
+                ctrl.put("explain", explain);
+                if (read) {
+                  byte[] got = (byte[]) call(h, "bytes", new Class<?>[] {Map.class, Map.class},
+                      null, ctrl);
+                  assertEquals("FAR-BYTES", new String(got, StandardCharsets.UTF_8));
+                  assertEquals(List.of("api", "other"), wheres());
+                  Object masked = client.getUtility().clean.apply(client.getRootCtx(),
+                      "at " + CAPABILITY);
+                  assertFalse(String.valueOf(masked).contains(CAPABILITY),
+                      "the Location's query was not registered as a secret");
+                  bare();
+                  followedHops++;
+                }
+                else {
+                  SdkError refused = null;
+                  try {
+                    call(h, "put", new Class<?>[] {Object.class, Map.class, Map.class},
+                        client.binary.bytes("UP", null, (String) rb.get("media")), null, ctrl);
+                  }
+                  catch (SdkError err) {
+                    refused = err;
+                  }
+                  assertNotNull(refused, "the upload followed the redirect");
+                  assertEquals("binary_redirect_refused", refused.code);
+                  assertEquals(List.of("api"), wheres());
+                  assertNotNull(explain.get("fetchdef"), "the explain record has no fetchdef");
+                  assertNotNull(explain.get("err"), "the explain record has no err");
+                  assertFalse((refused.getMessage() + refused + explain).contains(CAPABILITY),
+                      "the Location reached a diagnostic");
+                  refusedHops++;
+                }
+              }));
+        }
+      }
+    }
+    // An SDK that declares no binary slot has no transfer to redirect.
+    org.junit.jupiter.api.Assumptions.assumeFalse(out.isEmpty(), "this SDK declares no binary slot");
+    originsRan = true;
+    return out.stream();
   }
 
   @Test
@@ -515,7 +1049,12 @@ public class CodecTest {
     for (String what : List.of("save", "stream", "open")) {
       Exception err = null;
       try {
-        call(h, what, new Class<?>[] {Object[].class}, (Object) new Object[0]);
+        if ("save".equals(what)) {
+          call(h, what, new Class<?>[] {Object.class}, "x");
+        }
+        else {
+          call(h, what, new Class<?>[] {});
+        }
       }
       catch (Exception e) {
         err = e;
@@ -571,5 +1110,137 @@ public class CodecTest {
         throw err;
       }
     }));
+  }
+
+  // The core read, without the binary feature, holds a file to the feature's
+  // rules: the bytes as stored, a declared type, the whole declared length.
+  private static Object coreHandle(List<Map<String, Object>> sent, int status,
+      Map<String, Object> headers, Object body) throws Exception {
+    Map<String, Object> read = null;
+    String accessor = null;
+    Map<String, Object> entities = (Map<String, Object>) config().get("entity");
+    for (Map.Entry<String, Method> ae : accessors().entrySet()) {
+      if (isSession(ae.getValue())) {
+        continue;
+      }
+      Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
+          .get(ae.getKey())).getOrDefault("op", Map.of());
+      Object pts = ((Map<String, Object>) ops.getOrDefault("load", Map.of())).get("points");
+      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+        Map<String, Object> point = (Map<String, Object>) p;
+        Object rs = point.get("response");
+        if (read == null && rs instanceof Map && "raw".equals(((Map<String, Object>) rs).get("kind"))
+            && Boolean.TRUE.equals(((Map<String, Object>) rs).get("binary"))) {
+          read = point;
+          accessor = ae.getKey();
+        }
+      }
+    }
+    Assumptions.assumeTrue(read != null, "this SDK has no binary read");
+    java.util.function.BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+      sent.add((Map<String, Object>) def.get("headers"));
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("status", status);
+      res.put("statusText", "OK");
+      res.put("headers", headers);
+      res.put("body", body);
+      return res;
+    };
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", "http://api.test");
+    opts.put("auth", null);
+    opts.put("system", new LinkedHashMap<>(Map.of("fetch", fetch)));
+    ProjectNameSDK client = new ProjectNameSDK(opts);
+    SdkEntity ent = (SdkEntity) accessors().get(accessor).invoke(client, new Object[] {null});
+    ent.data(params(read));
+    ent.match(params(read));
+    return handle(ent, action(read));
+  }
+
+  private static Map<String, Object> mediaHeaders(Object... pairs) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (int i = 0; i < pairs.length; i += 2) {
+      out.put((String) pairs[i], pairs[i + 1]);
+    }
+    return out;
+  }
+
+  private static SdkError coreRefusal(Object handle) throws Exception {
+    try {
+      call(handle, "bytes", new Class<?>[] {});
+    }
+    catch (SdkError err) {
+      return err;
+    }
+    throw new AssertionError("expected a refusal");
+  }
+
+  @Test
+  public void coreReadRefusesACodedAnswerAnotherTypeAndAShortBody() throws Exception {
+    byte[] file = ("CORE-" + "c".repeat(95)).getBytes(StandardCharsets.UTF_8);
+    String media = null;
+    List<Map<String, Object>> probe = new ArrayList<>();
+    Object first = coreHandle(probe, 200, Map.of(), file);
+    Map<String, Object> entities = (Map<String, Object>) config().get("entity");
+    for (Object e : entities.values()) {
+      Object loads = ((Map<String, Object>) ((Map<String, Object>) e).getOrDefault("op", Map.of()))
+          .getOrDefault("load", Map.of());
+      Object pts = ((Map<String, Object>) loads).get("points");
+      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+        Object rs = ((Map<String, Object>) p).get("response");
+        if (media == null && rs instanceof Map && Boolean.TRUE.equals(
+            ((Map<String, Object>) rs).get("binary"))) {
+          media = String.valueOf(((Map<String, Object>) rs).get("media"));
+        }
+      }
+    }
+    assertNotNull(first);
+    String type = media;
+    String length = String.valueOf(file.length);
+
+    List<Map<String, Object>> sent = new ArrayList<>();
+    Object whole = coreHandle(sent, 200, mediaHeaders("content-type", type, "content-length",
+        length, "content-encoding", "identity, IDENTITY"), new java.io.ByteArrayInputStream(file));
+    assertArrayEquals(file, (byte[]) call(whole, "bytes", new Class<?>[] {}));
+    List<Object> asked = new ArrayList<>();
+    sent.get(0).forEach((k, v) -> {
+      if ("accept-encoding".equalsIgnoreCase(k)) {
+        asked.add(v);
+      }
+    });
+    assertEquals(List.of("identity"), asked);
+
+    SdkError coded = coreRefusal(coreHandle(new ArrayList<>(), 200, mediaHeaders("content-type",
+        type, "content-length", length, "content-encoding", "gzip"),
+        new java.io.ByteArrayInputStream(file)));
+    assertEquals("binary_type_unexpected", coded.code, coded.getMessage());
+    assertTrue(coded.getMessage().contains("content-encoding gzip"), coded.getMessage());
+
+    SdkError other = coreRefusal(coreHandle(new ArrayList<>(), 200,
+        mediaHeaders("content-type", "text/html"), new java.io.ByteArrayInputStream(
+            "<b>x".getBytes(StandardCharsets.UTF_8))));
+    assertEquals("binary_type_unexpected", other.code, other.getMessage());
+
+    SdkError shortOf = coreRefusal(coreHandle(new ArrayList<>(), 200, mediaHeaders("content-type",
+        type, "content-length", "200"), new java.io.ByteArrayInputStream(file)));
+    assertEquals("binary_truncated", shortOf.code, shortOf.getMessage());
+    assertTrue(shortOf.getMessage().contains("100 of the 200 bytes"), shortOf.getMessage());
+
+    InputStream broken = new InputStream() {
+      private int sent = 0;
+
+      @Override
+      public int read() throws java.io.IOException {
+        if (40 <= this.sent) {
+          throw new java.io.IOException("socket hang up");
+        }
+        this.sent++;
+        return 'c';
+      }
+    };
+    SdkError failed = coreRefusal(coreHandle(new ArrayList<>(), 200,
+        mediaHeaders("content-type", type), broken));
+    assertEquals("binary_truncated", failed.code, failed.getMessage());
+    assertFalse(failed.getMessage().contains("socket hang up"), failed.getMessage());
   }
 }

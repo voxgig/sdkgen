@@ -58,6 +58,7 @@ import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
 import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
 import type { OptionDoc } from './cmp/ReadmeRefOptions'
+import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
 import { featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
@@ -66,18 +67,18 @@ import { registerComponent } from './cmp/Registered'
 import { resolvedFor, liveHint, pointFacts, boundedFacts, hasLiveScenarios } from './helpers/resolved'
 import { definitionPlan } from './helpers/definitionPlan'
 import { RAW_BODY, bodyNote, opRawBody, opRequestBody } from './helpers/media'
-import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecTier, codecsUsed } from './helpers/codec'
+import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, codecTier, codecsUsed } from './helpers/codec'
 import type { RegisterOptions } from './cmp/Registered'
 
 import { buildIdNames, entityRelationName, flowSteps } from './helpers/buildIdNames'
 import { getMatchEntries } from './helpers/getMatchEntries'
-import { collectDeps } from './helpers/collectDeps'
+import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { sourceString, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
-import { applyFacts, fact, refuseRootPlan } from './helpers/facts'
+import { applyFacts, fact, refuseRootPlan, unsignedDigests, warnUnsignedDigests } from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
 import { generateByTarget } from './helpers/targetrun'
 import { claimedFiles, pruneGenerated } from './helpers/generated'
@@ -87,8 +88,9 @@ import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/c
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
-import { OP_SUFFIX, opTypeName, opParams, opReachable, routeParams, routeDirectPath, opNeedsAction, ownPoint, opActions, entityActions, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, opNeedsHandle, entitySlots, modelCodecs } from './helpers/opShape'
-import { isReservedName, safeVarName, exampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
+import { fileContentDigest } from './helpers/fileFlow'
+import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
@@ -346,6 +348,7 @@ function SdkGen(opts: SdkGenOptions) {
     refuseBrokenTargets(model)
 
     warnUngeneratedOps(model, log, targetOrigins(model))
+    warnUnsignedDigests(model, log)
     warnAdoptedOptions(model, log)
 
     let Root = spec.root
@@ -1072,6 +1075,12 @@ export type {
   ModelHook,
 } from './types'
 
+export type {
+  FileLang,
+  FileMethod,
+  FileMethodDoc,
+} from './cmp/ReadmeFiles'
+
 
 
 type Component = (props: any, children?: any) => void
@@ -1141,6 +1150,9 @@ export {
   ReadmeRefFeatures,
   ReadmeRefServers,
   ReadmeRefOptions,
+  ReadmeRefFiles,
+  ReadmeEntityFiles,
+  fileMethods,
   FeatureHook,
   registerComponent,
   resolvedFor,
@@ -1156,6 +1168,7 @@ export {
   CODEC_TIERS,
   atTier,
   codecExcludes,
+  codecSuite,
   codecTier,
   codecsUsed,
   opRawBody,
@@ -1191,6 +1204,7 @@ export {
   flowSteps,
   getMatchEntries,
   collectDeps,
+  optionalDeps,
 
   pointSegments,
   pointParts,
@@ -1220,6 +1234,10 @@ export {
   opTypeName,
   opParams,
   opReachable,
+  opReachableAt,
+  activeArgs,
+  entitySession,
+  fileContentDigest,
   routeParams,
   routeDirectPath,
   invalidRequest,
@@ -1229,6 +1247,7 @@ export {
   opActions,
   entityActions,
   entitySlots,
+  slotMedia,
   modelCodecs,
   entityPath,
   directRoute,
@@ -1246,6 +1265,8 @@ export {
   warnEntityTypeCollisions,
   ungeneratedOps,
   warnUngeneratedOps,
+  unsignedDigests,
+  warnUnsignedDigests,
   deriveEntityNames,
   entityCollection,
   guardModelNames,
@@ -1262,6 +1283,7 @@ export {
   isReservedName,
   safeVarName,
   exampleVarName,
+  fileExampleVarName,
   entityItemsPhrase,
   entityListVar,
   phpEntityAccessor,

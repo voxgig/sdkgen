@@ -53,8 +53,9 @@ ProjectNameSDK.__newindex = function(self, key, val)
   end
 end
 
--- Builds the file sources a binary field or a raw body takes:
--- `client.binary.bytes(data, { name = ..., type = ... })`.
+-- Builds the file sources a binary field or a raw body takes. On the class,
+-- `bytes` alone; per client, `stream` and `path` too, which belong to the
+-- binary feature's plugins: `client.binary.bytes(data, { name = ..., type = ... })`.
 ProjectNameSDK.binary = require("utility.binary").binary
 
 -- The client's own record: what a serialiser or clean's snapshot sees in
@@ -85,6 +86,7 @@ ProjectNameSDK._make_feature = _make_feature
 
 function ProjectNameSDK.new(options)
   local self = setmetatable({}, ProjectNameSDK)
+  self.binary = require("utility.binary").make_binary(self)
   self.mode = "live"
   self.features = {}
   self.options = nil
@@ -182,8 +184,24 @@ function ProjectNameSDK.new(options)
   -- self._rootctx.options, so the root context loses the key too.
   self.options["extend"] = nil
 
-  -- Initialize features.
+  -- A signer wraps the base transport wherever it sits in the order: it
+  -- inits after the last base feature and before every wrapping one.
+  local function role(f)
+    return vs.getpath(config, "feature." .. f.name .. ".transport")
+  end
+  local rest, signers, at = {}, {}, 0
   for _, f in ipairs(self.features) do
+    if role(f) == "sign" then
+      table.insert(signers, f)
+    else
+      table.insert(rest, f)
+      if role(f) == "base" then at = #rest end
+    end
+  end
+  for i, f in ipairs(signers) do
+    table.insert(rest, at + i, f)
+  end
+  for _, f in ipairs(rest) do
     utility.feature_init(self._rootctx, f)
   end
 

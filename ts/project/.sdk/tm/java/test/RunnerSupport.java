@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 
+import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
@@ -36,6 +37,21 @@ import JAVAPACKAGE.utility.struct.Struct;
 public final class RunnerSupport {
 
   private RunnerSupport() {}
+
+  // A file flow's content: k = (seed + 7 * floor(i / 2)) mod n; bytes take
+  // k (n = 256), text takes the character 32 + k, or a line feed at k = 95 (n = 96).
+  public static Object fileContent(String content, int size, int seed) {
+    boolean text = "text".equals(content);
+    int n = text ? 96 : 256;
+    byte[] bytes = new byte[size];
+    StringBuilder chars = new StringBuilder(size);
+    for (int i = 0; i < size; i++) {
+      int k = (seed + 7 * (i / 2)) % n;
+      bytes[i] = (byte) k;
+      chars.append(95 == k ? '\n' : (char) (32 + k));
+    }
+    return text ? chars.toString() : bytes;
+  }
 
   private static boolean envLocalLoaded = false;
   private static final Map<String, String> envLocal = new LinkedHashMap<>();
@@ -539,5 +555,52 @@ public final class RunnerSupport {
       }
     }
     return out;
+  }
+
+  public static final String UNKEYED = "a client of these options signs, and this SDK declares"
+      + " no scheme placing a credential where its primary does";
+
+  // A test of where the credential goes needs a scheme that places one. Where
+  // a client of these options would sign, they are pinned to the first
+  // declared scheme placing a key where the primary does; null where there is
+  // none.
+  public static Map<String, Object> keyed(Map<String, Object> opts) {
+    Map<String, Object> given = null == opts ? new LinkedHashMap<>() : opts;
+    Map<String, Object> scope = new LinkedHashMap<>();
+    for (String key : List.of("auth", "server", "base")) {
+      if (given.containsKey(key)) {
+        scope.put(key, given.get(key));
+      }
+    }
+    Object kind = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(),
+        List.of("__derived__", "scheme", "kind"));
+    if (!"hmac".equals(kind)) {
+      return given;
+    }
+    Map<String, Object> config = Config.sharedConfig();
+    Object primary = placement(Struct.getpath(config, List.of("options", "auth")));
+    Object schemes = config.get("schemes");
+    for (Object s : schemes instanceof List ? (List<?>) schemes : List.of()) {
+      Map<String, Object> scheme = Helpers.toMapAny(s);
+      if (null != scheme && !"hmac".equals(scheme.get("kind"))
+          && primary.equals(placement(scheme.get("auth")))) {
+        Map<String, Object> auth = new LinkedHashMap<>();
+        Map<String, Object> was = Helpers.toMapAny(given.get("auth"));
+        if (null != was) {
+          auth.putAll(was);
+        }
+        auth.put("scheme", scheme.get("name"));
+        Map<String, Object> out = new LinkedHashMap<>(given);
+        out.put("auth", auth);
+        return out;
+      }
+    }
+    return null;
+  }
+
+  private static Object placement(Object auth) {
+    Map<String, Object> map = Helpers.toMapAny(auth);
+    Object in = null == map ? null : map.get("in");
+    return null == in ? "header" : in;
   }
 }

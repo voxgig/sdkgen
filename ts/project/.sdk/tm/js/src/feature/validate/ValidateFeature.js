@@ -4,6 +4,8 @@ const { ENTITYSPEC } = require('../../Schema')
 const { canonicalRequest } = require('../../utility/TransformRequestUtility')
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { isBytes, isSource } = require('../../utility/BinaryUtility')
+const { RAW_BODY, isStream } = require('../../utility/MediaUtility')
 
 
 // Payload validation against the model's own field types.
@@ -86,7 +88,9 @@ class ValidateFeature extends BaseFeature {
       return
     }
 
-    const errs = this._check(ctx, this._payload(ctx, opname), opspec, 'request')
+    const payload = this._payload(ctx, opname)
+    const { spec: checked, errs: contenterrs } = liftedContent(ctx, opspec, payload)
+    const errs = [...contenterrs, ...this._check(ctx, payload, checked, 'request')]
     if (0 === errs.length || 'report' === this._mode) {
       return
     }
@@ -251,6 +255,52 @@ class ValidateFeature extends BaseFeature {
 // list is wrappers, not records — and a wrapper checked against a field spec
 // fails on every required field while its actual data goes unchecked. A load
 // returns the record itself, so this has to handle both.
+// A binary field's value was lifted out of the data before this hook: it is
+// checked as file content and described in the payload, never typed as text.
+function liftedContent(ctx, opspec, payload) {
+  const sources = ctx.sources || {}
+  const names = Object.keys(sources).filter((name) => RAW_BODY !== name)
+  if (0 === names.length) {
+    return { spec: opspec, errs: [] }
+  }
+  const spec = { ...opspec }
+  const errs = []
+  for (const name of names) {
+    const desc = describeContent(sources[name])
+    if (undefined === desc) {
+      errs.push('Expected field ' + name + ' to be file content (a binary source, bytes or ' +
+        'a string), but found ' + (Array.isArray(sources[name]) ? 'a list holding other values' :
+          typeof sources[name]) + '.')
+    }
+    spec[name] = ANY
+    payload[name] = desc
+  }
+  return { spec, errs }
+}
+
+
+function describeContent(value) {
+  if (Array.isArray(value)) {
+    const items = value.filter((item) => null != item).map(describeContent)
+    return items.includes(undefined) ? undefined : items
+  }
+  if (isSource(value)) {
+    return 'function' === typeof value.toJSON ? value.toJSON() :
+      { binary$: 'bytes', size: value.size, ...(value.type ? { type: value.type } : {}) }
+  }
+  if (isBytes(value)) {
+    return { binary$: 'bytes', size: value.byteLength }
+  }
+  if ('string' === typeof value) {
+    return { binary$: 'bytes', size: new TextEncoder().encode(value).byteLength }
+  }
+  if (isStream(value)) {
+    return { binary$: 'stream' }
+  }
+  return undefined
+}
+
+
 function unwrap(record) {
   if (null != record && 'function' === typeof record.data) {
     const data = record.data()
@@ -293,6 +343,7 @@ function close(node) {
 
 // Built rather than written, so the backticks cannot be lost in an edit.
 const OPEN = String.fromCharCode(96) + '$OPEN' + String.fromCharCode(96)
+const ANY = String.fromCharCode(96) + '$ANY' + String.fromCharCode(96)
 
 
 module.exports = {

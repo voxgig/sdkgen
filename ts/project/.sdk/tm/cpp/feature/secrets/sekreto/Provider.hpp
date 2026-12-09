@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/src/Provider.hpp)
-// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (cpp/src/Provider.hpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // What a provider is, what its declarative form looks like, and how a
 // provider kind becomes a voxgig/plugin definition.

@@ -23,12 +23,15 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const resolvedName = authFact.name
   const name = 'header' === where ? resolvedName.toLowerCase() : resolvedName
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
   const secrets = null != targetFeatures(model, target).secrets
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuthUtility.' + target.ext }, () => {
-      Content(render({ suppressed, where, name, prefix, basic, secrets }))
+      Content(render({ suppressed, where, name, prefix, basic, signed, secrets }))
     })
   })
 })
@@ -36,12 +39,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 function render(spec: {
   suppressed: boolean, where: string, name: string, prefix: string, basic: boolean,
-  secrets: boolean,
+  signed: boolean, secrets: boolean,
 }): string {
   const head = `
 import { Context, Spec } from '../types'
 ` + ('cookie' === spec.where && !spec.suppressed ? `import { cookieKeep } from './PrepareHeadersUtility'
 ` : '') + ('header' === spec.where && !spec.suppressed ? `import { callArgs } from './ParamUtility'
+` : '') + (!spec.suppressed ? `import { secretsActive } from './MakeOptionsUtility'
 ` : '') + `
 `
 
@@ -85,6 +89,23 @@ function credName(name: any): string {
 }
 
 
+${ownSpelled(spec.where)}
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+function credentialMark(ctx: Context, options: any, sent: boolean): void {
+  if (null == ctx.out || secretsActive(options)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx.spec?.headers, options))' : ''}) {
+    return
+  }
+  const listed = options.__derived__?.scheme?.needs ?? ctx.config?.needs
+  const needs: string[] = Array.isArray(listed) ? [...listed] : []
+  ctx.out.credential = sent ? { sent } : {
+    sent, off: null == options.auth, needs,
+    unset: needs.filter((need) => 'string' !== typeof options[need] || '' === options[need]),
+  }
+}
+
+
 function prepareAuth(ctx: Context): Spec | Error {
   const utility = ctx.utility
 
@@ -107,9 +128,10 @@ ${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
+    credentialMark(ctx, options, false)
     return spec
   }
-
+${signedBlock(spec.signed, spec.where)}
   const prefix = options.auth.prefix
   const name = credName(options.auth.name)
 
@@ -145,18 +167,21 @@ ${credential(spec.secrets)}`
       setprop(headers, name, prefix ? prefix + ' ' + b64 : b64)
     }
 
+    credentialMark(ctx, options, !noApikey)
     return spec
   }
 ` : ''
 
   return head + preamble + basicBlock + `
-  if (NOTFOUND === apikey || null == apikey || '' === apikey) {
-    ${clear(spec.where, 'name')}
-  }
-  else {
+  const sent = !(NOTFOUND === apikey || null == apikey || '' === apikey)
+  if (sent) {
 ${place(spec.where, 'name')}
   }
+  else {
+    ${clear(spec.where, 'name')}
+  }
 
+  credentialMark(ctx, options, sent)
   return spec
 }
 
@@ -164,6 +189,18 @@ ${place(spec.where, 'name')}
 export {
   prepareAuth
 }
+`
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, where: string): string {
+  return !signed ? '' : `
+  if ('hmac' === options.__derived__?.scheme?.kind) {
+    ${clear(where, 'CRED_name')}
+    return spec
+  }
 `
 }
 
@@ -191,8 +228,21 @@ function ownHeader(where: string): string {
   if (0 < own.length) {
     // A redirect to another origin drops what the registry knows.
     for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
+    credentialMark(ctx, options, true)
     return spec
   }
+`
+}
+
+
+function ownSpelled(where: string): string {
+  return 'header' !== where ? '' : `
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+function ownSpelled(headers: any, options: any): boolean {
+  const named = [CRED_name, credName(options.auth?.name)]
+  return Object.keys(headers ?? {}).some((key) => named.includes(key.toLowerCase()))
+}
 `
 }
 

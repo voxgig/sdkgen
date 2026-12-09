@@ -88,6 +88,15 @@ public final class AuditFeature: BaseFeature {
     if let action = opAction(ctx) {
       raw.entries["action"] = .string(action)
     }
+    if let moved = transferMoved(ctx) {
+      raw.entries["slot"] = .string(moved.slot)
+      if let count = moved.bytes {
+        raw.entries["bytes"] = .int(count)
+      }
+      if moved.streamed {
+        raw.entries["streamed"] = .bool(true)
+      }
+    }
     let record = fclean(ctx, raw)
 
     records.append(record)

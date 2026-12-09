@@ -6,7 +6,7 @@ import { swiftTargetDir, swiftTestDir, swiftVarName, swiftString } from './utili
 import {
   cmp, camelify, names,
   Content, File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -34,6 +34,7 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/swift/fragment/')
 
   const binarySlot = binarySlotSource(cls, entitySlots(entity))
+  const session = sessionSource(cls, entity.name, entitySession(entity))
 
   // Entity files join the copied runtime under Sources/ProjectNameSDK/entity.
   Folder({ name: 'Sources' }, () => {
@@ -75,6 +76,9 @@ const Entity = cmp(function Entity(props: any) {
 
               '#BinarySlot': ({ indent }: any) => null == binarySlot ? undefined :
                 Content({ indent }, binarySlot),
+
+              '#SessionDriver': ({ indent }: any) => null == session ? undefined :
+                Content({ indent }, session),
 
               ...opfrags,
             }
@@ -123,6 +127,52 @@ function binarySlotSource(cls: string, slots: any[]): string | undefined {
     '// An entity\'s bytes never enter its data: they are reached by slot.',
     `public func binary(${param}) -> BinaryHandle<${cls}> {`,
     `  return BinaryHandle<${cls}>(self, entctx, ${cls}.binarySlots${'' === param ? '' : ', slot'})`,
+    '}',
+  ]
+  return lines.join('\n') + '\n'
+}
+
+
+// An upload session's send(), token() and resume(), through the binary
+// feature; the overridden binarySession is the marker the feature and the
+// suites read.
+function sessionSource(cls: string, name: string,
+  session: { dialect: string, append: string, offset: string } | undefined): string | undefined {
+  if (null == session) return undefined
+  const lit = (v: string) => swiftString(v)
+  const lines: string[] = [
+    'public override var binarySession: VMap? {',
+    `  return vm(("dialect", .string(${lit(session.dialect)})), ("append", .string(${lit(session.append)})),`,
+    `    ("offset", .string(${lit(session.offset)})))`,
+    '}',
+    '',
+    '// An upload session: send() moves a whole source through the entity\'s own',
+    '// operations, from the offset the server holds.',
+    '@discardableResult',
+    `public func send(_ source: Any, _ opts: VMap? = nil, _ ctrl: VMap? = nil) throws -> ${cls} {`,
+    '  try sessionFeature().sessionSend(self, source, opts, ctrl)',
+    '  return self',
+    '}',
+    '',
+    '// What resumes this session in another process: plain data, and a capability.',
+    'public func token() throws -> VMap {',
+    '  return try sessionFeature().sessionToken(self)',
+    '}',
+    '',
+    `public func resume(_ token: VMap) throws -> ${cls} {`,
+    '  let next = try sessionFeature().sessionResume(self, token)',
+    `  guard let made = next as? ${cls} else {`,
+    `    throw entctx.makeError("binary_resume_invalid", "The resume token names another entity.")`,
+    '  }',
+    '  return made',
+    '}',
+    '',
+    'private func sessionFeature() throws -> BinaryTransfers {',
+    '  guard let feature = client.binaryTransfers else {',
+    `    throw entctx.makeError("binary_feature_inactive", ${lit('Entity "' + name + '" is an upload ' +
+      'session: send(), token() and resume() need the binary feature.')})`,
+    '  }',
+    '  return feature',
     '}',
   ]
   return lines.join('\n') + '\n'

@@ -74,7 +74,9 @@ fn with_timeout(
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
     let ms = fopt_int(options, "ms", 30000);
-    if ms <= 0 {
+    // A file transfer is held to its connect and idle limits by the
+    // transport itself, never to a deadline on the whole exchange.
+    if ms <= 0 || ctx.transfer().is_some() {
         return inner(ctx, url, fetchdef);
     }
 

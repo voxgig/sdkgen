@@ -4,7 +4,7 @@ import {
   File, Content, Copy, Folder,
   entityCollection, entityOps, entityIdField, canonToDtype, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
-  packageName, registryState, consumedTarget, fact, targetFeatures,
+  packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
   packageVersion,
   TargetLicense,
   LICENSE_EXCLUDE,
@@ -42,6 +42,12 @@ const Main = cmp(function Main(props: any) {
   // URL, since guessing a host produces confusing 404s.
   const keyed = fact(kit, 'auth').apikey
   const secret = fact(kit, 'auth').secret
+  // The options the SDK refuses to construct without, none unless the project
+  // requires its credential: the SDK decides, and data() says where to set one.
+  const refused: string[] = fact(kit, 'auth').credential
+  // Whether the notebook and README set the key, and what they say of it, by
+  // what the first table's call needs.
+  const quick = fact(kit, 'quick').data
   const needsBase = (fact(kit, 'server') as any[]).some((v: any) => v.required)
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
@@ -55,6 +61,7 @@ const Main = cmp(function Main(props: any) {
     entityOps(e).includes(SERIES_OP) && null != entityIdField(e))
 
   const write = writeCall(ents)
+  const files = fileSlots(model, sdk.name, ents)
 
   log.info({
     point: 'py-data-entities', target: target.name,
@@ -70,10 +77,12 @@ const Main = cmp(function Main(props: any) {
   Folder({ name: dataModule }, () => {
     Copy({
       from: 'tm/' + target.name + '/pkg',
+      exclude: 0 < files.slotted.length ? [] : [/files\.py$/],
       replace: { ...ctx$.stdrep },
     })
-    DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, write, paging })
-    EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging })
+    DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write,
+      paging })
+    EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
   })
 
   Gitignore({})
@@ -81,12 +90,35 @@ const Main = cmp(function Main(props: any) {
   Package({ target, model, lower, dataModule, sdk })
   EntityFramesTest({ frameEnts, seriesEnts, lower, sdkModule, sdkClass, dataModule, keyed, secret, needsBase,
     paging })
-  Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write,
+  if (0 < files.slotted.length) {
+    FilesTest({ files, dataModule, keyed, secret })
+  }
+  Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
+    write, paging, files, quick })
+  AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
     paging })
-  AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write,
-    paging })
-  Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, sdk, write, paging })
+  Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
+    paging, quick })
 })
+
+
+// The slots this package saves: each active entity's slots the API reads,
+// where the SDK it wraps ships the binary feature with its fs plugin on.
+// needsFs: the model has such a slot and the fs plugin is off.
+function fileSlots(model: any, sdkName: string, ents: any[]) {
+  const binary = targetFeatures(model, sdkName).binary
+  const shipped = null != binary && false !== binary.active
+  const read = ents.filter((ent: any) => null != entityIdField(ent))
+    .map((ent: any) => ({ ent, slots: entitySlots(ent).filter((slot: any) => null != slot.read) }))
+    .filter((item: any) => 0 < item.slots.length)
+  const fsOn = shipped && true === binary.plugin?.fs?.active
+  return { slotted: fsOn ? read : [], needsFs: shipped && !fsOn && 0 < read.length }
+}
+
+
+function saveMethod(ent: any): string {
+  return 'save_' + String(ent.name).toLowerCase().replace(/[^A-Za-z0-9_]/g, '_') + '_slot'
+}
 
 
 // The pip arguments that install this package and the Python SDK it wraps
@@ -198,7 +230,7 @@ include = ["${dataModule}*"]
 // The DataClient module: `data()` plus the wrapper that owns credential
 // discovery and exposes the raw SDK as an escape hatch.
 const DataClient = cmp(function DataClient(props: any) {
-  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, write, paging } = props
+  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging } = props
 
   const baseCheck = needsBase
     ? `
@@ -216,20 +248,35 @@ const DataClient = cmp(function DataClient(props: any) {
       1. the ${args.map((arg) => '\`' + arg + '\`').join(' / ')} arguments
       2. Colab secrets  — ${found.join(' / ')}
       3. environment    — ${found.join(' / ')}
-`
+${!keyed ? '' : 0 < refused.length ? `
+    Where the SDK refuses a client without its credential, data() raises
+    ValueError, which says where to set it. auth=None, test mode and an
+    active secrets feature build the client without one, as the SDK does.
+` : `
+    A credential found nowhere is left out, and the client sends none.
+`}`
   const params = args.map((arg) => `    ${arg}: str | None = None,\n`).join('')
   const resolve = keyed ? `    token, base_url, _source = auth.resolve("${ENV}", token, base_url)
-
-    if not token:
-        raise ValueError(auth.missing_token_message("${ENV}"))
 ` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
 `
-  const resolveSecret = secret ? `
-    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
-    if not secret:
-        raise ValueError(auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret"))
+  const resolveSecret = secret ? `    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
 ` : ''
-  const credentials = [...(keyed ? ['"apikey": token'] : []), ...(secret ? ['"secret": secret'] : [])]
+  const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['secret', 'secret']] : [])]
+  const whereFound = given.map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
+  // Whether a client without its credential is refused is the SDK's rule, with
+  // its exemptions; data() only turns the refusal into where to set the key.
+  const build = keyed ? `    try:
+        sdk = ${sdkClass}(opts)
+    except Exception as err:
+        if "auth_required" != getattr(err, "code", None):
+            raise
+${secret ? `        if token:
+            raise ValueError(
+                auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret")) from err
+` : ''}        raise ValueError(auth.missing_token_message("${ENV}")) from err
+    return ${name}Data(sdk, base_url, opts)
+` : `    return ${name}Data(${sdkClass}(opts), base_url, opts)
+`
 
   File({ name: '__init__.py' }, () => Content(`# ${name} Data — notebook-friendly access to the ${name} API.
 #
@@ -257,9 +304,10 @@ class ${name}Data(EntityFrames):
     cover (writes, non-entity endpoints, per-call control).
     """
 
-    def __init__(self, sdk: ${sdkClass}, base_url: str | None = None):
+    def __init__(self, sdk: ${sdkClass}, base_url: str | None = None, options: dict | None = None):
         self.sdk = sdk
         self.base_url = base_url
+        self._options = None if options is None else dict(options)
 
     # ---- escape hatches ---------------------------------------------------
 
@@ -303,8 +351,8 @@ ${discovery}
     unless \`feature\` sets it.` : ''}
     """
 ${resolve}${resolveSecret}${baseCheck}
-    opts: dict = {${credentials.join(', ')}}
-    if base_url:
+    opts: dict = {}
+${whereFound}    if base_url:
         opts["base"] = base_url
     opts.update(options)
 ${paging ? `    feature = opts.get("feature")
@@ -313,15 +361,14 @@ ${paging ? `    feature = opts.get("feature")
         feature.setdefault("paging", {"active": True})
         opts["feature"] = feature
 ` : ''}
-    return ${name}Data(${sdkClass}(opts), base_url)
-`))
+${build}`))
 })
 
 
 // The generated per-entity surface. One DataFrame accessor per entity with a
 // `list` op; one Series accessor per entity with a keyed `load`.
 const EntityFrames = cmp(function EntityFrames(props: any) {
-  const { frameEnts, seriesEnts, lower, paging } = props
+  const { frameEnts, seriesEnts, lower, paging, files, sdkModule } = props
 
   const accessorNames = frameEnts.map((e: any) => pluralAccessor(e))
     .concat(seriesEnts.map((e: any) => singularAccessor(e)))
@@ -340,7 +387,10 @@ import pandas as pd
 
 from .fetch import drain, MAX_PAGES_DEFAULT
 from .frames import build_frame, to_series, FLATTEN_DEFAULT
+${0 < files.slotted.length ? `from .files import save_slots, slot_frame
 
+from ${sdkModule}.feature.binary.BinaryFeature import safe_name
+` : ''}
 
 class EntityFrames:
     """Mixin carrying the generated accessors. Mixed into <Name>Data."""
@@ -354,10 +404,16 @@ class EntityFrames:
     for (const ent of seriesEnts) {
       Content(seriesAccessor(ent))
     }
+    if (0 < files.slotted.length) {
+      Content(slotsMethod(files.slotted))
+      for (const item of files.slotted) {
+        Content(saveSlotMethod(item.ent, item.slots))
+      }
+    }
 
     // An SDK whose entities expose no list/load ops still needs a valid,
     // importable module — better an honest empty mixin than a syntax error.
-    if (0 === accessorNames.length) {
+    if (0 === accessorNames.length && 0 === files.slotted.length) {
       Content(`
     # This API exposes no list or load operations, so there are no frame
     # accessors. Use ad.sdk for its write operations and ad.frame(result)
@@ -538,6 +594,62 @@ ${fieldDoc(fields, '        ')}
 }
 
 
+// The slots this package can save, as a frame: entity, slot, media type and
+// the method that saves it.
+function slotsMethod(slotted: any[]): string {
+  const rows = slotted.flatMap((item: any) => item.slots.map((slot: any) => {
+    const media = slotMedia(item.ent, slot).read
+    return `            {"entity": ${JSON.stringify(item.ent.name)}, "slot": ${JSON.stringify(slot.name)}, ` +
+      `"type": ${null == media ? 'None' : JSON.stringify(media)}, "method": "${saveMethod(item.ent)}"},`
+  }))
+  return `
+    def slots(self) -> pd.DataFrame:
+        """The file slots each entity has, described: never their bytes.
+        A slot of "" is the entity's own."""
+        return slot_frame([
+${rows.join('\n')}
+        ])
+`
+}
+
+
+function saveSlotMethod(ent: any, slots: any[]): string {
+  const idField = entityIdField(ent)
+  const names = slots.map((slot: any) => slot.name)
+  const own = names.every((name: string) => '' === name)
+  const shown = names.map((name: string) => '' === name ? 'its own ("")' : `"${name}"`).join(', ')
+  return `
+    def ${saveMethod(ent)}(
+        self,
+        ids,
+        directory: str,
+        *,
+        slot: str | None = None,
+        overwrite: bool = False,
+        errors: str = "record",
+    ) -> pd.DataFrame:
+        """Save one slot of each ${ent.name} named into \`directory\`, one file per ${idField}.
+
+        Slots: ${shown}; \`slot=\` may be left out when there is one.
+        \`ids\` is an iterable of ${idField} values, a Series of them, or a
+        DataFrame with a "${idField}" column. Each file takes the name the
+        server gives, made safe, else the ${idField}. A name the server gives
+        never replaces a file; \`overwrite=True\` replaces only a file named by
+        the ${idField}. Returns one row per ${idField}: its path, size, type,
+        etag and verified digest, or with \`errors="record"\` the SDK's error
+        code; \`errors="raise"\` raises the first failure instead.
+        """
+        def handle(client, value, slot):
+            ent = client.${ent.Name}({"${idField}": value})
+            ent.match_set({"${idField}": value})
+            return ent.binary(${own ? '' : 'slot'})
+
+        return save_slots(self, "${ent.name}", handle, safe_name, "${idField}", ${JSON.stringify(names)},
+                          ids, directory, slot, overwrite, errors)
+`
+}
+
+
 // ---------------------------------------------------------------------------
 // Generated tests for the generated accessors
 // ---------------------------------------------------------------------------
@@ -661,9 +773,121 @@ class TestPagingOption:
 // README, agent guide, quickstart notebook
 // ---------------------------------------------------------------------------
 
+// Drives the first slot this package saves against a local server whose
+// file name tries to leave the directory.
+const FilesTest = cmp(function FilesTest(props: any) {
+  const { files, dataModule, keyed, secret } = props
+  const item = files.slotted[0]
+  const ent = item.ent
+  const idField = entityIdField(ent)
+  const slot = item.slots[0].name
+  const method = saveMethod(ent)
+  const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
+  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base'].join(', ')
+
+  File({ name: 'test/test_files.py' }, () => Content(`# Generated file-saving tests, against a local server: a slot is saved
+# whole, under a safe name, never over a file, and never into a cell.
+
+from __future__ import annotations
+
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pandas as pd
+import pytest
+
+from ${dataModule} import data
+
+SLOT = ${JSON.stringify(slot)}
+MEDIA = ${JSON.stringify(media)}
+
+
+class FileApi(BaseHTTPRequestHandler):
+    seen: list = []
+
+    def do_GET(self):
+        FileApi.seen.append(self.path)
+        body = ("FILE " + self.path).encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", MEDIA)
+        self.send_header("content-length", str(len(body)))
+        self.send_header("content-disposition", 'attachment; filename="../../escape.bin"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def base():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FileApi)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    FileApi.seen = []
+    yield "http://127.0.0.1:%d" % server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_slot_is_saved_under_a_safe_name_and_described(base, tmp_path):
+    ad = data(${given})
+    into = tmp_path / "into"
+    into.mkdir()
+    df = ad.${method}(["r01"], str(into), slot=SLOT)
+    assert df["error"].isna().all(), df.to_dict("records")
+    path = df.loc[0, "path"]
+    assert path == os.path.join(str(into), "escape.bin")
+    content = open(path, "rb").read()
+    assert content.startswith(b"FILE /")
+    assert int(df.loc[0, "size"]) == len(content)
+    assert not (tmp_path / "escape.bin").exists()
+    assert all(not isinstance(v, (bytes, bytearray)) for v in df.to_numpy().ravel())
+
+
+def test_a_name_the_server_gives_never_replaces_a_file(base, tmp_path):
+    ad = data(${given})
+    (tmp_path / "escape.bin").write_bytes(b"MINE")
+    df = ad.${method}(["r01"], str(tmp_path), slot=SLOT, overwrite=True)
+    assert df.loc[0, "error"] == "binary_exists"
+    assert (tmp_path / "escape.bin").read_bytes() == b"MINE"
+
+
+def test_a_slot_it_does_not_have_is_refused_before_any_request(base, tmp_path):
+    ad = data(${given})
+    with pytest.raises(ValueError, match="no slot"):
+        ad.${method}(["r01"], str(tmp_path), slot="no-such-slot")
+    assert FileApi.seen == []
+
+
+def test_errors_raise_raises_the_first_failure(base, tmp_path):
+    ad = data(${given})
+    (tmp_path / "escape.bin").write_bytes(b"MINE")
+    with pytest.raises(Exception) as caught:
+        ad.${method}(["r01"], str(tmp_path), slot=SLOT, errors="raise")
+    assert "binary_exists" == getattr(caught.value, "code", None)
+
+
+def test_ids_come_from_a_frame_column(base, tmp_path):
+    ad = data(${given})
+    frame = pd.DataFrame({"${idField}": ["r01"]})
+    df = ad.${method}(frame, str(tmp_path), slot=SLOT)
+    assert list(df["id"]) == ["r01"]
+
+
+def test_the_slots_are_described(base):
+    ad = data(${given})
+    slots = ad.slots()
+    assert list(slots.columns) == ["entity", "slot", "type", "method"]
+    assert ${JSON.stringify(method)} in list(slots["method"])
+`))
+})
+
+
 const Readme = cmp(function Readme(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write, paging } =
-    props
+  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
+    paging, files, quick } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -681,6 +905,7 @@ const Readme = cmp(function Readme(props: any) {
   const first = frameEnts[0]
   const firstAcc = first ? pluralAccessor(first) : null
   const firstCol = first ? exampleGroupField(entFields(first)) : 'id'
+  const said = quickSaid(quick, firstAcc)
 
   const baseArg = needsBase ? `base_url="https://your-instance.example.com"` : ''
 
@@ -708,14 +933,21 @@ const Readme = cmp(function Readme(props: any) {
 2. **Colab secrets** — ${named([...keys, ...(needsBase ? [ENV + '_BASE'] : [])])}
 3. **environment variables** — the same names
 
-In Colab, open the key panel in the left sidebar, add ${named(keys)}, and
-switch on notebook access for ${1 < keys.length ? 'them' : 'it'}. Elsewhere:
+${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
+an error that says where to set it, unless \`auth=None\`, test mode or an active
+\`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
+sends none: set one for the calls that need it.`}${'' === said ? '' : `
+${said}`} In Colab, open the key panel in
+the left sidebar, add ${named(keys)}, and switch on notebook access for
+${1 < keys.length ? 'them' : 'it'}. ${quick.key ? `Elsewhere:
 
 \`\`\`python
 import os
 ${keys.map((key) => `os.environ["${key}"] = "your-api-${key === ENV + '_SECRET' ? 'secret' : 'key'}"`).join('\n')}
 \`\`\`
-`
+` : `Elsewhere, set the environment variable${1 < keys.length ? 's' : ''} of the same
+name${1 < keys.length ? 's' : ''}.
+`}`
   const tenant = !needsBase ? '' : `${0 === keys.length ? `## Base URL
 
 \`data()\` takes the base URL from its \`base_url=\` argument, then the Colab
@@ -801,7 +1033,7 @@ Every frame accessor takes the same keyword arguments:
 
 ${columnSections || '_No entities with declared fields._'}
 
-## How it works
+${filesSection(files)}## How it works
 
 ${paging ? `- **Every page, eagerly.** Analysts want the whole table, not an iterator. The
   SDK's paging feature already normalises \`Link: rel="next"\`, \`X-Next-Page\`
@@ -851,12 +1083,66 @@ affiliated with or endorsed by the upstream API provider.
 })
 
 
+// Bytes are never a cell: a slot is saved to a directory, and the frame that
+// comes back describes each file.
+function filesSection(files: any): string {
+  if (files.needsFs) {
+    return `## Files
+
+The API model has file slots, but the SDK's binary feature has its \`fs\`
+plugin off, so this package saves none. Turn it on with
+\`main: kit: feature: binary: plugin: fs: active: true\` and regenerate.
+
+`
+  }
+  if (0 === files.slotted.length) {
+    return ''
+  }
+  const first = files.slotted[0]
+  const idField = entityIdField(first.ent)
+  const slot = first.slots.length < 2 ? '' : `, slot=${JSON.stringify(first.slots[0].name)}`
+  const rows = files.slotted.flatMap((item: any) => item.slots.map((one: any) =>
+    `| \`${saveMethod(item.ent)}\` | \`${item.ent.name}\` | ${'' === one.name ? 'its own' : '`' + one.name + '`'} |`))
+  return `## Files
+
+A file never becomes a cell. Each method saves one slot of many records into
+a directory that must exist, one file per record, and returns a frame that
+describes them: \`id\`, \`slot\`, \`path\`, \`size\`, \`type\`, \`etag\`,
+\`digest\` and \`error\`.
+
+\`\`\`python
+saved = ad.${saveMethod(first.ent)}([${idLiteral(first.ent, 'load', idField)}], "downloads"${slot})
+ad.slots()      # every slot this package can save
+\`\`\`
+
+| Method | Entity | Slot |
+|---|---|---|
+${rows.join('\n')}
+
+- **Safe names.** A file takes the name the server gives, made safe, else the
+  record's \`${idField}\`; it always lands inside the directory.
+- **No replacing.** A name the server gives never replaces a file, and
+  \`overwrite=True\` replaces only a file named by the \`${idField}\`.
+- **Whole or nothing.** A transfer that fails leaves no partial file, and a
+  digest the server offers is verified.
+- **Failures are rows.** With \`errors="record"\` (the default) a failed
+  record keeps its SDK error code in \`error\`; \`errors="raise"\` raises
+  the first failure.
+- **No uploads.** Send a file with the SDK: \`ad.sdk\`.
+
+`
+}
+
+
 const AgentGuide = cmp(function AgentGuide(props: any) {
-  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write, paging } = props
+  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
-The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}` : ''
+The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
+${0 < refused.length ? 'This project requires the credential: without it, `data()` raises, as the SDK\n' +
+    'refuses, unless `auth=None`, test mode or an active `secrets` feature exempts the client.' :
+    'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 
   const accessorLines = frameEnts.map((e: any) => {
@@ -934,7 +1220,8 @@ are overwritten. Change the model and regenerate.
 // A runnable Colab notebook. .ipynb is just JSON; keeping outputs empty means
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, sdk, write, paging } = props
+  const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
+    paging, quick } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -949,6 +1236,7 @@ const Quickstart = cmp(function Quickstart(props: any) {
   const firstAcc = first ? pluralAccessor(first) : null
   const fields = first ? entFields(first) : []
   const firstCol = first ? exampleGroupField(fields) : 'id'
+  const said = quickSaid(quick, firstAcc)
 
   const cells: any[] = []
   let step = 0
@@ -969,25 +1257,37 @@ const Quickstart = cmp(function Quickstart(props: any) {
     cells.push(md([
       `## ${++step}. Credentials`,
       '',
+      ...(0 < refused.length ? [
+        'This project requires the credential: without it, `data()` raises.',
+      ] : [
+        'Without a credential, `data()` still builds the client, and it sends none;',
+        'the API decides which calls need one.',
+      ]),
+      ...('' === said ? [] : ['', said]),
+      '',
       ...(secret ? [
         `In Colab, add secrets named \`${keys[0]}\` and \`${keys[1]}\` in the key panel`,
         '(left sidebar) and enable notebook access for them. Outside Colab, set the',
-        'same names as environment variables — the cell below covers both.',
+        'same names as environment variables' + (quick.key ? ' — the cell below covers both.' : '.'),
       ] : [
         `In Colab, add a secret named \`${keys[0]}\` in the key panel (left`,
         'sidebar) and enable notebook access for it. Outside Colab, set the same',
-        'name as an environment variable — the cell below covers both.',
+        'name as an environment variable' + (quick.key ? ' — the cell below covers both.' : '.'),
       ]),
     ]))
-    cells.push(code([
-      `import os`,
-      ``,
-      `# Colab: prefer the secrets panel. This is the non-Colab fallback.`,
-      ...keys.flatMap((key) => [
-        `if not os.environ.get("${key}"):`,
-        `    os.environ["${key}"] = "your-api-${key === keys[1] ? 'secret' : 'key'}"  # <- replace`,
-      ]),
-    ]))
+    // A placeholder only where the table's call needs the key: elsewhere the
+    // client would send a key the API never issued.
+    if (quick.key) {
+      cells.push(code([
+        `import os`,
+        ``,
+        `# Colab: prefer the secrets panel. This is the non-Colab fallback.`,
+        ...keys.flatMap((key) => [
+          `if not os.environ.get("${key}"):`,
+          `    os.environ["${key}"] = "your-api-${key === keys[1] ? 'secret' : 'key'}"  # <- replace`,
+        ]),
+      ]))
+    }
   }
 
   cells.push(md([`## ${++step}. Connect`]))
@@ -1051,6 +1351,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
   File({ name: 'notebooks/quickstart.ipynb' }, () =>
     Content(JSON.stringify(nb, null, 1) + '\n'))
 })
+
+
+// The `optional` sentence speaks of the calls shown, so a package with no
+// table, which shows none, leaves it out.
+function quickSaid(quick: any, firstAcc: string | null): string {
+  return null == firstAcc && 'optional' === quick.note ? '' : quick.text.env.text
+}
 
 
 // nbformat source arrays keep the trailing newline on every line but the last,

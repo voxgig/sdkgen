@@ -30,6 +30,10 @@ class ProjectNameSDK implements \JsonSerializable
     public ?array $options;
 
     private $_utility;
+
+    // The active binary feature, set by its init; null without it.
+    public mixed $_binary = null;
+    private ?ProjectNameBinaryMaker $_binaryMaker = null;
     private $_rootctx;
 
     public function __construct(array $options = [])
@@ -111,8 +115,20 @@ class ProjectNameSDK implements \JsonSerializable
             }
         }
 
-        // Initialize features.
-        foreach ($this->features as $f) {
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
+        $role = fn ($f) => method_exists($f, 'get_name')
+            ? Struct::getpath($config, ['feature', $f->get_name(), 'transport']) : null;
+        $signers = array_values(array_filter($this->features, fn ($f) => 'sign' === $role($f)));
+        $rest = array_values(array_filter($this->features, fn ($f) => 'sign' !== $role($f)));
+        $at = 0;
+        foreach ($rest as $i => $f) {
+            if ('base' === $role($f)) {
+                $at = $i + 1;
+            }
+        }
+        array_splice($rest, $at, 0, $signers);
+        foreach ($rest as $f) {
             ($utility->feature_init)($this->_rootctx, $f);
         }
 
@@ -149,9 +165,9 @@ class ProjectNameSDK implements \JsonSerializable
     }
 
     // Builds the file sources a binary field or a raw body takes.
-    public function binary(): ProjectNameBinary
+    public function binary(): ProjectNameBinaryMaker
     {
-        return new ProjectNameBinary();
+        return $this->_binaryMaker ??= new ProjectNameBinaryMaker($this);
     }
 
     public function prepare(array $fetchargs = []): mixed

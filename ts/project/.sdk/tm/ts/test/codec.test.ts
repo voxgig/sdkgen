@@ -44,19 +44,55 @@ function accessors(client: any): Record<string, string> {
 }
 
 
-// A value for each path parameter a point names.
-function params(point: any): Record<string, string> {
-  const out: Record<string, string> = {}
+// What a call on a point needs: a value for each path parameter and each
+// field its selector requires (the match), and those with its action (the data).
+function needs(point: any): { match: Record<string, string>, data: Record<string, any> } {
+  const match: Record<string, string> = {}
   for (const part of point.parts || []) {
     const m = /^\{(.+)\}$/.exec(String(part))
-    if (null != m) out[m[1]] = 'p1'
+    if (null != m) match[m[1]] = 'p1'
   }
-  return out
+  for (const p of point.args?.params || []) {
+    if ('string' === typeof p?.name) match[p.name] = 'p1'
+  }
+  for (const name of point.select?.exist || []) {
+    match[name] = 'p1'
+  }
+  const action = point.select?.$action
+  return { match, data: { ...match, ...(null == action ? {} : { $action: action }) } }
 }
 
 
-function select(point: any): Record<string, any> {
-  return null == point.select?.$action ? {} : { $action: point.select.$action }
+// An entity's slots, as the generator makes them: a raw binary load is a read
+// slot, by its action or ''; a raw binary write is one by its action, and an
+// unnamed one only beside an unnamed read.
+type SlotDef = { name: string, read?: any, write: { op: string, point: any }[] }
+
+function slotsOf(ename: string): Record<string, SlotDef> {
+  const ops = CONFIG.entity[ename]?.op || {}
+  const slots: Record<string, SlotDef> = {}
+  for (const point of ops.load?.points || []) {
+    if ('raw' === point.response?.kind && true === point.response.binary) {
+      const name = point.select?.$action ?? ''
+      slots[name] = slots[name] || { name, write: [] }
+      slots[name].read = slots[name].read || point
+    }
+  }
+  for (const op of ['update', 'patch', 'create']) {
+    for (const point of ops[op]?.points || []) {
+      if ('raw' !== point.body?.kind || true !== point.body.binary) continue
+      const name = point.select?.$action ?? ''
+      if ('' === name && null == slots['']) continue
+      slots[name] = slots[name] || { name, write: [] }
+      slots[name].write.push({ op, point })
+    }
+  }
+  return slots
+}
+
+
+function isSlotWrite(ename: string, point: any): boolean {
+  return (slotsOf(ename)[point.select?.$action ?? '']?.write || []).some((w) => w.point === point)
 }
 
 
@@ -148,7 +184,7 @@ function cases(): CodecCase[] {
             run: async (client, net) => {
               const { data, expect } = plan(client, rb)
               net.answer({ type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
-              await client[accessor]()[opname]({ ...params(point), ...select(point), ...data })
+              await client[accessor]()[opname]({ ...needs(point).data, ...data })
               const arrived = net.arrived()
               if ('form' === rb.kind) {
                 strictEqual(arrived.headers['content-type'], rb.media)
@@ -166,26 +202,66 @@ function cases(): CodecCase[] {
           })
         }
 
-        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname)) {
+        // An upload session's append is its driver's, not a slot. A raw binary
+        // body that is no slot is the operation's own, sent as `$body`.
+        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname) &&
+          'function' !== typeof PROBE[accessor]().send) {
+          const slot = true === rb.binary && isSlotWrite(ename, point)
           out.push({
-            name: label + ' sends a raw ' + (true === rb.binary ? 'binary' : 'text') + ' body',
+            name: label + ' sends a raw ' + (true === rb.binary ? 'binary' : 'text') + ' body' +
+              (true === rb.binary && !slot ? ' through its operation' : ''),
             run: async (client, net) => {
               net.answer({ type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
+              const { match, data } = needs(point)
               const ent = client[accessor]()
-              ent.data(params(point))
-              ent.match(params(point))
-              if (true === rb.binary) {
-                const slot = point.select?.$action
-                const got = await ent.binary(slot).put(client.binary.bytes(
+              ent.data(match)
+              ent.match(match)
+              if (slot) {
+                const got = await ent.binary(point.select?.$action).put(client.binary.bytes(
                   new Uint8Array(content(label)), { type: rb.media }))
                 strictEqual(got, ent)
                 deepStrictEqual(net.arrived().body, content(label))
               }
+              else if (true === rb.binary) {
+                const got = await ent[opname]({ ...data, $body: client.binary.bytes(
+                  new Uint8Array(content(label)), { type: rb.media }) })
+                strictEqual(got, ent)
+                deepStrictEqual(net.arrived().body, content(label))
+              }
               else {
-                await ent[opname]({ ...select(point), $body: 'text "' + label + '"\n' })
+                await ent[opname]({ ...data, $body: 'text "' + label + '"\n' })
                 strictEqual(net.arrived().body.toString('utf8'), 'text "' + label + '"\n')
               }
               strictEqual(net.arrived().headers['content-type'], rb.media)
+            },
+          })
+        }
+
+        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname)) {
+          out.push({
+            name: label + ' refuses a bare stream past maxBuffer, read no further',
+            run: async (client, net) => {
+              const small = new (ProjectNameSDK as any)({ base: client.options().base, auth: null, maxBuffer: 1024 })
+              let pulled = 0
+              const stream = (async function* () {
+                for (let i = 0; i < 64; i++) { pulled++; yield new Uint8Array(512) }
+              })()
+              const { match, data } = needs(point)
+              const ent = small[accessor]()
+              ent.data(match)
+              ent.match(match)
+              let refused: any
+              try { await ent[opname]({ ...data, $body: stream }) }
+              catch (err) { refused = err }
+              strictEqual(refused?.code, 'binary_too_large')
+              ok(/client\.binary\.stream\(/.test(refused.message), refused.message)
+              ok(pulled <= 4, 'the stream was read on to chunk ' + pulled)
+              try { net.arrived(); ok(false, 'the body was sent') } catch (e: any) { ok(/nothing arrived/.test(e.message)) }
+
+              net.answer({ type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
+              await ent[opname]({ ...data,
+                $body: (async function* () { yield new Uint8Array(1024) })() })
+              strictEqual(net.arrived().body.length, 1024)
             },
           })
         }
@@ -194,28 +270,165 @@ function cases(): CodecCase[] {
           out.push({
             name: label + ' reads a raw ' + (true === rs.binary ? 'binary' : 'text') + ' body',
             run: async (client, net) => {
+              const { match, data } = needs(point)
               const ent = client[accessor]()
-              ent.data(params(point))
-              ent.match(params(point))
+              ent.data(match)
+              ent.match(match)
               if (true === rs.binary) {
                 net.answer({ type: rs.media, body: content(label) })
                 const bytes = await ent.binary(point.select?.$action).bytes()
                 deepStrictEqual(Buffer.from(bytes), content(label))
                 let refused: any
-                try { await ent.load({ ...params(point), ...select(point) }) }
+                try { await ent.load(data) }
                 catch (err) { refused = err }
                 strictEqual(refused?.code, 'binary_sink_required')
               }
               else {
                 net.answer({ type: rs.media, body: 'café ' + label })
                 const explain: any = {}
-                const got = await ent.load({ ...params(point), ...select(point) }, { explain })
+                const got = await ent.load(data, { explain })
                 strictEqual(got, ent)
                 strictEqual(ent.data().$body, 'café ' + label)
                 strictEqual(explain.result.text, 'café ' + label)
               }
             },
           })
+        }
+      }
+    }
+  }
+  return out.concat(storeCases(acc))
+}
+
+
+// The slots of an entity that answer bytes, by name, and the write points of
+// any binary field, so the test feature's byte store is driven offline.
+function storeCases(acc: Record<string, string>): CodecCase[] {
+  const out: CodecCase[] = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    const accessor = acc[ename]
+    if (null == accessor) continue
+    const ops = CONFIG.entity[ename].op || {}
+    const reads: Record<string, any> = {}
+    for (const def of Object.values(slotsOf(ename))) {
+      if (null != def.read) reads[def.name] = def.read
+    }
+
+    if (0 < Object.keys(reads).length) {
+      out.push({
+        name: ename + ': data() refuses a binary source, and keeps the record it had',
+        run: async (client: any) => {
+          const ent = client[accessor]()
+          ent.data({ title: 'kept' })
+          let refused: any
+          try { ent.data({ title: 'lost', meta: { file: client.binary.bytes('x') } }) }
+          catch (err) { refused = err }
+          strictEqual(refused?.code, 'binary_source_refused')
+          ok(refused.message.includes('meta.file'), refused.message)
+          deepStrictEqual(ent.data(), { title: 'kept' })
+        },
+      })
+    }
+
+    const offline = (point: any) => {
+      const id = needs(point).match
+      const client = (ProjectNameSDK as any).test({ entity: { [ename]: { p1: { ...id } } } })
+      const ent = client[accessor]()
+      ent.data(id)
+      ent.match(id)
+      return { client, ent }
+    }
+
+    for (const [slot, point] of Object.entries(reads)) {
+      out.push({
+        name: ename + ': slot "' + slot + '" never written answers 404, and a seeded one its bytes',
+        run: async () => {
+          const { ent } = offline(point)
+          let missing: any
+          try { await ent.binary(slot || undefined).bytes() }
+          catch (err) { missing = err }
+          strictEqual(missing?.status, 404)
+
+          const seeded = (ProjectNameSDK as any).test({
+            entity: { [ename]: { p1: needs(point).match } },
+            binary: { [ename]: { p1: { [slot || '$body']: { data: 'seed\u0000' + slot,
+              type: point.response.media } } } },
+          })[accessor]()
+          seeded.data(needs(point).match)
+          seeded.match(needs(point).match)
+          deepStrictEqual(Buffer.from(await seeded.binary(slot || undefined).bytes()),
+            Buffer.from('seed\u0000' + slot))
+        },
+      })
+    }
+
+    for (const opname of ['create', 'update', 'patch']) {
+      for (const point of ops[opname]?.points || []) {
+        const rb = point.body
+        const slot = point.select?.$action ?? ''
+        if (isSlotWrite(ename, point) && null != reads[slot]) {
+          out.push({
+            name: ename + '.' + opname + ': slot "' + slot + '" round-trips offline, outside the record',
+            run: async () => {
+              const { client, ent } = offline(point)
+              const bytes = content('offline ' + slot)
+              const got = await ent.binary(slot || undefined).put(
+                client.binary.bytes(new Uint8Array(bytes), { type: rb.media }))
+              strictEqual(got, ent)
+              deepStrictEqual(Buffer.from(await ent.binary(slot || undefined).bytes()), bytes)
+              ok(!JSON.stringify(ent.data()).includes('offline'), 'the bytes reached the record')
+              const store = client._features.find((f: any) => 'test' === f.name).slots()
+              deepStrictEqual(Object.keys(store[ename].p1[slot]).sort(), ['etag', 'size', 'type'])
+              strictEqual(store[ename].p1[slot].size, bytes.length)
+            },
+          })
+        }
+        // A raw binary body that is no slot is the operation's own: in test
+        // mode the operation answers its record, and no bytes are kept.
+        if ('raw' === rb?.kind && true === rb.binary && !isSlotWrite(ename, point) &&
+          'function' !== typeof PROBE[accessor]().send) {
+          out.push({
+            name: ename + '.' + opname + ': a plain raw binary body answers a record offline',
+            run: async () => {
+              const { match, data } = needs(point)
+              const client = (ProjectNameSDK as any).test({ entity: { [ename]: { p1: { ...match } } } })
+              const ent = client[accessor]()
+              if ('create' !== opname) {
+                ent.data(match)
+                ent.match(match)
+              }
+              const bytes = content('plain ' + opname)
+              const got = await ent[opname]({ ...data, $body: client.binary.bytes(
+                new Uint8Array(bytes), { type: rb.media }) })
+              strictEqual(got, ent)
+              const record = ent.data()
+              ok(null != record && 'object' === typeof record, 'no record was answered')
+              ok(null != record.id, 'the record has no id: ' + JSON.stringify(record))
+              ok(!JSON.stringify(record).includes('plain '), 'the bytes reached the record')
+              const store = client._features.find((f: any) => 'test' === f.name).slots()
+              deepStrictEqual(store[ename] ?? {}, {})
+            },
+          })
+        }
+        if ('multipart' === rb?.kind && 'create' === opname) {
+          for (const field of (rb.fields || []).filter((f: any) => true === f.binary)) {
+            if (null == reads[field.name]) continue
+            out.push({
+              name: ename + '.create: multipart field "' + field.name + '" fills its slot offline',
+              run: async () => {
+                const client = (ProjectNameSDK as any).test({ entity: { [ename]: {} } })
+                const bytes = content('part ' + field.name)
+                const ent = client[accessor]()
+                await ent.create({ ...needs(point).data,
+                  [field.name]: client.binary.bytes(new Uint8Array(bytes), { type: field.media }) })
+                ok(!JSON.stringify(ent.data()).includes('part '), 'the bytes reached the record')
+                const made = ent.data()
+                ent.match(Object.fromEntries(Object.keys(needs(reads[field.name]).match)
+                  .map((name) => [name, made[name] ?? made.id])))
+                deepStrictEqual(Buffer.from(await ent.binary(field.name).bytes()), bytes)
+              },
+            })
+          }
         }
       }
     }
@@ -283,4 +496,220 @@ describe('codec', () => {
       }
     })
   }
+})
+
+
+// The raw binary slots, read and written, that another origin can be tried with.
+function originSlots(): { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] {
+  const slots: { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] = []
+  const acc = accessors(PROBE)
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    if (null == acc[ename] || 'function' === typeof PROBE[acc[ename]]().send) continue
+    const ops = CONFIG.entity[ename].op || {}
+    for (const opname of ['load', 'update', 'patch', 'create']) {
+      for (const point of ops[opname]?.points || []) {
+        const read = 'load' === opname && 'raw' === point.response?.kind && true === point.response.binary
+        const write = 'load' !== opname && isSlotWrite(ename, point)
+        if (read || write) {
+          slots.push({ accessor: acc[ename], slot: point.select?.$action ?? '', point,
+            way: read ? 'read' : 'write' })
+        }
+      }
+    }
+  }
+  return slots
+}
+
+
+// A slot's transfer and other origins, through the client's own handle: the
+// API redirects, a second origin records what reaches it. A download follows
+// bare of every credential, an upload is refused, and the Location's query
+// never reaches a diagnostic.
+const ORIGINS = originSlots()
+const ORIGINS_LACK = [
+  ORIGINS.some((s) => 'read' === s.way) ? '' : 'no read slot to follow',
+  ORIGINS.some((s) => 'write' === s.way) ? '' : 'no write slot to refuse',
+].filter((lack) => '' !== lack)
+if (0 === ORIGINS.length) {
+  console.log('binary: origins skipped, this SDK declares no binary slot')
+  console.log('binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)')
+}
+else if (0 < ORIGINS_LACK.length) {
+  console.log('binary: origins has ' + ORIGINS_LACK.join(' and '))
+}
+
+describe('binary: origins', {
+  skip: 0 === ORIGINS.length ? 'this SDK declares no binary slot' : false,
+}, () => {
+  const slots = ORIGINS
+  const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
+  const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
+  const tally = { refused: 0, followed: 0, leaked: 0 }
+  const arrived: { where: string, method: string, url: string, headers: any }[] = []
+  let api: any
+  let other: any
+  let apibase = ''
+  let otherbase = ''
+
+  function listener(where: string) {
+    return createServer((req, res) => {
+      req.on('data', () => undefined)
+      req.on('end', () => {
+        arrived.push({ where, method: String(req.method), url: String(req.url), headers: req.headers })
+        if ('other' === where) {
+          res.writeHead(200, { 'content-type': String(req.headers['x-want'] || 'application/octet-stream'),
+            connection: 'close' })
+          res.end('GET' === req.method ? 'FAR-BYTES' : '{}')
+          return
+        }
+        res.writeHead('GET' === req.method ? 302 : 307, {
+          location: otherbase + '/far?sig=' + CAPABILITY, connection: 'close',
+        })
+        res.end()
+      })
+    })
+  }
+
+  before(async () => {
+    api = listener('api')
+    other = listener('other')
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    apibase = 'http://127.0.0.1:' + (api.address() as AddressInfo).port
+    otherbase = 'http://localhost:' + (other.address() as AddressInfo).port
+  })
+
+  after(async () => {
+    console.log('binary: origins refused ' + tally.refused + ' redirect(s), followed ' +
+      tally.followed + ', leaked ' + tally.leaked + ' credential(s)')
+    await new Promise((resolve) => api.close(resolve))
+    await new Promise((resolve) => other.close(resolve))
+  })
+
+  // The credential where a listener may see it: where this API's own auth
+  // puts it (a header, a Basic pair, a cookie, the query), or in the header
+  // these cases set, which is all an API declaring no auth carries.
+  function carries(a: { url: string, headers: any }): boolean {
+    const basic = /^basic\s+(\S+)/i.exec(String(a.headers.authorization ?? ''))
+    return JSON.stringify(a.headers).includes(SECRET) || a.url.includes(SECRET) ||
+      (null != basic && Buffer.from(basic[1], 'base64').toString().includes(SECRET))
+  }
+
+  function bare() {
+    ok(arrived.some((a) => 'api' === a.where && carries(a)),
+      'the API itself was not sent the credential')
+    for (const a of arrived.filter((a) => 'other' === a.where)) {
+      if (carries(a)) tally.leaked++
+    }
+    strictEqual(tally.leaked, 0, 'a credential reached another origin')
+  }
+
+  test('this SDK has a slot to send to another origin', () => {
+    ok(0 < slots.length, 'no binary slot was found')
+  })
+
+  for (const { accessor, slot, point, way } of slots) {
+    test(accessor + ' slot "' + slot + '": ' + ('read' === way ?
+      'a download follows to another origin, bare' : 'an upload never follows to another origin'),
+    async () => {
+      arrived.length = 0
+      const want = 'read' === way ? point.response.media : 'application/json'
+      const client = new (ProjectNameSDK as any)({ base: apibase, apikey: SECRET, secret: SECRET,
+        clean: { values: SECRET }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })
+      const { match } = needs(point)
+      const ent = client[accessor]()
+      ent.data(match)
+      ent.match(match)
+      const handle = ent.binary(slot || undefined)
+      const explain: any = {}
+      if ('read' === way) {
+        deepStrictEqual(Buffer.from(await handle.bytes(undefined, { explain })).toString(), 'FAR-BYTES')
+        deepStrictEqual(arrived.map((a) => a.where), ['api', 'other'])
+        bare()
+        tally.followed++
+      }
+      else {
+        let refused: any
+        try { await handle.put(client.binary.bytes('UP', { type: point.body.media }), undefined, { explain }) }
+        catch (err) { refused = err }
+        strictEqual(refused?.code, 'binary_redirect_refused')
+        deepStrictEqual(arrived.map((a) => a.where), ['api'])
+        ok(null != explain.fetchdef && null != explain.err, 'the explain record is empty')
+        ok(!JSON.stringify({ refused, message: refused.message, explain }).includes(CAPABILITY),
+          'the Location reached a diagnostic')
+        tally.refused++
+      }
+    })
+  }
+})
+
+
+// The core read, without the binary feature, holds a file to the feature's
+// rules: the bytes as stored, a declared type, the whole declared length.
+describe('codec: core read', () => {
+  const acc = accessors(PROBE)
+  const reads: { accessor: string, point: any }[] = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    if (null == acc[ename] || 'function' === typeof PROBE[acc[ename]]().send) continue
+    for (const def of Object.values(slotsOf(ename))) {
+      if (null != def.read) reads.push({ accessor: acc[ename], point: def.read })
+    }
+  }
+  const read = reads[0]
+  const FILE = Buffer.from('CORE-' + 'c'.repeat(95))
+
+  const core = (status: number, headers: Record<string, string>, body: any) => {
+    const sent: any[] = []
+    const client = new (ProjectNameSDK as any)({ base: 'http://api.test', auth: null, system: {
+      fetch: async (_url: string, def: any) => {
+        sent.push(def.headers)
+        return new Response(body, { status, headers })
+      },
+    } })
+    const ent = client[read.accessor]()
+    ent.data(needs(read.point).match)
+    ent.match(needs(read.point).match)
+    return { sent, handle: ent.binary(read.point.select?.$action) }
+  }
+
+  const refusal = async (what: Promise<any>) => {
+    try {
+      await what
+    }
+    catch (err: any) {
+      return err
+    }
+    throw new Error('expected a refusal')
+  }
+
+  test('H31: the core read refuses a coded answer, another type and a short body', async (t) => {
+    if (null == read) return t.skip('this SDK has no binary read')
+    const media = String(read.point.response.media)
+    const typed = { 'content-type': media, 'content-length': String(FILE.byteLength) }
+
+    const whole = core(200, { ...typed, 'content-encoding': 'identity, IDENTITY' }, FILE)
+    deepStrictEqual(Buffer.from(await whole.handle.bytes()), FILE)
+    const asked = Object.entries(whole.sent[0] || {})
+      .filter(([name]) => 'accept-encoding' === name.toLowerCase()).map(([, value]) => value)
+    deepStrictEqual(asked, ['identity'])
+
+    const coded = await refusal(core(200, { ...typed, 'content-encoding': 'gzip' }, FILE).handle.bytes())
+    strictEqual(coded.code, 'binary_type_unexpected', coded.message)
+    ok(coded.message.includes('content-encoding gzip'), coded.message)
+
+    const other = await refusal(core(200, { 'content-type': 'text/html' }, '<b>x').handle.bytes())
+    strictEqual(other.code, 'binary_type_unexpected', other.message)
+
+    const short = await refusal(core(200, { ...typed, 'content-length': '200' }, FILE).handle.bytes())
+    strictEqual(short.code, 'binary_truncated', short.message)
+    ok(short.message.includes('100 of the 200 bytes'), short.message)
+
+    const broken = new ReadableStream({
+      start(c) { c.enqueue(new Uint8Array(FILE.subarray(0, 40))) },
+      pull(c) { c.error(new Error('socket hang up')) },
+    })
+    const failed = await refusal(core(200, typed, broken).handle.bytes())
+    strictEqual(failed.code, 'binary_truncated', failed.message)
+    ok(!failed.message.includes('socket hang up'), failed.message)
+  })
 })

@@ -21,7 +21,10 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const name = authFact.name
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
@@ -31,6 +34,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         where,
         name,
         basic,
+        signed,
       }))
     })
   })
@@ -38,7 +42,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 
 function render(spec: {
-  Name: string, active: boolean, where: string, name: string, basic: boolean
+  Name: string, active: boolean, where: string, name: string, basic: boolean, signed: boolean
 }): string {
   const Name = spec.Name
 
@@ -62,18 +66,18 @@ public static partial class SdkUtility
   }
 
   if ('query' === spec.where) {
-    return renderQuery(Name, csstr(spec.name))
+    return renderQuery(Name, csstr(spec.name), spec.signed)
   }
 
   if ('cookie' === spec.where) {
-    return renderCookie(Name, csstr(spec.name))
+    return renderCookie(Name, csstr(spec.name), spec.signed)
   }
 
-  return renderHeader(Name, csstr(String(spec.name).toLowerCase()), spec.basic)
+  return renderHeader(Name, csstr(String(spec.name).toLowerCase()), spec.basic, spec.signed)
 }
 
 
-function renderHeader(Name: string, cred: string, basic: boolean): string {
+function renderHeader(Name: string, cred: string, basic: boolean, signed: boolean): string {
   // HTTP Basic is header-only by definition (`Authorization: Basic
   // base64(user:pass)`), so the branch is emitted only here, and only when
   // the model says this API uses it.
@@ -118,6 +122,7 @@ function renderHeader(Name: string, cred: string, basic: boolean): string {
                     : basicPrefix + " " + b64;
             }
 
+            CredentialMark(ctx, options, !noApikey);
             return spec;
         }
 ` : ''
@@ -159,6 +164,7 @@ ${authName('HeaderAuth', true)}
         }
         if (own)
         {
+            CredentialMark(ctx, options, true);
             return spec;
         }
 
@@ -166,9 +172,10 @@ ${authName('HeaderAuth', true)}
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {
             headers.Remove(HeaderAuth);
+            CredentialMark(ctx, options, false);
             return spec;
         }
-
+${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
         var name = PrepareAuthName(options);
 
         // A credential left under the declared name would travel beside the renamed one.
@@ -200,6 +207,7 @@ ${basicBlock}
                 : authPrefix + " " + apikeyVal;
         }
 
+        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
@@ -210,7 +218,20 @@ ${basicBlock}
 // QUERY. MakeSpec fills spec.Query before it calls PrepareAuth, and MakeUrl
 // reads spec.Query afterwards (via MakeFetchDef), url-escaping every key and
 // value - so the credential placed here reaches the wire as `?name=value`.
-function renderQuery(Name: string, cred: string): string {
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, clear: string): string {
+  return !signed ? '' : `
+        if ("hmac".Equals(StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "kind"))))
+        {
+            ${clear}
+            return spec;
+        }
+`
+}
+
+
+function renderQuery(Name: string, cred: string, signed: boolean): string {
   return `// ${Name} SDK utility: prepareAuth - carry the API credential in the
 // ${cred} query parameter, from the client options.
 
@@ -236,9 +257,10 @@ ${authName('QueryAuth', false)}
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {
             query.Remove(QueryAuth);
+            CredentialMark(ctx, options, false);
             return spec;
         }
-
+${signedBlock(signed, 'query.Remove(QueryAuth);')}
         var name = PrepareAuthName(options);
 
         // A credential left under the declared name would travel beside the renamed one.
@@ -266,6 +288,7 @@ ${authName('QueryAuth', false)}
             query[name] = apikeyVal;
         }
 
+        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
@@ -273,7 +296,7 @@ ${authName('QueryAuth', false)}
 }
 
 
-function renderCookie(Name: string, cred: string): string {
+function renderCookie(Name: string, cred: string, signed: boolean): string {
   return `// ${Name} SDK utility: prepareAuth - carry the API credential in the
 // ${cred} cookie, from the client options.
 
@@ -320,9 +343,10 @@ ${authName('CookieAuth', false)}
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {
             PrepareAuthCookie(headers, CookieAuth, null);
+            CredentialMark(ctx, options, false);
             return spec;
         }
-
+${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
         var name = PrepareAuthName(options);
 
         // A credential left under the declared name would travel beside the renamed one.
@@ -341,6 +365,7 @@ ${authName('CookieAuth', false)}
         // itself.
         PrepareAuthCookie(headers, name, skip ? null : apikey as string ?? "");
 
+        CredentialMark(ctx, options, !skip);
         return spec;
     }
 }
@@ -356,6 +381,45 @@ function authName(declared: string, header: boolean): string {
     private static string PrepareAuthName(object? options) =>
         StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) is string name && name != ""
             ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
+
+${!header ? '' : `    // A header the caller set under the scheme's name in another case is not
+    // cleared, and goes out.
+    private static bool OwnSpelled(IDictionary<string, object?>? headers, object? options)
+    {
+        var named = new[] { ${declared}.ToLowerInvariant(), PrepareAuthName(options) };
+        return headers != null && headers.Keys.Any(key => named.Contains(key.ToLowerInvariant()));
+    }
+
+`}    // Whether a credential went onto this request under the scheme's name, kept on
+    // the call's context for the error a 401 or 403 becomes. None where the secrets
+    // feature places the credential, later and perhaps on another thread.
+    private static void CredentialMark(Context ctx, Dictionary<string, object?> options, bool sent)
+    {
+        if (ctx.Out == null || SecretsActive(options))
+        {
+            return;
+        }
+${!header ? '' : `        if (!sent && OwnSpelled(ctx.Spec?.Headers, options))
+        {
+            return;
+        }
+`}        if (sent)
+        {
+            ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = sent };
+            return;
+        }
+        var needs = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "needs")) as System.Collections.IList
+            ?? ctx.Config?.GetValueOrDefault("needs") as System.Collections.IList;
+        var listed = null == needs ? new List<object?>() : needs.Cast<object?>().ToList();
+        ctx.Out["credential"] = new Dictionary<string, object?>
+        {
+            ["sent"] = sent,
+            ["off"] = !options.TryGetValue("auth", out var auth) || auth == null,
+            ["needs"] = listed,
+            ["unset"] = listed.Where(need =>
+                !(options.GetValueOrDefault(need?.ToString() ?? "") is string value && 0 < value.Length)).ToList(),
+        };
+    }
 `
 }
 

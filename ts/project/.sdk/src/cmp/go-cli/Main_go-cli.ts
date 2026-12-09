@@ -2,7 +2,7 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, deriveEntityNames, entityOps, consumedTarget, fact,
+  cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
   entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
   File, Content, Fragment, Slot, goModule, goVersion, packageVersion
 } from '@voxgig/sdkgen'
@@ -104,6 +104,56 @@ function environment(model: any): Need[] {
 }
 
 
+// The variables that set the options the scheme takes. None where the primary
+// scheme signs: the hmac feature refuses before sending while one is unset.
+function credentialNames(model: any): string[] {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+    return []
+  }
+  return (fact(kit, 'auth').needs as string[]).map((need) => env[need]).filter((name) => null != name)
+}
+
+
+// The README's sentence on the line a refusal adds, where a credential is read
+// from the environment.
+function unsetText(names: string[], what: string, says: string, where: string, stop: string): string {
+  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  return 0 === names.length ? '' : `
+When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) => '`' + name + '`'))
+    .replace(' and ', ' or ')} is unset, ${says} \`${line}${stop}\`${1 < names.length ?
+    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+`
+}
+
+
+// Whether the project requires its credential, so a client without it is
+// refused before any request.
+function requiresCredential(model: any): boolean {
+  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
+}
+
+
+// The README's sentence on the line a refused client adds.
+function refusedText(names: string[], says: string, where: string): string {
+  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  return 0 === names.length ? '' : `
+With ${phrase(names.map((name) => '`' + name + '`')).replace(' and ', ' or ')} unset, the client is
+refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
+    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+`
+}
+
+
+// The variables the credential is read from, as a Go slice; empty for an API
+// with no scheme that takes an option, or whose primary scheme signs.
+function credentialVars(model: any): string {
+  const names = credentialNames(model)
+  return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
+}
+
+
 // Go that reads the credential and the server variables into the SDK options.
 function readOptions(model: any): string {
   const kit = model.main[KIT]
@@ -124,6 +174,22 @@ function readOptions(model: any): string {
     '\t\tif val := os.Getenv(key); val != "" {\n\t\t\tserverVars[name] = val\n\t\t}\n\t}\n' +
     '\tif 0 < len(serverVars) {\n' + set('server', 'serverVars') + '\t}\n'
   return apikey + secret + vars
+}
+
+
+// The file words this CLI registers, the entities they reach, and why it
+// has none where it has none: the SDK's binary feature, its fs plugin and a
+// slot in the model must all be there.
+function fileWords(model: any, sdkName: string, entities: any[]) {
+  const binary = targetFeatures(model, sdkName).binary
+  const slotted = entities.map((ent: any) => ({ ent, slots: entitySlots(ent) }))
+    .filter((item: any) => 0 < item.slots.length)
+  const shipped = null != binary && false !== binary.active && 0 < slotted.length
+  const fsOn = shipped && true === binary.plugin?.fs?.active
+  const reads = slotted.some((item: any) => item.slots.some((slot: any) => null != slot.read))
+  const writes = slotted.some((item: any) => item.slots.some((slot: any) => null != slot.write))
+  const words = !fsOn ? [] : [...(reads ? ['save', 'saveinto'] : []), ...(writes ? ['put'] : [])]
+  return { words, slotted, needsFs: shipped && !fsOn }
 }
 
 
@@ -159,6 +225,12 @@ const Main = cmp(function Main(props: any) {
   const needs = environment(model)
   const keyed = needs.some((need) => 'apikey' === need.kind)
   const servered = needs.some((need) => 'server' === need.kind)
+  // What a run is set up with before its first call: the credential only where
+  // the facts show it for the calls this CLI can make.
+  const quick = fact(model.main[KIT], 'quick').surface
+  const setup = quick.key ? needs : needs.filter((need) => 'apikey' !== need.kind && 'secret' !== need.kind)
+  const setupKeyed = quick.key && keyed
+  const said = quick.text.env.text
 
   const CLI_VERB_ROWS: Record<string, string> = {
     list:   '| `list`   | `list <entity>` · `list <query> <entity>`     | First page of records          |',
@@ -174,6 +246,7 @@ const Main = cmp(function Main(props: any) {
   const firstEntity = firstEntityObj
     ? String(firstEntityObj.name).toLowerCase()
     : (entityNames[0] || 'entity')
+  const files = fileWords(model, sdk.name, activeEntityObjs)
   const hasOp = (entity: any, op: string) => entityOps(entity).includes(op)
   const firstHas = (op: string) => hasOp(firstEntityObj, op)
   const wordsOf = (entity: any) => ['list', 'load', 'update'].filter((op) => hasOp(entity, op))
@@ -182,6 +255,8 @@ const Main = cmp(function Main(props: any) {
   const words = ['list', 'load', 'update'].filter((op) => activeEntityObjs.some((ent: any) => hasOp(ent, op)))
   const wordList = words.map((op) => '\`' + op + '\`').join(' / ')
   const verbRows = words.map((op) => CLI_VERB_ROWS[op]).join('\n')
+  const fileUsage = files.words.map((word) => word + ' {<record>,' + ({
+    save: '"$to":<file>', saveinto: '"$dir":<directory>', put: '"$from":<file>' } as any)[word] + '} <entity>').join(' / ')
   const usage = [...needs.map((need) => `${need.name} (${need.help})`), `${baseEnv} (base url override)`]
   const otherLister = activeEntityObjs.slice(1).find((e: any) => hasOp(e, 'list'))
   const entityNoun = entityCount === 1 ? 'entity' : 'entities'
@@ -215,9 +290,9 @@ const Main = cmp(function Main(props: any) {
   ex.push(`# ${++step}. See usage (words, entities, env vars)`)
   ex.push(`./${bin} --help`)
   ex.push('')
-  if (0 < needs.length) {
-    ex.push(`# ${++step}. ${keyed ? 'Provide credentials' : 'Configure it'} once, via the environment`)
-    needs.forEach((need) => ex.push(`export ${need.name}=${need.value}`))
+  if (0 < setup.length) {
+    ex.push(`# ${++step}. ${setupKeyed ? 'Provide credentials' : 'Configure it'} once, via the environment`)
+    setup.forEach((need) => ex.push(`export ${need.name}=${need.value}`))
     ex.push('')
   }
   ex.push(`# ${++step}. Each command line is ONE boru expression, run against the API:`)
@@ -268,6 +343,40 @@ ${'' === load.query ?
 The match map carries both the selector and the new field values; the updated
 record is printed back.`)
 
+  const fileItem: any = files.slotted[0]
+  if (0 < files.words.length) {
+    const ent = fileItem.ent
+    const name = String(ent.name).toLowerCase()
+    const readSlot = fileItem.slots.find((one: any) => null != one.read)
+    const writeSlot = fileItem.slots.find((one: any) => null != one.write)
+    const idF = entityIdField(ent)
+    const record = boruMap(matchArg('json', ent, 'load', idF, idLiteral(ent, 'load', idF))).slice(1, -1)
+    const keyed = (slot: any, keys: string) => "'{" + [record, ...('' === slot.name ? [] :
+      ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
+    const lines = [
+      ...(null == readSlot ? [] : [`./${bin} save ${keyed(readSlot, '"$to":"./' + name + '.bin"')} ${name}`,
+        `./${bin} saveinto ${keyed(readSlot, '"$dir":"./downloads"')} ${name}`]),
+      ...(null == writeSlot ? [] : [`./${bin} put ${keyed(writeSlot, '"$from":"./' + name + '.bin"')} ${name}`]),
+    ]
+    howtos.push(`### Save and send files
+
+\`\`\`sh
+${lines.join('\n')}
+\`\`\`
+
+The map names the record as \`load\` takes it, and the slot as \`"$action"\`
+(left out for the entity's own). A file is never replaced unless the map says
+\`"$overwrite":true\`; \`saveinto\` takes the server's file name, made safe, inside a
+directory that must exist. Each word prints what it moved (path, size, type and,
+where the server gave them, its etag, digest and name), never the bytes.`)
+  }
+
+  const code = (text: string) => '`' + text + '`'
+  const slotRows = files.slotted.flatMap((item: any) => item.slots.map((slot: any) =>
+    `| ${code(String(item.ent.name).toLowerCase())} | ${'' === slot.name ? 'its own' : code(slot.name)} | ` +
+    files.words.filter((word) => 'put' === word ? null != slot.write : null != slot.read)
+      .map(code).join(', ') + ' |')).join('\n')
+
   const exports = [...needs.map((need) => [`export ${need.name}=${need.value}`, need.note]),
     [`export ${baseEnv}=https://api.example.com`,
       servered ? 'or: the whole API base URL' : 'optional: override the API base URL']]
@@ -309,18 +418,18 @@ below does — this SDK exposes ${entityCount} ${entityNoun}.`)
 
   const howtoBlock = howtos.join('\n\n')
 
-  const tutorialEnv = 0 === needs.length ? '' : `2. **Set ${phrase([
-    ...(keyed ? ['your API key'] : []),
-    ...(needs.some((need) => 'secret' === need.kind) ? ['secret'] : []),
+  const tutorialEnv = 0 === setup.length ? '' : `2. **Set ${phrase([
+    ...(setupKeyed ? ['your API key'] : []),
+    ...(setup.some((need) => 'secret' === need.kind) ? ['secret'] : []),
     ...(servered ? ['the server variables'] : []),
   ])}** (read from the environment):
 
    \`\`\`sh
-${needs.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
+${setup.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
    \`\`\`
 
 `
-  const tutorialStep = 0 === needs.length ? 1 : 2
+  const tutorialStep = 0 === setup.length ? 1 : 2
 
   const goSdk = '' !== sdk.dir ? `the sibling Go SDK at \`${sdk.path}\`` :
     sdk.away ? 'the Go SDK in ' + ('' === sdk.url ? 'its own repository' :
@@ -368,7 +477,7 @@ ${goSdk}.
 ${exampleBlock}
 \`\`\`
 
-> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
+${'' === said ? '' : said + '\n\n'}> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
 > a hands-on **Tutorial**, task-focused **How-to guides**, a factual
 > **Reference**, and background **Explanation**.
 
@@ -390,7 +499,7 @@ ${tutorialEnv}${tutorialStep + 1}. **Run a query.** Evaluate an boru expression 
 ${tutorialStep + 2}. **Go interactive.** Run the binary with no arguments to open the REPL, then
    type \`/help\` for the word and entity lists and \`/quit\` to leave.
 
-That is the whole loop: *build → ${keyed ? 'set key → ' : 0 < needs.length ? 'configure → ' : ''}evaluate boru expressions*.
+That is the whole loop: *build → ${setupKeyed ? 'set key → ' : 0 < setup.length ? 'configure → ' : ''}evaluate boru expressions*.
 
 ## How-to guides
 
@@ -411,7 +520,31 @@ ${verbRows}`}
 - \`<query>\` is either a **Map** naming the record, or a **Scalar**, which is
   always wrapped as \`{id:<value>}\`.
 
-### Environment variables
+${0 < files.words.length ? `### File words
+
+| Word | Keys beyond the record's | Does |
+|------|--------------------------|------|
+${files.words.map((word) => ({
+    save: '| \`save\` | \`"$action"\`, \`"$to"\` (required), \`"$overwrite"\` | Writes the slot to the file \`$to\` names |',
+    saveinto: '| \`saveinto\` | \`"$action"\`, \`"$dir"\` (required), \`"$name"\`, \`"$overwrite"\` | Writes the slot under the server\'s file name, made safe, inside \`$dir\` |',
+    put: '| \`put\` | \`"$action"\`, \`"$from"\` (required), \`"$ifmatch"\` | Sends the file \`$from\` names as the slot |',
+  } as any)[word]).join('\n')}
+
+The slots each entity has:
+
+| Entity | Slot | Words |
+|--------|------|-------|
+${slotRows}
+
+A slot or a key the model does not have is refused before any request.
+
+` : files.needsFs ? `### File words
+
+The SDK's model has file slots, but its binary feature's \`fs\` plugin is off,
+so this CLI registers no file words. Turn it on with
+\`main: kit: feature: binary: plugin: fs: active: true\` and regenerate.
+
+` : ''}### Environment variables
 
 | Variable | Purpose |
 |----------|---------|
@@ -420,7 +553,9 @@ ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${bas
     'Optional override of the API base URL.'} |
 
 Unset variables fall back to the SDK's built-in defaults${servered ? ', and a server variable has none' : ''}.
-
+${requiresCredential(model)
+  ? refusedText(credentialNames(model), 'the CLI prints', 'on its own line after the SDK\'s error')
+  : unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
 ### CLI flags
 
 - \`--help\` / \`-h\` — print usage (words, entities, env vars) and exit.
@@ -560,8 +695,15 @@ clean:
           TARGETNAME: target.name,
           BASEENVVAR: env.base,
           '/[ \\t]*\\/\\/ #Options\\n/': () => Content(readOptions(model)),
+          '/[ \\t]*\\/\\/ #CredentialVars\\n/': () => Content(credentialVars(model)),
           '/[ \\t]*\\/\\/ #UsageWords\\n/': () => Content(0 === words.length ? '' :
             `\tfmt.Fprintln(out, "Words:    ${words.join(' / ')} <query?> <entity>")\n`),
+          '/[ \\t]*\\/\\/ #UsageFiles\\n/': () => Content(0 === files.words.length ? '' :
+            `\tfmt.Fprintln(out, ${JSON.stringify('Files:    ' + fileUsage)})\n`),
+          '/[ \\t]*\\/\\/ #ReplFiles\\n/': () => Content(0 === files.words.length ? '' :
+            `\t\t\tfmt.Fprintln(out, ${JSON.stringify('files:    ' + fileUsage)})\n`),
+          '/[ \\t]*\\/\\/ #FileWords\\n/': () => Content(0 === files.words.length ? '' :
+            '\tregisterFileWords(r, opts)\n'),
           '/[ \\t]*\\/\\/ #UsageEnv\\n/': () => Content(`\tfmt.Fprintln(out, "Env:      ${usage.join(', ')}")\n`),
           '/[ \\t]*\\/\\/ #ReplWords\\n/': () => Content(0 === words.length ? '' :
             `\t\t\tfmt.Fprintln(out, "words:    ${words.join(' / ')} <query?> <entity>")\n`),
@@ -572,6 +714,39 @@ clean:
         Slot({ name: 'entityNamesSpaced' }, () => Content(activeEntityObjs
           .filter((ent: any) => !wordless.includes(ent))
           .map((ent: any) => String(ent.name).toLowerCase()).join(' ')))
+      },
+    )
+  })
+
+  if (0 < files.words.length) File({ name: 'files.go' }, () => {
+    Fragment(
+      {
+        from: Path.join(FRAGMENT, 'files.fragment.go'),
+        replace: {
+          ...props.ctx$.stdrep,
+          GOMODULE: sdkModule,
+          TARGETNAME: target.name,
+          FILEWORDS: files.words.map((word) => JSON.stringify(word)).join(', '),
+        },
+      },
+      () => {
+        Slot({ name: 'fileSlots' }, () => Content(files.slotted.map((item: any) =>
+          `\t${JSON.stringify(String(item.ent.name).toLowerCase())}: {\n` + item.slots.map((slot: any) =>
+            `\t\t${JSON.stringify(slot.name)}: {read: ${null != slot.read}, write: ${null != slot.write}},\n`)
+            .join('') + '\t},').join('\n')))
+        Slot({ name: 'fileHandles' }, () => Content(files.slotted.map((item: any) => {
+          const own = item.slots.every((slot: any) => '' === slot.name)
+          const named = item.slots.some((slot: any) => '' === slot.name) ? '...string' : 'string'
+          return `\tcase ${JSON.stringify(String(item.ent.name).toLowerCase())}:
+\t\tent := client.${item.ent.Name}(nil)
+\t\tent.Data(record)
+\t\tent.Match(record)
+\t\tif slotted, ok := ent.(interface {
+\t\t\tBinary(${own ? '' : named}) *codec.BinaryHandle
+\t\t}); ok {
+\t\t\treturn slotted.Binary(${own ? '' : 'slot'})
+\t\t}`
+        }).join('\n')))
       },
     )
   })

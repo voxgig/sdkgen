@@ -28,20 +28,26 @@ func itemText(_ value: Value) -> String {
   case .int(let n): return String(n)
   case .double(let d): return JSON.formatDouble(d)
   case .native(let ref):
-    if let source = ref.value as? BinarySource { return source.description }
+    if let source = ref.value as? BinarySourceBase { return source.description }
     return JSON.stringify(value, indent: 0)
   default: return JSON.stringify(value, indent: 0)
   }
 }
 
 // The path of the first source in a value, or nil.
+// The path of the first source anywhere in a value, or nil.
+func sourceIn(_ value: Value) -> String? {
+  var seen: [ObjectIdentifier] = []
+  return sourceAt(value, "", 0, &seen)
+}
+
 private func sourceAt(_ value: Value, _ path: String, _ depth: Int, _ seen: inout [ObjectIdentifier])
   -> String?
 {
   if binaryMaxDepth <= depth { return nil }
   switch value {
   case .native(let ref):
-    return ref.value is BinarySource ? path : nil
+    return ref.value is BinarySourceBase ? path : nil
   case .map(let m):
     if seen.contains(ObjectIdentifier(m)) { return nil }
     seen.append(ObjectIdentifier(m))
@@ -171,4 +177,18 @@ func bodyItems(_ body: Value, _ data: Value, _ lifted: VMap)
     }
   }
   return items
+}
+
+// At most max bytes of UTF-8, cut between scalars, never inside one.
+func cutUtf8(_ text: String, _ max: Int) -> String {
+  var out = String.UnicodeScalarView()
+  var size = 0
+  for scalar in text.unicodeScalars {
+    size += String(scalar).utf8.count
+    if max < size {
+      break
+    }
+    out.append(scalar)
+  }
+  return String(out)
 }

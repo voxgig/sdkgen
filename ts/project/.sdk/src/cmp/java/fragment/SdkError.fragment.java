@@ -30,6 +30,12 @@ public class SdkError extends RuntimeException {
    */
   public int status = -1;
 
+  // A file transfer's limit that expired: { kind: connect | idle, ms }.
+  public Object timeout;
+
+  // A failed download's resume token, where its partial file was kept.
+  public Object resume;
+
   public boolean notFound() {
     return 404 == this.status;
   }
@@ -60,6 +66,9 @@ public class SdkError extends RuntimeException {
     out.put("status", this.status);
     out.put("result", this.result);
     out.put("spec", this.spec);
+    if (this.resume != null) {
+      out.put("resume", this.resume);
+    }
     return out;
   }
 

@@ -104,6 +104,9 @@ main: kit: target: &: {
 
   codec: tier: *'none' | 'encoded' | 'streamed' | 'resumable'
 
+  # No default: aontu extends a default list by a shorter one, not replaces it.
+  sign: digest: [&: string]
+
   module: {
     name: string
 
@@ -209,7 +212,8 @@ main: kit: feature: &: {
 
   needs: &: boolean
 
-  transport: *'none' | 'base' | 'wrap'
+  # 'sign' sits innermost, next to the base transport, whatever its position.
+  transport: *'none' | 'base' | 'wrap' | 'sign'
 
   spec: &: string
 
@@ -292,6 +296,9 @@ main: kit: option: &: {
   group: **'' | string
   desc: **'' | string
   target: **[] | [&: string]
+
+  # The description where the project requires the credential, in place of `desc`.
+  when: required: desc: **'' | string
 }
 
 
@@ -325,7 +332,7 @@ main: kit: option: {
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
-    desc: *'The API secret, sent with the API key as an HTTP Basic credential.' | string
+    desc: *'The API secret: the password sent with the API key as an HTTP Basic credential, or the key a signing scheme signs each request with.' | string
   }
   'client.id': {
     active: *false | boolean
@@ -378,7 +385,8 @@ main: kit: option: {
   auth: {
     type: *{} | top
     group: *'auth' | string
-    desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.' | string
+    desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, even where one is set.' | string
+    when: required: desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.' | string
   }
   'auth.active': {
     active: *false | boolean
@@ -387,10 +395,9 @@ main: kit: option: {
     desc: *'Whether the client sends its credential.' | string
   }
   'auth.scheme': {
-    active: *false | boolean
     default: *'' | top
     group: *'auth' | string
-    desc: *'The security scheme the client authenticates with.' | string
+    desc: *'The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: basic, key or hmac. Empty is the scheme of the server the client uses, else the API\'s own.' | string
   }
   'auth.name': {
     default: *'' | top
@@ -461,16 +468,14 @@ main: kit: option: {
     desc: *'A transport function the client sends every request through, in place of its own.' | string
   }
   'system.now': {
-    active: *false | boolean
-    type: *'`$NUMBER`' | top
+    type: *['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`'] | top
     group: *'transport' | string
-    desc: *'The time the client signs with, in milliseconds, in place of the clock.' | string
+    desc: *'The time a signed request is stamped with, in seconds since the epoch. Read in test mode only, to pin a signature.' | string
   }
   'system.nonce': {
-    active: *false | boolean
-    type: *'`$STRING`' | top
+    type: *['`$NOF`', { min: 1 }, '`$STRING`', '`$NIL`'] | top
     group: *'transport' | string
-    desc: *'The nonce the client signs with, in place of a random one.' | string
+    desc: *'The nonce a signed request carries. Read in test mode only, to pin a signature.' | string
   }
   'tls.ca': {
     default: *'' | top
@@ -565,4 +570,11 @@ main: kit: option: {
     group: *'extension' | string
     desc: *'Settings per entity, keyed by entity name.' | string
   }
+}
+
+
+# A quick start's sentence where its calls need no key, or nothing says; `{credential}` names the options.
+main: kit: quickdoc: {
+  optional: *'The calls shown here need no credential, though the API also accepts one, as {credential}.' | string
+  unspecified: *'The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.' | string
 }

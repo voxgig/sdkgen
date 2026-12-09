@@ -3,6 +3,7 @@ import { cmp } from '../helpers/component'
 
 import { optionalComponent } from '../helpers/optional'
 import { featureDocs, codeList, honoursActivationOrder } from './FeatureDocs'
+import { ReadmeFeatureFiles } from './ReadmeFiles'
 import type { FeatureDoc } from './FeatureDocs'
 
 
@@ -81,6 +82,10 @@ ${f.title}.
 
 `)
 
+    if ('binary' === f.name) {
+      ReadmeFeatureFiles({ target })
+    }
+
     if (0 < f.options.length || 0 < f.extras.length) {
       ReadmeFeatureOptions({ feature: f })
     }
@@ -94,6 +99,13 @@ ${f.title}.
       Content(`\`${f.name}\` wraps the transport, so its position among the other
 transport features decides what it sees. A feature activated later wraps one
 activated earlier.
+
+`)
+    }
+
+    if (f.signs) {
+      Content(`\`${f.name}\` signs each attempt next to the base transport, inside every
+wrapping feature, wherever you activate it.
 
 `)
     }

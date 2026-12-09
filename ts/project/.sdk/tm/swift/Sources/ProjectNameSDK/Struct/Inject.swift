@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (swift/Sources/VoxgigStruct/Inject.swift)
-// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/struct 0.3.0 (swift/Sources/VoxgigStruct/Inject.swift)
+// Source: https://github.com/voxgig/struct @ e515988779e8cb0417d3981a3c04b9455bdc386b  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // inject — recursive descent that resolves backtick references and
 // command-table injectors. The three-phase key processing
@@ -71,7 +71,7 @@ public func _injectstr(_ raw: String, _ store: Value, _ inj: Injection?) -> Valu
         // A node interpolated into a string uses compact JSON (canonical TS
         // uses JSON.stringify(found), not the pretty default jsonify).
         case .list, .map: out += jsonify(found, indent: 0)
-        case .function, .native: out += "<function>"  // PATCH (the SDK's opaque native case, pending upstream fix)
+        case .function, .native: out += "<function>"
         case .sentinel(let s): out += s.marker
         }
         idx = raw.index(after: close.lowerBound)

@@ -2,6 +2,8 @@
 
 local vs = require("utility.struct.struct")
 
+---@param ctx ProjectNameContext
+---@return string
 local function prepare_path_util(ctx)
   local point = ctx.point
 

@@ -9,13 +9,19 @@ pushes `main`, and dispatches the publish workflow — which builds and tests on
 CI, publishes to npm and writes the `v<V>` tag.
 
 Nothing runs the suite on your machine. The release gate is the publish
-workflow's own build and test, with the languages its runner has installed. The full
-run, with every target's toolchain installed, is the nightly workflow: once a
-day, or on demand:
+workflow's own jobs: the pull-request suite, and each target's toolchain
+lanes, run only where `main` has not already passed them. So a release takes
+minutes rather than hours, which is what the fix for a critical defect needs;
+[How a release skips lanes](#how-a-release-skips-lanes) explains the
+mechanism. The full run, with every target's toolchain installed, is the
+nightly workflow: once a day, or on demand:
 
 ```sh
 gh workflow run nightly.yml --ref main
 ```
+
+The schedule also runs the suite on macOS, which a dispatch skips unless you
+add `-f macos=true`.
 
 Every guard runs **before** anything is written, because a release cannot be
 taken back: npm never allows republishing a version. It refuses unless `V` is
@@ -32,6 +38,44 @@ gh workflow run publish.yml --ref main
 the ref already says, so bump the version first, in a normal reviewed PR. A
 version input would let the dispatch and the file disagree — you would tag
 `v3.8.0` on a package that says `3.7.2`.
+
+## Rehearse with a dry run
+
+```sh
+gh workflow run publish.yml --ref <branch> -f dry_run=true
+```
+
+A dry run runs every guard that does not need `main`, the suite, and the
+lanes, packs the package, and publishes and tags nothing. It is the one
+dispatch accepted from a branch other than `main`, so it is how to try a
+change to the workflow before a release depends on it.
+
+## How a release skips lanes
+
+Each target's lanes build and test a generated SDK with that language's own
+toolchain, and together they take hours. A push to `main` runs them in the
+`lanes` workflow, in shards, and keeps an artifact for each shard that
+passes, named for the target's *fingerprint*: a digest of everything that
+target's lanes read.
+
+| a change to | moves the fingerprint of |
+| --- | --- |
+| a target's own templates, components or model file | that target, and a consumer target that wraps it |
+| the generator's source or build, its dependencies, or the lane workflow | every target |
+| the version alone | no target |
+| a test | no target |
+
+The release calls the same workflow, which looks each fingerprint up among
+the artifacts of runs on `main` and runs only the targets with a shard
+missing. A change to the `ts` templates reruns the `ts` lanes and nothing
+else, and the commit `make publish` adds reruns none.
+
+A change to shared code reruns every lane. Release once the `lanes` run that
+the merge started has finished, and the release finds every lane passed; a
+release that starts sooner runs the missing lanes itself, and takes longer.
+
+A test change moves no fingerprint, so the nightly is the first run of a lane
+that only its test changed. The artifacts expire after 30 days.
 
 ## Why publishing and tagging live in the same file
 
@@ -56,11 +100,15 @@ unless you know this.
 Renaming `publish.yml` breaks publishing until the npm-side entry is updated
 to match.
 
-## Two jobs, because they need different privileges
+## The jobs, and their privileges
 
 | job | permissions | runs |
 | --- | --- | --- |
-| `publish` | `id-token: write`, `contents: read` | `npm ci`, build, tests, publish |
+| `guard` | `contents: read` | the checks below, before anything else |
+| `suite` | `contents: read` | the pull-request suite, `build.yml` |
+| `rest` | `contents: read` | `make check-model`, and the `generatedcompile` tests no lane owns |
+| `lanes` | `contents: read`, `actions: read` | the lanes `main` has not passed, `lanes.yml` |
+| `publish` | `id-token: write`, `contents: read` | `npm ci`, build, publish, once the four preceding jobs pass |
 | `tag` | `contents: write` | git, and nothing else |
 
 OIDC **cannot create a tag** — its audience is the registry, not GitHub. The
@@ -93,7 +141,11 @@ be replaced by "tag and let the publisher fire on it".
    republishing a version. Containment in `origin/main` is checked on both
    ways in: trivially true for a dispatch from `main`, and the check that does
    the work on a pushed tag.
-4. **A failing `make check-model`, build or test.**
+4. **A failing `make check-model`, build, test or toolchain lane.**
+
+A dry run skips the third check, and the check that a dispatch names
+`main`, and reports the first as a warning, because it publishes and tags
+nothing.
 
 And one that fails *open*, on purpose:
 

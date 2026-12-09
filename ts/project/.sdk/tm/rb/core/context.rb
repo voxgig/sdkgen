@@ -17,7 +17,8 @@ class ProjectNameContext
   attr_accessor :id, :out, :client, :utility, :ctrl, :meta, :config,
                 :entopts, :options, :cleancfg, :entity, :shared, :opmap,
                 :data, :reqdata, :match, :reqmatch, :point,
-                :spec, :result, :response, :op, :unexpected_fired, :sources
+                :spec, :result, :response, :op, :unexpected_fired, :sources,
+                :transfer
 
   def initialize(ctxmap = {}, basectx = nil)
     ctxmap ||= {}
@@ -38,6 +39,7 @@ class ProjectNameContext
       @ctrl.actor = ctrl_raw["actor"] if ctrl_raw.key?("actor")
       @ctrl.paging = ctrl_raw["paging"] if ctrl_raw["paging"].is_a?(Hash)
       @ctrl.transfer = ctrl_raw["transfer"] if ctrl_raw["transfer"].is_a?(Hash)
+      @ctrl.progress = ctrl_raw["progress"] if ctrl_raw["progress"].respond_to?(:call)
       @ctrl.signal = ctrl_raw["signal"] if ctrl_raw.key?("signal")
       @ctrl.accept = ctrl_raw["accept"] if ctrl_raw["accept"].is_a?(String)
     elsif basectx&.ctrl && ProjectNameHelpers.get_ctx_prop(ctxmap, "opname").nil?
@@ -74,6 +76,8 @@ class ProjectNameContext
     @reqmatch = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch")) || {}
     # The values of the point's binary fields, lifted out of reqdata.
     @sources = nil
+    # A binary handle's transfer: the control's own record, counted in place.
+    @transfer = @ctrl.transfer
 
     pt = ProjectNameHelpers.get_ctx_prop(ctxmap, "point")
     @point = pt.is_a?(Hash) ? pt : basectx&.point

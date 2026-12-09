@@ -1,5 +1,7 @@
 # ProjectName SDK utility: result_headers
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameResult, nil]
   ResultHeaders = ->(ctx) {
     response = ctx.response
     result = ctx.result

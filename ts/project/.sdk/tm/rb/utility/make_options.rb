@@ -3,8 +3,19 @@ require_relative 'struct/voxgig_struct'
 require_relative '../schema'
 require_relative 'clean'
 module ProjectNameUtilities
+  # The secrets feature supplies the credential at the transport, after the
+  # construction check and the auth step.
+  # @param options [Hash]
+  # @return [Boolean]
+  def self.secrets_active?(options)
+    ProjectNameStruct.getpath(options, "feature.secrets.active") == true
+  end
+
   # The model's options for a feature sit beneath the caller's, key by key: a
   # key the caller sets replaces the default whole, so a list is never merged.
+  # @param cfgfeature [Hash, nil]
+  # @param feature [Hash, nil]
+  # @return [Hash, nil]
   def self.feature_defaults(cfgfeature, feature)
     return nil unless feature.nil? || feature.is_a?(Hash)
     out = (feature || {}).dup
@@ -17,6 +28,55 @@ module ProjectNameUtilities
       out[name] = ProjectNameStruct.clone(dflt).merge(given || {})
     end
     out
+  end
+
+  # The caller's scheme, else the named server's, else the default server's
+  # where the caller gave no base, else the primary.
+  # @param ctx [ProjectNameContext]
+  # @param cleanctx [ProjectNameContext, #cleancfg]
+  # @param config [Hash]
+  # @param given [Hash]
+  # @param sdkname [String]
+  # @return [Hash, nil]
+  def self.auth_scheme(ctx, cleanctx, config, given, sdkname)
+    schemes = config["schemes"].is_a?(Array) ? config["schemes"].select { |s| s.is_a?(Hash) } : []
+    return nil if (given.key?("auth") && given["auth"].nil?) || schemes.empty?
+
+    servers = config["servers"].is_a?(Array) ? config["servers"].select { |s| s.is_a?(Hash) } : []
+    server = if given["server"].is_a?(String)
+      servers.find { |s| given["server"] == s["name"] }
+    elsif !given["base"].is_a?(String) || given["base"].empty?
+      servers[0]
+    end
+    asked = ProjectNameStruct.getpath(given, "auth.scheme")
+    name = asked.is_a?(String) && !asked.empty? ? asked : (server || {})["scheme"]
+    return schemes[0] if name.nil? || name == ""
+
+    # A declared name, else a kind exactly one scheme has.
+    kinded = schemes.select { |s| name == s["kind"] }
+    found = schemes.find { |s| name == s["name"] } || (kinded.length == 1 ? kinded[0] : nil)
+    names = schemes.map { |s| s["name"] }.reject { |n| n == "" }
+    if found.nil? && 1 < kinded.length
+      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_ambiguous",
+        "#{sdkname}: the API declares #{kinded.length} '#{name}' schemes: name one of " +
+        kinded.map { |s| s["name"] }.join(", "))), cause: nil
+    end
+    if found.nil?
+      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
+        "#{sdkname}: no auth scheme is named '#{name}': the API declares " +
+        (names.empty? ? "none" : names.join(", ")))), cause: nil
+    end
+
+    # prepare_auth places a credential where the primary scheme does, and nowhere else.
+    where = ->(auth) { (auth.is_a?(Hash) && auth["in"].is_a?(String) && !auth["in"].empty?) ? auth["in"] : "header" }
+    cfgauth = ProjectNameStruct.getpath(config, "options.auth")
+    if found["kind"] != "hmac" && where.(found["auth"]) != where.(cfgauth)
+      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_placement",
+        "#{sdkname}: the auth scheme '#{name}' sends its credential in the " \
+        "#{where.(found["auth"])}, and this client places one in the #{where.(cfgauth)}")), cause: nil
+    end
+
+    found
   end
 
   # The spec less the optional entries the options leave out, one per set:
@@ -66,6 +126,8 @@ module ProjectNameUtilities
       ProjectNameStruct.keysof(count).length == 1 && least.is_a?(Numeric) && least == 1
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
   MakeOptions = ->(ctx) {
     options = ctx.options || {}
     options = {} unless options.is_a?(Hash)
@@ -162,6 +224,14 @@ module ProjectNameUtilities
     fdefaults = ProjectNameUtilities.feature_defaults(config["feature"], opts["feature"])
     opts["feature"] = fdefaults unless fdefaults.nil?
 
+    sdkname = ProjectNameStruct.getpath(config, "main.name")
+    sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
+    given = options.is_a?(Hash) ? options : {}
+
+    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    scheme = ProjectNameUtilities.auth_scheme(ctx, cleanctx, config, given, sdkname)
+    cfgopts = { **cfgopts, "auth" => scheme["auth"] } if scheme.is_a?(Hash) && scheme["auth"].is_a?(Hash)
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `ProjectNameSchema::OPTSPEC` is built from the model:
@@ -203,10 +273,6 @@ module ProjectNameUtilities
     # "test-<name>" so offline tests need no configuration.
     testmode = ProjectNameStruct.getpath(opts, "test.active") == true ||
       ProjectNameStruct.getpath(opts, "feature.test.active") == true
-    sdkname = ProjectNameStruct.getpath(config, "main.name")
-    sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
-    given = options.is_a?(Hash) ? options : {}
-
     # A server named by the caller gives the base URL, unless the caller gave
     # one, and its own variables' defaults.
     server = opts["server"]
@@ -262,16 +328,28 @@ module ProjectNameUtilities
         (generated.empty? ? "none" : generated.join(", ")))), cause: nil
     end
 
-    # Refused without the credential the API's scheme needs, unless auth is
-    # off, the client is in test mode, or the secrets feature supplies it later.
+    # Refused without the credential the scheme needs, unless auth is off,
+    # the client is in test mode, or the secrets feature supplies it later.
     credential = config["credential"].is_a?(Array) ? config["credential"] : []
+    credential = scheme["credential"] if scheme.is_a?(Hash) && scheme["credential"].is_a?(Array)
     missing = credential.reject { |name| opts[name].is_a?(String) && !opts[name].empty? }
-    if !missing.empty? && !authsuppressed && !testmode &&
-        ProjectNameStruct.getpath(opts, "feature.secrets.active") != true
+    if !missing.empty? && !authsuppressed && !testmode && !secrets_active?(opts)
       raise CleanSupport.clean(cleanctx, ctx.make_error("auth_required",
         "#{sdkname}: the API requires a credential: set the #{missing.join(" and ")} " \
         "option#{1 < missing.length ? "s" : ""}, or, for a client that calls only endpoints " \
         "needing no credential, pass \"auth\" => nil")), cause: nil
+    end
+
+    if !scheme.nil? && !authsuppressed
+      opts["auth"]["scheme"] = scheme["name"] if opts["auth"].is_a?(Hash)
+      if scheme["kind"] == "hmac" && !testmode &&
+          ProjectNameStruct.getpath(opts, "feature.hmac.active") != true
+        which = generated.include?("hmac") ? "is not active: set feature.hmac.active, or" :
+          "is not in this SDK:"
+        raise CleanSupport.clean(cleanctx, ctx.make_error("hmac_inactive",
+          "#{sdkname}: the auth scheme '#{scheme["name"]}' signs every request, and the hmac " \
+          "feature that signs #{which} choose another scheme with auth.scheme")), cause: nil
+      end
     end
 
     if sys_fetch
@@ -309,7 +387,10 @@ module ProjectNameUtilities
     # Again over the merged result: the config's own defaults can carry one.
     CleanSupport.add_options(cleanctx, opts.reject { |k, _| k == "clean" })
 
-    opts["__derived__"] = { "featureorder" => featureorder }
+    opts["__derived__"] = {
+      "featureorder" => featureorder, "testmode" => testmode,
+      "scheme" => scheme.nil? || authsuppressed ? nil : ProjectNameStruct.clone(scheme),
+    }
 
     # Beside the options, not in them: options_map hands them to callers.
     ctx.cleancfg = cleancfg

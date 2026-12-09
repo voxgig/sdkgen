@@ -14,6 +14,8 @@ public class Response {
   public Supplier<Object> jsonFunc;
   public Object body;
   public RuntimeException err;
+  // A reader of the body, its headers readable before the first byte.
+  public Object stream;
   // Set by a transport that could not read a non-blank body as JSON.
   public boolean unreadable;
 
@@ -38,6 +40,8 @@ public class Response {
     }
 
     this.body = Struct.getprop(resmap, "body", null);
+    Object rs = Struct.getprop(resmap, "stream", null);
+    this.stream = rs != null ? rs : this.body instanceof java.io.InputStream ? this.body : null;
 
     Object e = Struct.getprop(resmap, "err");
     if (e instanceof RuntimeException) {

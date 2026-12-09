@@ -1,16 +1,31 @@
 const { RAW_BODY } = require('../MediaUtility')
 
+/** @typedef {{ action: string, read?: string, write?: string }} BinarySlotDef */
+/** @typedef {Record<string, any>} HandleControl */
+/** @typedef {Record<string, any>} HandleOptions */
+/**
+ * @typedef {{ entity: any, slot: string, op: string, select: Record<string, any>,
+ *   direction: 'read' | 'write' }} BinaryCall
+ */
+
 
 // An entity's named bytes. Each call is one run of the entity's own
-// operation on the slot's point; in core only whole, in-memory bodies move.
-// A slot, as the entity component derived it from the model, is the action
-// whose points move its bytes ('' for the entity's own) and the operations
-// that read and write them: `{ action, read?, write? }`.
+// operation on the slot's point. In core only whole, in-memory bodies move;
+// with the binary feature active, every call is the feature's, given
+// `{ entity, slot, op, select, direction }`. A slot, as the entity component
+// derived it from the model, is the action whose points move its bytes ('' for
+// the entity's own) and the operations that read and write them:
+// `{ action, read?, write? }`.
 class BinaryHandle {
   #entity
   #slot
   #def
 
+  /**
+   * @param {any} entity
+   * @param {Record<string, BinarySlotDef>} slots
+   * @param {string} [slot]
+   */
   constructor(entity, slots, slot) {
     this.#entity = entity
     this.#slot = null == slot ? '' : String(slot)
@@ -22,48 +37,154 @@ class BinaryHandle {
     return this.#slot
   }
 
-  // The whole body, within maxBuffer.
+  // The whole body, or one range of it, within maxBuffer.
+  /**
+   * @param {HandleOptions & { range?: any }} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<Uint8Array>}
+   */
   async bytes(opts, ctrl) {
+    const call = this.#call('read')
+    const feature = this.#feature()
+    if (null != feature) {
+      return feature.bytes(call, opts, ctrl)
+    }
     if (null != opts?.range) {
       throw this.#inactive('a range')
     }
-    const def = this.#direction('read')
+    /** @type {Record<string, any>} */
     const transfer = { slot: this.#slot, direction: 'read' }
-    await this.#entity[def.read](this.#select(def), { ...(ctrl || {}), transfer })
+    await this.#entity[call.op](call.select, { ...(ctrl || {}), transfer })
     return transfer.bytes ?? new Uint8Array(0)
   }
 
-  // Sends in-memory content as the slot's body; resolves to the entity.
-  async put(source, ctrl) {
-    const def = this.#direction('write')
+  // Sends a source as the slot's body; resolves to the entity.
+  /**
+   * @param {any} source
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<any>}
+   */
+  async put(source, opts, ctrl) {
+    const call = this.#call('write')
+    const feature = this.#feature()
+    if (null != feature) {
+      return feature.put(call, source, opts, ctrl)
+    }
     const transfer = { slot: this.#slot, direction: 'write' }
-    await this.#entity[def.write]({ ...this.#select(def), [RAW_BODY]: source },
+    await this.#entity[call.op]({ ...call.select, [RAW_BODY]: source },
       { ...(ctrl || {}), transfer })
     return this.#entity
   }
 
-  async save(..._args) {
-    throw this.#inactive('save')
+  // The body as it arrives, at constant memory.
+  /**
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<any>}
+   */
+  async stream(opts, ctrl) {
+    return this.#feature('stream').stream(this.#call('read'), opts, ctrl)
   }
 
-  stream(..._args) {
-    throw this.#inactive('stream')
+  /**
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<any>}
+   */
+  async open(opts, ctrl) {
+    return this.#feature('open').stream(this.#call('read'), opts, ctrl)
   }
 
-  async open(..._args) {
-    throw this.#inactive('open')
+  // The body copied into a WritableStream or a callback; resolves to the entity.
+  /**
+   * @param {any} sink
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<any>}
+   */
+  async pipe(sink, opts, ctrl) {
+    return this.#feature('pipe').pipe(this.#call('read'), sink, opts, ctrl)
   }
 
-  #select(def) {
-    return '' === def.action ? {} : { $action: def.action }
+  // The body written to the caller's path; resolves to the entity.
+  /**
+   * @param {string} path
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<any>}
+   */
+  async save(path, opts, ctrl) {
+    return this.#feature('save').save(this.#call('read'), path, opts, ctrl)
   }
 
-  #direction(way) {
-    const def = this.#def
-    if (null == def) {
+  // Under the server's name, once made safe; resolves to the entity.
+  /**
+   * @param {string} dir
+   * @param {HandleOptions} [opts]
+   * @param {HandleControl} [ctrl]
+   * @returns {Promise<any>}
+   */
+  async saveInto(dir, opts, ctrl) {
+    return this.#feature('saveInto').saveInto(this.#call('read'), dir, opts, ctrl)
+  }
+
+  // What the server said of the last completed transfer of this slot.
+  /** @returns {Record<string, any> | undefined} */
+  info() {
+    this.#known()
+    return this.#entity._client?._binary?.info(this.#entity, this.#slot)
+  }
+
+  // The resume token of this slot's last download kept partial, if any.
+  /** @returns {string | undefined} */
+  token() {
+    this.#known()
+    return this.#entity._client?._binary?.token?.(this.#entity, this.#slot)
+  }
+
+  /**
+   * @param {string} [what]
+   * @returns {any}
+   */
+  #feature(what) {
+    const feature = this.#entity._client?._binary
+    if (null == feature && null != what) {
+      throw this.#inactive(what)
+    }
+    return feature
+  }
+
+  /**
+   * @param {'read' | 'write'} way
+   * @returns {BinaryCall}
+   */
+  #call(way) {
+    const def = this.#direction(way)
+    return {
+      entity: this.#entity,
+      slot: this.#slot,
+      op: /** @type {string} */ (def[way]),
+      select: '' === def.action ? {} : { $action: def.action },
+      direction: way,
+    }
+  }
+
+  /** @returns {BinarySlotDef} */
+  #known() {
+    if (null == this.#def) {
       throw this.#error('binary_slot_unknown', 'Entity "' + this.#entity.name +
         '" has no binary slot "' + this.#slot + '".')
     }
+    return this.#def
+  }
+
+  /**
+   * @param {'read' | 'write'} way
+   * @returns {BinarySlotDef}
+   */
+  #direction(way) {
+    const def = this.#known()
     if (null == def[way]) {
       throw this.#error('binary_slot_direction', 'The binary slot "' + this.#slot +
         '" of entity "' + this.#entity.name + '" cannot be ' +
@@ -72,6 +193,10 @@ class BinaryHandle {
     return def
   }
 
+  /**
+   * @param {string} what
+   * @returns {Error}
+   */
   #inactive(what) {
     return this.#error('binary_feature_inactive', 'The binary slot "' + this.#slot +
       '" of entity "' + this.#entity.name + '" cannot ' +
@@ -79,6 +204,11 @@ class BinaryHandle {
       ' without the binary feature; in core it answers bytes() and put().')
   }
 
+  /**
+   * @param {string} code
+   * @param {string} msg
+   * @returns {Error}
+   */
   #error(code, msg) {
     return this.#entity._entctx.error(code, msg)
   }

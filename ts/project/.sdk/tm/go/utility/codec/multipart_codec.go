@@ -45,6 +45,7 @@ type multipartPart struct {
 	filename string
 	mtype    string
 	content  []byte
+	source   core.BinarySourceBase
 }
 
 func filePart(ctx *core.Context, name string, field map[string]any, value any) (*multipartPart, error) {
@@ -55,6 +56,10 @@ func filePart(ctx *core.Context, name string, field map[string]any, value any) (
 		content = src.Data
 		part.filename = baseName(src.Name)
 		part.mtype = src.Type
+	} else if src, ok := core.AsAnySource(value); ok {
+		part.source = src
+		part.filename = baseName(src.SourceName())
+		part.mtype = src.SourceType()
 	}
 
 	if core.IsStream(content) {
@@ -68,7 +73,9 @@ func filePart(ctx *core.Context, name string, field map[string]any, value any) (
 	if "" == part.mtype {
 		part.mtype = octetMedia
 	}
-	part.content = core.ToBytes(content)
+	if nil == part.source {
+		part.content = core.ToBytes(content)
+	}
 	return part, nil
 }
 
@@ -85,6 +92,9 @@ func EncodeMultipart(ctx *core.Context, data any, lifted map[string]any) (*core.
 	}
 	boundary := next(ctx)
 	var out bytes.Buffer
+	// A part read from a stream or a file is held as its source, between the
+	// literal bytes around it.
+	parts := []any{}
 
 	for _, item := range core.BodyItems(body, data, lifted) {
 		var part *multipartPart
@@ -112,7 +122,12 @@ func EncodeMultipart(ctx *core.Context, data any, lifted map[string]any) (*core.
 			out.WriteString("Content-Type: " + part.mtype + crlf)
 		}
 		out.WriteString(crlf)
-		out.Write(part.content)
+		if nil != part.source {
+			parts = append(parts, append([]byte(nil), out.Bytes()...), part.source)
+			out.Reset()
+		} else {
+			out.Write(part.content)
+		}
 		out.WriteString(crlf)
 	}
 
@@ -123,5 +138,10 @@ func EncodeMultipart(ctx *core.Context, data any, lifted map[string]any) (*core.
 	if "" == declared {
 		declared = multipartMedia
 	}
-	return &core.Encoded{Type: declared + "; boundary=" + boundary, Body: out.Bytes()}, nil
+	mtype := declared + "; boundary=" + boundary
+	if 0 < len(parts) {
+		parts = append(parts, out.Bytes())
+		return &core.Encoded{Type: mtype, Body: &core.BodyPlan{Parts: parts, Type: mtype}}, nil
+	}
+	return &core.Encoded{Type: mtype, Body: out.Bytes()}, nil
 }

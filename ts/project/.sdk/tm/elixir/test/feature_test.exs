@@ -29,6 +29,12 @@ defmodule ProjectName.FeatureTest do
       (IO.puts(:stderr, "skip: feature not present in this SDK: " <> name) && false)
   end
 
+  # Named at run time, as the feature names it, so this file compiles without station.
+  defp station_loaded? do
+    Code.ensure_loaded?(Module.concat(["Voxgig", "Station", "Adapter"])) or
+      (IO.puts(:stderr, "skip: station is not loaded") && false)
+  end
+
   defp track(h, key), do: S.getprop(h.client, key)
 
   defp call(calls, i), do: S.getelem(calls, i)
@@ -55,21 +61,16 @@ defmodule ProjectName.FeatureTest do
 
   # === station ===
 
-  # The station adapter (installed by @voxgig/sdkgen-station) with NO open
-  # station must be an inert no-op that emits nothing and fails nothing
-  # (station design 3.1). Driven through the generated factory - never a
-  # compile-time module reference - so this file stays green both with and
-  # without the feature installed (absent, the harness simply adds no
-  # feature). Bound behaviour (registration, injection, wire events) is
-  # exercised by the station library's own suite and the consumer-side
-  # station validation, not here.
+  # The feature's init calls station's adapter, which the application installs.
   test "station adapter with no open station is an inert no-op" do
-    h = harness([fspec("station")])
-    res = FH.op(h, %{})
-    assert res.ok == true
+    if has?("station") and station_loaded?() do
+      h = harness([fspec("station")])
+      res = FH.op(h, %{})
+      assert res.ok == true
 
-    # Inert: the transport is neither wrapped nor marked.
-    assert S.getprop(h.utility, "__station_wrap__") == nil
+      # Inert: the transport is neither wrapped nor marked.
+      assert S.getprop(h.utility, "__station_wrap__") == nil
+    end
   end
 
   # === netsim ===
@@ -167,6 +168,91 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("netsim", %{"active" => false})])
       assert FH.op(h, %{}).ok == true
       assert track(h, "_netsim") == nil
+    end
+  end
+
+  # The body faults of netsim and of the test feature's net block, one
+  # implementation behind both: each fetcher is driven on its own answers.
+  defp body_fault_fetchers(net, status \\ 200, body \\ :split) do
+    inner = fn _c, _u, _d ->
+      stream = if body == :split, do: ["abcde", "fghij"], else: body
+      base = ["status", status, "statusText", "OK", "headers", S.jm([]), "json", fn -> nil end]
+      {S.jm(base ++ if(stream == nil, do: [], else: ["stream", stream])), nil}
+    end
+
+    netsim =
+      if FH.has_feature("netsim") do
+        h = harness([fspec("netsim", net)], %{server: inner})
+        [{"netsim", h.rootctx, S.getprop(h.utility, "fetcher")}]
+      else
+        []
+      end
+
+    testf = ProjectName.Feature.Test.new()
+    netsim ++ [{"test", harness([]).rootctx, ProjectName.Feature.Test.make_netsim(testf, H.deep(net), inner)}]
+  end
+
+  defp moving, do: S.jm(["transfer", S.jm(["slot", "", "direction", "read"])])
+
+  # What a body yields before it fails, and the failure's code.
+  defp drained({res, _}) do
+    {:ok, got} = Agent.start_link(fn -> "" end)
+
+    try do
+      Enum.each(S.getprop(res, "stream"), fn chunk -> Agent.update(got, &(&1 <> chunk)) end)
+      {Agent.get(got, & &1), nil}
+    rescue
+      e in ProjectName.Error -> {Agent.get(got, & &1), e.code}
+    end
+  end
+
+  test "netsim body cut fails the body once after its bytes" do
+    for {name, ctx, f} <- body_fault_fetchers(%{"body" => %{"cut" => %{"after" => 4, "times" => 1}}}) do
+      {res, _} = out = f.(ctx, "u", moving())
+      assert S.getprop(res, "status") == 200, name
+      assert drained(out) == {"abcd", "netsim_cut"}, name
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+  end
+
+  test "netsim body corrupt flips its byte for times answers" do
+    flipped = "abcdef" <> <<Bitwise.bxor(?g, 0xFF)>> <> "hij"
+
+    for {name, ctx, f} <- body_fault_fetchers(%{"body" => %{"corrupt" => %{"at" => 6, "times" => 2}}}) do
+      for _ <- 1..2, do: assert(drained(f.(ctx, "u", moving())) == {flipped, nil}, name)
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+  end
+
+  test "netsim body stall waits through the injected sleep" do
+    {:ok, slept} = Agent.start_link(fn -> [] end)
+    net = %{"sleep" => fn ms -> Agent.update(slept, &(&1 ++ [ms])) end, "body" => %{"stall" => %{"after" => 3, "ms" => 250}}}
+
+    for {name, ctx, f} <- body_fault_fetchers(net) do
+      Agent.update(slept, fn _ -> [] end)
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+      assert Agent.get(slept, & &1) == [250], name
+    end
+  end
+
+  test "netsim body fault leaves an error and an empty answer untouched" do
+    net = %{"body" => %{"cut" => %{"after" => 1}}}
+
+    for {name, ctx, f} <- body_fault_fetchers(net, 404) do
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+
+    for {name, ctx, f} <- body_fault_fetchers(net, 200, nil) do
+      {res, _} = f.(ctx, "u", moving())
+      assert S.getprop(res, "stream") == nil, name
+    end
+  end
+
+  test "netsim body fault touches only a transfer, counted fail closed" do
+    for {name, ctx, f} <- body_fault_fetchers(%{"body" => %{"cut" => %{"after" => 2, "times" => -1}}}) do
+      assert drained(f.(ctx, "u", S.jm([]))) == {"abcdefghij", nil}, name
+      assert drained(f.(ctx, "u", moving())) == {"ab", "netsim_cut"}, name
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
     end
   end
 
@@ -338,6 +424,25 @@ defmodule ProjectName.FeatureTest do
       res = FH.op(h, %{})
       assert res.error.code == "timeout"
       assert S.getprop(track(h, "_timeout"), "count") == 1
+    end
+  end
+
+  test "timeout leaves a file transfer to its connect and idle limits" do
+    if has?("timeout") do
+      server = fn _fctx, _u, _fd ->
+        Process.sleep(120)
+        {FH.make_response(200, H.deep(%{"ok" => true})), nil}
+      end
+
+      h = harness([fspec("timeout", %{"ms" => 50})], %{server: server})
+      fetch = S.getprop(h.utility, "fetcher")
+      transfer = S.jm(["method", "GET", "headers", S.jm([]), "transfer", S.jm(["slot", "file", "direction", "read"])])
+      {res, nil} = fetch.(h.rootctx, "http://api.test/x", transfer)
+      assert S.getprop(res, "status") == 200
+
+      {nil, err} = fetch.(h.rootctx, "http://api.test/x", S.jm(["method", "GET", "headers", S.jm([])]))
+      assert err.code == "timeout"
+      assert err.timeout == nil
     end
   end
 
@@ -1465,6 +1570,268 @@ defmodule ProjectName.FeatureTest do
       assert FH.op(h, %{path: "/w"}).ok == true
       assert FH.op(h, %{path: "/w"}).ok == true
       assert S.getprop(track(h, "_netsim"), "calls") == 1
+    end
+  end
+
+  # === file transfers: retry, metrics, audit, validate ===
+
+  # A body read once: each call to `fresh` makes a new one, counted.
+  defp counted_stream(counter) do
+    fn ->
+      :counters.add(counter, 1, 1)
+      Stream.map(["str", "eam"], & &1)
+    end
+  end
+
+  defp retry_run(method, fresh, reopen?, statuses, headers \\ []) do
+    sent = :counters.new(1, [])
+
+    {server, calls} =
+      FH.recording_server(fn n, fd ->
+        body = S.getprop(fd, "body")
+        if body != nil and not is_binary(body), do: Enum.to_list(body)
+        :counters.add(sent, 1, 1)
+        {FH.make_response(Enum.at(statuses, n - 1, 200), S.jm(["n", n])), nil}
+      end)
+
+    h = harness([fspec("retry", %{"retries" => 3, "minDelay" => 0, "maxDelay" => 0, "jitter" => false})],
+      %{server: server})
+
+    fd = S.jm(["method", method, "headers", S.jm(headers), "body", fresh.()])
+    if reopen?, do: S.setprop(fd, "reopen", fresh)
+    out = S.getprop(h.utility, "fetcher").(h.rootctx, "http://api.test/x", fd)
+    {out, S.size(calls)}
+  end
+
+  test "retry sends a stream again only from its reopen, on a repeatable method" do
+    if has?("retry") do
+      opened = :counters.new(1, [])
+      {{res, nil}, n} = retry_run("PUT", counted_stream(opened), true, [503, 503, 200])
+      assert S.getprop(res, "status") == 200
+      assert n == 3
+      assert :counters.get(opened, 1) == 3
+
+      {{nil, err}, n} = retry_run("PUT", counted_stream(:counters.new(1, [])), false, [503])
+      assert n == 1
+      assert err.code == "binary_source_spent"
+      assert err.msg =~ "status 503" and err.msg =~ "cannot be sent again"
+      assert S.getprop(err.cause, "status") == 503
+
+      {{res, nil}, n} = retry_run("POST", counted_stream(:counters.new(1, [])), true, [503])
+      assert n == 1 and S.getprop(res, "status") == 503
+
+      {{res, nil}, n} =
+        retry_run("POST", counted_stream(:counters.new(1, [])), true, [503, 200], ["Idempotency-Key", "k1"])
+
+      assert n == 2 and S.getprop(res, "status") == 200
+
+      {{res, nil}, n} = retry_run("POST", fn -> "bytes" end, false, [503, 503, 200])
+      assert n == 3 and S.getprop(res, "status") == 200
+    end
+  end
+
+  test "retry never asks again for a download that fails inside its body" do
+    if has?("retry") do
+      {server, calls} =
+        FH.recording_server(fn _n, _fd ->
+          resp = FH.make_response(200)
+          S.setprop(resp, "stream", Stream.map([1, 2], fn i -> if i == 2, do: raise("half"), else: "ab" end))
+          {resp, nil}
+        end)
+
+      h = harness([fspec("retry", %{"minDelay" => 0, "jitter" => false})], %{server: server})
+      fd = S.jm(["method", "GET", "headers", S.jm([]), "transfer", S.jm(["direction", "read"])])
+      {res, nil} = S.getprop(h.utility, "fetcher").(h.rootctx, "http://api.test/x", fd)
+      assert S.size(calls) == 1
+      assert_raise RuntimeError, fn -> Enum.to_list(S.getprop(res, "stream")) end
+    end
+  end
+
+  test "metrics and audit count the bytes a transfer moved, never the bytes" do
+    if has?("metrics") and has?("audit") do
+      h = harness([fspec("metrics"), fspec("audit")])
+      tr = fn kv -> S.jm(kv) end
+      audio = fn -> S.jm(["$action", "audio"]) end
+      FH.op(h, %{entity: "episode", reqmatch: audio.(), ctrl: S.jm(["transfer", tr.(["slot", "audio", "direction", "read", "count", 5])])})
+      FH.op(h, %{entity: "episode", reqmatch: audio.(), ctrl: S.jm(["transfer", tr.(["slot", "audio", "direction", "read", "bytes", "XYZ"])])})
+      FH.op(h, %{entity: "episode", op: "update", reqdata: audio.(), body: "WXYZ",
+        ctrl: S.jm(["transfer", tr.(["slot", "audio", "direction", "write"])])})
+      FH.op(h, %{entity: "episode", op: "list"})
+
+      m = track(h, "_metrics")
+      assert S.getpath(m, "total.bytes.read") == 8
+      assert S.getpath(m, "total.bytes.written") == 4
+      ops = S.getprop(m, "ops")
+      assert S.getpath(S.getprop(ops, "episode.load:audio"), "bytes.read") == 8
+      assert S.getpath(S.getprop(ops, "episode.load:audio"), "bytes.written") == 0
+      assert S.getprop(S.getprop(ops, "episode.list"), "bytes") == nil
+
+      recs = S.getprop(track(h, "_audit"), "records")
+      got =
+        Enum.map(0..(S.size(recs) - 1), fn i ->
+          r = S.getelem(recs, i)
+          [S.getprop(r, "op"), S.getprop(r, "slot"), S.getprop(r, "bytes")]
+        end)
+
+      assert got == [["load", "audio", 5], ["load", "audio", 3], ["update", "audio", 4], ["list", nil, nil]]
+      refute S.jsonify(m) =~ "XYZ"
+      refute S.jsonify(recs) =~ "XYZ"
+    end
+  end
+
+  # The validate feature's PreSpec, given what the lift left: a spec where
+  # `audio` is a string, as the model types a binary field.
+  defp validate_lifted(sources, opts \\ %{}) do
+    seen = :counters.new(1, [])
+    invalid = fn rec -> if S.jsonify(rec) =~ "SECRETAUDIO", do: :counters.add(seen, 1, 1) end
+    h = harness([fspec("validate", Map.merge(%{"onInvalid" => invalid}, opts))])
+    f = FH.feature(h, "validate")
+    open = <<96>> <> "$OPEN" <> <<96>>
+    str = <<96>> <> "$STRING" <> <<96>>
+    S.setprop(f, "spec", S.jm(["episode", S.jm(["op", S.jm(["create", S.jm([open, true, "title", str, "audio", str])])])]))
+
+    ctx = S.jm(["op", S.jm(["name", "create", "entity", "episode"]), "entity", S.jm(["_name", "episode"]),
+      "reqdata", S.jm(["title", "t"]), "data", S.jm([]), "sources", sources, "out", S.jm([])])
+
+    S.getprop(f, "PreSpec").(ctx)
+    {S.getprop(S.getprop(ctx, "out"), "spec"), :counters.get(seen, 1)}
+  end
+
+  test "validate checks a lifted binary field as file content, and describes it" do
+    if has?("validate") do
+      src = ProjectName.Binary.bytes("SECRETAUDIO")
+      assert {nil, 0} == validate_lifted(%{"audio" => src})
+      assert {nil, 0} == validate_lifted(%{"audio" => src}, %{"strict" => true})
+      assert {nil, 0} == validate_lifted(%{"audio" => [src, "SECRETAUDIO", "text"]})
+
+      {err, leaked} = validate_lifted(%{"audio" => 7})
+      assert err.code == "validate_failed"
+      assert err.msg =~ "audio to be file content"
+      assert leaked == 0
+
+      {err, _} = validate_lifted(%{})
+      assert err.code == "validate_failed"
+      assert err.msg =~ "audio"
+    end
+  end
+
+  test "the lift refuses a source in a field the operation does not declare binary" do
+    point = S.jm(["body", S.jm(["kind", "multipart", "fields",
+      S.jt([S.jm(["name", "audio", "binary", true]), S.jm(["name", "title"])])])])
+
+    ctx = S.jm(["point", point, "reqdata", S.jm(["title", ProjectName.Binary.bytes("x"), "audio", "a"]),
+      "reqmatch", S.jm([]), "out", S.jm([])])
+
+    err = ProjectName.Binary.lift_sources(ctx)
+    assert err.code == "binary_source_refused"
+    assert err.msg =~ "title"
+  end
+
+  # === test feature: the byte store ===
+
+  @doc_point %{"parts" => ["doc", "{id}", "file"], "select" => %{"$action" => "file"}}
+
+  defp store do
+    h =
+      harness([
+        fspec("test", %{
+          "entity" => %{"doc" => %{"d1" => %{"title" => "t"}}},
+          "binary" => %{"doc" => %{"d1" => %{"file" => %{"data" => "0123456789", "type" => "text/plain"}}}}
+        })
+      ])
+
+    {h, FH.feature(h, "test")}
+  end
+
+  # One request to the mock transport, as an operation on a slot point sends it.
+  defp slot_call(h, way, headers, opts \\ []) do
+    {opname, side} = if way == "read", do: {"load", "response"}, else: {"update", "body"}
+    point =
+      H.deep(Map.merge(@doc_point, %{side => %{"kind" => "raw", "binary" => true},
+        "select" => %{"$action" => Keyword.get(opts, :slot, "file")}}))
+    explain = Keyword.get(opts, :explain)
+
+    ctx =
+      S.jm(["client", h.client, "utility", h.utility, "out", S.jm([]), "point", point,
+        "op", S.jm(["name", opname, "entity", "doc", "alias", nil]), "entity", S.jm(["_name", "doc"]),
+        "spec", S.jm(["params", S.jm(["id", Keyword.get(opts, :id, "d1")])]),
+        "reqmatch", S.jm(["id", Keyword.get(opts, :id, "d1")]),
+        "ctrl", S.jm(["explain", explain])])
+
+    fd = S.jm(["method", if(way == "read", do: "GET", else: "PUT"), "headers", H.deep(headers),
+      "body", Keyword.get(opts, :body)])
+
+    {res, nil} = S.getprop(h.utility, "fetcher").(ctx, "http://api.test/doc/d1/file", fd)
+    stream = S.getprop(res, "stream")
+    {S.getprop(res, "status"), S.getprop(res, "headers"), if(stream, do: IO.iodata_to_binary(Enum.to_list(stream)))}
+  end
+
+  defp etag_of(data), do: "\"" <> Base.encode16(binary_part(:crypto.hash(:sha256, data), 0, 16), case: :lower) <> "\""
+
+  test "test mock keeps a slot's bytes apart and answers ranges and conditions" do
+    if has?("test") do
+      {h, f} = store()
+      etag = etag_of("0123456789")
+      get = fn headers -> slot_call(h, "read", headers) end
+
+      {200, hs, "0123456789"} = get.(%{})
+      assert S.getprop(hs, "content-length") == "10"
+      assert S.getprop(hs, "accept-ranges") == "bytes"
+      assert S.getprop(hs, "etag") == etag and byte_size(etag) == 34
+      assert S.getprop(hs, "repr-digest") == "sha-256=:" <> Base.encode64(:crypto.hash(:sha256, "0123456789")) <> ":"
+
+      for {range, body, cr} <- [{"bytes=2-4", "234", "bytes 2-4/10"}, {"bytes=7-", "789", "bytes 7-9/10"},
+            {"bytes=-3", "789", "bytes 7-9/10"}, {"bytes=8-20", "89", "bytes 8-9/10"},
+            {"bytes=-20", "0123456789", "bytes 0-9/10"}] do
+        {206, hs, ^body} = get.(%{"range" => range})
+        assert S.getprop(hs, "content-range") == cr
+        assert S.getprop(hs, "content-length") == Integer.to_string(byte_size(body))
+      end
+
+      for range <- ["bytes=10-", "bytes=-0"] do
+        {416, hs, nil} = get.(%{"range" => range})
+        assert S.getprop(hs, "content-range") == "bytes */10"
+      end
+
+      for range <- ["bytes=4-2", "bytes=0-1,4-5"], do: {200, _, "0123456789"} = get.(%{"range" => range})
+
+      for inm <- [etag, "\"other\", W/" <> etag] do
+        {304, hs, nil} = get.(%{"if-none-match" => inm})
+        assert S.keysof(hs) == ["etag"]
+      end
+
+      {200, _, _} = get.(%{"if-none-match" => "\"other\""})
+      {412, _, _} = get.(%{"if-match" => "\"other\""})
+      {200, _, _} = get.(%{"if-match" => etag})
+      {412, _, _} = get.(%{"if-match" => "W/" <> etag})
+      {200, _, "0123456789"} = get.(%{"range" => "bytes=0-0", "if-range" => "\"other\""})
+      {206, _, "0"} = get.(%{"range" => "bytes=0-0", "if-range" => etag})
+
+      put = fn headers, body -> slot_call(h, "write", headers, body: body) end
+      {412, _, _} = put.(%{"if-match" => "\"other\""}, "x")
+      {412, _, _} = put.(%{"if-none-match" => "*"}, "x")
+      {400, _, _} = put.(%{"repr-digest" => "sha-256=:AAAA:"}, "x")
+
+      {200, hs, nil} = put.(%{"content-type" => "image/png", "if-match" => etag}, <<0, 255, 1>>)
+      assert S.getprop(hs, "etag") == etag_of(<<0, 255, 1>>)
+      {200, hs, <<0, 255, 1>>} = get.(%{})
+      assert S.getprop(hs, "content-type") == "image/png"
+      assert S.getprop(hs, "etag") != etag
+
+      dg = "sha-256=:" <> Base.encode64(:crypto.hash(:sha256, "abc")) <> ":"
+      {200, _, _} = put.(%{"repr-digest" => dg}, Stream.map(["a", "bc"], & &1))
+      {200, _, "abc"} = get.(%{})
+
+      {404, _, nil} = slot_call(h, "read", %{}, slot: "never")
+      {404, _, nil} = slot_call(h, "read", %{"if-match" => "*"}, slot: "never")
+      {404, _, _} = slot_call(h, "write", %{}, id: "d2", body: "x")
+
+      explain = S.jm([])
+      slot_call(h, "read", %{}, explain: explain)
+      assert S.keysof(S.getpath(explain, "test.slot")) == ["etag", "size", "type"]
+      assert S.keysof(S.getpath(S.getprop(f, "slots").(), "doc.d1.file")) == ["etag", "size", "type"]
+      refute S.jsonify(S.getprop(f, "slots").()) =~ "abc"
+      refute S.jsonify(explain) =~ "abc"
     end
   end
 end

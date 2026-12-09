@@ -1,7 +1,7 @@
 package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
-import SCALAPACKAGE.core.{Context, Entity, Schema, SdkClient}
+import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Schema, SdkClient}
 import SCALAPACKAGE.utility.TransformRequest
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -78,7 +78,9 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     val opspec = opSpec(entitySpec(ctx), opname)
     if (opspec == null) return
 
-    val errs = check(ctx, payload(ctx, opname), opspec, "request")
+    val data = payload(ctx, opname)
+    val (checked, contentErrs) = ValidateFeature.liftedContent(ctx, opspec, data)
+    val errs = contentErrs ++ check(ctx, data, checked, "request")
     if (errs.isEmpty || "report" == this.mode) return
 
     ctx.out.put("spec", ctx.makeError("validate_failed",
@@ -249,6 +251,53 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
 }
 
 object ValidateFeature {
+
+  private val Any = "`$ANY`"
+
+  // A binary field's value was lifted out of the data before this hook: it is
+  // checked as file content and described in the payload, never typed as text.
+  def liftedContent(ctx: Context, opspec: Object, payload: JMap[String, Object]): (Object, Seq[String]) = {
+    val names = if (ctx.sources == null) Nil
+      else ctx.sources.keySet().toArray(Array.empty[String]).toSeq.filter(_ != "$body")
+    if (names.isEmpty) return (opspec, Nil)
+    val spec = opspec match {
+      case m: JMap[_, _] => new LinkedHashMap[String, Object](m.asInstanceOf[JMap[String, Object]])
+      case other => return (other, Nil)
+    }
+    val errs = names.flatMap { name =>
+      val value = ctx.sources.get(name)
+      val desc = describeContent(value)
+      spec.put(name, Any)
+      payload.put(name, desc)
+      if (desc != null) None
+      else Some("Expected field " + name + " to be file content (a binary source, bytes or " +
+        "a string), but found " + (value match {
+          case _: JList[_] => "a list holding other values"
+          case null => "null"
+          case v => v.getClass.getSimpleName
+        }) + ".")
+    }
+    (spec, errs)
+  }
+
+  private def describeContent(value: Object): Object = value match {
+    case l: JList[_] =>
+      val items = l.toArray.toSeq.filter(_ != null).map(v => describeContent(v.asInstanceOf[Object]))
+      if (items.contains(null)) null else { val out = new ArrayList[Object](); items.foreach(out.add); out }
+    case s: BinarySourceBase => s.describe()
+    case b: Array[Byte] => described("bytes", b.length.toLong)
+    case s: String => described("bytes", s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong)
+    case _: java.io.InputStream => described("stream", -1L)
+    case _ => null
+  }
+
+  private def described(kind: String, size: Long): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    out.put("binary$", kind)
+    if (0 <= size) out.put("size", java.lang.Long.valueOf(size))
+    out
+  }
+
 
   // Built rather than written, so the backticks cannot be lost in an edit.
   private val OPEN: String = 96.toChar.toString + "$OPEN" + 96.toChar.toString

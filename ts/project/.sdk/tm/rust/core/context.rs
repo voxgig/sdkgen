@@ -12,7 +12,7 @@ use crate::core::sdk::ProjectNameSDK;
 use crate::core::spec::Spec;
 use crate::core::types::{Entity, OutVal};
 use crate::core::utility_type::Utility;
-use crate::utility::binary::{Lifted, Sources};
+use crate::utility::binary::{BodyPlan, Lifted, Sources};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -79,6 +79,11 @@ pub struct Context {
     pub passed: RefCell<Sources>,
     // The values of the point's binary fields, lifted out of reqdata.
     pub sources: RefCell<Option<Vec<(String, Lifted)>>>,
+    // A body that streams from its sources, which spec.body describes.
+    pub plan: RefCell<Option<Rc<BodyPlan>>>,
+    // A response body a transport hands over unread, as the transport
+    // contract's `stream`: the closed value union cannot carry a reader.
+    pub stream_in: RefCell<Option<Box<dyn std::io::Read>>>,
 }
 
 impl Context {
@@ -112,11 +117,10 @@ impl Context {
             }
             let transfer = getp(cm, "transfer");
             if let Value::Map(_) = transfer {
-                c.transfer = Some(Rc::new(RefCell::new(Transfer {
-                    slot: get_str(&transfer, "slot").unwrap_or_default(),
-                    direction: get_str(&transfer, "direction").unwrap_or_default(),
-                    bytes: None,
-                })));
+                c.transfer = Some(Rc::new(RefCell::new(Transfer::new(
+                    &get_str(&transfer, "slot").unwrap_or_default(),
+                    &get_str(&transfer, "direction").unwrap_or_default(),
+                ))));
             }
             if let Value::Func(_) = getp(cm, "signal") {
                 c.signal = getp(cm, "signal");
@@ -255,6 +259,8 @@ impl Context {
             shared: RefCell::new(shared),
             passed: RefCell::new(ctxspec.sources.unwrap_or_default()),
             sources: RefCell::new(None),
+            plan: RefCell::new(None),
+            stream_in: RefCell::new(None),
         });
 
         if let Some(transfer) = ctxspec.transfer {
@@ -358,6 +364,11 @@ impl Context {
     }
 
     /// The context utility (set on every pipeline context).
+    // The transfer record, the same object as ctrl.transfer.
+    pub fn transfer(&self) -> Option<Rc<RefCell<Transfer>>> {
+        self.ctrl.borrow().borrow().transfer.clone()
+    }
+
     pub fn util(&self) -> Rc<Utility> {
         self.utility
             .borrow()

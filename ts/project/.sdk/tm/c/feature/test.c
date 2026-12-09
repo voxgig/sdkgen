@@ -6,9 +6,11 @@
 
 #include "sdk.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // The key a list's response transform
 // ["`$EACH`", "body", {"`$MERGE`": "`.<key>`"}] reads each item's record under,
@@ -225,7 +227,7 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
                    !voxgig_isempty(voxgig_select(reqd_query, v_str(key)));
 
     if (is_id || is_reqd) {
-      voxgig_value* v = param_util(ctx, v_str(key));
+      voxgig_value* v = param_value(ctx, ctx->point, key);
       voxgig_value* ka = getp(op->alias, key);
 
       voxgig_value* qor = clist(1, cmap(1, key, v));
@@ -277,17 +279,615 @@ static const char* declared_id_field(voxgig_value* config, const char* entname) 
   return ('\0' == f[0] || 0 == strcmp(f, "id")) ? NULL : f;
 }
 
-static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* fullurl,
+
+// ---- the byte store ---------------------------------------------------------
+//
+// A slot's bytes, kept beside the records and never inside one: owned by the
+// store, keyed (entity, record id, slot). The unnamed slot is "".
+
+#define SLOT_CHUNK 65536
+
+typedef struct {
+  char* entity;
+  char* id;
+  char* slot;
+  uint8_t* data;
+  size_t len;
+  char* type;
+  bool untyped; // seeded with no type: answered as the point's declared media
+  char* etag;   // NULL until first used
+  char* digest; // as seeded, else computed with the etag
+} StoredSlot;
+
+typedef struct {
+  voxgig_value* entity;
+  StoredSlot* slots;
+  size_t nslots;
+  size_t cap;
+} TestState;
+
+static char* dup_n(const void* data, size_t n) {
+  char* out = (char*)malloc(n + 1);
+  if (0 < n) memcpy(out, data, n);
+  out[n] = '\0';
+  return out;
+}
+
+static StoredSlot* slot_find(TestState* ts, const char* entity, const char* id, const char* slot) {
+  for (size_t i = 0; i < ts->nslots; i++) {
+    StoredSlot* s = &ts->slots[i];
+    if (0 == strcmp(s->entity, entity) && 0 == strcmp(s->id, id) && 0 == strcmp(s->slot, slot)) {
+      return s;
+    }
+  }
+  return NULL;
+}
+
+// Keeps a copy of the bytes, replacing what the slot held.
+static StoredSlot* slot_put(TestState* ts, const char* entity, const char* id, const char* slot,
+                            const uint8_t* data, size_t len, const char* type, const char* digest,
+                            bool seeded) {
+  StoredSlot* s = slot_find(ts, entity, id, slot);
+  if (NULL == s) {
+    if (ts->nslots == ts->cap) {
+      ts->cap = 0 == ts->cap ? 8 : ts->cap * 2;
+      ts->slots = (StoredSlot*)realloc(ts->slots, ts->cap * sizeof(StoredSlot));
+    }
+    s = &ts->slots[ts->nslots++];
+    memset(s, 0, sizeof(*s));
+    s->entity = strdup(entity);
+    s->id = strdup(id);
+    s->slot = strdup(slot);
+  } else {
+    free(s->data);
+    free(s->type);
+    free(s->etag);
+    free(s->digest);
+  }
+  s->data = (uint8_t*)dup_n(data, len);
+  s->len = len;
+  bool none = NULL == type || '\0' == type[0];
+  s->untyped = seeded && none;
+  s->type = strdup(none ? "application/octet-stream" : type);
+  s->etag = NULL;
+  s->digest = NULL == digest ? NULL : strdup(digest);
+  return s;
+}
+
+// The strong etag (the first half of the SHA-256, in hex) and the digest.
+static StoredSlot* tagged(StoredSlot* s) {
+  if (NULL != s->etag) return s;
+  Sha2* h = sha2_new("sha-256");
+  sha2_update(h, s->data, s->len);
+  uint8_t sum[64];
+  sha2_finish(h, sum);
+  if (NULL == s->digest) {
+    char* b64 = base64_encode(sum, 32);
+    size_t n = strlen(b64) + 16;
+    s->digest = (char*)malloc(n);
+    snprintf(s->digest, n, "sha-256=:%s:", b64);
+    free(b64);
+  }
+  s->etag = (char*)malloc(35);
+  s->etag[0] = '"';
+  for (int i = 0; i < 16; i++) snprintf(s->etag + 1 + 2 * i, 3, "%02x", sum[i]);
+  s->etag[33] = '"';
+  s->etag[34] = '\0';
+  return s;
+}
+
+static voxgig_value* describe_slot(StoredSlot* s) {
+  return cmap(3, "size", v_num((double)s->len), "type", v_str(s->type), "etag", v_str(s->etag));
+}
+
+// `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`:
+// content is a string (its bytes) or a list of byte values; the unnamed slot
+// is seeded as `$body`. A seeded digest is answered as given.
+static void seed_slots(TestState* ts, voxgig_value* seeds) {
+  if (!voxgig_is_map(seeds)) return;
+  voxgig_map* em = voxgig_as_map(seeds);
+  for (size_t e = 0; e < em->len; e++) {
+    if (!voxgig_is_map(em->entries[e].value)) continue;
+    voxgig_map* im = voxgig_as_map(em->entries[e].value);
+    for (size_t i = 0; i < im->len; i++) {
+      if (!voxgig_is_map(im->entries[i].value)) continue;
+      voxgig_map* sm = voxgig_as_map(im->entries[i].value);
+      for (size_t k = 0; k < sm->len; k++) {
+        voxgig_value* seed = sm->entries[k].value;
+        const char* type = NULL;
+        const char* digest = NULL;
+        if (voxgig_is_map(seed)) {
+          type = get_str(seed, "type");
+          digest = get_str(seed, "digest");
+          seed = getp(seed, "data");
+        }
+        uint8_t* data = NULL;
+        size_t len = 0;
+        if (voxgig_is_string(seed)) {
+          len = voxgig_string_len(seed);
+          data = (uint8_t*)dup_n(voxgig_as_string(seed), len);
+        } else if (voxgig_is_list(seed)) {
+          voxgig_list* bl = voxgig_as_list(seed);
+          data = (uint8_t*)malloc(bl->len + 1);
+          for (size_t b = 0; b < bl->len; b++) data[len++] = (uint8_t)to_int(bl->items[b]);
+        }
+        const char* slot = 0 == strcmp(sm->entries[k].key, "$body") ? "" : sm->entries[k].key;
+        slot_put(ts, em->entries[e].key, im->entries[i].key, slot, data, len, type, digest, true);
+        free(data);
+      }
+    }
+  }
+}
+
+typedef enum { SLOT_NONE, SLOT_READ, SLOT_WRITE, SLOT_PARTS } SlotKind;
+
+static bool side_binary(voxgig_value* side, const char* kind) {
+  bool binary = false;
+  return v_str_eq(getp(side, "kind"), kind) && get_bool(side, "binary", &binary) && binary;
+}
+
+// Whether the entity answers its own bytes: an unnamed load point whose
+// response is raw and binary.
+static bool unnamed_read(voxgig_value* config, const char* entname) {
+  const char* lpath[6] = {"entity", entname, "op", "load", "points", NULL};
+  voxgig_value* points = getpath_c(config, lpath);
+  voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+  for (size_t i = 0; NULL != pl && i < pl->len; i++) {
+    if (side_binary(getp(pl->items[i], "response"), "raw") &&
+        NULL == get_str(getp(pl->items[i], "select"), "$action")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// What a point moves: bytes out of a slot, bytes into one, or a multipart
+// body whose binary fields each fill a slot. A raw binary body is a slot
+// write only when the slot is named, or is the entity's own bytes; any
+// other is the plain operation's body, not kept.
+static SlotKind slot_kind(voxgig_value* config, const char* entname, voxgig_value* point,
+                          const char* opname) {
+  bool writes = 0 == strcmp(opname, "create") || 0 == strcmp(opname, "update") ||
+    0 == strcmp(opname, "patch");
+  if (0 == strcmp(opname, "load") && side_binary(getp(point, "response"), "raw")) return SLOT_READ;
+  voxgig_value* body = getp(point, "body");
+  if (writes && side_binary(body, "raw") &&
+      (NULL != get_str(getp(point, "select"), "$action") || unnamed_read(config, entname))) {
+    return SLOT_WRITE;
+  }
+  if (writes && v_str_eq(getp(body, "kind"), "multipart")) {
+    voxgig_value* fields = getp(body, "fields");
+    if (voxgig_is_list(fields)) {
+      voxgig_list* fl = voxgig_as_list(fields);
+      for (size_t i = 0; i < fl->len; i++) {
+        bool binary = false;
+        if (get_bool(fl->items[i], "binary", &binary) && binary) return SLOT_PARTS;
+      }
+    }
+  }
+  return SLOT_NONE;
+}
+
+// The whole request body, as the server reads it: a string's bytes, or a
+// body function's chunks. Malloc'd.
+static uint8_t* body_bytes(voxgig_value* body, size_t* len) {
+  *len = 0;
+  if (voxgig_is_string(body)) {
+    *len = voxgig_string_len(body);
+    return (uint8_t*)dup_n(voxgig_as_string(body), *len);
+  }
+  uint8_t* out = (uint8_t*)malloc(1);
+  if (!voxgig_is_func(body)) return out;
+  for (;;) {
+    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
+    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
+    size_t n = voxgig_string_len(chunk);
+    out = (uint8_t*)realloc(out, *len + n + 1);
+    memcpy(out + *len, voxgig_as_string(chunk), n);
+    *len += n;
+  }
+  return out;
+}
+
+static const char* find_bytes(const char* hay, size_t n, const char* needle, size_t m) {
+  for (size_t i = 0; m <= n && i <= n - m; i++) {
+    if (0 == memcmp(hay + i, needle, m)) return hay + i;
+  }
+  return NULL;
+}
+
+static char* trimmed(const char* s) {
+  while (isspace((unsigned char)*s)) s++;
+  size_t n = strlen(s);
+  while (0 < n && isspace((unsigned char)s[n - 1])) n--;
+  return dup_n(s, n);
+}
+
+// Whether a comma list of etags holds the tag: strongly, or ignoring W/.
+static bool etag_in(const char* list, const char* etag, bool weak) {
+  const char* want = weak && 0 == strncmp(etag, "W/", 2) ? etag + 2 : etag;
+  for (const char* p = list; '\0' != *p;) {
+    size_t n = strcspn(p, ",");
+    char* raw = dup_n(p, n);
+    char* tag = trimmed(raw);
+    free(raw);
+    const char* got = weak && 0 == strncmp(tag, "W/", 2) ? tag + 2 : tag;
+    bool same = 0 == strcmp(got, want);
+    free(tag);
+    if (same) return true;
+    p += n;
+    if (',' == *p) p++;
+  }
+  return false;
+}
+
+// The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), or 0.
+static int precondition(StoredSlot* s, voxgig_value* headers, bool read) {
+  char* if_match = trimmed(response_header(headers, "if-match"));
+  int out = 0;
+  if ('\0' != if_match[0] &&
+      (NULL == s || (0 != strcmp(if_match, "*") && !etag_in(if_match, s->etag, false)))) {
+    out = 412;
+  }
+  free(if_match);
+  if (0 != out) return out;
+  char* if_none = trimmed(response_header(headers, "if-none-match"));
+  if ('\0' != if_none[0] && NULL != s &&
+      (0 == strcmp(if_none, "*") || etag_in(if_none, s->etag, true))) {
+    out = read ? 304 : 412;
+  }
+  free(if_none);
+  return out;
+}
+
+// Digits only, and no larger than a size can be: -1 for anything else.
+static int64_t digits(const char* s, size_t n) {
+  if (0 == n || 18 < n) return -1;
+  int64_t v = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (!isdigit((unsigned char)s[i])) return -1;
+    v = v * 10 + (s[i] - '0');
+  }
+  return v;
+}
+
+// One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`: 1 with the range, -1
+// when it cannot be satisfied, 0 when it is ignored and the whole answers.
+static int range_of(const char* header, size_t size, size_t* start, size_t* end) {
+  const char* p = header;
+  while (isspace((unsigned char)*p)) p++;
+  if (0 != strncasecmp(p, "bytes", 5)) return 0;
+  p += 5;
+  while (isspace((unsigned char)*p)) p++;
+  if ('=' != *p) return 0;
+  p++;
+  while (isspace((unsigned char)*p)) p++;
+  size_t an = strspn(p, "0123456789");
+  const char* a = p;
+  p += an;
+  while (isspace((unsigned char)*p)) p++;
+  if ('-' != *p) return 0;
+  p++;
+  while (isspace((unsigned char)*p)) p++;
+  size_t bn = strspn(p, "0123456789");
+  const char* b = p;
+  p += bn;
+  while (isspace((unsigned char)*p)) p++;
+  if ('\0' != *p || (0 == an && 0 == bn)) return 0;
+  if (0 == an) {
+    int64_t last = digits(b, bn);
+    if (last < 0) return 0;
+    if (0 == last || 0 == size) return -1;
+    *start = (size_t)last < size ? size - (size_t)last : 0;
+    *end = size - 1;
+    return 1;
+  }
+  int64_t from = digits(a, an);
+  int64_t to = 0 == bn ? (int64_t)size - 1 : digits(b, bn);
+  if (from < 0 || (0 < bn && to < 0)) return 0;
+  if ((int64_t)size <= from) return -1;
+  if (to < from) return 0;
+  *start = (size_t)from;
+  *end = (size_t)(to < (int64_t)size - 1 ? to : (int64_t)size - 1);
+  return 1;
+}
+
+// An upload's Repr-Digest in SHA-256 or SHA-512, where it sends one, must
+// match what arrived.
+static bool digest_holds(const char* header, const uint8_t* data, size_t len) {
+  static const char* ALGS[] = { "sha-256", "sha-512", NULL };
+  for (size_t a = 0; NULL != ALGS[a]; a++) {
+    size_t an = strlen(ALGS[a]);
+    for (const char* p = header; '\0' != *p; p++) {
+      if ((p == header || ',' == p[-1] || isspace((unsigned char)p[-1])) &&
+          0 == strncasecmp(p, ALGS[a], an)) {
+        const char* q = p + an;
+        while (isspace((unsigned char)*q)) q++;
+        if ('=' != *q) continue;
+        q++;
+        while (isspace((unsigned char)*q)) q++;
+        if (':' != *q) continue;
+        q++;
+        size_t vn = strcspn(q, ":");
+        char* want = sha2_base64(ALGS[a], data, len);
+        bool same = strlen(want) == vn && 0 == strncmp(want, q, vn);
+        free(want);
+        return same;
+      }
+    }
+  }
+  return true;
+}
+
+typedef struct {
+  uint8_t* data;
+  size_t len;
+  size_t at;
+} SlotStream;
+
+static voxgig_value* slot_next(void* ud, voxgig_value* arg) {
+  SlotStream* st = (SlotStream*)ud;
+  if (v_str_eq(arg, "cancel") || st->len <= st->at) {
+    st->at = st->len;
+    return voxgig_new_undef();
+  }
+  size_t n = st->len - st->at < SLOT_CHUNK ? st->len - st->at : SLOT_CHUNK;
+  voxgig_value* out = voxgig_new_string_n((const char*)st->data + st->at, n);
+  st->at += n;
+  return out;
+}
+
+// An answer of bytes: a stream in chunks, as a streaming transport gives
+// one, and the whole as the body.
+static voxgig_value* bytes_answer(int64_t status, const char* text, voxgig_value* headers,
+                                  const uint8_t* data, size_t len) {
+  voxgig_value* out = cmap(4, "status", v_num((double)status), "statusText", v_str(text),
+    "headers", headers, "json", json_thunk(v_undef()));
+  if (NULL != data) {
+    SlotStream* st = (SlotStream*)calloc(1, sizeof(SlotStream));
+    st->data = (uint8_t*)dup_n(data, len);
+    st->len = len;
+    setp(out, "body", voxgig_new_string_n((const char*)data, len));
+    setp(out, "stream", vfn(slot_next, st));
+  }
+  return out;
+}
+
+static void explain_slot(Context* ctx, StoredSlot* s) {
+  Control* c = ctx->ctrl;
+  if (!control_has_explain(c)) return;
+  voxgig_value* test = getp(c->explain, "test");
+  if (!voxgig_is_map(test)) {
+    test = v_map();
+    setp(c->explain, "test", test);
+  }
+  setp(test, "slot", describe_slot(s));
+}
+
+static voxgig_value* not_found(Context* ctx) {
+  voxgig_value* r = respond(ctx, 404, v_undef());
+  setp(r, "statusText", v_str("Not found"));
+  return r;
+}
+
+static const char* id_text(voxgig_value* id, char* buf, size_t cap) {
+  if (voxgig_is_string(id)) return voxgig_as_string(id);
+  snprintf(buf, cap, "%lld", (long long)to_int(id));
+  return buf;
+}
+
+// The record a slot point names by its path parameters.
+static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
+  voxgig_value* parts = getp(ctx->point, "parts");
+  voxgig_value* args = v_map();
+  bool any = false;
+  if (voxgig_is_list(parts)) {
+    voxgig_list* pl = voxgig_as_list(parts);
+    for (size_t i = 0; i < pl->len; i++) {
+      if (!voxgig_is_string(pl->items[i])) continue;
+      const char* part = voxgig_as_string(pl->items[i]);
+      size_t n = strlen(part);
+      if (n < 3 || '{' != part[0] || '}' != part[n - 1]) continue;
+      char* name = dup_n(part + 1, n - 2);
+      setp(args, name, param_value(ctx, ctx->point, name));
+      free(name);
+      any = true;
+    }
+  }
+  if (!any) return NULL;
+  voxgig_value* found = voxgig_select(entmap, build_args(ctx, args));
+  voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
+  if (!voxgig_is_map(ent)) return NULL;
+  voxgig_delprop(ent, v_str("$KEY"));
+  return ent;
+}
+
+// A slot seeded with no type is answered as the type its operation declares.
+static const char* answered_type(Context* ctx, StoredSlot* s) {
+  const char* media = get_str(getp(ctx->point, "response"), "media");
+  return s->untyped && NULL != media && '\0' != media[0] ? media : s->type;
+}
+
+static voxgig_value* slot_answer(TestState* ts, Context* ctx, voxgig_value* entmap,
+                                 voxgig_value* fetchdef, SlotKind way) {
+  voxgig_value* ent = slot_record(ctx, entmap);
+  if (NULL == ent) return not_found(ctx);
+  char idbuf[32];
+  const char* id = id_text(getp(ent, "id"), idbuf, sizeof(idbuf));
+  const char* slot = get_str(getp(ctx->point, "select"), "$action");
+  if (NULL == slot) slot = "";
+  voxgig_value* headers = getp(fetchdef, "headers");
+  StoredSlot* stored = slot_find(ts, ctx->op->entity, id, slot);
+  if (NULL != stored) tagged(stored);
+
+  if (SLOT_WRITE == way) {
+    size_t len = 0;
+    uint8_t* data = body_bytes(getp(fetchdef, "body"), &len);
+    voxgig_value* answer = NULL;
+    if (0 != precondition(stored, headers, false)) {
+      answer = respond(ctx, 412, v_undef());
+      setp(answer, "statusText", v_str("Precondition Failed"));
+    } else if (!digest_holds(response_header(headers, "repr-digest"), data, len)) {
+      answer = respond(ctx, 400, v_undef());
+      setp(answer, "statusText", v_str("Digest Mismatch"));
+    } else {
+      char* type = trimmed(response_header(headers, "content-type"));
+      stored = tagged(slot_put(ts, ctx->op->entity, id, slot, data, len, type, NULL, false));
+      free(type);
+      explain_slot(ctx, stored);
+      answer = respond(ctx, 200, voxgig_clone(ent));
+      setp(answer, "headers", cmap(1, "etag", v_str(stored->etag)));
+    }
+    free(data);
+    return answer;
+  }
+
+  if (NULL == stored) return not_found(ctx);
+  explain_slot(ctx, stored);
+
+  int failed = precondition(stored, headers, true);
+  if (412 == failed) return bytes_answer(412, "Precondition Failed", v_map(), NULL, 0);
+  if (304 == failed) {
+    return bytes_answer(304, "Not Modified", cmap(1, "etag", v_str(stored->etag)), NULL, 0);
+  }
+
+  char* if_range = trimmed(response_header(headers, "if-range"));
+  size_t start = 0, end = 0;
+  int ranged = '\0' == if_range[0] || 0 == strcmp(if_range, stored->etag)
+    ? range_of(response_header(headers, "range"), stored->len, &start, &end) : 0;
+  free(if_range);
+
+  char text[64];
+  if (ranged < 0) {
+    snprintf(text, sizeof(text), "bytes */%zu", stored->len);
+    return bytes_answer(416, "Range Not Satisfiable", cmap(1, "content-range", v_str(text)),
+      NULL, 0);
+  }
+  voxgig_value* tags = cmap(4, "etag", v_str(stored->etag), "accept-ranges", v_str("bytes"),
+    "repr-digest", v_str(stored->digest), "content-type", v_str(answered_type(ctx, stored)));
+  if (0 < ranged) {
+    snprintf(text, sizeof(text), "%zu", end - start + 1);
+    setp(tags, "content-length", v_str(text));
+    snprintf(text, sizeof(text), "bytes %zu-%zu/%zu", start, end, stored->len);
+    setp(tags, "content-range", v_str(text));
+    return bytes_answer(206, "Partial Content", tags, stored->data + start, end - start + 1);
+  }
+  snprintf(text, sizeof(text), "%zu", stored->len);
+  setp(tags, "content-length", v_str(text));
+  return bytes_answer(200, "OK", tags, stored->data, stored->len);
+}
+
+// A multipart write fills a slot per binary field, named for the field: a
+// list field keeps its last part.
+static bool parts_stored(TestState* ts, Context* ctx, const char* id, voxgig_value* fetchdef) {
+  voxgig_value* headers = getp(fetchdef, "headers");
+  const char* type = response_header(headers, "content-type");
+  const char* b = strstr(type, "boundary=");
+  if (NULL == b) return false;
+  b += 9;
+  bool quoted = '"' == *b;
+  if (quoted) b++;
+  size_t bn = strcspn(b, quoted ? "\"" : "; \t");
+  char* delim = (char*)malloc(bn + 3);
+  snprintf(delim, bn + 3, "--%.*s", (int)bn, b);
+  size_t dn = strlen(delim);
+
+  size_t len = 0;
+  uint8_t* raw = body_bytes(getp(fetchdef, "body"), &len);
+  const char* text = (const char*)raw;
+  voxgig_value* fields = getp(getp(ctx->point, "body"), "fields");
+  bool ok = false;
+
+  const char* at = find_bytes(text, len, delim, dn);
+  while (NULL != at) {
+    const char* start = at + dn;
+    size_t left = len - (size_t)(start - text);
+    if (2 <= left && 0 == strncmp(start, "--", 2)) {
+      ok = true;
+      break;
+    }
+    if (left < 2) break;
+    const char* part = start + 2;
+    size_t pleft = len - (size_t)(part - text);
+    char* close = (char*)malloc(dn + 3);
+    snprintf(close, dn + 3, "\r\n%s", delim);
+    const char* next = find_bytes(part, pleft, close, dn + 2);
+    free(close);
+    if (NULL == next) break;
+    const char* split = find_bytes(part, (size_t)(next - part), "\r\n\r\n", 4);
+    if (NULL == split) break;
+    char* head = dup_n(part, (size_t)(split - part));
+    char* lower = strdup(head);
+    for (char* c = lower; *c; c++) *c = (char)tolower((unsigned char)*c);
+    char* name = NULL;
+    char* ptype = NULL;
+    const char* disp = strstr(lower, "content-disposition:");
+    if (NULL != disp) {
+      const char* nm = strstr(head + (disp - lower), "name=\"");
+      while (NULL != nm && nm > head && ('_' == nm[-1] || isalnum((unsigned char)nm[-1]))) {
+        nm = strstr(nm + 1, "name=\"");
+      }
+      if (NULL != nm) name = dup_n(nm + 6, strcspn(nm + 6, "\""));
+    }
+    const char* ct = strstr(lower, "content-type:");
+    if (NULL != ct) {
+      const char* v = head + (ct - lower) + 13;
+      char* line = dup_n(v, strcspn(v, "\r\n"));
+      ptype = trimmed(line);
+      free(line);
+    }
+    if (NULL != name && voxgig_is_list(fields)) {
+      voxgig_list* fl = voxgig_as_list(fields);
+      for (size_t i = 0; i < fl->len; i++) {
+        bool binary = false;
+        if (v_str_eq(getp(fl->items[i], "name"), name) &&
+            get_bool(fl->items[i], "binary", &binary) && binary) {
+          const uint8_t* from = (const uint8_t*)split + 4;
+          tagged(slot_put(ts, ctx->op->entity, id, name, from, (size_t)((const uint8_t*)next - from),
+            ptype, NULL, false));
+        }
+      }
+    }
+    free(name);
+    free(ptype);
+    free(head);
+    free(lower);
+    at = next + 2;
+  }
+  free(delim);
+  free(raw);
+  return ok;
+}
+
+static voxgig_value* parts_answer(TestState* ts, Context* ctx, voxgig_value* ent,
+                                  voxgig_value* fetchdef, voxgig_value* answer) {
+  char idbuf[32];
+  if (!parts_stored(ts, ctx, id_text(getp(ent, "id"), idbuf, sizeof(idbuf)), fetchdef)) {
+    voxgig_value* r = respond(ctx, 400, v_undef());
+    setp(r, "statusText", v_str("Bad Request"));
+    return r;
+  }
+  return answer;
+}
+
+static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl,
                                 voxgig_value* fetchdef, PNError** err) {
   (void)fullurl;
-  (void)fetchdef;
   *err = NULL;
 
   Operation* op = ctx->op;
-  voxgig_value* entmap = to_map(getp(entity, op->entity));
-  if (!voxgig_is_map(entmap)) entmap = v_map();
+  // A record created for an entity nothing seeded is kept for the next call.
+  voxgig_value* entmap = getp(ts->entity, op->entity);
+  if (!voxgig_is_map(entmap)) {
+    entmap = v_map();
+    setp(ts->entity, op->entity, entmap);
+  }
 
   const char* opname = op->name;
+  SlotKind slotkind = slot_kind(ctx->config, op->entity, ctx->point, opname);
+  if (SLOT_READ == slotkind || SLOT_WRITE == slotkind) {
+    return slot_answer(ts, ctx, entmap, fetchdef, slotkind);
+  }
 
   if (strcmp(opname, "load") == 0) {
     voxgig_value* args = build_args(ctx, ctx->reqmatch);
@@ -337,7 +937,8 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
       ent = voxgig_merge(clist(2, v_share(ent), rec), VOXGIG_MAXDEPTH);
     }
     voxgig_delprop(ent, v_str("$KEY"));
-    return respond(ctx, 200, voxgig_clone(ent));
+    voxgig_value* answer = respond(ctx, 200, voxgig_clone(ent));
+    return SLOT_PARTS == slotkind ? parts_answer(ts, ctx, ent, fetchdef, answer) : answer;
   }
 
   if (strcmp(opname, "remove") == 0) {
@@ -354,7 +955,7 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
 
   if (strcmp(opname, "create") == 0) {
     (void)build_args(ctx, ctx->reqdata);
-    voxgig_value* id = param_util(ctx, v_str("id"));
+    voxgig_value* id = param_value(ctx, ctx->point, "id");
     if (v_is_noval(id) || v_is_null(id)) {
       int64_t r0 = rand_int(0x10000);
       int64_t r1 = rand_int(0x10000);
@@ -379,7 +980,8 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
         setp(entmap, voxgig_as_string(id), ent);
       }
       voxgig_delprop(ent, v_str("$KEY"));
-      return respond(ctx, 200, voxgig_clone(ent));
+      voxgig_value* answer = respond(ctx, 200, voxgig_clone(ent));
+      return SLOT_PARTS == slotkind ? parts_answer(ts, ctx, ent, fetchdef, answer) : answer;
     }
     return respond(ctx, 200, ent);
   }
@@ -391,14 +993,10 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
 
 // ---- transport wiring -----------------------------------------------------
 
-typedef struct {
-  voxgig_value* entity;
-} TestState;
-
 static voxgig_value* test_transport_fn(Fetcher* self, Context* ctx, const char* url,
                                        voxgig_value* fetchdef, PNError** err) {
   TestState* ts = (TestState*)self->state;
-  return test_fetch(ts->entity, ctx, url, fetchdef, err);
+  return test_fetch(ts, ctx, url, fetchdef, err);
 }
 
 // make_netsim: simulated network conditions over the mock transport. Latency
@@ -409,6 +1007,7 @@ typedef struct {
   voxgig_value* net;
   Fetcher* inner;
   int64_t calls;
+  TransferFaults* faults;
 } TestNetsimState;
 
 static int64_t test_pick_latency(voxgig_value* net) {
@@ -470,7 +1069,8 @@ static voxgig_value* test_netsim_fn(Fetcher* self, Context* ctx, const char* url
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;
   }
-  return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  voxgig_value* res = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  return NULL == *err ? transfer_faults_apply(st->faults, ctx, res, fetchdef) : res;
 }
 
 // ---- fixture id normalisation (walk callback) -----------------------------
@@ -499,6 +1099,7 @@ typedef struct {
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
+  TestState* state;
 } TestFeature;
 
 static const char* test_name(Feature* f) { return ((TestFeature*)f)->name; }
@@ -521,6 +1122,8 @@ static void test_init(Feature* f, Context* ctx, voxgig_value* options) {
 
   TestState* ts = (TestState*)calloc(1, sizeof(TestState));
   ts->entity = entity;
+  seed_slots(ts, getp(options, "binary"));
+  tf->state = ts;
   Fetcher* test_fetcher = (Fetcher*)calloc(1, sizeof(Fetcher));
   test_fetcher->fn = test_transport_fn;
   test_fetcher->state = ts;
@@ -537,6 +1140,7 @@ static void test_init(Feature* f, Context* ctx, voxgig_value* options) {
     ns->net = net;
     ns->inner = test_fetcher;
     ns->calls = 0;
+    ns->faults = transfer_faults_new(getp(net, "body"), net);
     Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
     wrapped->fn = test_netsim_fn;
     wrapped->state = ns;
@@ -548,9 +1152,49 @@ static void test_hook(Feature* f, const char* name, Context* ctx) {
   (void)f; (void)name; (void)ctx;
 }
 
+// Slots described, never their bytes: `{ slots: { entity: { id: { slot:
+// { size, type, etag } } } } }`. The unnamed slot is described as `$body`,
+// as it is seeded: a map holds no empty key.
+static voxgig_value* test_track(Feature* f) {
+  TestState* ts = ((TestFeature*)f)->state;
+  voxgig_value* out = v_map();
+  for (size_t i = 0; NULL != ts && i < ts->nslots; i++) {
+    StoredSlot* s = tagged(&ts->slots[i]);
+    voxgig_value* ent = getp(out, s->entity);
+    if (!voxgig_is_map(ent)) {
+      ent = v_map();
+      setp(out, s->entity, ent);
+    }
+    voxgig_value* rec = getp(ent, s->id);
+    if (!voxgig_is_map(rec)) {
+      rec = v_map();
+      setp(ent, s->id, rec);
+    }
+    setp(rec, '\0' == s->slot[0] ? "$body" : s->slot, describe_slot(s));
+  }
+  return cmap(1, "slots", out);
+}
+
+static TestFeature* test_feature_of(ProjectNameSDK* client) {
+  for (size_t i = 0; NULL != client && i < client->features_len; i++) {
+    Feature* f = client->features[i];
+    if (0 == strcmp(f->vt->name(f), "test")) return (TestFeature*)f;
+  }
+  return NULL;
+}
+
+voxgig_value* test_slots(ProjectNameSDK* client) {
+  TestFeature* tf = test_feature_of(client);
+  return NULL == tf ? voxgig_new_undef() : getp(test_track((Feature*)tf), "slots");
+}
+
+void test_seed_slots(ProjectNameSDK* client, voxgig_value* seeds) {
+  TestFeature* tf = test_feature_of(client);
+  if (NULL != tf && NULL != tf->state) seed_slots(tf->state, seeds);
+}
+
 static const FeatureVT TEST_VT = {
-  test_name, test_active, test_add_options, test_init, test_hook,
-  NULL, // no activity tracking
+  test_name, test_active, test_add_options, test_init, test_hook, test_track,
 };
 
 Feature* feature_test_new(void) {

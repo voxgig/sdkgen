@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { describe, before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, fail } from 'node:assert'
 
 import Fs, { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -26,6 +26,7 @@ import {
   stageAlias, CREATE_ONLY_ENTITY,
 } from './generateharness'
 import { CODEC_MODEL } from './codeccases'
+import { test } from './testpart'
 
 
 const BEARER = "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"
@@ -1623,8 +1624,10 @@ main: kit: feature: station: {
       'VoxgigStation.respond_to?(:provide)', 'VoxgigStation.provide(config["main"]["slug"]',
       '->(options) { DemoSDK.new(options) }'] },
     php: { file: 'php/demo_sdk.php', lines: [
+      "$slug = DemoConfig::shared_config()['main']['slug'];",
       "function_exists('Voxgig\\Station\\provide')",
-      "\\Voxgig\\Station\\provide(DemoConfig::shared_config()['main']['slug']",
+      "\\Voxgig\\Station\\provide($slug, $factory);",
+      "$GLOBALS['voxgig_station_pending'][] = [$slug, $factory];",
       'new DemoSDK($options)'] },
     perl: { file: 'perl/lib/DemoSDK.pm', lines: [
       'require Voxgig::Station;', "Voxgig::Station->can('provide')",
@@ -1686,8 +1689,8 @@ main: kit: feature: station: {
           target + ': README does not show the blank import')
       }
       if ('php' === target) {
-        ok(src.includes("Composer's autoloader loads that file"),
-          target + ': README does not say Composer loads the registration')
+        ok(src.includes("Composer's autoloader") && src.includes('whether that file runs before'),
+          target + ': README does not say Composer loads the registration in either order')
       }
       ok(src.includes("station.sdk('demo')"),
         target + ': README has no station.sdk() quickstart')
@@ -1714,6 +1717,75 @@ main: kit: feature: station: {
       'README carries the station section without the feature')
     ok(!String(bare['AGENTS.md']).includes('station.json'),
       'AGENTS.md carries the station paragraph without the feature')
+  })
+
+
+  // npm names an optional dependency as an optional peer and Composer as a
+  // suggestion; the other manifests leave it out, and every Main still
+  // registers with the library when the application has installed it.
+  test('an optional station dependency is named without being required', async () => {
+    const targets = [...STATION_TARGETS, 'elixir']
+    const elixirDep = (optional: boolean) =>
+      "main: kit: feature: station: deps: elixir: { 'voxgig_station': " +
+      `{ active: true, version: '>=0.5.0', kind: prod, optional: ${optional} } }\n`
+    const auth = "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n"
+    const optionalFeature = stationFeature(targets).replace(
+      /(deps: (?:ts|js|py|rb|php): \{ '[^']+': \{ active: true)/g, '$1, optional: true') + elixirDep(true)
+    strictEqual(optionalFeature.split('optional: true').length - 1, 6, optionalFeature)
+
+    const required = await stationOut()
+    const requiredElixir = await generate(['elixir'], undefined,
+      auth + stationFeature(['elixir']) + elixirDep(false))
+    const out = await generate(targets, undefined, auth + optionalFeature)
+
+    for (const [lang, lib] of [['ts', '@voxgig/station'], ['js', '@voxgig/station-js']]) {
+      const before = JSON.parse(required[lang + '/package.json'])
+      strictEqual(before.peerDependencies[lib], '>=0.0.1', lang)
+      strictEqual(before.peerDependenciesMeta, undefined, lang)
+      const pkg = JSON.parse(out[lang + '/package.json'])
+      strictEqual(pkg.peerDependencies[lib], '>=0.0.1', lang)
+      deepStrictEqual(pkg.peerDependenciesMeta, { [lib]: { optional: true } }, lang)
+      ok(null == pkg.dependencies[lib] && null == pkg.devDependencies[lib], lang)
+    }
+
+    const MANIFEST: [string, RegExp][] = [
+      ['py/pyproject.toml', /voxgig-station/],
+      ['rb/Demo_sdk.gemspec', /voxgig_station/],
+      ['elixir/mix.exs', /voxgig_station/],
+    ]
+    for (const [file, lib] of MANIFEST) {
+      const before = String(('elixir/mix.exs' === file ? requiredElixir : required)[file])
+      ok(lib.test(before), file + ' does not name the required library:\n' + before)
+      ok(!lib.test(String(out[file])), file + ' names the optional library:\n' + out[file])
+    }
+
+    const before = JSON.parse(required['php/composer.json'])
+    strictEqual(before.require['voxgig/station'], '^0.5.0')
+    strictEqual(before.suggest, undefined)
+    const composer = JSON.parse(out['php/composer.json'])
+    strictEqual(composer.require['voxgig/station'], undefined)
+    deepStrictEqual(composer.suggest, { 'voxgig/station': '^0.5.0, for the station feature' })
+
+    ok(String(out['go/go.mod']).includes('github.com/voxgig/station/go v0.5.0'), out['go/go.mod'])
+
+    for (const target of STATION_TARGETS) {
+      const { file, lines } = STATION_MAIN[target]
+      for (const line of lines) {
+        ok(String(out[file]).includes(line), target + ': ' + file + ' lacks ' + line)
+      }
+    }
+
+    const README: Record<string, string> = {
+      ts: 'with `npm install @voxgig/station`.', js: 'with `npm install @voxgig/station-js`.',
+      py: 'whose `python/`', rb: 'whose `ruby/`', php: 'whose `php/`', elixir: 'whose `elixir/`',
+      go: 'The station library is a dependency of this SDK: `github.com/voxgig/station/go`.',
+      perl: 'carries its own copy of the station library',
+    }
+    for (const [target, text] of Object.entries(README)) {
+      ok(String(out[target + '/README.md']).includes(text), target + ': README lacks ' + text)
+    }
+    ok(String(required['py/README.md']).includes(
+      'The station library is a dependency of this SDK: `voxgig-station`.'), 'py: required')
   })
 
 
@@ -1859,10 +1931,26 @@ main: kit: feature: station: {
   }
 
 
-  for (const [target, file] of [
+  // The targets whose config a component assembles rather than embeds as
+  // data; with L1_DATA, every SDK target. A block built from a feature's
+  // options alone loses the transport role the client orders a signer by,
+  // which only a suite with a signer and a wrapper notices.
+  const ASSEMBLED_CONFIG: [string, RegExp][] = [
     ['java', /Config\.java$/],
     ['kotlin', /Config\.kt$/],
-  ] as [string, RegExp][]) {
+    ['scala', /Config\.scala$/],
+    ['swift', /Config\.swift$/],
+    ['perl', /config\.pm$/],
+    // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
+    ['cpp', /core\/config\.hpp$/],
+  ]
+
+  test('every SDK target\'s config is checked for the feature transport role', () => {
+    deepStrictEqual(
+      [...L1_DATA.map(([t]) => t), ...ASSEMBLED_CONFIG.map(([t]) => t)].sort(), sdkTargets())
+  })
+
+  for (const [target, file] of ASSEMBLED_CONFIG) {
     test(target + ': the assembled config JSON carries the transport role', async () => {
       const out = await generate([target])
       const config = filesFor(out, target).find(([n]) => file.test(n))
@@ -4876,6 +4964,32 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A program a target's Makefile links is build output, so its .gitignore
+  // names it.
+  test('every program a Makefile links is gitignored', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets)
+    const unignored: string[] = []
+
+    for (const target of targets) {
+      const makefile = out[target + '/Makefile']
+      if (null == makefile) continue
+      const ignore = (out[target + '/.gitignore'] ?? '').split('\n')
+        .map((l: string) => l.trim().replace(/^\/|\/$/g, ''))
+        .filter((l: string) => '' !== l && !l.startsWith('#'))
+        .map((l: string) => new RegExp('^' + l.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '.*') + '$'))
+      for (const m of makefile.matchAll(/(?:^|\s)-o\s+([A-Za-z_][\w.-]*)(?=\s|$)/gm)) {
+        if (!ignore.some((p: RegExp) => p.test(m[1]))) {
+          unignored.push(target + '/' + m[1])
+        }
+      }
+    }
+
+    deepStrictEqual([...new Set(unignored)], [])
+  })
+
+
   // What `npm publish` actually ships.
   //
   // With no `files` entry npm packs everything not gitignored — the whole
@@ -5960,13 +6074,16 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: feature.mk lists the modules OUT of dependency order (ocamlc cannot reorder):\n' + mk)
     ok(!/(gcpsecrets|azuresecrets|aws|onepassword|doppler|infisical|secretspec)\.ml/.test(mk!),
       'ocaml: an inactive group reached feature.mk:\n' + mk)
-    ok(/^FEATURE_INC = -I \+unix /m.test(mk!) && /^FEATURE_LIB = unix\.cma$/m.test(mk!),
+    // A fragment adds to the build variables: another feature's is included
+    // beside it.
+    ok(/^FEATURE_INC \+= -I \+unix /m.test(mk!) &&
+      /^FEATURE_LIB := \$\(filter-out unix\.cma,\$\(FEATURE_LIB\)\) unix\.cma$/m.test(mk!),
       'ocaml: feature.mk must link unix.cma for the dotenv/file built-ins')
-    ok(/^FEATURE_TESTS = test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
+    ok(/^FEATURE_TESTS \+= test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
       'ocaml: feature.mk does not list the gated suite')
     ok(/plugin groups: vault\)/.test(mk!) &&
-      /^FEATURE_LINK = -custom -cclib -lssl -cclib -lcrypto$/m.test(mk!) &&
-      /^FEATURE_OBJ = feature\/secrets\/plugins\/tls_stubs\.o$/m.test(mk!) &&
+      /^FEATURE_LINK \+= -custom -cclib -lssl -cclib -lcrypto$/m.test(mk!) &&
+      /^FEATURE_OBJ \+= feature\/secrets\/plugins\/tls_stubs\.o$/m.test(mk!) &&
       /tail -n \+4 \$< \| \$\(CC\)/.test(mk!),
       'ocaml: feature.mk does not name the group, link OpenSSL with -custom and ' +
       'skip the provenance header on the stub:\n' + mk)
@@ -6027,7 +6144,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(null != specmk &&
       /^SECRETS_HELPERS = feature\/secrets\/plugins\/runcmd\.ml$/m.test(specmk) &&
       /^SECRETS_KINDS = feature\/secrets\/plugins\/secretspec\.ml$/m.test(specmk) &&
-      /^FEATURE_LINK =$/m.test(specmk) && /^FEATURE_OBJ =$/m.test(specmk) &&
+      !/^FEATURE_(LINK|OBJ)\b/m.test(specmk) &&
       !/-custom|tls_stubs/.test(specmk),
       'ocaml: a secretspec-only model must compile runcmd.ml and no TLS:\n' + specmk)
     const specconfig = findFile(spec, 'ocaml/sdk_config.ml')
@@ -6042,7 +6159,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ['test', 'log', 'secrets'])
     const baremk = findFile(bare, 'ocaml/feature/secrets/feature.mk')
     ok(null != baremk && /^SECRETS_HELPERS =$/m.test(baremk) && /^SECRETS_KINDS =$/m.test(baremk) &&
-      /^FEATURE_LINK =$/m.test(baremk) && /the built-in kinds alone/.test(baremk),
+      !/^FEATURE_(LINK|OBJ)\b/m.test(baremk) && /the built-in kinds alone/.test(baremk),
       'ocaml: a built-ins-only model must compile no helper and no kind:\n' + baremk)
     ok(/let feature_plugins \(name : string\) : Defs\.definition list =\n  match name with\n  \| "secrets" -> \[\]/
       .test(findFile(bare, 'ocaml/sdk_config.ml')!),
@@ -7371,9 +7488,36 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ok(/"tenant": "DEMO_SERVER_TENANT"/.test(main) && /opts\["server"\] = serverVars/.test(main),
         target + ': main.go does not read the server variable')
     }
-    ok(/"secret": secret/.test(basic['py-data/demo_data/__init__.py']), 'py-data data() drops the secret')
+    const found = basic['py-data/demo_data/__init__.py']
+    ok(/opts\["secret"\] = secret/.test(found), 'py-data data() drops the secret')
+    ok(!/if not (token|secret):/.test(found), 'py-data data() refuses a credential before the SDK does')
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(basic['py-data/' + file].includes('DEMO_SECRET'), 'py-data: ' + file + ' omits the secret')
+      ok(/still builds the client/.test(basic['py-data/' + file]) &&
+        !/requires the credential/.test(basic['py-data/' + file]),
+      'py-data: ' + file + ' does not say a client is built without the credential')
+    }
+  })
+
+
+  // The SDK decides, with its exemptions; data() turns its refusal into where to set the key.
+  test('py-data: data() refuses a missing credential only where the SDK does', async () => {
+    const out = await generate(['py', 'py-data'], undefined,
+      BASIC_TEMPLATED + '\nmain: kit: config: auth: required: true\n')
+    const client = out['py-data/demo_data/__init__.py']
+    ok(!/if not (token|secret):/.test(client), 'data() refuses before the SDK decides:\n' + client)
+    ok(client.includes('    opts: dict = {}\n    if token:\n        opts["apikey"] = token\n' +
+      '    if secret:\n        opts["secret"] = secret\n    if base_url:'), client)
+    ok(client.includes('    try:\n        sdk = DemoSDK(opts)\n    except Exception as err:\n' +
+      '        if "auth_required" != getattr(err, "code", None):\n            raise\n' +
+      '        if token:\n            raise ValueError(\n' +
+      '                auth.missing_token_message("DEMO", "DEMO_SECRET", "secret")) from err\n' +
+      '        raise ValueError(auth.missing_token_message("DEMO")) from err\n' +
+      '    return DemoData(sdk, base_url, opts)\n'), client)
+    for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
+      ok(/requires the credential/.test(out['py-data/' + file]) &&
+        !/still builds the client/.test(out['py-data/' + file]),
+      'py-data: ' + file + ' does not say the project requires the credential')
     }
   })
 

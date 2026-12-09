@@ -5,6 +5,9 @@ package sdktest
 // is chosen by name, and only a generated feature can be switched on.
 
 import (
+	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -117,4 +120,294 @@ func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 			t.Errorf("%v: expected a client, got %v", options, err)
 		}
 	}
+}
+
+// A base of its own, so the client takes the first scheme, not a server's.
+const keylessBase = "https://keyless.example.test"
+
+type keylessRequest struct {
+	url     string
+	headers map[string]string
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+func TestConstructionKeyless(t *testing.T) {
+	config := sdk.MakeConfig()
+	options, _ := config["options"].(map[string]any)
+	var scheme map[string]any
+	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
+		scheme, _ = schemes[0].(map[string]any)
+	}
+	credential, has := scheme["credential"].([]any)
+	if !has {
+		credential, _ = config["credential"].([]any)
+	}
+	auth, has := scheme["auth"].(map[string]any)
+	if !has {
+		auth, _ = options["auth"].(map[string]any)
+	}
+	if "hmac" == scheme["kind"] {
+		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+	}
+	for _, name := range []string{"apikey", "secret"} {
+		if value, _ := options[name].(string); "" != value {
+			t.Skip("keyless: skipped, this SDK's config sets a credential")
+		}
+	}
+
+	var sent []keylessRequest
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		headers := map[string]string{}
+		if given, ok := fetchdef["headers"].(map[string]any); ok {
+			for name, value := range given {
+				headers[strings.ToLower(name)] = fmt.Sprint(value)
+			}
+		}
+		sent = append(sent, keylessRequest{url: fullurl, headers: headers})
+		return map[string]any{"status": 200, "ok": true,
+			"json": func() (any, error) { return map[string]any{}, nil }}, nil
+	})
+	opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
+
+	if 0 < len(credential) {
+		names := []string{}
+		for _, one := range credential {
+			names = append(names, fmt.Sprint(one))
+		}
+		_, err := sdk.NewProjectNameSDK(opts)
+		perr, ok := err.(*sdk.ProjectNameError)
+		if !ok || "auth_required" != perr.Code {
+			t.Fatalf("expected an auth_required error, got %#v", err)
+		}
+		for _, name := range append(names, `"auth": nil`) {
+			if !strings.Contains(perr.Msg, name) {
+				t.Errorf("the error should name %s: %s", name, perr.Msg)
+			}
+		}
+		if 0 != len(sent) {
+			t.Errorf("a refused client sent %d request(s)", len(sent))
+		}
+		if !t.Failed() {
+			fmt.Println("keyless: refused without " + strings.Join(names, ", "))
+		}
+		return
+	}
+
+	client, err := sdk.NewProjectNameSDK(opts)
+	if nil != err {
+		t.Fatalf("a client built without a credential was refused: %v", err)
+	}
+	res, err := client.Direct(map[string]any{"path": "/keyless", "method": "GET"})
+	if nil != err || true != res["ok"] {
+		t.Fatalf("the request failed: %v %v", err, res["err"])
+	}
+	if 1 != len(sent) {
+		t.Fatalf("expected one request, got %d", len(sent))
+	}
+
+	seen := fmt.Sprintf("%s %v", sent[0].url, sent[0].headers)
+	name, _ := auth["name"].(string)
+	where, _ := auth["in"].(string)
+	absent := []string{"authorization", "cookie"}
+	if "" == where || "header" == where {
+		absent = append(absent, strings.ToLower(name))
+	}
+	for _, header := range absent {
+		if _, has := sent[0].headers[header]; has && "" != header {
+			t.Errorf("%s was sent: %s", header, seen)
+		}
+	}
+	prefixed := regexp.MustCompile(`(?i)^(basic|bearer)\b`)
+	for _, value := range sent[0].headers {
+		if prefixed.MatchString(value) {
+			t.Errorf("a credential header was sent: %s", seen)
+		}
+	}
+	if "query" == where && "" != name {
+		if parsed, err := url.Parse(sent[0].url); nil != err || parsed.Query().Has(name) {
+			t.Errorf("the credential parameter was sent: %s", seen)
+		}
+	}
+	if !t.Failed() {
+		fmt.Println("keyless: sent 1 request, no credential")
+	}
+}
+
+// The keyless client's request answered 401, through the steps an operation
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
+func TestConstructionKeyless401(t *testing.T) {
+	config := sdk.MakeConfig()
+	options, _ := config["options"].(map[string]any)
+	var scheme map[string]any
+	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
+		scheme, _ = schemes[0].(map[string]any)
+	}
+	credential, has := scheme["credential"].([]any)
+	if !has {
+		credential, _ = config["credential"].([]any)
+	}
+	needs, has := scheme["needs"].([]any)
+	if !has {
+		needs, _ = config["needs"].([]any)
+	}
+	if "hmac" == scheme["kind"] {
+		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+	}
+	for _, name := range []string{"apikey", "secret"} {
+		if value, _ := options[name].(string); "" != value {
+			t.Skip("keyless: skipped, this SDK's config sets a credential")
+		}
+	}
+
+	// What the transport was given last, by lower-cased name.
+	given := map[string]string{}
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		given = map[string]string{}
+		if headers, ok := fetchdef["headers"].(map[string]any); ok {
+			for name, value := range headers {
+				given[strings.ToLower(name)] = fmt.Sprint(value)
+			}
+		}
+		return map[string]any{"status": 401, "statusText": "Unauthorized",
+			"headers": map[string]any{"content-type": "application/json"},
+			"json":    func() any { return map[string]any{} }}, nil
+	})
+	point := map[string]any{"parts": []any{}, "args": map[string]any{"params": []any{}},
+		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
+
+	answer := func(set map[string]any) string {
+		t.Helper()
+		opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
+		for name, value := range set {
+			opts[name] = value
+		}
+		client, err := sdk.NewProjectNameSDK(opts)
+		if nil != err {
+			t.Fatalf("%v: expected a client, got %v", set, err)
+		}
+		utility := client.GetUtility()
+		ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point}, client.GetRootCtx())
+		if _, err := utility.MakeSpec(ctx); nil != err {
+			t.Fatal(err)
+		}
+		if _, err := utility.MakeRequest(ctx); nil != err {
+			t.Fatal(err)
+		}
+		if _, err := utility.MakeResponse(ctx); nil != err {
+			t.Fatal(err)
+		}
+		perr, _ := ctx.Result.Err.(*sdk.ProjectNameError)
+		if nil == perr || "request_status" != perr.Code {
+			t.Fatalf("%v: expected a request_status error, got %#v", set, ctx.Result.Err)
+		}
+		if 401 != ctx.Result.Status {
+			t.Fatalf("%v: expected status 401, got %d", set, ctx.Result.Status)
+		}
+		return perr.Msg
+	}
+
+	bare := "request: 401: Unauthorized"
+	names := []string{}
+	for _, name := range needs {
+		names = append(names, fmt.Sprint(name))
+	}
+	named := strings.Join(names, " and ")
+	unset := func(names []string) string {
+		if 1 < len(names) {
+			return ": the " + strings.Join(names, " and ") + " options are not set"
+		}
+		return ": the " + names[0] + " option is not set"
+	}
+	if 0 == len(credential) {
+		want, said := bare, "no option"
+		if 0 < len(needs) {
+			want = bare + unset(names)
+			said = named
+		}
+		if got := answer(map[string]any{}); want != got {
+			t.Fatalf("expected %q, got %q", want, got)
+		}
+		fmt.Println("keyless: 401 names " + said)
+		if 1 < len(names) {
+			only := map[string]any{}
+			for _, name := range names[1:] {
+				only[name] = "k1"
+			}
+			if want, got := bare+unset(names[:1]), answer(only); want != got {
+				t.Fatalf("expected %q, got %q", want, got)
+			}
+			fmt.Println("keyless: 401 with " + strings.Join(names[1:], " and ") + " set names " + names[0])
+		}
+	}
+	if 0 < len(needs) {
+		want := bare + ": auth is switched off for this client"
+		if got := answer(map[string]any{"auth": nil}); want != got {
+			t.Fatalf("expected %q, got %q", want, got)
+		}
+		fmt.Println("keyless: 401 with auth off says so")
+	}
+	keys := names
+	if 0 == len(keys) {
+		keys = []string{"apikey"}
+	}
+	set := map[string]any{}
+	for _, name := range keys {
+		set[name] = "k1"
+	}
+	keyed := answer(set)
+	if bare != keyed {
+		t.Fatalf("expected %q, got %q", bare, keyed)
+	}
+	fmt.Println("keyless: 401 with a credential reads " + keyed)
+	if 0 < len(credential) {
+		return
+	}
+
+	// The caller's own header under the scheme's name, its first letter upper
+	// case: where it went out, the refusal names no option.
+	auth, has := scheme["auth"].(map[string]any)
+	if !has {
+		auth, _ = options["auth"].(map[string]any)
+	}
+	name, _ := auth["name"].(string)
+	where, _ := auth["in"].(string)
+	// The config omits the name where it is the default.
+	if "" == name && 0 < len(needs) {
+		name = "authorization"
+	}
+	lower := strings.ToLower(name)
+	if ("" != where && "header" != where) || "" == lower {
+		fmt.Println("keyless: 401 with the caller's own header: none, the scheme places no header")
+		return
+	}
+	own := strings.ToUpper(lower[:1]) + lower[1:]
+	sent, read, removed := 0, 0, 0
+	for _, off := range []bool{false, true} {
+		set := map[string]any{"headers": map[string]any{own: "OWN01"}}
+		if off {
+			set["auth"] = nil
+		}
+		said := answer(set)
+		if "OWN01" == given[lower] {
+			sent++
+			if bare != said {
+				t.Fatalf("%s went out, yet the refusal reads %q", own, said)
+			}
+			read++
+		} else {
+			removed++
+			if 0 < len(needs) && !strings.HasPrefix(said, bare+": ") {
+				t.Fatalf("%s did not go out, yet the refusal reads %q", own, said)
+			}
+		}
+	}
+	suffix := ""
+	if 0 < removed {
+		suffix = fmt.Sprintf(", removed %d", removed)
+	}
+	fmt.Printf("keyless: 401 with the caller's own header: sent %d, bare %d%s\n", sent, read, suffix)
 }

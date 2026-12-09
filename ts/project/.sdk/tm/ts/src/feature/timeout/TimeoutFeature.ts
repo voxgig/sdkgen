@@ -3,6 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { timedTransfer, transferOf } from '../../utility/TransferUtility'
 
 
 // Per-request timeout. Wraps the active transport and races each attempt
@@ -39,6 +40,11 @@ class TimeoutFeature extends BaseFeature {
 
 
   async _withTimeout(this: any, ctx: any, url: string, fetchdef: any, inner: any): Promise<any> {
+    // A file transfer is bounded by its connect and idle limits instead.
+    if (null != transferOf(ctx, fetchdef)) {
+      return timedTransfer(ctx, fetchdef, (def: any) => inner(ctx, url, def))
+    }
+
     const ms = null == this._options.ms ? 30000 : this._options.ms
     if (0 >= ms) {
       return inner(ctx, url, fetchdef)

@@ -40,7 +40,13 @@ defmodule ProjectName.Feature.Test do
       end
     )
 
-    test_fetcher = fn fctx, _url, _fetchdef -> respond_op(f, entity, fctx) end
+    S.setprop(f, "_bytes", seed_slots(S.getprop(opts, "binary")))
+    Feature.install(f, "slots", fn -> slots(f) end)
+    # More slots, in the shape of the `binary` option, for a test that reads
+    # content it did not write.
+    Feature.install(f, "seed_slots", fn seeds -> S.setprop(f, "_bytes", Map.merge(S.getprop(f, "_bytes"), seed_slots(seeds))) end)
+
+    test_fetcher = fn fctx, _url, fetchdef -> respond_op(f, entity, fctx, fetchdef) end
 
     utility = S.getprop(ctx, "utility")
     net = S.getprop(opts, "net")
@@ -129,12 +135,50 @@ defmodule ProjectName.Feature.Test do
     v != nil and v != "__UNDEFINED__"
   end
 
-  defp respond_op(f, entity, fctx) do
+  defp respond_op(f, entity, fctx, fetchdef) do
     op = S.getprop(fctx, "op")
     opname = S.getprop(op, "name")
     entmap = S.getprop(entity, S.getprop(op, "entity"))
-    entmap = if S.ismap(entmap), do: entmap, else: S.jm([])
 
+    # An entity no seed named keeps what is created for it.
+    entmap =
+      if S.ismap(entmap) do
+        entmap
+      else
+        made = S.jm([])
+        if is_binary(S.getprop(op, "entity")), do: S.setprop(entity, S.getprop(op, "entity"), made)
+        made
+      end
+
+    case slot_kind(S.getprop(fctx, "point"), opname, S.getprop(fctx, "config"), S.getprop(op, "entity")) do
+      way when way in ["read", "write"] ->
+        slot_answer(f, fctx, op, entmap, fetchdef, way)
+
+      "parts" ->
+        {res, err} = respond_record(f, entity, entmap, fctx, op, opname)
+        status = S.getprop(res, "status")
+        rec = if S.ismap(res) and is_function(S.getprop(res, "json"), 0), do: S.getprop(res, "json").(), else: nil
+        id = record_id(rec)
+        if status == 200 and id != nil and store_parts(f, fctx, op, id, fetchdef) == :error,
+          do: bytes_answer(400, "Bad Request", [], nil),
+          else: {res, err}
+
+      _ ->
+        respond_record(f, entity, entmap, fctx, op, opname)
+    end
+  end
+
+  # The created or updated record's id, through any envelope the point
+  # declares.
+  defp record_id(rec) do
+    cond do
+      not S.ismap(rec) -> nil
+      S.getprop(rec, "id") != nil -> S.getprop(rec, "id")
+      true -> Enum.find_value(H.entries(rec), fn {_, v} -> record_id(v) end)
+    end
+  end
+
+  defp respond_record(f, _entity, entmap, fctx, op, opname) do
     case opname do
       "load" ->
         args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
@@ -197,7 +241,7 @@ defmodule ProjectName.Feature.Test do
 
       "create" ->
         build_args(f, fctx, op, S.getprop(fctx, "reqdata"))
-        eid = Utility.param(fctx, "id")
+        eid = Utility.param_value(fctx, S.getprop(fctx, "point"), "id")
         eid = if eid == nil, do: gen_id(), else: eid
         ent = S.clone(S.getprop(fctx, "reqdata"))
 
@@ -215,6 +259,318 @@ defmodule ProjectName.Feature.Test do
 
       _ ->
         respond(fctx, 404, nil, S.jm(["statusText", "Unknown operation"]))
+    end
+  end
+
+  # ---- the byte store ------------------------------------------------------
+  #
+  # Bytes per (entity, record id, slot), beside the record store and never in
+  # it: a slot read or write, and each binary field of a multipart write.
+
+  @slot_chunk 65536
+
+  # What a point moves: bytes out of a slot, bytes into one, or a multipart
+  # body whose binary fields each fill a slot. A raw body of bytes is a
+  # slot's only when named, or beside the entity's own unnamed read; else it
+  # is the operation's body, and the operation answers as for any record.
+  defp slot_kind(point, opname, config, entname) do
+    writes = opname in ["create", "update", "patch"]
+    res = S.getprop(point, "response")
+    body = S.getprop(point, "body")
+    fields = S.getprop(body, "fields")
+    raw? = fn side -> S.getprop(side, "kind") == "raw" and S.getprop(side, "binary") == true end
+
+    cond do
+      opname == "load" and raw?.(res) -> "read"
+      writes and raw?.(body) and (S.getprop(S.getprop(point, "select"), "$action") != nil or unnamed_read?(config, entname)) -> "write"
+      writes and S.getprop(body, "kind") == "multipart" and S.islist(fields) and
+          Enum.any?(H.entries(fields), fn {_, fd} -> S.getprop(fd, "binary") == true end) -> "parts"
+      true -> nil
+    end
+  end
+
+  defp unnamed_read?(config, entname) do
+    points = if is_binary(entname), do: S.getpath(config, S.jt(["entity", entname, "op", "load", "points"]))
+
+    S.islist(points) and
+      Enum.any?(H.entries(points), fn {_, p} ->
+        rs = S.getprop(p, "response")
+        S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
+          S.getprop(S.getprop(p, "select"), "$action") == nil
+      end)
+  end
+
+  defp seed_bytes(v) do
+    cond do
+      is_binary(v) -> v
+      S.islist(v) -> for({_, b} <- H.entries(v), into: <<>>, do: <<trunc(b)>>)
+      is_list(v) -> for(b <- v, into: <<>>, do: <<trunc(b)>>)
+      true -> ""
+    end
+  end
+
+  # `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
+  # content a string, bytes or a list of byte values; the unnamed slot is
+  # seeded as `$body`. A seed with no type is answered as the type its
+  # operation declares. A seeded digest is answered as given.
+  defp seed_slots(seeds) do
+    nodes = fn v -> if S.ismap(v), do: H.entries(v), else: [] end
+
+    for {ent, ids} <- nodes.(seeds), {id, slots} <- nodes.(ids), {slot, seed} <- nodes.(slots),
+        into: %{} do
+      plain = S.ismap(seed)
+      type = if plain, do: S.getprop(seed, "type")
+
+      stored = %{
+        data: seed_bytes(if(plain, do: S.getprop(seed, "data"), else: seed)),
+        type: if(is_binary(type), do: type, else: "application/octet-stream"),
+        untyped: not is_binary(type)
+      }
+
+      digest = if plain, do: S.getprop(seed, "digest")
+      stored = if is_binary(digest), do: Map.put(stored, :digest, digest), else: stored
+      {{to_string(ent), to_string(id), if(slot == "$body", do: "", else: to_string(slot))}, stored}
+    end
+  end
+
+  # The unnamed slot is described under `$body`, as it is seeded: a struct
+  # map holds no empty key.
+  defp slots(f) do
+    Enum.reduce(S.getprop(f, "_bytes"), S.jm([]), fn {{ent, id, slot}, stored}, out ->
+      slot = if slot == "", do: "$body", else: slot
+      e = S.getprop(out, ent) || S.jm([])
+      S.setprop(out, ent, e)
+      r = S.getprop(e, id) || S.jm([])
+      S.setprop(e, id, r)
+      S.setprop(r, slot, describe_slot(tagged(stored)))
+      out
+    end)
+  end
+
+  defp describe_slot(stored), do: S.jm(["size", byte_size(stored.data), "type", stored.type, "etag", stored.etag])
+
+  # The strong etag (the first half of the SHA-256, hex) and the digest, made
+  # when first needed.
+  defp tagged(%{etag: _} = stored), do: stored
+
+  defp tagged(stored) do
+    sum = :crypto.hash(:sha256, stored.data)
+
+    stored
+    |> Map.put(:etag, "\"" <> Base.encode16(binary_part(sum, 0, 16), case: :lower) <> "\"")
+    |> Map.put_new(:digest, "sha-256=:" <> Base.encode64(sum) <> ":")
+  end
+
+  defp put_slot(f, key, stored), do: S.setprop(f, "_bytes", Map.put(S.getprop(f, "_bytes"), key, stored))
+
+  defp header(headers, name), do: to_string(Feature.header_get(headers, name) || "") |> String.trim()
+
+  # The whole request body as bytes; a stream is read, as a server would.
+  defp body_bytes(body) do
+    cond do
+      body == nil -> ""
+      is_binary(body) -> body
+      Enumerable.impl_for(body) != nil -> body |> Enum.map(&IO.iodata_to_binary/1) |> IO.iodata_to_binary()
+      true -> to_string(body)
+    end
+  end
+
+  defp tags(header), do: header |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+
+  defp weak_eq(a, b), do: String.replace_prefix(a, "W/", "") == String.replace_prefix(b, "W/", "")
+
+  # The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), if any.
+  defp precondition(stored, headers, read) do
+    if_match = header(headers, "if-match")
+    if_none = header(headers, "if-none-match")
+
+    cond do
+      if_match != "" and (stored == nil or (if_match != "*" and stored.etag not in tags(if_match))) -> 412
+      if_none != "" and stored != nil and (if_none == "*" or Enum.any?(tags(if_none), &weak_eq(&1, stored.etag))) ->
+        if read, do: 304, else: 412
+      true -> nil
+    end
+  end
+
+  # One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`; anything else is
+  # ignored, as a server may.
+  defp range_of(header, size) do
+    case Regex.run(~r/^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i, header) do
+      [_, "", ""] -> nil
+      [_, "", n] -> if String.to_integer(n) == 0 or size == 0, do: :none, else: {max(0, size - String.to_integer(n)), size - 1}
+      [_, a, b] ->
+        start = String.to_integer(a)
+        stop = if b == "", do: size - 1, else: String.to_integer(b)
+        cond do
+          start >= size -> :none
+          stop < start -> nil
+          true -> {start, min(stop, size - 1)}
+        end
+      _ -> nil
+    end
+  end
+
+  defp chunks(data) when byte_size(data) <= @slot_chunk, do: [data]
+
+  defp chunks(data) do
+    <<head::binary-size(@slot_chunk), rest::binary>> = data
+    [head | chunks(rest)]
+  end
+
+  defp bytes_answer(status, text, headers, data) do
+    {S.jm([
+       "status", status,
+       "statusText", text,
+       "headers", S.jm(Enum.flat_map(headers, fn {k, v} -> [k, v] end)),
+       "json", fn -> nil end,
+       "stream", if(data == nil, do: nil, else: chunks(data))
+     ]), nil}
+  end
+
+  # An upload's Repr-Digest in SHA-256 or SHA-512, where it sends one, must
+  # match what arrived.
+  defp digest_holds?(header, data) do
+    Enum.all?([{"sha-256", :sha256}, {"sha-512", :sha512}], fn {label, alg} ->
+      case Regex.run(~r/(?:,|^)\s*#{label}\s*=\s*:([^:]*):/i, header) do
+        [_, v] -> v == Base.encode64(:crypto.hash(alg, data))
+        _ -> true
+      end
+    end)
+  end
+
+  # The record a slot point names by its path parameters.
+  defp slot_record(f, fctx, op, entmap) do
+    parts = S.getprop(S.getprop(fctx, "point"), "parts")
+
+    names =
+      Enum.flat_map(H.entries(parts), fn {_, p} ->
+        case Regex.run(~r/^\{([^{}\/]+)\}$/, to_string(p)) do
+          [_, n] -> [n]
+          _ -> []
+        end
+      end)
+
+    if names == [] do
+      nil
+    else
+      args = S.jm(Enum.flat_map(names, fn n -> [n, Utility.param_value(fctx, S.getprop(fctx, "point"), n)] end))
+      found = S.select(entmap, build_args(f, fctx, op, args))
+      ent = S.getelem(found, 0)
+      if ent != nil, do: S.delprop(ent, "$KEY")
+      ent
+    end
+  end
+
+  defp explain_slot(fctx, stored) do
+    explain = S.getprop(S.getprop(fctx, "ctrl"), "explain")
+
+    if explain != nil do
+      t = S.getprop(explain, "test") || S.jm([])
+      S.setprop(t, "slot", describe_slot(stored))
+      S.setprop(explain, "test", t)
+    end
+  end
+
+  defp slot_answer(f, fctx, op, entmap, fetchdef, way) do
+    ent = slot_record(f, fctx, op, entmap)
+
+    if ent == nil do
+      respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
+    else
+      slot = to_string(S.getprop(S.getprop(S.getprop(fctx, "point"), "select"), "$action") || "")
+      key = {to_string(S.getprop(op, "entity")), to_string(S.getprop(ent, "id")), slot}
+      headers = S.getprop(fetchdef, "headers")
+      stored = Map.get(S.getprop(f, "_bytes"), key)
+      stored = if stored != nil, do: tagged(stored), else: nil
+
+      if way == "write" do
+        data = body_bytes(S.getprop(fetchdef, "body"))
+
+        cond do
+          precondition(stored, headers, false) != nil ->
+            respond(fctx, 412, nil, S.jm(["statusText", "Precondition Failed"]))
+
+          not digest_holds?(header(headers, "repr-digest"), data) ->
+            respond(fctx, 400, nil, S.jm(["statusText", "Digest Mismatch"]))
+
+          true ->
+            ctype = header(headers, "content-type")
+            stored = tagged(%{data: data, type: if(ctype == "", do: "application/octet-stream", else: ctype)})
+            put_slot(f, key, stored)
+            explain_slot(fctx, stored)
+            respond(fctx, 200, S.clone(ent), S.jm(["headers", S.jm(["etag", stored.etag])]))
+        end
+      else
+        read_slot(fctx, stored, headers)
+      end
+    end
+  end
+
+  defp read_slot(_fctx, nil, _headers), do: respond_404()
+
+  defp read_slot(fctx, stored, headers) do
+    explain_slot(fctx, stored)
+    size = byte_size(stored.data)
+    media = S.getprop(S.getprop(S.getprop(fctx, "point"), "response"), "media")
+    type = if Map.get(stored, :untyped) == true and is_binary(media), do: media, else: stored.type
+    tags = [{"etag", stored.etag}, {"accept-ranges", "bytes"}, {"repr-digest", stored.digest}]
+
+    case precondition(stored, headers, true) do
+      412 ->
+        bytes_answer(412, "Precondition Failed", [], nil)
+
+      304 ->
+        bytes_answer(304, "Not Modified", [{"etag", stored.etag}], nil)
+
+      nil ->
+        if_range = header(headers, "if-range")
+        range = if if_range == "" or if_range == stored.etag, do: range_of(header(headers, "range"), size)
+
+        case range do
+          :none ->
+            bytes_answer(416, "Range Not Satisfiable", [{"content-range", "bytes */#{size}"}], nil)
+
+          {a, b} ->
+            bytes_answer(206, "Partial Content",
+              tags ++ [{"content-type", type}, {"content-length", "#{b - a + 1}"},
+                {"content-range", "bytes #{a}-#{b}/#{size}"}], binary_part(stored.data, a, b - a + 1))
+
+          nil ->
+            bytes_answer(200, "OK", tags ++ [{"content-type", type}, {"content-length", "#{size}"}], stored.data)
+        end
+    end
+  end
+
+  defp respond_404, do: bytes_answer(404, "Not found", [], nil)
+
+  # A multipart write fills a slot per binary field, named for the field; a
+  # list field keeps its last part.
+  defp store_parts(f, fctx, op, id, fetchdef) do
+    fields = S.getprop(S.getprop(S.getprop(fctx, "point"), "body"), "fields")
+    binary = for {_, fd} <- H.entries(fields), S.getprop(fd, "binary") == true, do: S.getprop(fd, "name")
+    ctype = header(S.getprop(fetchdef, "headers"), "content-type")
+
+    case Regex.run(~r/boundary=(?:"([^"]+)"|([^;\s]+))/i, ctype) do
+      [_ | groups] ->
+        b = Enum.find(groups, &(&1 != ""))
+        delim = "--" <> b
+
+        body_bytes(S.getprop(fetchdef, "body"))
+        |> :binary.split(delim, [:global])
+        |> Enum.drop(1)
+        |> Enum.each(fn part ->
+          with "\r\n" <> rest <- part,
+               [head, data] <- :binary.split(rest, "\r\n\r\n"),
+               [_, name] <- Regex.run(~r/^content-disposition:[^\r\n]*;\s*name="([^"]*)"/im, head),
+               true <- name in binary do
+            data = binary_part(data, 0, max(byte_size(data) - 2, 0))
+            ptype = case Regex.run(~r/^content-type:\s*([^\r\n]*)$/im, head) do [_, t] -> t; _ -> "application/octet-stream" end
+            put_slot(f, {to_string(S.getprop(op, "entity")), to_string(id), name}, tagged(%{data: data, type: ptype}))
+          end
+        end)
+
+      _ ->
+        :error
     end
   end
 
@@ -315,7 +671,7 @@ defmodule ProjectName.Feature.Test do
       is_reqd = not S.isempty(S.select(reqd_params, key)) or not S.isempty(S.select(reqd_query, key))
 
       if is_id or is_reqd do
-        v = Utility.param(ctx, key)
+        v = Utility.param_value(ctx, S.getprop(ctx, "point"), key)
         ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
 
         qor = S.jt([S.jm([key, v])])
@@ -342,8 +698,9 @@ defmodule ProjectName.Feature.Test do
   end
 
   # Counter-driven network simulation over the mock transport.
-  defp make_netsim(f, net, inner) do
+  def make_netsim(f, net, inner) do
     S.setprop(f, "_netcalls", 0)
+    faults = ProjectName.Transfer.body_faults(S.getprop(net, "body"), &ProjectName.Feature.wait(f, &1, nil, S.getprop(net, "sleep")))
 
     # Injectable sleep lives in the `net` block (net.sleep), not feature opts.
     fn fctx, url, fetchdef ->
@@ -368,9 +725,12 @@ defmodule ProjectName.Feature.Test do
             S.jm(["statusText", "Simulated Failure", "headers", S.jm([])]))
 
         true ->
-          if netsleep.(pick_latency(net)),
-            do: ProjectName.Feature.aborted(fctx),
-            else: inner.(fctx, url, fetchdef)
+          if netsleep.(pick_latency(net)) do
+            ProjectName.Feature.aborted(fctx)
+          else
+            {res, err} = inner.(fctx, url, fetchdef)
+            {faults.(fctx, res, fetchdef), err}
+          end
       end
 
       if ProjectName.Feature.aborted?(fetchdef), do: ProjectName.Feature.aborted(fctx), else: out

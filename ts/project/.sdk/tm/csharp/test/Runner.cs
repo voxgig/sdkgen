@@ -139,6 +139,18 @@ public static class TestRunner
 
     public static string TestDir() => SourceDir();
 
+    // The content a file flow's step moves, by apidef's rule: byte or
+    // character k = (seed + 7 * floor(i / 2)) mod n, where text maps k to the
+    // character 32 + k, or a line feed for k = 95.
+    public static object FileContent(string content, int size, int seed)
+    {
+        var n = "text" == content ? 96 : 256;
+        var ks = Enumerable.Range(0, size).Select(i => (seed + 7 * (i / 2)) % n).ToArray();
+        return "text" == content
+            ? new string(ks.Select(k => 95 == k ? '\n' : (char)(32 + k)).ToArray())
+            : ks.Select(k => (byte)k).ToArray();
+    }
+
     public static void LoadEnvLocal()
     {
         lock (EnvLock)
@@ -667,5 +679,45 @@ public static class TestRunner
             }
         }
         return outlist;
+    }
+
+    public const string Unkeyed = "a client of these options signs, and this SDK declares" +
+        " no scheme placing a credential where its primary does";
+
+    // A test of where the credential goes needs a scheme that places one.
+    // Where a client of these options would sign, they are pinned to the
+    // first declared scheme placing a key where the primary does; null where
+    // there is none.
+    public static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts)
+    {
+        var given = opts == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(opts);
+        var scope = new Dictionary<string, object?>();
+        foreach (var key in new[] { "auth", "server", "base" })
+        {
+            if (given.TryGetValue(key, out var v)) scope[key] = v;
+        }
+        var config = SdkConfig.SharedConfig();
+        var schemes = (StructUtils.GetProp(config, "schemes") as System.Collections.IList)?
+            .Cast<object?>().ToList() ?? new List<object?>();
+        var name = StructUtils.GetPath(ProjectNameSDK.TestSDK(null, scope).OptionsMap(),
+            StructUtils.Jt("auth", "scheme"));
+        var chosen = schemes.FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name")));
+        if (!"hmac".Equals(StructUtils.GetProp(chosen, "kind")))
+        {
+            return given;
+        }
+        static object Placement(object? auth) => StructUtils.GetProp(auth, "in") ?? "header";
+        var primary = Placement(StructUtils.GetPath(config, StructUtils.Jt("options", "auth")));
+        var scheme = schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind"))
+            && primary.Equals(Placement(StructUtils.GetProp(s, "auth"))));
+        if (scheme == null)
+        {
+            return null;
+        }
+        var auth = given.TryGetValue("auth", out var a) && a is Dictionary<string, object?> am
+            ? new Dictionary<string, object?>(am) : new Dictionary<string, object?>();
+        auth["scheme"] = StructUtils.GetProp(scheme, "name");
+        given["auth"] = auth;
+        return given;
     }
 }

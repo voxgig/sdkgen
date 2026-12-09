@@ -1,3 +1,5 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
 // GraphQL transport. API-INDEPENDENT: every GraphQL SDK this generator
 // produces uses this file unchanged. The API-specific part — which
 // operations exist and what each one's document is — is model data,
@@ -22,6 +24,10 @@ const GRAPHQL_CONTENT_TYPE = 'application/json'
 // caller handles auth or rate limiting identically on both transports.
 // Servers put the machine-readable code in `extensions.code`; Linear-style
 // APIs use `extensions.type`.
+/**
+ * @param {any} gqlerr
+ * @returns {string}
+ */
 function graphqlErrorCode(gqlerr) {
   const ext = (null == gqlerr ? undefined : gqlerr.extensions) || {}
   const raw = String(ext.code || ext.type || '').toUpperCase()
@@ -49,6 +55,10 @@ function graphqlErrorCode(gqlerr) {
 // like-named argument (`from`), and the input-object variable (empty `from`)
 // takes the request data as a whole — which is what makes a generated
 // create/update call look exactly like its REST equivalent.
+/**
+ * @param {Context} ctx
+ * @returns {any}
+ */
 function graphqlBody(ctx) {
   const utility = ctx.utility
   const struct = utility.struct
@@ -68,12 +78,14 @@ function graphqlBody(ctx) {
   const reqsrc = getprop(ctx, 'req' + input) || {}
   const datasrc = getprop(ctx, input) || {}
 
+  /** @type {Record<string, any>} */
   const variables = {}
 
   for (const spec of (gql.vars || [])) {
     if ('' === spec.from || null == spec.from) {
       // The input object IS the request body. Strip the action selector,
       // which is an SDK-side point discriminator, not an API field.
+      /** @type {Record<string, any>} */
       const body = {}
       for (const key of Object.keys(reqsrc)) {
         if ('$action' !== key) {
@@ -108,6 +120,10 @@ function graphqlBody(ctx) {
 // surface has no partial-success concept, and silently returning half an
 // object would be worse than failing. The raw envelope stays available on
 // the result for callers that need it.
+/**
+ * @param {Context} ctx
+ * @returns {boolean}
+ */
 function graphqlErrors(ctx) {
   const result = ctx.result
   const point = ctx.point
@@ -127,6 +143,7 @@ function graphqlErrors(ctx) {
   const msg = (null == first ? undefined : first.message) || 'graphql error'
   const code = graphqlErrorCode(first)
 
+  /** @type {any} */
   const err = ctx.error(code,
     'graphql: ' + msg + (1 < errors.length ?
       ' (+' + (errors.length - 1) + ' more)' : ''))

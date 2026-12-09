@@ -11,6 +11,7 @@ type NetsimFeature struct {
 	client  *core.ProjectNameSDK
 	options map[string]any
 	seed    int64
+	faults  func(*core.Context, any, map[string]any) any
 
 	// Activity tracking (mirrors the ts client._netsim record).
 	Calls   int
@@ -36,6 +37,8 @@ func (f *NetsimFeature) Init(ctx *core.Context, options map[string]any) {
 	if f.seed == 0 {
 		f.seed = 1
 	}
+	body, _ := f.options["body"].(map[string]any)
+	f.faults = core.BodyFaults(body, func(ms int) error { return fwait(f.options, nil, ms) })
 
 	if !f.Active {
 		return
@@ -121,7 +124,11 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 	if err := f.sleep(latency, fetchdef); err != nil {
 		return nil, err
 	}
-	return inner(ctx, url, fetchdef)
+	res, err := inner(ctx, url, fetchdef)
+	if nil != err {
+		return res, err
+	}
+	return f.faults(ctx, res, fetchdef), nil
 }
 
 // pickLatency yields ms: a fixed number, or a uniform sample from {min,max}.

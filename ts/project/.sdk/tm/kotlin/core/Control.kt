@@ -18,7 +18,11 @@ class Control {
   // (`read` or `write`), and after a read the bytes themselves.
   var transfer: MutableMap<String, Any?>? = null
 
-  // Cancels the request: done, by cancel or completion, cancels the call.
+  // Called as a binary transfer moves, at most every 100 ms and once at the end.
+  var progress: ((Map<String, Any?>) -> Unit)? = null
+
+  // Cancels the request: done, by cancel or completion, cancels the call,
+  // and a binary transfer between its chunks.
   var signal: java.util.concurrent.Future<*>? = null
 
   val cancelled: Boolean get() = signal?.isDone == true

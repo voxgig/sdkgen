@@ -8,7 +8,7 @@ import {
   getModelPath
 } from '../types'
 
-import { credentialPlacement } from '../utility'
+import { quickCredential } from '../utility'
 import { optionalComponent } from '../helpers/optional'
 import { featureDocs, codeList } from './FeatureDocs'
 import { PIPELINE_STAGES, pipelineLength } from './FeatureHook'
@@ -82,13 +82,14 @@ function exampleLang(model: any, sdkTargets: any[]): ExampleLang | undefined {
 
 
 // What the constructor needs, as name and value pairs: the credential where
-// the SDK places one, and each server variable the URL has no default for.
+// the quick start shows one, and each server variable the URL has no default for.
 function clientNeeds(model: any): [string, string | [string, string][]][] {
   const auth = fact(model.main[KIT], 'auth')
+  const key = fact(model.main[KIT], 'quick').top.key
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   return [
-    ...(auth.apikey ? [['apikey', '...'] as [string, string]] : []),
-    ...(auth.secret ? [['secret', '...'] as [string, string]] : []),
+    ...(key ? [['apikey', '...'] as [string, string]] : []),
+    ...(key && auth.secret ? [['secret', '...'] as [string, string]] : []),
     ...(0 === svars.length ? [] :
       [['server', svars.map((v: any) => [v.name, '...'] as [string, string])] as [string, [string, string][]]]),
   ]
@@ -415,9 +416,9 @@ const ReadmeTopQuickstart = cmp(function ReadmeTopQuickstart(props: any) {
     if (LeadQuick) {
       LeadQuick['ReadmeTopQuick']({ target: leadTarget })
     }
-    const placement = credentialPlacement(model)
+    const said = quickCredential(model, 'top')
     Content(`
-${'' === placement ? '' : placement + '\n\n'}${fact(leadTarget, 'docs').readme ?
+${'' === said ? '' : said + '\n\n'}${fact(leadTarget, 'docs').readme ?
   `See the [${fact(leadTarget, 'title')} README](${leadTarget.name}/README.md) for the full guide.` : ''}
 
 `)

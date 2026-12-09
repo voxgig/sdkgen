@@ -1,0 +1,661 @@
+
+
+const { BinarySourceBase, isBlob, isBytes, toBytes } = require('../../utility/BinaryUtility')
+const { RAW_BODY, headerValue } = require('../../utility/MediaUtility')
+const { numericOption, transferHosts } = require('../../utility/TransferUtility')
+
+
+const PLUGIN = new Map([['tus', 'session-tus'], ['ietf', 'session-rufh']])
+
+const CHUNK = 8388608
+
+const ATTEMPTS = 5
+
+const PROGRESS_INTERVAL = 100
+
+const TOKEN = 'session'
+
+// The least a server may hold an append to while more than that is left.
+const APPEND_FLOOR = 1024
+
+const DIGEST = /^[A-Za-z0-9+/]{43}=$/
+
+
+function whole(n, min = 0) {
+  return Number.isSafeInteger(n) && min <= n
+}
+
+
+// SHA-256 where the runtime has it; without it a session keeps no digest.
+function sha256() {
+  try {
+    return require('node:crypto').createHash('sha256')
+  }
+  catch (_e) {
+    return undefined
+  }
+}
+
+
+// A running SHA-256 of a source's bytes from its start: `base` holds the
+// bytes the server has acknowledged, `run` those read in order beyond them.
+class Prefix {
+  #base
+  #run
+  at = 0
+  #runAt = 0
+
+  constructor(hash) {
+    this.#base = hash
+    this.#run = hash.copy()
+  }
+
+  feed(at, chunk) {
+    if (at <= this.#runAt && this.#runAt < at + chunk.byteLength) {
+      this.#run.update(chunk.subarray(this.#runAt - at))
+      this.#runAt = at + chunk.byteLength
+    }
+  }
+
+  // The digest moves to a stated offset; false when the bytes up to it
+  // cannot be read again.
+  async settle(ctx, cursor, offset) {
+    if (offset !== this.#runAt) {
+      if (!cursor.replayable) return false
+      const from = offset < this.at ? 0 : this.at
+      this.#run = 0 === from ? sha256() : this.#base.copy()
+      this.#runAt = from
+      for await (const chunk of cursor.source.openAt(ctx, from)) {
+        const part = chunk.subarray(0, Math.max(0, offset - this.#runAt))
+        this.#run.update(part)
+        this.#runAt += part.byteLength
+        if (offset <= this.#runAt) break
+      }
+      if (offset !== this.#runAt) return false
+    }
+    this.#base = this.#run.copy()
+    this.at = offset
+    return true
+  }
+
+  digest() {
+    return this.#base.copy().digest('base64')
+  }
+}
+
+
+// The bytes of a source from an offset, one attempt each. A source that can
+// be read again opens there afresh; a stream is read once, by every slice
+// in turn, and is spent the moment a slice it fed fails.
+class SourceCursor {
+  source
+  prefix
+  #reader
+  #pending
+  #at = 0
+  failed = false
+
+  constructor(source) {
+    this.source = source
+  }
+
+  get replayable() {
+    return true === this.source.replayable
+  }
+
+  slice(ctx, start, length) {
+    return new SliceSource(this, ctx, start, length, this.source.type)
+  }
+
+  async *read(ctx, start, length) {
+    let left = length
+    if (this.replayable) {
+      for await (const chunk of this.source.openAt(ctx, start)) {
+        if (left <= 0) break
+        const part = chunk.byteLength > left ? chunk.subarray(0, left) : chunk
+        this.prefix?.feed(start + length - left, part)
+        left -= part.byteLength
+        yield part
+      }
+    }
+    else {
+      if (null == this.#reader) {
+        this.#reader = this.source.openAt(ctx, start)[Symbol.asyncIterator]()
+        this.#at = start
+      }
+      if (this.failed || start !== this.#at) {
+        throw spent(ctx)
+      }
+      while (0 < left) {
+        let chunk = this.#pending
+        this.#pending = undefined
+        if (null == chunk) {
+          const next = await this.#reader.next()
+          if (next.done) break
+          chunk = toBytes(next.value)
+        }
+        if (chunk.byteLength > left) {
+          this.#pending = chunk.subarray(left)
+          chunk = chunk.subarray(0, left)
+        }
+        left -= chunk.byteLength
+        this.prefix?.feed(this.#at, chunk)
+        this.#at += chunk.byteLength
+        yield chunk
+      }
+    }
+    if (0 < left) {
+      throw ctx.error('binary_source_refused', 'The source ended ' + left +
+        ' bytes before the size the session was given.')
+    }
+  }
+
+  // The caller's source is let go: a stream returned or cancelled.
+  async release() {
+    const reader = this.#reader
+    this.#reader = undefined
+    this.failed = true
+    try {
+      await reader?.return?.(undefined)
+    }
+    catch (_e) { }
+    try {
+      await this.source.release?.()
+    }
+    catch (_e) { }
+  }
+}
+
+
+// One append's share of a source.
+class SliceSource extends BinarySourceBase {
+  kind = 'bytes'
+  #cursor
+  #start
+  #length
+
+  constructor(cursor, _ctx, start, length, type) {
+    super({ type })
+    this.#cursor = cursor
+    this.#start = start
+    this.#length = length
+  }
+
+  get size() {
+    return this.#length
+  }
+
+  get replayable() {
+    return this.#cursor.replayable
+  }
+
+  open(ctx) {
+    return this.#cursor.read(ctx, this.#start, this.#length)
+  }
+}
+
+
+function gone(ctx, status) {
+  return Object.assign(ctx.error('binary_session_expired', 'The upload session is gone (HTTP ' +
+    status + '): it expired or was abandoned; open a new one.'), { status })
+}
+
+
+function unfit(ctx) {
+  return Object.assign(ctx.error('binary_session_conflict', 'The session answered an offset ' +
+    'or a length that does not fit a safe integer.'), { status: 409 })
+}
+
+
+function conflict(ctx, why) {
+  return Object.assign(ctx.error('binary_session_conflict', 'The session ' + why + '.'),
+    { status: 409 })
+}
+
+
+function spent(ctx) {
+  return ctx.error('binary_source_spent', 'A stream source is read once: an append that ' +
+    'failed after its bytes left cannot be sent again. Send a source that can be read again ' +
+    '(bytes or a file) to resume.')
+}
+
+
+// Bytes, a Blob or a string as a source that reads from an offset.
+function asSource(entity, source) {
+  if (source instanceof BinarySourceBase) {
+    return source
+  }
+  if (isBlob(source) || isBytes(source) || 'string' === typeof source) {
+    return entity._client.binary.bytes(source)
+  }
+  return undefined
+}
+
+
+function apiOrigin(ctx) {
+  try {
+    return new URL(ctx.options?.base).origin
+  }
+  catch (_e) {
+    return undefined
+  }
+}
+
+
+// The API's own origin, or a host the hosts option names.
+function reachable(ctx, origin, url) {
+  if (url.origin === origin) return true
+  const hosts = transferHosts(ctx)
+  return hosts.includes(url.hostname.toLowerCase()) || hosts.includes(url.host.toLowerCase())
+}
+
+
+function headerMap(headers) {
+  const out = Object.create(null)
+  if ('function' === typeof headers?.forEach) {
+    headers.forEach((value, key) => { out[String(key).toLowerCase()] = String(value) })
+  }
+  else {
+    for (const key of Object.keys(headers || {})) {
+      out[key.toLowerCase()] = String(headers[key])
+    }
+  }
+  return out
+}
+
+
+// An upload session's driver: send() is a loop over the entity's own
+// operations, reading the offset and appending from it in chunks, each one
+// run of the pipeline; the dialect's plugin says what goes on the wire.
+class BinarySessions {
+  #feature
+  #state = new WeakMap()
+
+  constructor(feature) {
+    this.#feature = feature
+  }
+
+  state(entity) {
+    let state = this.#state.get(entity)
+    if (null == state) {
+      state = {}
+      this.#state.set(entity, state)
+    }
+    return state
+  }
+
+  driver(entity, def) {
+    return {
+      send: (source, opts, ctrl) => this.send(entity, def, source, opts, ctrl),
+      token: () => this.token(entity, def),
+      resume: (token) => this.resume(entity, def, token),
+    }
+  }
+
+  // A create of a session entity says where the session is.
+  done(ctx) {
+    if ('create' !== ctx.op?.name || 'function' !== typeof ctx.entity?._binarySession ||
+      null == ctx.result || false === ctx.result.ok) {
+      return
+    }
+    const state = this.state(ctx.entity)
+    const url = ctx.spec?.url
+    const location = headerValue(ctx.result.headers, 'location')
+    try {
+      state.origin = new URL(url).origin
+      if ('' !== location) {
+        state.location = new URL(location, url).href
+      }
+    }
+    catch (_e) { }
+  }
+
+  token(entity, def) {
+    const state = this.state(entity)
+    const record = entity.data() || {}
+    const token = {
+      binary$: TOKEN,
+      entity: entity.name,
+      dialect: def.dialect,
+      match: { ...(null == record.id ? {} : { id: record.id }), ...(entity.match() || {}) },
+      offset: whole(state.offset) ? state.offset : 0,
+      size: whole(state.size) ? state.size : whole(record.size) ? record.size : undefined,
+    }
+    if (null == token.size) delete token.size
+    if (null != state.location) token.url = state.location
+    if (null != state.sha256 && whole(state.offset)) token.sha256 = state.sha256
+    this.#capability(entity._entctx, token)
+    return token
+  }
+
+  resume(entity, def, token) {
+    const ctx = entity._entctx
+    const invalid = (why) => ctx.error('binary_resume_invalid', 'The resume token ' +
+      why + '.')
+    if (null == token || 'object' !== typeof token || TOKEN !== token.binary$) {
+      throw invalid('is not an upload session\'s')
+    }
+    if (entity.name !== token.entity || def.dialect !== token.dialect) {
+      throw invalid('is for another entity or dialect')
+    }
+    const match = token.match
+    if (null == match || 'object' !== typeof match || Array.isArray(match) ||
+      Object.values(match).some((v) => null != v && 'object' === typeof v)) {
+      throw invalid('names no record')
+    }
+    if (!whole(token.offset) || (null != token.size && !whole(token.size))) {
+      throw invalid('holds no whole offset and size')
+    }
+    if (null != token.size && token.size < token.offset) {
+      throw invalid('holds an offset past its size')
+    }
+    if (null != token.sha256 && !('string' === typeof token.sha256 && DIGEST.test(token.sha256))) {
+      throw invalid('holds a digest that is not a SHA-256 value')
+    }
+    let url
+    if (null != token.url) {
+      try { url = new URL(token.url) } catch (_e) { }
+      if (null == url || ('http:' !== url.protocol && 'https:' !== url.protocol)) {
+        throw invalid('holds a session URL that is not http or https')
+      }
+      if ('' !== url.username || '' !== url.password) {
+        throw invalid('holds a session URL with credentials in it')
+      }
+      if (!reachable(ctx, apiOrigin(ctx), url)) {
+        throw invalid('holds a session URL on an origin this client does not reach')
+      }
+    }
+    this.#capability(ctx, token)
+
+    const next = entity.make()
+    next.match({ ...match })
+    next.data({ ...match })
+    const state = this.state(next)
+    state.offset = token.offset
+    state.size = token.size
+    state.sha256 = token.sha256
+    state.location = url?.href
+    state.origin = apiOrigin(ctx)
+    state.resumed = true
+    return next
+  }
+
+  async send(entity, def, source, opts, ctrl) {
+    const ctx = entity._entctx
+    const feature = this.#feature
+    const name = PLUGIN.get(def.dialect)
+    const dialect = null == name ? undefined : feature._plugins[name]
+    if (null == dialect) {
+      throw ctx.error('binary_feature_inactive', 'send() needs the binary feature\'s ' +
+        (name ?? 'session') + ' plugin, which this SDK does not have active.')
+    }
+    if (false === feature._options.write) {
+      throw feature._denied(ctx, 'write')
+    }
+
+    const state = this.state(entity)
+    this.#origins(ctx, state)
+
+    const src = asSource(entity, source)
+    if (null == src || 'function' !== typeof src.openAt) {
+      throw ctx.error('binary_source_refused', 'send() takes bytes, a Blob, a string or a ' +
+        'source built by client.binary.')
+    }
+    const cursor = new SourceCursor(src)
+    try {
+      return await this.#send(entity, def, dialect, state, cursor, opts, ctrl)
+    }
+    finally {
+      await cursor.release()
+    }
+  }
+
+  async #send(entity, def, dialect, state, cursor, opts, ctrl) {
+    const ctx = entity._entctx
+    const options = this.#feature._options.session || {}
+    const attempts = numericOption(options.attempts, ATTEMPTS, 1)
+    let chunk = numericOption(opts?.chunk, numericOption(options.chunk, CHUNK, 1), 1)
+    const signals = 'function' === typeof dialect.completeOf
+
+    const progress = ctrl?.progress
+    let last = 0
+    let attempt = 1
+    const report = (offset, size, final = false) => {
+      const now = Date.now()
+      if ('function' === typeof progress && (final || PROGRESS_INTERVAL <= now - last)) {
+        last = now
+        try {
+          const told = progress({ slot: '', direction: 'write', count: offset, total: size,
+            attempt, restarted: 1 < attempt })
+          if ('function' === typeof told?.then) told.then(undefined, () => undefined)
+        }
+        catch (_e) { }
+      }
+    }
+
+    const first = await this.#offset(entity, def, dialect, ctrl)
+    const known = [opts?.size, cursor.source.size, state.size, first.size].filter((n) => whole(n))
+    if (0 === known.length) {
+      throw ctx.error('binary_source_refused', 'send() needs the size of what it sends: give ' +
+        'a source that knows it, or the size option.')
+    }
+    const size = known[0]
+    if (known.some((n) => n !== size)) {
+      throw true === state.resumed ?
+        ctx.error('binary_resume_invalid', 'The source is not the file the session holds: ' +
+          'their sizes differ.') :
+        ctx.error('binary_source_refused', 'The source\'s size, the size option and the ' +
+          'session\'s size do not agree.')
+    }
+    if (size < first.offset) {
+      throw conflict(ctx, 'answered an offset past the size of the upload')
+    }
+    if (null != first.limit) {
+      if (first.limit < APPEND_FLOOR && first.limit < size - first.offset) {
+        throw conflict(ctx, 'limits an append to ' + first.limit + ' bytes, below the least ' +
+          'this SDK sends (' + APPEND_FLOOR + ')')
+      }
+      chunk = Math.min(chunk, first.limit)
+    }
+    state.size = size
+
+    await this.#verify(ctx, state, cursor, first.offset)
+
+    let offset = first.offset
+    let acked = offset
+    let sent = offset
+    let failures = 0
+    let rewinds = 0
+    let complete = offset === size && (!signals || true === first.complete)
+
+    // An offset the server states: whole, within what was sent and the
+    // size; one behind what it acknowledged is a rewind, which no later
+    // success forgives.
+    const stated = (told) => {
+      if (null === told) throw unfit(ctx)
+      if (!whole(told) || size < told || Math.max(sent, acked) < told) {
+        throw conflict(ctx, 'answered an offset past the bytes sent or the size of the upload')
+      }
+      if (told < acked) {
+        rewinds++
+        if (attempts <= rewinds) {
+          throw conflict(ctx, 'moved its offset back behind bytes it had acknowledged, more ' +
+            'often than the attempts option allows')
+        }
+      }
+      acked = Math.max(acked, told)
+      return told
+    }
+    const settle = async (at) => {
+      offset = at
+      state.offset = at
+      state.sha256 = await cursor.prefix?.settle(ctx, cursor, at) ? cursor.prefix.digest() : undefined
+      if (null == state.sha256) cursor.prefix = undefined
+    }
+    const reread = async () => {
+      const read = await this.#offset(entity, def, dialect, ctrl)
+      await settle(stated(read.offset))
+      complete = offset === size && (!signals || true === read.complete)
+    }
+
+    while (!complete) {
+      const length = Math.min(chunk, size - offset)
+      const end = offset + length
+      const final = end === size
+      sent = Math.max(sent, end)
+      let answer
+      try {
+        answer = await this.#append(entity, def, dialect, cursor, offset, length, size, ctrl)
+      }
+      catch (err) {
+        if ('request_aborted' === err?.code || true === ctrl?.signal?.aborted) throw err
+        const status = Number(err?.status)
+        if (404 === status || 410 === status) {
+          throw gone(ctx, status)
+        }
+        if (!cursor.replayable) {
+          cursor.failed = true
+          if ('binary_source_spent' === err?.code) throw err
+          throw spent(ctx)
+        }
+        failures++
+        attempt++
+        if (attempts <= failures) throw err
+        await reread()
+        continue
+      }
+
+      let moved = dialect.offsetOf(answer)
+      const confirms = signals ? dialect.completeOf(answer) : undefined
+      if (undefined === moved) {
+        if (!(signals && final)) {
+          throw conflict(ctx, 'answered an append without the offset it reached')
+        }
+        if (true !== confirms) {
+          await reread()
+          if (!complete) throw conflict(ctx, 'did not confirm the upload complete')
+          break
+        }
+        moved = size
+      }
+      const was = offset
+      await settle(stated(moved))
+      if (final && offset === size) {
+        if (!signals || false !== confirms) {
+          complete = true
+        }
+        else {
+          await reread()
+          if (!complete) throw conflict(ctx, 'did not confirm the upload complete')
+        }
+      }
+      else if (offset <= was) {
+        failures++
+        attempt++
+        if (attempts <= failures) {
+          throw conflict(ctx, 'took no bytes of an append, more often than the attempts ' +
+            'option allows')
+        }
+        continue
+      }
+      else {
+        failures = 0
+      }
+      report(offset, size)
+    }
+
+    report(offset, size, true)
+    return entity
+  }
+
+  // A source that can be read from its start must begin with the bytes the
+  // session already holds, as far as a digest of them was kept.
+  async #verify(ctx, state, cursor, offset) {
+    const hash = sha256()
+    if (null == hash) return
+    cursor.prefix = new Prefix(hash)
+    if (null != state.sha256 && whole(state.offset) && cursor.replayable) {
+      if (!await cursor.prefix.settle(ctx, cursor, state.offset) ||
+        state.sha256 !== cursor.prefix.digest()) {
+        throw ctx.error('binary_resume_invalid', 'The source is not the file the session ' +
+          'holds: its first ' + state.offset + ' bytes differ.')
+      }
+    }
+    state.offset = offset
+    state.sha256 = await cursor.prefix.settle(ctx, cursor, offset) ? cursor.prefix.digest() :
+      undefined
+    if (null == state.sha256) cursor.prefix = undefined
+  }
+
+  // A session URL is a capability and no request follows it. One on another
+  // origin refuses the session unless the hosts option names its host.
+  #origins(ctx, state) {
+    if (null == state.location) return
+    if (!reachable(ctx, state.origin, new URL(state.location))) {
+      throw ctx.error('binary_redirect_refused', 'The upload session is on another origin, ' +
+        'which no append reaches unless the binary feature\'s hosts option names it.')
+    }
+  }
+
+  #capability(ctx, token) {
+    const add = ctx?.utility?.cleanAdd
+    if ('function' !== typeof add) return
+    if (null != token.url) add(ctx, token.url)
+    for (const value of Object.values(token.match || {})) {
+      if ('string' === typeof value) add(ctx, value)
+    }
+  }
+
+  #transfer(dialect, phase, headers) {
+    const transfer = this.#feature._transfer({ slot: '', direction: 'write' }, {}, undefined)
+    transfer.session = { dialect: dialect.dialect, phase, headers }
+    return transfer
+  }
+
+  async #offset(entity, def, dialect, ctrl)
+ {
+    const transfer = this.#transfer(dialect, 'offset', dialect.offsetHeaders())
+    try {
+      await entity[def.offset]({}, { ...(ctrl || {}), progress: undefined, transfer })
+    }
+    catch (err) {
+      const status = Number(err?.status)
+      throw 404 === status || 410 === status ? gone(entity._entctx, status) : err
+    }
+    const answer = transfer.session.answer || {}
+    const record = entity.data() || {}
+    const told = dialect.offsetOf(answer)
+    const stated = dialect.sizeOf?.(answer)
+    if (null === told || null === stated) {
+      throw unfit(entity._entctx)
+    }
+    const offset = told ?? (whole(record.offset) ? record.offset : 0)
+    const size = stated ?? (whole(record.size) ? record.size : undefined)
+    return { offset, size, limit: dialect.limitOf?.(answer), complete: dialect.completeOf?.(answer) }
+  }
+
+  async #append(entity, def, dialect, cursor,
+    offset, length, size, ctrl) {
+    const ctx = entity._entctx
+    const body = cursor.slice(ctx, offset, length)
+    const transfer = this.#transfer(dialect, 'append',
+      dialect.appendHeaders(offset, length, offset + length === size))
+    transfer.total = length
+    await entity[def.append]({ [RAW_BODY]: body }, { ...(ctrl || {}), progress: undefined, transfer })
+    return transfer.session.answer || {}
+  }
+}
+
+
+// The record a session transfer's answer leaves for the driver.
+function sessionAnswer(transfer, headers) {
+  if (null != transfer?.session) {
+    transfer.session.answer = headerMap(headers)
+  }
+}
+
+
+module.exports = {
+  BinarySessions,
+  sessionAnswer,
+}

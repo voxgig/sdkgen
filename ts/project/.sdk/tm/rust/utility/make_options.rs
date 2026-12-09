@@ -85,6 +85,28 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         }
     }
 
+    let sdkname = match getpath(&["main", "name"], &config) {
+        Value::Str(s) if !s.is_empty() => s,
+        _ => "SDK".to_string(),
+    };
+    let refuse = |code: &str, msg: String| -> ProjectNameError {
+        match clean::clean_cfg(&cleancfg, &Value::str(&msg)) {
+            Value::Str(s) => ProjectNameError::new(code, &s),
+            _ => ProjectNameError::new(code, &msg),
+        }
+    };
+
+    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    let scheme = auth_scheme(&config, &options, &sdkname).map_err(|(code, msg)| refuse(code, msg))?;
+    let cfgopts = match getp(&scheme, "auth") {
+        Value::Map(_) => {
+            let own = vs::clone(&cfgopts);
+            setp(&own, "auth", vs::clone(&getp(&scheme, "auth")));
+            own
+        }
+        _ => cfgopts,
+    };
+
     // Preserve system.fetch before merge/validate (validation strips it).
     let sys_fetch = getpath(&["system", "fetch"], &opts);
 
@@ -116,16 +138,6 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
 
     let testmode = matches!(getpath(&["test", "active"], &opts), Value::Bool(true))
         || matches!(getpath(&["feature", "test", "active"], &opts), Value::Bool(true));
-    let sdkname = match getpath(&["main", "name"], &config) {
-        Value::Str(s) if !s.is_empty() => s,
-        _ => "SDK".to_string(),
-    };
-    let refuse = |code: &str, msg: String| -> ProjectNameError {
-        match clean::clean_cfg(&cleancfg, &Value::str(&msg)) {
-            Value::Str(s) => ProjectNameError::new(code, &s),
-            _ => ProjectNameError::new(code, &msg),
-        }
-    };
 
     // A server named by the caller gives the base URL, unless the caller gave
     // one, and its own variables' defaults.
@@ -225,10 +237,14 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         }
     }
 
-    // Refused without the credential the API's scheme needs, unless auth is
-    // off, the client is in test mode, or the secrets feature supplies it later.
+    // Refused without the credential the scheme needs, unless auth is off,
+    // the client is in test mode, or the secrets feature supplies it later.
+    let credential = match getp(&scheme, "credential") {
+        Value::List(_) => getp(&scheme, "credential"),
+        _ => getp(&config, "credential"),
+    };
     let mut missing: Vec<String> = Vec::new();
-    if let Value::List(cl) = getp(&config, "credential") {
+    if let Value::List(cl) = credential {
         for n in cl.borrow().iter() {
             if let Value::Str(name) = n {
                 if !matches!(getp(&opts, name), Value::Str(ref v) if !v.is_empty()) {
@@ -237,13 +253,33 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
             }
         }
     }
-    if !missing.is_empty() && !auth_suppressed && !testmode
-        && !matches!(getpath(&["feature", "secrets", "active"], &opts), Value::Bool(true))
-    {
+    if !missing.is_empty() && !auth_suppressed && !testmode && !secrets_active(&opts) {
         return Err(refuse("auth_required", format!(
             "{}: the API requires a credential: set the {} option{}, or, for a client \
              that calls only endpoints needing no credential, pass \"auth\": Value::Null",
             sdkname, missing.join(" and "), if 1 < missing.len() { "s" } else { "" })));
+    }
+
+    let mut derived_scheme = Value::Noval;
+    if let (Value::Map(_), false) = (&scheme, auth_suppressed) {
+        let name = get_str(&scheme, "name").unwrap_or_default();
+        if let Value::Map(_) = getp(&opts, "auth") {
+            setp(&getp(&opts, "auth"), "scheme", Value::str(&name));
+        }
+        if Some("hmac".to_string()) == get_str(&scheme, "kind") && !testmode {
+            if !matches!(getpath(&["feature", "hmac", "active"], &opts), Value::Bool(true)) {
+                let inside = matches!(getpath(&["feature", "hmac"], &config), Value::Map(_));
+                return Err(refuse("hmac_inactive", format!(
+                    "{}: the auth scheme '{}' signs every request, and the hmac feature that signs {} \
+                     choose another scheme with auth.scheme",
+                    sdkname, name,
+                    if inside { "is not active: set feature.hmac.active, or" } else { "is not in this SDK:" })));
+            }
+            if let Some(digest) = uncarried_digest(&scheme) {
+                return Err(refuse("hmac_digest", digest_refusal(&sdkname, &name, &digest)));
+            }
+        }
+        derived_scheme = vs::clone(&scheme);
     }
 
     if !sys_fetch.is_noval() {
@@ -289,7 +325,11 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let order_list =
         Value::list(feature_order.into_iter().map(|n| Value::str(n)).collect());
 
-    setp(&opts, "__derived__", jo(vec![("featureorder", order_list)]));
+    let derived = jo(vec![("featureorder", order_list), ("testmode", Value::Bool(testmode))]);
+    if !derived_scheme.is_noval() {
+        setp(&derived, "scheme", derived_scheme);
+    }
+    setp(&opts, "__derived__", derived);
 
     *ctx.cleancfg.borrow_mut() = cleancfg.clone();
 
@@ -297,6 +337,97 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     clean::clean_add_sensitive_cfg(&cleancfg, &without(&opts, &["clean", "__derived__"]));
 
     Ok(opts)
+}
+
+/// The secrets feature supplies the credential at the transport, after the
+/// construction check and the auth step.
+pub fn secrets_active(options: &Value) -> bool {
+    matches!(getpath(&["feature", "secrets", "active"], options), Value::Bool(true))
+}
+
+// The digests the signer carries: the vendored crypto has SHA-256 alone.
+const SIGN_DIGESTS: &[&str] = &["sha256"];
+
+/// The first digest a signing scheme needs that this SDK cannot compute.
+pub fn uncarried_digest(scheme: &Value) -> Option<String> {
+    [getpath(&["hmac", "digest"], scheme), getpath(&["hmac", "body", "digest"], scheme)]
+        .into_iter()
+        .filter_map(|d| match d {
+            Value::Str(s) => Some(s),
+            _ => None,
+        })
+        .find(|d| !SIGN_DIGESTS.contains(&d.as_str()))
+}
+
+pub fn digest_refusal(sdkname: &str, scheme: &str, digest: &str) -> String {
+    format!("{}: the auth scheme '{}' signs with {}, which this SDK's language does not \
+        carry yet: choose another scheme with auth.scheme", sdkname, scheme, digest)
+}
+
+fn text(val: &Value, key: &str) -> String {
+    get_str(val, key).unwrap_or_default()
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+fn auth_scheme(config: &Value, given: &Value, sdkname: &str)
+    -> Result<Value, (&'static str, String)> {
+    let list = |key: &str| match getp(config, key) {
+        Value::List(l) => l.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let schemes = list("schemes");
+    if matches!(getp(given, "auth"), Value::Null) || schemes.is_empty() {
+        return Ok(Value::Noval);
+    }
+
+    let servers = list("servers");
+    let server = match getp(given, "server") {
+        Value::Str(named) => servers.iter().find(|s| text(s, "name") == named).cloned(),
+        _ if text(given, "base").is_empty() => servers.first().cloned(),
+        _ => None,
+    };
+    let asked = match getpath(&["auth", "scheme"], given) {
+        Value::Str(s) => s,
+        _ => String::new(),
+    };
+    let name = if asked.is_empty() { server.map(|s| text(&s, "scheme")).unwrap_or_default() } else { asked };
+    if name.is_empty() {
+        return Ok(schemes[0].clone());
+    }
+
+    // A declared name, else a kind exactly one scheme has.
+    let kinded: Vec<&Value> = schemes.iter().filter(|s| text(s, "kind") == name).collect();
+    let found = schemes.iter().find(|s| text(s, "name") == name).cloned()
+        .or_else(|| if 1 == kinded.len() { Some(kinded[0].clone()) } else { None });
+    let found = match found {
+        Some(f) => f,
+        None if 1 < kinded.len() => {
+            let named: Vec<String> = kinded.iter().map(|s| text(s, "name")).collect();
+            return Err(("scheme_ambiguous", format!("{}: the API declares {} '{}' schemes: name one of {}",
+                sdkname, kinded.len(), name, named.join(", "))));
+        }
+        None => {
+            let names: Vec<String> =
+                schemes.iter().map(|s| text(s, "name")).filter(|n| !n.is_empty()).collect();
+            return Err(("scheme_unknown", format!("{}: no auth scheme is named '{}': the API declares {}",
+                sdkname, name, if names.is_empty() { "none".to_string() } else { names.join(", ") })));
+        }
+    };
+
+    // prepare_auth places a credential where the primary scheme does, and nowhere else.
+    let place = |auth: &Value| match getp(auth, "in") {
+        Value::Str(s) if !s.is_empty() => s,
+        _ => "header".to_string(),
+    };
+    let (own, primary) = (place(&getp(&found, "auth")), place(&getpath(&["options", "auth"], config)));
+    if "hmac" != text(&found, "kind") && own != primary {
+        return Err(("scheme_placement", format!(
+            "{}: the auth scheme '{}' sends its credential in the {}, and this client places one in the {}",
+            sdkname, name, own, primary)));
+    }
+
+    Ok(found)
 }
 
 // The spec less the optional entries the options leave out, one per set:

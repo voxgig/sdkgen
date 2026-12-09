@@ -1,6 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { bodyFaults } = require('../../utility/TransferUtility')
 
 
 // Network behaviour simulation. Wraps the active transport (the live
@@ -20,6 +21,7 @@ class NetsimFeature extends BaseFeature {
   _options = {}
   _calls = 0
   _seed = 1
+  _faults = (_ctx, res) => res
 
 
   init(ctx, options) {
@@ -27,6 +29,7 @@ class NetsimFeature extends BaseFeature {
     this._options = options || {}
     this.active = options.active
     this._seed = (this._options.seed | 0) || 1
+    this._faults = bodyFaults(this._options.body, (ms) => this._sleep(ms))
 
     if (!this.active) {
       return
@@ -94,7 +97,7 @@ class NetsimFeature extends BaseFeature {
     applied.latency = latency
     this._track(ctx, applied)
     await this._sleep(latency, fetchdef?.signal)
-    return inner(ctx, url, fetchdef)
+    return this._faults(ctx, await inner(ctx, url, fetchdef), fetchdef)
   }
 
 

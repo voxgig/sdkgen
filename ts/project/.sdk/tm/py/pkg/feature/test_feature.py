@@ -1,11 +1,17 @@
 # ProjectName SDK test feature
 
 from __future__ import annotations
+import base64
+import hashlib
+import io
 import re
 import random
+import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.transfer import body_faults
+from projectname_sdk.utility.param import param_value
 
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
@@ -58,6 +64,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = None
+        # A slot's bytes, beside the records and never in them.
+        self._slots_lock = threading.Lock()
+        self._bytes = {}
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -66,6 +75,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         entity = vs.getprop(options, "entity")
         if not isinstance(entity, dict):
             entity = {}
+        self._bytes = {}
+        self.seed_slots(vs.getprop(options, "binary"))
 
         self.client.mode = "test"
 
@@ -120,9 +131,15 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return out, None
 
             op = fctx.op
+            # A record created for an entity nothing seeded is kept for the next call.
             entmap = vs.getprop(entity, op.entity)
             if not isinstance(entmap, dict):
                 entmap = {}
+                entity[op.entity] = entmap
+
+            slotkind = _slot_kind(fctx.config, op.entity, getattr(fctx, "point", None), op.name)
+            if slotkind in ("read", "write"):
+                return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
 
             if op.name == "load":
                 args = test_self.build_args(fctx, op, fctx.reqmatch)
@@ -156,6 +173,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     vs.merge([ent, _record(fctx.reqdata)])
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
+                if slotkind == "parts":
+                    return test_self._parts_answer(fctx, op.entity, vs.getprop(ent, "id"),
+                                                   _fetchdef, respond(200, out))
                 return respond(200, out)
 
             elif op.name == "remove":
@@ -171,7 +191,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
             elif op.name == "create":
                 test_self.build_args(fctx, op, fctx.reqdata)
-                eid = fctx.utility.param(fctx, "id")
+                eid = param_value(fctx, fctx.point, "id")
                 if eid is None:
                     eid = "%04x%04x%04x%04x" % (
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
@@ -187,6 +207,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                         entmap[eid] = ent
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
+                    if slotkind == "parts":
+                        return test_self._parts_answer(fctx, op.entity, eid, _fetchdef,
+                                                       respond(200, out))
                     return respond(200, out)
                 return respond(200, ent)
 
@@ -201,6 +224,139 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             ctx.utility.fetcher = self.make_netsim(net, test_fetcher)
         else:
             ctx.utility.fetcher = test_fetcher
+
+    # `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
+    # where content is a string (its UTF-8), bytes, or a list of byte values.
+    # The entity's unnamed slot is seeded as `$body`. A seeded digest is
+    # answered as given, so a test can serve one that does not match. A test
+    # seeds more the same way. The test options are cloned as JSON, so bytes
+    # reach the store through them as a list of byte values, and as bytes only
+    # by a call here.
+    def seed_slots(self, seeds):
+        if not isinstance(seeds, dict):
+            return
+        with self._slots_lock:
+            for entity, ids in seeds.items():
+                for eid, slots in (ids or {}).items():
+                    for slot, seed in (slots or {}).items():
+                        # Seeded with no type: served as the type the point declares.
+                        stored = {"type": "application/octet-stream", "untyped": True}
+                        if isinstance(seed, dict):
+                            stored["data"] = _seed_bytes(seed.get("data"))
+                            if isinstance(seed.get("type"), str):
+                                stored["type"] = seed["type"]
+                                stored.pop("untyped")
+                            if isinstance(seed.get("digest"), str):
+                                stored["digest"] = seed["digest"]
+                        else:
+                            stored["data"] = _seed_bytes(seed)
+                        self._bytes[_slot_key(entity, eid, "" if slot == "$body" else slot)] = stored
+
+    # Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+    def slots(self):
+        out = {}
+        with self._slots_lock:
+            for (entity, eid, slot), stored in self._bytes.items():
+                out.setdefault(entity, {}).setdefault(eid, {})[slot] = _describe(_tagged(stored))
+        return out
+
+    # The record a slot point names by its path parameters.
+    def _slot_record(self, ctx, op, entmap):
+        args = {}
+        for part in vs.getprop(ctx.point, "parts") or []:
+            m = _PATH_PARAM.match(str(part))
+            if m is not None:
+                args[m.group(1)] = param_value(ctx, ctx.point, m.group(1))
+        if not args:
+            return None
+        ent = vs.getelem(vs.select(entmap, self.build_args(ctx, op, args)), 0)
+        if ent is not None:
+            vs.delprop(ent, "$KEY")
+        return ent
+
+    def _slot_answer(self, ctx, op, entmap, fetchdef, way, respond):
+        ent = self._slot_record(ctx, op, entmap)
+        if ent is None:
+            return respond(404, None, {"statusText": "Not found"})
+        slot = vs.getpath(ctx.point, ["select", "$action"])
+        key = _slot_key(op.entity, vs.getprop(ent, "id"), slot if isinstance(slot, str) else "")
+        headers = fetchdef.get("headers")
+        with self._slots_lock:
+            stored = self._bytes.get(key)
+            if stored is not None:
+                _tagged(stored)
+
+        if way == "write":
+            data = _body_bytes(fetchdef.get("body"))
+            if 0 != _precondition(stored, headers, False):
+                return respond(412, None, {"statusText": "Precondition Failed"})
+            if not _digest_holds(_header(headers, "repr-digest"), data):
+                return respond(400, None, {"statusText": "Digest Mismatch"})
+            mtype = _header(headers, "content-type").strip() or "application/octet-stream"
+            stored = _tagged({"data": data, "type": mtype})
+            with self._slots_lock:
+                self._bytes[key] = stored
+            _explain_slot(ctx, stored)
+            return respond(200, vs.clone(ent), {"headers": {"etag": stored["etag"]}})
+
+        if stored is None:
+            return respond(404, None, {"statusText": "Not found"})
+        _explain_slot(ctx, stored)
+
+        size = len(stored["data"])
+        cond = _precondition(stored, headers, True)
+        if cond == 412:
+            return _bytes_answer(412, "Precondition Failed", {}, None), None
+        if cond == 304:
+            return _bytes_answer(304, "Not Modified", {"etag": stored["etag"]}, None), None
+
+        declared = vs.getpath(ctx.point, "response.media")
+        mtype = declared if stored.get("untyped") and isinstance(declared, str) else stored["type"]
+        tags = {"etag": stored["etag"], "accept-ranges": "bytes", "repr-digest": stored["digest"],
+                "content-type": mtype}
+        if_range = _header(headers, "if-range").strip()
+        if if_range == "" or if_range == stored["etag"]:
+            bounds = _range_of(_header(headers, "range"), size)
+            if bounds == "none":
+                return _bytes_answer(416, "Range Not Satisfiable",
+                                     {"content-range": "bytes */" + str(size)}, None), None
+            if bounds is not None:
+                start, end = bounds
+                tags["content-length"] = str(end - start + 1)
+                tags["content-range"] = "bytes %d-%d/%d" % (start, end, size)
+                return _bytes_answer(206, "Partial Content", tags,
+                                     stored["data"][start:end + 1]), None
+        tags["content-length"] = str(size)
+        return _bytes_answer(200, "OK", tags, stored["data"]), None
+
+    # A multipart write fills a slot per binary field, named for the field.
+    def _parts_answer(self, ctx, entity, eid, fetchdef, answer):
+        binary = _binary_fields(ctx.point)
+        data = _body_bytes(fetchdef.get("body"))
+        m = _BOUNDARY.search(_header(fetchdef.get("headers"), "content-type"))
+        if m is None:
+            return {"status": 400, "statusText": "Bad Request", "headers": {}}, None
+        delim = ("--" + (m.group(1) or m.group(2))).encode("latin-1")
+        for chunk in data.split(delim)[1:]:
+            if chunk.startswith(b"--"):
+                break
+            at = chunk.find(b"\r\n\r\n")
+            if at < 0:
+                continue
+            head = chunk[2:at].decode("latin-1")
+            content = chunk[at + 4:]
+            if content.endswith(b"\r\n"):
+                content = content[:-2]
+            nm = _PART_NAME.search(head)
+            if nm is None or nm.group(1) not in binary:
+                continue
+            tm = _PART_TYPE.search(head)
+            mtype = tm.group(1).strip() if tm is not None and tm.group(1).strip() else \
+                "application/octet-stream"
+            with self._slots_lock:
+                self._bytes[_slot_key(entity, eid, nm.group(1))] = _tagged(
+                    {"data": bytes(content), "type": mtype})
+        return answer
 
     # Wrap a transport with simulated network conditions: latency (fixed or
     # {min,max}), a budget of first-N failures (failTimes -> failStatus),
@@ -225,6 +381,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         def sleep(ms, fetchdef):
             signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
             return self._wait(ms, vs.getprop(net, "sleep"), signal)
+
+        faults = body_faults(vs.getprop(net, "body"),
+            lambda ms: self._wait(ms, vs.getprop(net, "sleep")))
 
         def netsim_fetcher(fctx, url, fetchdef):
             self._netcalls += 1
@@ -257,7 +416,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
             if sleep(pick_latency(), fetchdef):
                 return None, self._aborted(fctx)
-            return inner(fctx, url, fetchdef)
+            res, err = inner(fctx, url, fetchdef)
+            if err is not None:
+                return res, err
+            return faults(fctx, res, fetchdef), None
 
         return netsim_fetcher
 
@@ -328,7 +490,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             is_reqd = not vs.isempty(selected)
 
             if is_id or is_reqd:
-                v = ctx.utility.param(ctx, key)
+                v = param_value(ctx, ctx.point, key)
                 ka = None
                 if op.alias is not None:
                     ka = vs.getprop(op.alias, key)
@@ -351,6 +513,169 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             ctx.ctrl.explain["test"] = {"query": q}
 
         return q
+
+
+_PATH_PARAM = re.compile(r"^\{([^{}/]+)\}$")
+_BOUNDARY = re.compile(r'boundary=(?:"([^"]+)"|([^;\s]+))', re.I)
+_PART_NAME = re.compile(r'^content-disposition:[^\r\n]*;\s*name="([^"]*)"', re.I | re.M)
+_PART_TYPE = re.compile(r"^content-type:\s*([^\r\n]*)$", re.I | re.M)
+_RANGE = re.compile(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$", re.I)
+
+
+# What a point moves: bytes out of a slot, bytes into one, or a multipart
+# body whose binary fields each fill a slot. An unnamed raw binary body is a
+# slot's only where the entity also reads an unnamed slot; elsewhere it is
+# the operation's own body, and the operation answers as any other.
+def _slot_kind(config, entity, point, opname):
+    if not isinstance(point, dict):
+        return None
+    writes = opname in ("create", "update", "patch")
+    response = point.get("response") if isinstance(point.get("response"), dict) else {}
+    body = point.get("body") if isinstance(point.get("body"), dict) else {}
+    if opname == "load" and response.get("kind") == "raw" and response.get("binary") is True:
+        return "read"
+    if writes and body.get("kind") == "raw" and body.get("binary") is True:
+        named = isinstance(point.get("select"), dict) and point["select"].get("$action")
+        return "write" if named or _unnamed_read(config, entity) else None
+    if writes and body.get("kind") == "multipart" and _binary_fields(point):
+        return "parts"
+    return None
+
+
+def _unnamed_read(config, entity):
+    points = vs.getpath(config, ["entity", entity, "op", "load", "points"])
+    return any(isinstance(p, dict) and p.get("active") is not False and
+               not (p.get("select") or {}).get("$action") and
+               (p.get("response") or {}).get("kind") == "raw" and
+               (p.get("response") or {}).get("binary") is True for p in points or [])
+
+
+def _binary_fields(point):
+    fields = vs.getpath(point, ["body", "fields"])
+    return [f["name"] for f in fields or [] if isinstance(f, dict) and f.get("binary") is True
+            and isinstance(f.get("name"), str)]
+
+
+def _slot_key(entity, eid, slot):
+    return (entity, str(eid), slot)
+
+
+def _seed_bytes(value):
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if isinstance(value, list):
+        return bytes(int(b) & 255 for b in value)
+    return b""
+
+
+def _describe(stored):
+    return {"size": len(stored["data"]), "type": stored["type"], "etag": stored["etag"]}
+
+
+# The strong etag and the digest, computed once.
+def _tagged(stored):
+    if "etag" not in stored:
+        sum256 = hashlib.sha256(stored["data"]).digest()
+        stored.setdefault("digest", "sha-256=:" + base64.b64encode(sum256).decode("ascii") + ":")
+        stored["etag"] = '"' + sum256[:16].hex() + '"'
+    return stored
+
+
+# The whole request body as bytes, copied: the caller keeps its own buffer.
+def _body_bytes(body):
+    if body is None:
+        return b""
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        return bytes(body)
+    if callable(getattr(body, "read", None)):
+        chunks = []
+        while True:
+            chunk = body.read(65536)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk if isinstance(chunk, bytes) else bytes(chunk))
+    return str(body).encode("utf-8")
+
+
+def _header(headers, name):
+    if not isinstance(headers, dict):
+        return ""
+    for key, val in headers.items():
+        if name == str(key).lower():
+            return str(val)
+    return ""
+
+
+def _etags(header):
+    return [tag.strip() for tag in header.split(",") if tag.strip()]
+
+
+# The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), or 0.
+def _precondition(stored, headers, read):
+    if_match = _header(headers, "if-match").strip()
+    if if_match and not (stored is not None and any(
+            tag == "*" or tag == stored["etag"] for tag in _etags(if_match))):
+        return 412
+    if_none = _header(headers, "if-none-match").strip()
+    if if_none and stored is not None:
+        for tag in _etags(if_none):
+            if tag == "*" or _weakless(tag) == _weakless(stored["etag"]):
+                return 304 if read else 412
+    return 0
+
+
+def _weakless(tag):
+    return tag[2:] if tag.startswith("W/") else tag
+
+
+# One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`: its bounds, "none"
+# when it cannot be satisfied, or None to answer the whole, as a server may.
+def _range_of(header, size):
+    m = _RANGE.match(header or "")
+    if m is None or (m.group(1) == "" and m.group(2) == ""):
+        return None
+    if m.group(1) == "":
+        last = int(m.group(2))
+        if last == 0 or size == 0:
+            return "none"
+        return max(size - last, 0), size - 1
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) != "" else size - 1
+    if size <= start:
+        return "none"
+    if end < start:
+        return None
+    return start, min(end, size - 1)
+
+
+# An upload's Repr-Digest in SHA-256 or SHA-512, where it sends one, must
+# match what arrived.
+def _digest_holds(header, data):
+    for alg, fn in (("sha-256", hashlib.sha256), ("sha-512", hashlib.sha512)):
+        m = re.search(r"(?:^|,)\s*" + alg + r"\s*=\s*:([^:]*):", header or "", re.I)
+        if m is not None:
+            return m.group(1) == base64.b64encode(fn(data).digest()).decode("ascii")
+    return True
+
+
+# An answer of bytes, as a body the transport would stream.
+def _bytes_answer(status, status_text, headers, data):
+    out = {"status": status, "statusText": status_text, "headers": headers}
+    if data is not None:
+        out["body"] = io.BytesIO(bytes(data))
+    return out
+
+
+def _explain_slot(ctx, stored):
+    explain = getattr(getattr(ctx, "ctrl", None), "explain", None)
+    if isinstance(explain, dict):
+        test = explain.get("test") if isinstance(explain.get("test"), dict) else {}
+        test["slot"] = _describe(stored)
+        explain["test"] = test
 
 
 def _held(src, key):

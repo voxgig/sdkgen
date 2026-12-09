@@ -91,7 +91,9 @@ path = "${FEATURE_TESTS[name]}"
 // cargo fails the whole manifest on a `[[test]]` path it cannot find, so
 // this may only name suites the templates actually carry.
 const FEATURE_TESTS: Record<string, string> = {
+  hmac: 'tests/feature/hmac/main.rs',
   secrets: 'tests/feature/secrets/main.rs',
+  binary: 'tests/feature/binary/test_binary.rs',
 }
 
 

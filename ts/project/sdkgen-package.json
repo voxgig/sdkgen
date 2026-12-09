@@ -3,7 +3,7 @@
     "package": 1
   },
   "name": "@voxgig/sdkgen",
-  "version": "4.60.0",
+  "version": "4.64.0",
   "provides": {
     "target": [
       "c",
@@ -32,10 +32,12 @@
     ],
     "feature": [
       "audit",
+      "binary",
       "cache",
       "clienttrack",
       "cost",
       "debug",
+      "hmac",
       "idempotency",
       "log",
       "metrics",

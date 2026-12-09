@@ -228,35 +228,140 @@ private func withoutCredentials(_ ctx: Context?, _ fetchdef: VMap) -> VMap {
 }
 
 // URLSession on Linux drops the trailing slash of a Location it follows, so
-// redirects are followed here. A GET or HEAD follows one, unless the fetch
-// definition says "manual", each hop passing the GET-only guard first; past
-// redirectMax hops, or where a body would go to another origin, the 3xx is
-// the answer. Another origin is not sent the request's credentials.
+// redirects are followed here, by followRedirects.
 func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil) throws -> Value {
-  let raw = gp(fetchdef, "method").asString ?? "GET"
-  let method = raw.isEmpty ? "GET" : raw.uppercased()
-  let follow = (method == "GET" || method == "HEAD") && gp(fetchdef, "redirect").asString != "manual"
   let trust = try tlsTrust(ctx)
+  return try followRedirects(ctx, fullurl, fetchdef, true) { url, def in
+    try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil, ctx)
+  }
+}
+
+private let fileRedirect: Set<Int64> = [301, 302, 307, 308]
+
+// Lets a body go that is not read to its end.
+func releaseBody(_ res: Value) {
+  (gp(res, "cancel").asNative as? () -> Void)?()
+}
+
+// The hop rule, around any fetch. The SDK's own transport follows a GET or
+// HEAD, unless the fetch definition says "manual", each hop passing the
+// GET-only guard first; past redirectMax hops, or where a body would go to
+// another origin, the 3xx is the answer, and another origin is not sent the
+// request's credentials. A file transfer, or a request that carries a file,
+// is held to the hop rule whatever fetch sends it: the fetch is asked not to
+// follow, an answer it followed itself is refused, and a request carrying a
+// file never resolves on a redirect.
+func followRedirects(
+  _ ctx: Context?, _ fullurl: String, _ fetchdef: VMap, _ own: Bool,
+  _ send: (String, VMap) throws -> Value
+) throws -> Value {
+  let gov = governed(ctx, fetchdef)
+  let given = gp(fetchdef, "redirect").asString
+  let follows = (own || gov) && (given == nil || given == "follow")
   var url = fullurl
-  var def = fetchdef
+  var def = VMap(fetchdef.entries)
+  if gov {
+    def.entries["redirect"] = .string("manual")
+  }
+  let raw = gp(def, "method").asString ?? "GET"
+  var method = raw.isEmpty ? "GET" : raw.uppercased()
   var hops = 0
+  var resign = false
   while true {
-    if let refused = getOnlyRefusal(url, method) {
+    if own, let refused = getOnlyRefusal(url, method) {
       throw refused
     }
-    let res = try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil, ctx)
-    guard follow, hops < redirectMax, let status = gp(res, "status").asInt,
-      redirectStatus.contains(status), let location = gp(gp(res, "headers"), "location").asString,
-      let next = resolveLocation(url, location)
-    else {
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    if resign, let ctx = ctx, let signer = ctx.client?.signer {
+      def = try signer(ctx, url, def)
+    }
+    let res = try send(url, def)
+    if !follows {
       return res
     }
-    if redirectOrigin(next) != redirectOrigin(url) {
-      if !isNil(gp(def, "body")) {
-        return res
-      }
-      def = withoutCredentials(ctx, def)
+    let status = gp(res, "status").asInt ?? 0
+
+    // A fetch that followed a redirect itself took the hop out of the rule.
+    let landed = gp(res, "url").asString ?? ""
+    if gov && (gp(res, "redirected").asBool == true ||
+      (!landed.isEmpty && redirectOrigin(landed) != redirectOrigin(url)))
+    {
+      releaseBody(res)
+      throw redirectRefused(ctx, status, "the transport followed a redirect itself")
     }
+
+    let transfer = transferOf(ctx, def)
+    let filed = transfer == nil && carriesFile(ctx) && fileRedirect.contains(status)
+    let unfollowed: (String) -> Error = { why in
+      releaseBody(res)
+      return redirectRefused(ctx, status, why)
+    }
+
+    let location = Response.headerValue(gp(res, "headers"), "location")
+    guard !location.isEmpty, redirectStatus.contains(status), hops < redirectMax else {
+      if filed {
+        throw unfollowed(location.isEmpty ? "it names no location" : "it is past the redirect limit")
+      }
+      return res
+    }
+    guard let next = resolveLocation(url, location) else {
+      if filed {
+        throw unfollowed("its location is not a URL")
+      }
+      return res
+    }
+    let cross = redirectOrigin(next) != redirectOrigin(url)
+    resign = !cross
+
+    // As a platform would: a 303, or a 301 or 302 to a POST, becomes a GET
+    // without the body.
+    let seeOther = method != "HEAD" && method != "GET"
+    let postMoved = method == "POST" && 307 != status && 308 != status
+    let toget = 303 == status ? seeOther : postMoved
+    var body = toget ? Value.noval : gp(def, "body")
+
+    if toget && 303 != status && carriesFile(ctx) {
+      throw unfollowed("it would send the request again without its file")
+    }
+
+    // A file transfer, or a body that carries a file, decides each hop for itself.
+    let bodyTransfer: VMap? = !isNil(body) && carriesFile(ctx) ? vm(("direction", .string("write"))) : nil
+    let hopTransfer = transfer ?? bodyTransfer
+    if let deciding = hopTransfer {
+      if cross {
+        registerCapability(ctx, next)
+      }
+      let resent = isNil(body) ? (body: Value.noval, spent: false) : resendBody(def)
+      if let why = hopRefusal(ctx, deciding, def, url, next) ??
+        (resent.spent ? "its body, a stream, cannot be sent again" : nil)
+      {
+        throw unfollowed(why)
+      }
+      body = resent.body
+    } else if !(toget && gov) && ((method != "GET" && method != "HEAD") || (cross && !isNil(body))) {
+      return res
+    }
+
+    releaseBody(res)
+    let nextdef = cross ? withoutCredentials(ctx, def) : VMap(def.entries)
+    if toget, let headers = gp(nextdef, "headers").asMap {
+      let kept = VMap(headers.entries)
+      for key in headers.entries.keys where key.lowercased().hasPrefix("content-") {
+        _ = kept.entries.removeValue(forKey: key)
+      }
+      nextdef.entries["headers"] = .map(kept)
+    }
+    if toget {
+      method = "GET"
+      nextdef.entries["method"] = .string("GET")
+    }
+    if isNil(body) {
+      _ = nextdef.entries.removeValue(forKey: "body")
+    } else {
+      nextdef.entries["body"] = body
+    }
+    def = nextdef
     url = next
     hops += 1
   }
@@ -278,6 +383,7 @@ private func sendOnce(
   }
 
   let body = gp(fetchdef, "body")
+  var streamedBody: (() throws -> Data?)? = nil
   if let text = body.asString, text != "" {
     req.httpBody = text.data(using: .utf8)
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -286,6 +392,9 @@ private func sendOnce(
       req.httpBody = data
     } else if let bytes = ref.value as? [UInt8] {
       req.httpBody = Data(bytes)
+    } else if let reader = ref.value as? (() throws -> Data?) {
+      // Read as the connection takes it, by the exchange below.
+      streamedBody = reader
     }
   }
 
@@ -311,33 +420,57 @@ private func sendOnce(
   // Cookie header set above — an `apiKey in: cookie` scheme sets one.
   req.httpShouldHandleCookies = false
 
-  final class FetchBox: @unchecked Sendable {
-    var data: Data?
-    var resp: URLResponse?
-    var err: Error?
+  let raw = gpath(ctx?.point, "response", "kind").asString == "raw"
+  let transfer = transferOf(ctx, fetchdef)
+  let limits = transferLimits(ctx)
+  let watch = transfer == nil || (0 >= limits.connect && 0 >= limits.idle) ? nil :
+    TransferWatch(ctx, limits.connect, limits.idle)
+  let signal = (gp(fetchdef, "signal").asNative as? () -> Bool) ?? ctx?.ctrl.signal
+  let aborted: () -> Error = {
+    ctx?.makeError("request_aborted", "The request was aborted.") ??
+      ProjectNameError("request_aborted", "The request was aborted.", nil)
   }
-  let box = FetchBox()
-  let sem = DispatchSemaphore(value: 0)
-  let task = try sessionFor(trust).dataTask(with: req) { d, r, e in
-    box.data = d; box.resp = r; box.err = e; sem.signal()
-  }
-  task.resume()
-  if let signal = gp(fetchdef, "signal").asNative as? () -> Bool {
-    while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
-      if signal() {
-        task.cancel()
-        sem.wait()
-        break
-      }
-    }
+
+  var respData: Data? = nil
+  var http: HTTPURLResponse? = nil
+  var exchange: Response.Exchange? = nil
+
+  // A file transfer is read as it arrives, under its connect and idle
+  // limits, which replace any deadline on the whole exchange.
+  if raw || transfer != nil || streamedBody != nil {
+    let streamed = Response.Exchange(watch, trust)
+    http = try streamed.start(req, signal, aborted, streamedBody)
+    exchange = streamed
   } else {
-    sem.wait()
+    final class FetchBox: @unchecked Sendable {
+      var data: Data?
+      var resp: URLResponse?
+      var err: Error?
+    }
+    let box = FetchBox()
+    let sem = DispatchSemaphore(value: 0)
+    let task = try sessionFor(trust).dataTask(with: req) { d, r, e in
+      box.data = d; box.resp = r; box.err = e; sem.signal()
+    }
+    task.resume()
+    if let signal = signal {
+      while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
+        if signal() {
+          task.cancel()
+          sem.wait()
+          break
+        }
+      }
+    } else {
+      sem.wait()
+    }
+
+    if let e = box.err { throw e }
+
+    respData = box.data
+    http = box.resp as? HTTPURLResponse
   }
 
-  if let e = box.err { throw e }
-
-  let respData = box.data
-  let http = box.resp as? HTTPURLResponse
   let status = http?.statusCode ?? 0
 
   let resheaders = VMap()
@@ -349,15 +482,25 @@ private func sendOnce(
     }
   }
 
-  // A raw success body is the raw codec's to read, as the bytes that came:
-  // decoding it as text would replace what is not UTF-8.
-  if gpath(ctx?.point, "response", "kind").asString == "raw", 200 <= status, status < 300 {
-    let m = VMap()
-    m.entries["status"] = .int(Int64(status))
-    m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
-    m.entries["headers"] = .map(resheaders)
-    m.entries["body"] = .nat(respData ?? Data())
-    return .map(m)
+  // A raw point's body is read as it arrives: a success's by the raw codec,
+  // an error's by the result, to a bound.
+  if let streamed = exchange {
+    if raw {
+      let reader: () throws -> Data? = { try streamed.next(signal, aborted) }
+      let release: () -> Void = { streamed.cancel() }
+      let m = VMap()
+      m.entries["status"] = .int(Int64(status))
+      m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
+      m.entries["headers"] = .map(resheaders)
+      m.entries["stream"] = .nat(reader)
+      m.entries["cancel"] = .nat(release)
+      return .map(m)
+    }
+    var all = Data()
+    while let chunk = try streamed.next(signal, aborted) {
+      all.append(chunk)
+    }
+    respData = all
   }
 
   // Bytes that are not text still reach the unreadable-body error.
@@ -398,8 +541,370 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
 
   if let fn = sysFetch.asNative as? SystemFetch {
-    return fn(fullurl, fetchdef)
+    let one: (String, VMap) throws -> Value = { url, def in
+      if transferOf(ctx, def) == nil {
+        return fn(url, def)
+      }
+      return try timedTransfer(ctx, def) { timed in fn(url, timed) }
+    }
+    if governed(ctx, fetchdef) {
+      return try followRedirects(ctx, fullurl, fetchdef, false, one)
+    }
+    return try one(fullurl, fetchdef)
   }
 
   throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
+}
+
+
+#if canImport(FoundationNetworking)
+// URLSession here reads a request body through InputStream's read: this one
+// pulls each chunk from the body as the connection asks for it, so the body
+// is never held whole.
+final class PulledBody: InputStream {
+  private let next: () throws -> Data?
+  private var pending = Data()
+  private var ended = false
+  private var status: Stream.Status = .notOpen
+  private var failure: Error? = nil
+
+  init(_ next: @escaping () throws -> Data?) {
+    self.next = next
+    super.init(data: Data())
+  }
+
+  override func open() {
+    status = .open
+  }
+
+  override func close() {
+    status = .closed
+  }
+
+  override var streamStatus: Stream.Status { status }
+
+  override var streamError: Error? { failure }
+
+  override var hasBytesAvailable: Bool { !ended || !pending.isEmpty }
+
+  override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
+    while pending.isEmpty && !ended {
+      do {
+        if let chunk = try next() {
+          pending = Data(chunk)
+        } else {
+          ended = true
+        }
+      } catch {
+        failure = error
+        ended = true
+        status = .error
+        return -1
+      }
+    }
+    if pending.isEmpty {
+      status = .atEnd
+      return 0
+    }
+    let count = Swift.min(len, pending.count)
+    pending.copyBytes(to: buffer, count: count)
+    pending = pending.subdata(in: count..<pending.count)
+    return count
+  }
+}
+#else
+// A request body fed to URLSession through a bound pair of streams, a chunk
+// at a time on a thread of its own: the pair's buffer and one chunk are all
+// that is held.
+final class FedBody {
+  let input: InputStream
+  private let output: OutputStream
+  private let next: () throws -> Data?
+  private let lock = NSLock()
+  private var stopped = false
+
+  init?(_ next: @escaping () throws -> Data?) {
+    var reading: InputStream? = nil
+    var writing: OutputStream? = nil
+    Stream.getBoundStreams(withBufferSize: 65536, inputStream: &reading, outputStream: &writing)
+    guard let input = reading, let output = writing else {
+      return nil
+    }
+    self.input = input
+    self.output = output
+    self.next = next
+  }
+
+  // A source that fails ends the request, through failed.
+  func start(_ failed: @escaping () -> Void) {
+    Thread.detachNewThread { [self] in
+      pump(failed)
+    }
+  }
+
+  func stop() {
+    lock.lock()
+    stopped = true
+    lock.unlock()
+  }
+
+  private var isStopped: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return stopped
+  }
+
+  private func pump(_ failed: () -> Void) {
+    output.open()
+    defer { output.close() }
+    while !isStopped {
+      let chunk: Data?
+      do {
+        chunk = try next()
+      } catch {
+        failed()
+        return
+      }
+      guard let data = chunk else {
+        return
+      }
+      let bytes = [UInt8](data)
+      var at = 0
+      while at < bytes.count {
+        if isStopped || output.streamStatus == .error || output.streamStatus == .closed {
+          return
+        }
+        if !output.hasSpaceAvailable {
+          Thread.sleep(forTimeInterval: 0.002)
+          continue
+        }
+        let wrote = bytes[at...].withUnsafeBufferPointer { buf -> Int in
+          guard let base = buf.baseAddress else { return -1 }
+          return output.write(base, maxLength: buf.count)
+        }
+        if wrote <= 0 {
+          return
+        }
+        at += wrote
+      }
+    }
+  }
+}
+#endif
+
+extension Response {
+  // An answer read as it arrives: URLSession hands each chunk in on its own
+  // queue, and the pipeline takes them in order, waiting for the next. Every
+  // wait is short, so a caller's cancellation is seen while the body stalls.
+  // A request body is sent as the connection takes it. Where URLSession can
+  // hold a task back, a reader that falls behind holds the download back.
+  final class Exchange: NSObject, URLSessionDataDelegate {
+    private static let highWater = 1048576
+    private static let lowWater = 262144
+
+    private let watch: TransferWatch?
+    private let trust: TlsTrust?
+    private let lock = NSLock()
+    private let headed = DispatchSemaphore(value: 0)
+    private let arrived = DispatchSemaphore(value: 0)
+    private var chunks: [Data] = []
+    private var queued = 0
+    private var held = false
+    private var finished = false
+    private var failure: Error? = nil
+    private var answer: URLResponse? = nil
+    private var task: URLSessionDataTask? = nil
+    #if !canImport(FoundationNetworking)
+    private var fed: FedBody? = nil
+    #endif
+
+    init(_ watch: TransferWatch? = nil, _ trust: TlsTrust? = nil) {
+      self.watch = watch
+      self.trust = trust
+      super.init()
+    }
+
+    // Sends the request, and returns once the headers are in.
+    func start(
+      _ req: URLRequest, _ signal: (() -> Bool)?, _ aborted: () -> Error,
+      _ body: (() throws -> Data?)? = nil
+    ) throws -> HTTPURLResponse? {
+      // Refuses a trust this platform cannot honour before anything is sent.
+      _ = try sessionFor(trust)
+      var request = req
+      if let reader = body {
+        #if canImport(FoundationNetworking)
+        request.httpBodyStream = PulledBody(reader)
+        #else
+        if let pair = FedBody(reader) {
+          request.httpBodyStream = pair.input
+          fed = pair
+        } else {
+          var all = Data()
+          while let chunk = try reader() {
+            all.append(chunk)
+          }
+          request.httpBody = all
+        }
+        #endif
+      }
+      let session = URLSession(configuration: cookielessConfiguration(), delegate: self,
+        delegateQueue: nil)
+      let started = session.dataTask(with: request)
+      lock.lock()
+      task = started
+      lock.unlock()
+      started.resume()
+      #if !canImport(FoundationNetworking)
+      fed?.start { [weak self] in
+        self?.cancel()
+      }
+      #endif
+      session.finishTasksAndInvalidate()
+
+      while headed.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+        if signal?() == true {
+          cancel()
+          throw aborted()
+        }
+        if let lapsed = watch?.lapsed() {
+          cancel()
+          throw lapsed
+        }
+      }
+      lock.lock()
+      defer { lock.unlock() }
+      if answer == nil, let failure = failure {
+        throw failure
+      }
+      return answer as? HTTPURLResponse
+    }
+
+    // The next chunk of the body, nil at its end. The idle limit times the
+    // network from the moment a read waits, never a reader that took its time.
+    func next(_ signal: (() -> Bool)?, _ aborted: () -> Error) throws -> Data? {
+      var waiting = false
+      while true {
+        lock.lock()
+        if !chunks.isEmpty {
+          let chunk = chunks.removeFirst()
+          queued -= chunk.count
+          if held && queued < Exchange.lowWater {
+            held = false
+            task?.resume()
+          }
+          lock.unlock()
+          return chunk
+        }
+        if finished {
+          let failed = failure
+          lock.unlock()
+          if let failed = failed {
+            throw failed
+          }
+          return nil
+        }
+        lock.unlock()
+        if !waiting {
+          waiting = true
+          watch?.waiting()
+        }
+        if signal?() == true {
+          cancel()
+          throw aborted()
+        }
+        if let lapsed = watch?.lapsed() {
+          cancel()
+          throw lapsed
+        }
+        _ = arrived.wait(timeout: .now() + .milliseconds(50))
+      }
+    }
+
+    func cancel() {
+      lock.lock()
+      let running = task
+      held = false
+      lock.unlock()
+      #if !canImport(FoundationNetworking)
+      fed?.stop()
+      #endif
+      running?.cancel()
+    }
+
+    // Apple's loader holds an answer back until it has the bytes it reads a
+    // type from, so there the connect limit runs until then.
+    func urlSession(
+      _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+      completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+      lock.lock()
+      answer = response
+      lock.unlock()
+      watch?.moved()
+      headed.signal()
+      completionHandler(.allow)
+    }
+
+    // Held back past the high water mark. URLSession outside Apple platforms
+    // cannot pause a transfer it has begun (a suspended task starts it again
+    // from nothing), so there the body is queued as it arrives.
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+      lock.lock()
+      chunks.append(data)
+      queued += data.count
+      #if !canImport(FoundationNetworking)
+      if !held && Exchange.highWater < queued && !finished {
+        held = true
+        dataTask.suspend()
+      }
+      #endif
+      lock.unlock()
+      watch?.moved()
+      arrived.signal()
+    }
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+      totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+    ) {
+      watch?.moved()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+      lock.lock()
+      finished = true
+      failure = error
+      lock.unlock()
+      #if !canImport(FoundationNetworking)
+      fed?.stop()
+      #endif
+      headed.signal()
+      arrived.signal()
+    }
+
+    // Every 3xx comes back as the answer, as for every other request.
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask,
+      willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+      completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+      completionHandler(nil)
+    }
+
+    #if canImport(Security) && canImport(CryptoKit)
+    // The tls option is answered as for every other request.
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask,
+      didReceive challenge: URLAuthenticationChallenge,
+      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+      guard let trust = trust else {
+        completionHandler(.performDefaultHandling, nil)
+        return
+      }
+      TrustDelegate(trust).urlSession(session, task: task, didReceive: challenge,
+        completionHandler: completionHandler)
+    }
+    #endif
+  }
 }

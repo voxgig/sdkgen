@@ -2,6 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { opAction } = require('../../utility/OpKeyUtility')
+const { transferMoved } = require('../../utility/TransferUtility')
 
 
 // Audit trail. Emits a structured record for every operation — who (actor),
@@ -69,6 +70,16 @@ class AuditFeature extends BaseFeature {
     const action = opAction(ctx)
     if (null != action) {
       entry.action = action
+    }
+    const moved = transferMoved(ctx)
+    if (null != moved) {
+      entry.slot = moved.slot
+      if ('number' === typeof moved.bytes) {
+        entry.bytes = moved.bytes
+      }
+      if (true === moved.streamed) {
+        entry.streamed = true
+      }
     }
     const record = ctx.utility.clean(ctx, entry)
 

@@ -185,7 +185,8 @@ impl Feature for ValidateFeature {
         }
 
         let payload = self.payload(ctx, &opname);
-        let errs = self.check(ctx, &payload, &opspec, "request");
+        let (checked, mut errs) = lifted_content(ctx, &opspec, &payload);
+        errs.extend(self.check(ctx, &payload, &checked, "request"));
         if errs.is_empty() || "report" == self.mode {
             return;
         }
@@ -310,5 +311,77 @@ fn close(node: &Value) -> Value {
             out
         }
         _ => node.clone(),
+    }
+}
+
+
+// A binary field's value was lifted out of the data before this hook: it is
+// checked as file content and described in the payload, never typed as text.
+// Content is a source the call passed, or a string in the data; a list of
+// numbers in the data is not content here, since the data holds no bytes.
+pub fn lifted_content(ctx: &Rc<Context>, opspec: &Value, payload: &Value) -> (Value, Vec<String>) {
+    use crate::utility::binary::Lifted;
+    let sources = ctx.sources.borrow();
+    let lifted: Vec<&(String, Lifted)> = match sources.as_ref() {
+        Some(l) => l.iter().filter(|(name, _)| crate::utility::media::RAW_BODY != name).collect(),
+        None => Vec::new(),
+    };
+    if lifted.is_empty() {
+        return (opspec.clone(), Vec::new());
+    }
+    let spec = vs::clone(opspec);
+    let mut names: Vec<String> = Vec::new();
+    let mut found: Vec<(String, Vec<Option<Value>>, &'static str)> = Vec::new();
+    for (name, value) in lifted {
+        let (descs, what) = match value {
+            Lifted::Source(src) => (vec![Some(src.to_value())], ""),
+            Lifted::Data(Value::Str(text)) => (vec![Some(text_desc(text))], ""),
+            Lifted::Data(Value::List(items)) => (
+                items.borrow().iter().filter(|v| !v.is_nullish()).map(|v| match v {
+                    Value::Str(text) => Some(text_desc(text)),
+                    _ => None,
+                }).collect(),
+                "a list holding other values",
+            ),
+            Lifted::Data(other) => (vec![None], type_word(other)),
+        };
+        match found.iter_mut().find(|(n, _, _)| n == name) {
+            Some((_, all, _)) => all.extend(descs),
+            None => found.push((name.clone(), descs, what)),
+        }
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    let mut errs = Vec::new();
+    for (name, descs, what) in found {
+        if descs.iter().any(|d| d.is_none()) {
+            errs.push(format!(
+                "Expected field {} to be file content (a binary source, bytes or a string), but found {}.",
+                name, what
+            ));
+        }
+        let descs: Vec<Value> = descs.into_iter().flatten().collect();
+        let desc = if 1 == descs.len() { descs[0].clone() } else { Value::list(descs) };
+        setp(&spec, &name, Value::str("`$ANY`"));
+        setp(payload, &name, desc);
+    }
+    (spec, errs)
+}
+
+fn text_desc(text: &str) -> Value {
+    crate::core::helpers::jo(vec![
+        ("binary$", Value::str("bytes")),
+        ("size", Value::Num(text.len() as f64)),
+    ])
+}
+
+fn type_word(v: &Value) -> &'static str {
+    match v {
+        Value::Num(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::Map(_) => "object",
+        Value::List(_) => "a list holding other values",
+        _ => "undefined",
     }
 }

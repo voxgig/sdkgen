@@ -1,17 +1,44 @@
 # ProjectName SDK binary sources
 #
 # A binary is the only carrier of bytes and of text here, so file content a
-# caller hands the SDK is marked by its own struct, built with bytes/2. A
-# string is content, sent as it is: nothing here reads a path.
+# caller hands the SDK is marked by its own struct. A string is content,
+# sent as it is: nothing here reads a path.
 
 defmodule ProjectName.BinarySource do
-  defstruct kind: "bytes", data: "", name: nil, type: nil
+  # Every source answers its size when known, whether it can be read again
+  # for another attempt, and a fresh reader of its content from an offset:
+  # `open` is a function of the context and the offset giving an enumerable
+  # of binaries, set by the plugin that built the source; a bytes source
+  # holds its `data`. `spent` is a counter a source read once marks.
+  defstruct kind: "bytes", data: "", name: nil, type: nil, size: nil, replayable: true,
+            open: nil, spent: nil
 
-  def size(%__MODULE__{data: data}), do: byte_size(data)
+  def size(%__MODULE__{kind: "bytes", data: data}), do: byte_size(data)
+  def size(%__MODULE__{size: size}), do: size
 
-  # A source serialised anywhere is described, never copied.
+  def spent?(%__MODULE__{spent: nil}), do: false
+  def spent?(%__MODULE__{spent: ref}), do: :counters.get(ref, 1) > 0
+
+  def in_memory?(%__MODULE__{kind: kind}), do: kind == "bytes"
+
+  def open(%__MODULE__{} = src, ctx), do: open_at(src, ctx, 0)
+
+  def open_at(%__MODULE__{kind: "bytes", data: data}, _ctx, offset),
+    do: [binary_part(data, offset, byte_size(data) - offset)]
+
+  def open_at(%__MODULE__{open: open}, ctx, offset), do: open.(ctx, offset)
+
+  # A source read once is let go: one never read is marked spent, so nothing
+  # reads it later.
+  def release(%__MODULE__{spent: nil}), do: :ok
+  def release(%__MODULE__{spent: ref}), do: :counters.put(ref, 1, 1)
+
+  # A source serialised anywhere is described, never copied, and never names
+  # a path.
   def to_data(%__MODULE__{} = src) do
-    desc = Voxgig.Struct.jm(["binary$", "bytes", "size", size(src)])
+    desc = Voxgig.Struct.jm(["binary$", src.kind])
+    n = size(src)
+    if n != nil, do: Voxgig.Struct.setprop(desc, "size", n)
     if src.type != nil, do: Voxgig.Struct.setprop(desc, "type", src.type)
     desc
   end
@@ -26,6 +53,115 @@ end
 
 defimpl String.Chars, for: ProjectName.BinarySource do
   def to_string(src), do: inspect(src)
+end
+
+# A body that streams from its sources, read part by part per attempt: the
+# literal bytes and the sources in wire order. Only a source of the binary
+# feature's plugins makes one.
+defmodule ProjectName.BodyPlan do
+  alias Voxgig.Struct, as: S
+  alias ProjectName.BinarySource
+
+  defstruct parts: [], type: nil, failure: nil
+
+  def new(parts, type), do: %__MODULE__{parts: parts, type: type, failure: S.jm([])}
+
+  def size(%__MODULE__{parts: parts}) do
+    Enum.reduce_while(parts, 0, fn part, acc ->
+      n = if is_struct(part, BinarySource), do: BinarySource.size(part), else: byte_size(part)
+      if n == nil, do: {:halt, nil}, else: {:cont, acc + n}
+    end)
+  end
+
+  def replayable?(%__MODULE__{parts: parts}),
+    do: Enum.all?(parts, &(not is_struct(&1, BinarySource) or &1.replayable))
+
+  def spent?(%__MODULE__{parts: parts}),
+    do: Enum.any?(parts, &(is_struct(&1, BinarySource) and BinarySource.spent?(&1)))
+
+  # What a source raised while the transport read the body, or nil.
+  def failure(%__MODULE__{failure: f}), do: S.getprop(f, "err")
+
+  # One attempt's body, at constant memory: counted into the transfer, which
+  # it ticks for progress.
+  def open(%__MODULE__{} = plan, ctx) do
+    transfer = S.getprop(ctx, "transfer")
+
+    if S.ismap(transfer) do
+      S.setprop(transfer, "attempt", (S.getprop(transfer, "attempt") || 0) + 1)
+      S.setprop(transfer, "count", 0)
+    end
+
+    chunks =
+      plan.parts
+      |> Stream.flat_map(fn part ->
+        if is_struct(part, BinarySource), do: BinarySource.open(part, ctx), else: [part]
+      end)
+      |> Stream.reject(&(&1 == ""))
+      |> Stream.map(fn chunk ->
+        if S.ismap(transfer) do
+          S.setprop(transfer, "count", S.getprop(transfer, "count") + byte_size(chunk))
+          tick = S.getprop(transfer, "tick")
+          if is_function(tick, 1), do: tick.(false)
+        end
+
+        chunk
+      end)
+
+    struct(ProjectName.BodyStream, inner: chunks, failure: plan.failure, plan: plan, ctx: ctx)
+  end
+
+  def to_data(%__MODULE__{} = plan) do
+    desc = S.jm(["binary$", "stream"])
+    n = size(plan)
+    if n != nil, do: S.setprop(desc, "size", n)
+    if plan.type != nil, do: S.setprop(desc, "type", plan.type)
+    desc
+  end
+end
+
+# A plan's body as the transport reads it: an enumerable of binaries that
+# records what a source raised, so the transport's failure can say why.
+defmodule ProjectName.BodyStream do
+  defstruct [:inner, :failure, :plan, :ctx]
+
+  def to_data(%__MODULE__{plan: plan}), do: ProjectName.BodyPlan.to_data(plan)
+end
+
+defimpl Enumerable, for: ProjectName.BodyStream do
+  alias Voxgig.Struct, as: S
+
+  def count(_s), do: {:error, __MODULE__}
+  def member?(_s, _v), do: {:error, __MODULE__}
+  def slice(_s), do: {:error, __MODULE__}
+
+  def reduce(s, acc, fun), do: guarded(fn -> Enumerable.reduce(s.inner, acc, fun) end, s)
+
+  defp guarded(run, s) do
+    case run.() do
+      {:suspended, acc, cont} -> {:suspended, acc, fn a -> guarded(fn -> cont.(a) end, s) end}
+      other -> other
+    end
+  rescue
+    e ->
+      # A caller's source that fails is named by its class, never quoted.
+      e =
+        if match?(%ProjectName.Error{}, e),
+          do: e,
+          else: %{ProjectName.Context.make_error(s.ctx, "binary_source_refused",
+                  "The stream source failed while it was sent (" <> inspect(e.__struct__) <> ").") | cause: e}
+
+      if S.getprop(s.failure, "err") == nil, do: S.setprop(s.failure, "err", e)
+      reraise e, __STACKTRACE__
+  end
+end
+
+defimpl Inspect, for: [ProjectName.BodyPlan, ProjectName.BodyStream] do
+  def inspect(v, _opts) do
+    desc = if is_struct(v, ProjectName.BodyPlan), do: ProjectName.BodyPlan.to_data(v),
+      else: ProjectName.BodyStream.to_data(v)
+    "#ProjectName.BodyPlan<" <> Voxgig.Struct.jsonify(desc, Voxgig.Struct.jm(["indent", 0])) <> ">"
+  end
 end
 
 defmodule ProjectName.Binary do
@@ -43,16 +179,39 @@ defmodule ProjectName.Binary do
     name = opt(opts, :name)
     type = opt(opts, :type)
 
+    data = content(data)
+
     %BinarySource{
-      data: content(data),
+      data: data,
+      size: byte_size(data),
       name: if(is_binary(name), do: name, else: nil),
       type: if(is_binary(type) and type != "", do: type, else: nil)
     }
   end
 
-  defp opt(opts, key) when is_list(opts), do: Keyword.get(opts, key)
+  # A client's source constructors beyond bytes belong to a plugin of the
+  # binary feature, reached through the client while it is active.
+  def stream(client, stream, opts \\ []), do: plugin_source(client, "stream", "stream plugin", [stream, opts])
 
-  defp opt(opts, key) do
+  def path(client, path, opts \\ []), do: plugin_source(client, "path", "fs plugin", [path, opts])
+
+  defp plugin_source(client, kind, plugin, args) do
+    feature = S.getprop(client, "_binary")
+    source = if S.ismap(feature), do: S.getprop(feature, "source").(kind), else: nil
+    rootctx = S.getprop(client, "_rootctx")
+
+    if is_function(source, 3) do
+      apply(source, [rootctx | args])
+    else
+      raise Context.make_error(rootctx, "binary_feature_inactive",
+        "Binary." <> kind <> "() needs the binary feature's " <> plugin <>
+          ", which this SDK does not have active.")
+    end
+  end
+
+  def opt(opts, key) when is_list(opts), do: Keyword.get(opts, key)
+
+  def opt(opts, key) do
     cond do
       S.ismap(opts) -> S.getprop(opts, Atom.to_string(key))
       is_map(opts) -> Map.get(opts, key, Map.get(opts, Atom.to_string(key)))
@@ -71,6 +230,9 @@ defmodule ProjectName.Binary do
     is_struct(v, Stream) or is_struct(v, File.Stream) or is_struct(v, IO.Stream) or
       is_function(v, 2)
   end
+
+  # The dotted path of the first source in a value, or nil.
+  def source_in(value), do: source_at(value, "", 0, [])
 
   # The path of the first source in a value, or nil.
   defp source_at(value, path, depth, seen) do

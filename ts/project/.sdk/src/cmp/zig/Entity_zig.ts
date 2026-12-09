@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,7 +13,7 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_zig'
-import { zigVarName } from './utility_zig'
+import { zigIndent, zigVarName } from './utility_zig'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -29,6 +29,10 @@ const Entity = cmp(function Entity(props: any) {
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/zig/fragment/')
 
+  // An upload session's fact, as the generator reads it; none when the
+  // entity is not one.
+  const session = entitySession(entity)
+
   Folder({ name: 'entity' }, () => {
 
     File({ name: zigVarName(entity.name) + '.' + target.ext }, () => {
@@ -37,8 +41,8 @@ const Entity = cmp(function Entity(props: any) {
 
       // For each CRUD op: if the spec defines it, splice in the real
       // implementation. Otherwise emit a stub returning the unsupported_op
-      // error. Tag-form keys (`#LoadOp`) match `// #LoadOp` and capture the
-      // marker's indent, so the spliced method nests inside the struct.
+      // error. Tag-form keys (`#LoadOp`) replace the whole `// #LoadOp` line.
+      // Each section opens with its own blank line, so one left out leaves none.
       const opfrags =
         (['load', 'list', 'create', 'update', 'patch', 'remove']
           .reduce((a: any, opname: string) =>
@@ -51,25 +55,26 @@ const Entity = cmp(function Entity(props: any) {
                 // ENTITY (`list` to a slice of them), so an unsupported op
                 // declares the same per-entity result union.
                 const ret = 'list' === opname ? 'EntListResult' : 'EntResult'
-                Content({ indent }, `pub fn ${opname}(self: *${cls}, _${arg}: Value, _ctrl: Value) ${ret} {
+                Content(zigIndent(`
+pub fn ${opname}(self: *${cls}, _${arg}: Value, _ctrl: Value) ${ret} {
     _ = _${arg};
     _ = _ctrl;
     return .{ .err = h.unsupported_op("${opname}", self.name) };
 }
-`)
+`, indent))
                 if ('list' !== opname && 'remove' !== opname) {
-                  Content({ indent }, `
+                  Content(zigIndent(`
 pub fn ${opname}_with(self: *${cls}, _${arg}: Value, _ctrl: Value, _opwith: binmod.OpWith) ${ret} {
     _ = _${arg};
     _ = _ctrl;
     _ = _opwith;
     return .{ .err = h.unsupported_op("${opname}", self.name) };
 }
-`)
+`, indent))
                 }
               } :
-              ({ indent }: any) => {
-                EntityOperation({ ff, opname, indent, entity, entrep, cls })
+              () => {
+                EntityOperation({ ff, opname, entity, entrep, cls })
               }, a), {}))
 
       Fragment({
@@ -88,6 +93,18 @@ pub fn ${opname}_with(self: *${cls}, _${arg}: Value, _ctrl: Value, _opwith: binm
           ...opfrags,
 
           '#BinarySlot': ({ indent }: any) => BinarySlots({ entity, cls, indent }),
+
+          '#SessionField': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `// What the binary feature knows of this upload session.
+binary_session: binmod.SessionState = .{},
+`),
+
+          '#SessionVtable': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `.session = v_session,
+`),
+
+          '#SessionDriver': ({ indent }: any) => null == session ? undefined :
+            SessionDriver({ session, cls, indent }),
         }
       })
 
@@ -110,7 +127,8 @@ const BinarySlots = cmp(function BinarySlots(props: any) {
     `    .{ .name = ${JSON.stringify(s.name)}, .action = ${JSON.stringify(s.action)}, ` +
     `.read = ${opt(s.read)}, .write = ${opt(s.write)} },`).join('\n')
 
-  Content({ indent }, `const handle = @import("../utility/codec/handle.zig");
+  Content(zigIndent(`
+const handle = @import("../utility/codec/handle.zig");
 
 pub const BINARY_SLOTS = [_]handle.BinarySlot{
 ${rows}
@@ -119,7 +137,45 @@ ${rows}
 pub fn binary(self: *${cls}, slot: []const u8) handle.BinaryHandle(${cls}) {
     return handle.BinaryHandle(${cls}).make(self, &BINARY_SLOTS, slot);
 }
-`)
+`, indent))
+})
+
+
+// An upload session entity's send(), token() and resume().
+const SessionDriver = cmp(function SessionDriver(props: any) {
+  const { session, cls, indent } = props
+  Content(zigIndent(`
+const session_handle = @import("../utility/session.zig");
+const session_control = @import("../core/control.zig");
+
+// The upload session this entity is, as its model fact says.
+pub const BINARY_SESSION = binmod.SessionDef{ .dialect = ${JSON.stringify(session.dialect)}, ` +
+    `.append = ${JSON.stringify(session.append)}, .offset = ${JSON.stringify(session.offset)} };
+
+fn v_session(p: *anyopaque) *binmod.SessionState {
+    return &e_of(p).binary_session;
+}
+
+// Moves a whole source through the entity's own operations, from the offset
+// the server holds; it takes what binary("").put() takes, and resolves to the
+// entity once the server holds every byte.
+pub fn send(self: *${cls}, source: binmod.BinarySource, opts: Value, ctrl: session_control.BinaryCtrl) EntResult {
+    return session_handle.Session(${cls}).send(self, &BINARY_SESSION, source, opts, ctrl);
+}
+
+// What resumes this session in another process: plain data, and a
+// capability. A copy owned by \`a\`: free it with deinit.
+pub fn token(self: *${cls}, a: std.mem.Allocator) session_handle.SessionTokenResult {
+    return session_handle.Session(${cls}).token(self, &BINARY_SESSION, a);
+}
+
+// A new instance of this entity, ready to send, from a token. \`resume\` is a
+// zig keyword: the name is written \`@"resume"\` to keep it the one every
+// target gives this call.
+pub fn @"resume"(self: *${cls}, from: *const session_control.SessionToken) EntResult {
+    return session_handle.Session(${cls}).@"resume"(self, &BINARY_SESSION, from);
+}
+`, indent))
 })
 
 

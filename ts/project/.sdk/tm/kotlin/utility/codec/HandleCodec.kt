@@ -1,5 +1,8 @@
 package KOTLINPACKAGE.utility.codec
 
+import java.io.InputStream
+
+import KOTLINPACKAGE.core.BinaryDelegate
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
@@ -31,45 +34,100 @@ object HandleCodec {
 
     val name: String get() = this.slot
 
-    // The whole body, within maxBuffer.
+    // The whole body, or one range of it, within maxBuffer.
     fun bytes(opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null): ByteArray {
+      val call = call("read")
+      feature(null)?.let { return it.bytes(call, opts, ctrl) }
       if (opts?.get("range") != null) throw inactive("read a range")
-      val found = direction("read")
       val transfer = linkedMapOf<String, Any?>("slot" to this.slot, "direction" to "read")
-      run(found.read!!, select(found), withTransfer(ctrl, transfer))
+      call.run(LinkedHashMap(call.select), withTransfer(ctrl, transfer))
       return transfer["bytes"] as? ByteArray ?: ByteArray(0)
     }
 
-    // Sends in-memory content as the slot's body; resolves to the entity.
-    fun put(source: Any?, ctrl: Map<String, Any?>? = null): SdkEntity {
-      val found = direction("write")
+    // Sends a source as the slot's body; resolves to the entity.
+    fun put(source: Any?, opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null):
+      SdkEntity {
+      val call = call("write")
+      val feature = feature(null)
+      if (feature != null) {
+        feature.put(call, source, opts, ctrl)
+        return this.entity
+      }
       val transfer = linkedMapOf<String, Any?>("slot" to this.slot, "direction" to "write")
-      val data = select(found)
+      val data = LinkedHashMap(call.select)
       data[RAW_BODY] = source
-      run(found.write!!, data, withTransfer(ctrl, transfer))
+      call.run(data, withTransfer(ctrl, transfer))
       return this.entity
     }
 
-    fun save(vararg args: Any?): Nothing = throw inactive("save")
+    // The body as it arrives, at constant memory.
+    fun stream(opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null): InputStream {
+      val call = call("read")
+      return feature("stream")!!.stream(call, opts, ctrl)
+    }
 
-    fun stream(vararg args: Any?): Nothing = throw inactive("stream")
+    fun open(opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null): InputStream {
+      val call = call("read")
+      return feature("open")!!.stream(call, opts, ctrl)
+    }
 
-    fun open(vararg args: Any?): Nothing = throw inactive("open")
+    // The body copied into an OutputStream or a (ByteArray) -> Unit; resolves to the entity.
+    fun pipe(sink: Any?, opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null):
+      SdkEntity {
+      val call = call("read")
+      feature("pipe")!!.pipe(call, sink, opts, ctrl)
+      return this.entity
+    }
 
-    private fun run(op: String, arg: MutableMap<String, Any?>, ctrl: MutableMap<String, Any?>) {
-      when (op) {
-        "load" -> this.entity.load(arg, ctrl)
-        "create" -> this.entity.create(arg, ctrl)
-        "update" -> this.entity.update(arg, ctrl)
-        else -> this.entity.patch(arg, ctrl)
+    // The body written to the caller's path (a String or a Path); resolves to the entity.
+    fun save(path: Any?, opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null):
+      SdkEntity {
+      val call = call("read")
+      feature("save")!!.save(call, path, opts, ctrl)
+      return this.entity
+    }
+
+    // Under the server's name, once made safe; resolves to the entity.
+    fun saveInto(dir: Any?, opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null):
+      SdkEntity {
+      val call = call("read")
+      feature("saveInto")!!.saveInto(call, dir, opts, ctrl)
+      return this.entity
+    }
+
+    // What the server said of the last completed transfer of this slot.
+    fun info(): Map<String, Any?>? {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.name +
+          "\" has no binary slot \"" + this.slot + "\".")
       }
+      return feature(null)?.info(this.entity, this.slot)
+    }
+
+    // The resume token of this slot's last download kept partial, if any.
+    fun token(): Map<String, Any?>? {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.name +
+          "\" has no binary slot \"" + this.slot + "\".")
+      }
+      return feature(null)?.token(this.entity, this.slot)
+    }
+
+    private fun feature(what: String?): BinaryDelegate? {
+      val feature = this.entctx?.client?.binaryFeature
+      if (feature == null && what != null) throw inactive(what)
+      return feature
+    }
+
+    private fun call(way: String): BinaryDelegate.Call {
+      val found = direction(way)
+      val select = if ("" == found.action) mapOf() else mapOf("\$action" to found.action)
+      return BinaryDelegate.Call(this.entity, this.entctx, this.slot,
+        (if ("read" == way) found.read else found.write)!!, select, way)
     }
 
     private fun withTransfer(ctrl: Map<String, Any?>?, transfer: MutableMap<String, Any?>) =
       LinkedHashMap<String, Any?>(ctrl ?: mapOf()).also { it["transfer"] = transfer }
-
-    private fun select(def: SlotDef): MutableMap<String, Any?> =
-      if ("" == def.action) linkedMapOf() else linkedMapOf("\$action" to def.action)
 
     private fun direction(way: String): SlotDef {
       val found = this.def ?: throw error("binary_slot_unknown", "Entity \"" +

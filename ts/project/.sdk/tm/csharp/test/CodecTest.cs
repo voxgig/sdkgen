@@ -166,6 +166,8 @@ public class CodecTest
         return out_;
     }
 
+    // What a call on the point must carry: its path parameters, and the
+    // fields its selector requires to exist.
     private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
     {
         var out_ = new Dictionary<string, object?>();
@@ -177,11 +179,62 @@ public class CodecTest
                 out_[m.Groups[1].Value] = "p1";
             }
         }
+        foreach (var arg in ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("params") as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
+        {
+            if (arg.GetValueOrDefault("name") is string name)
+            {
+                out_[name] = "p1";
+            }
+        }
+        foreach (var name in ((point.GetValueOrDefault("select") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>()).OfType<string>())
+        {
+            out_.TryAdd(name, "p1");
+        }
         return out_;
     }
 
     private static string? ActionOf(Dictionary<string, object?> point) =>
         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
+
+    private static bool RawBinary(Dictionary<string, object?> point, string side) =>
+        point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
+        "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
+
+    private static List<Dictionary<string, object?>> PointsOf(Dictionary<string, object?> ops, string opname) =>
+        ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
+            as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
+
+    // A binary slot as the generator defines it: a raw binary load reads it,
+    // a raw binary update, patch or create writes it, and an unnamed write is
+    // a slot only beside an unnamed read.
+    private sealed record SlotDef(string Name, Dictionary<string, object?>? Read, string? WriteOp,
+        Dictionary<string, object?>? Write);
+
+    private static List<SlotDef> EntitySlots(Dictionary<string, object?> ops)
+    {
+        var slots = new SortedDictionary<string, SlotDef>(StringComparer.Ordinal);
+        foreach (var point in PointsOf(ops, "load").Where(p => RawBinary(p, "response")))
+        {
+            var name = ActionOf(point) ?? "";
+            slots.TryAdd(name, new SlotDef(name, point, null, null));
+        }
+        foreach (var opname in new[] { "update", "patch", "create" })
+        {
+            foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body")))
+            {
+                var name = ActionOf(point) ?? "";
+                if ("" == name && !slots.ContainsKey(""))
+                {
+                    continue;
+                }
+                var slot = slots.GetValueOrDefault(name) ?? new SlotDef(name, null, null, null);
+                slots[name] = slot.Write == null ? slot with { WriteOp = opname, Write = point } : slot;
+            }
+        }
+        return slots.Values.ToList();
+    }
 
     private static Dictionary<string, object?> Select(Dictionary<string, object?> point)
     {
@@ -363,8 +416,10 @@ public class CodecTest
             {
                 continue;
             }
+            var session = accessor.Invoke(probe, new object?[] { null }) is IBinarySession;
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            var written = EntitySlots(ops).Where(s => s.Write != null).Select(s => s.Name).ToHashSet();
 
             foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
             {
@@ -398,19 +453,33 @@ public class CodecTest
                         }));
                     }
 
-                    if ("raw" == rbkind && writes)
+                    var rawBinary = "raw" == rbkind && rb!.GetValueOrDefault("binary") is true;
+                    var slotted = rawBinary && written.Contains(action ?? "");
+
+                    // An upload session's append is its driver's, not a slot.
+                    if ("raw" == rbkind && writes && !(session && rawBinary && !slotted))
                     {
-                        var binary = rb!.GetValueOrDefault("binary") is true;
-                        cases.Add(new CodecCase(label + " sends a raw " + (binary ? "binary" : "text") + " body", net =>
+                        var way = slotted ? "binary" : rawBinary ? "plain binary" : "text";
+                        cases.Add(new CodecCase(label + " sends a raw " + way + " body", net =>
                         {
                             net.Answer("application/json", Encoding.UTF8.GetBytes("{\"id\":\"p1\"}"));
                             var ent = Entity(Client(net));
                             ent.Data(Params(point));
                             ent.Match(Params(point));
-                            if (binary)
+                            if (slotted)
                             {
                                 var got = Call(Handle(ent, action), "Put",
-                                    BinarySource.Bytes(Content(label), type: rb["media"] as string), null);
+                                    BinarySource.Bytes(Content(label), type: rb["media"] as string), null, null);
+                                Assert.Same(ent, got);
+                                Assert.Equal(Content(label), net.Last().Body);
+                            }
+                            else if (rawBinary)
+                            {
+                                var got = Op(ent, opname, Merge(Params(point), Select(point),
+                                    new Dictionary<string, object?>
+                                    {
+                                        ["$body"] = BinarySource.Bytes(Content(label), type: rb["media"] as string),
+                                    }));
                                 Assert.Same(ent, got);
                                 Assert.Equal(Content(label), net.Last().Body);
                             }
@@ -421,6 +490,34 @@ public class CodecTest
                                 Assert.Equal("text \"" + label + "\"\n", Encoding.UTF8.GetString(net.Last().Body));
                             }
                             Assert.Equal(rb["media"], net.Last().Headers.GetValueOrDefault("content-type"));
+                        }));
+                    }
+
+                    if ("raw" == rbkind && writes)
+                    {
+                        cases.Add(new CodecCase(label + " refuses a bare stream past maxBuffer, read no further", net =>
+                        {
+                            var small = new ProjectNameSDK(new Dictionary<string, object?>
+                            {
+                                ["base"] = net.Base,
+                                ["auth"] = null,
+                                ["maxBuffer"] = 1024,
+                            });
+                            var stream = new Pulled(64, 512);
+                            var ent = Entity(small);
+                            ent.Data(Params(point));
+                            ent.Match(Params(point));
+                            var refused = Assert.ThrowsAny<ProjectNameError>(() => Op(ent, opname,
+                                Merge(Params(point), Select(point), new Dictionary<string, object?> { ["$body"] = stream })));
+                            Assert.Equal("binary_too_large", refused.Code);
+                            Assert.Contains("BinarySource.Stream(", refused.Message);
+                            Assert.True(stream.Count <= 4, "the stream was read on to chunk " + stream.Count);
+                            Assert.Throws<Xunit.Sdk.TrueException>(() => net.Last());
+
+                            net.Answer("application/json", Encoding.UTF8.GetBytes("{\"id\":\"p1\"}"));
+                            Op(ent, opname, Merge(Params(point), Select(point),
+                                new Dictionary<string, object?> { ["$body"] = new Pulled(1, 1024) }));
+                            Assert.Equal(1024, net.Last().Body.Length);
                         }));
                     }
 
@@ -455,6 +552,372 @@ public class CodecTest
                                         ?.GetValueOrDefault("text"));
                             }
                         }));
+                    }
+                }
+            }
+        }
+        return cases.Concat(StoreCases(accessors)).ToList();
+    }
+
+    // A caller's bare stream: chunks of zeros, counted as they are pulled.
+    private sealed class Pulled : Stream
+    {
+        private readonly int _chunks;
+        private readonly int _size;
+        public int Count;
+
+        public Pulled(int chunks, int size)
+        {
+            _chunks = chunks;
+            _size = size;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_chunks <= Count)
+            {
+                return 0;
+            }
+            Count++;
+            var n = Math.Min(count, _size);
+            Array.Clear(buffer, offset, n);
+            return n;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static Dictionary<string, object?>? ByAction(List<object?>? points, string slot)
+    {
+        return (points ?? new List<object?>()).OfType<Dictionary<string, object?>>()
+            .FirstOrDefault(p => (ActionOf(p) ?? "") == slot);
+    }
+
+    // The slots of an entity that answer bytes, by name, and the write points
+    // of any binary field, so the test feature's byte store is driven offline.
+    private static List<CodecCase> StoreCases(Dictionary<string, MethodInfo> accessors)
+    {
+        var cases = new List<CodecCase>();
+        var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
+            new Dictionary<string, object?>();
+        foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            if (!accessors.TryGetValue(ename, out var accessor))
+            {
+                continue;
+            }
+            var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
+                as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            ProjectNameEntityBase Entity(ProjectNameSDK client) =>
+                (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
+
+            var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
+                .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
+            if (plainCreate != null && 0 < PointsOf(ops, "load").Count)
+            {
+                cases.Add(new CodecCase(ename + ": a record created where nothing was seeded is kept", net =>
+                {
+                    var client = ProjectNameSDK.TestSDK(null, null);
+                    var made = (ProjectNameEntityBase)Entity(client).Create(Merge(Params(plainCreate),
+                        new Dictionary<string, object?> { ["title"] = "kept" }))!;
+                    var id = (made.Data() as Dictionary<string, object?>)!["id"];
+                    var again = Entity(client);
+                    again.Load(new Dictionary<string, object?> { ["id"] = id });
+                    Assert.Equal(id, (again.Data() as Dictionary<string, object?>)?.GetValueOrDefault("id"));
+                }));
+            }
+
+            var slots = EntitySlots(ops);
+            var reads = slots.Where(s => s.Read != null).ToDictionary(s => s.Name, s => s.Read!);
+
+            // A plain raw binary body, in test mode: the operation it is, its bytes not kept.
+            var plainSession = Entity(ProjectNameSDK.TestSDK(null, null)) is IBinarySession;
+            foreach (var opname in new[] { "create", "update", "patch" })
+            {
+                foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body") &&
+                    !slots.Any(s => s.Write == p) && !plainSession))
+                {
+                    cases.Add(new CodecCase(ename + "." + opname + ": a plain raw binary body is answered as the " +
+                        "operation offline", net =>
+                    {
+                        var id = Params(point);
+                        var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
+                        {
+                            ["entity"] = new Dictionary<string, object?>
+                            {
+                                [ename] = "create" == opname ? new Dictionary<string, object?>()
+                                    : new Dictionary<string, object?> { ["p1"] = new Dictionary<string, object?>(id) },
+                            },
+                        }, null);
+                        var ent = Entity(client);
+                        var got = (ProjectNameEntityBase)Op(ent, opname, Merge(id, Select(point),
+                            new Dictionary<string, object?>
+                            {
+                                ["$body"] = BinarySource.Bytes(Content("plain"),
+                                    type: (point["body"] as Dictionary<string, object?>)!["media"] as string),
+                            }))!;
+                        var data = (Dictionary<string, object?>)got.Data()!;
+                        if ("create" == opname)
+                        {
+                            Assert.NotNull(data.GetValueOrDefault("id"));
+                        }
+                        else
+                        {
+                            Assert.All(id, kv => Assert.Equal(kv.Value, data.GetValueOrDefault(kv.Key)));
+                        }
+                        Assert.DoesNotContain("file:plain", System.Text.Json.JsonSerializer.Serialize(data));
+                    }));
+                }
+            }
+
+            if (0 < reads.Count)
+            {
+                cases.Add(new CodecCase(ename + ": Data() refuses a binary source, and keeps the record it had", net =>
+                {
+                    var ent = Entity(Client(net));
+                    ent.Data(new Dictionary<string, object?> { ["title"] = "kept" });
+                    var refused = Assert.ThrowsAny<ProjectNameError>(() => ent.Data(new Dictionary<string, object?>
+                    {
+                        ["title"] = "lost",
+                        ["meta"] = new Dictionary<string, object?> { ["file"] = BinarySource.Bytes("x") },
+                    }));
+                    Assert.Equal("binary_source_refused", refused.Code);
+                    Assert.Contains("meta.file", refused.Message);
+                    Assert.Equal(new Dictionary<string, object?> { ["title"] = "kept" }, ent.Data());
+                }));
+            }
+
+            (ProjectNameSDK Client, ProjectNameEntityBase Ent) Offline(Dictionary<string, object?> point,
+                Dictionary<string, object?>? binary = null)
+            {
+                var id = Params(point);
+                var testopts = new Dictionary<string, object?>
+                {
+                    ["entity"] = new Dictionary<string, object?>
+                    {
+                        [ename] = new Dictionary<string, object?> { ["p1"] = new Dictionary<string, object?>(id) },
+                    },
+                };
+                if (binary != null)
+                {
+                    testopts["binary"] = binary;
+                }
+                var client = ProjectNameSDK.TestSDK(testopts, null);
+                var ent = Entity(client);
+                ent.Data(id);
+                ent.Match(id);
+                return (client, ent);
+            }
+
+            foreach (var (slot, point) in reads)
+            {
+                cases.Add(new CodecCase(ename + ": slot \"" + slot + "\" never written answers 404, and a seeded one its bytes", net =>
+                {
+                    var (_, ent) = Offline(point);
+                    var missing = Assert.ThrowsAny<ProjectNameError>(() => Call(Handle(ent, slot == "" ? null : slot),
+                        "Bytes", null, null));
+                    Assert.Equal(404, missing.Status);
+
+                    var media = (point["response"] as Dictionary<string, object?>)!["media"];
+                    var (_, seeded) = Offline(point, new Dictionary<string, object?>
+                    {
+                        [ename] = new Dictionary<string, object?>
+                        {
+                            ["p1"] = new Dictionary<string, object?>
+                            {
+                                [slot == "" ? "$body" : slot] = new Dictionary<string, object?>
+                                {
+                                    ["data"] = "seed\u0000" + slot,
+                                    ["type"] = media,
+                                },
+                            },
+                        },
+                    });
+                    Assert.Equal(Encoding.UTF8.GetBytes("seed\u0000" + slot),
+                        Call(Handle(seeded, slot == "" ? null : slot), "Bytes", null, null));
+                }));
+            }
+
+            foreach (var (slot, point) in reads)
+            {
+                var writePoint = slots.Single(s => s.Name == slot).Write;
+                cases.Add(new CodecCase(ename + ": slot \"" + slot + "\" answers the store's table of conditions and ranges", net =>
+                {
+                    var seed = Encoding.UTF8.GetBytes("0123456789");
+                    var sum = System.Security.Cryptography.SHA256.HashData(seed);
+                    var etag = "\"" + Convert.ToHexString(sum, 0, 16).ToLowerInvariant() + "\"";
+                    var media = (point["response"] as Dictionary<string, object?>)!["media"];
+                    ProjectNameEntityBase Seeded(Dictionary<string, object?> headers)
+                    {
+                        var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
+                        {
+                            ["entity"] = new Dictionary<string, object?>
+                            {
+                                [ename] = new Dictionary<string, object?> { ["p1"] = Params(point) },
+                            },
+                            ["binary"] = new Dictionary<string, object?>
+                            {
+                                [ename] = new Dictionary<string, object?>
+                                {
+                                    ["p1"] = new Dictionary<string, object?>
+                                    {
+                                        [slot == "" ? "$body" : slot] = new Dictionary<string, object?>
+                                        {
+                                            ["data"] = "0123456789",
+                                            ["type"] = media,
+                                        },
+                                    },
+                                },
+                            },
+                        }, new Dictionary<string, object?> { ["headers"] = headers });
+                        var ent = Entity(client);
+                        ent.Data(Params(point));
+                        ent.Match(Params(point));
+                        return ent;
+                    }
+                    // The bytes a read answers, or its status where it answers none.
+                    object? Read(Dictionary<string, object?> headers, ProjectNameEntityBase? ent = null)
+                    {
+                        var explain = new Dictionary<string, object?>();
+                        try
+                        {
+                            var got = Latin1.GetString((byte[])Call(Handle(ent ?? Seeded(headers),
+                                slot == "" ? null : slot), "Bytes", null,
+                                new Dictionary<string, object?> { ["explain"] = explain })!);
+                            var status = explain.GetValueOrDefault("result") switch
+                            {
+                                Result result => result.Status,
+                                Dictionary<string, object?> result => Convert.ToInt32(result.GetValueOrDefault("status")),
+                                _ => -1,
+                            };
+                            return 200 == status || 206 == status ? got : status;
+                        }
+                        catch (ProjectNameError err)
+                        {
+                            return err.Status;
+                        }
+                    }
+                    int? Put(ProjectNameEntityBase ent, object body)
+                    {
+                        try
+                        {
+                            Call(Handle(ent, slot == "" ? null : slot), "Put", body, null, null);
+                            return null;
+                        }
+                        catch (ProjectNameError err)
+                        {
+                            return err.Status;
+                        }
+                    }
+                    Dictionary<string, object?> H(params (string, string)[] pairs) =>
+                        pairs.ToDictionary(p => p.Item1, p => (object?)p.Item2);
+
+                    // The core read takes a 200 alone: a range a caller's header asks
+                    // for is answered 206 and refused by its status. The partial
+                    // bodies are the binary suite's store cases.
+                    Assert.Equal("0123456789", Read(H()));
+                    Assert.Equal(206, Read(H(("range", "bytes=2-4"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=7-"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=-3"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=8-20"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=-20"))));
+                    Assert.Equal(416, Read(H(("range", "bytes=10-"))));
+                    Assert.Equal(416, Read(H(("range", "bytes=-0"))));
+                    Assert.Equal("0123456789", Read(H(("range", "bytes=4-2"))));
+                    Assert.Equal("0123456789", Read(H(("range", "bytes=0-1,4-5"))));
+                    Assert.Equal(304, Read(H(("if-none-match", etag))));
+                    Assert.Equal(304, Read(H(("if-none-match", "\"other\", W/" + etag))));
+                    Assert.Equal("0123456789", Read(H(("if-none-match", "\"other\""))));
+                    Assert.Equal(412, Read(H(("if-match", "\"other\""))));
+                    Assert.Equal("0123456789", Read(H(("if-match", etag))));
+                    Assert.Equal(412, Read(H(("if-match", "W/" + etag))));
+                    Assert.Equal("0123456789", Read(H(("range", "bytes=0-0"), ("if-range", "\"other\""))));
+                    Assert.Equal(206, Read(H(("range", "bytes=0-0"), ("if-range", etag))));
+
+                    if (writePoint == null)
+                    {
+                        return;
+                    }
+                    var upload = BinarySource.Bytes(new byte[] { 0, 255, 1 }, type: "image/png");
+                    Assert.Equal(412, Put(Seeded(H(("if-match", "\"other\""))), upload));
+                    Assert.Equal(412, Put(Seeded(H(("if-none-match", "*"))), upload));
+                    Assert.Equal(400, Put(Seeded(H(("repr-digest", "sha-256=:AAAA:"))), upload));
+                    Assert.Null(Put(Seeded(H(("if-match", etag))), upload));
+                    var plain = Seeded(H());
+                    Assert.Null(Put(plain, upload));
+                    Assert.Equal(Latin1.GetString(new byte[] { 0, 255, 1 }), Read(H(), plain));
+                }));
+            }
+
+            foreach (var opname in new[] { "create", "update", "patch" })
+            {
+                foreach (var point in PointsOf(ops, opname))
+                {
+                    var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
+                    var slot = ActionOf(point) ?? "";
+                    if ("raw".Equals(rb?.GetValueOrDefault("kind")) && rb!.GetValueOrDefault("binary") is true &&
+                        reads.ContainsKey(slot))
+                    {
+                        cases.Add(new CodecCase(ename + "." + opname + ": slot \"" + slot +
+                            "\" round-trips offline, outside the record", net =>
+                        {
+                            var (client, ent) = Offline(point);
+                            var bytes = Content("offline " + slot);
+                            var handle = Handle(ent, slot == "" ? null : slot);
+                            Assert.Same(ent, Call(handle, "Put", BinarySource.Bytes(bytes, type: rb["media"] as string),
+                                null, null));
+                            Assert.Equal(bytes, Call(handle, "Bytes", null, null));
+                            Assert.DoesNotContain("offline", System.Text.Json.JsonSerializer.Serialize(ent.Data()));
+                            var store = client.Features.OfType<ProjectNameSdk.Feature.TestFeature>().Single().Slots();
+                            var described = (((store[ename] as Dictionary<string, object?>)!["p1"]
+                                as Dictionary<string, object?>)![slot] as Dictionary<string, object?>)!;
+                            Assert.Equal(new[] { "etag", "size", "type" }, described.Keys.OrderBy(k => k).ToArray());
+                            Assert.Equal((long)bytes.Length, described["size"]);
+                        }));
+                    }
+                    if ("multipart".Equals(rb?.GetValueOrDefault("kind")) && "create" == opname)
+                    {
+                        foreach (var field in (rb!.GetValueOrDefault("fields") as List<object?> ?? new List<object?>())
+                            .OfType<Dictionary<string, object?>>().Where(f => f.GetValueOrDefault("binary") is true))
+                        {
+                            var name = (string)field["name"]!;
+                            if (!reads.TryGetValue(name, out var readPoint))
+                            {
+                                continue;
+                            }
+                            cases.Add(new CodecCase(ename + ".create: multipart field \"" + name +
+                                "\" fills its slot offline", net =>
+                            {
+                                var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
+                                {
+                                    ["entity"] = new Dictionary<string, object?> { [ename] = new Dictionary<string, object?>() },
+                                }, null);
+                                var bytes = Content("part " + name);
+                                var ent = Entity(client);
+                                ent.Create(Merge(Params(point), Select(point), new Dictionary<string, object?>
+                                {
+                                    [name] = BinarySource.Bytes(bytes, type: field.GetValueOrDefault("media") as string),
+                                }));
+                                Assert.DoesNotContain("part ", System.Text.Json.JsonSerializer.Serialize(ent.Data()));
+                                var made = (Dictionary<string, object?>)ent.Data()!;
+                                ent.Match(Params(readPoint).ToDictionary(kv => kv.Key,
+                                    kv => made.GetValueOrDefault(kv.Key) ?? made.GetValueOrDefault("id")));
+                                Assert.Equal(bytes, Call(Handle(ent, name), "Bytes", null, null));
+                            }));
+                        }
                     }
                 }
             }
@@ -498,5 +961,584 @@ public class CodecTest
 
         Assert.True(0 < cases.Count, "no form, multipart or raw point was found");
         Assert.Empty(failures);
+    }
+    private const string OriginSecret = "ORIGIN-SECRET-w2e3r4t5";
+    private const string Capability = "CAPSIG-q1w2e3r4t5";
+
+    // The credential where a listener may see it: where this API's own auth
+    // puts it (a header, a Basic pair, a cookie, the query), or in the header
+    // these cases set, which is all an API declaring no auth carries.
+    private static bool Carries(Arrived arrived)
+    {
+        var basic = Regex.Match(arrived.Headers.GetValueOrDefault("authorization") ?? "", @"^basic\s+(\S+)",
+            RegexOptions.IgnoreCase);
+        var pair = "";
+        if (basic.Success)
+        {
+            try
+            {
+                pair = Encoding.UTF8.GetString(Convert.FromBase64String(basic.Groups[1].Value));
+            }
+            catch (FormatException)
+            {
+            }
+        }
+        return arrived.Headers.Values.Any(v => v.Contains(OriginSecret)) || arrived.Url.Contains(OriginSecret) ||
+            pair.Contains(OriginSecret);
+    }
+
+    // A loopback origin that hands each request, read whole, to its handler,
+    // which writes the answer or holds the connection as a case needs.
+    private sealed class Wire : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Action<Arrived, NetworkStream> _handle;
+        private readonly bool _readBody;
+        private readonly List<TcpClient> _open = new();
+        public readonly List<(string Where, Arrived Arrived)> Arrivals = new();
+        public readonly string Base;
+        public readonly string Where;
+
+        public Wire(string where, string host, Action<Arrived, NetworkStream> handle, bool readBody = true)
+        {
+            Where = where;
+            _handle = handle;
+            _readBody = readBody;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Base = "http://" + host + ":" + ((IPEndPoint)_listener.LocalEndpoint).Port;
+            new Thread(Serve) { IsBackground = true }.Start();
+        }
+
+        public void Dispose()
+        {
+            _listener.Stop();
+            lock (_open)
+            {
+                foreach (var conn in _open)
+                {
+                    conn.Dispose();
+                }
+            }
+        }
+
+        private void Serve()
+        {
+            while (true)
+            {
+                TcpClient conn;
+                try
+                {
+                    conn = _listener.AcceptTcpClient();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                lock (_open)
+                {
+                    _open.Add(conn);
+                }
+                // A thread per connection: a held connection must not starve the pool.
+                new Thread(() =>
+                {
+                    try
+                    {
+                        var stream = conn.GetStream();
+                        var head = new List<byte>();
+                        while (head.Count < 4 || !(head[^4] == '\r' && head[^3] == '\n' && head[^2] == '\r' && head[^1] == '\n'))
+                        {
+                            var b = stream.ReadByte();
+                            if (b < 0)
+                            {
+                                return;
+                            }
+                            head.Add((byte)b);
+                        }
+                        var lines = Latin1.GetString(head.ToArray()).Split("\r\n");
+                        var first = lines[0].Split(' ');
+                        var headers = new Dictionary<string, string>();
+                        foreach (var line in lines.Skip(1).Where(l => l != ""))
+                        {
+                            var colon = line.IndexOf(':');
+                            headers[line.Substring(0, colon).Trim().ToLowerInvariant()] = line.Substring(colon + 1).Trim();
+                        }
+                        var body = new byte[_readBody && int.TryParse(headers.GetValueOrDefault("content-length"), out var n) ? n : 0];
+                        for (var got = 0; got < body.Length;)
+                        {
+                            var read = stream.Read(body, got, body.Length - got);
+                            if (read <= 0)
+                            {
+                                break;
+                            }
+                            got += read;
+                        }
+                        var arrived = new Arrived(first[0], 1 < first.Length ? first[1] : "", headers, body);
+                        lock (Arrivals)
+                        {
+                            Arrivals.Add((Where, arrived));
+                        }
+                        _handle(arrived, stream);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    finally
+                    {
+                        conn.Dispose();
+                    }
+                })
+                { IsBackground = true }.Start();
+            }
+        }
+    }
+
+    private static void Reply(NetworkStream stream, int status, Dictionary<string, string> headers, byte[] body,
+        bool close = true)
+    {
+        var head = "HTTP/1.1 " + status + " X\r\n";
+        foreach (var kv in headers)
+        {
+            head += kv.Key + ": " + kv.Value + "\r\n";
+        }
+        head += "Content-Length: " + body.Length + "\r\n" + (close ? "Connection: close\r\n" : "") + "\r\n";
+        var bytes = Latin1.GetBytes(head);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Write(body, 0, body.Length);
+        stream.Flush();
+    }
+
+    // Each binary slot, by the way it moves.
+    private static List<(MethodInfo Accessor, string Slot, Dictionary<string, object?> Point, string Way)> Slots()
+    {
+        var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
+        var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
+        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
+        var accessors = Accessors(probe);
+        var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
+            new Dictionary<string, object?>();
+        foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            if (!accessors.TryGetValue(ename, out var accessor))
+            {
+                continue;
+            }
+            var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
+                as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            foreach (var slot in EntitySlots(ops))
+            {
+                if (slot.Read != null)
+                {
+                    reads.Add((accessor, slot.Name, slot.Read, "read"));
+                }
+                if (slot.Write != null)
+                {
+                    writes.Add((accessor, slot.Name, slot.Write, "write"));
+                }
+            }
+        }
+        return reads.Concat(writes).ToList();
+    }
+
+    private static bool Mentions(object? value, string text, int depth = 0)
+    {
+        return depth < 12 && value switch
+        {
+            null => false,
+            string str => str.Contains(text),
+            Exception err => err.Message.Contains(text),
+            System.Collections.IDictionary map => map.Keys.Cast<object>().Any(k => Mentions(map[k], text, depth + 1)),
+            System.Collections.IEnumerable list and not byte[] => list.Cast<object?>().Any(v => Mentions(v, text, depth + 1)),
+            _ => false,
+        };
+    }
+
+    // A slot's transfer and other origins, through the client's own handle:
+    // the API redirects, a second origin records what reaches it. A download
+    // follows bare of every credential, an upload is refused, and the
+    // Location's query never reaches a diagnostic.
+    [Fact]
+    public void OriginsAreTheTransfersToDecide()
+    {
+        var slots = Slots();
+        if (0 == slots.Count)
+        {
+            foreach (var said in new[] { "binary: origins skipped, this SDK declares no binary slot",
+                "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)" })
+            {
+                Console.WriteLine(said);
+                _out.WriteLine(said);
+            }
+            return;
+        }
+        var lack = new[]
+        {
+            slots.Any(s => "read" == s.Way) ? "" : "no read slot to follow",
+            slots.Any(s => "write" == s.Way) ? "" : "no write slot to refuse",
+        }.Where(l => "" != l).ToList();
+        if (0 < lack.Count)
+        {
+            Console.WriteLine("binary: origins has " + string.Join(" and ", lack));
+            _out.WriteLine("binary: origins has " + string.Join(" and ", lack));
+        }
+        var refused = 0;
+        var followed = 0;
+        var leaked = 0;
+        var failures = new List<string>();
+
+        string otherBase = "";
+        using var other = new Wire("other", "localhost", (arrived, stream) =>
+            Reply(stream, 200, new Dictionary<string, string>
+            {
+                ["Content-Type"] = arrived.Headers.GetValueOrDefault("x-want") ?? "application/octet-stream",
+            }, Latin1.GetBytes("GET" == arrived.Method ? "FAR-BYTES" : "{}")));
+        otherBase = other.Base;
+        using var api = new Wire("api", "127.0.0.1", (arrived, stream) =>
+            Reply(stream, "GET" == arrived.Method ? 302 : 307, new Dictionary<string, string>
+            {
+                ["Location"] = otherBase + "/far?sig=" + Capability + "&x=1",
+            }, Array.Empty<byte>()));
+
+        List<string> Where()
+        {
+            var all = new List<(string Where, Arrived Arrived)>();
+            lock (api.Arrivals)
+            {
+                all.AddRange(api.Arrivals);
+            }
+            lock (other.Arrivals)
+            {
+                all.AddRange(other.Arrivals);
+            }
+            return all.Select(a => a.Where).ToList();
+        }
+
+        void Clear()
+        {
+            lock (api.Arrivals)
+            {
+                api.Arrivals.Clear();
+            }
+            lock (other.Arrivals)
+            {
+                other.Arrivals.Clear();
+            }
+        }
+
+        void Bare()
+        {
+            lock (api.Arrivals)
+            {
+                Assert.True(api.Arrivals.Any(a => Carries(a.Arrived)), "the API itself was not sent the credential");
+            }
+            lock (other.Arrivals)
+            {
+                leaked += other.Arrivals.Count(a => Carries(a.Arrived));
+            }
+            Assert.Equal(0, leaked);
+        }
+
+        ProjectNameSDK? last = null;
+        ProjectNameEntityBase Entity(MethodInfo accessor, Dictionary<string, object?> point, string want,
+            List<object?>? hosts = null)
+        {
+            var options = new Dictionary<string, object?>
+            {
+                ["base"] = api.Base,
+                ["apikey"] = OriginSecret,
+                ["secret"] = OriginSecret,
+                ["clean"] = new Dictionary<string, object?> { ["values"] = OriginSecret },
+                ["headers"] = new Dictionary<string, object?>
+                {
+                    ["authorization"] = "Bearer " + OriginSecret,
+                    ["x-want"] = want,
+                },
+            };
+            if (hosts != null)
+            {
+                options["feature"] = new Dictionary<string, object?>
+                {
+                    ["binary"] = new Dictionary<string, object?> { ["hosts"] = hosts },
+                };
+            }
+            last = new ProjectNameSDK(options);
+            var ent = (ProjectNameEntityBase)accessor.Invoke(last, new object?[] { null })!;
+            ent.Data(Params(point));
+            ent.Match(Params(point));
+            return ent;
+        }
+
+        foreach (var (accessor, slot, point, way) in slots)
+        {
+            var label = accessor.Name + " slot \"" + slot + "\": ";
+            try
+            {
+                Clear();
+                var media = (point.GetValueOrDefault("read" == way ? "response" : "body")
+                    as Dictionary<string, object?>)!["media"] as string;
+                var explain = new Dictionary<string, object?>();
+                var ctrl = new Dictionary<string, object?> { ["explain"] = explain };
+                if ("read" == way)
+                {
+                    var handle = Handle(Entity(accessor, point, media!), slot == "" ? null : slot);
+                    Assert.Equal("FAR-BYTES", Latin1.GetString((byte[])Call(handle, "Bytes", null, ctrl)!));
+                    Assert.Equal(new[] { "api", "other" }, Where());
+                    Bare();
+                    var quoted = last!.GetUtility().Clean(last.GetRootCtx(),
+                        "redirected to " + otherBase + "/far?sig=" + Capability + "&x=1") as string ?? "";
+                    Assert.DoesNotContain(Capability, quoted);
+                    followed++;
+
+                    Clear();
+                    var narrow = Handle(Entity(accessor, point, media!, new List<object?> { "cdn.example.com" }),
+                        slot == "" ? null : slot);
+                    var err = Assert.ThrowsAny<ProjectNameError>(() => Call(narrow, "Bytes", null, null));
+                    Assert.Equal("binary_redirect_refused", err.Code);
+                    Assert.DoesNotContain(Capability, err.Message);
+                    Assert.Equal(new[] { "api" }, Where());
+                    refused++;
+                }
+                else
+                {
+                    var handle = Handle(Entity(accessor, point, "application/json"), slot == "" ? null : slot);
+                    var err = Assert.ThrowsAny<ProjectNameError>(() =>
+                        Call(handle, "Put", BinarySource.Bytes("UP", type: media), null, ctrl));
+                    Assert.Equal("binary_redirect_refused", err.Code);
+                    Assert.Contains("an upload never follows", err.Message);
+                    Assert.Equal(new[] { "api" }, Where());
+                    Assert.True(explain.ContainsKey("fetchdef") && explain.ContainsKey("err"), "the explain record is empty");
+                    Assert.False(Mentions(new object?[] { err, explain }, Capability), "the Location reached a diagnostic");
+                    refused++;
+
+                    Clear();
+                    var listed = Handle(Entity(accessor, point, "application/json", new List<object?> { "localhost" }),
+                        slot == "" ? null : slot);
+                    Call(listed, "Put", BinarySource.Bytes("UP", type: media), null, null);
+                    Assert.Equal(new[] { "api", "other" }, Where());
+                    lock (other.Arrivals)
+                    {
+                        Assert.Equal("UP", Latin1.GetString(other.Arrivals[0].Arrived.Body));
+                    }
+                    Bare();
+                    followed++;
+                }
+                _out.WriteLine("ok " + label + way);
+            }
+            catch (Exception err)
+            {
+                failures.Add(label + way + ": " + Unwrapped(err));
+            }
+        }
+
+        var line = "binary: origins refused " + refused + " redirect(s), followed " + followed +
+            ", leaked " + leaked + " credential(s)";
+        Console.WriteLine(line);
+        _out.WriteLine(line);
+        foreach (var failure in failures)
+        {
+            _out.WriteLine("FAILED " + failure);
+        }
+        Assert.Empty(failures);
+    }
+
+    // A file transfer's connect and idle limits, through the client's own
+    // handle; a record request keeps every behaviour it had.
+    [Fact]
+    public void TransfersAreHeldToConnectAndIdle()
+    {
+        var read = Slots().FirstOrDefault(s => "read" == s.Way);
+        if (read.Accessor == null)
+        {
+            _out.WriteLine("limits: no read slot");
+            return;
+        }
+        var media = (read.Point["response"] as Dictionary<string, object?>)!["media"] as string ?? "";
+        var mode = "";
+        // A stall holds its connection until the client goes, or far past
+        // every limit a case sets: a limit that does not fire fails the case
+        // rather than hanging it.
+        void Stall(NetworkStream stream)
+        {
+            stream.ReadTimeout = 10000;
+            stream.ReadByte();
+        }
+        using var wire = new Wire("api", "127.0.0.1", (arrived, stream) =>
+        {
+            var headers = new Dictionary<string, string> { ["Content-Type"] = media };
+            switch (mode)
+            {
+                case "silent":
+                    Stall(stream);
+                    return;
+                case "stall-headers":
+                    stream.Write(Latin1.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + media +
+                        "\r\nContent-Length: 8\r\n\r\n"));
+                    stream.Flush();
+                    Stall(stream);
+                    return;
+                case "stall-body":
+                    stream.Write(Latin1.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + media +
+                        "\r\nContent-Length: 8\r\n\r\nabc"));
+                    stream.Flush();
+                    Stall(stream);
+                    return;
+                case "trickle":
+                    stream.Write(Latin1.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + media +
+                        "\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"));
+                    for (var i = 0; i < 8; i++)
+                    {
+                        Thread.Sleep(80);
+                        stream.Write(Latin1.GetBytes("x"));
+                        stream.Flush();
+                    }
+                    return;
+            }
+        });
+
+        object Handle(Dictionary<string, object?> limits)
+        {
+            var client = new ProjectNameSDK(new Dictionary<string, object?>
+            {
+                ["base"] = wire.Base,
+                ["auth"] = null,
+                ["feature"] = new Dictionary<string, object?> { ["binary"] = limits },
+            });
+            var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
+            ent.Data(Params(read.Point));
+            ent.Match(Params(read.Point));
+            return CodecTest.Handle(ent, read.Slot == "" ? null : read.Slot);
+        }
+
+        void Lapses(string kind, int ms, Dictionary<string, object?> limits)
+        {
+            var err = Assert.ThrowsAny<ProjectNameError>(() => Call(Handle(limits), "Bytes", null, null));
+            Assert.Equal("timeout", err.Code);
+            Assert.Equal(kind, err.Timeout?["kind"]);
+            Assert.Equal(ms, err.Timeout?["ms"]);
+        }
+
+        // Well above the trickle's gaps, so a loaded machine cannot stall it.
+        mode = "trickle";
+        Assert.Equal("xxxxxxxx", Latin1.GetString((byte[])Call(Handle(new Dictionary<string, object?> { ["idle"] = 1500 }),
+            "Bytes", null, null)!));
+        mode = "silent";
+        Lapses("connect", 60, new Dictionary<string, object?> { ["connect"] = 60 });
+        mode = "stall-headers";
+        Lapses("idle", 1000, new Dictionary<string, object?> { ["idle"] = 1000 });
+        mode = "stall-body";
+        Lapses("idle", 1000, new Dictionary<string, object?> { ["idle"] = 1000 });
+        _out.WriteLine("limits: connect and idle held");
+    }
+
+    private sealed class BrokenAfter : Stream
+    {
+        private readonly byte[] _head;
+        private bool _given;
+
+        public BrokenAfter(byte[] head)
+        {
+            _head = head;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_given)
+            {
+                throw new IOException("socket hang up");
+            }
+            _given = true;
+            Array.Copy(_head, 0, buffer, offset, _head.Length);
+            return _head.Length;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    // codec: core read. With the binary feature off, a slot's Bytes() asks
+    // for the bytes as stored and refuses a coded answer, another type and a
+    // body that is not its declared length, by the feature's own rules.
+    [Fact]
+    public void TheCoreReadHoldsTheFileRules()
+    {
+        var read = Slots().FirstOrDefault(s => "read" == s.Way);
+        if (read.Accessor == null)
+        {
+            return;
+        }
+        var file = Latin1.GetBytes("CORE-" + new string('c', 95));
+        var media = (read.Point["response"] as Dictionary<string, object?>)!["media"] as string ?? "";
+
+        (byte[]? Got, List<Dictionary<string, object?>> Sent, ProjectNameError? Err) Core(int status,
+            Dictionary<string, string> headers, Stream body)
+        {
+            var sent = new List<Dictionary<string, object?>>();
+            Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (_, def) =>
+            {
+                sent.Add(new Dictionary<string, object?>(def.GetValueOrDefault("headers") as Dictionary<string, object?>
+                    ?? new Dictionary<string, object?>()));
+                return new Dictionary<string, object?>
+                {
+                    ["status"] = status,
+                    ["statusText"] = "OK",
+                    ["headers"] = headers.ToDictionary(kv => kv.Key, kv => (object?)kv.Value),
+                    ["stream"] = body,
+                };
+            };
+            var client = new ProjectNameSDK(new Dictionary<string, object?>
+            {
+                ["base"] = "http://api.test",
+                ["auth"] = null,
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            });
+            var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
+            ent.Data(Params(read.Point));
+            ent.Match(Params(read.Point));
+            try
+            {
+                return ((byte[])Call(Handle(ent, read.Slot == "" ? null : read.Slot), "Bytes", null, null)!, sent, null);
+            }
+            catch (ProjectNameError err)
+            {
+                return (null, sent, err);
+            }
+        }
+        Dictionary<string, string> Typed(params (string, string)[] extra)
+        {
+            var out_ = new Dictionary<string, string> { ["content-type"] = media, ["content-length"] = file.Length.ToString() };
+            foreach (var (k, v) in extra)
+            {
+                out_[k] = v;
+            }
+            return out_;
+        }
+
+        var (got, asked, failed) = Core(200, Typed(("content-encoding", "identity, IDENTITY")), new MemoryStream(file));
+        Assert.True(failed == null && got!.SequenceEqual(file), failed?.Message);
+        Assert.Equal(new object?[] { "identity" }, asked[0]
+            .Where(kv => string.Equals("accept-encoding", kv.Key, StringComparison.OrdinalIgnoreCase))
+            .Select(kv => kv.Value).ToArray());
+
+        var coded = Core(200, Typed(("content-encoding", "gzip")), new MemoryStream(file)).Err;
+        Assert.True("binary_type_unexpected" == coded?.Code && coded.Message.Contains("content-encoding gzip"),
+            coded?.Message);
+
+        var typed = Core(200, new Dictionary<string, string> { ["content-type"] = "text/html" },
+            new MemoryStream(Latin1.GetBytes("<b>x"))).Err;
+        Assert.Equal("binary_type_unexpected", typed?.Code);
+
+        var shorter = Core(200, Typed(("content-length", "200")), new MemoryStream(file)).Err;
+        Assert.True("binary_truncated" == shorter?.Code && shorter.Message.Contains("100 of the 200 bytes"),
+            shorter?.Message);
+
+        var broken = Core(200, Typed(), new BrokenAfter(file[..40])).Err;
+        Assert.True("binary_truncated" == broken?.Code && !broken.Message.Contains("socket hang up"), broken?.Message);
     }
 }

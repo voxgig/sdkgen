@@ -22,6 +22,7 @@ type OptionRecord = {
   group: string
   desc: string
   target: string[]
+  when?: { required: { desc: string } }
   feature?: string
   key?: string
 }
@@ -127,6 +128,10 @@ function declaredRecord(id: string, rec: any): OptionRecord {
   if (undefined !== rec.default) {
     out.default = clone(rec.default)
   }
+  const required = rec.when?.required?.desc
+  if ('string' === typeof required && '' !== required) {
+    out.when = { required: { desc: required } }
+  }
   return out
 }
 
@@ -161,6 +166,9 @@ function overridden(base: OptionRecord, rec: any): OptionRecord {
   }
   if (undefined !== own.default) {
     out.default = own.default
+  }
+  if (undefined !== own.when) {
+    out.when = own.when
   }
   return out
 }
@@ -307,6 +315,9 @@ function adoptLegacy(records: OptionRecord[], kit: any): AdoptedOption[] {
       }
       if (true === doc.credential) {
         fields.secret = true
+      }
+      if ('string' === typeof doc.required && '' !== doc.required) {
+        fields.when = { required: { desc: doc.required } }
       }
       Object.assign(rec, fields)
       adopted.push({ from, write: recordText(rec.name, fields) })
