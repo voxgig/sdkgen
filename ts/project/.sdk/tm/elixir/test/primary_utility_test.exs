@@ -364,6 +364,27 @@ defmodule ProjectName.PrimaryUtilityTest do
 
     runsection.("makeUrl", fn args -> ctxrun.(args, base, &U.make_url/1) end)
 
+    # livectx gives the client's config, so the corpus's own config and the op
+    # it names are put back; a refusal is read as its code.
+    runsection.("makePoint", fn args ->
+      node = argnode(args, 0)
+      ctx = livectx(node, base)
+      config = S.getprop(node, "config")
+      S.setprop(ctx, "config", config)
+      entname = S.getprop(S.getprop(node, "entity"), "name") || ""
+      opname = S.getprop(node, "opname") || ""
+      inpt = if opname in ["update", "create", "patch"], do: "data", else: "match"
+      points = S.getprop(S.getpath(config, "entity." <> entname <> ".op." <> opname), "points")
+
+      S.setprop(ctx, "op", ProjectName.Operation.new(
+        S.jm(["entity", entname, "name", opname, "input", inpt, "points", points])))
+
+      case U.make_point(ctx) do
+        {_, err} when err != nil -> S.jm(["code", err.code])
+        {point, _} -> point
+      end
+    end)
+
     runsection.("operator", fn args ->
       op = ProjectName.Operation.new(argnode(args, 0))
 

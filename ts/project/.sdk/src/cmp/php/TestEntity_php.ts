@@ -1110,11 +1110,31 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
   return `
     public function test_create_route(): void
     {
-        $client = ${model.const.Name}SDK::test(null, null);
-        $dflt = ${model.const.Name}SDK::test(null, ["params" => ${given}]);
+        // explain is copied into the call, so the record is read off its context.
+        $watcher = new class () extends ${model.const.Name}BaseFeature {
+            public ?${model.const.Name}Context $last = null;
+
+            public function __construct()
+            {
+                parent::__construct();
+                $this->name = 'watcher';
+            }
+
+            public function PrePoint(${model.const.Name}Context $ctx): void
+            {
+                $this->last = $ctx;
+            }
+        };
+        $opts = ["feature" => ["test" => ["active" => true]], "extend" => [$watcher]];
+        $client = new ${model.const.Name}SDK($opts);
+        $dflt = new ${model.const.Name}SDK(array_merge($opts, ["params" => ${given}]));
         foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
             [$dflt->${accessor}(null), []]] as [$ent, $data]) {
-            $this->assertSame($ent, $ent->create($data, null));
+            $this->assertSame($ent, $ent->create($data, ["explain" => ["on" => true]]));
+            $url = (string) ($watcher->last?->ctrl->explain["fetchdef"]["url"] ?? "");
+            foreach (${given} as $val) {
+                $this->assertStringContainsString((string) $val, $url);
+            }
         }
     }
 ${directRouteTest(model, entity)}`
