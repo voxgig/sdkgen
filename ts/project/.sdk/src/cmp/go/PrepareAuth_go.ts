@@ -96,9 +96,10 @@ func authName(options map[string]any) string {
 }
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 func credentialMark(ctx *core.Context, options map[string]any, sent bool) {
-	if ctx.Out == nil {
+	if ctx.Out == nil || secretsActive(options) {
 		return
 	}
 	if sent {

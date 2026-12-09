@@ -691,7 +691,7 @@ src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/MainEntity_go.ts b9f011d284f8
 src/cmp/go/Main_go.ts b0ff9857ec97
 src/cmp/go/Package_go.ts 111b2b904994
-src/cmp/go/PrepareAuth_go.ts 4ca12df898cd
+src/cmp/go/PrepareAuth_go.ts 048c1270f20e
 src/cmp/go/ReadmeEntity_go.ts 5db5cd34c67a
 src/cmp/go/ReadmeExamplesTest_go.ts 9e133f45c77e
 src/cmp/go/ReadmeExplanation_go.ts beb59ccca103
@@ -774,7 +774,7 @@ tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 66866f0e2325
 tm/go/utility/make_fetch_def.go a7553f4ed1a0
-tm/go/utility/make_options.go 993af9beb6a6
+tm/go/utility/make_options.go 6b35235172b4
 tm/go/utility/make_point.go 5b21c017fbf6
 tm/go/utility/make_request.go 623caae853a3
 tm/go/utility/make_response.go 57ad84a7b3be

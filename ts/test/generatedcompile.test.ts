@@ -3920,6 +3920,22 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 }
 
 
+// Each secrets suite answers 401 to the credential its chain resolved, to a
+// token the exchange bought and to none, and says how each message read: with
+// the feature active the auth step leaves no mark, so each reads bare.
+const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
+  'after a purchase: (\\d+), with none: (\\d+)')
+
+function refusalBare(target: string, out: string) {
+  const line = BARE_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
+    tail(out))
+  ok(0 < Number(line![1]), target + ': no 401 to a resolved credential read bare')
+  ok(0 < Number(line![2]), target + ': no 401 after a purchase read bare')
+  ok(0 < Number(line![3]), target + ': no 401 with no credential read bare')
+}
+
+
 // The lines of a failed run that say what failed, then its tail. A runner
 // prints its verdicts on stdout, which run() puts before stderr, so a
 // compiler's warnings and a log feature's lines can fill the whole tail.
@@ -11355,6 +11371,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
+      if ('go' === lane.target) refusalBare(lane.target, ran.out)
     })
   }
 
