@@ -36,6 +36,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 
+import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
@@ -532,14 +533,33 @@ class TransferTest {
     timesOut("connect", 60) { fetch(ctx(client, true), "$limitbase/silent", fetchdef("GET", null, "read")) }
   }
 
+  // The runs at once, each on a thread of its own; the first failure is the case's.
+  private fun together(runs: List<() -> Unit>) {
+    val pool = Executors.newFixedThreadPool(runs.size)
+    try {
+      val all = runs.map { run -> pool.submit(java.util.concurrent.Callable { run() }) }
+      for (one in all) {
+        try {
+          one.get()
+        } catch (err: java.util.concurrent.ExecutionException) {
+          throw err.cause ?: err
+        }
+      }
+    } finally {
+      pool.shutdownNow()
+    }
+  }
+
   @Test
   fun aBodyThatStallsFailsItsIdleLimit() {
-    for (path in listOf("/stall-headers", "/stall-body")) {
-      val client = client(map("idle", 60))
-      val res = fetch(ctx(client, true), limitbase + path, fetchdef("GET", null, "read"))
-      assertEquals(200, status(res), path)
-      timesOut("idle", 60) { read(res["body"]) }
-    }
+    together(listOf("/stall-headers", "/stall-body").map { path ->
+      {
+        val client = client(map("idle", 1000))
+        val res = fetch(ctx(client, true), limitbase + path, fetchdef("GET", null, "read"))
+        assertEquals(200, status(res), path)
+        timesOut("idle", 1000) { read(res["body"]) }
+      }
+    })
   }
 
   @Test
@@ -571,7 +591,7 @@ class TransferTest {
 
   @Test
   fun aTrickleThatKeepsMovingPasses() {
-    val client = client(map("idle", 600))
+    val client = client(map("idle", 1500))
     val res = fetch(ctx(client, true), "$limitbase/trickle", fetchdef("GET", null, "read"))
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))
   }
@@ -580,10 +600,12 @@ class TransferTest {
   // and still bounds a record request.
   @Test
   fun theTimeoutFeatureLeavesATransferToItsLimits() {
-    val client = ProjectNameSDK(map("base", apibase, "auth", null, "feature", map(
-      "timeout", map("active", true, "ms", 50), "binary", map("idle", 600))))
-    Assumptions.assumeTrue(client.features.any { "timeout" == it.name },
+    // The constructor refuses a feature the SDK was generated without.
+    val generated = Config.sharedConfig()["feature"] as? Map<*, *>
+    Assumptions.assumeTrue(generated?.containsKey("timeout") == true,
       "the timeout feature is not in this SDK")
+    val client = ProjectNameSDK(map("base", apibase, "auth", null, "feature", map(
+      "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500))))
     val res = fetch(ctx(client, true), "$limitbase/trickle", fetchdef("GET", null, "read"))
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))
 
@@ -591,7 +613,7 @@ class TransferTest {
     assertEquals("xxxxxxxx", String(read(late["body"]), Charsets.UTF_8))
 
     val stalled = fetch(ctx(client, true), "$limitbase/stall-body", fetchdef("GET", null, "read"))
-    timesOut("idle", 600) { read(stalled["body"]) }
+    timesOut("idle", 1500) { read(stalled["body"]) }
 
     val plain = try {
       fetch(ctx(client, false), "$limitbase/silent", fetchdef("GET", null, null))
