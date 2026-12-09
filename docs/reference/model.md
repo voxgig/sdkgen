@@ -865,13 +865,14 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. |
 | `type` | any | — | A `struct.validate` spec for the value. |
 | `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. |
-| `was` | list | `[]` | Paths the option was set at before. The fact pass keeps them, and no generated client reads them. |
-| `required` | boolean | `false` | Whether a caller must set the option. The fact pass keeps the flag, and no generated client checks it. |
+| `was` | list | `[]` | Paths the option was set at before. A target that [reads its options through the table](#targets-that-read-options-through-the-table) refuses a caller who sets one, naming the path the option is set at now. Any other target keeps the list unread. |
+| `required` | boolean | `false` | Whether a caller must set the option. A target that reads its options through the table refuses a client with no value for it, unless the client is in test mode. Any other target keeps the flag unread. |
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
 | `group` | string | `''` | The part of the client the option configures: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
 | `desc` | string | `''` | One line of meaning, printed in the client options table. |
 | `when.required.desc` | string | `''` | The line the table prints in place of `desc` where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef). Empty keeps `desc`. |
 | `target` | list | `[]` | The targets whose spec carries the option. Empty means every target. |
+| `reason` | string | `''` | Why the record is off. A target that reads its options through the table refuses a caller who sets an option the generator has on and the project switched off, and the error ends with the reason. |
 
 A record whose canonical name is new keeps the key it replaces as its path,
 so the spec each SDK validates against is the one it was: `password` is set
@@ -896,11 +897,42 @@ main: kit: option: {
 }
 ```
 
-Generated code reads each option at the path the base model gives it. A
-project that moves an option's `path` changes what construction accepts and
-what the table lists, and the client still reads the option at its old path.
-`ts/test/option.test.ts` pins an option moved, retired, given a new default
-and added.
+A project moves an option's `path` only for targets that read their options
+through the table, described next: the fact pass refuses the move while the
+model generates any other target. `ts/test/option.test.ts` pins an option
+moved, retired, given a new default, and added.
+
+### Targets that read options through the table
+
+A target says that it reads its options through the table with
+`provides: { option: true }` in its model. The `ts` and `js` targets do.
+
+The generated `Schema` module of such a target carries `OPTION`, one entry
+for each record the target carries, active or not, keyed by id. An entry
+holds the option's slot in the table, its `path`, the earlier paths a caller
+is refused at, and whether it is `active`, `required` and `secret`. An entry
+whose option is off also holds the value generated code reads in its place,
+as `default`, and `retired`, the record's `reason`, where the generator has
+the option on.
+
+Construction reads the options in this order:
+
+1. A caller who sets an option at an earlier path is refused, naming the
+   path it is set at now (`option_moved`), and so is a caller who sets a
+   retired option (`option_retired`).
+2. The options are validated against the spec, as in every target.
+3. Outside test mode, a client with no value for a required option is
+   refused, naming its path (`option_required`).
+4. The table is built last: each option is read once, at its path, and an
+   option that is off holds its default.
+
+Generated code then reads each option from the table, by its entry, so the
+code is the same wherever a project sets the option. The generated config
+holds each default at its option's path, and leaves out a default whose
+option is off. Where the records move or switch off a default the config
+holds, the config is written as data, whatever
+`main.kit.config.repr` says, since the literal form writes each default at
+its id. `options()` still returns the validated map, a copy, keyed by path.
 
 ### Feature options are records too
 
@@ -923,10 +955,12 @@ A project changes such a record by its id, as it would a client option's:
 main: kit: option: 'feature.retry.jitter': active: false
 ```
 
-The record decides what construction accepts, and no more: the feature's
-source still reads its options at their keys and starts from
-`config.options`, and the features section of each document reads the
-feature's model.
+In a target that reads its options through the table, a feature receives
+its options keyed as its source reads them, wherever the project sets them.
+In any other target the record decides what construction accepts, and no
+more: the feature's source still reads its options at their keys and
+starts from `config.options`. The features section of each document reads
+the feature's model.
 
 ### What the fact pass refuses
 
@@ -939,6 +973,8 @@ record, when:
 - two active records share a path;
 - a path runs through a record that is not a map, or lies under a feature
   that declares `strict: false`;
+- a record moves an option, and the model generates a target that does not
+  read its options through the table, which the error names;
 - a record's `default` does not validate against its `type`, checked with
   the struct port the js target vendors;
 - a path lies under a record whose keys a caller chooses: a map that

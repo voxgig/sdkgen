@@ -453,7 +453,28 @@ the caller's own: `base` from the first server, `server` with each URL
 variable's default, `auth` where the client takes a credential, the
 project's `headers`, and an empty entry per active entity. `configDefinition`
 writes it as the config's `options`, and the client options table reads its
-defaults from it.
+defaults from it. For a target that reads its options through the table,
+`configDefinition` moves each default to its option's path, and leaves out a
+default whose option is off.
+
+### `configPlaced(model, targetName) → boolean`
+
+Whether the option records move a default the target's config holds, or
+switch one off. The literal form of a config writes each default at its id,
+so a target's `Config` component writes the data form where this is true.
+It is `false` for a target that does not read its options through the table.
+
+### `optionTable(model, targetName) → OptionEntry[]`
+
+The entries a target's generated `Schema` module carries as `OPTION`, in id
+order: one per record the target carries, active or not, each with its
+`slot`, `path`, the earlier paths a caller is refused at (`was`), and its
+`active`, `required` and `secret` flags. An entry whose option is off also
+holds the value read in its place, as `default`, and `retired`, the record's
+`reason`, where the generator has the option on. A feature's option names
+the feature and the key its source reads. The
+[model reference](./model.md#targets-that-read-options-through-the-table)
+says what construction does with each.
 
 ### `consumedTarget(model, target, sdkrel) → Consumed`
 
@@ -575,6 +596,55 @@ The typed-model subsystem (full picture:
   bundled plugins speak.
 
 ---
+
+## Options in a ts or js template
+
+The `ts` and `js` targets read their options through the table, so a
+template or component written for either target, a package's included,
+reads an option the same way. It then reads the option wherever a project
+sets it.
+
+### `OPTION`
+
+Exported by the generated `Schema` module: the entries
+[`optionTable`](#optiontablemodel-targetname--optionentry) returns, keyed by
+id. An entry is what the accessor takes.
+
+### `option(ctx, entry) → any`
+
+Exported by the generated `utility/OptionUtility` module, with the helpers
+below. The value of the option the entry names, from the table the client's
+context carries: `option(ctx, OPTION.base)`, or
+`option(ctx, OPTION['auth.prefix'])`. A read makes no copy, and costs no
+more than a property read of the options map. A context built by hand
+carries no table. The accessor then reads the context's `options` map at
+the entry's path, as construction would, and without one it reads the table
+of the context's client, or else that client's `options()`.
+
+- `featureOption(ctx, name, key)`: a feature's option, by the key the
+  feature's source reads.
+- `featureOptions(ctx, name)`: a feature's options keyed as its source
+  reads them, which is the map the feature's `init` receives.
+- `optionAt(ctx, path)`: the option a caller sets at `path`, as the
+  config's `needs` names a credential.
+- `configOption(ctx, entry)`: the option's default as the generated config
+  holds it.
+- `secretsActive(ctx)`: whether the `secrets` feature places the
+  credential.
+
+### A call's `headers`
+
+The control an entity operation takes after its match or data accepts
+`headers`, beside `accept` and `signal`: headers for that call alone. A
+header named there replaces the one of the same name in the client's
+`headers` option, whatever its case, and a header argument of the
+operation replaces both. A value under the credential header of the
+client's scheme is sent in place of the client's credential, and is
+registered for cleaning, as a header argument of that name is.
+
+```ts
+await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })
+```
 
 ## Test kit
 
