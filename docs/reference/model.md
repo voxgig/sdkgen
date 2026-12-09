@@ -1044,6 +1044,14 @@ was before records, and its record's id is where it is declared:
 declaration to remove where it changes nothing, as one that repeats what
 the generator defines does; a later release refuses these keys.
 
+After the fact pass, `main.kit.optspec` holds the assembled spec without its
+`feature` map, as it did before records, for components that read the spec
+there, such as the language pack's dart and haskell `Schema` components. A
+new component reads the `optspec` fact or calls `optionSpec(model, target)`
+instead. The fact pass reads what a project declares at `main.kit.optspec`
+before it places the spec there, and a second fact pass reads the same
+declarations.
+
 Each option below is named by the path a caller sets, which is the record's
 id except where the [records](#mainkitoptionid) say otherwise.
 

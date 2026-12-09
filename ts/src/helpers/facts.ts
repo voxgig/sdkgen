@@ -14,7 +14,7 @@ import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
-import { assembleOptionSpec, legacyRoot, optionRecords } from './option'
+import { assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec } from './option'
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 
@@ -111,6 +111,7 @@ function applyFacts(model: any): any {
   kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
   kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined), undefined,
     legacyRoot(kit))
+  placeClientOptspec(kit, kit.fact.optspec)
   kit.fact.optdoc = optionDocFacts(optdoc,
     schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, input.option))
   releaseTags(model)

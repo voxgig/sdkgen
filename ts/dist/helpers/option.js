@@ -12,6 +12,7 @@ exports.isOptionKey = isOptionKey;
 exports.legacyRoot = legacyRoot;
 exports.optionRecords = optionRecords;
 exports.pathKeys = pathKeys;
+exports.placeClientOptspec = placeClientOptspec;
 exports.recordSpec = recordSpec;
 exports.resolveOptions = resolveOptions;
 exports.warnAdoptedOptions = warnAdoptedOptions;
@@ -56,9 +57,29 @@ function pathKeys(rec) {
 function sameKeys(a, b) {
     return a.length === b.length && a.every((key, i) => key === b[i]);
 }
+const DECLARED = Symbol('declared optspec');
+// What the project wrote under `main.kit.optspec`, kept aside before the fact
+// pass puts the assembled client spec there (`placeClientOptspec`).
+function declaredOptspec(kit) {
+    if (!isMap(kit)) {
+        return {};
+    }
+    if (!Object.prototype.hasOwnProperty.call(kit, DECLARED)) {
+        // Configurable, or a proxy over the model may not wrap the value it returns.
+        Object.defineProperty(kit, DECLARED, { value: isMap(kit.optspec) ? kit.optspec : {}, configurable: true });
+    }
+    return kit[DECLARED];
+}
+// Packaged targets read the client options' spec at `main.kit.optspec`.
+function placeClientOptspec(kit, spec) {
+    declaredOptspec(kit);
+    const client = clone(spec);
+    delete client.feature;
+    kit.optspec = client;
+}
 // The struct directives on `main.kit.optspec` as a whole.
 function legacyRoot(kit) {
-    const spec = isMap(kit?.optspec) ? kit.optspec : {};
+    const spec = declaredOptspec(kit);
     return Object.fromEntries(Object.keys(spec).filter(isSentinel).map((key) => [key, clone(spec[key])]));
 }
 function refusal(msg) {
@@ -277,16 +298,15 @@ function adoptLegacy(records, kit, lenient) {
         Object.assign(written.get(rec), fields);
         found.push({ from, rec });
     };
-    if (isMap(kit.optspec)) {
-        if (hasOwn(kit.optspec, 'feature')) {
-            found.push({ from: 'main.kit.optspec.feature' });
-        }
-        for (const [keys, val] of legacyLeaves(kit.optspec)) {
-            const from = 'main.kit.optspec.' + keys.join('.');
-            const rec = records.find((r) => r.active && sameKeys(pathKeys(r), keys));
-            adopt(from, rec ?? add(keys, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
-                { type: clone(val) } : { default: clone(val) });
-        }
+    const optspec = declaredOptspec(kit);
+    if (hasOwn(optspec, 'feature')) {
+        found.push({ from: 'main.kit.optspec.feature' });
+    }
+    for (const [keys, val] of legacyLeaves(optspec)) {
+        const from = 'main.kit.optspec.' + keys.join('.');
+        const rec = records.find((r) => r.active && sameKeys(pathKeys(r), keys));
+        adopt(from, rec ?? add(keys, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
+            { type: clone(val) } : { default: clone(val) });
     }
     if (isMap(kit.optdoc)) {
         for (const path of Object.keys(kit.optdoc)) {
