@@ -2810,6 +2810,45 @@ main: kit: flow: BasicAssetFlow: {
 `
 
 
+// A route whose literal segment holds a character every target's string
+// literal must escape or keep from interpolating, as OData routes do, with a
+// required query parameter whose name and example do the same.
+const QUOTED_SEGMENT = `Items('a"b\\c$d*#$e%s#@f')`
+const QUOTED_LIST_PATH = 'odata/' + QUOTED_SEGMENT
+const QUOTED_QUERY = '$filter'
+const QUOTED_EXAMPLE = `it's "x" \\ $y #@z`
+
+function quotedRoute(): string {
+  const str = (s: string) => JSON.stringify(s)
+  const point = (load: boolean) => `{
+      g: { ${load ? 'params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`" } ]' :
+    `query: [ { k: "query", n: ${str(QUOTED_QUERY)}, or: ${str(QUOTED_QUERY)}, r: true, t: "\`$STRING\`", ex: ${str(QUOTED_EXAMPLE)} } ]`} }
+      m: "GET", o: ${str('/' + QUOTED_LIST_PATH + (load ? '/{id}' : ''))}
+      s: [ { lit: "odata" }, { lit: ${str(QUOTED_SEGMENT)} }${load ? ', { var: "id" }' : ''} ]
+      t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  return entityOnly(`
+main: kit: entity: quirk: {
+  alias: field: {}
+  name: "quirk"
+  id: { field: "id", name: "id" }
+  fields: { "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" } }
+  op: {
+    list: { name: "list", points: [ ${point(false)} ] }
+    load: { name: "load", points: [ ${point(true)} ] }
+  }
+}
+
+main: kit: flow: BasicQuirkFlow: {
+  entity: "quirk", kind: "basic", name: "BasicQuirkFlow"
+  step: [
+    { o: "list", i: { ref: "quirk_ref01" } }
+    { o: "load", i: { ref: "quirk_ref01", srcdatavar: "quirk_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`)
+}
+
+
 export {
   KIT,
   STAGE,
@@ -2847,6 +2886,11 @@ export {
   actionList,
   parentedCreate,
   nestedEntity,
+  quotedRoute,
+  QUOTED_SEGMENT,
+  QUOTED_LIST_PATH,
+  QUOTED_QUERY,
+  QUOTED_EXAMPLE,
   underscoreKeyed,
   idlessUpdate,
   parentKeyedUpdate,

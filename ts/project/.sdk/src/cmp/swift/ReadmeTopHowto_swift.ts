@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('swift', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,9 +12,9 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**Swift:**
 \`\`\`swift
 let result = client.direct(VMap([
-    ("path", .string("${dx.path}")),
+    ("path", .string(${lit(dx.path)})),
     ("method", .string("${dx.method}")),
-    ("params", .map([("${dx.param}", .string("example"))])),
+    ("params", .map([(${lit(dx.param)}, .string("example"))])),
 ]))
 \`\`\`
 

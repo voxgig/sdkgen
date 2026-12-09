@@ -15,6 +15,7 @@ import { exampleVarName, entityListVar, jsKey, luaKey } from '../helpers/naming'
 import { exampleParts, entityName } from '../helpers/exampleCall'
 import type { ExampleInput } from '../helpers/exampleCall'
 import { originName } from '../helpers/packageMeta'
+import { stringLiteral } from '../helpers/sourcestring'
 import { optionalComponent } from '../helpers/optional'
 import { hasDirect } from './ReadmeAgentSetup'
 import { fact } from '../helpers/facts'
@@ -56,7 +57,7 @@ result envelope. Branch on \`ok\`; on failure \`status\` holds the HTTP status
 
 \`\`\`${fence}
 const result = await client.direct({
-  path: '${r.path}',
+  path: ${stringLiteral(fence, r.path)},
   method: '${r.method}',
   params: { ${jsKey(r.param)}: 'example_id' },
 })
@@ -107,9 +108,9 @@ and \`err\` holds a transport error, so read both defensively:
 
 \`\`\`python
 result = client.direct({
-    "path": "${r.path}",
+    "path": ${stringLiteral('py', r.path)},
     "method": "${r.method}",
-    "params": {"${r.param}": "example_id"},
+    "params": {${stringLiteral('py', r.param)}: "example_id"},
 })
 
 if not result["ok"]:
@@ -138,9 +139,9 @@ try {
 
 \`\`\`php
 $result = $client->direct([
-    "path" => "${r.path}",
+    "path" => ${stringLiteral('php', r.path)},
     "method" => "${r.method}",
-    "params" => ["${r.param}" => "example_id"],
+    "params" => [${stringLiteral('php', r.param)} => "example_id"],
 ]);
 
 if (! $result["ok"]) {
@@ -170,9 +171,9 @@ end
 
 \`\`\`ruby
 result = client.direct({
-  "path" => "${r.path}",
+  "path" => ${stringLiteral('rb', r.path)},
   "method" => "${r.method}",
-  "params" => { "${r.param}" => "example_id" },
+  "params" => { ${stringLiteral('rb', r.param)} => "example_id" },
 })
 
 warn "request failed: #{result["err"] || "HTTP #{result["status"]}"}" unless result["ok"]
@@ -195,7 +196,7 @@ if err then error(err) end
 
 \`\`\`lua
 local result, err = client:direct({
-  path = "${r.path}",
+  path = ${stringLiteral('lua', r.path)},
   method = "${r.method}",
   params = { ${luaKey(r.param)} = "example_id" },
 })
@@ -223,9 +224,9 @@ _ = ${call.resultVar}
 
 \`\`\`go
 result, err := client.Direct(map[string]any{
-    "path":   "${r.path}",
+    "path":   ${stringLiteral('go', r.path)},
     "method": "${r.method}",
-    "params": map[string]any{"${r.param}": "example_id"},
+    "params": map[string]any{${stringLiteral('go', r.param)}: "example_id"},
 })
 if err != nil {
     // handle err
@@ -273,9 +274,9 @@ ${ok}
       `\`\`\`c
 PNError* err = NULL;
 voxgig_value* result = sdk_direct(client, cmap(3,
-    "path", v_str("${r.path}"),
+    "path", v_str(${stringLiteral('c', r.path)}),
     "method", v_str("${r.method}"),
-    "params", cmap(1, "${r.param}", v_str("example_id"))), &err);
+    "params", cmap(1, ${stringLiteral('c', r.param)}, v_str("example_id"))), &err);
 
 if (!voxgig_as_bool(getp(result, "ok"))) {
     fprintf(stderr, "request failed: %lld %s\\n",
@@ -311,9 +312,9 @@ ${body}
     direct: (r) => directLead('direct()', 'throw', 'the result `Value`') +
       `\`\`\`cpp
 Value result = client->direct(vmap({
-    {"path", Value("${r.path}")},
+    {"path", Value(${stringLiteral('cpp', r.path)})},
     {"method", Value("${r.method}")},
-    {"params", vmap({{"${r.param}", Value("example_id")}})},
+    {"params", vmap({{${stringLiteral('cpp', r.param)}, Value("example_id")}})},
 }));
 
 if (!(getp(result, "ok") == Value(true))) {
@@ -348,9 +349,9 @@ ${ok}
     direct: (r) => directLead('direct()', 'return `Err` for an error response', '`Ok` with the result map') +
       `\`\`\`rust
 match client.direct(jo(vec![
-    ("path", Value::str("${r.path}")),
+    ("path", Value::str(${stringLiteral('rust', r.path)})),
     ("method", Value::str("${r.method}")),
-    ("params", jo(vec![("${r.param}", Value::str("example_id"))])),
+    ("params", jo(vec![(${stringLiteral('rust', r.param)}, Value::str("example_id"))])),
 ])) {
     Ok(result) => {
         if getp(&result, "ok") != Value::Bool(true) {
@@ -388,9 +389,9 @@ ${ok}
     direct: (r) => directLead('direct()', 'fail on an error response', 'the result map') +
       `\`\`\`zig
 const result = client.direct(h.jo(&.{
-    .{ "path", h.vstr("${r.path}") },
+    .{ "path", h.vstr(${stringLiteral('zig', r.path)}) },
     .{ "method", h.vstr("${r.method}") },
-    .{ "params", h.jo(&.{.{ "${r.param}", h.vstr("example_id") }}) },
+    .{ "params", h.jo(&.{.{ ${stringLiteral('zig', r.param)}, h.vstr("example_id") }}) },
 }));
 
 if (!(h.get_bool(result, "ok") orelse false)) {
@@ -424,9 +425,9 @@ ${body}
     direct: (r) => directLead('Sdk_client.direct', 'raise', 'the result map') +
       `\`\`\`ocaml
 let result = Sdk_client.direct client (jo [
-    ("path", Str "${r.path}");
+    ("path", Str ${stringLiteral('ocaml', r.path)});
     ("method", Str "${r.method}");
-    ("params", jo [("${r.param}", Str "example_id")]);
+    ("params", jo [(${stringLiteral('ocaml', r.param)}, Str "example_id")]);
 ]) in
 (match getp result "ok" with
  | Bool true -> ()
@@ -456,9 +457,9 @@ if (my $err = $@) {
     direct: (r) => directLead('direct', 'die', 'the result hashref') +
       `\`\`\`perl
 my $result = $client->direct({
-    'path' => '${r.path}',
+    'path' => ${stringLiteral('perl', r.path)},
     'method' => '${r.method}',
-    'params' => { '${r.param}' => 'example_id' },
+    'params' => { ${stringLiteral('perl', r.param)} => 'example_id' },
 });
 
 unless ($result->{ok}) {
@@ -495,9 +496,9 @@ catch (RuntimeException err) {
     direct: (r) => directLead('direct()', 'throw', 'the result map') +
       `\`\`\`java
 Map<String, Object> result = client.direct(Map.of(
-    "path", "${r.path}",
+    "path", ${stringLiteral('java', r.path)},
     "method", "${r.method}",
-    "params", Map.of("${r.param}", "example_id")));
+    "params", Map.of(${stringLiteral('java', r.param)}, "example_id")));
 
 if (!Boolean.TRUE.equals(result.get("ok"))) {
     System.out.println("request failed: " + result.get("status") + " " + result.get("err"));
@@ -533,9 +534,9 @@ catch (err: RuntimeException) {
     direct: (r) => directLead('direct()', 'throw', 'the result map') +
       `\`\`\`kotlin
 val result = client.direct(mutableMapOf<String, Any?>(
-    "path" to "${r.path}",
+    "path" to ${stringLiteral('kotlin', r.path)},
     "method" to "${r.method}",
-    "params" to mapOf("${r.param}" to "example_id")))
+    "params" to mapOf(${stringLiteral('kotlin', r.param)} to "example_id")))
 
 if (result["ok"] != true) {
     println("request failed: " + result["status"] + " " + result["err"])
@@ -570,9 +571,9 @@ catch {
     direct: (r) => directLead('direct()', 'throw', 'the result map') +
       `\`\`\`scala
 val result = client.direct(java.util.Map.of(
-    "path", "${r.path}",
+    "path", ${stringLiteral('scala', r.path)},
     "method", "${r.method}",
-    "params", java.util.Map.of("${r.param}", "example_id")))
+    "params", java.util.Map.of(${stringLiteral('scala', r.param)}, "example_id")))
 
 if (java.lang.Boolean.TRUE != result.get("ok")) {
     println("request failed: " + result.get("status") + " " + result.get("err"))
@@ -611,9 +612,9 @@ catch (Exception err)
       `\`\`\`csharp
 var result = client.Direct(new Dictionary<string, object?>
 {
-    ["path"] = "${r.path}",
+    ["path"] = ${stringLiteral('csharp', r.path)},
     ["method"] = "${r.method}",
-    ["params"] = new Dictionary<string, object?> { ["${r.param}"] = "example_id" },
+    ["params"] = new Dictionary<string, object?> { [${stringLiteral('csharp', r.param)}] = "example_id" },
 });
 
 if (!Equals(result["ok"], true))
@@ -655,9 +656,9 @@ catch {
     direct: (r) => directLead('direct()', 'throw', 'the result map') +
       `\`\`\`swift
 let result = client.direct(VMap([
-    ("path", .string("${r.path}")),
+    ("path", .string(${stringLiteral('swift', r.path)})),
     ("method", .string("${r.method}")),
-    ("params", .map([("${r.param}", .string("example_id"))])),
+    ("params", .map([(${stringLiteral('swift', r.param)}, .string("example_id"))])),
 ]))
 
 if result.entries["ok"] != .bool(true) {
@@ -695,9 +696,9 @@ end
     direct: (r, model) => directLead('direct/2', 'raise', 'a result node') +
       `\`\`\`elixir
 result = ${model.const.Name}.direct(sdk, ${model.const.Name}.Helpers.deep(%{
-  "path" => "${r.path}",
+  "path" => ${stringLiteral('elixir', r.path)},
   "method" => "${r.method}",
-  "params" => %{"${r.param}" => "example_id"}
+  "params" => %{${stringLiteral('elixir', r.param)} => "example_id"}
 }))
 
 unless Voxgig.Struct.getprop(result, "ok") do
@@ -735,9 +736,9 @@ ${body}
       `\`\`\`clojure
 (def result
   (api/direct client
-    (vs/jm "path" "${r.path}"
+    (vs/jm "path" ${stringLiteral('clojure', r.path)}
            "method" "${r.method}"
-           "params" (vs/jm "${r.param}" "example_id"))))
+           "params" (vs/jm ${stringLiteral('clojure', r.param)} "example_id"))))
 
 (when-not (vs/getprop result "ok")
   (println "request failed:" (vs/getprop result "status") (vs/getprop result "err")))

@@ -32,7 +32,7 @@ import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
-  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
+  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
@@ -20461,5 +20461,242 @@ describe('a generated suite passes whatever its API holds', () => {
         await fileFlowRun(t, lane, base, model)
       })
     }
+  }
+})
+
+
+
+// A route holding a quote, a backslash and each language's interpolation
+// form: each target's generated direct and entity tests for it compile and
+// pass, so the route is a string literal of the test's language.
+describe('a route that needs escaping compiles in every target\'s generated tests', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-quoted-'))
+    materialise(projectTestFiles(makeModel(['ts'], undefined, quotedRoute()), null), tmp)
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const quirk = (target: string) => generateTo(target, Path.join(tmp, target), quotedRoute())
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': the quirk direct and entity tests pass', async () => {
+      const root = Path.join(tmp, target)
+      await quirk(target)
+      linkDeps(root)
+      if ('ts' === target) {
+        for (const tree of ['src', 'test']) {
+          const built = tsc(root, tree)
+          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+        }
+      }
+      const dir = Path.join('ts' === target ? 'dist-test' : 'test', 'entity', 'quirk')
+      const res = run(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap',
+        Path.join(dir, 'QuirkDirect.test.js'), Path.join(dir, 'QuirkEntity.test.js')], root, nestedTestEnv())
+      ok(res.ok && /^\s*ok \d+ - direct-load-quirk$/m.test(res.out) &&
+        /^\s*ok \d+ - direct-list-quirk$/m.test(res.out), target + ': a quirk test failed:\n' + tail(res.out))
+    })
+  }
+
+
+  test('go: the quirk direct and entity tests pass', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const root = Path.join(tmp, 'go')
+    await quirk('go')
+    const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestQuirk(Direct|Entity)$'], root)
+    if (res.timedOut) return t.skip('go: ' + res.out)
+    ok(res.ok && res.out.includes('--- PASS: TestQuirkDirect'), 'go: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('py: the quirk direct and entity tests pass', async (t) => {
+    const cmd = pytest(['-v', 'test_quirk_direct.py', 'test_quirk_entity.py'])
+    if (null == cmd) return t.skip('needs python3 with pytest')
+    const root = Path.join(tmp, 'py')
+    await quirk('py')
+    const res = run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
+    if (res.timedOut) return t.skip('py: ' + res.out)
+    ok(res.ok && /test_quirk_direct\.py::\S+ PASSED/.test(res.out), 'py: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('rb: the quirk direct and entity tests pass', async (t) => {
+    const rb = minitest([])
+    if (null == rb) return t.skip('needs ruby with minitest')
+    const root = Path.join(tmp, 'rb')
+    await quirk('rb')
+    for (const file of ['test/quirk_direct_test.rb', 'test/quirk_entity_test.rb']) {
+      const res = run(rb.bin, [file], root, rb.env)
+      if (res.timedOut) return t.skip('rb: ' + res.out)
+      ok(res.ok && /[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors/.test(res.out),
+        'rb: ' + file + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('php: the quirk direct and entity tests pass', async (t) => {
+    const cmd = phpunitViaComposer(['test/QuirkDirectTest.php'])
+    if (null == cmd) return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
+    const root = Path.join(tmp, 'php')
+    await quirk('php')
+    for (const file of ['test/QuirkDirectTest.php', 'test/QuirkEntityTest.php']) {
+      const run1 = phpunitViaComposer([file])!
+      const res = run(run1.bin, run1.args, root)
+      if (res.timedOut) return t.skip('php: ' + res.out)
+      ok(res.ok && /^OK\b/m.test(res.out), 'php: ' + file + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('perl: the quirk direct and entity tests pass', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl) return t.skip('needs perl')
+    if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
+    const root = Path.join(tmp, 'perl')
+    await quirk('perl')
+    for (const file of ['t/quirk_direct.t', 't/quirk_entity.t']) {
+      const res = run(perl, ['-Ilib', file], root)
+      if (res.timedOut) return t.skip('perl: ' + res.out)
+      ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+/m.test(res.out), 'perl: ' + file + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('lua: the quirk direct and entity tests pass', async (t) => {
+    const lua = toolchain('lua5.4') || toolchain('lua')
+    const cmd = busted(['-o', 'TAP', 'test/quirk_direct_test.lua', 'test/quirk_entity_test.lua'])
+    if (null == cmd || null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) {
+      return t.skip('needs lua 5.4 with busted and the dkjson rock')
+    }
+    const root = Path.join(tmp, 'lua')
+    await quirk('lua')
+    const res = run(cmd.bin, cmd.args, root)
+    if (res.timedOut) return t.skip('lua: ' + res.out)
+    ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+ .*direct/m.test(res.out),
+      'lua: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('java: the quirk direct and entity tests pass', async (t) => {
+    const cmd = maven(['-Dtest=QuirkDirectTest,QuirkEntityTest'])
+    if (null == cmd) return t.skip('needs java and maven')
+    const root = Path.join(tmp, 'java')
+    await quirk('java')
+    const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('java: ' + res.out)
+    ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*QuirkDirectTest/.test(res.out),
+      'java: a quirk test failed:\n' + tail(res.out, 80))
+  })
+
+
+  test('kotlin: the quirk direct and entity tests pass', async (t) => {
+    const cmd = gradleTest('*QuirkDirectTest')
+    if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
+    const root = Path.join(tmp, 'kotlin')
+    await quirk('kotlin')
+    const res = run(cmd.bin, [...cmd.args, '--tests', '*QuirkEntityTest'], root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('kotlin: ' + res.out)
+    ok(res.ok && /failures="0" errors="0"/.test(junitReport(root, 'QuirkDirectTest')),
+      'kotlin: a quirk test failed:\n' + tail(res.out, 80))
+  })
+
+
+  test('csharp: the quirk direct and entity tests pass', async (t) => {
+    const dotnet = toolchain('dotnet')
+    if (null == dotnet) return t.skip('needs dotnet')
+    const root = Path.join(tmp, 'csharp')
+    await quirk('csharp')
+    const testproj = Fs.readdirSync(Path.join(root, 'test')).filter((n) => n.endsWith('.csproj'))
+    strictEqual(testproj.length, 1, 'csharp: expected one test csproj, found: ' + JSON.stringify(testproj))
+    const res = run(dotnet, ['test', '--nologo', '-v', 'quiet', '--logger', 'console;verbosity=normal',
+      '--filter', 'FullyQualifiedName~QuirkDirectTest|FullyQualifiedName~QuirkEntityTest',
+      Path.join('test', testproj[0])], root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('csharp: ' + res.out)
+    ok(res.ok && /Passed!|Passed:\s+[1-9]/.test(res.out), 'csharp: a quirk test failed:\n' + tail(res.out, 60))
+  })
+
+
+  test('rust: the quirk direct and entity tests pass', async (t) => {
+    const cmd = cargoTest(['--test', 'quirk_direct_test', '--test', 'quirk_entity_test'])
+    if (null == cmd) return t.skip('needs cargo')
+    const root = Path.join(tmp, 'rust')
+    await quirk('rust')
+    const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('rust: ' + res.out)
+    ok(res.ok && /^test result: ok\. [1-9]\d* passed/m.test(res.out), 'rust: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('c: the quirk direct and entity tests pass', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('needs make and a C compiler')
+    const root = Path.join(tmp, 'c')
+    await quirk('c')
+    for (const name of ['quirk_direct_test', 'quirk_entity_test']) {
+      const out = 'tests/' + name + '.out'
+      const built = run(make, ['CC=' + cc, out], root)
+      if (built.timedOut) return t.skip('c: ' + built.out)
+      ok(built.ok, 'c: ' + name + ' did not build:\n' + tail(built.out))
+      const res = run(Path.join(root, out), [], root)
+      ok(res.ok && /\b0 failed\b|\b0 failures\b/.test(res.out), 'c: ' + name + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('cpp: the quirk direct and entity tests pass', async (t) => {
+    const make = toolchain('make')
+    const cxx = cleanCxx()
+    if (null == make || null == cxx) return t.skip('needs make and a C++ compiler')
+    const root = Path.join(tmp, 'cpp')
+    await quirk('cpp')
+    for (const name of ['quirk_direct_test', 'quirk_entity_test']) {
+      const out = 'test/' + name + '.out'
+      const built = run(make, ['-j2', 'CXX=' + cxx, out], root)
+      if (built.timedOut) return t.skip('cpp: ' + built.out)
+      ok(built.ok, 'cpp: ' + name + ' did not build:\n' + tail(built.out))
+      const res = run(Path.join(root, out), [], root)
+      ok(res.ok && /\b0 failures\b|\b0 failed\b/.test(res.out), 'cpp: ' + name + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  // These targets' direct tests name no route; their whole suite still
+  // compiles it, in the config and in the README's direct examples.
+  for (const lane of WHOLE_SUITE_LANES.filter((l) =>
+    ['scala', 'swift', 'zig', 'clojure', 'elixir', 'ocaml'].includes(l.target))) {
+    test(lane.target + ': the suite passes with the route in its config', async (t) => {
+      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+      const corpus = projectCorpus()
+      if (null == corpus) {
+        return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+          '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+      }
+      const cmd = lane.command()
+      if (null == cmd) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      const project = Path.join(tmp, 'whole-' + lane.target)
+      const sdkroot = Path.join(project, lane.target)
+      try {
+        const model = quotedRoute() + '\n' + SECRETS_MODEL
+        await generateTo(lane.target, sdkroot, model, EVERY_FEATURE, { top: true })
+        materialise(projectTestFiles(makeModel([lane.target], undefined, model, EVERY_FEATURE), corpus), project)
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+        t.diagnostic(lane.target + ':\n' + tail(ran.out, 8))
+        const skip = suiteVerdict(lane.target, 'suite', ran)
+        if (null != skip) return t.skip(skip)
+      }
+      finally {
+        removeTree(project)
+      }
+    })
   }
 })

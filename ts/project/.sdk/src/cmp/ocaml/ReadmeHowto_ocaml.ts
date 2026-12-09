@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { ocamlListMatch, ocamlOpField, ocamlVarName, ocamlString } from './utility_ocaml'
+
+const lit = (text: any): string => stringLiteral('ocaml', String(text))
+
 
 
 // A type-correct OCaml `value` literal for a field's canonical type.
@@ -74,9 +77,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`ocaml
 let result = Sdk_client.direct client (jo [
-    ("path", Str "${dx.path}");
+    ("path", Str ${lit(dx.path)});
     ("method", Str "${dx.method}");
-    ("params", jo [("${dx.param}", Str "example")]);
+    ("params", jo [(${lit(dx.param)}, Str "example")]);
 ]) in
 (match getp result "ok" with
  | Bool true ->
@@ -94,9 +97,9 @@ let result = Sdk_client.direct client (jo [
 \`\`\`ocaml
 (* prepare returns the fetch definition and raises on error. *)
 let fetchdef = Sdk_client.prepare client (jo [
-    ("path", Str "${dx.path}");
+    ("path", Str ${lit(dx.path)});
     ("method", Str "${dx.method}");
-    ("params", jo [("${dx.param}", Str "example")]);
+    ("params", jo [(${lit(dx.param)}, Str "example")]);
 ]) in
 print_endline (stringify (getp fetchdef "url"));
 print_endline (stringify (getp fetchdef "method"));

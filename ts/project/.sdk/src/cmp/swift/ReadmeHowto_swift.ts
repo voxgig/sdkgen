@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { swiftVarName, swiftString } from './utility_swift'
+
+const lit = (text: any): string => stringLiteral('swift', String(text))
+
 
 
 // A type-correct Swift `Value` literal for a field's canonical type.
@@ -92,9 +95,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`swift
 let result = client.direct(VMap([
-    ("path", .string("${dx.path}")),
+    ("path", .string(${lit(dx.path)})),
     ("method", .string("${dx.method}")),
-    ("params", .map([("${dx.param}", .string("example"))])),
+    ("params", .map([(${lit(dx.param)}, .string("example"))])),
 ]))
 
 if result.entries["ok"] == .bool(true) {
@@ -114,9 +117,9 @@ else {
 \`\`\`swift
 // prepare() returns the fetch definition and throws on error.
 let fetchdef = try client.prepare(VMap([
-    ("path", .string("${dx.path}")),
+    ("path", .string(${lit(dx.path)})),
     ("method", .string("${dx.method}")),
-    ("params", .map([("${dx.param}", .string("example"))])),
+    ("params", .map([(${lit(dx.param)}, .string("example"))])),
 ]))
 
 print(fetchdef.entries["url"] ?? .noval)

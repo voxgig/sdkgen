@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { stringLiteral, flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -29,6 +29,9 @@ import {
 import { kotlinVarName, kotlinString } from './utility_kotlin'
 
 
+const lit = (text: any): string => stringLiteral('kotlin', String(text))
+
+
 // Convert snake_case to camelCase for Kotlin variable names.
 function kvar(name: string): string {
   return name.replace(/_([a-z0-9])/g, (_: any, c: string) => c.toUpperCase())
@@ -54,14 +57,14 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   strict: boolean, hasSteps: boolean): string {
   let out = ''
   for (const [k, ex] of needs.examples || []) {
-    out += `    if (setup.live && (setup.syntheticOnly || setup.idmap?.get(${JSON.stringify(k)}) == null)) {
-      setup.idmap?.put(${JSON.stringify(k)}, ${kotlinIdLit(ex)})
+    out += `    if (setup.live && (setup.syntheticOnly || setup.idmap?.get(${lit(k)}) == null)) {
+      setup.idmap?.put(${lit(k)}, ${kotlinIdLit(ex)})
     }
 `
   }
   if (0 < needs.keys.length) {
     out += `    if (setup.live) {
-      for (liveKey in arrayOf<String>(${needs.keys.map((k: string) => JSON.stringify(k)).join(', ')})) {
+      for (liveKey in arrayOf<String>(${needs.keys.map((k: string) => lit(k)).join(', ')})) {
         if (setup.syntheticOnly || setup.idmap?.get(liveKey) == null) {
           RunnerSupport.liveMiss(LIVE_STRICT, "Live entity test blocked: needs " + liveKey + " via ${entidEnv}")
         }
@@ -71,7 +74,7 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   }
   if (null != needs.blocked) {
     out += `    if (setup.live) {
-      RunnerSupport.liveMiss(LIVE_STRICT, "Live entity test blocked: " + ${JSON.stringify(needs.blocked)})
+      RunnerSupport.liveMiss(LIVE_STRICT, "Live entity test blocked: " + ${lit(needs.blocked)})
     }
 `
   }
@@ -80,10 +83,10 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   }
   out += '    val client = setup.client\n'
   if (null != needs.record) {
-    const id = `setup.idmap?.get(${JSON.stringify(needs.record)})`
+    const id = `setup.idmap?.get(${lit(needs.record)})`
     out += `    if (setup.live) {
-      RunnerSupport.liveExisting(setup.data!!, LIVE_STRICT, ${JSON.stringify(entity.name)},
-        ${JSON.stringify(identity.field)}, ${id}) {
+      RunnerSupport.liveExisting(setup.data!!, LIVE_STRICT, ${lit(entity.name)},
+        ${lit(identity.field)}, ${id}) {
         listOf(linkedMapOf<String, Any?>("id" to ${id}))
       }
     }
@@ -91,17 +94,17 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   }
   if (null != needs.discover) {
     const match = 'linkedMapOf<String, Any?>(' + Object.entries(needs.discover)
-      .map(([k, v]: any) => `${JSON.stringify(k)} to setup.idmap?.get(${JSON.stringify(v)})`)
+      .map(([k, v]: any) => `${lit(k)} to setup.idmap?.get(${lit(v)})`)
       .concat(liveRouteExamples(entity, 'list', Object.keys(needs.discover))
-        .map(([k, ex]) => `${JSON.stringify(k)} to ${kotlinLit(ex)}`)).join(', ') + ')'
+        .map(([k, ex]) => `${lit(k)} to ${kotlinLit(ex)}`)).join(', ') + ')'
     const omit = needs.unrouted || []
-    const given = `if (setup.syntheticOnly) null else setup.idmap?.get(${JSON.stringify(identity.key)})`
+    const given = `if (setup.syntheticOnly) null else setup.idmap?.get(${lit(identity.key)})`
     out += `    if (setup.live) {
       val liveId: Any? = ${undefined === identity.ex ? given : `(${given}) ?: ${kotlinIdLit(identity.ex)}`}
 ${0 === omit.length ? '' : `      val liveMatch = ${match}
 ${liveOmit(omit, 'liveMatch', '      ')}`}      RunnerSupport.livePace()
-      RunnerSupport.liveExisting(setup.data!!, LIVE_STRICT, ${JSON.stringify(entity.name)},
-        ${JSON.stringify(identity.field)}, liveId) {
+      RunnerSupport.liveExisting(setup.data!!, LIVE_STRICT, ${lit(entity.name)},
+        ${lit(identity.field)}, liveId) {
         client.${accessor}(null).list(${0 === omit.length ? match : 'liveMatch'}, null)
       }
     }
@@ -212,7 +215,7 @@ ${dofile ? fileFlowTest(model, entity, fileflow, kotlinpackage, accessor, ENVVAR
     val setup = ${accessor}BasicSetup(null)
     // Per-op sdk-test-control.json skip.
     val mode = if (setup.live) "live" else "unit"
-    for (op in arrayOf<String>(${stepOps.map(o => `"${o}"`).join(', ')})) {
+    for (op in arrayOf<String>(${stepOps.map(o => `${lit(o)}`).join(', ')})) {
       val reason = RunnerSupport.skipReason("entityOp", "${entity.name}.\$op", mode)
       Assumptions.assumeTrue(
         reason == null,
@@ -334,7 +337,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
       val entityData: MutableMap<String, Any?>
       try {
         val entityDataSource = Files.readString(Paths.get(
-            "${ctx$.stdrep.SDKREL}", ".sdk", "test", "entity", "${entity.name}", "${entity.Name}TestData.json"))
+            ${lit(ctx$.stdrep.SDKREL)}, ".sdk", "test", "entity", ${lit(entity.name)}, "${entity.Name}TestData.json"))
         entityData = Helpers.toMapAny(Json.parse(entityDataSource)) ?: linkedMapOf()
       } catch (e: Exception) {
         throw AssertionError("failed to read ${entity.name} test data: " + e.message, e)
@@ -350,7 +353,7 @@ ${fixtureIdentity(entity)}
 `)
 
     for (const n of idnames) {
-      Content(`      idnames.add("${n}")
+      Content(`      idnames.add(${lit(n)})
 `)
     }
 
@@ -361,16 +364,16 @@ ${fixtureIdentity(entity)}
           "}]}"))
 
       // Whether *_ENTID supplied the idmap, read before envOverride consumes it.
-      val entidEnvRaw = RunnerSupport.getenv("${entidEnvVar}")
+      val entidEnvRaw = RunnerSupport.getenv(${lit(entidEnvVar)})
       val idmapOverridden = entidEnvRaw != null && entidEnvRaw.trim().startsWith("{")
 
       val envm = linkedMapOf<String, Any?>()
-      envm["${entidEnvVar}"] = idmap
-      envm["${ENVVAR.live}"] = "FALSE"
+      envm[${lit(entidEnvVar)}] = idmap
+      envm[${lit(ENVVAR.live)}] = "FALSE"
       envm["${PROJUPPER}_TEST_EXPLAIN"] = "FALSE"
-${authActive ? `      envm["${ENVVAR.apikey}"] = ""\n` : ''}${authSecret ? `      envm["${ENVVAR.secret}"] = ""\n` : ''}${serverEnvEntry}      val env = RunnerSupport.envOverride(envm)
+${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? `      envm[${lit(ENVVAR.secret)}] = ""\n` : ''}${serverEnvEntry}      val env = RunnerSupport.envOverride(envm)
 
-      var idmapResolved = Helpers.toMapAny(env["${entidEnvVar}"])
+      var idmapResolved = Helpers.toMapAny(env[${lit(entidEnvVar)}])
       if (idmapResolved == null) {
         idmapResolved = Helpers.toMapAny(idmap) ?: linkedMapOf()
       }
@@ -378,19 +381,19 @@ ${authActive ? `      envm["${ENVVAR.apikey}"] = ""\n` : ''}${authSecret ? `    
 
     for (const [key, val] of aliases) {
       Content(`      // Add ${key} alias for update test.
-      if (idmapResolved["${key}"] == null) {
-        idmapResolved["${key}"] = idmapResolved["${val}"]
+      if (idmapResolved[${lit(key)}] == null) {
+        idmapResolved[${lit(key)}] = idmapResolved[${lit(val)}]
       }
 `)
     }
 
     Content(`
-      val live = "TRUE" == env["${ENVVAR.live}"]
+      val live = "TRUE" == env[${lit(ENVVAR.live)}]
       if (live) {
         // sdk-test-control.json's test.client.options seeds the live
         // client; the generated fields below overwrite anything they name.
         val liveOpts = RunnerSupport.liveClientOptions()
-${authActive ? `        liveOpts["apikey"] = env["${ENVVAR.apikey}"]\n` : ''}${authSecret ? `        liveOpts["secret"] = env["${ENVVAR.secret}"]\n` : ''}${serverLiveField}        // An empty map, not null: merge answers null when its last entry is null.
+${authActive ? `        liveOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        liveOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        // An empty map, not null: merge answers null when its last entry is null.
         val mergedOpts = Struct.merge(Struct.jt(liveOpts, extra ?: linkedMapOf<String, Any?>()))
         client = ${SDK}(Helpers.toMapAny(mergedOpts))
       }
@@ -441,12 +444,12 @@ const generateCreate: OpGen = (ctx, step, index) => {
 
   const decl = hasDatvar ? '' : 'var '
   Content(`    ${decl}${datavar}: MutableMap<String, Any?> = (Helpers.toMapAny(Struct.getprop(
-        Struct.getpath(setup.data, "new.${entity.name}"), "${ref}")) ?: linkedMapOf())
+        Struct.getpath(setup.data, "new.${entity.name}"), ${lit(ref)})) ?: linkedMapOf())
 `)
 
   const matchEntries = getMatchEntries(step)
   for (const [key, val] of matchEntries) {
-    Content(`    ${datavar}["${key}"] = setup.idmap!!["${val}"]
+    Content(`    ${datavar}[${lit(key)}] = setup.idmap!![${lit(val)}]
 `)
   }
 
@@ -484,7 +487,7 @@ const generateList: OpGen = (ctx, step, index) => {
   Content(`    val ${matchvar} = linkedMapOf<String, Any?>()
 `)
   for (const [key, val] of matchEntries) {
-    Content(`    ${matchvar}["${key}"] = setup.idmap!!["${val}"]
+    Content(`    ${matchvar}[${lit(key)}] = setup.idmap!![${lit(val)}]
 `)
   }
   Content(liveFill(entity, step, matchvar, flow))
@@ -566,7 +569,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
   if (step.d) {
     const dataEntries = Object.entries(step.d).filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
     for (const [key] of dataEntries) {
-      Content(`    ${datavar}Up["${key}"] = setup.idmap!!["${key}"]
+      Content(`    ${datavar}Up[${lit(key)}] = setup.idmap!![${lit(key)}]
 `)
     }
   }
@@ -577,7 +580,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
         const fieldname = step.i.textfield
         const fieldvalue = spec.def?.mark ?? `Mark01-${ref}`
         Content(`
-    val ${markdefvar}Name = "${fieldname}"
+    val ${markdefvar}Name = ${lit(fieldname)}
     val ${markdefvar}Value = "${fieldvalue}_" + setup.now
     ${datavar}Up[${markdefvar}Name] = ${markdefvar}Value
 `)
@@ -689,7 +692,7 @@ ${parentMatch(step, matchvar)}    ${entvar}.remove(${matchvar}, null)
 
 // The record field the entity's identity is read from, as a Kotlin string.
 function rid(entity: any): string {
-  return JSON.stringify(entityRecordIdField(entity))
+  return lit(entityRecordIdField(entity))
 }
 
 
@@ -702,7 +705,7 @@ const LIVE_PACE = `    if (setup.live) {
 // A result's identity matches the one asked for, live only as the live
 // entity harness compares it.
 function sameId(compares: boolean, result: string, expected: string, message: string): string {
-  const check = `assertTrue(RunnerSupport.liveSameId(${result}, ${expected}), ${JSON.stringify(message)})`
+  const check = `assertTrue(RunnerSupport.liveSameId(${result}, ${expected}), ${lit(message)})`
   return !compares ? `    if (!setup.live) {
       ${check}
     }
@@ -716,11 +719,11 @@ function sameId(compares: boolean, result: string, expected: string, message: st
 function fixtureIdentity(entity: any): string {
   const field = entityRecordIdField(entity)
   return 'id' === field ? '' : `
-      ((entityData["existing"] as? Map<*, *>)?.get(${JSON.stringify(entity.name)}) as? Map<*, *>)?.values?.forEach { fixtureRec ->
+      ((entityData["existing"] as? Map<*, *>)?.get(${lit(entity.name)}) as? Map<*, *>)?.values?.forEach { fixtureRec ->
         @Suppress("UNCHECKED_CAST")
         val fixtureRecMap = fixtureRec as? MutableMap<String, Any?>
         if (fixtureRecMap != null && fixtureRecMap["id"] != null) {
-          fixtureRecMap[${JSON.stringify(field)}] = fixtureRecMap["id"]
+          fixtureRecMap[${lit(field)}] = fixtureRecMap["id"]
         }
       }
 `
@@ -747,15 +750,15 @@ function liveFill(entity: any, step: any, matchvar: string, flow: any): string {
   const fills = liveStepExamples(entity, step, flow)
   const omit = liveUnrouted(entity, step, flow)
   return 0 === fills.length + omit.length ? '' : `    if (setup.live) {
-${fills.map(([k, ex]) => `      ${matchvar}[${JSON.stringify(k)}] = ${kotlinLit(ex)}\n`).join('')}${liveOmit(omit, matchvar, '      ')}    }
+${fills.map(([k, ex]) => `      ${matchvar}[${lit(k)}] = ${kotlinLit(ex)}\n`).join('')}${liveOmit(omit, matchvar, '      ')}    }
 `
 }
 
 
 // A binding the live route does not take is sent only as *_ENTID gives it.
 function liveOmit(omit: [string, string][], matchvar: string, indent: string): string {
-  return omit.map(([name, key]) => `${indent}if (setup.syntheticOnly || setup.idmap?.get(${JSON.stringify(key)}) == null) {
-${indent}  ${matchvar}.remove(${JSON.stringify(name)})
+  return omit.map(([name, key]) => `${indent}if (setup.syntheticOnly || setup.idmap?.get(${lit(key)}) == null) {
+${indent}  ${matchvar}.remove(${lit(name)})
 ${indent}}
 `).join('')
 }
@@ -764,7 +767,7 @@ ${indent}}
 function parentMatch(step: any, matchvar: string): string {
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    ${matchvar}["${key}"] = setup.idmap?.get("${key}") ?: setup.idmap?.get("${val}")
+    .map(([key, val]: any) => `    ${matchvar}[${lit(key)}] = setup.idmap?.get(${lit(key)}) ?: setup.idmap?.get(${lit(val)})
 `).join('')
 }
 
@@ -780,17 +783,17 @@ function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string)
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)
     return parentMatch(step, matchvar) + (0 === own.length ? '' : `    if (!setup.live) {
-${own.map((arg, i) => `      val own${i} = ${srcdatavar}["${arg.field}"]
+${own.map((arg, i) => `      val own${i} = ${srcdatavar}[${lit(arg.field)}]
       if (own${i} is String || own${i} is Number || own${i} is Boolean) {
-        ${matchvar}["${arg.name}"] = own${i}
+        ${matchvar}[${lit(arg.name)}] = own${i}
       }
 `).join('')}    }
 `)
   }
   return route.args.map((arg) => {
-    const bound = arg.idmap.map((key) => `setup.idmap?.get("${key}")`).join(' ?: ')
-    return `    ${matchvar}["${arg.name}"] = ${null == arg.field ? bound :
-      `${srcdatavar}["${arg.field}"].let { if (it is String || it is Number || it is Boolean) it else ${bound} }`}
+    const bound = arg.idmap.map((key) => `setup.idmap?.get(${lit(key)})`).join(' ?: ')
+    return `    ${matchvar}[${lit(arg.name)}] = ${null == arg.field ? bound :
+      `${srcdatavar}[${lit(arg.field)}].let { if (it is String || it is Number || it is Boolean) it else ${bound} }`}
 `
   }).join('')
 }
@@ -1048,7 +1051,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
 
   if (null != bad) {
     const args = Object.entries(bad.args)
-      .map(([k, v]) => JSON.stringify(k) + ' to ' + JSON.stringify(v)).join(', ')
+      .map(([k, v]) => lit(k) + ' to ' + JSON.stringify(v)).join(', ')
     out += `  @Test
   fun validate() {
     Assumptions.assumeTrue(hasFeature("validate"), "feature not present in this SDK: validate")
@@ -1076,7 +1079,7 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     return ''
   }
   const given = 'linkedMapOf<String, Any?>(' +
-    params.map((p) => JSON.stringify(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
+    params.map((p) => lit(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
   return `  @Test
   fun createRoute() {
     val client = ${SDK}.testSDK(null, null)

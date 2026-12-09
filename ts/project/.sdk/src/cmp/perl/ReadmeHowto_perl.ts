@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { perlStringLiteral } from './utility_perl'
+
+const lit = (text: any): string => stringLiteral('perl', String(text))
+
 
 
 // A type-correct Perl literal for a field's canonical type.
@@ -88,9 +91,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`perl
 my $result = $client->direct({
-    'path' => '${dx.path}',
+    'path' => ${lit(dx.path)},
     'method' => '${dx.method}',
-    'params' => { '${dx.param}' => 'example' },
+    'params' => { ${lit(dx.param)} => 'example' },
 });
 
 if ($result->{ok}) {
@@ -110,9 +113,9 @@ else {
 \`\`\`perl
 # prepare() returns the fetch definition and dies on error.
 my $fetchdef = $client->prepare({
-    'path' => '${dx.path}',
+    'path' => ${lit(dx.path)},
     'method' => '${dx.method}',
-    'params' => { '${dx.param}' => 'example' },
+    'params' => { ${lit(dx.param)} => 'example' },
 });
 
 print $fetchdef->{url}, "\\n";

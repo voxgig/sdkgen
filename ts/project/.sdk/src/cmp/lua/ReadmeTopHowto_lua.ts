@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute, luaKey } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, luaKey, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('lua', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,7 +12,7 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**Lua:**
 \`\`\`lua
 local result, err = client:direct({
-  path = "${dx.path}",
+  path = ${lit(dx.path)},
   method = "${dx.method}",
   params = { ${luaKey(dx.param)} = "example" },
 })

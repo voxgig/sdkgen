@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { goVarName } from './utility_go'
+
+const lit = (text: any): string => stringLiteral('go', String(text))
+
 
 
 function goLit(type: any): string {
@@ -110,9 +113,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`go
 result, err := client.Direct(map[string]any{
-    "path":   "${dx.path}",
+    "path":   ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": map[string]any{"${dx.param}": "example"},
+    "params": map[string]any{${lit(dx.param)}: "example"},
 })
 if err != nil {
     panic(err)
@@ -128,9 +131,9 @@ if result["ok"] == true {
 
 \`\`\`go
 fetchdef, err := client.Prepare(map[string]any{
-    "path":   "${dx.path}",
+    "path":   ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": map[string]any{"${dx.param}": "example"},
+    "params": map[string]any{${lit(dx.param)}: "example"},
 })
 if err != nil {
     panic(err)

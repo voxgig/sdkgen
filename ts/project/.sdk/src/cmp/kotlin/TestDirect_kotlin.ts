@@ -27,7 +27,11 @@ import {
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectDiscovery,
   fact,
+  stringLiteral,
 } from '@voxgig/sdkgen'
+
+
+const lit = (text: any): string => stringLiteral('kotlin', String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter names.
@@ -137,21 +141,21 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const listParams = listPoint?.g?.params || []
 
   const loadLiveQueryLines = liveQueryExamples(loadPoint)
-    .map(([name, ex]) => `      query["${name}"] = ${kotlinLiteral(ex)}`)
+    .map(([name, ex]) => `      query[${lit(name)}] = ${kotlinLiteral(ex)}`)
     .join('\n')
 
   const loadAllHaveExamples =
     loadParams.length > 0 &&
     loadParams.every((p: any) => undefined !== p.ex && null !== p.ex)
   const loadExampleLines = loadAllHaveExamples
-    ? loadParams.map((p: any) => `      params["${p.n}"] = ${kotlinLiteral(p.ex)}`).join('\n')
+    ? loadParams.map((p: any) => `      params[${lit(p.n)}] = ${kotlinLiteral(p.ex)}`).join('\n')
     : ''
 
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const exampleIds = liveExampleIds(entity)
   const listLiveQueryLines = liveQueryExamples(listPoint)
-    .map(([name, ex]) => `      query["${name}"] = ${kotlinLiteral(ex)}\n`).join('')
+    .map(([name, ex]) => `      query[${lit(name)}] = ${kotlinLiteral(ex)}\n`).join('')
 
   File({ name: entity.Name + 'DirectTest.' + target.ext }, () => {
 
@@ -187,7 +191,7 @@ ${liveStrictNote(liveStrict(model, target.name), '//', '  ')}
     if (hasList && pointIsGraphql(listPoint)) {
       Content(`  @Test
   fun directList${entity.Name}() {
-    Assumptions.assumeTrue(false, "${graphqlDirectSkip('list', entity.name)}")
+    Assumptions.assumeTrue(false, ${lit(graphqlDirectSkip('list', entity.name))})
   }
 
 `)
@@ -206,7 +210,7 @@ ${liveStrictNote(liveStrict(model, target.name), '//', '  ')}
       const listSkipBlock = getOnlyKeysBlock(model, entity, 'direct-list-' + entity.name, listLiveIdKeys) +
         (listLiveIdKeys.length > 0
         ? `    if (setup.live) {
-      for (liveKey in arrayOf<String>(${listLiveIdKeys.map((k: string) => `"${k}"`).join(', ')})) {
+      for (liveKey in arrayOf<String>(${listLiveIdKeys.map((k: string) => `${lit(k)}`).join(', ')})) {
         if (setup.idmap[liveKey] == null) {
           RunnerSupport.liveMiss(LIVE_STRICT, "Live test blocked: needs " + liveKey + " via ${entidEnvVar}")
         }
@@ -241,15 +245,15 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
         listLiveParams.forEach((lp: any, i: number) => {
           const placeholder = 'direct0' + (i + 1)
           Content(`    if (setup.live) {
-      params["${lp.name}"] = setup.idmap["${lp.key}"]
+      params[${lit(lp.name)}] = setup.idmap[${lit(lp.key)}]
     } else {
-      params["${lp.name}"] = "${placeholder}"
+      params[${lit(lp.name)}] = ${lit(placeholder)}
     }
 `)
         })
         Content(`
     val result = client.direct(jm(
-        "path", "${listPath}",
+        "path", ${lit(listPath)},
         "method", "GET",
         "params", params,
         "query", query))
@@ -257,7 +261,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
       } else {
         Content(`
     val result = client.direct(jm(
-        "path", "${listPath}",
+        "path", ${lit(listPath)},
         "method", "GET",
         "params", linkedMapOf<String, Any?>()))
 `)
@@ -308,7 +312,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
     if (hasLoad && pointIsGraphql(loadPoint)) {
       Content(`  @Test
   fun directLoad${entity.Name}() {
-    Assumptions.assumeTrue(false, "${graphqlDirectSkip('load', entity.name)}")
+    Assumptions.assumeTrue(false, ${lit(graphqlDirectSkip('load', entity.name))})
   }
 
 `)
@@ -326,7 +330,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
       const loadSkipBlock = getOnlyKeysBlock(model, entity, 'direct-load-' + entity.name, loadLiveIdKeys) +
         (loadLiveIdKeys.length > 0
         ? `    if (setup.live) {
-      for (liveKey in arrayOf<String>(${loadLiveIdKeys.map(k => `"${k}"`).join(', ')})) {
+      for (liveKey in arrayOf<String>(${loadLiveIdKeys.map(k => `${lit(k)}`).join(', ')})) {
         if (setup.idmap[liveKey] == null) {
           RunnerSupport.liveMiss(LIVE_STRICT, "Live test blocked: needs " + liveKey + " via ${entidEnvVar}")
         }
@@ -373,7 +377,7 @@ ${loadSkipBlock}    if (setup.live) {
             const key = p.n === 'id'
               ? entity.name + '01'
               : p.n.replace(/_id$/, '') + '01'
-            Content(`      listParams["${p.n}"] = setup.idmap["${key}"]
+            Content(`      listParams[${lit(p.n)}] = setup.idmap[${lit(key)}]
 `)
           }
 
@@ -386,7 +390,7 @@ ${loadSkipBlock}    if (setup.live) {
           }
 
           Content(`      val listResult = client.direct(jm(
-          "path", "${listPath}",
+          "path", ${lit(listPath)},
           "method", "GET",
           "params", listParams${'' === listQueryLines ? '' : `,
           "query", listQuery`}))
@@ -401,18 +405,18 @@ ${loadSkipBlock}    if (setup.live) {
         RunnerSupport.liveEmpty("The account has no ${entity.name} record to load")
       }
       val firstEnt = Helpers.toMapAny(listData[0]) ?: linkedMapOf()
-      if (firstEnt["${discovery.field}"] == null) {
+      if (firstEnt[${lit(discovery.field)}] == null) {
         RunnerSupport.liveMiss(LIVE_STRICT, "Live load blocked: discovery returned no usable identity")
       }
-      params["${discovery.param}"] = firstEnt["${discovery.field}"]
+      params[${lit(discovery.param)}] = firstEnt[${lit(discovery.field)}]
 `)
           for (const p of ancestorParams) {
-            Content(`      params["${p.n}"] = setup.idmap["${liveKey(p)}"]
+            Content(`      params[${lit(p.n)}] = setup.idmap[${lit(liveKey(p))}]
 `)
           }
         } else if (loadParams.length > 0) {
           for (const p of loadParams) {
-            Content(`      params["${p.n}"] = setup.idmap["${liveKey(p)}"]
+            Content(`      params[${lit(p.n)}] = setup.idmap[${lit(liveKey(p))}]
 `)
           }
         }
@@ -421,7 +425,7 @@ ${loadSkipBlock}    if (setup.live) {
           Content(`    } else {
 `)
           for (let i = 0; i < loadParams.length; i++) {
-            Content(`      params["${loadParams[i].n}"] = "direct0${i + 1}"
+            Content(`      params[${lit(loadParams[i].n)}] = "direct0${i + 1}"
 `)
           }
         }
@@ -432,7 +436,7 @@ ${loadSkipBlock}    if (setup.live) {
       if (needsQuery) {
         Content(`
     val result = client.direct(jm(
-        "path", "${loadPath}",
+        "path", ${lit(loadPath)},
         "method", "GET",
         "params", params,
         "query", query))
@@ -440,7 +444,7 @@ ${loadSkipBlock}    if (setup.live) {
       } else {
         Content(`
     val result = client.direct(jm(
-        "path", "${loadPath}",
+        "path", ${lit(loadPath)},
         "method", "GET",
         "params", linkedMapOf<String, Any?>()))
 `)
@@ -512,11 +516,11 @@ ${loadSkipBlock}    if (setup.live) {
       val calls = mutableListOf<MutableMap<String, Any?>>()
 
       val envm = linkedMapOf<String, Any?>()
-      envm["${entidEnvVar}"] = linkedMapOf<String, Any?>()
-      envm["${ENVVAR.live}"] = "FALSE"
-${authActive ? `      envm["${ENVVAR.apikey}"] = ""\n` : ''}${authSecret ? `      envm["${ENVVAR.secret}"] = ""\n` : ''}${serverEnvEntry}      val env = RunnerSupport.envOverride(envm)
+      envm[${lit(entidEnvVar)}] = linkedMapOf<String, Any?>()
+      envm[${lit(ENVVAR.live)}] = "FALSE"
+${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? `      envm[${lit(ENVVAR.secret)}] = ""\n` : ''}${serverEnvEntry}      val env = RunnerSupport.envOverride(envm)
 
-      val live = "TRUE" == env["${ENVVAR.live}"]
+      val live = "TRUE" == env[${lit(ENVVAR.live)}]
 
       val setup = DirectSetup()
       setup.calls = calls
@@ -525,11 +529,11 @@ ${authActive ? `      envm["${ENVVAR.apikey}"] = ""\n` : ''}${authSecret ? `    
         // sdk-test-control.json's test.client.options seeds the live
         // client; the generated fields below overwrite anything they name.
         val mergedOpts = RunnerSupport.liveClientOptions()
-${authActive ? `        mergedOpts["apikey"] = env["${ENVVAR.apikey}"]\n` : ''}${authSecret ? `        mergedOpts["secret"] = env["${ENVVAR.secret}"]\n` : ''}${serverLiveField}        setup.client = ${SDK}(mergedOpts)
+${authActive ? `        mergedOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        mergedOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        setup.client = ${SDK}(mergedOpts)
         setup.live = true
 
         var idmap: MutableMap<String, Any?> = linkedMapOf()
-        val entidRaw = env["${entidEnvVar}"]
+        val entidRaw = env[${lit(entidEnvVar)}]
         if (entidRaw is String && entidRaw.startsWith("{")) {
           val parsed = Helpers.toMapAny(Json.parseOrNull(entidRaw))
           if (parsed != null) {
@@ -540,7 +544,7 @@ ${authActive ? `        mergedOpts["apikey"] = env["${ENVVAR.apikey}"]\n` : ''}$
         }
 ${0 === exampleIds.length ? '' : `        // A path parameter's example stands in for an id *_ENTID does not give.
         idmap = LinkedHashMap(idmap)
-${exampleIds.map(([key, ex]) => `        if (idmap["${key}"] == null) idmap["${key}"] = ${kotlinLiteral(ex)}
+${exampleIds.map(([key, ex]) => `        if (idmap[${lit(key)}] == null) idmap[${lit(key)}] = ${kotlinLiteral(ex)}
 `).join('')}`}        setup.idmap = idmap
         return setup
       }

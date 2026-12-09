@@ -1,7 +1,10 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath, nom } from '@voxgig/apidef'
+
+const lit = (text: any): string => stringLiteral('php', String(text))
+
 
 
 function phpLit(type: any): string {
@@ -95,9 +98,9 @@ For endpoints not covered by entity methods:
 // direct() is the raw-HTTP escape hatch: it returns a result array
 // (it does not throw). Branch on $result["ok"].
 $result = $client->direct([
-    "path" => "${dx.path}",
+    "path" => ${lit(dx.path)},
     "method" => "${dx.method}",
-    "params" => ["${dx.param}" => "example"],
+    "params" => [${lit(dx.param)} => "example"],
 ]);
 
 if ($result["ok"]) {
@@ -116,9 +119,9 @@ if ($result["ok"]) {
 \`\`\`php
 // prepare() throws on error and returns the fetch definition.
 $fetchdef = $client->prepare([
-    "path" => "${dx.path}",
+    "path" => ${lit(dx.path)},
     "method" => "${dx.method}",
-    "params" => ["${dx.param}" => "example"],
+    "params" => [${lit(dx.param)} => "example"],
 ]);
 
 echo $fetchdef["url"];

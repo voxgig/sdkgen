@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute, jsKey } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, jsKey, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('ts', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,7 +12,7 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**TypeScript:**
 \`\`\`ts
 const result = await client.direct({
-  path: '${dx.path}',
+  path: ${lit(dx.path)},
   method: '${dx.method}',
   params: { ${jsKey(dx.param)}: 'example' },
 })

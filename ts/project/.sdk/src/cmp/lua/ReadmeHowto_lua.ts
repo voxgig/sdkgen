@@ -1,11 +1,13 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, luaKey, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, luaKey, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+const lit = (text: any): string => stringLiteral('lua', String(text))
 
 
 // A type-correct Lua literal for a field's canonical type.
@@ -81,7 +83,7 @@ For endpoints not covered by entity methods:
 
 \`\`\`lua
 local result, err = client:direct({
-  path = "${dx.path}",
+  path = ${lit(dx.path)},
   method = "${dx.method}",
   params = { ${luaKey(dx.param)} = "example" },
 })
@@ -97,7 +99,7 @@ end
 
 \`\`\`lua
 local fetchdef, err = client:prepare({
-  path = "${dx.path}",
+  path = ${lit(dx.path)},
   method = "${dx.method}",
   params = { ${luaKey(dx.param)} = "example" },
 })
