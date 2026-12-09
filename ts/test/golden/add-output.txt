@@ -1447,9 +1447,9 @@ tm/ocaml/test/custom_utility.ml 1fe63d9d65af
 tm/ocaml/test/file_content.ml 8c2fd9cb7b10
 tm/ocaml/test/filecontent_test.ml fa521fa66680
 tm/ocaml/test/harness.ml 394728a0b861
-tm/ocaml/test/omni_resolver.ml d4b483a5a08d
-tm/ocaml/test/omni_smoke_test.ml 3045df404dfa
-tm/ocaml/test/primary_utility_test.ml ed4147de98df
+tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
+tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
+tm/ocaml/test/primary_utility_test.ml c112842ce77b
 tm/ocaml/test/struct_corpus.ml 594f9fc91102
 tm/ocaml/test/t_construction.ml 769ea763b830
 tm/ocaml/test/t_feature.ml 1b18bac96341

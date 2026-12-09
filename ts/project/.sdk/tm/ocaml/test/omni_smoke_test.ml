@@ -145,6 +145,21 @@ let () =
   check "empty: nothing counted" (0 = r.R.pass);
   check "empty: named as skipped" (1 = List.length r.R.skipped);
 
+  (* A group declined by name withholds its cases; an empty or absent one
+   * withholds none, so a run of nothing else still executed no cases. *)
+  let r = pack () in
+  R.withhold r "basic" "declined" (R.getset r ["basic"]);
+  check "withhold: both cases withheld" (2 = r.R.withheld);
+  check "withhold: no case counted as passing" (0 = r.R.pass);
+  check "withhold: named with its reason" (["basic (declined)"] = r.R.skipped);
+
+  let r = pack () in
+  R.withhold r "empty" "declined" (R.getset r ["empty"]);
+  R.withhold r "nosuch" "declined" (R.getset r ["nosuch"]);
+  check "withhold: nothing withheld from an empty or absent group" (0 = r.R.withheld);
+  check "withhold: each named as empty or absent"
+    (["nosuch (absent from corpus)"; "empty (empty set)"] = r.R.skipped);
+
   (* Decision 2: argument mutation reaches `match.args`. *)
   let r = pack () in
   R.runset r "mutate" (R.getset r ["mutate"]) bump;

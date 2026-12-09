@@ -7786,13 +7786,11 @@ const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credenti
 const CREDNAME_SIGNING = 'a signing primary with an HTTP Basic alternative, the signer on'
 
 // The signer alone: no scheme places a key, so those steps skip their cases,
-// saying why, and still pass. Run where a generated SDK builds in seconds,
-// and not for ocaml, whose corpus runner fails a run that executes no case,
-// which a fixture whose one section skips leaves, as for a public API.
+// saying why, and still pass. Run where a generated SDK builds in seconds.
 const CREDNAME_UNKEYED = 'a signing primary with no other scheme, the signer on'
 
 const CREDNAME_UNKEYED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
-  'kotlin', 'rust', 'c', 'elixir']
+  'kotlin', 'rust', 'c', 'elixir', 'ocaml']
 
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
@@ -8530,9 +8528,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         corpus: true,
         cmd: () => ocamlMake('test-primary'),
         ran: /^PRIMARY CORPUS: PASS 1 {2}FAIL 0$/m,
-        // The runner fails a run that executes no case, and this corpus holds
-        // no case but the one a public API skips.
-        public: null,
+        public: /^SKIP prepareAuth \(this SDK's config declares no auth, so it places no credential\)$/m,
       },
       {
         name: 'the keyless construction test',
