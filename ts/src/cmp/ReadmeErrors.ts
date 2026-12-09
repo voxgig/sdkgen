@@ -17,6 +17,7 @@ import type { ExampleInput } from '../helpers/exampleCall'
 import { originName } from '../helpers/packageMeta'
 import { optionalComponent } from '../helpers/optional'
 import { hasDirect } from './ReadmeAgentSetup'
+import { fact } from '../helpers/facts'
 
 
 type EntityExample = ExampleInput & {
@@ -746,6 +747,26 @@ ${body}
 }
 
 
+// The paragraph on a 401 or 403 to a request sent without a credential. A
+// scheme that takes none from the caller gets none.
+function unauthenticated(needs: string[]): string {
+  if (0 === needs.length) {
+    return ''
+  }
+  const options = needs.join(' and ') + ' option' + (1 < needs.length ? 's' : '')
+  return `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the request carried no
+credential, the message says so and names the ${options} that
+${1 < needs.length ? 'set' : 'sets'} one:
+\`request: 401: Unauthorized: no credential was sent: set the ${options} to send one\`.
+With auth switched off, it ends
+\`no credential was sent: auth is switched off for this client\` instead. A
+request that carried a credential gets neither ending.
+
+`
+}
+
+
 const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   const { target, ctx$ } = props
   const { model } = ctx$
@@ -783,6 +804,7 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     const idF = entityIdField(ex)
     const call = primaryOpCall(helperLang(origin), eName, eLower, primaryOp, idF, ex)
     Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
+    Content(unauthenticated(fact(model.main[KIT], 'auth').needs))
   }
 
   if (!hasDirect(model, target.name)) {

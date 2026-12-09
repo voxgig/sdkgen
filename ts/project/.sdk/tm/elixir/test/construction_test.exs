@@ -45,6 +45,87 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
+  # The keyless client's request answered 401, through the steps an operation
+  # takes from its point to its response: the error says no credential was
+  # sent and names the options that set one. With auth switched off it says
+  # that, and with a credential it reads as it always has.
+  test "keyless 401" do
+    config = ProjectName.Config.shared_config()
+    options = map_or(S.getprop(config, "options"), S.jm([]))
+    schemes = S.getprop(config, "schemes")
+
+    scheme =
+      if S.islist(schemes) and S.size(schemes) > 0,
+        do: map_or(S.getelem(schemes, 0), S.jm([])),
+        else: S.jm([])
+
+    credential = listed(S.getprop(scheme, "credential")) || listed(S.getprop(config, "credential")) || []
+    needs = listed(S.getprop(scheme, "needs")) || listed(S.getprop(config, "needs")) || []
+    configured =
+      Enum.any?(["apikey", "secret"], fn name ->
+        value = S.getprop(options, name)
+        is_binary(value) and value != ""
+      end)
+
+    fetcher = fn _ctx, _url, _fetchdef ->
+      {S.jm(["status", 401, "statusText", "Unauthorized",
+             "headers", S.jm(["content-type", "application/json"]), "body", "{}",
+             "json", fn -> S.jm([]) end]), nil}
+    end
+
+    point =
+      S.jm(["parts", S.jt([]), "args", S.jm(["params", S.jt([])]), "params", S.jt([]),
+            "alias", S.jm([]), "transform", S.jm([])])
+
+    answer = fn given ->
+      client = ProjectName.new(S.jm(["base", @keyless_base, "utility", S.jm(["fetcher", fetcher])] ++ given))
+      utility = ProjectName.get_utility(client)
+      ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(client))
+
+      for step <- ["make_spec", "make_request", "make_response"] do
+        {_, err} = S.getprop(utility, step).(ctx)
+        if err != nil, do: raise(err)
+      end
+
+      result = S.getprop(ctx, "result")
+      err = S.getprop(result, "err")
+      assert "request_status" == if(is_struct(err, ProjectName.Error), do: err.code), inspect(err)
+      assert 401 == S.getprop(result, "status")
+      err.msg
+    end
+
+    bare = "request: 401: Unauthorized"
+    named = Enum.join(needs, " and ")
+
+    cond do
+      "hmac" == S.getprop(scheme, "kind") ->
+        IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
+
+      configured ->
+        IO.puts("keyless: skipped, this SDK's config sets a credential")
+
+      true ->
+        if [] == credential do
+          assert answer.([]) ==
+                   if([] == needs,
+                     do: bare,
+                     else: bare <> ": no credential was sent: set the " <> named <> " option" <>
+                       if(length(needs) > 1, do: "s", else: "") <> " to send one")
+
+          IO.puts("keyless: 401 names " <> if([] == needs, do: "no option", else: named))
+        end
+
+        if [] != needs do
+          assert bare <> ": no credential was sent: auth is switched off for this client" == answer.(["auth", nil])
+          IO.puts("keyless: 401 with auth off says so")
+        end
+
+        keyed = answer.(Enum.flat_map(if([] == needs, do: ["apikey"], else: needs), &[&1, "k1"]))
+        assert bare == keyed
+        IO.puts("keyless: 401 with a credential reads " <> keyed)
+    end
+  end
+
   defp refused(credential) do
     {:ok, sent} = Agent.start_link(fn -> [] end)
     err = assert_raise ProjectName.Error, fn -> ProjectName.new(keyless_opts(sent)) end

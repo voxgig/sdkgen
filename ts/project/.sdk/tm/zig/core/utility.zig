@@ -2923,6 +2923,23 @@ pub fn graphql_errors_util(ctx: *Context) bool {
 // the generated function is the whole of the binding change.
 pub const prepare_auth_util = @import("prepare_auth.zig").prepare_auth_util;
 
+// A 401 or 403 to a request the auth step marked as sent without a
+// credential says so, and names the options that set one. No mark, no hint.
+fn credential_hint(ctx: *Context, status: i64) []const u8 {
+    const mark = ctx.out_val("credential");
+    const needs = h.getp(mark, "needs");
+    const count: usize = if (needs == .array) needs.array.data.items.len else 0;
+    const sent = h.getp(mark, "sent");
+    if ((status != 401 and status != 403) or !(sent == .bool and !sent.bool) or count == 0) return "";
+    const off = h.getp(mark, "off");
+    if (off == .bool and off.bool) return ": no credential was sent: auth is switched off for this client";
+    var named: []const u8 = "";
+    for (needs.array.data.items, 0..) |name, i| {
+        named = if (i == 0) h.stringify(name) else fmt("{s} and {s}", .{ named, h.stringify(name) });
+    }
+    return fmt(": no credential was sent: set the {s} option{s} to send one", .{ named, if (count > 1) "s" else "" });
+}
+
 pub fn result_basic_util(ctx: *Context) ?*SdkResult {
     const response = ctx.response;
     const result = ctx.result;
@@ -2934,7 +2951,7 @@ pub fn result_basic_util(ctx: *Context) ?*SdkResult {
         res.status_text = resp.status_text;
 
         if (res.status >= 400) {
-            const msg = fmt("request: {d}: {s}", .{ res.status, res.status_text });
+            const msg = fmt("request: {d}: {s}{s}", .{ res.status, res.status_text, credential_hint(ctx, res.status) });
             if (res.err) |prev| {
                 res.err = ctx.make_error("request_status", fmt("{s}: {s}", .{ prev.msg, msg }));
             } else {

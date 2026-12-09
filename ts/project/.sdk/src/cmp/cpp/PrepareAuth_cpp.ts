@@ -124,7 +124,7 @@ SpecPtr prepareAuth(CtxPtr ctx) {
 ` + tail
   }
 
-  const helpers = (own ? ownHelper() : '') + (cookie ? cookieHelper() : '')
+  const helpers = markHelper() + (own ? ownHelper() : '') + (cookie ? cookieHelper() : '')
 
 
   const preamble = `SpecPtr prepareAuth(CtxPtr ctx) {
@@ -142,12 +142,16 @@ ${'header' !== spec.where ? '' : `
   std::string declared = as_str(Struct::getpath(options, {"auth", "name"}));
   std::transform(declared.begin(), declared.end(), declared.begin(),
     [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-  if (callCredential(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) return spec;
+  if (callCredential(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) {
+    credentialMark(ctx, options, true);
+    return spec;
+  }
 `}
   // Public APIs that need no auth omit the options.auth block entirely, and
   // \`auth: null\` is the documented way to suppress a credential outright.
   if (is_nullish(getp(options, "auth"))) {
 ${clear(spec.where, 'CRED_NAME', 4)}
+    credentialMark(ctx, options, false);
     return spec;
   }
 ${!spec.signed ? '' : `
@@ -215,6 +219,7 @@ ${clear(spec.where, 'name', 6)}
       }
     }
 
+    credentialMark(ctx, options, !skip);
     return spec;
   }
 `
@@ -229,9 +234,31 @@ ${clear(spec.where, 'name', 4)}
 ${place(spec.where)}
   }
 
+  credentialMark(ctx, options, !skip);
   return spec;
 }
 ` + tail
+}
+
+
+function markHelper(): string {
+  return `// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes.
+void credentialMark(CtxPtr ctx, const Value& options, bool sent) {
+  if (sent) {
+    ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
+    return;
+  }
+  Value needs = Struct::getpath(options, {"__derived__", "scheme", "needs"});
+  if (!needs.is_list()) needs = getp(ctx->config, "needs");
+  ctx->out.extra["credential"] = vmap({
+    {"sent", Value(false)},
+    {"off", Value(is_nullish(getp(options, "auth")))},
+    {"needs", needs.is_list() ? Value(std::make_shared<List>(*needs.as_list())) : vlist()},
+  });
+}
+
+`
 }
 
 

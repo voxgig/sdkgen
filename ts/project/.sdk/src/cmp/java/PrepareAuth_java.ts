@@ -88,6 +88,8 @@ final class PrepareAuth {
       'import java.nio.charset.StandardCharsets;',
       'import java.util.Base64;',
     ] : []),
+    'import java.util.ArrayList;',
+    'import java.util.LinkedHashMap;',
     'import java.util.List;',
     'import java.util.Map;',
   ].join('\n')
@@ -135,6 +137,7 @@ final class PrepareAuth {
         }
       }
 
+      credentialMark(ctx, options, !noApikey);
       return spec;
     }
 ` : ''
@@ -158,6 +161,25 @@ ${consts}
     Object name = Struct.getpath(options, List.of("auth", "name"));
     return name instanceof String && !"".equals(name)
         ? ${header ? '((String) name).toLowerCase(java.util.Locale.ROOT)' : '(String) name'} : CRED_NAME;
+  }
+
+  // Whether a credential went onto this request under the scheme's name, kept on
+  // the call's context for the error a 401 or 403 becomes.
+  static void credentialMark(Context ctx, Map<String, Object> options, boolean sent) {
+    if (null == ctx.out) {
+      return;
+    }
+    Map<String, Object> mark = new LinkedHashMap<>();
+    mark.put("sent", sent);
+    if (!sent) {
+      Object needs = Struct.getpath(options, List.of("__derived__", "scheme", "needs"));
+      if (!(needs instanceof List)) {
+        needs = null == ctx.config ? null : ctx.config.get("needs");
+      }
+      mark.put("off", options.get("auth") == null);
+      mark.put("needs", needs instanceof List ? new ArrayList<Object>((List<?>) needs) : new ArrayList<Object>());
+    }
+    ctx.out.put("credential", mark);
   }
 ${cookie ? COOKIE_HELPER : ''}
   static Spec prepareAuth(Context ctx) {
@@ -183,12 +205,14 @@ ${!header ? '' : `
       }
     }
     if (own) {
+      credentialMark(ctx, options, true);
       return spec;
     }
 `}
     // Public APIs that need no auth omit the options.auth block entirely.
     if (options.get("auth") == null) {
       ${clear(spec.where, 'CRED_NAME')}
+      credentialMark(ctx, options, false);
       return spec;
     }
 ${spec.signed ? `
@@ -223,6 +247,7 @@ ${basicBlock}
 ${place(spec.where, 'name')}
     }
 
+    credentialMark(ctx, options, !skip);
     return spec;
   }
 }

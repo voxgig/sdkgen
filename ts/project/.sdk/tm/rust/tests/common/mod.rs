@@ -419,6 +419,13 @@ pub fn make_ctx_from_map(
         *ctx.options.borrow_mut() = client.options_map();
     }
 
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    if let Value::Map(out) = getp(&ctxmap, "out") {
+        for (key, val) in out.borrow().iter() {
+            ctx.out_set(key, OutVal::Val(val.clone()));
+        }
+    }
+
     // Handle spec from JSON map.
     if let Value::Map(_) = getp(&ctxmap, "spec") {
         *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&getp(

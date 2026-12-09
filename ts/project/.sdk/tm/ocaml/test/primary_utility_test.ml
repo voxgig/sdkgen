@@ -95,6 +95,11 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
   (match R.getp ctxmap "reqmatch" with Noval -> () | v -> c.c_reqmatch <- v);
   (match R.getp ctxmap "data" with Noval -> () | v -> c.c_data <- v);
   (match R.getp ctxmap "match" with Noval -> () | v -> c.c_match <- v);
+  (* A context starts with no step output; a case may set some, such as the
+   * auth step's mark, which this port keeps in c_scratch. *)
+  (match R.getp ctxmap "out" with
+   | Map om -> List.iter (fun (k, v) -> scratch_set c k v) om.entries
+   | _ -> ());
   c
 
 (* The corpus speaks camelCase; this port stores rs_status_text / rt_ok. A

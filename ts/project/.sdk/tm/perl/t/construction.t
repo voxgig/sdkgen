@@ -174,4 +174,63 @@ SKIP: {
   }
 }
 
+
+# The keyless client's request answered 401, through the steps an operation
+# takes from its point to its response: the error says no credential was
+# sent and names the options that set one. With auth switched off it says
+# that, and with a credential it reads as it always has.
+SKIP: {
+  my $config = ProjectNameConfig::make_config();
+  my $options = Voxgig::Struct::ismap($config->{options}) ? $config->{options} : {};
+  my $schemes = Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [];
+  my $scheme = Voxgig::Struct::ismap($schemes->[0]) ? $schemes->[0] : {};
+  my $credential = Voxgig::Struct::islist($scheme->{credential}) ? $scheme->{credential}
+    : Voxgig::Struct::islist($config->{credential}) ? $config->{credential} : [];
+  my $needs = Voxgig::Struct::islist($scheme->{needs}) ? $scheme->{needs}
+    : Voxgig::Struct::islist($config->{needs}) ? $config->{needs} : [];
+  skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1
+    if defined $scheme->{kind} && !ref $scheme->{kind} && 'hmac' eq $scheme->{kind};
+  skip "keyless: skipped, this SDK's config sets a credential", 1
+    if grep { defined $options->{$_} && !ref $options->{$_} && '' ne $options->{$_} } qw(apikey secret);
+
+  my $fetcher = sub {
+    return ({ 'status' => 401, 'statusText' => 'Unauthorized',
+      'headers' => { 'content-type' => 'application/json' }, 'json' => sub { {} }, 'body' => '{}' }, undef);
+  };
+  my $point = { 'parts' => [], 'args' => { 'params' => [] }, 'params' => [], 'alias' => {}, 'transform' => {} };
+
+  my $answer = sub {
+    my ($given) = @_;
+    my $client = ProjectNameSDK->new(
+      { 'base' => 'https://keyless.example.test', 'utility' => { 'fetcher' => $fetcher }, %$given });
+    my $utility = $client->get_utility;
+    my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point }, $client->get_root_ctx);
+    for my $step (qw(make_spec make_request make_response)) {
+      my (undef, $err) = $utility->{$step}->($ctx);
+      die $err if defined $err;
+    }
+    my $err = $ctx->{result} ? $ctx->{result}{err} : undef;
+    is(ref $err ? $err->{code} : '', 'request_status', 'keyless 401: the error carries request_status')
+      or diag(defined $err ? "$err" : 'no error');
+    is($ctx->{result}{status}, 401, 'keyless 401: the status is 401');
+    return defined $err ? "$err" : '';
+  };
+
+  my $bare = 'request: 401: Unauthorized';
+  my $named = join(' and ', @$needs);
+  if (!@$credential) {
+    is($answer->({}), !@$needs ? $bare : $bare . ': no credential was sent: set the ' . $named
+      . ' option' . (1 < @$needs ? 's' : '') . ' to send one', 'keyless 401: the error names the options')
+      and note('keyless: 401 names ' . (!@$needs ? 'no option' : $named));
+  }
+  if (@$needs) {
+    is($answer->({ 'auth' => undef }), $bare . ': no credential was sent: auth is switched off for this client',
+      'keyless 401: the error says auth is off')
+      and note('keyless: 401 with auth off says so');
+  }
+  my $keyed = $answer->({ map { $_ => 'k1' } (@$needs ? @$needs : ('apikey')) });
+  is($keyed, $bare, 'keyless 401: the error with a credential is the bare status')
+    and note('keyless: 401 with a credential reads ' . $keyed);
+}
+
 done_testing();
