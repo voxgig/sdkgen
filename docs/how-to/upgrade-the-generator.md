@@ -847,8 +847,8 @@ step put none on the request. These keep the message they had:
 
 - a request the auth step put a credential on, from the `apikey` option or
   a header the call passed;
-- a request that carries a header the caller set in the client's `headers`
-  option under the scheme's own header name, in any spelling;
+- a request that goes out with a header the caller set in the client's
+  `headers` option under the scheme's own header name;
 - every request of a client whose `secrets` feature is active, whatever
   its provider chain resolves and whether or not it buys a token;
 - any other status;
@@ -885,11 +885,16 @@ request after that step:
 
 A credential the caller sets in the client's `headers` option under another
 header name, or as a cookie, still gets the ending. Under the scheme's own
-header name, in any spelling, the message is bare, since the auth step
-leaves no mark where the request already carries that header. A scheme that
-places the credential in the query has no header to look for, so a
-credential the caller puts in the query some other way still gets the
-ending.
+header name, the message is bare where that header goes out, since the auth
+step leaves no mark where the request already carries it. One spelling does
+not go out. The step writes the header's name in lower case, and where it
+places no credential it clears that key, as it did before 4.65.0. So a
+header the caller set under exactly that name, such as `authorization` all
+in lower case, is cleared with it: the request goes without it, and the
+message has the ending. In any other case, such as `Authorization`, the
+caller's header goes out and the message is bare. A scheme that places the
+credential in the query has no header to look for, so a credential the
+caller puts in the query some other way still gets the ending.
 
 The error code `request_status`, the status on the error, `notFound` and
 the leading `request: <status>: <statusText>` do not change, and no request
@@ -1011,7 +1016,7 @@ change these files, and no other:
 | --- | --- | --- |
 | Each SDK target | its config file | The config gains `needs`, the names of the options that set the credential: at its top where the scheme takes any, and in each scheme it lists. The auth step copies it into its mark, beside those of them the client has not set. |
 | Each SDK target | its options step | The check that lets a client whose `secrets` feature is active go without its credential becomes a function of its own, which the auth step calls too. |
-| Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active, or, where it placed none, unless the request already carries a header under the scheme's own name in any spelling. It places, removes and signs nothing it did not before. |
+| Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active, or, where it placed none, unless the request still carries a header the caller set under the scheme's own name. It places, removes and signs nothing it did not before. |
 | Each SDK target | its result step | A `401` or `403` whose mark says nothing was sent adds the ending that [Read the message of a 401 or 403 sent without a credential](#read-the-message-of-a-401-or-403-sent-without-a-credential) describes to the `request_status` message. |
 | Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says: with every option the scheme takes unset, and where it takes two, with all but the first set. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
