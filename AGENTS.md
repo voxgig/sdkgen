@@ -579,10 +579,23 @@ without one ends its `request_status` message with `: no credential was
 sent: ` and then `set the apikey option to send one`, or, where the client
 has auth switched off, `auth is switched off for this client`. The names are
 `main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
-in the generated config. No mark reads as before: a signing scheme, whose
-signature `hmac` writes later, an API with no scheme, and an older corpus.
-Each bundled target's keyless construction test pins the words, and the
-lanes read them; the shared corpus cases follow in voxgig/create-sdkgen#85.
+in the generated config. No mark reads as before. The auth step leaves none
+for a signing scheme, since `hmac` writes the signature after it, for an API
+with no scheme, and for an older corpus. It leaves none where the client's
+`secrets` feature is active, by the predicate the constructor's
+`auth_required` exemption uses, one function per target, so "active" has one
+meaning. That feature places the credential after the auth step, at the
+transport in seventeen targets, and no feature or transport wrapper writes
+the mark: an attempt the `timeout` feature abandons keeps running with the
+caller's context, on another thread in nine targets, so a mark written there
+races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
+if one does. The mark records nothing that changes the request after the
+auth step: a credential a project's own hook adds, a caller-supplied transport,
+the paging follow under a query scheme, and a cross-origin redirect.
+Each bundled target's keyless construction test pins the words, each
+secrets suite prints `secrets: 401 bare with a resolved credential: N, after
+a purchase: N, with none: N`, and the lanes read both; the shared corpus
+cases follow in voxgig/create-sdkgen#85.
 
 A change that makes an existing example, README or test need an edit to
 keep working is a breaking change, whatever it is called. It gets a section

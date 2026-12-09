@@ -121,12 +121,10 @@ on an SDK error now also match the caller's fetcher error.
 
 The server decides whether a request needs a credential, so the client
 sends every request it is asked to send and reports the server's answer.
-The auth step, which runs while the spec is built, is the one place that
-knows whether a credential went onto the request under the scheme's name,
-whether the `apikey` option, the `secrets` feature or a header the call
-passed supplied it. At its exit it marks the call's own context with what it
-did, in `ctx.out.credential`, the same per-call slot every feature's mark
-uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
+The auth step runs while the spec is built and puts the credential on the
+request under the scheme's name, from the `apikey` option or a header the
+call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
+feature's mark uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
 `ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
 the options that set one, read from the scheme's facts in the generated
 config, and `off`, true when the client has auth switched off.
@@ -141,12 +139,25 @@ request: 401: Unauthorized: no credential was sent: auth is switched off for thi
 ```
 
 The error keeps its code, its status, and its leading text. A call with no
-mark reads as before: a scheme that signs, whose signature the `hmac`
-feature writes after this step; an API with no scheme; and a spec that a
-`PreSpec` hook supplied. So does a scheme that takes no option from the
-caller, such as a cookie the API sets itself or an `oauth2` scheme. `direct()` returns a
-`401` as a status with no error, so it carries no ending. Nor does the
-failure of a binary handle's transfer, which its own step reports.
+mark reads as before. The auth step leaves none for a scheme that signs,
+since the `hmac` feature writes the signature after it; for an API with no
+scheme; and for a spec that a `PreSpec` hook supplied. It leaves none for a
+client whose `secrets` feature is active either: the feature places the
+credential after the auth step, at the transport in most targets, and a
+mark written there could be wrong, since an attempt the `timeout` feature
+abandons can keep running with the caller's context on another thread. A
+scheme that takes no option from the caller, such as a cookie the API sets
+itself or an `oauth2` scheme, reads as before too. `direct()` returns a
+`401` as a status with no error, so it carries no ending. Nor does the failure of a
+binary handle's transfer, which its own step reports.
+
+The mark is what the auth step did, and the request can change after it. A
+credential that a hook of the project's own or a transport the caller
+supplies adds later is not in it, so a `401` still says none was sent. The
+request the `paging` feature sends to follow a `next` link, under a scheme
+that places the credential in the query, carries the mark of the call's
+first request. So does a request the transport redirects to another origin,
+which may not carry the credential header.
 
 ## Beyond the pipeline: lifecycle and state hooks
 

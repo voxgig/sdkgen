@@ -1782,6 +1782,14 @@ no authentication, unless the project switches auth on. Where auth is off,
 the feature asks the chain for nothing, buys no access token, and retries no
 refusal; `sdk.secrets()` still answers arbitrary lookups.
 
+**The message of a refusal.** Where the feature is active, a `401` or `403`
+reads as the server sent it, without the ending that says no credential was
+sent. The feature places the credential after the auth step, at the
+transport in most targets, so the auth step leaves no mark of whether one
+went out, and a mark written later could be wrong, since an attempt the
+`timeout` feature abandons can keep running with the caller's context on
+another thread.
+
 **HTTP Basic.** The value the chain resolves, or the access token the
 exchange buys, is the key half of the pair, as `apikey` is. The feature
 writes the header `prepareAuth` writes for it: `Basic` and the base64 of

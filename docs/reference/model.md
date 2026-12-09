@@ -1087,8 +1087,9 @@ client is refused without in `credential`, and each scheme's in its own
 `credential`; both are empty unless the project sets the key. It lists the
 options that set the credential in `needs`, and each scheme's in its own
 `needs`, whether or not the project sets the key: a `401` or `403` to a
-request that carried no credential names them in its message. Set it in the
-project's own model:
+request that carried no credential names them in its message, except where
+the client's `secrets` feature is active. Set it in the project's own
+model:
 
 ```aontu
 # .sdk/model/project.aontu
