@@ -159,9 +159,9 @@ def test_construction_keyless():
 
 
 # The keyless client's request answered 401, through the steps an operation
-# takes from its point to its response: the error says no credential was
-# sent and names the options that set one. With auth switched off it says
-# that, and with a credential it reads as it always has.
+# takes from its point to its response: the error names the options the
+# scheme takes that the client has not set, and only those. With auth
+# switched off it says that, and with a credential it reads as it always has.
 def test_construction_keyless_401():
     config = shared_config()
     options = config.get("options") or {}
@@ -206,13 +206,18 @@ def test_construction_keyless_401():
 
     bare = "request: 401: Unauthorized"
     named = " and ".join(needs)
+
+    def unset(names):
+        return ": the " + " and ".join(names) + (" options are" if 1 < len(names) else " option is") + " not set"
+
     if 0 == len(credential):
-        assert answer({}) == (bare if 0 == len(needs) else bare +
-            ": no credential was sent: set the " + named + " option" +
-            ("s" if 1 < len(needs) else "") + " to send one")
+        assert answer({}) == (bare if 0 == len(needs) else bare + unset(needs))
         print("keyless: 401 names " + ("no option" if 0 == len(needs) else named))
+        if 1 < len(needs):
+            assert answer({name: "k1" for name in needs[1:]}) == bare + unset(needs[:1])
+            print("keyless: 401 with " + " and ".join(needs[1:]) + " set names " + needs[0])
     if 0 < len(needs):
-        assert answer({"auth": None}) == bare + ": no credential was sent: auth is switched off for this client"
+        assert answer({"auth": None}) == bare + ": auth is switched off for this client"
         print("keyless: 401 with auth off says so")
     keyed = answer({name: "k1" for name in (needs if 0 < len(needs) else ["apikey"])})
     assert keyed == bare
@@ -221,7 +226,7 @@ def test_construction_keyless_401():
         return
 
     # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal cannot say none was sent.
+    # case: where it went out, the refusal names no option.
     auth = scheme.get("auth")
     if not isinstance(auth, dict):
         auth = options.get("auth") or {}
@@ -241,6 +246,6 @@ def test_construction_keyless_401():
             read += 1
         else:
             removed += 1
-            assert 0 == len(needs) or said.startswith(bare + ": no credential was sent: "), said
+            assert 0 == len(needs) or said.startswith(bare + ": "), said
     print("keyless: 401 with the caller's own header: sent %d, bare %d%s" %
           (sent, read, ", removed %d" % removed if removed else ""))

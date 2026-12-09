@@ -232,9 +232,9 @@ public class ConstructionTest {
   }
 
   // The keyless client's request answered 401, through the steps an operation
-  // takes from its point to its response: the error says no credential was
-  // sent and names the options that set one. With auth switched off it says
-  // that, and with a credential it reads as it always has.
+  // takes from its point to its response: the error names the options the
+  // scheme takes that the client has not set, and only those. With auth
+  // switched off it says that, and with a credential it reads as it always has.
   @Test
   @SuppressWarnings("unchecked")
   public void keyless401() {
@@ -293,13 +293,23 @@ public class ConstructionTest {
 
     String bare = "request: 401: Unauthorized";
     String named = String.join(" and ", needs);
+    java.util.function.Function<List<String>, String> unset = (names) -> ": the " + String.join(" and ", names)
+        + (1 < names.size() ? " options are" : " option is") + " not set";
     if (credential.isEmpty()) {
-      assertEquals(needs.isEmpty() ? bare : bare + ": no credential was sent: set the " + named
-          + " option" + (1 < needs.size() ? "s" : "") + " to send one", answer.apply(fhMap()));
+      assertEquals(needs.isEmpty() ? bare : bare + unset.apply(needs), answer.apply(fhMap()));
       System.out.println("keyless: 401 names " + (needs.isEmpty() ? "no option" : named));
+      if (1 < needs.size()) {
+        List<String> set = needs.subList(1, needs.size());
+        Map<String, Object> only = new LinkedHashMap<>();
+        for (String name : set) {
+          only.put(name, "k1");
+        }
+        assertEquals(bare + unset.apply(needs.subList(0, 1)), answer.apply(only));
+        System.out.println("keyless: 401 with " + String.join(" and ", set) + " set names " + needs.get(0));
+      }
     }
     if (!needs.isEmpty()) {
-      assertEquals(bare + ": no credential was sent: auth is switched off for this client",
+      assertEquals(bare + ": auth is switched off for this client",
           answer.apply(fhMap("auth", null)));
       System.out.println("keyless: 401 with auth off says so");
     }
@@ -315,7 +325,7 @@ public class ConstructionTest {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal cannot say none was sent.
+    // case: where it went out, the refusal names no option.
     Map<String, Object> auth = scheme != null && Helpers.toMapAny(scheme.get("auth")) != null
         ? Helpers.toMapAny(scheme.get("auth")) : Helpers.toMapAny(options.get("auth"));
     if (auth == null) {
@@ -345,7 +355,7 @@ public class ConstructionTest {
         read++;
       } else {
         removed++;
-        assertTrue(needs.isEmpty() || said.startsWith(bare + ": no credential was sent: "), said);
+        assertTrue(needs.isEmpty() || said.startsWith(bare + ": "), said);
       }
     }
     System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read

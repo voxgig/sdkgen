@@ -323,12 +323,17 @@ local function credential_mark(ctx, options, sent)
     needs = vs.getprop(ctx.config, "needs")
   end
   local copy = {}
+  local unset = {}
   if vs.islist(needs) then
     for i, need in ipairs(needs) do
       copy[i] = need
+      local value = options[need]
+      if type(value) ~= "string" or value == "" then
+        unset[#unset + 1] = need
+      end
     end
   end
-  ctx.out.credential = { sent = false, off = options.auth == nil, needs = copy }
+  ctx.out.credential = { sent = false, off = options.auth == nil, needs = copy, unset = unset }
 end
 
 `

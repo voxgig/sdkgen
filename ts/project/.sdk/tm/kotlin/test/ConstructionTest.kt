@@ -98,9 +98,9 @@ class ConstructionTest {
   }
 
   // The keyless client's request answered 401, through the steps an operation
-  // takes from its point to its response: the error says no credential was
-  // sent and names the options that set one. With auth switched off it says
-  // that, and with a credential it reads as it always has.
+  // takes from its point to its response: the error names the options the
+  // scheme takes that the client has not set, and only those. With auth
+  // switched off it says that, and with a credential it reads as it always has.
   @Test
   fun keyless401() {
     val config = Config.makeConfig()
@@ -152,13 +152,20 @@ class ConstructionTest {
 
     val bare = "request: 401: Unauthorized"
     val named = needs.joinToString(" and ")
+    val unset = { names: List<String> ->
+      ": the " + names.joinToString(" and ") + (if (1 < names.size) " options are" else " option is") + " not set"
+    }
     if (credential.isEmpty()) {
-      assertEquals(if (needs.isEmpty()) bare else bare + ": no credential was sent: set the " + named +
-        " option" + (if (1 < needs.size) "s" else "") + " to send one", answer(mapOf()))
+      assertEquals(if (needs.isEmpty()) bare else bare + unset(needs), answer(mapOf()))
       println("keyless: 401 names " + (if (needs.isEmpty()) "no option" else named))
+      if (1 < needs.size) {
+        val set = needs.drop(1)
+        assertEquals(bare + unset(needs.take(1)), answer(set.associateWith { "k1" }))
+        println("keyless: 401 with " + set.joinToString(" and ") + " set names " + needs[0])
+      }
     }
     if (needs.isNotEmpty()) {
-      assertEquals(bare + ": no credential was sent: auth is switched off for this client",
+      assertEquals(bare + ": auth is switched off for this client",
         answer(mapOf("auth" to null)))
       println("keyless: 401 with auth off says so")
     }
@@ -170,7 +177,7 @@ class ConstructionTest {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal cannot say none was sent.
+    // case: where it went out, the refusal names no option.
     val auth = Helpers.toMapAny(scheme?.get("auth")) ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
     // The config omits the name where it is the default.
     val lower = (auth["name"] as? String ?: if (needs.isEmpty()) "" else "authorization").lowercase()
@@ -195,7 +202,7 @@ class ConstructionTest {
         read++
       } else {
         removed++
-        assertTrue(needs.isEmpty() || said.startsWith("$bare: no credential was sent: "), said)
+        assertTrue(needs.isEmpty() || said.startsWith("$bare: "), said)
       }
     }
     println("keyless: 401 with the caller's own header: sent $sent, bare $read" +

@@ -284,12 +284,21 @@ function helpers(spec: AuthSpec): string {
   defp put_mark(ctx, options, false) do
     needs = S.getpath(options, "__derived__.scheme.needs")
     needs = if S.islist(needs), do: needs, else: S.getprop(S.getprop(ctx, "config"), "needs")
+    count = if S.islist(needs), do: S.size(needs), else: 0
+    names = if count > 0, do: Enum.map(0..(count - 1), &S.getelem(needs, &1)), else: []
+
+    unset =
+      Enum.filter(names, fn need ->
+        value = S.getprop(options, need)
+        not (is_binary(value) and value != "")
+      end)
 
     mark =
       S.jm([
         "sent", false,
         "off", S.getprop(options, "auth") == nil,
-        "needs", if(S.islist(needs), do: S.clone(needs), else: S.jt([]))
+        "needs", if(S.islist(needs), do: S.clone(needs), else: S.jt([])),
+        "unset", S.jt(unset)
       ])
 
     S.setprop(S.getprop(ctx, "out"), "credential", mark)

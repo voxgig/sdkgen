@@ -277,10 +277,17 @@ void credentialMark(CtxPtr ctx, const Value& options, bool sent) {
   }
   Value needs = Struct::getpath(options, {"__derived__", "scheme", "needs"});
   if (!needs.is_list()) needs = getp(ctx->config, "needs");
+  Value listed = needs.is_list() ? Value(std::make_shared<List>(*needs.as_list())) : vlist();
+  auto unset = std::make_shared<List>();
+  for (const auto& need : *listed.as_list()) {
+    Value value = getp(options, need);
+    if (!value.is_string() || value.as_string().empty()) unset->push_back(need);
+  }
   ctx->out.extra["credential"] = vmap({
     {"sent", Value(false)},
     {"off", Value(is_nullish(getp(options, "auth")))},
-    {"needs", needs.is_list() ? Value(std::make_shared<List>(*needs.as_list())) : vlist()},
+    {"needs", listed},
+    {"unset", Value(unset)},
   });
 }
 

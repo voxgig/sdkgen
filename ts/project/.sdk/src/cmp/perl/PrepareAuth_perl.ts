@@ -234,10 +234,16 @@ my $credential_mark = sub {
   }
   my $needs = ${spec.Name}Helpers::gpath($options, '__derived__.scheme.needs');
   $needs = ${spec.Name}Helpers::gp($ctx->{config}, 'needs') unless Voxgig::Struct::islist($needs);
+  $needs = Voxgig::Struct::islist($needs) ? [@$needs] : [];
+  my @unset = grep {
+    my $value = ${spec.Name}Helpers::gp($options, $_);
+    !defined($value) || ref($value) || '' eq $value
+  } @$needs;
   $ctx->{out}{credential} = {
     sent => Voxgig::Struct::JFALSE(),
     off => Voxgig::Struct::jbool(!defined ${spec.Name}Helpers::gp($options, 'auth')),
-    needs => Voxgig::Struct::islist($needs) ? [@$needs] : [],
+    needs => $needs,
+    unset => [@unset],
   };
 };
 `

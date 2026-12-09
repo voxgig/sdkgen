@@ -838,9 +838,9 @@ fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
 }
 
 // The keyless client's request answered 401, through the steps an operation
-// takes from its point to its response: the error says no credential was
-// sent and names the options that set one. With auth switched off it says
-// that, and with a credential it reads as it always has.
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
 test "construction keyless 401" {
     const config = sdk.make_config();
     const options = h.getp(config, "options");
@@ -872,12 +872,26 @@ test "construction keyless 401" {
     rec.* = .{ .given = h.vnull() };
 
     if (ncred == 0) {
-        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: no credential was sent: set the {s} option{s} to send one", .{ bare, joined.items, if (needs.len > 1) "s" else "" });
+        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined.items, if (needs.len > 1) "options are" else "option is" });
         try testing.expectEqualStrings(want, try keylessAnswer(rec, &.{}));
         std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined.items});
+        if (needs.len > 1) {
+            // Only the options the client has not set are named.
+            var others: std.ArrayList(u8) = .empty;
+            var only: std.ArrayList(h.Pair) = .empty;
+            for (needs[1..], 0..) |name, i| {
+                if (i > 0) try others.appendSlice(h.A(), " and ");
+                try others.appendSlice(h.A(), if (name == .string) name.string else "");
+                try only.append(h.A(), .{ if (name == .string) name.string else "", h.vstr("k1") });
+            }
+            const first: []const u8 = if (needs[0] == .string) needs[0].string else "";
+            const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, first });
+            try testing.expectEqualStrings(one, try keylessAnswer(rec, only.items));
+            std.debug.print("keyless: 401 with {s} set names {s}\n", .{ others.items, first });
+        }
     }
     if (needs.len > 0) {
-        try testing.expectEqualStrings(bare ++ ": no credential was sent: auth is switched off for this client", try keylessAnswer(rec, &.{.{ "auth", h.vnull() }}));
+        try testing.expectEqualStrings(bare ++ ": auth is switched off for this client", try keylessAnswer(rec, &.{.{ "auth", h.vnull() }}));
         std.debug.print("keyless: 401 with auth off says so\n", .{});
     }
     var keyed_opts: std.ArrayList(h.Pair) = .empty;
@@ -889,7 +903,7 @@ test "construction keyless 401" {
     if (ncred > 0) return;
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal cannot say none was sent.
+    // case: where it went out, the refusal names no option.
     const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
     // The config omits the name where it is the default.
     const declared: []const u8 = h.get_str(auth, "name") orelse "";
@@ -916,7 +930,7 @@ test "construction keyless 401" {
             read += 1;
         } else {
             removed += 1;
-            try testing.expect(needs.len == 0 or std.mem.startsWith(u8, said, bare ++ ": no credential was sent: "));
+            try testing.expect(needs.len == 0 or std.mem.startsWith(u8, said, bare ++ ": "));
         }
     }
     const tail: []const u8 = if (removed > 0) try std.fmt.allocPrint(h.A(), ", removed {d}", .{removed}) else "";

@@ -283,10 +283,18 @@ static void credential_mark(Context* ctx, voxgig_value* options, bool sent) {
   voxgig_value* needs = getpath3(options, "__derived__", "scheme", "needs");
   if (!v_is_list(needs)) needs = getp(ctx->config, "needs");
   voxgig_value* auth = getp(options, "auth");
-  ctx_out_extra_set(ctx, "credential", cmap(3,
+  voxgig_value* unset = v_list();
+  for (size_t i = 0; v_is_list(needs) && i < voxgig_as_list(needs)->len; i++) {
+    voxgig_value* need = voxgig_as_list(needs)->items[i];
+    const char* name = voxgig_is_string(need) ? voxgig_as_string(need) : "";
+    const char* value = get_str(options, name);
+    if (NULL == value || 0 == value[0]) voxgig_list_push(voxgig_as_list(unset), v_str(name));
+  }
+  ctx_out_extra_set(ctx, "credential", cmap(4,
     "sent", v_bool(false),
     "off", v_bool(v_is_noval(auth) || v_is_null(auth)),
-    "needs", v_is_list(needs) ? v_clone(needs) : v_list()));
+    "needs", v_is_list(needs) ? v_clone(needs) : v_list(),
+    "unset", unset));
 }
 `
 }

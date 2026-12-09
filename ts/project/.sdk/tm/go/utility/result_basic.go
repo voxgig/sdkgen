@@ -33,7 +33,8 @@ func resultBasicUtil(ctx *core.Context) *core.Result {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
 func credentialHint(ctx *core.Context, status int) string {
 	mark, _ := ctx.Out["credential"].(map[string]any)
 	needs, _ := mark["needs"].([]any)
@@ -41,15 +42,18 @@ func credentialHint(ctx *core.Context, status int) string {
 		return ""
 	}
 	if true == mark["off"] {
-		return ": no credential was sent: auth is switched off for this client"
+		return ": auth is switched off for this client"
 	}
-	names := make([]string, 0, len(needs))
-	for _, name := range needs {
+	unset, _ := mark["unset"].([]any)
+	names := make([]string, 0, len(unset))
+	for _, name := range unset {
 		names = append(names, fmt.Sprint(name))
 	}
-	plural := ""
-	if 1 < len(needs) {
-		plural = "s"
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return ": the " + names[0] + " option is not set"
 	}
-	return ": no credential was sent: set the " + strings.Join(names, " and ") + " option" + plural + " to send one"
+	return ": the " + strings.Join(names, " and ") + " options are not set"
 }

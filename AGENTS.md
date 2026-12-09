@@ -574,10 +574,14 @@ A caller who forgets the credential learns it from the server's answer,
 made plain, not from a refusal. The auth step marks the call's own context
 with whether it put a credential on the request: `ctx.out.credential`
 (cpp's `out.extra`, c's `ctx_out_extra`), `{ sent: true }` or
-`{ sent: false, off, needs }`. A `401` or `403` to a call marked as sent
-without one ends its `request_status` message with `: no credential was
-sent: ` and then `set the apikey option to send one`, or, where the client
-has auth switched off, `auth is switched off for this client`. The names are
+`{ sent: false, off, needs, unset }`. A `401` or `403` to a call marked as
+sent without one ends its `request_status` message with
+`: the apikey option is not set` (`: the apikey and secret options are not
+set`), naming only the options in `unset`, those of `needs` the client has
+not set as a non-empty string, or, where the client has auth switched off,
+`: auth is switched off for this client`. With auth on and `unset` empty
+there is no ending. The ending states a fact about the client's options,
+not about what reached the server. The names are
 `main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
 in the generated config. No mark reads as before. The auth step leaves none
 for a signing scheme, since `hmac` writes the signature on each attempt,
@@ -595,7 +599,7 @@ if one does. The mark records nothing that changes the request after the
 auth step: a credential a project's own hook adds, a caller-supplied transport,
 the paging follow under a query scheme, and a cross-origin redirect. A
 credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still reads as none sent; under the scheme's own
+header name, or as a cookie, still gets the ending; under the scheme's own
 header name in any spelling the message is bare, since the auth step leaves no
 mark where the request already carries that header (each target's mark
 helper; a query scheme has no header to look for).

@@ -303,8 +303,13 @@ let credential_mark (ctx : ctx) (options : value) (sent : bool) : unit =
       | List r -> !r
       | _ -> (match getp ctx.c_config "needs" with List r -> !r | _ -> []) in
     let off = match getp options "auth" with Noval | Null -> true | _ -> false in
+    let unset = List.filter (fun need ->
+        match getp options (match need with Str n -> n | _ -> "") with
+        | Str s -> s = ""
+        | _ -> true) needs in
     scratch_set ctx "credential"
-      (jo [("sent", Bool false); ("off", Bool off); ("needs", List (ref needs))])
+      (jo [("sent", Bool false); ("off", Bool off); ("needs", List (ref needs));
+           ("unset", List (ref unset))])
   end
 `
 }

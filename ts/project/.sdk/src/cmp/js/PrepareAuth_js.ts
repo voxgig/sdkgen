@@ -115,9 +115,12 @@ function credentialMark(ctx, options, sent) {
   if (null == ctx.out || secretsActive(options)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx.spec?.headers, options))' : ''}) {
     return
   }
-  const needs = options.__derived__?.scheme?.needs ?? ctx.config?.needs
-  ctx.out.credential = sent ? { sent } :
-    { sent, off: null == options.auth, needs: Array.isArray(needs) ? [...needs] : [] }
+  const listed = options.__derived__?.scheme?.needs ?? ctx.config?.needs
+  const needs = Array.isArray(listed) ? [...listed] : []
+  ctx.out.credential = sent ? { sent } : {
+    sent, off: null == options.auth, needs,
+    unset: needs.filter((need) => 'string' !== typeof options[need] || '' === options[need]),
+  }
 }
 
 

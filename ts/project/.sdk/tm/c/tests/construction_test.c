@@ -233,9 +233,9 @@ static char* keyless_answer(voxgig_value* extra) {
 }
 
 // The keyless client's request answered 401, through the steps an operation
-// takes from its point to its response: the error says no credential was
-// sent and names the options that set one. With auth switched off it says
-// that, and with a credential it reads as it always has.
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
 static void keyless_401(void) {
   int fails = CT_FAILS;
   voxgig_value* config = make_config();
@@ -275,17 +275,34 @@ static void keyless_401(void) {
     if (0 == nn) {
       snprintf(want, sizeof(want), "%s", bare);
     } else {
-      snprintf(want, sizeof(want), "%s: no credential was sent: set the %s option%s to send one",
-        bare, named, 1 < nn ? "s" : "");
+      snprintf(want, sizeof(want), "%s: the %s %s not set", bare, named, 1 < nn ? "options are" : "option is");
     }
     char* got = keyless_answer(v_map());
     CHECK_STR_EQ(got, want, "keyless 401: the keyless client's error");
     free(got);
     if (fails != CT_FAILS) return;
     printf("keyless: 401 names %s\n", 0 == nn ? "no option" : named);
+    if (1 < nn) {
+      // Only the options the client has not set are named.
+      voxgig_value* only = v_map();
+      char others[512] = "";
+      for (size_t i = 1; i < nn; i++) {
+        const char* other = voxgig_is_string(nl->items[i]) ? voxgig_as_string(nl->items[i]) : "";
+        if (1 < i) strncat(others, " and ", sizeof(others) - strlen(others) - 1);
+        strncat(others, other, sizeof(others) - strlen(others) - 1);
+        setp(only, other, v_str("k1"));
+      }
+      const char* first = voxgig_is_string(nl->items[0]) ? voxgig_as_string(nl->items[0]) : "";
+      snprintf(want, sizeof(want), "%s: the %s option is not set", bare, first);
+      char* one = keyless_answer(only);
+      CHECK_STR_EQ(one, want, "keyless 401: the error names only the options not set");
+      free(one);
+      if (fails != CT_FAILS) return;
+      printf("keyless: 401 with %s set names %s\n", others, first);
+    }
   }
   if (0 < nn) {
-    snprintf(want, sizeof(want), "%s: no credential was sent: auth is switched off for this client", bare);
+    snprintf(want, sizeof(want), "%s: auth is switched off for this client", bare);
     char* got = keyless_answer(cmap(1, "auth", v_null()));
     CHECK_STR_EQ(got, want, "keyless 401: the error with auth off");
     free(got);
@@ -305,7 +322,7 @@ static void keyless_401(void) {
   if (0 < ncred || fails != CT_FAILS) return;
 
   // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal cannot say none was sent.
+  // case: where it went out, the refusal names no option.
   voxgig_value* auth = NULL != scheme && v_is_map(getp(scheme, "auth"))
     ? getp(scheme, "auth") : getp(options, "auth");
   const char* name = NULL == auth ? NULL : get_str(auth, "name");
@@ -321,7 +338,7 @@ static void keyless_401(void) {
   for (size_t i = 0; '\0' != own[i]; i++) own[i] = (char)tolower((unsigned char)own[i]);
   own[0] = (char)toupper((unsigned char)own[0]);
   char prefix[256];
-  snprintf(prefix, sizeof(prefix), "%s: no credential was sent: ", bare);
+  snprintf(prefix, sizeof(prefix), "%s: ", bare);
   int sent = 0, read = 0, removed = 0;
   for (int off = 0; off < 2; off++) {
     voxgig_value* extra = cmap(1, "headers", cmap(1, own, v_str("OWN01")));

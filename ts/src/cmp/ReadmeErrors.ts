@@ -758,15 +758,24 @@ function unauthenticated(kit: any, secrets: boolean): string {
   if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
     return ''
   }
-  const options = needs.join(' and ') + ' option' + (1 < needs.length ? 's' : '')
+  const named = needs.map((need) => '`' + need + '`').join(' and ')
+  const all = 'the ' + needs.join(' and ') + (1 < needs.length ? ' options are' : ' option is') + ' not set'
   return `An operation answered \`401\` or \`403\` fails with the code
-\`request_status\` and that status. Where the request carried no
-credential, the message says so and names the ${options} that
-${1 < needs.length ? 'set' : 'sets'} one:
-\`request: 401: Unauthorized: no credential was sent: set the ${options} to send one\`.
-With auth switched off, it ends
-\`no credential was sent: auth is switched off for this client\` instead. A
-request that carried a credential gets neither ending.${schemes.some((s) => 'hmac' === s.kind) ? `
+\`request_status\` and that status. Where the client put no credential on
+the request${1 < needs.length
+    ? `, the message ends by naming whichever of its ${named} options
+are not set. With ${2 === needs.length ? 'neither' : 'none of them'} set, it reads:`
+    : ` and its ${named} option is not set, the message ends by saying
+so:`}
+\`request: 401: Unauthorized: ${all}\`.
+With auth switched off, it ends \`auth is switched off for this client\`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the \`headers\` option under the
+scheme's own header name.${schemes.some((s) => 'hmac' === s.kind) ? `
 A request under a scheme that signs gets neither ending.` : ''}${secrets ? `
 Nor does a client whose \`secrets\` feature is active, since the feature
 places its credential after the step that decides the ending.` : ''}

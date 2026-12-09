@@ -402,8 +402,14 @@ ${!header ? '' : `    if (!sent && ctx.spec != null && ownSpelled(ctx.spec.heade
       }
       val copy = new java.util.ArrayList[Object]()
       if (needs != null) needs.toArray.foreach(one => copy.add(one))
+      val unset = new java.util.ArrayList[Object]()
+      copy.forEach(one => options.get(String.valueOf(one)) match {
+        case value: String if value.nonEmpty => ()
+        case _ => { unset.add(one); () }
+      })
       mark.put("off", java.lang.Boolean.valueOf(options.get("auth") == null))
       mark.put("needs", copy)
+      mark.put("unset", unset)
     }
     ctx.out.put("credential", mark)
   }

@@ -96,9 +96,9 @@ final class ConstructionTest: XCTestCase {
   }
 
   // The keyless client's request answered 401, through the steps an operation
-  // takes from its point to its response: the error says no credential was
-  // sent and names the options that set one. With auth switched off it says
-  // that, and with a credential it reads as it always has.
+  // takes from its point to its response: the error names the options the
+  // scheme takes that the client has not set, and only those. With auth
+  // switched off it says that, and with a credential it reads as it always has.
   func testKeyless401() throws {
     let config = SdkConfig.makeConfig()
     let options = gp(config, "options").asMap ?? VMap()
@@ -151,17 +151,22 @@ final class ConstructionTest: XCTestCase {
 
     let bare = "request: 401: Unauthorized"
     let named = needs.joined(separator: " and ")
+    let unset = { (names: [String]) -> String in
+      ": the " + names.joined(separator: " and ") + (1 < names.count ? " options are" : " option is") + " not set"
+    }
     if credential.isEmpty {
-      XCTAssertEqual(
-        try answer([]),
-        needs.isEmpty ? bare : bare + ": no credential was sent: set the " + named + " option"
-          + (1 < needs.count ? "s" : "") + " to send one")
+      XCTAssertEqual(try answer([]), needs.isEmpty ? bare : bare + unset(needs))
       print("keyless: 401 names " + (needs.isEmpty ? "no option" : named))
+      if 1 < needs.count {
+        let others = Array(needs.dropFirst())
+        XCTAssertEqual(try answer(others.map { ($0, Value.string("k1")) }), bare + unset([needs[0]]))
+        print("keyless: 401 with " + others.joined(separator: " and ") + " set names " + needs[0])
+      }
     }
     if !needs.isEmpty {
       XCTAssertEqual(
         try answer([("auth", .null)]),
-        bare + ": no credential was sent: auth is switched off for this client")
+        bare + ": auth is switched off for this client")
       print("keyless: 401 with auth off says so")
     }
     let keyed = try answer((needs.isEmpty ? ["apikey"] : needs).map { ($0, Value.string("k1")) })
@@ -172,7 +177,7 @@ final class ConstructionTest: XCTestCase {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal cannot say none was sent.
+    // case: where it went out, the refusal names no option.
     let auth = scheme.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
     // The config omits the name where it is the default.
     let lower = (gp(auth, "name").asString ?? (needs.isEmpty ? "" : "authorization")).lowercased()
@@ -197,7 +202,7 @@ final class ConstructionTest: XCTestCase {
         if bare == said { read += 1 }
       } else {
         removed += 1
-        XCTAssertTrue(needs.isEmpty || said.hasPrefix(bare + ": no credential was sent: "), said)
+        XCTAssertTrue(needs.isEmpty || said.hasPrefix(bare + ": "), said)
       }
     }
     print("keyless: 401 with the caller's own header: sent \(sent), bare \(read)"

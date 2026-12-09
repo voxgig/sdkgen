@@ -46,9 +46,9 @@ defmodule ProjectName.ConstructionTest do
   end
 
   # The keyless client's request answered 401, through the steps an operation
-  # takes from its point to its response: the error says no credential was
-  # sent and names the options that set one. With auth switched off it says
-  # that, and with a credential it reads as it always has.
+  # takes from its point to its response: the error names the options the
+  # scheme takes that the client has not set, and only those. With auth
+  # switched off it says that, and with a credential it reads as it always has.
   test "keyless 401" do
     config = ProjectName.Config.shared_config()
     options = map_or(S.getprop(config, "options"), S.jm([]))
@@ -108,6 +108,11 @@ defmodule ProjectName.ConstructionTest do
     bare = "request: 401: Unauthorized"
     named = Enum.join(needs, " and ")
 
+    unset = fn names ->
+      ": the " <> Enum.join(names, " and ") <>
+        if(length(names) > 1, do: " options are", else: " option is") <> " not set"
+    end
+
     cond do
       "hmac" == S.getprop(scheme, "kind") ->
         IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
@@ -117,17 +122,19 @@ defmodule ProjectName.ConstructionTest do
 
       true ->
         if [] == credential do
-          assert answer.([]) ==
-                   if([] == needs,
-                     do: bare,
-                     else: bare <> ": no credential was sent: set the " <> named <> " option" <>
-                       if(length(needs) > 1, do: "s", else: "") <> " to send one")
+          assert answer.([]) == if([] == needs, do: bare, else: bare <> unset.(needs))
 
           IO.puts("keyless: 401 names " <> if([] == needs, do: "no option", else: named))
+
+          if length(needs) > 1 do
+            others = tl(needs)
+            assert bare <> unset.([hd(needs)]) == answer.(Enum.flat_map(others, &[&1, "k1"]))
+            IO.puts("keyless: 401 with " <> Enum.join(others, " and ") <> " set names " <> hd(needs))
+          end
         end
 
         if [] != needs do
-          assert bare <> ": no credential was sent: auth is switched off for this client" == answer.(["auth", nil])
+          assert bare <> ": auth is switched off for this client" == answer.(["auth", nil])
           IO.puts("keyless: 401 with auth off says so")
         end
 
@@ -136,7 +143,7 @@ defmodule ProjectName.ConstructionTest do
         IO.puts("keyless: 401 with a credential reads " <> keyed)
 
         # The caller's own header under the scheme's name, its first letter upper
-        # case: where it went out, the refusal cannot say none was sent.
+        # case: where it went out, the refusal names no option.
         auth = map_or(S.getprop(scheme, "auth"), map_or(S.getprop(options, "auth"), S.jm([])))
         # The config omits the name where it is the default.
         lower =
@@ -167,7 +174,7 @@ defmodule ProjectName.ConstructionTest do
                   assert bare == said, own <> " went out, yet the refusal reads: " <> said
                   %{tally | sent: tally.sent + 1, read: tally.read + 1}
                 else
-                  assert [] == needs or String.starts_with?(said, bare <> ": no credential was sent: "), said
+                  assert [] == needs or String.starts_with?(said, bare <> ": "), said
                   %{tally | removed: tally.removed + 1}
                 end
               end)

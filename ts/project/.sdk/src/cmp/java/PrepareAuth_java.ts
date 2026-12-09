@@ -195,8 +195,17 @@ ${!header ? '' : `    if (!sent && null != ctx.spec && ownSpelled(ctx.spec.heade
       if (!(needs instanceof List)) {
         needs = null == ctx.config ? null : ctx.config.get("needs");
       }
+      List<Object> listed = needs instanceof List ? new ArrayList<Object>((List<?>) needs) : new ArrayList<Object>();
+      List<Object> unset = new ArrayList<>();
+      for (Object need : listed) {
+        Object value = options.get(String.valueOf(need));
+        if (!(value instanceof String) || ((String) value).isEmpty()) {
+          unset.add(need);
+        }
+      }
       mark.put("off", options.get("auth") == null);
-      mark.put("needs", needs instanceof List ? new ArrayList<Object>((List<?>) needs) : new ArrayList<Object>());
+      mark.put("needs", listed);
+      mark.put("unset", unset);
     }
     ctx.out.put("credential", mark);
   }

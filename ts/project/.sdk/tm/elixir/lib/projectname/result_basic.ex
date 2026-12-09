@@ -42,23 +42,29 @@ defmodule ProjectName.ResultBasic do
   end
 
   # A 401 or 403 to a request the auth step marked as sent without a
-  # credential says so, and names the options that set one. No mark, no hint.
+  # credential names the options the scheme takes that the client has not set,
+  # or says auth is switched off. No mark, no hint.
   defp credential_hint(ctx, status) do
     mark = S.getprop(S.getprop(ctx, "out"), "credential")
     needs = S.getprop(mark, "needs")
     count = if S.islist(needs), do: S.size(needs), else: 0
-    names = if count > 0, do: Enum.map(0..(count - 1), &S.getelem(needs, &1)), else: []
+    unset = S.getprop(mark, "unset")
+    left = if S.islist(unset), do: S.size(unset), else: 0
+    names = if left > 0, do: Enum.map(0..(left - 1), &S.getelem(unset, &1)), else: []
 
     cond do
-      status not in [401, 403] or S.getprop(mark, "sent") != false or names == [] ->
+      status not in [401, 403] or S.getprop(mark, "sent") != false or count == 0 ->
         ""
 
       S.getprop(mark, "off") == true ->
-        ": no credential was sent: auth is switched off for this client"
+        ": auth is switched off for this client"
+
+      names == [] ->
+        ""
 
       true ->
-        ": no credential was sent: set the " <> Enum.join(names, " and ") <> " option" <>
-          if(count > 1, do: "s", else: "") <> " to send one"
+        ": the " <> Enum.join(names, " and ") <>
+          if(left > 1, do: " options are", else: " option is") <> " not set"
     end
   end
 

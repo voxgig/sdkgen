@@ -369,10 +369,18 @@ fn credential_mark(ctx: *Context, options: Value, sent: bool) void {
     }
     var needs = h.getpath(&.{ "__derived__", "scheme", "needs" }, options);
     if (needs != .array) needs = h.getp(ctx.config, "needs");
+    const unset = h.olist();
+    if (needs == .array) {
+        for (needs.array.data.items) |need| {
+            const value: []const u8 = if (need == .string) (h.get_str(options, need.string) orelse "") else "";
+            if (value.len == 0) unset.array.append(need) catch {};
+        }
+    }
     ctx.out_set("credential", .{ .val = h.jo(&.{
         .{ "sent", h.vbool(false) },
         .{ "off", h.vbool(h.is_noval(h.getp(options, "auth"))) },
         .{ "needs", if (needs == .array) h.clone(needs) else h.olist() },
+        .{ "unset", unset },
     }) });
 }
 `

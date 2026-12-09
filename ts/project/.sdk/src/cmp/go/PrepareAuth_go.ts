@@ -125,8 +125,15 @@ ${'header' !== spec.where ? '' : `	if !sent && ownSpelled(ctx.Spec.Headers, opti
 	if !listed {
 		needs, _ = ctx.Config["needs"].([]any)
 	}
+	unset := []any{}
+	for _, need := range needs {
+		name, _ := need.(string)
+		if value, _ := options[name].(string); "" == value {
+			unset = append(unset, need)
+		}
+	}
 	ctx.Out["credential"] = map[string]any{
-		"sent": sent, "off": options["auth"] == nil, "needs": append([]any{}, needs...),
+		"sent": sent, "off": options["auth"] == nil, "needs": append([]any{}, needs...), "unset": unset,
 	}
 }
 

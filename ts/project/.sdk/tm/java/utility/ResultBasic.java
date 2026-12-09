@@ -40,20 +40,26 @@ final class ResultBasic {
   }
 
   // A 401 or 403 to a request the auth step marked as sent without a
-  // credential says so, and names the options that set one. No mark, no hint.
+  // credential names the options the scheme takes that the client has not set,
+  // or says auth is switched off. No mark, no hint.
   static String credentialHint(Context ctx, int status) {
     Object marked = null == ctx.out ? null : ctx.out.get("credential");
     Map<?, ?> mark = marked instanceof Map ? (Map<?, ?>) marked : Map.of();
     List<?> needs = mark.get("needs") instanceof List ? (List<?>) mark.get("needs") : List.of();
+    List<?> unset = mark.get("unset") instanceof List ? (List<?>) mark.get("unset") : List.of();
     if ((401 != status && 403 != status) || !Boolean.FALSE.equals(mark.get("sent")) || needs.isEmpty()) {
       return "";
     }
+    if (Boolean.TRUE.equals(mark.get("off"))) {
+      return ": auth is switched off for this client";
+    }
+    if (unset.isEmpty()) {
+      return "";
+    }
     List<String> names = new ArrayList<>();
-    for (Object name : needs) {
+    for (Object name : unset) {
       names.add(String.valueOf(name));
     }
-    return ": no credential was sent: " + (Boolean.TRUE.equals(mark.get("off"))
-        ? "auth is switched off for this client"
-        : "set the " + String.join(" and ", names) + " option" + (1 < needs.size() ? "s" : "") + " to send one");
+    return ": the " + String.join(" and ", names) + (1 < names.size() ? " options are" : " option is") + " not set";
   }
 }

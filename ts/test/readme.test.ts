@@ -251,17 +251,17 @@ describe('ReadmeErrors', () => {
     deepStrictEqual(fences(cobol), [], 'an unknown origin borrows no code')
   })
 
-  test('a 401 or 403 to a request without a credential names the options that set one', async () => {
-    const said = (out: string) => out.match(/no credential was sent: set the [a-z ]+ to send one/)?.[0]
+  test('a 401 or 403 to a request without a credential names the options not set', async () => {
+    const said = (out: string) => out.match(/Unauthorized: the [a-z ]+ not set/)?.[0]
     const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
     const basic = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' } }
     for (const lang of ['ts', 'go', 'c']) {
       strictEqual(said(await render(ReadmeErrors, lang, makeModel(key))),
-        'no credential was sent: set the apikey option to send one', lang)
+        'Unauthorized: the apikey option is not set', lang)
       strictEqual(said(await render(ReadmeErrors, lang, makeModel(basic))),
-        'no credential was sent: set the apikey and secret options to send one', lang + ': Basic')
+        'Unauthorized: the apikey and secret options are not set', lang + ': Basic')
       const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
-      ok(!none.includes('no credential was sent'), lang + ': no scheme, no option to name')
+      ok(!/not set|switched off/.test(none), lang + ': no scheme, no option to name')
     }
   })
 
@@ -288,13 +288,18 @@ describe('ReadmeErrors', () => {
       ok(line.test(chosen), lang + ': a scheme the caller may choose signs')
       const paragraph = (await render(ReadmeErrors, lang, plain)).match(/An operation answered[^]*?\n\n/)?.[0]
       strictEqual(paragraph, `An operation answered \`401\` or \`403\` fails with the code
-\`request_status\` and that status. Where the request carried no
-credential, the message says so and names the apikey option that
-sets one:
-\`request: 401: Unauthorized: no credential was sent: set the apikey option to send one\`.
-With auth switched off, it ends
-\`no credential was sent: auth is switched off for this client\` instead. A
-request that carried a credential gets neither ending.
+\`request_status\` and that status. Where the client put no credential on
+the request and its \`apikey\` option is not set, the message ends by saying
+so:
+\`request: 401: Unauthorized: the apikey option is not set\`.
+With auth switched off, it ends \`auth is switched off for this client\`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the \`headers\` option under the
+scheme's own header name.
 
 `, lang + ': no scheme signs')
     }

@@ -232,9 +232,9 @@ static void keyless() {
 }
 
 // The keyless client's request answered 401, through the steps an operation
-// takes from its point to its response: the error says no credential was
-// sent and names the options that set one. With auth switched off it says
-// that, and with a credential it reads as it always has.
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
 static void keyless_401() {
   int fails = sdktest::fails();
   Value config = makeConfig();
@@ -297,15 +297,29 @@ static void keyless_401() {
   const std::string bare = "request: 401: Unauthorized";
   std::string named;
   for (const auto& name : needs) named += (named.empty() ? "" : " and ") + name;
+  auto unset = [](const std::vector<std::string>& names) {
+    std::string joined;
+    for (const auto& name : names) joined += (joined.empty() ? "" : " and ") + name;
+    return ": the " + joined + (1 < names.size() ? " options are" : " option is") + " not set";
+  };
   if (credential.empty()) {
-    ASSERT_EQ(answer(vmap()), needs.empty() ? bare : bare + ": no credential was sent: set the " + named +
-      " option" + (1 < needs.size() ? "s" : "") + " to send one", "keyless: the keyless client's error");
+    ASSERT_EQ(answer(vmap()), needs.empty() ? bare : bare + unset(needs), "keyless: the keyless client's error");
     if (fails != sdktest::fails()) return;
     std::cout << "keyless: 401 names " << (needs.empty() ? "no option" : named) << "\n";
+    if (1 < needs.size()) {
+      std::vector<std::string> others(needs.begin() + 1, needs.end());
+      Value only = vmap();
+      for (const auto& name : others) map_put(only, name, Value("k1"));
+      ASSERT_EQ(answer(only), bare + unset({needs[0]}), "keyless: the error names only the options not set");
+      if (fails != sdktest::fails()) return;
+      std::string set;
+      for (const auto& name : others) set += (set.empty() ? "" : " and ") + name;
+      std::cout << "keyless: 401 with " << set << " set names " << needs[0] << "\n";
+    }
   }
   if (!needs.empty()) {
     ASSERT_EQ(answer(vmap({{"auth", Value(nullptr)}})),
-      bare + ": no credential was sent: auth is switched off for this client", "keyless: the error with auth off");
+      bare + ": auth is switched off for this client", "keyless: the error with auth off");
     if (fails != sdktest::fails()) return;
     std::cout << "keyless: 401 with auth off says so\n";
   }
@@ -319,7 +333,7 @@ static void keyless_401() {
   if (!credential.empty() || fails != sdktest::fails()) return;
 
   // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal cannot say none was sent.
+  // case: where it went out, the refusal names no option.
   Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth") : getp(options, "auth");
   // The config omits the name where it is the default.
   std::string name = lower(textOf(getp(auth, "name")));
@@ -346,7 +360,7 @@ static void keyless_401() {
       if (bare == said) read++;
     } else {
       removed++;
-      ASSERT_TRUE(needs.empty() || 0 == said.rfind(bare + ": no credential was sent: ", 0), said);
+      ASSERT_TRUE(needs.empty() || 0 == said.rfind(bare + ": ", 0), said);
     }
   }
   if (fails != sdktest::fails()) return;

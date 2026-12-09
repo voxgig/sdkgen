@@ -17,17 +17,19 @@ package ProjectNameUtilities;
 our %REGISTRY;
 
 # A 401 or 403 to a request the auth step marked as sent without a
-# credential says so, and names the options that set one. No mark, no hint.
+# credential names the options the scheme takes that the client has not set,
+# or says auth is switched off. No mark, no hint.
 my $credential_hint = sub {
   my ($ctx, $status) = @_;
   my $mark = ref($ctx->{out}) eq 'HASH' ? $ctx->{out}{credential} : undef;
   $mark = {} unless Voxgig::Struct::ismap($mark);
   my $needs = Voxgig::Struct::islist($mark->{needs}) ? $mark->{needs} : [];
+  my $unset = Voxgig::Struct::islist($mark->{unset}) ? $mark->{unset} : [];
   return '' if ($status != 401 && $status != 403)
     || !ProjectNameHelpers::is_false($mark->{sent}) || !@$needs;
-  return ': no credential was sent: ' . (ProjectNameHelpers::is_true($mark->{off})
-    ? 'auth is switched off for this client'
-    : 'set the ' . join(' and ', @$needs) . ' option' . (1 < @$needs ? 's' : '') . ' to send one');
+  return ': auth is switched off for this client' if ProjectNameHelpers::is_true($mark->{off});
+  return '' unless @$unset;
+  return ': the ' . join(' and ', @$unset) . (1 < @$unset ? ' options are' : ' option is') . ' not set';
 };
 
 # (ProjectNameContext $ctx) -> ProjectNameResult|undef

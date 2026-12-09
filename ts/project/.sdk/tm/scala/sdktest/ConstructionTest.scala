@@ -112,9 +112,9 @@ object SdkConstructionTestMain {
   }
 
   // The keyless client's request answered 401, through the steps an operation
-  // takes from its point to its response: the error says no credential was
-  // sent and names the options that set one. With auth switched off it says
-  // that, and with a credential it reads as it always has.
+  // takes from its point to its response: the error names the options the
+  // scheme takes that the client has not set, and only those. With auth
+  // switched off it says that, and with a credential it reads as it always has.
   private def keyless401(rep: SdkTestReport): Unit = {
     val config = Config.makeConfig()
     val options = Option(map(config.get("options"))).getOrElse(om())
@@ -182,13 +182,19 @@ object SdkConstructionTestMain {
     rep.scope("keyless.401") {
       val bare = "request: 401: Unauthorized"
       val named = needs.mkString(" and ")
+      val unset = (names: List[String]) =>
+        ": the " + names.mkString(" and ") + (if (1 < names.size) " options are" else " option is") + " not set"
       if (credential.isEmpty) {
-        said("keyless.401.names", if (needs.isEmpty) bare else bare + ": no credential was sent: set the " + named +
-          " option" + (if (1 < needs.size) "s" else "") + " to send one", answer(om()),
+        said("keyless.401.names", if (needs.isEmpty) bare else bare + unset(needs), answer(om()),
           "keyless: 401 names " + (if (needs.isEmpty) "no option" else named))
+        if (1 < needs.size) {
+          val set = needs.drop(1)
+          said("keyless.401.unset", bare + unset(needs.take(1)), answer(om(set.map(name => name -> "k1")*)),
+            "keyless: 401 with " + set.mkString(" and ") + " set names " + needs.head)
+        }
       }
       if (needs.nonEmpty) {
-        said("keyless.401.off", bare + ": no credential was sent: auth is switched off for this client",
+        said("keyless.401.off", bare + ": auth is switched off for this client",
           answer(om("auth" -> null)), "keyless: 401 with auth off says so")
       }
       val keyed = answer(om((if (needs.isEmpty) List("apikey") else needs).map(name => name -> "k1")*))
@@ -197,7 +203,7 @@ object SdkConstructionTestMain {
     if (credential.nonEmpty) return
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal cannot say none was sent.
+    // case: where it went out, the refusal names no option.
     val auth = Option(if (scheme == null) null else map(scheme.get("auth")))
       .orElse(Option(map(options.get("auth")))).getOrElse(om())
     // The config omits the name where it is the default.
@@ -226,7 +232,7 @@ object SdkConstructionTestMain {
           if (bare == got) read += 1
         } else {
           removed += 1
-          rep.check("keyless.own.removed", needs.isEmpty || got.startsWith(bare + ": no credential was sent: "), got)
+          rep.check("keyless.own.removed", needs.isEmpty || got.startsWith(bare + ": "), got)
         }
       }
       if (rep.failures.isEmpty) println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read +

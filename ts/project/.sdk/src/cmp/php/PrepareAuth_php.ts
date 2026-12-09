@@ -243,10 +243,14 @@ function credentialMark(spec: AuthSpec): string {
         if (!\\Voxgig\\Struct\\Struct::islist($needs)) {
             $needs = \\Voxgig\\Struct\\Struct::getprop($ctx->config, 'needs');
         }
+        $needs = \\Voxgig\\Struct\\Struct::islist($needs) ? iterator_to_array($needs, false) : [];
+        $unset = array_values(array_filter($needs,
+            fn ($need) => !is_string($options[$need] ?? null) || '' === $options[$need]));
         $ctx->out['credential'] = [
             'sent' => false,
             'off' => !isset($options['auth']) || $options['auth'] === null,
-            'needs' => \\Voxgig\\Struct\\Struct::islist($needs) ? iterator_to_array($needs, false) : [],
+            'needs' => $needs,
+            'unset' => $unset,
         ];
     }
 `

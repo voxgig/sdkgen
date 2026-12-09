@@ -33,16 +33,21 @@ class ProjectNameResultBasic
     }
 
     // A 401 or 403 to a request the auth step marked as sent without a
-    // credential says so, and names the options that set one. No mark, no hint.
+    // credential names the options the scheme takes that the client has not
+    // set, or says auth is switched off. No mark, no hint.
     private static function credentialHint(ProjectNameContext $ctx, int $status): string
     {
         $mark = $ctx->out['credential'] ?? null;
         $mark = is_array($mark) ? $mark : [];
         $needs = \Voxgig\Struct\Struct::islist($mark['needs'] ?? null) ? iterator_to_array($mark['needs'], false) : [];
+        $unset = \Voxgig\Struct\Struct::islist($mark['unset'] ?? null) ? iterator_to_array($mark['unset'], false) : [];
         if ((401 !== $status && 403 !== $status) || false !== ($mark['sent'] ?? null) || [] === $needs) {
             return '';
         }
-        return ': no credential was sent: ' . (true === ($mark['off'] ?? null) ? 'auth is switched off for this client' :
-            'set the ' . implode(' and ', $needs) . ' option' . (1 < count($needs) ? 's' : '') . ' to send one');
+        if (true === ($mark['off'] ?? null)) {
+            return ': auth is switched off for this client';
+        }
+        return [] === $unset ? '' :
+            ': the ' . implode(' and ', $unset) . (1 < count($unset) ? ' options are' : ' option is') . ' not set';
     }
 }

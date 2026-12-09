@@ -410,11 +410,14 @@ ${!header ? '' : `        if (!sent && OwnSpelled(ctx.Spec?.Headers, options))
         }
         var needs = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "needs")) as System.Collections.IList
             ?? ctx.Config?.GetValueOrDefault("needs") as System.Collections.IList;
+        var listed = null == needs ? new List<object?>() : needs.Cast<object?>().ToList();
         ctx.Out["credential"] = new Dictionary<string, object?>
         {
             ["sent"] = sent,
             ["off"] = !options.TryGetValue("auth", out var auth) || auth == null,
-            ["needs"] = null == needs ? new List<object?>() : needs.Cast<object?>().ToList(),
+            ["needs"] = listed,
+            ["unset"] = listed.Where(need =>
+                !(options.GetValueOrDefault(need?.ToString() ?? "") is string value && 0 < value.Length)).ToList(),
         };
     }
 `

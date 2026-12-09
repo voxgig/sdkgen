@@ -29,13 +29,18 @@ fun resultBasic(ctx: Context): KOTLINPACKAGE.core.Result {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
 private fun credentialHint(ctx: Context, status: Int): String {
   val mark = ctx.out["credential"] as? Map<*, *>
   val needs = mark?.get("needs") as? List<*> ?: emptyList<Any?>()
+  val unset = mark?.get("unset") as? List<*> ?: emptyList<Any?>()
   if ((401 != status && 403 != status) || false != mark?.get("sent") || needs.isEmpty()) {
     return ""
   }
-  return ": no credential was sent: " + (if (true == mark?.get("off")) "auth is switched off for this client"
-    else "set the " + needs.joinToString(" and ") + " option" + (if (1 < needs.size) "s" else "") + " to send one")
+  if (true == mark?.get("off")) {
+    return ": auth is switched off for this client"
+  }
+  return if (unset.isEmpty()) "" else
+    ": the " + unset.joinToString(" and ") + (if (1 < unset.size) " options are" else " option is") + " not set"
 }

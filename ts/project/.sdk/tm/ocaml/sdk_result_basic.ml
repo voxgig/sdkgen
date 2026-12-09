@@ -5,17 +5,21 @@ open Sdk_types
 open Sdk_helpers
 
 (* A 401 or 403 to a request the auth step marked as sent without a
- * credential says so, and names the options that set one. No mark, no hint. *)
+ * credential names the options the scheme takes that the client has not set,
+ * or says auth is switched off. No mark, no hint. *)
 let credential_hint (ctx : ctx) (status : int) : string =
   let mark = match scratch_get ctx "credential" with Some m -> m | None -> Noval in
   let needs = match getp mark "needs" with List r -> !r | _ -> [] in
+  let unset = match getp mark "unset" with List r -> !r | _ -> [] in
   let unsent = match getp mark "sent" with Bool false -> true | _ -> false in
   if (status <> 401 && status <> 403) || not unsent || [] = needs then ""
   else match getp mark "off" with
-    | Bool true -> ": no credential was sent: auth is switched off for this client"
+    | Bool true -> ": auth is switched off for this client"
     | _ ->
-      ": no credential was sent: set the " ^ String.concat " and " (List.map stringify needs)
-      ^ " option" ^ (if 1 < List.length needs then "s" else "") ^ " to send one"
+      (match unset with
+       | [] -> ""
+       | [ one ] -> ": the " ^ stringify one ^ " option is not set"
+       | _ -> ": the " ^ String.concat " and " (List.map stringify unset) ^ " options are not set")
 
 let result_basic_util (ctx : ctx) : unit =
   match ctx.c_response, ctx.c_result with

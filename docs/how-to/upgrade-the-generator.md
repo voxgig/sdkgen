@@ -808,25 +808,35 @@ blocks the test runs, and not the fragments it only compiles.
 
 ## Upgrade to 4.65.0
 
-4.65.0 changes what an SDK's error says of a request that carried no
-credential. A `401` or `403` that answers such a request says so in the
-message of its `request_status` error, and names the options that set one;
-the request, the error's code and its status stay as they were. A client
-whose `secrets` feature is active keeps the message it had.
+4.65.0 changes the message of the `request_status` error that a `401` or
+`403` fails with, where the auth step put no credential on the request: the
+message can end by naming the options the scheme takes that are not set on
+the client, or by saying that auth is switched off. The request, the
+error's code and its status stay as they were. A client whose `secrets`
+feature is active keeps the message it had.
 
 ### Read the message of a 401 or 403 sent without a credential
 
-When an operation's request carried no credential and the server answers
-`401` or `403`, the message of the `request_status` error it fails with
-gains an ending that says so and names the options that set one:
+When the auth step put no credential on an operation's request and the
+server answers `401` or `403`, the message of the `request_status` error it
+fails with gains an ending. It names the options the scheme takes that are
+not set on the client as a non-empty string:
 
 ```text
-request: 401: Unauthorized: no credential was sent: set the apikey option to send one
+request: 401: Unauthorized: the apikey option is not set
 ```
 
-For HTTP Basic the ending names `the apikey and secret options`. A client
-with auth switched off, `auth: null` or `auth = false` in Lua, gets
-`no credential was sent: auth is switched off for this client` instead.
+For HTTP Basic with neither option set, the ending reads
+`the apikey and secret options are not set`, and with only `secret` set,
+`the apikey option is not set`. Where every option the scheme takes is set,
+there is no ending. A client with auth switched off, `auth: null` or
+`auth = false` in Lua, gets `auth is switched off for this client` instead.
+
+The ending states a fact about the client's options. It does not say what
+reached the server: a credential the caller puts on the request another
+way, as another header, a cookie or through a transport of its own, does
+not change it, and neither does a credential a hook adds after the auth
+step.
 
 The auth step decides the ending: at its exit it marks the call's own
 context with whether it put a credential on the request. The message text
@@ -863,7 +873,7 @@ The mark records what the auth step did, and nothing that happens to the
 request after that step:
 
 - a credential that a hook of the project's own adds after the auth step:
-  a `401` still says none was sent;
+  a `401` still names the options that are not set;
 - a credential that a transport the caller supplies adds, which reads the
   same way;
 - the request the `paging` feature sends to follow a `next` link, under a
@@ -873,11 +883,12 @@ request after that step:
   the credential header: a `401` from there reads as before.
 
 A credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still reads as none sent. Under the scheme's
-own header name, in any spelling, the message is bare, since the auth step
+header name, or as a cookie, still gets the ending. Under the scheme's own
+header name, in any spelling, the message is bare, since the auth step
 leaves no mark where the request already carries that header. A scheme that
 places the credential in the query has no header to look for, so a
-credential the caller puts in the query some other way reads as none sent.
+credential the caller puts in the query some other way still gets the
+ending.
 
 The error code `request_status`, the status on the error, `notFound` and
 the leading `request: <status>: <statusText>` do not change, and no request
@@ -895,11 +906,11 @@ A regeneration with 4.65.0 changes these files, and no other:
 
 | Target | File | What changes |
 | --- | --- | --- |
-| Each SDK target | its config file | The config gains `needs`, the names of the options that set the credential: at its top where the scheme takes any, and in each scheme it lists. The auth step copies it into its mark. |
+| Each SDK target | its config file | The config gains `needs`, the names of the options that set the credential: at its top where the scheme takes any, and in each scheme it lists. The auth step copies it into its mark, beside those of them the client has not set. |
 | Each SDK target | its options step | The check that lets a client whose `secrets` feature is active go without its credential becomes a function of its own, which the auth step calls too. |
 | Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active, or, where it placed none, unless the request already carries a header under the scheme's own name in any spelling. It places, removes and signs nothing it did not before. |
 | Each SDK target | its result step | A `401` or `403` whose mark says nothing was sent adds the ending that [Read the message of a 401 or 403 sent without a credential](#read-the-message-of-a-401-or-403-sent-without-a-credential) describes to the `request_status` message. |
-| Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
+| Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says: with every option the scheme takes unset, and where it takes two, with all but the first set. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
 | Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
 | Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. |

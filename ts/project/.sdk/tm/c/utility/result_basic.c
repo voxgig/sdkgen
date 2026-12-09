@@ -15,7 +15,8 @@ static char* dup_str(const char* s) {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
 // Malloc'd; empty when there is nothing to say.
 static char* credential_hint(Context* ctx, int64_t status) {
   voxgig_value* mark = ctx_out_extra_get(ctx, "credential");
@@ -27,23 +28,28 @@ static char* credential_hint(Context* ctx, int64_t status) {
   }
   bool off = false;
   if (get_bool(mark, "off", &off) && off) {
-    return dup_str(": no credential was sent: auth is switched off for this client");
+    return dup_str(": auth is switched off for this client");
   }
-  char** names = (char**)calloc(n, sizeof(char*));
+  voxgig_value* unset = getp(mark, "unset");
+  size_t u = v_is_list(unset) ? voxgig_as_list(unset)->len : 0;
+  if (0 == u) {
+    return dup_str("");
+  }
+  char** names = (char**)calloc(u, sizeof(char*));
   size_t len = 64;
-  for (size_t i = 0; i < n; i++) {
-    names[i] = voxgig_stringify(voxgig_as_list(needs)->items[i], -1);
+  for (size_t i = 0; i < u; i++) {
+    names[i] = voxgig_stringify(voxgig_as_list(unset)->items[i], -1);
     len += strlen(names[i]) + 5;
   }
   char* hint = (char*)malloc(len);
-  strcpy(hint, ": no credential was sent: set the ");
-  for (size_t i = 0; i < n; i++) {
+  strcpy(hint, ": the ");
+  for (size_t i = 0; i < u; i++) {
     if (0 < i) strcat(hint, " and ");
     strcat(hint, names[i]);
     free(names[i]);
   }
   free(names);
-  strcat(hint, 1 < n ? " options to send one" : " option to send one");
+  strcat(hint, 1 < u ? " options are not set" : " option is not set");
   return hint;
 }
 

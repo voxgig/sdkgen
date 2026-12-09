@@ -39,20 +39,27 @@ pub fn result_basic_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
 }
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
 fn credential_hint(ctx: &Rc<Context>, status: i64) -> String {
     let mark = ctx.out_val("credential");
-    let needs: Vec<String> = match getp(&mark, "needs") {
-        Value::List(items) => items.borrow().iter().map(|v| vs::stringify(v, None, false)).collect(),
-        _ => Vec::new(),
+    let names = |key: &str| -> Vec<String> {
+        match getp(&mark, key) {
+            Value::List(items) => items.borrow().iter().map(|v| vs::stringify(v, None, false)).collect(),
+            _ => Vec::new(),
+        }
     };
+    let needs = names("needs");
+    let unset = names("unset");
     if (401 != status && 403 != status) || Value::Bool(false) != getp(&mark, "sent") || needs.is_empty() {
         return String::new();
     }
-    let said = if Value::Bool(true) == getp(&mark, "off") {
-        "auth is switched off for this client".to_string()
-    } else {
-        format!("set the {} option{} to send one", needs.join(" and "), if 1 < needs.len() { "s" } else { "" })
-    };
-    format!(": no credential was sent: {}", said)
+    if Value::Bool(true) == getp(&mark, "off") {
+        return ": auth is switched off for this client".to_string();
+    }
+    match unset.len() {
+        0 => String::new(),
+        1 => format!(": the {} option is not set", unset[0]),
+        _ => format!(": the {} options are not set", unset.join(" and ")),
+    }
 }

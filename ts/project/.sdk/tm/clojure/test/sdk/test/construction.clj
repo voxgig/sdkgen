@@ -101,22 +101,27 @@
                      (t/is-eq (core/oget result :status) 401 "status")
                      (core/err-msg err))))
         bare "request: 401: Unauthorized"
-        named (str/join " and " needs)]
+        named (str/join " and " needs)
+        unset (fn [names] (str ": the " (str/join " and " names)
+                               (if (< 1 (count names)) " options are" " option is") " not set"))]
     (when (empty? credential)
-      (t/is-eq (answer (vs/jm)) (if (empty? needs) bare
-                                    (str bare ": no credential was sent: set the " named " option"
-                                         (if (< 1 (count needs)) "s" "") " to send one"))
+      (t/is-eq (answer (vs/jm)) (if (empty? needs) bare (str bare (unset needs)))
                "the keyless client's 401")
-      (println (str "keyless: 401 names " (if (empty? needs) "no option" named))))
+      (println (str "keyless: 401 names " (if (empty? needs) "no option" named)))
+      (when (< 1 (count needs))
+        (let [others (rest needs)]
+          (t/is-eq (answer (apply vs/jm (mapcat (fn [n] [n "k1"]) others))) (str bare (unset (take 1 needs)))
+                   "a 401 names only the options not set")
+          (println (str "keyless: 401 with " (str/join " and " others) " set names " (first needs))))))
     (when (seq needs)
-      (t/is-eq (answer (vs/jm "auth" nil)) (str bare ": no credential was sent: auth is switched off for this client")
+      (t/is-eq (answer (vs/jm "auth" nil)) (str bare ": auth is switched off for this client")
                "a 401 with auth off")
       (println "keyless: 401 with auth off says so"))
     (let [keyed (answer (apply vs/jm (mapcat (fn [n] [n "k1"]) (if (seq needs) needs ["apikey"]))))]
       (t/is-eq keyed bare "a 401 with a credential")
       (println (str "keyless: 401 with a credential reads " keyed)))
     ;; The caller's own header under the scheme's name, its first letter upper
-    ;; case: where it went out, the refusal cannot say none was sent.
+    ;; case: where it went out, the refusal names no option.
     (when (empty? credential)
       ;; The config omits the name where it is the default.
       (let [lower (let [n (vs/getprop auth "name")]
@@ -134,7 +139,7 @@
                              (do (t/is-eq said bare (str own " went out, yet the refusal reads: " said))
                                  (cond-> (update tally :sent inc) (= bare said) (update :read inc)))
                              (do (t/is-true (or (empty? needs)
-                                                (str/starts-with? said (str bare ": no credential was sent: ")))
+                                                (str/starts-with? said (str bare ": ")))
                                             said)
                                  (update tally :removed inc)))))
                        {:sent 0 :read 0 :removed 0}
@@ -162,9 +167,9 @@
           :else (sends auth)))))
 
   ;; The keyless client's request answered 401, through the steps an operation
-  ;; takes from its point to its response: the error says no credential was
-  ;; sent and names the options that set one. With auth switched off it says
-  ;; that, and with a credential it reads as it always has.
+  ;; takes from its point to its response: the error names the options the
+  ;; scheme takes that the client has not set, and only those. With auth
+  ;; switched off it says that, and with a credential it reads as it always has.
   (t/run-check rec "construction-keyless-401"
     (fn []
       (let [cfg (config/make-config)

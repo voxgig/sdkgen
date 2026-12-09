@@ -99,9 +99,9 @@ describe("construction", function()
 
 
   -- The keyless client's request answered 401, through the steps an operation
-  -- takes from its point to its response: the error says no credential was
-  -- sent and names the options that set one. With auth switched off it says
-  -- that, and with a credential it reads as it always has.
+  -- takes from its point to its response: the error names the options the
+  -- scheme takes that the client has not set, and only those. With auth
+  -- switched off it says that, and with a credential it reads as it always has.
   it("keyless 401", function()
     local options = type(config.options) == "table" and config.options or {}
     local schemes = type(config.schemes) == "table" and config.schemes or {}
@@ -156,13 +156,24 @@ describe("construction", function()
 
     local bare = "request: 401: Unauthorized"
     local named = table.concat(needs, " and ")
+    local function unset(names)
+      return ": the " .. table.concat(names, " and ") .. (1 < #names and " options are" or " option is") .. " not set"
+    end
     if #credential == 0 then
-      assert.are.equal(#needs == 0 and bare or bare .. ": no credential was sent: set the " .. named ..
-        " option" .. (1 < #needs and "s" or "") .. " to send one", answer({}))
+      assert.are.equal(#needs == 0 and bare or bare .. unset(needs), answer({}))
       print("keyless: 401 names " .. (#needs == 0 and "no option" or named))
+      if 1 < #needs then
+        local set, only = {}, {}
+        for i = 2, #needs do
+          set[#set + 1] = needs[i]
+          only[needs[i]] = "k1"
+        end
+        assert.are.equal(bare .. unset({ needs[1] }), answer(only))
+        print("keyless: 401 with " .. table.concat(set, " and ") .. " set names " .. needs[1])
+      end
     end
     if #needs > 0 then
-      assert.are.equal(bare .. ": no credential was sent: auth is switched off for this client",
+      assert.are.equal(bare .. ": auth is switched off for this client",
         answer({ auth = false }))
       print("keyless: 401 with auth off says so")
     end
@@ -178,7 +189,7 @@ describe("construction", function()
     end
 
     -- The caller's own header under the scheme's name, its first letter upper
-    -- case: where it went out, the refusal cannot say none was sent.
+    -- case: where it went out, the refusal names no option.
     local auth = type(scheme.auth) == "table" and scheme.auth
       or (type(options.auth) == "table" and options.auth or {})
     -- The config omits the name where it is the default.
@@ -202,7 +213,7 @@ describe("construction", function()
         read = read + 1
       else
         removed = removed + 1
-        assert.is_true(#needs == 0 or said:find(bare .. ": no credential was sent: ", 1, true) == 1, said)
+        assert.is_true(#needs == 0 or said:find(bare .. ": ", 1, true) == 1, said)
       end
     end
     print("keyless: 401 with the caller's own header: sent " .. sent .. ", bare " .. read ..

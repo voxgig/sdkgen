@@ -299,9 +299,12 @@ ${!header ? '' : `;; A header the caller set under the scheme's name in another 
               (if sent
                 (vs/jm "sent" true)
                 (let [needs (vs/getpath options "__derived__.scheme.needs")
-                      needs (if (vs/islist needs) needs (vs/getprop (oget ctx :config) "needs"))]
+                      needs (if (vs/islist needs) needs (vs/getprop (oget ctx :config) "needs"))
+                      needs (if (vs/islist needs) (vec needs) [])
+                      unset (filterv #(let [v (vs/getprop options (str %))] (not (and (string? v) (not= "" v)))) needs)]
                   (vs/jm "sent" false "off" (nil? (vs/getprop options "auth"))
-                         "needs" (java.util.ArrayList. ^java.util.Collection (if (vs/islist needs) needs []))))))))
+                         "needs" (java.util.ArrayList. ^java.util.Collection needs)
+                         "unset" (java.util.ArrayList. ^java.util.Collection unset)))))))
 `
 }
 

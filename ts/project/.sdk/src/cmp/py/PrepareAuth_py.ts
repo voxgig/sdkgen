@@ -423,8 +423,10 @@ def _credential_mark(ctx: ${spec.Name}Context, options: dict[str, Any], sent: bo
     needs = vs.getpath(options, "__derived__.scheme.needs")
     if not isinstance(needs, list):
         needs = vs.getprop(ctx.config, "needs")
+    needs = list(needs) if isinstance(needs, list) else []
+    unset = [need for need in needs if not isinstance(options.get(need), str) or "" == options.get(need)]
     ctx.out["credential"] = {"sent": False, "off": options.get("auth") is None,
-                             "needs": list(needs) if isinstance(needs, list) else []}
+                             "needs": needs, "unset": unset}
 
 `
 }

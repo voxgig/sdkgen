@@ -38,7 +38,8 @@ function resultBasic(ctx) {
 
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
 /**
  * @param {Context} ctx
  * @param {number} status
@@ -48,11 +49,16 @@ function credentialHint(ctx, status) {
   const mark = ctx.out?.credential
   /** @type {string[]} */
   const needs = Array.isArray(mark?.needs) ? mark.needs : []
+  /** @type {string[]} */
+  const unset = Array.isArray(mark?.unset) ? mark.unset : []
   if ((401 !== status && 403 !== status) || false !== mark?.sent || 0 === needs.length) {
     return ''
   }
-  return ': no credential was sent: ' + (true === mark.off ? 'auth is switched off for this client' :
-    'set the ' + needs.join(' and ') + ' option' + (1 < needs.length ? 's' : '') + ' to send one')
+  if (true === mark.off) {
+    return ': auth is switched off for this client'
+  }
+  return 0 === unset.length ? '' :
+    ': the ' + unset.join(' and ') + (1 < unset.length ? ' options are' : ' option is') + ' not set'
 }
 
 module.exports = {

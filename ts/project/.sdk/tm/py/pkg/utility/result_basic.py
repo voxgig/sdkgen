@@ -35,15 +35,19 @@ def result_basic_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
 
 
 # A 401 or 403 to a request the auth step marked as sent without a
-# credential says so, and names the options that set one. No mark, no hint.
+# credential names the options the scheme takes that the client has not set,
+# or says auth is switched off. No mark, no hint.
 def _credential_hint(ctx: ProjectNameContext, status: int) -> str:
     out = getattr(ctx, "out", None)
     mark = out.get("credential") if isinstance(out, dict) else None
     mark = mark if isinstance(mark, dict) else {}
     needs = mark.get("needs") if isinstance(mark.get("needs"), list) else []
+    unset = mark.get("unset") if isinstance(mark.get("unset"), list) else []
     if status not in (401, 403) or mark.get("sent") is not False or 0 == len(needs):
         return ""
-    return ": no credential was sent: " + (
-        "auth is switched off for this client" if mark.get("off") is True else
-        "set the " + " and ".join(str(n) for n in needs) + " option" +
-        ("s" if 1 < len(needs) else "") + " to send one")
+    if mark.get("off") is True:
+        return ": auth is switched off for this client"
+    if 0 == len(unset):
+        return ""
+    return ": the " + " and ".join(str(n) for n in unset) + (
+        " options are" if 1 < len(unset) else " option is") + " not set"

@@ -2124,17 +2124,21 @@
                     [resp nil]))))))))
 
 ;; A 401 or 403 to a request the auth step marked as sent without a
-;; credential says so, and names the options that set one. No mark, no hint.
+;; credential names the options the scheme takes that the client has not set,
+;; or says auth is switched off. No mark, no hint.
 (defn- credential-hint [ctx status]
   (let [mark (when (some-> (ctx-out ctx) deref) (out-get ctx "credential"))
         needs (vs/getprop mark "needs")
-        needs (if (vs/islist needs) (vec needs) [])]
-    (if (or (not (and (number? status) (or (== 401 status) (== 403 status))))
-            (not= false (vs/getprop mark "sent")) (empty? needs))
-      ""
-      (str ": no credential was sent: "
-           (if (= true (vs/getprop mark "off")) "auth is switched off for this client"
-               (str "set the " (str/join " and " needs) " option" (if (< 1 (count needs)) "s" "") " to send one"))))))
+        needs (if (vs/islist needs) (vec needs) [])
+        unset (vs/getprop mark "unset")
+        unset (if (vs/islist unset) (vec unset) [])]
+    (cond
+      (or (not (and (number? status) (or (== 401 status) (== 403 status))))
+          (not= false (vs/getprop mark "sent")) (empty? needs)) ""
+      (= true (vs/getprop mark "off")) ": auth is switched off for this client"
+      (empty? unset) ""
+      :else (str ": the " (str/join " and " unset)
+                 (if (< 1 (count unset)) " options are" " option is") " not set"))))
 
 (defn u-result-basic
   "Copies the status and error of the response onto the result. ctx: the

@@ -7640,14 +7640,17 @@ const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
 
 // What the same test prints once a 401 has answered it: the options the keyless
-// client's error names, where it can be built; that auth switched off says so,
-// where the scheme takes an option; the keyed client's error, unchanged; and how
+// client's error names, and with all but the first set, that only the first is;
+// that auth switched off says so; the keyed client's error, unchanged; and how
 // often its own header under the scheme's name went out, read bare, or was
 // removed. A header scheme must count two.
 function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
   const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
+  const [first, ...rest] = model.names.split(' and ')
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
+    ...(model.required || 0 === rest.length ? [] :
+      [new RegExp('keyless: 401 with ' + rest.join(' and ') + ' set names ' + first + '\\r?$', 'm')]),
     ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
     /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
     ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +

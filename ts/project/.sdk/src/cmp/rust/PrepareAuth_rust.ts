@@ -159,15 +159,24 @@ ${'header' !== spec.where ? '' : `    if !sent {
             Value::List(items) => Value::List(items),
             _ => getp(&ctx.config.borrow(), "needs"),
         };
-        let needs = match needs {
-            Value::List(items) => ja(items.borrow().clone()),
-            _ => ja(vec![]),
+        let needs: Vec<Value> = match needs {
+            Value::List(items) => items.borrow().clone(),
+            _ => vec![],
         };
+        let unset: Vec<Value> = needs
+            .iter()
+            .filter(|need| match getp(options, &vs::stringify(need, None, false)) {
+                Value::Str(s) => s.is_empty(),
+                _ => true,
+            })
+            .cloned()
+            .collect();
         let auth = getp(options, "auth");
         jo(vec![
             ("sent", Value::Bool(false)),
             ("off", Value::Bool(auth.is_noval() || auth.is_null())),
-            ("needs", needs),
+            ("needs", ja(needs)),
+            ("unset", ja(unset)),
         ])
     };
     ctx.out_set("credential", OutVal::Val(mark));

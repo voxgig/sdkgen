@@ -396,8 +396,10 @@ ${!header ? '' : `  if (!sent && ownSpelled(ctx.spec?.headers, options)) {
   }
   val needs = Struct.getpath(options, listOf("__derived__", "scheme", "needs")) as? List<*>
     ?: ctx.config?.get("needs") as? List<*>
+  val listed = needs?.toMutableList() ?: mutableListOf<Any?>()
+  val unset = listed.filter { (options[it.toString()] as? String).isNullOrEmpty() }.toMutableList()
   ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent, "off" to (options["auth"] == null),
-    "needs" to (needs?.toMutableList() ?: mutableListOf<Any?>()))
+    "needs" to listed, "unset" to unset)
 }
 `
 }

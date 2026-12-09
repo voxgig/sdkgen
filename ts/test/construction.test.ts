@@ -462,8 +462,8 @@ describe('a generated client: the credential and the named server', () => {
     })
 
     // The server's answer is the error it always was; a request the auth step
-    // sent with no credential says so, naming the options that set one.
-    test(target + ': a 401 or 403 to an operation sent without a credential says so', async () => {
+    // sent with no credential names the options the client has not set.
+    test(target + ': a 401 or 403 to an operation sent without a credential names the options not set', async () => {
       const shapes: [string, string | null][] = 'ts' === target ? [['HTTP Basic', 'apikey and secret']] : [
         ['HTTP Basic', 'apikey and secret'], ['HTTP bearer', 'apikey'], ['an API key in a header', 'apikey'],
         ['an API key in the query', 'apikey'], ['OAuth 2', null], ['an API key in a cookie', null]]
@@ -477,10 +477,13 @@ describe('a generated client: the credential and the named server', () => {
           strictEqual(keyless.status, status, label)
           strictEqual(keyless.notFound, false, label)
           strictEqual(keyless.message, null == names ? bare :
-            bare + ': no credential was sent: set the ' + names + ' option' +
-            (names.includes(' and ') ? 's' : '') + ' to send one', label)
+            bare + ': the ' + names + (names.includes(' and ') ? ' options are' : ' option is') + ' not set', label)
+          if (null != names && names.includes(' and ')) {
+            strictEqual((await answered(SDK, { secret: 's1' }, status, text)).message,
+              bare + ': the apikey option is not set', label)
+          }
           strictEqual((await answered(SDK, { auth: null }, status, text)).message, null == names ? bare :
-            bare + ': no credential was sent: auth is switched off for this client', label)
+            bare + ': auth is switched off for this client', label)
           strictEqual((await answered(SDK, { apikey: 'k1', secret: 's1' }, status, text)).message, bare, label)
         }
         const missing = await answered(SDK, {}, 404, 'Not Found')
@@ -490,7 +493,7 @@ describe('a generated client: the credential and the named server', () => {
 
       const required = mods[target + ':required'].DemoSDK
       strictEqual((await answered(required, { auth: null }, 401, 'Unauthorized')).message,
-        'DemoSDK: list: request: 401: Unauthorized: no credential was sent: auth is switched off for this client')
+        'DemoSDK: list: request: 401: Unauthorized: auth is switched off for this client')
       strictEqual((await answered(required, { apikey: 'k1', secret: 's1' }, 401, 'Unauthorized')).message,
         'DemoSDK: list: request: 401: Unauthorized')
     })

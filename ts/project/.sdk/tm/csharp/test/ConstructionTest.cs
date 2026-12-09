@@ -132,9 +132,9 @@ public class ConstructionTest
     }
 
     // The keyless client's request answered 401, through the steps an operation
-    // takes from its point to its response: the error says no credential was
-    // sent and names the options that set one. With auth switched off it says
-    // that, and with a credential it reads as it always has.
+    // takes from its point to its response: the error names the options the
+    // scheme takes that the client has not set, and only those. With auth
+    // switched off it says that, and with a credential it reads as it always has.
     [Fact]
     public void Keyless401()
     {
@@ -221,15 +221,23 @@ public class ConstructionTest
 
         var bare = "request: 401: Unauthorized";
         var named = string.Join(" and ", needs);
+        string Unset(List<string> names) => ": the " + string.Join(" and ", names) +
+            (1 < names.Count ? " options are" : " option is") + " not set";
         if (0 == credential.Count)
         {
-            Assert.Equal(0 == needs.Count ? bare : bare + ": no credential was sent: set the " + named +
-                " option" + (1 < needs.Count ? "s" : "") + " to send one", Answer(new Dictionary<string, object?>()));
+            Assert.Equal(0 == needs.Count ? bare : bare + Unset(needs), Answer(new Dictionary<string, object?>()));
             Console.WriteLine("keyless: 401 names " + (0 == needs.Count ? "no option" : named));
+            if (1 < needs.Count)
+            {
+                var others = needs.Skip(1).ToList();
+                Assert.Equal(bare + Unset(needs.Take(1).ToList()),
+                    Answer(others.ToDictionary(name => name, name => (object?)"k1")));
+                Console.WriteLine("keyless: 401 with " + string.Join(" and ", others) + " set names " + needs[0]);
+            }
         }
         if (0 < needs.Count)
         {
-            Assert.Equal(bare + ": no credential was sent: auth is switched off for this client",
+            Assert.Equal(bare + ": auth is switched off for this client",
                 Answer(new Dictionary<string, object?> { ["auth"] = null }));
             Console.WriteLine("keyless: 401 with auth off says so");
         }
@@ -243,7 +251,7 @@ public class ConstructionTest
         }
 
         // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal cannot say none was sent.
+        // case: where it went out, the refusal names no option.
         var auth = (scheme != null && scheme.TryGetValue("auth", out var araw) &&
                 araw is Dictionary<string, object?> a ? a : null)
             ?? (options.TryGetValue("auth", out var oaraw) && oaraw is Dictionary<string, object?> oa ? oa : null)
@@ -278,7 +286,7 @@ public class ConstructionTest
             else
             {
                 removed++;
-                Assert.True(0 == needs.Count || said.StartsWith(bare + ": no credential was sent: "), said);
+                Assert.True(0 == needs.Count || said.StartsWith(bare + ": "), said);
             }
         }
         Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read

@@ -85,9 +85,9 @@ let () =
       end)
 
 (* The keyless client's request answered 401, through the steps an operation
- * takes from its point to its response: the error says no credential was
- * sent and names the options that set one. With auth switched off it says
- * that, and with a credential it reads as it always has. *)
+ * takes from its point to its response: the error names the options the
+ * scheme takes that the client has not set, and only those. With auth
+ * switched off it says that, and with a credential it reads as it always has. *)
 let () =
   test "construction.keyless 401" (fun () ->
       let config = Sdk_config.make_config () in
@@ -133,16 +133,22 @@ let () =
           | _ -> failwith "keyless: a 401 gave no error" in
         let bare = "request: 401: Unauthorized" in
         let named = String.concat " and " needs in
+        let unset names = ": the " ^ String.concat " and " names
+                          ^ (if 1 < List.length names then " options are" else " option is") ^ " not set" in
         if credential = [] then begin
           check_str "keyless: the keyless client's error" (answer [])
-            (if needs = [] then bare
-             else bare ^ ": no credential was sent: set the " ^ named ^ " option"
-                  ^ (if 1 < List.length needs then "s" else "") ^ " to send one");
-          print_endline ("keyless: 401 names " ^ (if needs = [] then "no option" else named))
+            (if needs = [] then bare else bare ^ unset needs);
+          print_endline ("keyless: 401 names " ^ (if needs = [] then "no option" else named));
+          (match needs with
+           | first :: (_ :: _ as others) ->
+             check_str "keyless: the error names only the options not set"
+               (answer (List.map (fun name -> (name, Str "k1")) others)) (bare ^ unset [ first ]);
+             print_endline ("keyless: 401 with " ^ String.concat " and " others ^ " set names " ^ first)
+           | _ -> ())
         end;
         if needs <> [] then begin
           check_str "keyless: the error with auth off" (answer [("auth", Null)])
-            (bare ^ ": no credential was sent: auth is switched off for this client");
+            (bare ^ ": auth is switched off for this client");
           print_endline "keyless: 401 with auth off says so"
         end;
         let keyed = answer (List.map (fun name -> (name, Str "k1"))
@@ -150,7 +156,7 @@ let () =
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
         (* The caller's own header under the scheme's name, its first letter
-         * upper case: where it went out, the refusal cannot say none was sent. *)
+         * upper case: where it went out, the refusal names no option. *)
         let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
         (* The config omits the name where it is the default. *)
         let lower = match String.lowercase_ascii (text (getp auth "name")) with
@@ -161,7 +167,7 @@ let () =
           print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
         else begin
           let own = String.capitalize_ascii lower in
-          let prefix = bare ^ ": no credential was sent: " in
+          let prefix = bare ^ ": " in
           let sent = ref 0 and read = ref 0 and removed = ref 0 in
           List.iter (fun off ->
               let said = answer ([("headers", jo [(own, Str "OWN01")])] @ off) in

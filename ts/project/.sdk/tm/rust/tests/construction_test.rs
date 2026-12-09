@@ -237,9 +237,9 @@ fn construction_keyless() {
 }
 
 // The keyless client's request answered 401, through the steps an operation
-// takes from its point to its response: the error says no credential was
-// sent and names the options that set one. With auth switched off it says
-// that, and with a credential it reads as it always has.
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
 #[test]
 fn construction_keyless_401() {
     let config = make_config();
@@ -309,19 +309,23 @@ fn construction_keyless_401() {
 
     let bare = "request: 401: Unauthorized";
     let joined = needs.join(" and ");
+    let unset = |names: &[String]| {
+        format!(": the {} {} not set", names.join(" and "), if 1 < names.len() { "options are" } else { "option is" })
+    };
     if credential.is_empty() {
-        let expected = if needs.is_empty() {
-            bare.to_string()
-        } else {
-            format!("{}: no credential was sent: set the {} option{} to send one",
-                bare, joined, if 1 < needs.len() { "s" } else { "" })
-        };
+        let expected = if needs.is_empty() { bare.to_string() } else { format!("{}{}", bare, unset(&needs)) };
         assert_eq!(answer(vec![]), expected);
         println!("keyless: 401 names {}", if needs.is_empty() { "no option" } else { joined.as_str() });
+        if 1 < needs.len() {
+            let others = &needs[1..];
+            assert_eq!(answer(others.iter().map(|name| (name.as_str(), Value::str("k1"))).collect()),
+                format!("{}{}", bare, unset(&needs[..1])));
+            println!("keyless: 401 with {} set names {}", others.join(" and "), needs[0]);
+        }
     }
     if !needs.is_empty() {
         assert_eq!(answer(vec![("auth", Value::Null)]),
-            format!("{}: no credential was sent: auth is switched off for this client", bare));
+            format!("{}: auth is switched off for this client", bare));
         println!("keyless: 401 with auth off says so");
     }
     let names = if needs.is_empty() { vec!["apikey".to_string()] } else { needs.clone() };
@@ -333,7 +337,7 @@ fn construction_keyless_401() {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal cannot say none was sent.
+    // case: where it went out, the refusal names no option.
     let auth = match getp(&scheme, "auth") {
         Value::Map(_) => getp(&scheme, "auth"),
         _ => getp(&options, "auth"),
@@ -362,7 +366,7 @@ fn construction_keyless_401() {
             read += 1;
         } else {
             removed += 1;
-            assert!(needs.is_empty() || said.starts_with(&format!("{}: no credential was sent: ", bare)), "{}", said);
+            assert!(needs.is_empty() || said.starts_with(&format!("{}: ", bare)), "{}", said);
         }
     }
     println!("keyless: 401 with the caller's own header: sent {}, bare {}{}", sent, read,

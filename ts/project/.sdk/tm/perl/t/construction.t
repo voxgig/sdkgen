@@ -176,9 +176,9 @@ SKIP: {
 
 
 # The keyless client's request answered 401, through the steps an operation
-# takes from its point to its response: the error says no credential was
-# sent and names the options that set one. With auth switched off it says
-# that, and with a credential it reads as it always has.
+# takes from its point to its response: the error names the options the
+# scheme takes that the client has not set, and only those. With auth
+# switched off it says that, and with a credential it reads as it always has.
 SKIP: {
   my $config = ProjectNameConfig::make_config();
   my $options = Voxgig::Struct::ismap($config->{options}) ? $config->{options} : {};
@@ -223,13 +223,22 @@ SKIP: {
 
   my $bare = 'request: 401: Unauthorized';
   my $named = join(' and ', @$needs);
+  my $unset = sub {
+    my @names = @_;
+    return ': the ' . join(' and ', @names) . (1 < @names ? ' options are' : ' option is') . ' not set';
+  };
   if (!@$credential) {
-    is($answer->({}), !@$needs ? $bare : $bare . ': no credential was sent: set the ' . $named
-      . ' option' . (1 < @$needs ? 's' : '') . ' to send one', 'keyless 401: the error names the options')
+    is($answer->({}), !@$needs ? $bare : $bare . $unset->(@$needs), 'keyless 401: the error names the options')
       and note('keyless: 401 names ' . (!@$needs ? 'no option' : $named));
+    if (1 < @$needs) {
+      my @set = @$needs[1 .. $#$needs];
+      is($answer->({ map { $_ => 'k1' } @set }), $bare . $unset->($needs->[0]),
+        'keyless 401: the error names only the options not set')
+        and note('keyless: 401 with ' . join(' and ', @set) . ' set names ' . $needs->[0]);
+    }
   }
   if (@$needs) {
-    is($answer->({ 'auth' => undef }), $bare . ': no credential was sent: auth is switched off for this client',
+    is($answer->({ 'auth' => undef }), $bare . ': auth is switched off for this client',
       'keyless 401: the error says auth is off')
       and note('keyless: 401 with auth off says so');
   }
@@ -239,7 +248,7 @@ SKIP: {
   last SKIP if @$credential;
 
   # The caller's own header under the scheme's name, its first letter upper
-  # case: where it went out, the refusal cannot say none was sent.
+  # case: where it went out, the refusal names no option.
   my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth}
     : Voxgig::Struct::ismap($options->{auth}) ? $options->{auth} : {};
   # The config omits the name where it is the default.
@@ -259,8 +268,8 @@ SKIP: {
     }
     else {
       $removed++;
-      ok(!@$needs || 0 == index($said, $bare . ': no credential was sent: '),
-        "keyless 401: $own did not go out, so the refusal says none was sent") or $passed = 0;
+      ok(!@$needs || 0 == index($said, $bare . ': '),
+        "keyless 401: $own did not go out, so the refusal has an ending") or $passed = 0;
     }
   }
   note("keyless: 401 with the caller's own header: sent $sent, bare $read"

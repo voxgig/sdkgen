@@ -1,18 +1,25 @@
 -- ProjectName SDK utility: result_basic
 
 -- A 401 or 403 to a request the auth step marked as sent without a
--- credential says so, and names the options that set one. No mark, no hint.
+-- credential names the options the scheme takes that the client has not set,
+-- or says auth is switched off. No mark, no hint.
 local function credential_hint(ctx, status)
   local mark = ctx.out ~= nil and ctx.out.credential or nil
   if type(mark) ~= "table" then
     mark = {}
   end
   local needs = type(mark.needs) == "table" and mark.needs or {}
+  local unset = type(mark.unset) == "table" and mark.unset or {}
   if (status ~= 401 and status ~= 403) or mark.sent ~= false or #needs == 0 then
     return ""
   end
-  return ": no credential was sent: " .. (true == mark.off and "auth is switched off for this client" or
-    "set the " .. table.concat(needs, " and ") .. " option" .. (1 < #needs and "s" or "") .. " to send one")
+  if true == mark.off then
+    return ": auth is switched off for this client"
+  end
+  if #unset == 0 then
+    return ""
+  end
+  return ": the " .. table.concat(unset, " and ") .. (1 < #unset and " options are" or " option is") .. " not set"
 end
 
 ---@param ctx ProjectNameContext

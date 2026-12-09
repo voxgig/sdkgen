@@ -10,7 +10,8 @@ namespace util {
 namespace {
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential says so, and names the options that set one. No mark, no hint.
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
 std::string credentialHint(CtxPtr ctx, int64_t status) {
   auto found = ctx->out.extra.find("credential");
   Value mark = ctx->out.extra.end() == found ? Value::undef() : found->second;
@@ -20,14 +21,18 @@ std::string credentialHint(CtxPtr ctx, int64_t status) {
     return "";
   }
   if (is_true(getp(mark, "off"))) {
-    return ": no credential was sent: auth is switched off for this client";
+    return ": auth is switched off for this client";
+  }
+  Value unset = getp(mark, "unset");
+  size_t left = unset.is_list() ? unset.as_list()->size() : 0;
+  if (0 == left) {
+    return "";
   }
   std::string named;
-  for (const auto& name : *needs.as_list()) {
+  for (const auto& name : *unset.as_list()) {
     named += (named.empty() ? "" : " and ") + Struct::stringify(name);
   }
-  return ": no credential was sent: set the " + named + " option" + (1 < count ? "s" : "") +
-    " to send one";
+  return ": the " + named + (1 < left ? " options are" : " option is") + " not set";
 }
 
 }  // namespace

@@ -381,10 +381,15 @@ private func credentialMark(_ ctx: Context, _ options: VMap, _ sent: Bool) {
   if case .list = needs {} else { needs = gp(ctx.config, "needs") }
   var copied: [Value] = []
   if case .list(let listed) = needs { copied = listed.items }
+  let unset = copied.filter { need in
+    guard let value = gp(options, need.asString ?? "").asString else { return true }
+    return value.isEmpty
+  }
   ctx.out["credential"] = VMap([
     ("sent", .bool(false)),
     ("off", .bool(isNil(gp(options, "auth")))),
     ("needs", .list(VList(copied))),
+    ("unset", .list(VList(unset))),
   ])
 }
 `

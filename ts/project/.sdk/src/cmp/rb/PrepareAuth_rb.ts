@@ -212,8 +212,10 @@ function mark(Name: string, header: boolean): string {
     end
     needs = ${Name}Struct.getpath(options, "__derived__.scheme.needs")
     needs = ${Name}Struct.getprop(ctx.config, "needs") unless needs.is_a?(Array)
+    needs = needs.is_a?(Array) ? needs.dup : []
+    unset = needs.reject { |need| options[need].is_a?(String) && !options[need].empty? }
     ctx.out["credential"] = { "sent" => false, "off" => options["auth"].nil?,
-                              "needs" => needs.is_a?(Array) ? needs.dup : [] }
+                              "needs" => needs, "unset" => unset }
   end
 
 `

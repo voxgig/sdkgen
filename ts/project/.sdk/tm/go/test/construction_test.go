@@ -236,9 +236,9 @@ func TestConstructionKeyless(t *testing.T) {
 }
 
 // The keyless client's request answered 401, through the steps an operation
-// takes from its point to its response: the error says no credential was
-// sent and names the options that set one. With auth switched off it says
-// that, and with a credential it reads as it always has.
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
 func TestConstructionKeyless401(t *testing.T) {
 	config := sdk.MakeConfig()
 	options, _ := config["options"].(map[string]any)
@@ -316,23 +316,35 @@ func TestConstructionKeyless401(t *testing.T) {
 		names = append(names, fmt.Sprint(name))
 	}
 	named := strings.Join(names, " and ")
+	unset := func(names []string) string {
+		if 1 < len(names) {
+			return ": the " + strings.Join(names, " and ") + " options are not set"
+		}
+		return ": the " + names[0] + " option is not set"
+	}
 	if 0 == len(credential) {
 		want, said := bare, "no option"
 		if 0 < len(needs) {
-			plural := ""
-			if 1 < len(needs) {
-				plural = "s"
-			}
-			want = bare + ": no credential was sent: set the " + named + " option" + plural + " to send one"
+			want = bare + unset(names)
 			said = named
 		}
 		if got := answer(map[string]any{}); want != got {
 			t.Fatalf("expected %q, got %q", want, got)
 		}
 		fmt.Println("keyless: 401 names " + said)
+		if 1 < len(names) {
+			only := map[string]any{}
+			for _, name := range names[1:] {
+				only[name] = "k1"
+			}
+			if want, got := bare+unset(names[:1]), answer(only); want != got {
+				t.Fatalf("expected %q, got %q", want, got)
+			}
+			fmt.Println("keyless: 401 with " + strings.Join(names[1:], " and ") + " set names " + names[0])
+		}
 	}
 	if 0 < len(needs) {
-		want := bare + ": no credential was sent: auth is switched off for this client"
+		want := bare + ": auth is switched off for this client"
 		if got := answer(map[string]any{"auth": nil}); want != got {
 			t.Fatalf("expected %q, got %q", want, got)
 		}
@@ -356,7 +368,7 @@ func TestConstructionKeyless401(t *testing.T) {
 	}
 
 	// The caller's own header under the scheme's name, its first letter upper
-	// case: where it went out, the refusal cannot say none was sent.
+	// case: where it went out, the refusal names no option.
 	auth, has := scheme["auth"].(map[string]any)
 	if !has {
 		auth, _ = options["auth"].(map[string]any)
@@ -388,7 +400,7 @@ func TestConstructionKeyless401(t *testing.T) {
 			read++
 		} else {
 			removed++
-			if 0 < len(needs) && !strings.HasPrefix(said, bare+": no credential was sent: ") {
+			if 0 < len(needs) && !strings.HasPrefix(said, bare+": ") {
 				t.Fatalf("%s did not go out, yet the refusal reads %q", own, said)
 			}
 		}

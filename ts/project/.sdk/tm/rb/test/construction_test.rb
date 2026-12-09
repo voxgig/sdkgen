@@ -142,9 +142,9 @@ class ConstructionTest < Minitest::Test
   end
 
   # The keyless client's request answered 401, through the steps an operation
-  # takes from its point to its response: the error says no credential was
-  # sent and names the options that set one. With auth switched off it says
-  # that, and with a credential it reads as it always has.
+  # takes from its point to its response: the error names the options the
+  # scheme takes that the client has not set, and only those. With auth
+  # switched off it says that, and with a credential it reads as it always has.
   def test_construction_keyless_401
     config = ProjectNameConfig.shared_config
     options = config["options"] || {}
@@ -181,13 +181,17 @@ class ConstructionTest < Minitest::Test
 
     bare = "request: 401: Unauthorized"
     named = needs.join(" and ")
+    unset = ->(names) { ": the #{names.join(" and ")} #{1 < names.length ? "options are" : "option is"} not set" }
     if credential.empty?
-      assert_equal(needs.empty? ? bare : "#{bare}: no credential was sent: set the #{named} option" \
-        "#{1 < needs.length ? "s" : ""} to send one", answer.call({}))
+      assert_equal(needs.empty? ? bare : bare + unset.call(needs), answer.call({}))
       puts "keyless: 401 names #{needs.empty? ? "no option" : named}"
+      if 1 < needs.length
+        assert_equal(bare + unset.call(needs.take(1)), answer.call(needs.drop(1).to_h { |name| [name, "k1"] }))
+        puts "keyless: 401 with #{needs.drop(1).join(" and ")} set names #{needs.first}"
+      end
     end
     unless needs.empty?
-      assert_equal "#{bare}: no credential was sent: auth is switched off for this client", answer.call({ "auth" => nil })
+      assert_equal "#{bare}: auth is switched off for this client", answer.call({ "auth" => nil })
       puts "keyless: 401 with auth off says so"
     end
     keyed = answer.call((needs.empty? ? ["apikey"] : needs).to_h { |name| [name, "k1"] })
@@ -196,7 +200,7 @@ class ConstructionTest < Minitest::Test
     return unless credential.empty?
 
     # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal cannot say none was sent.
+    # case: where it went out, the refusal names no option.
     auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : (options["auth"] || {})
     # The config omits the name where it is the default.
     lower = auth["name"].is_a?(String) ? auth["name"].downcase : (needs.empty? ? "" : "authorization")
@@ -215,7 +219,7 @@ class ConstructionTest < Minitest::Test
         read += 1
       else
         removed += 1
-        assert(needs.empty? || said.start_with?("#{bare}: no credential was sent: "), said)
+        assert(needs.empty? || said.start_with?("#{bare}: "), said)
       end
     end
     puts "keyless: 401 with the caller's own header: sent #{sent}, bare #{read}" \

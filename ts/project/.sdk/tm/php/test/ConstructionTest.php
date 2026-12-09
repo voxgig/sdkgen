@@ -189,9 +189,9 @@ class ConstructionTest extends TestCase
     }
 
     // The keyless client's request answered 401, through the steps an operation
-    // takes from its point to its response: the error says no credential was
-    // sent and names the options that set one. With auth switched off it says
-    // that, and with a credential it reads as it always has.
+    // takes from its point to its response: the error names the options the
+    // scheme takes that the client has not set, and only those. With auth
+    // switched off it says that, and with a credential it reads as it always has.
     public function test_construction_keyless_401(): void
     {
         $config = ProjectNameConfig::shared_config();
@@ -244,13 +244,19 @@ class ConstructionTest extends TestCase
 
         $bare = 'request: 401: Unauthorized';
         $named = implode(' and ', $needs);
+        $unset = fn (array $names) => ': the ' . implode(' and ', $names)
+            . (1 < count($names) ? ' options are' : ' option is') . ' not set';
         if (0 === count($credential)) {
-            $this->assertSame(0 === count($needs) ? $bare : $bare . ': no credential was sent: set the '
-                . $named . ' option' . (1 < count($needs) ? 's' : '') . ' to send one', $answer([]));
+            $this->assertSame(0 === count($needs) ? $bare : $bare . $unset($needs), $answer([]));
             fwrite(STDERR, 'keyless: 401 names ' . (0 === count($needs) ? 'no option' : $named) . "\n");
+            if (1 < count($needs)) {
+                $set = array_slice($needs, 1);
+                $this->assertSame($bare . $unset(array_slice($needs, 0, 1)), $answer(array_fill_keys($set, 'k1')));
+                fwrite(STDERR, 'keyless: 401 with ' . implode(' and ', $set) . ' set names ' . $needs[0] . "\n");
+            }
         }
         if (0 < count($needs)) {
-            $this->assertSame($bare . ': no credential was sent: auth is switched off for this client',
+            $this->assertSame($bare . ': auth is switched off for this client',
                 $answer(['auth' => null]));
             fwrite(STDERR, "keyless: 401 with auth off says so\n");
         }
@@ -262,7 +268,7 @@ class ConstructionTest extends TestCase
         }
 
         // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal cannot say none was sent.
+        // case: where it went out, the refusal names no option.
         $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth']
             : (is_array($options['auth'] ?? null) ? $options['auth'] : []);
         // The config omits the name where it is the default.
@@ -282,7 +288,7 @@ class ConstructionTest extends TestCase
                 $read++;
             } else {
                 $removed++;
-                $this->assertTrue(0 === count($needs) || str_starts_with($said, $bare . ': no credential was sent: '), $said);
+                $this->assertTrue(0 === count($needs) || str_starts_with($said, $bare . ': '), $said);
             }
         }
         fwrite(STDERR, "keyless: 401 with the caller's own header: sent " . $sent . ', bare ' . $read

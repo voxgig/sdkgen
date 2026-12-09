@@ -126,17 +126,24 @@ request under the scheme's name, from the `apikey` option or a header the
 call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
 feature's mark uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
 `ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
-the options that set one, read from the scheme's facts in the generated
-config, and `off`, true when the client has auth switched off.
+the options the scheme takes, read from the scheme's facts in the generated
+config; `unset`, those of them that are not set on the client as a non-empty
+string; and `off`, true when the client has auth switched off.
 
 When the response is a `401` or a `403` and the mark says nothing was sent,
-the `request_status` error's message gains an ending:
+the `request_status` error's message gains an ending, unless auth is on and
+`unset` is empty. With auth on, it names the options in `unset`, and with
+auth switched off it says so:
 
 ```text
-request: 401: Unauthorized: no credential was sent: set the apikey option to send one
-request: 403: Forbidden: no credential was sent: set the apikey and secret options to send one
-request: 401: Unauthorized: no credential was sent: auth is switched off for this client
+request: 401: Unauthorized: the apikey option is not set
+request: 403: Forbidden: the apikey and secret options are not set
+request: 401: Unauthorized: auth is switched off for this client
 ```
+
+The ending states a fact about the client's options, not about what reached
+the server. A credential the caller puts on the request another way, such as
+another header, a cookie or a transport of its own, does not change it.
 
 The error keeps its code, its status, and its leading text. A call with no
 mark reads as before. The auth step leaves none for an API with no scheme,
@@ -154,16 +161,16 @@ binary handle's transfer, which its own step reports.
 
 The mark is what the auth step did, and the request can change after it. A
 credential that a hook of the project's own or a transport the caller
-supplies adds later is not in it, so a `401` still says none was sent. The
-request the `paging` feature sends to follow a `next` link, under a scheme
-that places the credential in the query, carries the mark of the call's
-first request. So does a request the transport redirects to another origin,
-which may not carry the credential header.
+supplies adds later is not in it, so a `401` still names the options that
+are not set. The request the `paging` feature sends to follow a `next` link,
+under a scheme that places the credential in the query, carries the mark of
+the call's first request. So does a request the transport redirects to
+another origin, which may not carry the credential header.
 
 A credential the caller sets in the client's `headers` option under another
-header name, or as a cookie, still reads as none sent. Under the scheme's
-own header name, in any spelling, the message is bare: the auth step leaves
-no mark where the request already carries that header.
+header name, or as a cookie, still gets the ending. Under the scheme's own
+header name, in any spelling, the message is bare: the auth step leaves no
+mark where the request already carries that header.
 
 ## Beyond the pipeline: lifecycle and state hooks
 
