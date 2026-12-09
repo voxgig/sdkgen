@@ -484,6 +484,25 @@ pub fn err_from_map(m: &Value) -> Option<ProjectNameError> {
 
 // ---- auth -----------------------------------------------------------------
 
+// Whether a client of these options would sign: its scheme is one the hmac
+// feature signs with.
+pub fn signs(opts: &Value) -> bool {
+    let scope = Value::empty_map();
+    for key in ["auth", "server", "base"] {
+        let val = vs::lookup(opts, &Value::str(key));
+        if !val.is_noval() {
+            setp(&scope, key, val);
+        }
+    }
+    let name = get_str(&getp(&test_sdk(Value::Noval, scope).options_map(), "auth"), "scheme");
+    let schemes = match getp(&RUSTCRATE::make_config(), "schemes") {
+        Value::List(l) => l.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let chosen = schemes.iter().find(|s| name.is_some() && get_str(s, "name") == name);
+    chosen.map_or(false, |s| Some("hmac".to_string()) == get_str(s, "kind"))
+}
+
 // A test of where the credential goes needs a scheme that places one. Where a
 // client of these options would sign, they are pinned to the first declared
 // scheme placing a key where the primary does; None where there is none.
@@ -495,29 +514,20 @@ pub fn keyed(opts: Value) -> Option<Value> {
         Value::Map(_) => vs::clone(&opts),
         _ => Value::empty_map(),
     };
-    let scope = Value::empty_map();
-    for key in ["auth", "server", "base"] {
-        let val = vs::lookup(&given, &Value::str(key));
-        if !val.is_noval() {
-            setp(&scope, key, val);
-        }
+    if !signs(&given) {
+        return Some(given);
     }
     let config = RUSTCRATE::make_config();
     let schemes = match getp(&config, "schemes") {
         Value::List(l) => l.borrow().clone(),
         _ => Vec::new(),
     };
-    let signs = |s: &Value| Some("hmac".to_string()) == get_str(s, "kind");
+    let signing = |s: &Value| Some("hmac".to_string()) == get_str(s, "kind");
     let placement = |auth: &Value| {
         get_str(auth, "in").filter(|s| !s.is_empty()).unwrap_or_else(|| "header".to_string())
     };
-    let name = get_str(&getp(&test_sdk(Value::Noval, scope).options_map(), "auth"), "scheme");
-    let chosen = schemes.iter().find(|s| name.is_some() && get_str(s, "name") == name);
-    if !chosen.map_or(false, |s| signs(s)) {
-        return Some(given);
-    }
     let primary = placement(&getp(&getp(&config, "options"), "auth"));
-    let placing = schemes.iter().find(|s| !signs(s) && placement(&getp(s, "auth")) == primary)?;
+    let placing = schemes.iter().find(|s| !signing(s) && placement(&getp(s, "auth")) == primary)?;
     let auth = match getp(&given, "auth") {
         Value::Map(_) => getp(&given, "auth"),
         _ => Value::empty_map(),
@@ -525,6 +535,30 @@ pub fn keyed(opts: Value) -> Option<Value> {
     setp(&auth, "scheme", getp(placing, "name"));
     setp(&given, "auth", auth);
     Some(given)
+}
+
+// A client that would sign is refused while the signer is off, so where this
+// SDK carries the signer these options switch it on, as a caller would.
+pub fn signed(opts: Value) -> Value {
+    let given = match opts {
+        Value::Map(_) => vs::clone(&opts),
+        _ => Value::empty_map(),
+    };
+    if !fh_has_feature("hmac") || !signs(&given) {
+        return given;
+    }
+    let feature = match getp(&given, "feature") {
+        Value::Map(_) => getp(&given, "feature"),
+        _ => Value::empty_map(),
+    };
+    let hmac = match getp(&feature, "hmac") {
+        Value::Map(_) => getp(&feature, "hmac"),
+        _ => Value::empty_map(),
+    };
+    setp(&hmac, "active", Value::Bool(true));
+    setp(&feature, "hmac", hmac);
+    setp(&given, "feature", feature);
+    given
 }
 
 // ---- fh harness (mirrors go feature_test.go) ---------------------------------------

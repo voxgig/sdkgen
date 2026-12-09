@@ -17,6 +17,7 @@ from urllib.parse import unquote_to_bytes
 import pytest
 
 from projectname_sdk import ProjectNameSDK
+from test.runner import signed
 
 
 PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
@@ -878,10 +879,10 @@ def _handle_origins(origins, api, counts, slots):
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
-        client = ProjectNameSDK({"base": api, "apikey": ORIGIN_SECRET, "secret": ORIGIN_SECRET,
-                                 "clean": {"values": ORIGIN_SECRET},
-                                 "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
-                                             "x-want": want}})
+        client = ProjectNameSDK(signed({"base": api, "apikey": ORIGIN_SECRET, "secret": ORIGIN_SECRET,
+                                        "clean": {"values": ORIGIN_SECRET},
+                                        "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
+                                                    "x-want": want}}))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
         ent.match_set(_params(point))

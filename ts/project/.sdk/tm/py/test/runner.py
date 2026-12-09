@@ -318,18 +318,26 @@ def file_content(content, size, seed):
     return bytes(out)
 
 
+def signs(opts=None):
+    """Whether a client of these options would sign: its scheme is one the
+    hmac feature signs with."""
+    from projectname_sdk import ProjectNameSDK
+
+    opts = {} if opts is None else opts
+    scope = {k: opts[k] for k in ("auth", "server", "base") if k in opts}
+    options = ProjectNameSDK.test(None, scope).options_map()
+    return "hmac" == ((options.get("__derived__") or {}).get("scheme") or {}).get("kind")
+
+
 def keyed(opts=None):
     """A test of where the credential goes needs a scheme that places one.
     Where a client of these options would sign, they are pinned to the first
     declared scheme placing a key where the primary does; None where there is
     none."""
-    from projectname_sdk import ProjectNameSDK
     from projectname_sdk.config import shared_config
 
     opts = {} if opts is None else opts
-    scope = {k: opts[k] for k in ("auth", "server", "base") if k in opts}
-    options = ProjectNameSDK.test(None, scope).options_map()
-    if "hmac" != ((options.get("__derived__") or {}).get("scheme") or {}).get("kind"):
+    if not signs(opts):
         return opts
 
     def where(auth):
@@ -347,3 +355,17 @@ def keyed(opts=None):
 
 UNKEYED = ("a client of these options signs, and this SDK declares no scheme "
            "placing a credential where its primary does")
+
+
+def signed(opts=None):
+    """A client that would sign is refused while the signer is off, so where
+    this SDK carries the signer these options switch it on, as a caller
+    would."""
+    from projectname_sdk.config import shared_config
+
+    opts = {} if opts is None else opts
+    if "hmac" not in (shared_config().get("feature") or {}) or not signs(opts):
+        return opts
+    feature = dict(opts.get("feature") or {})
+    feature["hmac"] = {**(feature.get("hmac") or {}), "active": True}
+    return {**opts, "feature": feature}

@@ -873,8 +873,8 @@ sub drain {
   };
   my $opts_with = sub {
     my (%extra) = @_;
-    return { base => $api->{base}, apikey => $SECRET, secret => $SECRET,
-      clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET" }, %extra };
+    return ProjectNameTestRunner::signed({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
+      clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET" }, %extra });
   };
   my $client_with = sub { ProjectNameSDK->new($opts_with->(@_)) };
   # A signer that hashes the body cannot read a stream, so a stream goes out on
@@ -922,8 +922,9 @@ sub drain {
       : 'an upload never follows to another origin') => sub {
       $clear->();
       my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
-      my $client = ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
-        clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET", 'x-want' => $want } });
+      my $client = ProjectNameSDK->new(ProjectNameTestRunner::signed({ base => $api->{base}, apikey => $SECRET,
+        secret => $SECRET, clean => { values => $SECRET },
+        headers => { authorization => "Bearer $SECRET", 'x-want' => $want } }));
       my $ent = $client->$accessor();
       $ent->data_set(params($point));
       $ent->match_set(params($point));

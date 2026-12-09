@@ -112,6 +112,22 @@ defmodule ProjectName.Omni do
 
   # --- a client that places a key ------------------------------------------
   #
+  # Whether a client of these options would sign: its scheme is one the hmac
+  # feature signs with.
+
+  def signs?(opts \\ nil) do
+    scope = S.jm([])
+
+    Enum.each(["auth", "server", "base"], fn key ->
+      if S.ismap(opts) and key in S.keysof(opts), do: S.setprop(scope, key, S.getprop(opts, key))
+    end)
+
+    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+    name = S.getpath(ProjectName.options_map(ProjectName.test(nil, scope)), "auth.scheme")
+    "hmac" == S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind")
+  end
+
   # A test of where the credential goes needs a scheme that places one. Where
   # a client of these options would sign, they are pinned to the first
   # declared scheme placing a key where the primary does; nil where there is
@@ -124,20 +140,13 @@ defmodule ProjectName.Omni do
 
   def keyed(opts \\ nil) do
     given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
-    scope = S.jm([])
 
-    Enum.each(["auth", "server", "base"], fn key ->
-      if key in S.keysof(given), do: S.setprop(scope, key, S.getprop(given, key))
-    end)
-
-    config = ProjectName.Config.shared_config()
-    found = S.getprop(config, "schemes")
-    schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-    name = S.getpath(ProjectName.options_map(ProjectName.test(nil, scope)), "auth.scheme")
-
-    if "hmac" != S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind") do
+    if not signs?(given) do
       given
     else
+      config = ProjectName.Config.shared_config()
+      found = S.getprop(config, "schemes")
+      schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
       primary = placement(S.getpath(config, "options.auth"))
 
       case Enum.find(schemes, &("hmac" != S.getprop(&1, "kind") and primary == placement(S.getprop(&1, "auth")))) do
@@ -154,6 +163,23 @@ defmodule ProjectName.Omni do
   end
 
   defp placement(auth), do: S.getprop(auth, "in") || "header"
+
+  # A client that would sign is refused while the signer is off, so where
+  # this SDK carries the signer these options switch it on, as a caller would.
+  def signed(opts \\ nil) do
+    given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
+
+    if nil == S.getpath(ProjectName.Config.shared_config(), "feature.hmac") or not signs?(given) do
+      given
+    else
+      feature = if S.ismap(S.getprop(given, "feature")), do: S.getprop(given, "feature"), else: S.jm([])
+      hmac = if S.ismap(S.getprop(feature, "hmac")), do: S.getprop(feature, "hmac"), else: S.jm([])
+      S.setprop(hmac, "active", true)
+      S.setprop(feature, "hmac", hmac)
+      S.setprop(given, "feature", feature)
+      given
+    end
+  end
 
   # --- decision 1: omni's model -> the SDK's -------------------------------
 

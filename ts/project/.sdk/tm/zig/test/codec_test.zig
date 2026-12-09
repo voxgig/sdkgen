@@ -7,6 +7,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const ents = @import("codec_entities.zig");
+const fh = @import("fh.zig");
 
 const h = sdk.h;
 const Value = sdk.Value;
@@ -842,7 +843,7 @@ fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows:
         .{ "clean", h.jo(&.{.{ "values", h.vstr(ORIGIN_SECRET) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },
     });
-    const cl = switch (sdk.SDK.new(opts)) {
+    const cl = switch (sdk.SDK.new(fh.signed(opts))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
