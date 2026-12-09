@@ -3,8 +3,9 @@
 Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
 and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
 2026-12-08 by R28, which makes #579's credential refusal opt-in, and
-2026-12-09 by R29 to R38, the rulings on the design note of D33). The
-packages are built in the order of section 11, starting with P1. Checked
+2026-12-09 by R29 to R38, the rulings on the design note of D33, and by
+the points P1 settled as it was built). The packages are built in the
+order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
 the PayConex review's second release and changes the options, and beside the
@@ -27,7 +28,8 @@ approves the plan, R25 to R27 settle the binary feature's names, R28
 makes the refusal of a client without its credential opt-in per project,
 and R29 to R38 answer the questions of the design note of D33. Sections
 6 to 11 are written to them, and where a ruling from R28 on changed one
-of them after approval the amendment is dated in place. The draft the
+of them after approval the amendment is dated in place, as are the
+points a package settled as it was built. The draft the
 first thirteen were given on is commit 06453bf7 of this file; decisions
 and packages are renumbered here.
 
@@ -537,7 +539,8 @@ main: kit: option: {
   mechanism then renames, validates and documents both kinds.
 - **D4.** A feature's option has two names: the canonical name a caller
   types, and the key the feature's source reads (R6). Where they differ
-  the feature's model says so, in a `config.option` block that also holds
+  the feature's model says so, in an `option` block beside its `config`
+  (`main.kit.feature.<name>.option`) that also holds
   the option's description, for which `FeatureDocs` has no source today.
   The feature's source keeps its keys: its initialiser receives its
   options in the shape its own model declares (D17). The canonical names
@@ -1271,12 +1274,14 @@ target whose toolchain is absent named as unverified in the pull request.
   section 8 as records: `path`, `type`, `default`, `desc` and `group`,
   written so a project can override them. A record whose canonical name
   is new carries today's key as its path until P6 (D7).
-- Each bundled feature's model gains its `config.option` block: the
+- Each bundled feature's model gains its option block,
+  `main.kit.feature.<name>.option`: the
   canonical names and a description per option (D4).
 - The fact pass: the resolved records, the checks of D6 and D11, the
   derived feature records, the assembled spec. `optionSpec` reads the
   facts. The adoption of D2.
-- `clientOptions` reads the records, and `DOCUMENTED` goes.
+- `clientOptions` reads the records. `DOCUMENTED` goes in P5, as the
+  *As built* note below says.
 - #579's options parts become records (section 3.7, R14):
   `main.kit.optdoc` is folded in (D2), `params` and the string form of
   `server` are records at today's keys, `main.kit.fact.auth.credential`
@@ -1293,6 +1298,32 @@ package follows #579, which merged on 2026-12-04, and it started on the
 maintainer's approval (R24). The options of the binary feature and of
 the HMAC work become records in whichever of P1 and their pull requests
 lands second.
+
+*As built, 2026-12-09.* The package settled six points the plan left
+open, and it carries the cap R29 asks of sdkgen's next release:
+
+- A feature's option block sits at `main.kit.feature.<name>.option`,
+  not in `config`, since `configDefinition` copies `config` into the
+  generated config, which the proof above leaves unchanged. Each key is
+  the key the feature's source reads, with `name` where the canonical
+  name differs and `desc` for its description.
+- The `required` text R28 added to `main.kit.optdoc` is the record's
+  `when.required.desc`: the line a project that requires its credential
+  prints in place of `desc`.
+- An option whose value is a map today, the binary feature's `session`
+  and the `secrets` feature's `exchange`, is one record at today's key.
+  P6 gives each leaf that section 8.4 names a record of its own.
+- The binary feature as merged has a fourteenth option, `now`, the clock
+  of rule 8, which F31 and the counts of section 8.4 leave out because
+  they read the feature before it merged. It keeps its name and is a
+  record.
+- The `hmac` feature's one option is `active`, which takes the
+  description every feature shares, so its model gains no block.
+- `DOCUMENTED` in `clientOptions.ts` stays until P5. Removing it changes
+  every generated README, which the proof above does not allow, and P5's
+  table by group (D34) replaces it.
+- sdkgen's peer range on apidef is capped below 9.0.0 (R29, and C2.7 of
+  the D33 note).
 
 ### P2. The boundary, in ts and js
 
@@ -1329,7 +1360,7 @@ The language-neutral components and the text guard: the options table by
 group (D34), for which the table #579 adds is the starting point (F24),
 the path helper (D35), and the two variations with their pins (D38). A
 target's own components move to the helper in that target's change, P3 or
-P4.
+P4. `DOCUMENTED` goes with the table by group, since P1 left it in place.
 
 ### P6. The canonical release
 
@@ -1377,6 +1408,10 @@ alone, so it is one window.
   credential record. The `secrets` feature asks its provider chain for
   each credential by its option's id, and `feature.secrets.name`
   defaults to the id (R32, section 8.4).
+- **Map options.** *Added 2026-12-09 from P1.* An option whose value is
+  a map, the binary feature's `session` and the `secrets` feature's
+  `exchange`, gains a record for each leaf section 8.4 names, in place
+  of the one record P1 gave it at today's key.
 - **Proof.** The moved-options lanes stay green with no transition path.
   A lane constructs a client with each old key and requires the refusal
   naming the new one. The whole-suite lanes run in the nightly.
@@ -1638,9 +1673,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - **Three retirements wait on a check.** `entity`, `test.entity` and
   `auth.in` are retired once P6 confirms that no packaged target reads
   them.
-- **The keys of a feature's `config.option` block** (D4), settled in P1.
 
-*Amended 2026-12-09.* Three points left this list. The binding of
+*Amended 2026-12-09.* Four points left this list. P1 settled the keys of
+a feature's option block (D4), as its *As built* note says. The binding of
 PayConex's two schemes is its project's to write (R34), in 5.0.0 (R35).
 The design note of D33 was put to the maintainer and ruled (R29 to R38).
 How the records spell a requirement that any one of several sets
