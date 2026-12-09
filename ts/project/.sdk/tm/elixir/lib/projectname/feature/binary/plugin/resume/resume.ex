@@ -82,7 +82,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
       transfer: transfer,
       out: out,
       st: out.state,
-      res: response,
+      res: once(response),
       etag: String.trim(env.header.(S.getprop(response, "headers"), "etag")),
       total: expect.length,
       digest: expect.digest,
@@ -110,6 +110,24 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
   defp hasher(s, digest), do: if(digest == nil or s.env.hasher == nil, do: nil, else: s.env.hasher.(digest["algorithm"]))
 
   defp restart?(s), do: s.env.option.("restart") != false
+
+  # A response's release runs once, whoever asks for it first.
+  defp once(res) do
+    release = if S.ismap(res), do: S.getprop(res, "cancel")
+
+    if is_function(release, 0) do
+      done = :atomics.new(1, [])
+      S.setprop(res, "cancel", fn -> if :atomics.compare_exchange(done, 1, 0, 1) == :ok, do: release.() end)
+    end
+
+    res
+  end
+
+  # An answer the loop leaves behind is let go as it is replaced.
+  defp adopt(s, next) do
+    s.env.cancel.(s.res)
+    %{s | res: once(next)}
+  end
 
   # A token's partial takes only its continuation, or a whole file where a
   # restart is allowed; anything else leaves it as it was.
@@ -242,8 +260,17 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
   defp let_go(_), do: :ok
 
   # One answer's body appended to the partial: {:ok, s} when it is whole,
-  # {:short, err, s} when it ended early, {:failed, err, s} otherwise.
-  defp drain(s), do: drain(s, {:start, s.env.body_chunks.(s.res)})
+  # {:short, err, s} when it ended early, {:failed, err, s} otherwise. The
+  # answer is let go however its body ends, before the rest is asked for.
+  defp drain(s) do
+    answer = s.res
+
+    try do
+      drain(s, {:start, s.env.body_chunks.(answer)})
+    after
+      s.env.cancel.(answer)
+    end
+  end
 
   defp drain(s, cursor) do
     step =
@@ -336,7 +363,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
         again(s, n, failure)
 
       S.getprop(next, "status") == 206 ->
-        s = %{s | res: next}
+        s = adopt(s, next)
         len = continues(s.env, next, s.offset, s.total, s.etag)
 
         if len == nil do
@@ -359,7 +386,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
 
       S.getprop(next, "status") == 200 ->
         answered = String.trim(s.env.header.(S.getprop(next, "headers"), "etag"))
-        s = %{s | res: next}
+        s = adopt(s, next)
 
         if not restart?(s) and answered != s.etag do
           fail(s, Context.make_error(s.ctx, "binary_changed", "The file changed during the download, and " <>
@@ -386,7 +413,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
         attempt(s, n)
 
       true ->
-        fail(%{s | res: next}, Context.make_error(s.ctx, "binary_truncated", "The download broke at #{s.offset}" <>
+        fail(adopt(s, next), Context.make_error(s.ctx, "binary_truncated", "The download broke at #{s.offset}" <>
           if(s.total == nil, do: "", else: " of #{s.total}") <> " bytes, and a resume was answered with status " <>
           to_string(S.getprop(next, "status")) <> "."))
     end
