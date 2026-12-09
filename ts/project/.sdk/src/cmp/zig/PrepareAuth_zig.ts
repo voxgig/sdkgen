@@ -340,8 +340,10 @@ function signedBlock(signed: boolean, clear: string): string {
 
 const MARK_HELPER = `
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 fn credential_mark(ctx: *Context, options: Value, sent: bool) void {
+    if (h.secrets_active(options)) return;
     if (sent) {
         ctx.out_set("credential", .{ .val = h.jo(&.{.{ "sent", h.vbool(true) }}) });
         return;

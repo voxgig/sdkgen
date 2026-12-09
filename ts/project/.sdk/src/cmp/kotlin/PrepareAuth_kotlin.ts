@@ -374,8 +374,12 @@ private fun prepareAuthName(options: Any?): String {
 }
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 private fun credentialMark(ctx: Context, options: Map<String, Any?>, sent: Boolean) {
+  if (secretsActive(options)) {
+    return
+  }
   if (sent) {
     ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent)
     return

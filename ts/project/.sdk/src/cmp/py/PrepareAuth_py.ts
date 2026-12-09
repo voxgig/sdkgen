@@ -87,6 +87,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 function renderHeader(spec: AuthSpec, head: string): string {
   return head + (spec.basic ? `import base64
 ` : '') + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
+from ${spec.pkg}.utility.make_options import secrets_active
 from ${spec.pkg}.utility.param import call_args
 ` + typed(spec) + `
 
@@ -219,6 +220,7 @@ function signedBlock(spec: AuthSpec, clear: string): string {
 
 function renderQuery(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
+from ${spec.pkg}.utility.make_options import secrets_active
 ` + typed(spec) + `
 QUERY_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
@@ -272,6 +274,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
 function renderCookie(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
+from ${spec.pkg}.utility.make_options import secrets_active
 from ${spec.pkg}.utility.prepare_headers import cookie_keep
 ` + typed(spec) + `
 
@@ -397,11 +400,12 @@ def _credential(client: Any, options: dict[str, Any]) -> Any:
 
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
+// the call's context for the error of a 401 or 403. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 function markFn(spec: AuthSpec): string {
   return `
 def _credential_mark(ctx: ${spec.Name}Context, options: dict[str, Any], sent: bool) -> None:
-    if not isinstance(getattr(ctx, "out", None), dict):
+    if not isinstance(getattr(ctx, "out", None), dict) or secrets_active(options):
         return
     if sent:
         ctx.out["credential"] = {"sent": True}

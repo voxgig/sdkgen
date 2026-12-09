@@ -91,8 +91,8 @@ return prepare_auth_util
 
   return head + `
 local vs = require("utility.struct.struct")
-` + ('cookie' === where || 'header' === where ? `local helpers = require("core.helpers")
-` : '') + `
+local helpers = require("core.helpers")
+
 ` + consts + `
 
 -- The client's auth.name option, when set, replaces the name the API declares.
@@ -287,10 +287,10 @@ const BASIC = `
 `
 
 
-// Whether a credential went onto this request, kept on the call's context.
+// Whether a credential went onto this request, kept on the call's context: none under secrets.
 const MARK = `
 local function credential_mark(ctx, options, sent)
-  if ctx.out == nil then
+  if ctx.out == nil or helpers.secrets_active(options) then
     return
   end
   if sent then

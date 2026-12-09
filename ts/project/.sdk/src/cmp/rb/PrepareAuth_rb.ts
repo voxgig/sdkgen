@@ -190,10 +190,12 @@ end
 
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
+// the call's context for the error of a 401 or 403. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 function mark(Name: string): string {
   return `  def self.credential_mark(ctx, options, sent)
     return unless ctx.respond_to?(:out) && ctx.out.is_a?(Hash)
+    return if secrets_active?(options)
     if sent
       ctx.out["credential"] = { "sent" => true }
       return

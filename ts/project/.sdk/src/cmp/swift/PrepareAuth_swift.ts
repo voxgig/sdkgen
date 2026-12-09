@@ -356,8 +356,12 @@ ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
 
 const MARK_HELPER = `
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 private func credentialMark(_ ctx: Context, _ options: VMap, _ sent: Bool) {
+  if secretsActive(options) {
+    return
+  }
   if sent {
     ctx.out["credential"] = VMap([("sent", .bool(true))])
     return

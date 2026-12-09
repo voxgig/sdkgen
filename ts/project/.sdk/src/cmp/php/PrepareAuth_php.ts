@@ -209,11 +209,15 @@ function authName(spec: AuthSpec): string {
 
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
+// the call's context for the error of a 401 or 403. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 function credentialMark(spec: AuthSpec): string {
   return `
     private static function credentialMark(${spec.Name}Context $ctx, array $options, bool $sent): void
     {
+        if (${spec.Name}MakeOptions::secrets_active($options)) {
+            return;
+        }
         if ($sent) {
             $ctx->out['credential'] = ['sent' => true];
             return;

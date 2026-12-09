@@ -210,12 +210,14 @@ ${clear(spec, '$name', '    ')}  }
 
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
+// the call's context for the error of a 401 or 403. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 function credentialMark(spec: AuthSpec): string {
   return `
 my $credential_mark = sub {
   my ($ctx, $options, $sent) = @_;
   return unless ref($ctx->{out}) eq 'HASH';
+  return if secrets_active($options);
   if ($sent) {
     $ctx->{out}{credential} = { sent => Voxgig::Struct::JTRUE() };
     return;

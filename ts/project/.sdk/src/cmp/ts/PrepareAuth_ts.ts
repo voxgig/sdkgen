@@ -45,6 +45,7 @@ function render(spec: {
 import { Context, Spec } from '../types'
 ` + ('cookie' === spec.where && !spec.suppressed ? `import { cookieKeep } from './PrepareHeadersUtility'
 ` : '') + ('header' === spec.where && !spec.suppressed ? `import { callArgs } from './ParamUtility'
+` : '') + (!spec.suppressed ? `import { secretsActive } from './MakeOptionsUtility'
 ` : '') + `
 `
 
@@ -89,9 +90,10 @@ function credName(name: any): string {
 
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 function credentialMark(ctx: Context, options: any, sent: boolean): void {
-  if (null == ctx.out) {
+  if (null == ctx.out || secretsActive(options)) {
     return
   }
   const needs = options.__derived__?.scheme?.needs ?? ctx.config?.needs

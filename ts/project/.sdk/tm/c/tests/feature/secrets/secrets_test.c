@@ -1485,6 +1485,73 @@ static void t_auth_off(void) {
          declared ? "option" : "config", sent, credentials, bought);
 }
 
+// A list call through the whole pipeline: the auth step, the secrets transport
+// and the result step. Returns the message the call fails with.
+static const char* refusal(ProjectNameSDK* client) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "list";
+  cs.point = cmap(5,
+    "parts", v_list(),
+    "args", cmap(1, "params", v_list()),
+    "params", v_list(),
+    "alias", v_map(),
+    "transform", v_map());
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(client));
+  PNError* err = NULL;
+  if (NULL == make_spec_util(ctx, &err) || NULL == make_request_util(ctx, &err) ||
+      NULL == make_response_util(ctx, &err)) {
+    return NULL == err ? "" : err->msg;
+  }
+  PNError* rerr = NULL == ctx->result ? NULL : ctx->result->err;
+  return NULL == rerr ? "" : rerr->msg;
+}
+
+static bool bare(const char* msg) {
+  const char* at = strstr(msg, "request: 401: ");
+  return NULL != at && NULL == strchr(at + strlen("request: 401: "), ':');
+}
+
+// With the feature active the auth step leaves no mark, since the
+// credential is placed later, at the transport: a refusal reads as the
+// server sent it.
+static void t_refusal_reads_bare(void) {
+  int seen[3] = {0, 0, 0};
+
+  Rec* r = rec_new();
+  r->script[0] = 401;
+  const char* msg = refusal(live(r, providers1(memory(NULL, "APIKEY", "BAREKEY01")), v_map()));
+  if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
+  CHECK(bare(msg), "bare: resolved: the refusal reads as the server sent it");
+  CHECK(credential_is(call_auth(r, 0, NULL), "BAREKEY01"), "bare: resolved: the chain's key was sent");
+  if (bare(msg)) seen[0]++;
+
+  r = rec_new();
+  r->script[0] = 401;
+  r->script[1] = 401;
+  msg = refusal(live(r, exchange_opts(clist(1, memory(NULL, "APIKEY", "BAREREFRESH01")), v_undef()), v_map()));
+  if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
+  CHECK(bare(msg), "bare: purchased: the refusal reads as the server sent it");
+  CHECK_INT_EQ(r->token, 2, "bare: purchased: the first purchase and one on the refusal");
+  CHECK_INT_EQ(r->api, 2, "bare: purchased: retried once");
+  // calls: 0 token, 1 api(401), 2 token, 3 api(401)
+  CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "bare: purchased: the retry's token");
+  if (bare(msg)) seen[1]++;
+
+  r = rec_new();
+  r->script[0] = 401;
+  msg = refusal(live(r, providers1(custom_spec(custom_new(NULL, 0), NULL)), v_map()));
+  if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
+  CHECK(bare(msg), "bare: none: the refusal reads as the server sent it");
+  bool present = true;
+  call_auth(r, 0, &present);
+  CHECK(!present, "bare: none: nothing resolved, yet a credential went out");
+  if (bare(msg)) seen[2]++;
+
+  printf("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n",
+         seen[0], seen[1], seen[2]);
+}
+
 int main(void) {
   // Read from the config, never from a probe: an SDK whose config declares no
   // auth places no credential, and these tests assert on the one it places.
@@ -1519,6 +1586,7 @@ int main(void) {
   RUN(t_exchange_explicit_refresh_wins);
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
+  RUN(t_refusal_reads_bare);
   RUN(t_exchange_retry_paired);
   RUN(t_exchange_renews_on_expiry);
   RUN(t_exchange_url);

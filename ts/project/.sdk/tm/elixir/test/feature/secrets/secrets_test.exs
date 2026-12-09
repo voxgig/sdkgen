@@ -1519,6 +1519,59 @@ defmodule ProjectName.SecretsTest do
     end
   end
 
+  # With the feature active the auth step leaves no mark, since the
+  # credential is placed later, at the transport: a refusal reads as the
+  # server sent it.
+  describe "secrets refusal" do
+    if @noauth, do: @describetag(skip: @noauth)
+
+    test "reads bare with the feature active" do
+      refused = fn env, fextra, statuses ->
+        Enum.each(env, fn {k, v} -> System.put_env(@envprefix <> k, v) end)
+        r = recorder(%{api: statuses})
+        client = sdk(r, [{"feature", envchain(fextra)}])
+        op = list_op(client) || entity_op(client, "load")
+
+        if op == nil,
+          do: IO.puts("SKIP secrets refusal: this SDK has no list or load op callable without a match")
+
+        msg = if op == nil, do: nil, else: opfail(op)
+        Enum.each(env, fn {k, _v} -> System.delete_env(@envprefix <> k) end)
+
+        if msg != nil do
+          assert msg =~ ~r/request: 401: [^:]*$/, "expected a bare message, got: " <> msg
+        end
+
+        {r, msg != nil}
+      end
+
+      {r, ran} = refused.([{"APIKEY", "BAREKEY01"}], [], [401])
+      if ran, do: auth_is(hd(api(r)), "BAREKEY01")
+      resolved = if ran, do: 1, else: 0
+
+      {r, ran} =
+        refused.([{"REFRESH_TOKEN", "BAREREFRESH01"}],
+          [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401, 401])
+
+      if ran do
+        assert length(token(r)) == 2, "expected the first purchase and one on the refusal"
+        assert length(api(r)) == 2, "expected the request to be retried once"
+        auth_is(Enum.at(api(r), 1), "ACCESS02")
+      end
+
+      purchased = if ran, do: 1, else: 0
+
+      {r, ran} = refused.([], [], [401])
+      if ran, do: assert(hd(api(r)).auth == nil, "nothing resolved, yet a credential went out")
+      none = if ran, do: 1, else: 0
+
+      IO.puts(
+        "\nsecrets: 401 bare with a resolved credential: #{resolved}, " <>
+          "after a purchase: #{purchased}, with none: #{none}"
+      )
+    end
+  end
+
   # ---- listeners -----------------------------------------------------------
 
   # A listener on 127.0.0.1 that answers by `route` and sends the test

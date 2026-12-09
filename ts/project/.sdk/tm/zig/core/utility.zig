@@ -1167,9 +1167,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
 
     // Refused without the credential the scheme needs, unless auth is off,
     // the client is in test mode, or the secrets feature supplies it later.
-    if (!auth_suppressed and !testmode and
-        !is_true(h.getpath(&.{ "feature", "secrets", "active" }, opts)))
-    {
+    if (!auth_suppressed and !testmode and !h.secrets_active(opts)) {
         var missing: std.ArrayList(u8) = .empty;
         var count: usize = 0;
         const credential = if (scheme) |sc| h.getp(sc, "credential") else h.getp(config, "credential");

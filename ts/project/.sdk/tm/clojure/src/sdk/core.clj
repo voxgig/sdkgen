@@ -210,6 +210,11 @@
 (defn client-root-ctx [client] (deref (:root-ctx client)))
 (defn client-utility [client] (:utility client))
 
+;; The secrets feature supplies the credential at the transport, after the
+;; construction check and the auth step.
+(defn secrets-active? [options]
+  (true? (vs/getpath options "feature.secrets.active")))
+
 ;; ---------------------------------------------------------------------------
 ;; Utility object: an atom wrapping a map of pipeline functions plus :struct,
 ;; :custom and the swappable :fetcher. Sibling functions are always looked up
@@ -2696,7 +2701,7 @@
                                           (not (and (string? v) (seq v))))))
                                  (if (vs/islist cred) (seq cred) []))))
           _ (when (and (seq missing) (not auth-suppressed) (not testmode)
-                       (not (true? (vs/getpath opts "feature.secrets.active"))))
+                       (not (secrets-active? opts)))
               (sdk-throw (ctx-error ctx "auth_required"
                            (u-clean cleanctx
                                     (str sdkname ": the API requires a credential: set the "

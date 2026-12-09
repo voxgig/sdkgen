@@ -1421,6 +1421,65 @@ static void t_auth_off() {
               declared ? "option" : "config", sent, credentials, bought);
 }
 
+// A list call through the whole pipeline: the auth step, the secrets transport
+// and the result step. Returns the message the call fails with.
+static std::string refusal(std::shared_ptr<ProjectNameSDK> client) {
+  UtilityPtr utility = client->getUtility();
+  CtxSpec cs;
+  cs.setOpname("list");
+  cs.point = vmap({{"parts", vlist()}, {"args", vmap({{"params", vlist()}})}, {"params", vlist()},
+                   {"alias", vmap()}, {"transform", vmap()}});
+  CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
+  utility->makeSpec(ctx);
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  return ctx->result && ctx->result->err ? ctx->result->err->getMessage() : std::string("");
+}
+
+static bool bare(const std::string& msg) {
+  const std::string at = "request: 401: ";
+  size_t i = msg.find(at);
+  return std::string::npos != i && std::string::npos == msg.find(':', i + at.size());
+}
+
+// With the feature active the auth step leaves no mark, since the
+// credential is placed later, at the transport: a refusal reads as the
+// server sent it.
+static void t_refusal_reads_bare() {
+  int seen[3] = {0, 0, 0};
+
+  auto rec = std::make_shared<Rec>();
+  rec->script = {401};
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "BAREKEY01")})));
+  std::string msg = refusal(client);
+  ASSERT_TRUE(bare(msg), "bare: resolved: expected a bare message, got: " + msg);
+  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "BAREKEY01"), "bare: resolved: the chain's key was sent");
+  if (bare(msg)) seen[0]++;
+
+  rec = std::make_shared<Rec>();
+  rec->script = {401, 401};
+  client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "BAREREFRESH01")}),
+                                       vmap({{"exchange", exchangeOn()}})));
+  msg = refusal(client);
+  ASSERT_TRUE(bare(msg), "bare: purchased: expected a bare message, got: " + msg);
+  ASSERT_EQ(rec->token, 2, "bare: purchased: the first purchase and one on the refusal");
+  ASSERT_EQ(rec->api, 2, "bare: purchased: retried once");
+  // calls: token, api(401), token, api(401)
+  ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02"), "bare: purchased: the retry's token");
+  if (bare(msg)) seen[1]++;
+
+  rec = std::make_shared<Rec>();
+  rec->script = {401};
+  client = liveClient(rec, secretsOpts(vlist({memoryProvider("OTHER", "X")})));
+  msg = refusal(client);
+  ASSERT_TRUE(bare(msg), "bare: none: expected a bare message, got: " + msg);
+  ASSERT_FALSE(rec->hasAuth(0), "bare: none: nothing resolved, yet a credential went out");
+  if (bare(msg)) seen[2]++;
+
+  std::printf("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n",
+              seen[0], seen[1], seen[2]);
+}
+
 int main() {
   // Read from the config, never from a probe: an SDK whose config declares no
   // auth places no credential, and these tests assert on the one it places.
@@ -1456,6 +1515,7 @@ int main() {
   RUN(t_exchange_explicit_refresh_wins);
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
+  RUN(t_refusal_reads_bare);
   RUN(t_exchange_retry_paired);
   RUN(t_exchange_renews_on_expiry);
   RUN(t_exchange_url);

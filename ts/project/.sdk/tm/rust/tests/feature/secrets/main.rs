@@ -2467,3 +2467,74 @@ fn auth_off_places_no_credential_and_buys_no_token() {
         bought
     );
 }
+
+// A list call through the whole pipeline: the auth step, the secrets transport
+// and the result step. Returns the message the call fails with.
+fn refusal(client: &Rc<ProjectNameSDK>) -> String {
+    let utility = client.get_utility();
+    let point = jo(vec![
+        ("parts", ja(vec![])),
+        ("args", jo(vec![("params", ja(vec![]))])),
+        ("params", ja(vec![])),
+        ("alias", jo(vec![])),
+        ("transform", jo(vec![])),
+    ]);
+    let ctx = utility.make_context(
+        CtxSpec { opname: Some("list".to_string()), point: Some(point), ..Default::default() },
+        Some(&client.get_root_ctx()),
+    );
+    utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    if let Err(err) = utility.make_request(&ctx) {
+        return err.msg;
+    }
+    if let Err(err) = utility.make_response(&ctx) {
+        return err.msg;
+    }
+    let result = ctx.result.borrow().clone().expect("a result");
+    let msg = result.borrow().err.as_ref().map(|e| e.msg.clone()).unwrap_or_default();
+    msg
+}
+
+fn bare(msg: &str) -> bool {
+    let at = "request: 401: ";
+    msg.find(at).is_some_and(|i| !msg[i + at.len()..].contains(':'))
+}
+
+// With the feature active the auth step leaves no mark, since the
+// credential is placed later, at the transport: a refusal reads as the
+// server sent it.
+#[test]
+fn a_refusal_reads_bare_with_the_feature_active() {
+    if skipped_without_auth() {
+        return;
+    }
+    let allow = || vec![("allow", jo(vec![("op", Value::str("direct,graphql,list"))]))];
+    let mut seen = [0, 0, 0];
+
+    let wire = Wire::new().apistatus(&[401]);
+    let msg = refusal(&sdk_with(&wire, vec![providers(vec![memory("APIKEY", "BAREKEY01")])], allow()));
+    assert!(bare(&msg), "expected a bare message, got: {}", msg);
+    credential_is(call_auth(&wire.api(), 0), "BAREKEY01");
+    seen[0] += 1;
+
+    let wire = Wire::new().apistatus(&[401, 401]);
+    let msg = refusal(&sdk_with(&wire, vec![
+        ("name", Value::str("refresh_token")),
+        providers(vec![memory("REFRESH_TOKEN", "BAREREFRESH01")]),
+        exchange(vec![]),
+    ], allow()));
+    assert!(bare(&msg), "expected a bare message, got: {}", msg);
+    assert_eq!(wire.token().len(), 2, "expected the first purchase and one on the refusal");
+    assert_eq!(wire.api().len(), 2, "expected the request to be retried once");
+    credential_is(call_auth(&wire.api(), 1), "ACCESS02");
+    seen[1] += 1;
+
+    let wire = Wire::new().apistatus(&[401]);
+    let msg = refusal(&sdk_with(&wire, vec![providers(vec![callable(|_name| Value::Noval)])], allow()));
+    assert!(bare(&msg), "expected a bare message, got: {}", msg);
+    assert_eq!(call_auth(&wire.api(), 0), None, "nothing resolved, yet a credential went out");
+    seen[2] += 1;
+
+    println!("secrets: 401 bare with a resolved credential: {}, after a purchase: {}, with none: {}",
+        seen[0], seen[1], seen[2]);
+}

@@ -105,7 +105,8 @@ ${withBasic ? `use crate::utility::clean::{base64_encode, clean_add};
 ` : 'header' === spec.where ? `use crate::utility::clean::clean_add;
 ` : ''}${'cookie' === spec.where ? `use crate::utility::prepare_headers::cookie_keep;
 ` : ''}${'header' === spec.where ? `use crate::utility::param::call_args;
-` : ''}use crate::utility::voxgigstruct as vs;
+` : ''}use crate::utility::make_options::secrets_active;
+use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 ${credComment(spec.where)}
@@ -124,8 +125,12 @@ fn auth_name(options: &Value) -> String {
 }
 ${'cookie' === spec.where ? COOKIE_HELPER : ''}
 /// Whether a credential went onto this request under the scheme's name, kept on
-/// the call's context for the error a 401 or 403 becomes.
+/// the call's context for the error a 401 or 403 becomes. None where the secrets
+/// feature places the credential, later and perhaps on another thread.
 fn credential_mark(ctx: &Rc<Context>, options: &Value, sent: bool) {
+    if secrets_active(options) {
+        return;
+    }
     let mark = if sent {
         jo(vec![("sent", Value::Bool(true))])
     } else {

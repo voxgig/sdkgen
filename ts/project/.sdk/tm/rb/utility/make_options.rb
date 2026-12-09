@@ -3,6 +3,14 @@ require_relative 'struct/voxgig_struct'
 require_relative '../schema'
 require_relative 'clean'
 module ProjectNameUtilities
+  # The secrets feature supplies the credential at the transport, after the
+  # construction check and the auth step.
+  # @param options [Hash]
+  # @return [Boolean]
+  def self.secrets_active?(options)
+    ProjectNameStruct.getpath(options, "feature.secrets.active") == true
+  end
+
   # The model's options for a feature sit beneath the caller's, key by key: a
   # key the caller sets replaces the default whole, so a list is never merged.
   # @param cfgfeature [Hash, nil]
@@ -325,8 +333,7 @@ module ProjectNameUtilities
     credential = config["credential"].is_a?(Array) ? config["credential"] : []
     credential = scheme["credential"] if scheme.is_a?(Hash) && scheme["credential"].is_a?(Array)
     missing = credential.reject { |name| opts[name].is_a?(String) && !opts[name].empty? }
-    if !missing.empty? && !authsuppressed && !testmode &&
-        ProjectNameStruct.getpath(opts, "feature.secrets.active") != true
+    if !missing.empty? && !authsuppressed && !testmode && !secrets_active?(opts)
       raise CleanSupport.clean(cleanctx, ctx.make_error("auth_required",
         "#{sdkname}: the API requires a credential: set the #{missing.join(" and ")} " \
         "option#{1 < missing.length ? "s" : ""}, or, for a client that calls only endpoints " \

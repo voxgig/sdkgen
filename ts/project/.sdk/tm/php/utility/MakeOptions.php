@@ -7,6 +7,13 @@ require_once __DIR__ . '/../core/Helpers.php';
 
 class ProjectNameMakeOptions
 {
+    // The secrets feature supplies the credential at the transport, after the
+    // construction check and the auth step.
+    public static function secrets_active(mixed $options): bool
+    {
+        return \Voxgig\Struct\Struct::getpath($options, 'feature.secrets.active') === true;
+    }
+
     private static function to_array_deep(mixed $val): mixed
     {
         if ($val instanceof \Closure) {
@@ -514,8 +521,7 @@ class ProjectNameMakeOptions
                 $missing[] = $name;
             }
         }
-        if (!empty($missing) && !$authsuppressed && !$testmode
-            && \Voxgig\Struct\Struct::getpath($opts, 'feature.secrets.active') !== true) {
+        if (!empty($missing) && !$authsuppressed && !$testmode && !self::secrets_active($opts)) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('auth_required',
                 $sdkname . ': the API requires a credential: set the ' . implode(' and ', $missing) .
                 ' option' . (1 < count($missing) ? 's' : '') . ', or, for a client that calls ' .

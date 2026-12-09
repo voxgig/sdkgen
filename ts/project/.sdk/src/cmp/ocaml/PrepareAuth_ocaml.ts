@@ -281,9 +281,11 @@ ${signedArm(spec, 'cookie_set headers cred_name None')}     | _ ->
 const MARK_HELPER = `
 (* Whether a credential went onto this request under the scheme's name, kept on
  * the call's context for the error a 401 or 403 becomes. c_out holds only the
- * pipeline's typed slots, so the mark is a scratch value. *)
+ * pipeline's typed slots, so the mark is a scratch value. None where the
+ * secrets feature places the credential, later and perhaps on another thread. *)
 let credential_mark (ctx : ctx) (options : value) (sent : bool) : unit =
-  if sent then scratch_set ctx "credential" (jo [("sent", Bool true)])
+  if Sdk_helpers.secrets_active options then ()
+  else if sent then scratch_set ctx "credential" (jo [("sent", Bool true)])
   else begin
     let needs = match getpath_s options "__derived__.scheme.needs" with
       | List r -> !r

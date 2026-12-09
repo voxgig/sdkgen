@@ -77,6 +77,8 @@ module.exports = {
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
 
 const CRED_name = '${jsstr(spec.name)}'
+
+const { secretsActive } = require('./MakeOptionsUtility')
 ${'header' === spec.where ? `
 const { callArgs } = require('./ParamUtility')
 ` : ''}${'cookie' === spec.where ? `
@@ -101,14 +103,15 @@ function credName(name) {
 
 
 // Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
 /**
  * @param {Context} ctx
  * @param {Record<string, any>} options
  * @param {boolean} sent
  */
 function credentialMark(ctx, options, sent) {
-  if (null == ctx.out) {
+  if (null == ctx.out || secretsActive(options)) {
     return
   }
   const needs = options.__derived__?.scheme?.needs ?? ctx.config?.needs

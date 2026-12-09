@@ -2276,6 +2276,7 @@ describe('auth null', () => {
     clientGrant('js', probe.out)
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
+    refusalBare('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2366,6 +2367,7 @@ describe('auth null', () => {
     clientGrant('lua', out)
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
+    refusalBare('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2425,6 +2427,7 @@ describe('auth null', () => {
     clientGrant('rb', probe.out)
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
+    refusalBare('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2534,6 +2537,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     clientGrant('c', out)
     refreshExpiry('c', out)
     exchangeUrl('c', out)
+    refusalBare('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2940,6 +2944,7 @@ int main(void) {
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
+    refusalBare('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -3008,6 +3013,7 @@ int main(void) {
     clientGrant('zig', out)
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
+    refusalBare('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -3077,6 +3083,7 @@ int main(void) {
     clientGrant('swift', probe.out)
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
+    refusalBare('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -3231,6 +3238,7 @@ func TestTypesProbe(t *testing.T) {
     clientGrant('csharp', probe.out)
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
+    refusalBare('csharp', probe.out)
   })
 
 
@@ -3282,6 +3290,7 @@ func TestTypesProbe(t *testing.T) {
     clientGrant('cpp', out)
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
+    refusalBare('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3631,6 +3640,7 @@ echo get_class($client->ContactsField(null)), ' ',
     clientGrant('clojure', probe.out)
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
+    refusalBare('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3700,6 +3710,7 @@ echo get_class($client->ContactsField(null)), ' ',
     clientGrant('ocaml', out)
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
+    refusalBare('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -5204,6 +5215,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     clientGrant('elixir', out)
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
+    refusalBare('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -11371,7 +11383,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
-      if ('go' === lane.target) refusalBare(lane.target, ran.out)
+      refusalBare(lane.target, ran.out)
     })
   }
 

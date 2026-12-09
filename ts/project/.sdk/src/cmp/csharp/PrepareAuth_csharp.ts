@@ -383,10 +383,11 @@ function authName(declared: string, header: boolean): string {
             ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
 
     // Whether a credential went onto this request under the scheme's name, kept on
-    // the call's context for the error a 401 or 403 becomes.
+    // the call's context for the error a 401 or 403 becomes. None where the secrets
+    // feature places the credential, later and perhaps on another thread.
     private static void CredentialMark(Context ctx, Dictionary<string, object?> options, bool sent)
     {
-        if (ctx.Out == null)
+        if (ctx.Out == null || SecretsActive(options))
         {
             return;
         }

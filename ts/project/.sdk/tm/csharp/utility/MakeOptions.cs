@@ -11,6 +11,11 @@ namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
 {
+    // The secrets feature supplies the credential at the transport, after the
+    // construction check and the auth step.
+    internal static bool SecretsActive(Dictionary<string, object?> options) =>
+        StructUtils.GetPath(options, StructUtils.Jt("feature", "secrets", "active")) is bool active && active;
+
     // {name} placeholders in a templated server URL (OpenAPI server
     // variables). Compiled once: MakeOptions runs per client construction.
     private static readonly Regex ServerVarRe =
@@ -427,8 +432,7 @@ public static partial class SdkUtility
                 }
             }
         }
-        if (missing.Count > 0 && !authSuppressed && !testmode &&
-            !(StructUtils.GetPath(opts, StructUtils.Jt("feature", "secrets", "active")) is bool sa && sa))
+        if (missing.Count > 0 && !authSuppressed && !testmode && !SecretsActive(opts))
         {
             throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("auth_required",
                 sdkname + ": the API requires a credential: set the " + string.Join(" and ", missing) +

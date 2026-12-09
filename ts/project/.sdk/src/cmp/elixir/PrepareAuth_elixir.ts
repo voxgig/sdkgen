@@ -261,12 +261,17 @@ function helpers(spec: AuthSpec): string {
 `
 
   const mark = `  # Whether a credential went onto this request under the scheme's name, kept on
-  # the call's context for the error of a 401 or 403.
-  defp credential_mark(ctx, _options, true) do
+  # the call's context for the error of a 401 or 403. None where the secrets
+  # feature places the credential, later and perhaps on another thread.
+  defp credential_mark(ctx, options, sent) do
+    if not ${spec.Name}.MakeOptions.secrets_active(options), do: put_mark(ctx, options, sent)
+  end
+
+  defp put_mark(ctx, _options, true) do
     S.setprop(S.getprop(ctx, "out"), "credential", S.jm(["sent", true]))
   end
 
-  defp credential_mark(ctx, options, false) do
+  defp put_mark(ctx, options, false) do
     needs = S.getpath(options, "__derived__.scheme.needs")
     needs = if S.islist(needs), do: needs, else: S.getprop(S.getprop(ctx, "config"), "needs")
 
