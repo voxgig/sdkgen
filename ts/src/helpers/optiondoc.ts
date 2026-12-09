@@ -1,9 +1,11 @@
+import { KIT } from '@voxgig/apidef'
+
 import { configOptions } from '../utility'
 import { targetFeatures } from './applicability'
 import { alternatives, isAnyOf, sentinel } from './canonSpec'
 import { renderValue, sentinelName } from './doctext'
 import type { DocText } from './doctext'
-import { assembleOptionSpec, isOptionKey } from './option'
+import { assembleOptionSpec, isOptionKey, legacyRoot } from './option'
 import type { OptionRecord } from './option'
 
 
@@ -126,7 +128,8 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
       }
     }
   }
-  walk(assembleOptionSpec(records, targetFeatures(model, undefined)), [])
+  walk(assembleOptionSpec(records, targetFeatures(model, undefined), undefined,
+    legacyRoot(model.main[KIT])), [])
 
   return rows
 }

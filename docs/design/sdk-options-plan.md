@@ -601,11 +601,19 @@ main: kit: feature: retry: config: {
   `` `$ALL` ``, `` `$EXACT` ``, `` `$LEN` ``, `` `$RANGE` ``, `` `$LIKE` ``,
   `` `$REST` `` and the `` `$OPEN` `` marker.
 - **D10.** A record with a `default` and no `type` is typed by example, as
-  today. A record with neither is refused.
+  today. A record with neither is refused. *Amended 2026-12-09 from P1's
+  review:* 4.65.0 documented `main.kit.option.<name>` with a name and
+  `active` alone and read nothing there, so until P6 such a record names
+  no option and warns (`option-deferred`).
 - **D11.** Generation checks each record: `` `$ONE` `` is refused, as
   `checkedSpec` refuses it now, and the `default` must validate against
   the `type`, run with the struct package the generator already depends
   on. A model mistake then fails at generation and not in every client.
+  *Amended 2026-12-09 from P1's review:* until every target's config
+  carries a client option's default (section 6.4), a client option's
+  record has a `type` or a `default`, and generation refuses both. The
+  check of the default against the type holds for an option of a
+  feature, whose source starts from its own `config.options`.
 - **D12.** The boundary of rust, c, cpp, zig and ocaml stands: their
   options are a closed value union whose function has one fixed shape, so
   `utility` is not expressible there. A record can name the targets that
@@ -1359,6 +1367,29 @@ that declare options the ways 4.65.0 allows. As built:
   `main.kit.optdoc` description of an option the base model describes,
   and a project's `main.kit.optspec` type for one, each of which aontu
   refused as a second value.
+
+*Review, 2026-12-09.* Four gaps the first review found, each fixed in P1:
+
+- A client option's record with both a `type` and a `default` dropped the
+  default: the spec carries the type, and only the config could carry
+  the default, which every target writes field by field. Generation
+  refuses both (D11, amended); lifting it is P2's and P4's, as each
+  target's config learns to carry a record's default.
+- A directive on `main.kit.optspec` as a whole, such as `` `$OPEN` ``,
+  was dropped, closing a spec 4.65.0 left open. It is generated as
+  before, with an `option-deferred` warning, since no record declares it.
+- A key that holds a dot, under `main.kit.optspec` or a feature's
+  `config`, was read as a nested path. It stays one key, as before, and
+  warns as a segment that is not a word.
+- A path through a part of a record's own `type` was not checked: only a
+  prefix with a record of its own was. The check now walks the type, so
+  a value that is not a map, or a map a caller keys, is refused there
+  too.
+- Found beside them: 4.65.0 documented `main.kit.option.<name>` with a
+  name and `active`, and read nothing there. A record with neither a type
+  nor a default, which P1 refused, names no option and warns (D10,
+  amended), and a declaration under `main.kit.optspec` at its path adds
+  the option, as before.
 
 ### P2. The boundary, in ts and js
 

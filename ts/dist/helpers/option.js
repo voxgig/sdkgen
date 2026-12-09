@@ -9,7 +9,9 @@ exports.checkedSpec = checkedSpec;
 exports.featureRecords = featureRecords;
 exports.featureSpec = featureSpec;
 exports.isOptionKey = isOptionKey;
+exports.legacyRoot = legacyRoot;
 exports.optionRecords = optionRecords;
+exports.pathKeys = pathKeys;
 exports.recordSpec = recordSpec;
 exports.resolveOptions = resolveOptions;
 exports.warnAdoptedOptions = warnAdoptedOptions;
@@ -45,6 +47,19 @@ function isCallerKeyed(spec) {
 }
 function isFeaturePath(path) {
     return path.startsWith('feature.');
+}
+// A key read from a declaration is one key of the path, dots and all, as it
+// was before records.
+function pathKeys(rec) {
+    return rec.keys ?? rec.path.split('.');
+}
+function sameKeys(a, b) {
+    return a.length === b.length && a.every((key, i) => key === b[i]);
+}
+// The struct directives on `main.kit.optspec` as a whole.
+function legacyRoot(kit) {
+    const spec = isMap(kit?.optspec) ? kit.optspec : {};
+    return Object.fromEntries(Object.keys(spec).filter(isSentinel).map((key) => [key, clone(spec[key])]));
 }
 function refusal(msg) {
     return new utility_1.SdkGenError('sdkgen options: ' + msg);
@@ -175,6 +190,9 @@ function featureRecords(feat) {
             feature: fname,
             key,
         };
+        if (key.includes('.')) {
+            rec.keys = ['feature', fname, key];
+        }
         if (hasOwn(optspec, key)) {
             rec.type = clone(optspec[key]);
         }
@@ -199,7 +217,7 @@ function legacyLeaves(spec, path = []) {
             leaves.push(...legacyLeaves(val, at));
         }
         else {
-            leaves.push([at.join('.'), val]);
+            leaves.push([at, val]);
         }
     }
     return leaves;
@@ -228,9 +246,13 @@ function adoptLegacy(records, kit, lenient) {
     const written = new Map();
     const before = new Map();
     const holder = (path) => records.find((rec) => rec.active && rec.path === path);
-    const add = (path, from) => {
+    const add = (keys, from) => {
+        const path = keys.join('.');
         const taken = records.some((rec) => rec.name === path);
         const rec = newRecord(taken ? from : path, path);
+        if (keys.some((key) => key.includes('.'))) {
+            rec.keys = keys;
+        }
         if (taken) {
             ownId.add(rec);
         }
@@ -259,9 +281,10 @@ function adoptLegacy(records, kit, lenient) {
         if (hasOwn(kit.optspec, 'feature')) {
             found.push({ from: 'main.kit.optspec.feature' });
         }
-        for (const [path, val] of legacyLeaves(kit.optspec)) {
-            const from = 'main.kit.optspec.' + path;
-            adopt(from, holder(path) ?? add(path, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
+        for (const [keys, val] of legacyLeaves(kit.optspec)) {
+            const from = 'main.kit.optspec.' + keys.join('.');
+            const rec = records.find((r) => r.active && sameKeys(pathKeys(r), keys));
+            adopt(from, rec ?? add(keys, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
                 { type: clone(val) } : { default: clone(val) });
         }
     }
@@ -277,7 +300,7 @@ function adoptLegacy(records, kit, lenient) {
                     found.push({ from });
                     continue;
                 }
-                rec = add(path, from);
+                rec = add(path.split('.'), from);
                 fields.type = {};
             }
             if ('string' === typeof doc.desc && '' !== doc.desc) {
@@ -321,52 +344,70 @@ function checkRecord(rec, lenient) {
         throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.');
     }
     checkedSpec('sdkgen options: option `' + rec.name + '`', recordSpec(rec), rec.path);
-    if (undefined !== rec.type && undefined !== rec.default) {
-        const errs = structValidate({ value: rec.default }, { value: rec.type });
-        if (0 < errs.length) {
-            broken(rec, lenient, 'option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
-                ' does not validate against the type: ' + errs.join(' '));
-        }
+    if (undefined === rec.type || undefined === rec.default) {
+        return;
+    }
+    // The spec carries the type, and the default would reach no client.
+    if (!isFeaturePath(rec.path)) {
+        broken(rec, lenient, 'option `' + rec.name + '` has both a type and a default. A client option ' +
+            'has one: a default is its type as well, by example, and no target starts a client from the ' +
+            'default of an option with a type.');
+        return;
+    }
+    const errs = structValidate({ value: rec.default }, { value: rec.type });
+    if (0 < errs.length) {
+        broken(rec, lenient, 'option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
+            ' does not validate against the type: ' + errs.join(' '));
     }
 }
 // Where a caller sets an active option must be a place of its own, reached
 // through maps, outside any map whose keys a caller chooses, in words.
 function checkOptionPaths(records, features, lenient) {
     const active = records.filter((rec) => rec.active);
-    const byPath = new Map();
+    const byKeys = new Map();
+    const at = (keys) => byKeys.get(JSON.stringify(keys));
     for (const rec of active) {
-        const bad = rec.path.split('.').find((seg) => !WORD_RE.test(seg));
+        const keys = pathKeys(rec);
+        const bad = keys.find((seg) => !WORD_RE.test(seg));
         if (undefined !== bad) {
             broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, and `' + bad +
                 '` is not a word: each segment of a path is letters and digits, starting with a letter.');
         }
-        const other = byPath.get(rec.path);
+        const other = at(keys);
         if (undefined !== other) {
             throw refusal('options `' + other.name + '` and `' + rec.name + '` are both set at `' +
                 rec.path + '`; an active option needs a path of its own.');
         }
-        byPath.set(rec.path, rec);
+        byKeys.set(JSON.stringify(keys), rec);
     }
     for (const rec of active) {
-        const segs = rec.path.split('.');
-        for (let i = 1; i < segs.length; i++) {
-            const at = segs.slice(0, i).join('.');
-            const holder = byPath.get(at);
-            if (undefined !== holder) {
-                const spec = recordSpec(holder);
-                if (!isMap(spec)) {
-                    throw refusal('option `' + rec.name + '` is set at `' + rec.path + '`, through option `' +
-                        holder.name + '` at `' + at + '`, which is not a map.');
+        const keys = pathKeys(rec);
+        for (let i = 1; i < keys.length; i++) {
+            const holder = at(keys.slice(0, i));
+            // Down the holder's own type, until a record of its own takes over.
+            let node = undefined === holder ? undefined : recordSpec(holder);
+            for (let j = i; undefined !== holder; j++) {
+                const where = keys.slice(0, j).join('.');
+                const what = j === i ? 'option `' + holder.name + '` at `' + where + '`' :
+                    '`' + where + '` in the type of option `' + holder.name + '`';
+                if (!isMap(node)) {
+                    throw refusal('option `' + rec.name + '` is set at `' + rec.path + '`, through ' + what +
+                        ', which is not a map.');
                 }
-                if (isCallerKeyed(spec)) {
-                    broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, under option `' +
-                        holder.name + '` at `' + at + '`, whose keys a caller chooses.');
+                if (isCallerKeyed(node)) {
+                    broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, under ' + what +
+                        ', whose keys a caller chooses.');
+                    break;
                 }
+                if (keys.length - 1 === j || undefined === node[keys[j]] || undefined !== at(keys.slice(0, j + 1))) {
+                    break;
+                }
+                node = node[keys[j]];
             }
-            if (2 === i && 'feature' === segs[0] && rec.feature !== segs[1] &&
-                false === features[segs[1]]?.config?.strict) {
+            if (2 === i && 'feature' === keys[0] && rec.feature !== keys[1] &&
+                false === features[keys[1]]?.config?.strict) {
                 throw refusal('option `' + rec.name + '` is set at `' + rec.path + '`, under feature `' +
-                    segs[1] + '`, whose keys a caller chooses.');
+                    keys[1] + '`, whose keys a caller chooses.');
             }
         }
     }
@@ -418,7 +459,18 @@ function resolveOptions(model) {
             lenient.from.set(rec, declaredIn.get(id));
         }
     }
+    // Such a record names no option, as before records, and a declaration at its
+    // path adds one of its own.
+    for (const rec of records.filter((r) => undefined === r.type && undefined === r.default)) {
+        lenient.deferred.push({ from: 'main.kit.option.' + rec.name, path: rec.path,
+            rule: 'option `' + rec.name + '` has neither a type nor a default, so it is not an option.' });
+        records.splice(records.indexOf(rec), 1);
+    }
     const adopted = adoptLegacy(records, kit, lenient);
+    for (const key of Object.keys(legacyRoot(kit))) {
+        lenient.deferred.push({ from: 'main.kit.optspec.' + key, path: '', rule: key +
+                ' applies to the client options as a whole, and no record can declare it.' });
+    }
     records.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     records.push(...derived.values());
     records.forEach((rec) => checkRecord(rec, lenient));
@@ -467,7 +519,7 @@ function featureSpec(feat, records, target) {
     const own = {};
     for (const rec of records) {
         if (carried(rec, target) && rec.path.startsWith(prefix)) {
-            place(own, rec.path.slice(prefix.length).split('.'), clone(recordSpec(rec)));
+            place(own, pathKeys(rec).slice(2), clone(recordSpec(rec)));
         }
     }
     for (const [key, val] of Object.entries(own)) {
@@ -476,14 +528,15 @@ function featureSpec(feat, records, target) {
     return spec;
 }
 // The validation spec: each client option at its path, in name order, then
-// the feature map, open to a name the model does not declare.
-function assembleOptionSpec(records, features, target) {
-    const client = {};
+// the feature map, open to a name the model does not declare. `root` holds
+// the directives of `main.kit.optspec` as a whole.
+function assembleOptionSpec(records, features, target, root = {}) {
+    const client = clone(root);
     const order = records.filter((rec) => carried(rec, target) &&
         'feature' !== rec.path && !isFeaturePath(rec.path))
         .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     for (const rec of order) {
-        place(client, rec.path.split('.'), clone(recordSpec(rec)));
+        place(client, pathKeys(rec), clone(recordSpec(rec)));
     }
     const spec = sorted(client);
     const feature = {

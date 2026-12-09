@@ -23,7 +23,7 @@ function optionSpec(model, targetname) {
 }
 function assembledOptionSpec(model, targetname) {
     const records = Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'option'));
-    return (0, option_1.assembleOptionSpec)(records, (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname), targetname);
+    return (0, option_1.assembleOptionSpec)(records, (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname), targetname, (0, option_1.legacyRoot)(model.main[apidef_1.KIT]));
 }
 function entitySpecMap(model, targetname) {
     const feats = (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname);

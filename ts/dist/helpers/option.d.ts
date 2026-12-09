@@ -17,6 +17,7 @@ type OptionRecord = {
     };
     feature?: string;
     key?: string;
+    keys?: string[];
 };
 type AdoptedOption = {
     from: string;
@@ -28,6 +29,8 @@ type DeferredOption = {
     rule: string;
 };
 declare function isOptionKey(key: string): boolean;
+declare function pathKeys(rec: OptionRecord): string[];
+declare function legacyRoot(kit: any): Record<string, any>;
 declare function checkedSpec<T>(label: string | undefined, spec: T, at?: string): T;
 declare function recordSpec(rec: OptionRecord): any;
 declare function featureRecords(feat: any): OptionRecord[];
@@ -39,7 +42,7 @@ declare function resolveOptions(model: any): {
 };
 declare function optionRecords(model: any): OptionRecord[];
 declare function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any>;
-declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string): Record<string, any>;
+declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string, root?: Record<string, any>): Record<string, any>;
 declare function warnAdoptedOptions(model: any, log: any): AdoptedOption[];
 export type { AdoptedOption, DeferredOption, OptionRecord, };
-export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, optionRecords, recordSpec, resolveOptions, warnAdoptedOptions, };
+export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, recordSpec, resolveOptions, warnAdoptedOptions, };

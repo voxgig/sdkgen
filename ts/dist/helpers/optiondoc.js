@@ -5,6 +5,7 @@ exports.optionDocRows = optionDocRows;
 exports.optionDocFacts = optionDocFacts;
 exports.optionDocTexts = optionDocTexts;
 exports.optionType = optionType;
+const apidef_1 = require("@voxgig/apidef");
 const utility_1 = require("../utility");
 const applicability_1 = require("./applicability");
 const canonSpec_1 = require("./canonSpec");
@@ -96,7 +97,7 @@ function optionDocRows(model, records) {
             }
         }
     };
-    walk((0, option_1.assembleOptionSpec)(records, (0, applicability_1.targetFeatures)(model, undefined)), []);
+    walk((0, option_1.assembleOptionSpec)(records, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(model.main[apidef_1.KIT])), []);
     return rows;
 }
 // Each row's fact, in table order; its escaped texts are placed beside it.

@@ -195,21 +195,44 @@ describe('option records: what the fact pass refuses', () => {
       /`trace` is set at `headers.trace`, under option `headers` at `headers`, whose keys a caller chooses/)
   })
 
+  test('a path through a part of an option\'s type that is not a map, or that a caller keys', () => {
+    refused(`
+main: kit: option: connection: type: { endpoint: 'https://api.test' }
+main: kit: option: region: { path: 'connection.endpoint.region', default: 'eu' }`,
+    /`region` is set at `connection.endpoint.region`, through `connection.endpoint` in the type of option `connection`, which is not a map/)
+    refused(`
+main: kit: option: connection: type: { headers: { ${S('CHILD')}: ${S('STRING')} } }
+main: kit: option: trace: { path: 'connection.headers.trace', default: '' }`,
+    /`trace` is set at `connection.headers.trace`, under `connection.headers` in the type of option `connection`, whose keys a caller chooses/)
+  })
+
+  test('a record set inside an option\'s type takes that part of it over', () => {
+    const model = makeModel(['ts'], undefined, `
+main: kit: option: connection: type: { endpoint: 'https://api.test' }
+main: kit: option: endpoint: { path: 'connection.endpoint', type: {} }
+main: kit: option: region: { path: 'connection.endpoint.region', default: 'eu' }`)
+    deepStrictEqual((optionSpec(model, 'ts') as any).connection, { endpoint: { region: 'eu' } })
+  })
+
   test('a path segment that is not a word', () => {
     refused(`main: kit: option: region: { path: 'the-region', default: '' }`,
       /`the-region` is not a word/)
   })
 
-  test('a record with neither a type nor a default', () => {
-    refused(`main: kit: option: region: desc: 'The region.'`,
-      /option `region` has neither a type nor a default/)
-  })
-
-  test('a type naming `$ONE`, and a default the type refuses', () => {
+  test('a type naming `$ONE`, and a feature option\'s default its type refuses', () => {
     refused(`main: kit: option: region: type: [${S('ONE')}, ${S('STRING')}, ${S('NUMBER')}]`,
       /option `region`: the struct spec names .* at region\.0/)
-    refused(`main: kit: option: region: { type: ${S('NUMBER')}, default: 'eu' }`,
-      /option `region`: the default "eu" does not validate against the type/)
+    refused(`main: kit: option: 'feature.retry.count': { type: ${S('NUMBER')}, default: 'eu' }`,
+      /option `feature.retry.count`: the default "eu" does not validate against the type/, ['retry'])
+  })
+
+  // The spec carries the type, and no target's config starts a client from
+  // a client option's default.
+  test('a client option with both a type and a default', () => {
+    refused(`main: kit: option: region: { type: ${S('STRING')}, default: 'eu' }`,
+      /option `region` has both a type and a default\. A client option has one/)
+    refused(`main: kit: option: base: type: ${S('STRING')}`,
+      /option `base` has both a type and a default/)
   })
 })
 
@@ -335,6 +358,57 @@ main: kit: feature: retry: config: optspec: { retries: ${S('STRING')} }
       'main.kit.feature.retry.config.options.retries',
       'main.kit.feature.retry.config.options.max_wait',
     ])
+  })
+
+  // The release before records documented `main.kit.option.<name>` with a
+  // name and `active` alone, and read nothing there.
+  test('a record with neither a type nor a default names no option', () => {
+    for (const extra of [`main: kit: option: region: desc: 'The region.'`,
+      'main: kit: option: region: active: false']) {
+      const model = makeModel(['ts'], undefined, extra)
+      ok(!('region' in records(model)), extra)
+      ok(!('region' in (optionSpec(model, 'ts') as any)), extra)
+      const found = deferred(model)
+      deepStrictEqual(found.map((d: any) => d.from), ['main.kit.option.region'])
+      match(found[0].rule, /option `region` has neither a type nor a default, so it is not an option/)
+    }
+
+    // A declaration at its path adds the option as it did before records.
+    const beside = makeModel(['ts'], undefined, `
+main: kit: option: region: desc: 'The region.'
+main: kit: optspec: region: 'eu'
+`)
+    deepStrictEqual([records(beside).region.default, records(beside).region.desc], ['eu', ''])
+    deepStrictEqual(deferred(beside).map((d: any) => d.from), ['main.kit.option.region'])
+  })
+
+  test('a directive on the declared options as a whole is generated as before', () => {
+    const model = makeModel(['ts'], undefined, `main: kit: optspec: { ${S('OPEN')}: true }`)
+    strictEqual((optionSpec(model, 'ts') as any)[BT + '$OPEN' + BT], true)
+    strictEqual(fact(model.main[KIT], 'optspec')[BT + '$OPEN' + BT], true)
+    const found = deferred(model)
+    deepStrictEqual(found.map((d: any) => d.from), ['main.kit.optspec.' + BT + '$OPEN' + BT])
+    match(found[0].rule, /applies to the client options as a whole, and no record can declare it/)
+  })
+
+  test('a declared key that holds a dot stays one key', () => {
+    const model = makeModel(['ts'], undefined, `
+main: kit: optspec: { 'api.version': 'v1' }
+main: kit: feature: retry: config: options: { 'api.version': '1' }
+`, ['retry'])
+    const spec: any = optionSpec(model, 'ts')
+    deepStrictEqual([spec['api.version'], spec.api], ['v1', undefined])
+    const own = spec.feature.retry[2]
+    deepStrictEqual([undefined !== own['api.version'], own.api], [true, undefined])
+
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    deepStrictEqual(warned.map((w: any) => w.point), ['option-deferred'])
+    deepStrictEqual(warned[0].deferred.map((d: any) => d.from), [
+      'main.kit.optspec.api.version',
+      'main.kit.feature.retry.config.options.api.version',
+    ])
+    ok(warned[0].deferred.every((d: any) => /`api\.version` is not a word/.test(d.rule)))
   })
 
   test('the same rules refuse a record the model writes under `main.kit.option`', () => {
