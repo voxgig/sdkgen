@@ -527,8 +527,10 @@ main: kit: option: {
   result. The fact pass assembles the validation spec from the records. A
   project that still writes keys under `main.kit.optspec` has each adopted
   as a record whose id is its path, with a warning at generation that
-  names the record to write. The adoption lasts one minor release and then
-  refuses with the fix. `main.kit.optdoc`, where #579 has merged it (F24),
+  names the record to write. The adoption lasts until the canonical
+  release, which refuses with the fix. *Amended 2026-12-09 from P1:* it
+  said one minor release, but by R15 no minor refuses a model the release
+  before it generated. `main.kit.optdoc`, where #579 has merged it (F24),
   is folded into the records the same way: its `desc` is the record's, and
   its `credential` flag is `secret`.
 - **D3.** A feature's options stay in its own model, in `config.options`
@@ -1325,6 +1327,39 @@ open, and it carries the cap R29 asks of sdkgen's next release:
 - sdkgen's peer range on apidef is capped below 9.0.0 (R29, and C2.7 of
   the D33 note).
 
+*Compatibility, 2026-12-09.* A minor may not refuse a model the release
+before it generated (R15), and the first cut of this package did: the
+rules of D6 and D11, applied to every record, refused 21 of 35 models
+that declare options the ways 4.65.0 allows. As built:
+
+- The three rules records add (a default its type refuses, a path under
+  a map whose keys a caller chooses, a path segment that is not a word)
+  refuse a record the model writes under `main.kit.option`. A record read
+  from `main.kit.optspec` or `main.kit.optdoc`, or derived from a
+  feature's `config` and not written there, that breaks one is generated
+  as 4.65.0 generates it, with an `option-deferred` warning. P6 refuses
+  it.
+- The rules 4.65.0 also enforces refuse every record: a `$ONE` in a spec,
+  which 4.65.0 failed on partway through generation and P1 refuses before
+  it, and a path through a value that is not a map, which aontu refused.
+- A key under `main.kit.optspec` that is the id of a record at another
+  path (`token`, `username`, `password`, `client.id`, `path.prefix`,
+  `limit.buffer`) is an option at that key, as before. Its record's id is
+  where it is declared, and the warning asks for an id of the project's
+  own. A description under `main.kit.optdoc` of nothing the spec holds, a
+  `feature` key under `main.kit.optspec`, and a declaration that repeats
+  what the generator defines change nothing, and the warning lists them
+  to remove.
+- Proof: the 35 models, each generated for every bundled target by 4.65.0
+  and by P1. Every model 4.65.0 generates, P1 generates byte for byte but
+  one: a `feature` key under `main.kit.optspec` put the feature options in
+  sorted place in each `Schema`, and they now come last, as for every
+  other model, with the same options accepted. Of the five 4.65.0 refuses
+  or fails on, P1 refuses three and generates two: a project's
+  `main.kit.optdoc` description of an option the base model describes,
+  and a project's `main.kit.optspec` type for one, each of which aontu
+  refused as a second value.
+
 ### P2. The boundary, in ts and js
 
 Make-options refuses an earlier path (D8), validates against the
@@ -1412,6 +1447,12 @@ alone, so it is one window.
   a map, the binary feature's `session` and the `secrets` feature's
   `exchange`, gains a record for each leaf section 8.4 names, in place
   of the one record P1 gave it at today's key.
+- **Deferred rules and the old declarations.** *Added 2026-12-09 from
+  P1.* What P1 generates with an `option-deferred` warning is refused,
+  wherever the record comes from: a default its type refuses, a path
+  under a map whose keys a caller chooses, and a path segment that is not
+  a word. `main.kit.optspec` and `main.kit.optdoc` are refused with the
+  record to write (D2). The migration page lists each.
 - **Proof.** The moved-options lanes stay green with no transition path.
   A lane constructs a client with each old key and requires the refusal
   naming the new one. The whole-suite lanes run in the nightly.

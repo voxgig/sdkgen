@@ -49,6 +49,14 @@ function isFeaturePath(path) {
 function refusal(msg) {
     return new utility_1.SdkGenError('sdkgen options: ' + msg);
 }
+function broken(rec, lenient, msg) {
+    const from = lenient.from.get(rec);
+    if (undefined === from) {
+        throw refusal(msg);
+    }
+    lenient.deferred.push({ from, path: rec.path, rule: msg });
+    lenient.broken.add(rec);
+}
 // A spec naming `$ONE` fails here rather than in every client at construction.
 function checkedSpec(label, spec, at = '') {
     const paths = (0, canonSpec_1.oneUnionPaths)(spec, at);
@@ -196,46 +204,65 @@ function legacyLeaves(spec, path = []) {
     }
     return leaves;
 }
+// `<id>` stands for an id the project chooses.
 function recordText(id, fields) {
-    const key = WORD_RE.test(id) ? id : "'" + id + "'";
+    const key = null == id ? '<id>' : WORD_RE.test(id) ? id : "'" + id + "'";
     return 'main: kit: option: ' + key + ': { ' + Object.entries(fields)
         .map(([field, val]) => field + ': ' + JSON.stringify(val)).join(', ') + ' }';
 }
-// The record a legacy declaration at `path` goes to: the active one set there,
-// else a new one. A record of that id set elsewhere is not guessed at.
-function legacyHolder(records, path, from) {
-    const holder = records.find((rec) => rec.active && rec.path === path);
-    const named = records.find((rec) => rec.name === path);
-    if (undefined === holder && undefined !== named) {
-        throw refusal('`' + from + '` names option `' + path + '`, which is set at `' +
-            named.path + '`' + (named.active ? '' : ' and is not active') +
-            '; declare it under `main: kit: option` instead.');
-    }
-    return holder;
-}
-function newRecord(id) {
+function newRecord(id, path) {
     return {
-        name: id, active: true, path: id, was: [], required: false, secret: false,
+        name: id, active: true, path, was: [], required: false, secret: false,
         group: '', desc: '', target: [],
     };
 }
-// `main.kit.optspec` and `main.kit.optdoc`, read as records.
-function adoptLegacy(records, kit) {
-    const adopted = [];
-    if (isMap(kit.optspec)) {
-        for (const [path, val] of legacyLeaves(kit.optspec)) {
-            const from = 'main.kit.optspec.' + path;
-            const fields = isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
-                { type: clone(val) } : { default: clone(val) };
-            let rec = legacyHolder(records, path, from);
-            if (undefined === rec) {
-                rec = newRecord(path);
-                records.push(rec);
+// `main.kit.optspec` and `main.kit.optdoc`, read as records. A declaration
+// changes the active record set at its path, else adds one whose id is the
+// path. Where a record set elsewhere already has that id, the key still names
+// an option of its own, as it did before records, so its record takes the
+// declaration as its id and the record to write takes an id the project chooses.
+function adoptLegacy(records, kit, lenient) {
+    const found = [];
+    const added = new Set();
+    const ownId = new Set();
+    const written = new Map();
+    const before = new Map();
+    const holder = (path) => records.find((rec) => rec.active && rec.path === path);
+    const add = (path, from) => {
+        const taken = records.some((rec) => rec.name === path);
+        const rec = newRecord(taken ? from : path, path);
+        if (taken) {
+            ownId.add(rec);
+        }
+        added.add(rec);
+        records.push(rec);
+        lenient.from.set(rec, from);
+        return rec;
+    };
+    const state = (rec) => JSON.stringify([rec.type, rec.default, rec.desc, rec.secret, rec.when]);
+    const adopt = (from, rec, fields) => {
+        if (!written.has(rec)) {
+            written.set(rec, {});
+            if (!added.has(rec)) {
+                before.set(rec, state(rec));
             }
+        }
+        if (hasOwn(fields, 'type') || hasOwn(fields, 'default')) {
             delete rec.type;
             delete rec.default;
-            Object.assign(rec, fields);
-            adopted.push({ from, write: recordText(rec.name, fields) });
+        }
+        Object.assign(rec, fields);
+        Object.assign(written.get(rec), fields);
+        found.push({ from, rec });
+    };
+    if (isMap(kit.optspec)) {
+        if (hasOwn(kit.optspec, 'feature')) {
+            found.push({ from: 'main.kit.optspec.feature' });
+        }
+        for (const [path, val] of legacyLeaves(kit.optspec)) {
+            const from = 'main.kit.optspec.' + path;
+            adopt(from, holder(path) ?? add(path, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
+                { type: clone(val) } : { default: clone(val) });
         }
     }
     if (isMap(kit.optdoc)) {
@@ -243,13 +270,15 @@ function adoptLegacy(records, kit) {
             const from = 'main.kit.optdoc.' + path;
             const doc = isMap(kit.optdoc[path]) ? kit.optdoc[path] : {};
             const fields = {};
-            let rec = legacyHolder(records, path, from);
+            let rec = holder(path);
             if (undefined === rec) {
-                rec = newRecord(path);
-                if (records.some((r) => r.active && r.path.startsWith(path + '.'))) {
-                    fields.type = {};
+                // A description of nothing the spec holds, or of a block of options.
+                if (!records.some((r) => r.active && r.path.startsWith(path + '.'))) {
+                    found.push({ from });
+                    continue;
                 }
-                records.push(rec);
+                rec = add(path, from);
+                fields.type = {};
             }
             if ('string' === typeof doc.desc && '' !== doc.desc) {
                 fields.desc = doc.desc;
@@ -260,11 +289,16 @@ function adoptLegacy(records, kit) {
             if ('string' === typeof doc.required && '' !== doc.required) {
                 fields.when = { required: { desc: doc.required } };
             }
-            Object.assign(rec, fields);
-            adopted.push({ from, write: recordText(rec.name, fields) });
+            adopt(from, rec, fields);
         }
     }
-    return adopted;
+    // One write per record, and none where the record is as the generator defines it.
+    const write = (rec) => {
+        const fields = written.get(rec);
+        return before.get(rec) === state(rec) ? '' :
+            ownId.has(rec) ? recordText(null, { path: rec.path, ...fields }) : recordText(rec.name, fields);
+    };
+    return found.map(({ from, rec }) => undefined === rec ? { from, write: '' } : { from, write: write(rec), rec });
 }
 let vendoredStruct = null;
 // The struct port the js target vendors: what a client validates with.
@@ -282,7 +316,7 @@ function structValidate(data, spec) {
     }
     return errs.map(String);
 }
-function checkRecord(rec) {
+function checkRecord(rec, lenient) {
     if (undefined === rec.type && undefined === rec.default) {
         throw refusal('option `' + rec.name + '` has neither a type nor a default; give it one.');
     }
@@ -290,20 +324,20 @@ function checkRecord(rec) {
     if (undefined !== rec.type && undefined !== rec.default) {
         const errs = structValidate({ value: rec.default }, { value: rec.type });
         if (0 < errs.length) {
-            throw refusal('option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
+            broken(rec, lenient, 'option `' + rec.name + '`: the default ' + JSON.stringify(rec.default) +
                 ' does not validate against the type: ' + errs.join(' '));
         }
     }
 }
 // Where a caller sets an active option must be a place of its own, reached
 // through maps, outside any map whose keys a caller chooses, in words.
-function refuseOptionPaths(records, features) {
+function checkOptionPaths(records, features, lenient) {
     const active = records.filter((rec) => rec.active);
     const byPath = new Map();
     for (const rec of active) {
         const bad = rec.path.split('.').find((seg) => !WORD_RE.test(seg));
         if (undefined !== bad) {
-            throw refusal('option `' + rec.name + '` is set at `' + rec.path + '`, and `' + bad +
+            broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, and `' + bad +
                 '` is not a word: each segment of a path is letters and digits, starting with a letter.');
         }
         const other = byPath.get(rec.path);
@@ -325,7 +359,7 @@ function refuseOptionPaths(records, features) {
                         holder.name + '` at `' + at + '`, which is not a map.');
                 }
                 if (isCallerKeyed(spec)) {
-                    throw refusal('option `' + rec.name + '` is set at `' + rec.path + '`, under option `' +
+                    broken(rec, lenient, 'option `' + rec.name + '` is set at `' + rec.path + '`, under option `' +
                         holder.name + '` at `' + at + '`, whose keys a caller chooses.');
                 }
             }
@@ -343,17 +377,27 @@ function activeFeatures(kit) {
         .filter((name) => isMap(feature[name]) && false !== feature[name].active)
         .map((name) => [name, feature[name]]));
 }
+function featureFrom(name, feat, key) {
+    const options = isMap(feat?.config?.options) ? feat.config.options : {};
+    const optspec = isMap(feat?.config?.optspec) ? feat.config.optspec : {};
+    const at = !hasOwn(options, key) && hasOwn(optspec, key) ? 'optspec' : 'options';
+    return 'main.kit.feature.' + name + '.config.' + at + '.' + key;
+}
 // Every option of the model: its records, the legacy declarations read as
-// records, and a record per option of each active feature, refused where a
-// record could not validate or be placed.
+// records, and a record per option of each active feature. A record that
+// could not validate or be placed is refused where the model writes it under
+// `main.kit.option`, and deferred where it is declared anywhere else.
 function resolveOptions(model) {
     const kit = isMap(model?.main?.[apidef_1.KIT]) ? model.main[apidef_1.KIT] : {};
     const declared = isMap(kit.option) ? kit.option : {};
     const features = activeFeatures(kit);
+    const lenient = { from: new Map(), deferred: [], broken: new Set() };
     const derived = new Map();
+    const declaredIn = new Map();
     for (const [name, feat] of Object.entries(features)) {
         for (const rec of featureRecords({ ...feat, name: feat.name ?? name })) {
             derived.set(rec.name, rec);
+            declaredIn.set(rec.name, featureFrom(name, feat, rec.key));
         }
     }
     const records = [];
@@ -369,12 +413,22 @@ function resolveOptions(model) {
             derived.set(id, overridden(base, declared[id]));
         }
     }
-    const adopted = adoptLegacy(records, kit);
+    for (const [id, rec] of derived) {
+        if (!isMap(declared[id])) {
+            lenient.from.set(rec, declaredIn.get(id));
+        }
+    }
+    const adopted = adoptLegacy(records, kit, lenient);
     records.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     records.push(...derived.values());
-    records.forEach(checkRecord);
-    refuseOptionPaths(records, features);
-    return { records, adopted };
+    records.forEach((rec) => checkRecord(rec, lenient));
+    checkOptionPaths(records, features, lenient);
+    return {
+        records,
+        adopted: adopted.filter((a) => undefined === a.rec || !lenient.broken.has(a.rec))
+            .map(({ from, write }) => ({ from, write })),
+        deferred: lenient.deferred,
+    };
 }
 function optionRecords(model) {
     return resolveOptions(model).records;
@@ -448,14 +502,41 @@ function assembleOptionSpec(records, features, target) {
     return spec;
 }
 function warnAdoptedOptions(model, log) {
-    const { adopted } = resolveOptions(model);
-    if (0 < adopted.length && log && log.warn) {
+    const { adopted, deferred } = resolveOptions(model);
+    if (null == log?.warn) {
+        return adopted;
+    }
+    if (0 < adopted.length) {
+        const writes = new Map();
+        for (const { from, write } of adopted.filter((a) => '' !== a.write)) {
+            writes.set(write, [...(writes.get(write) ?? []), from]);
+        }
+        const idle = adopted.filter((a) => '' === a.write).map((a) => a.from);
+        const own = [...writes.keys()].filter((write) => write.startsWith('main: kit: option: <id>:')).length;
         log.warn({
             point: 'option-adopted', adopted,
             note: 'the model declares client options under main.kit.optspec or ' +
-                'main.kit.optdoc, which are read as option records until a later release ' +
-                'refuses them. Write each as a record in its place: ' +
-                adopted.map((a) => a.write + ' (for ' + a.from + ')').join('; '),
+                'main.kit.optdoc, which are read as option records until the next major ' +
+                'release refuses them.' +
+                (0 < writes.size ? ' Write each as a record in its place: ' +
+                    [...writes].map(([write, from]) => write + ' (for ' + from.join(', ') + ')')
+                        .join('; ') + '.' : '') +
+                (1 === own ? ' <id> is an id of your own' : 1 < own ? ' Each <id> is a different id of your own' : '') +
+                (0 < own ? ', for a key that is the id of an option the generator defines.' : '') +
+                (0 < idle.length ? ' Remove ' + idle.join(', ') +
+                    (1 === idle.length ? ', which changes nothing.' : ', which change nothing.') : ''),
+        });
+    }
+    if (0 < deferred.length) {
+        const rules = new Map();
+        for (const { from, rule } of deferred) {
+            rules.set(from, [...(rules.get(from) ?? []), rule]);
+        }
+        log.warn({
+            point: 'option-deferred', deferred,
+            note: 'these options break a rule of option records and are generated as ' +
+                'before; the next major release refuses them. ' +
+                [...rules].map(([from, rule]) => from + ': ' + rule.join(' ')).join(' '),
         });
     }
     return adopted;

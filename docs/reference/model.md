@@ -936,15 +936,22 @@ record, when:
 - a record has neither a `type` nor a `default`;
 - a record's spec names `` `$ONE` ``, which `validate` refuses: write
   `` ['`$NOF`', {min: 1}, a, b] `` for a union;
+- two active records share a path;
+- a path runs through a record that is not a map, or lies under a feature
+  that declares `strict: false`;
 - a record's `default` does not validate against its `type`, checked with
   the struct port the js target vendors;
-- two active records share a path;
-- a path runs through a record that is not a map, or lies under one whose
-  keys a caller chooses: a map that declares `` `$CHILD` `` or
-  `` `$OPEN` ``, such as `headers`, or a feature that declares
-  `strict: false`;
+- a path lies under a record whose keys a caller chooses: a map that
+  declares `` `$CHILD` `` or `` `$OPEN` ``, such as `headers`;
 - a segment of a path is not a word: letters and digits, starting with a
   letter.
+
+The last three hold for every record the model writes under
+`main.kit.option`. A record read from `main.kit.optspec` or
+`main.kit.optdoc`, or derived from a feature's `config` and not written
+under `main.kit.option`, that breaks one of them is generated as it was
+before records: generation warns (`option-deferred`), naming where it is
+declared and the rule, and a later release refuses it.
 
 ### The client options table
 
@@ -1015,10 +1022,14 @@ editing.
 A project that still declares keys under `main.kit.optspec` has each read
 as a record whose id is its path. A concrete value becomes the record's
 `default`, and a sentinel, a map or a union its `type`, in place of what the
-active record at that path held. Generation warns (`option-adopted`) and
-names the record to write instead; a later release refuses these keys. A key
-that is the id of a record set at another path stops generation, since
-nothing says which option it meant.
+active record at that path held. A key that is the id of a record set at
+another path, such as `token`, is an option of its own at that key, as it
+was before records, and its record's id is where it is declared:
+`main.kit.optspec.token`. A `feature` key changes nothing, since the
+`feature` map is built from the features. Generation warns
+(`option-adopted`) and names the record to write instead, or the
+declaration to remove where it changes nothing, as one that repeats what
+the generator defines does; a later release refuses these keys.
 
 Each option below is named by the path a caller sets, which is the record's
 id except where the [records](#mainkitoptionid) say otherwise.
@@ -1078,9 +1089,10 @@ feature, which needs a per-target implementation on top of the module.
 An entry here, keyed by an option's path, is read into the record set at
 that path: its `desc` becomes the record's `desc`, its `required` text the
 record's `when.required.desc`, and `credential: true` its `secret`. An entry
-with no record at its path becomes a new record, typed `{}` where records
-lie under its path. Generation warns (`option-adopted`) and names the record
-to write instead, as it does for `main.kit.optspec`.
+with no record at its path becomes a new record, typed `{}`, where records
+lie under its path, and changes nothing where none does. Generation warns
+(`option-adopted`) and names the record to write instead, as it does for
+`main.kit.optspec`.
 
 ## `main.kit.quickdoc`
 

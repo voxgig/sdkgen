@@ -1,5 +1,5 @@
 import { test, describe } from 'node:test'
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
+import { deepStrictEqual, match, ok, strictEqual, throws } from 'node:assert'
 
 import Fs from 'node:fs'
 import Path from 'node:path'
@@ -231,11 +231,19 @@ main: kit: optdoc: region: { desc: 'The region.', credential: true }
     const warned: any[] = []
     warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
     strictEqual(warned.length, 1)
+    const region = 'main: kit: option: region: { default: "eu", desc: "The region.", secret: true }'
     deepStrictEqual(warned[0].adopted.map((a: any) => a.write), [
-      'main: kit: option: region: { default: "eu" }',
-      `main: kit: option: 'tls.pin': { type: "${BT}$STRING${BT}" }`,
-      'main: kit: option: region: { desc: "The region.", secret: true }',
+      region, `main: kit: option: 'tls.pin': { type: "${BT}$STRING${BT}" }`, region,
     ])
+    ok(warned[0].note.includes(region + ' (for main.kit.optspec.region, main.kit.optdoc.region);'))
+  })
+
+  test('a declaration that repeats what the generator defines is one to remove', () => {
+    const model = makeModel(['ts'], undefined, `main: kit: optspec: { apikey: '', base: 'http://localhost:8000' }`)
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    deepStrictEqual(warned[0].adopted.map((a: any) => a.write), ['', ''])
+    match(warned[0].note, /Remove main\.kit\.optspec\.apikey, main\.kit\.optspec\.base, which change nothing\.$/)
   })
 
   test('an optdoc text for a project that requires the credential becomes the record\'s `when`', () => {
@@ -248,20 +256,91 @@ main: kit: optdoc: region: { desc: 'The region.', required: 'The region the key 
 
     const warned: any[] = []
     warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    strictEqual(warned[0].adopted[1].write, 'main: kit: option: region: { desc: "The region.", ' +
+    strictEqual(warned[0].adopted[1].write, 'main: kit: option: region: { default: "eu", desc: "The region.", ' +
       'when: {"required":{"desc":"The region the key was issued in."}} }')
   })
 
-  test('a key naming a record set elsewhere is refused, not guessed at', () => {
-    throws(() => makeModel(['ts'], undefined, `main: kit: optspec: limit: buffer: 5`),
-      /`main.kit.optspec.limit.buffer` names option `limit.buffer`, which is set at `maxBuffer`;/)
-    throws(() => makeModel(['ts'], undefined, `main: kit: optspec: token: 'abc'`),
-      /names option `token`, which is set at `apikey` and is not active;/)
+  test('a key that is the id of an option set elsewhere is an option of its own, as before', () => {
+    const model = makeModel(['ts'], undefined, `main: kit: optspec: { token: ${S('STRING')}, limit: { buffer: 5 } }`)
+    const spec: any = optionSpec(model, 'ts')
+    deepStrictEqual([spec.token, spec.limit.buffer, spec.apikey], [sentinel('STRING'), 5, ''])
+    ok(undefined !== spec.maxBuffer)
+    deepStrictEqual([records(model).token.path, records(model).token.active], ['apikey', false])
+
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    deepStrictEqual(warned[0].adopted.map((a: any) => a.write), [
+      'main: kit: option: <id>: { path: "limit.buffer", default: 5 }',
+      `main: kit: option: <id>: { path: "token", type: "${BT}$STRING${BT}" }`,
+    ])
+    match(warned[0].note, /\. Each <id> is a different id of your own, for a key that is the id of an option the generator defines\.$/)
+  })
+
+  test('a description of nothing the spec holds, and a feature key in the spec, change nothing', () => {
+    const plain = makeModel(['ts'])
+    const model = makeModel(['ts'], undefined, `
+main: kit: optdoc: nothere: { desc: 'Not an option.' }
+main: kit: optspec: feature: { retry: { foo: 1 } }
+`)
+    deepStrictEqual(Object.keys(records(model)), Object.keys(records(plain)))
+    deepStrictEqual(optionSpec(model, 'ts'), optionSpec(plain, 'ts'))
+
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    deepStrictEqual(warned[0].adopted, [
+      { from: 'main.kit.optspec.feature', write: '' },
+      { from: 'main.kit.optdoc.nothere', write: '' },
+    ])
+    match(warned[0].note, /Remove main\.kit\.optspec\.feature, main\.kit\.optdoc\.nothere, which change nothing\.$/)
   })
 
   test('a model that declares none warns of nothing', () => {
     const warned: any[] = []
     warnAdoptedOptions(makeModel(['ts']), { warn: (w: any) => warned.push(w) })
     strictEqual(warned.length, 0)
+  })
+})
+
+
+describe('option records: a rule a release before records did not have is deferred', () => {
+
+  const deferred = (model: any) => {
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    return warned.find((w: any) => 'option-deferred' === w.point)?.deferred ?? []
+  }
+
+  test('a declared key that is not a word, or under a map a caller keys, is generated as before', () => {
+    const model = makeModel(['ts'], undefined,
+      `main: kit: optspec: { api_version: ${S('STRING')}, headers: { trace: ${S('STRING')} } }`)
+    const spec: any = optionSpec(model, 'ts')
+    deepStrictEqual([spec.api_version, spec.headers.trace], [sentinel('STRING'), sentinel('STRING')])
+
+    const found = deferred(model)
+    deepStrictEqual(found.map((d: any) => d.from),
+      ['main.kit.optspec.api_version', 'main.kit.optspec.headers.trace'])
+    match(found[0].rule, /`api_version` is not a word/)
+    match(found[1].rule, /under option `headers` at `headers`, whose keys a caller chooses/)
+  })
+
+  test('a feature option whose key is not a word, or whose default its type refuses, is generated as before', () => {
+    const model = makeModel(['ts'], undefined, `
+main: kit: feature: retry: config: options: { max_wait: 100 }
+main: kit: feature: retry: config: optspec: { retries: ${S('STRING')} }
+`, ['retry'])
+    const retry = model.main[KIT].feature.retry
+    deepStrictEqual((optionSpec(model, 'ts') as any).feature.retry[2], featureOptionSpec(retry))
+
+    deepStrictEqual(deferred(model).map((d: any) => d.from), [
+      'main.kit.feature.retry.config.options.retries',
+      'main.kit.feature.retry.config.options.max_wait',
+    ])
+  })
+
+  test('the same rules refuse a record the model writes under `main.kit.option`', () => {
+    throws(() => makeModel(['ts'], undefined, `
+main: kit: feature: retry: config: options: { max_wait: 100 }
+main: kit: option: 'feature.retry.max_wait': desc: 'The longest wait.'
+`, ['retry']), /`max_wait` is not a word/)
   })
 })

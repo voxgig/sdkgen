@@ -22,6 +22,11 @@ type AdoptedOption = {
     from: string;
     write: string;
 };
+type DeferredOption = {
+    from: string;
+    path: string;
+    rule: string;
+};
 declare function isOptionKey(key: string): boolean;
 declare function checkedSpec<T>(label: string | undefined, spec: T, at?: string): T;
 declare function recordSpec(rec: OptionRecord): any;
@@ -30,10 +35,11 @@ declare function activeFeatures(kit: any): Record<string, any>;
 declare function resolveOptions(model: any): {
     records: OptionRecord[];
     adopted: AdoptedOption[];
+    deferred: DeferredOption[];
 };
 declare function optionRecords(model: any): OptionRecord[];
 declare function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any>;
 declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string): Record<string, any>;
 declare function warnAdoptedOptions(model: any, log: any): AdoptedOption[];
-export type { AdoptedOption, OptionRecord, };
+export type { AdoptedOption, DeferredOption, OptionRecord, };
 export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, optionRecords, recordSpec, resolveOptions, warnAdoptedOptions, };
