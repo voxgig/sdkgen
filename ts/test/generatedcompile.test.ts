@@ -6304,7 +6304,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'ts',
     needs: 'the local typescript (run `npm install`)',
-    tests: 14,
+    tests: 15,
     prepare: (sdkroot) => {
       for (const tree of ['src', 'test']) {
         const built = tsc(sdkroot, tree)
@@ -6319,14 +6319,14 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'js',
     needs: 'node',
-    tests: 14,
+    tests: 15,
     command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
     tally: tapTally,
   },
   {
     target: 'go',
     needs: 'go',
-    tests: 14,
+    tests: 15,
     command: () => {
       const go = toolchain('go')
       return null == go ? null
@@ -6340,7 +6340,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'py',
     needs: 'python3 with pytest',
-    tests: 14,
+    tests: 15,
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
@@ -6355,7 +6355,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'rb',
     needs: 'ruby with minitest',
-    tests: 14,
+    tests: 15,
     command: () => {
       const rb = toolchain('ruby')
       if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
@@ -6371,7 +6371,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'php',
     needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
-    tests: 14,
+    tests: 15,
     command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
     tally: (out) => {
       const ok = /^OK \((\d+) tests?, /m.exec(out)
@@ -6384,7 +6384,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'perl',
     needs: 'perl with Test::More',
-    tests: 14,
+    tests: 15,
     command: () => {
       const perl = toolchain('perl')
       return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
@@ -6511,7 +6511,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
-    tests: 14,
+    tests: 15,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -6526,7 +6526,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'elixir',
     runner: 'test/feature/hmac/hmac_test.exs',
     needs: 'elixir + mix',
-    tests: 14,
+    tests: 15,
     command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
     // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
     passed: (out) => {
@@ -6614,7 +6614,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'lua',
     runner: 'test/feature/hmac/hmac_feature_test.lua',
     needs: 'lua5.4 with busted, dkjson and luasocket',
-    tests: 14,
+    tests: 15,
     command: () => {
       const lua = toolchain('lua5.4')
       const busted = toolchain('busted')
