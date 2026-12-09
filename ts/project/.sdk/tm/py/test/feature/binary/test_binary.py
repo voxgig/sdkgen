@@ -6,6 +6,7 @@
 # client's own config, so no case names an entity.
 
 import base64
+import errno
 import gc
 import gzip
 import hashlib
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import weakref
+from unittest import mock
 from urllib.parse import quote, urlsplit
 
 import pytest
@@ -1837,6 +1839,105 @@ def _resume_hardening_cases():
         assert full == content(os.path.join(directory, "a.bin"))
         assert h.token() is None
         assert ["a.bin", "b.bin"] == sorted(os.listdir(directory))
+
+    # The sink's file calls are faulted where it makes them: its positioned
+    # write and read, and the platform's ftruncate.
+    fsmod = sys.modules[type(_client("http://api.test")._binary._plugins["fs"]).__module__]
+
+    def oserror(code):
+        return OSError(code, os.strerror(code))
+
+    # A disk that fills: the first write passes, the second writes half of
+    # what it is given, and every one after fails.
+    def filling():
+        real = fsmod._write_at
+        calls = []
+
+        def write_at(fd, view, position):
+            calls.append(position)
+            if 2 < len(calls):
+                raise oserror(errno.ENOSPC)
+            return real(fd, view[:len(view) // 2] if 2 == len(calls) else view, position)
+        return mock.patch.object(fsmod, "_write_at", write_at)
+
+    def stuck():
+        return mock.patch.object(os, "ftruncate", side_effect=oserror(errno.EIO))
+
+    # The whole file, with a strong validator, a quarter at a time.
+    def quarters():
+        return _Let(*[full[at:at + size // 4] for at in range(0, size, size // 4)])
+
+    def entire(body, etag='"k1"'):
+        return _answer(200, typed({"etag": etag, "content-length": str(size)}), body)
+
+    @add("H44: a write that fails partway through a chunk keeps the partial its token resumes")
+    def _():
+        directory = _tmpdir()
+        file = os.path.join(directory, "w.bin")
+        with filling():
+            err = _refused(lambda: _handle(_via(scripted(lambda u, d, n: entire(quarters()))),
+                                           read)[1].save(file, {"keepPartial": True}))
+        assert "binary_path_refused" == getattr(err, "code", None), (getattr(err, "code", None), str(err))
+        token = getattr(err, "resume", None)
+        assert 0 < (token or {}).get("offset", 0), "the error carries no token"
+        part = os.path.join(directory, str(token["part"]))
+        assert os.path.exists(part), "the token's partial is gone"
+        held = os.path.getsize(part)
+        assert token["offset"] == held, "the partial holds %d bytes, its token %d" % (held, token["offset"])
+        _handle(_via(scripted(lambda u, d, n: rest(token["offset"]))), read)[1].save(file, {"resume": token})
+        assert full == content(file)
+        assert [] == _partials(directory)
+
+    @add("H44: a partial that cannot be rolled back is not kept")
+    def _():
+        directory = _tmpdir()
+        file = os.path.join(directory, "w.bin")
+        _ent, h = _handle(_via(scripted(lambda u, d, n: entire(quarters()))), read)
+        with filling(), stuck() as cutback:
+            err = _refused(lambda: h.save(file, {"keepPartial": True}))
+        assert "binary_path_refused" == getattr(err, "code", None), (getattr(err, "code", None), str(err))
+        kept_token = getattr(err, "resume", None)
+        assert kept_token is None, "the error carries a token from %s" % kept_token.get("offset")
+        assert h.token() is None, "the client holds a token for the slot"
+        assert [] == _partials(directory), "a partial is left beside the destination"
+        assert not os.path.exists(file), "the destination was written"
+        assert 0 < cutback.call_count, "the partial was never cut back"
+
+    @add("H44: a restart whose truncation fails lets its answer go")
+    def _():
+        directory = _tmpdir()
+        restarted = quarters()
+        s = scripted(lambda u, d, n: cut(5000) if 1 == n else entire(restarted, '"k2"'))
+        _ent, h = _handle(_via(s), read)
+        with stuck():
+            err = _refused(lambda: h.save(os.path.join(directory, "g.bin"), {"keepPartial": True}))
+        assert os.strerror(errno.EIO) in str(err), str(err)
+        assert 2 == len(s.calls), len(s.calls)
+        assert 1 == restarted.released, "the restart's answer was let go %d time(s)" % restarted.released
+        assert [] == _partials(directory), "a partial is left beside the destination"
+        assert h.token() is None, "the client holds a token for the slot"
+
+    if has("digest"):
+        @add("H44: a resume whose partial cannot be re-read lets its answer go")
+        def _():
+            k = kept()
+            continued = _Let(full[5000:])
+            armed = []
+
+            def reply(_u, _d, _n):
+                armed.append(True)
+                return rest(5000, {"repr-digest": _sha("sha-256", full)}, continued)
+            real = fsmod._read_at
+
+            def read_at(fd, count, position):
+                if armed:
+                    raise oserror(errno.EIO)
+                return real(fd, count, position)
+            with mock.patch.object(fsmod, "_read_at", read_at):
+                err = _refused(lambda: _handle(_via(scripted(reply)), read)[1].save(
+                    k["file"], {"resume": k["token"]}))
+            assert os.strerror(errno.EIO) in str(err), str(err)
+            assert 1 == continued.released, "the continuation was let go %d time(s)" % continued.released
 
     # Every answer the loop leaves behind is let go once: a cut one before
     # the rest is asked for, a refused continuation as it fails, an aborted
