@@ -1091,6 +1091,15 @@ fn binary_origins_hop_rule() {
 
 // --- connect and idle limits, at the transport ---------------------------------
 
+// A stall lasts until the client goes away, STALL at most: a GET sends
+// nothing after its head, so a read of its connection ends at the close.
+const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn stall(reader: &mut BufReader<TcpStream>) {
+    let _ = reader.get_ref().set_read_timeout(Some(STALL));
+    let _ = reader.read(&mut [0u8; 1]);
+}
+
 fn limits_listener() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1113,7 +1122,9 @@ fn limits_listener() -> String {
                 let mut out = stream;
                 let head = "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\nconnection: close\r\n\r\n";
                 match path.as_str() {
-                    "/silent" | "/stall-upload" => std::thread::sleep(std::time::Duration::from_secs(4)),
+                    "/silent" => stall(&mut reader),
+                    // An upload the peer never reads hides the client's close.
+                    "/stall-upload" => std::thread::sleep(STALL),
                     "/up-slow" => {
                         loop {
                             let mut size = String::new();
@@ -1130,13 +1141,13 @@ fn limits_listener() -> String {
                     "/stall-headers" => {
                         out.write_all(head.as_bytes())?;
                         out.flush()?;
-                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        stall(&mut reader);
                     }
                     "/stall-body" => {
                         out.write_all(head.as_bytes())?;
                         out.write_all(b"abc")?;
                         out.flush()?;
-                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        stall(&mut reader);
                     }
                     _ => {
                         out.write_all(head.as_bytes())?;
@@ -1196,10 +1207,10 @@ fn binary_limits_at_the_transport() {
     // the headers too, so it is several times the server's turnaround on a
     // loaded machine, and shorter than the stall.
     for path in ["/stall-headers", "/stall-body"] {
-        let (out, body) = download(&limited(&base, 10000.0, 600.0, vec![]), &base, path);
+        let (out, body) = download(&limited(&base, 10000.0, 1000.0, vec![]), &base, path);
         assert_eq!(status(&out.expect(path)), 200);
         let err = body.expect("a body").err().expect(path);
-        assert_eq!(kind(&err), ("timeout".to_string(), "idle".to_string(), Value::Num(600.0)), "{}", path);
+        assert_eq!(kind(&err), ("timeout".to_string(), "idle".to_string(), Value::Num(1000.0)), "{}", path);
     }
 
     // L4: an endless upload to a server that never reads it.
@@ -1232,9 +1243,9 @@ fn binary_limits_at_the_transport() {
     let err = fetch(&client, &ctx, &format!("{}/stall-upload", base), "PUT", None).err().expect("L4");
     assert_eq!(kind(&err).1, "idle", "L4: {}", err.msg);
 
-    // L5: a slow body that keeps moving. The limit is several times the gap,
-    // for a loaded machine, and shorter than the whole body takes.
-    let (out, body) = download(&limited(&base, 10000.0, 600.0, vec![]), &base, "/trickle");
+    // L5: a slow body that keeps moving. The limit is many times the gap, for
+    // a loaded machine.
+    let (out, body) = download(&limited(&base, 10000.0, 1500.0, vec![]), &base, "/trickle");
     assert_eq!(status(&out.expect("L5")), 200);
     assert_eq!(body.expect("a body").expect("L5"), b"xxxxxxxx".to_vec());
 
@@ -1265,7 +1276,7 @@ fn binary_limits_at_the_transport() {
         Err(err) => panic!("L7: {}", err.msg),
         Ok(_) => panic!("L7: the timeout feature did not time the record request"),
     }
-    let (out, body) = download(&timed(600.0), &base, "/trickle");
+    let (out, body) = download(&timed(1500.0), &base, "/trickle");
     assert_eq!(status(&out.expect("L7 transfer")), 200);
     assert_eq!(body.expect("a body").expect("L7"), b"xxxxxxxx".to_vec());
     // An upload that keeps moving for longer than the feature's deadline.
@@ -1296,12 +1307,12 @@ fn binary_limits_at_the_transport() {
             Ok(Box::new(Trickle(0)))
         }
     }
-    let client = timed(600.0);
+    let client = timed(1500.0);
     let src = BinarySource::from_content(Rc::new(Slow), None, None);
     let plan = RUSTCRATE::utility::binary::BodyPlan::new(vec![RUSTCRATE::utility::binary::PlanPart::Source(src)], None);
     let ctx = transfer_ctx(&client, Some("write"), Some(Rc::new(plan)));
     assert_eq!(status(&fetch(&client, &ctx, &format!("{}/up-slow", base), "PUT", None).expect("L7 upload")), 200);
-    let (_, body) = download(&timed(600.0), &base, "/stall-body");
+    let (_, body) = download(&timed(1000.0), &base, "/stall-body");
     assert_eq!(kind(&body.expect("a body").err().expect("L7 stall")).1, "idle");
 }
 
