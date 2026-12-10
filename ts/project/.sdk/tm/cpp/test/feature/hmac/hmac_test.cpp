@@ -371,6 +371,73 @@ static void t_retry_signed_afresh() {
   }
 }
 
+// This SDK ships no transport for a listener to answer, so the supplied fetch
+// answers for both origins, home and away, and a read transfer is the request
+// whose redirects the SDK follows itself.
+static void t_redirect_left_never_signed_again() {
+  if (skipped(noScheme())) return;
+  const std::string home = "http://127.0.0.1:8401";
+  const std::string away = "http://127.0.0.1:8402";
+  auto seen = std::make_shared<std::vector<std::pair<std::string, Value>>>();
+  vs::Injector fetch = [seen, home, away](vs::Injection&, const Value& args, const std::string&,
+                                          const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    seen->push_back({url, Struct::clone(getp(vs::getelem(args, Value(int64_t(1))), "headers"))});
+    std::string to = home + "/first" == url ? away + "/second"
+      : away + "/second" == url ? std::string("/third")
+      : away + "/third" == url ? home + "/fourth" : std::string();
+    if (to.empty()) {
+      return fhResponse(200, vmap({{"id", Value(std::string("i1"))}}),
+                        vmap({{"content-type", Value(std::string("application/json"))}}));
+    }
+    return fhResponse(307, Value::undef(), vmap({{"location", Value(to)}}));
+  };
+  auto sdk = std::make_shared<ProjectNameSDK>(vmap({
+    {"test", vmap({{"active", Value(false)}})},
+    {"apikey", Value(APIKEY)},
+    {"secret", Value(SECRET)},
+    {"base", Value(home)},
+    {"prefix", Value(std::string(""))},
+    {"suffix", Value(std::string(""))},
+    {"allow", vmap({{"op", Value(std::string("direct,graphql"))}})},
+    {"auth", vmap({{"scheme", Value(as_str(getp(scheme(), "name")))}})},
+    {"system", vmap({{"fetch", Value(fetch)}})},
+    {"feature", vmap({{"hmac", vmap({{"active", Value(true)}})}})}}));
+  signingAs(sdk, vs::parse_json(VENDOR_FORMAT));
+  Value res = sdk->direct(vmap({
+    {"method", Value(std::string("GET"))},
+    {"path", Value(std::string("/first"))},
+    {"ctrl", vmap({{"transfer", vmap({{"direction", Value(std::string("read"))}})}})}}));
+  ASSERT_TRUE(okOf(res), "chain: the request completes " + errOf(res));
+  const std::vector<std::string> asked = {
+    home + "/first", away + "/second", away + "/third", home + "/fourth"};
+  ASSERT_EQ(seen->size(), asked.size(), "chain: four requests");
+  for (size_t i = 0; i < seen->size() && i < asked.size(); i++) {
+    const std::string& url = (*seen)[i].first;
+    ASSERT_EQ(url, asked[i], "chain: each request in order");
+    std::string signature;
+    bool sent = false;
+    Value headers = (*seen)[i].second;
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) {
+        std::string name;
+        for (char c : kv.first) name += static_cast<char>(std::tolower((unsigned char)c));
+        if ("authorization" == name) {
+          sent = true;
+          signature = as_str(kv.second);
+        }
+      }
+    }
+    if (0 == i) {
+      ASSERT_TRUE(verify("GET", "/first", signature, SECRET), "chain: the first request verifies");
+    } else {
+      ASSERT_FALSE(sent, "chain: " + url + " carries no signature");
+    }
+  }
+  ASSERT_EQ(signedOf(sdk), 1, "chain: signed once");
+  ASSERT_EQ(refusedOf(sdk), 0, "chain: refused none");
+}
+
 static void t_cache_never_signed() {
   if (skipped(either(noScheme(), without("cache")))) return;
   Over o;
@@ -510,6 +577,7 @@ int main() {
   RUN(t_rfc4231_case_2);
   RUN(t_uncarried_digest_refused);
   RUN(t_retry_signed_afresh);
+  RUN(t_redirect_left_never_signed_again);
   RUN(t_cache_never_signed);
   RUN(t_multipart_refused);
   RUN(t_seam_in_test_mode_only);

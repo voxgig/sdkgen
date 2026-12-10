@@ -414,6 +414,63 @@ public class HmacFeatureTest
         Assert.Equal((2, 0), Counts(sdk));
     }
 
+    // A plain request is followed by the transport's own loop, a file
+    // transfer by the hop loop around it, so the chain is asked of both.
+    [Fact]
+    public void ARedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain()
+    {
+        if (NoScheme()) return;
+        var transfer = new Dictionary<string, object?> { ["direction"] = "read" };
+        foreach (var (pass, ctrl) in new[]
+        {
+            ("plain", new Dictionary<string, object?>()),
+            ("transfer", new Dictionary<string, object?> { ["transfer"] = transfer }),
+        })
+        {
+            var trail = new List<string>();
+            var back = "";
+            using var away = new Server(ex =>
+            {
+                lock (trail)
+                {
+                    trail.Add("away " + ex.Request.Url!.AbsolutePath);
+                }
+                ex.Response.StatusCode = 307;
+                ex.Response.RedirectLocation = "/second" == ex.Request.Url!.AbsolutePath ? "/third" : back;
+            });
+            using var home = new Server(ex =>
+            {
+                lock (trail)
+                {
+                    trail.Add("home " + ex.Request.Url!.AbsolutePath);
+                }
+                if ("/first" == ex.Request.Url!.AbsolutePath)
+                {
+                    ex.Response.StatusCode = 307;
+                    ex.Response.RedirectLocation = away.Base + "/second";
+                }
+                else
+                {
+                    Server.Ok(ex);
+                }
+            });
+            back = home.Base + "/fourth";
+            var sdk = home.Client();
+            var res = sdk.Direct(new Dictionary<string, object?>
+            {
+                ["method"] = "GET", ["path"] = "/first", ["ctrl"] = ctrl,
+            });
+            Assert.True(true.Equals(res.GetValueOrDefault("ok")), pass + ": " + res.GetValueOrDefault("err"));
+            Assert.Equal(new[] { "home /first", "away /second", "away /third", "home /fourth" }, trail.ToArray());
+            Verify(home.Seen[0]);
+            foreach (var req in new[] { away.Seen[0], away.Seen[1], home.Seen[1] })
+            {
+                Assert.False(req.Headers.ContainsKey("authorization"), pass + ": " + req.Url + " carries a signature");
+            }
+            Assert.Equal((1, 0), Counts(sdk));
+        }
+    }
+
     // The transport sends a string as StringContent typed application/json in
     // UTF-8, so that is the type signed.
     [Fact]

@@ -376,6 +376,7 @@ class ProjectNameFetcher
         $signer = $ctx?->client?->_signer ?? null;
         $url = $fullurl;
         $def = $governed ? array_merge($fetchdef, ['redirect' => 'manual']) : $fetchdef;
+        $left = false;
         for ($hops = 0; ; $hops++) {
             [$res, $err] = $fetch($url, $def);
             if (null !== $err || !is_array($res)) {
@@ -456,9 +457,10 @@ class ProjectNameFetcher
                 return [null, $refused];
             }
 
-            // A signature covers one request, so a same-origin hop is signed
-            // afresh; a cross-origin hop has already lost it with the credentials.
-            if (!$cross && is_callable($signer)) {
+            // A signature covers one request, so a hop is signed afresh while
+            // the chain is on its first origin; once it has left, no hop is signed.
+            $left = $left || $cross;
+            if (!$left && is_callable($signer)) {
                 [$nextdef, $refused] = $signer($ctx, $next, $nextdef);
                 if (null !== $refused) {
                     self::releaseBody($res);
