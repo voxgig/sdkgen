@@ -806,7 +806,7 @@ tm/go/utility/transform_response.go 3c0e1101ed39
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu 6eeb89fbcd2a
 model/sdk.aontu deb90c7d4659
-model/target/go-cli.aontu 7a329ea5bf3b
+model/target/go-cli.aontu 0110e9f249c0
 model/target/target-index.aontu fbd86a3a35fb
 src/cmp/go-cli/Main_go-cli.ts 893905b0de50
 src/cmp/go-cli/fragment/files.fragment.go e0a64690ee77
@@ -820,7 +820,7 @@ tm/go-cli/src/feature/test/.gitkeep e3b0c44298fc
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu 6eeb89fbcd2a
 model/sdk.aontu deb90c7d4659
-model/target/go-mcp.aontu 2fc6fa2b3c16
+model/target/go-mcp.aontu ee054cf9018e
 model/target/target-index.aontu d043228b9b1a
 src/cmp/go-mcp/Main_go-mcp.ts 6025fe4b5f1b
 src/cmp/go-mcp/fragment/files.fragment.go 554bf1c98ff3

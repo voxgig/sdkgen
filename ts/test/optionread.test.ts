@@ -38,6 +38,14 @@ const GO_FORMS: [string, RegExp][] = [
   ['a credential key constant', /\boption(Apikey|Secret)\b/],
 ]
 
+// A consumer reads no option. It sets those its client takes, from flags and
+// the environment, each at the path its record gives, never at a literal key.
+const GO_CONSUMER_FORMS: [string, RegExp][] = [
+  ...GO_FORMS,
+  ['an option set at its default path',
+    /\bf?opts\[\s*"(apikey|secret|server|base|feature)"\s*\]\s*=|map\[string\]any\{\s*"(apikey|secret|server|base)"\s*:/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
@@ -71,6 +79,17 @@ const READERS: Record<string, Reader> = {
     root: '',
     skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
   },
+}
+
+// A consumer builds no table, so none of its files is exempt.
+for (const consumer of ['go-cli', 'go-mcp']) {
+  READERS[consumer] = {
+    forms: GO_CONSUMER_FORMS,
+    client: GO_CLIENT_MAP,
+    boundary: /^$/,
+    main: /[\\/]fragment[\\/]main\.fragment\.go$/,
+    root: '',
+  }
 }
 
 
@@ -175,6 +194,23 @@ describe('options are read through the table', () => {
     ]
     for (const line of goBuilds) {
       assert.ok(!GO_FORMS.some(([, form]) => form.test(line)) && !GO_CLIENT_MAP.test(line), line)
+    }
+
+    const consumerOld = [
+      '    `\\t\\topts = map[string]any{"apikey": apikey}\\n\\t}\\n` :',
+      '\t\topts["base"] = base',
+      '\t\t\tfopts["feature"] = map[string]any{"binary": map[string]any{"active": true}}',
+    ]
+    for (const line of consumerOld) {
+      assert.ok(GO_CONSUMER_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    const consumerCalls = [
+      '\t\topts := map[string]any{"overwrite": overwrite}',
+      '\t\t\topts["name"] = given',
+      '\t\t\topts["ifMatch"] = match',
+    ]
+    for (const line of consumerCalls) {
+      assert.ok(!GO_CONSUMER_FORMS.some(([, form]) => form.test(line)), line)
     }
   })
 

@@ -11,6 +11,8 @@ main: kit: target: 'go-cli': {
   base: 'BASE'
   surface: 'cli'
   consumes: 'go'
+  # Each option it sets for the client goes at the path its record gives.
+  provides: { option: true }
 
   phase: {
     entity:     { active: false }

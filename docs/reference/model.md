@@ -910,6 +910,8 @@ new default, and added.
 
 A target says that it reads its options through the table with
 `provides: { option: true }` in its model. The `ts`, `js` and `go` targets do.
+A target that wraps another declares it where each option it sets for its
+client goes at the option's path, as `go-cli` and `go-mcp` do.
 
 The generated `Schema` module of such a target carries `OPTION`, one entry
 for each record the target carries, active or not, keyed by id. An entry
