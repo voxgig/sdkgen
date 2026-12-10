@@ -115,6 +115,19 @@ object SdkTestSupport {
     out
   }
 
+  // Whether a client of these options would sign: its scheme is one the hmac
+  // feature signs with.
+  def signs(opts: JMap[String, Object]): Boolean = {
+    val scope = new LinkedHashMap[String, Object]()
+    for (key <- List("auth", "server", "base")) if (opts != null && opts.containsKey(key)) scope.put(key, opts.get(key))
+    val schemes: List[JMap[String, Object]] = Config.sharedConfig().get("schemes") match {
+      case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+      case _ => Nil
+    }
+    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), java.util.List.of("auth", "scheme"))
+    schemes.exists(s => name != null && name == s.get("name") && "hmac" == s.get("kind"))
+  }
+
   val UNKEYED: String = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
 
@@ -125,16 +138,13 @@ object SdkTestSupport {
   def keyed(opts: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     if (opts != null) out.putAll(opts)
-    val scope = new LinkedHashMap[String, Object]()
-    for (key <- List("auth", "server", "base")) if (out.containsKey(key)) scope.put(key, out.get(key))
-    val config = Config.sharedConfig()
-    val schemes: List[JMap[String, Object]] = config.get("schemes") match {
-      case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
-      case _ => Nil
-    }
-    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), java.util.List.of("auth", "scheme"))
-    if (!schemes.exists(s => name != null && name == s.get("name") && "hmac" == s.get("kind"))) out
+    if (!signs(out)) out
     else {
+      val config = Config.sharedConfig()
+      val schemes: List[JMap[String, Object]] = config.get("schemes") match {
+        case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+        case _ => Nil
+      }
       val primary = placement(Struct.getpath(config, java.util.List.of("options", "auth")))
       schemes.find(s => "hmac" != s.get("kind") && primary == placement(s.get("auth"))) match {
         case Some(scheme) =>
@@ -154,5 +164,26 @@ object SdkTestSupport {
   private def placement(auth: Object): Object = auth match {
     case m: JMap[_, _] if m.get("in") != null => m.get("in").asInstanceOf[Object]
     case _ => "header"
+  }
+
+  // A client that would sign is refused while the signer is off, so where
+  // this SDK carries the signer these options switch it on, as a caller would.
+  def signed(opts: JMap[String, Object]): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    if (opts != null) out.putAll(opts)
+    val carried = Helpers.toMapAny(Config.sharedConfig().get("feature"))
+    if (carried == null || carried.get("hmac") == null || !signs(out)) out
+    else {
+      val feature = new LinkedHashMap[String, Object]()
+      val was = Helpers.toMapAny(out.get("feature"))
+      if (was != null) feature.putAll(was)
+      val hmac = new LinkedHashMap[String, Object]()
+      val had = Helpers.toMapAny(feature.get("hmac"))
+      if (had != null) hmac.putAll(had)
+      hmac.put("active", java.lang.Boolean.TRUE)
+      feature.put("hmac", hmac)
+      out.put("feature", feature)
+      out
+    }
   }
 }

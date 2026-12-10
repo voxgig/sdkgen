@@ -864,7 +864,7 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `active` | boolean | `true` | Whether a caller can set the option. An inactive record stays in the model and out of the spec. |
 | `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. |
 | `type` | any | — | A `struct.validate` spec for the value. |
-| `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. |
+| `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. A client option has a `type` or a `default`. An option of a feature may have both, since the feature starts from its own `config.options`. |
 | `was` | list | `[]` | Paths the option was set at before. A target that [reads its options through the table](#targets-that-read-options-through-the-table) refuses a caller who sets one, naming the path the option is set at now. Any other target keeps the list unread. |
 | `required` | boolean | `false` | Whether a caller must set the option. A target that reads its options through the table refuses a client with no value for it, unless the client is in test mode. Any other target keeps the flag unread. |
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
@@ -967,27 +967,40 @@ the feature's model.
 Generation stops with an error that starts `sdkgen options:` and names the
 record, when:
 
-- a record has neither a `type` nor a `default`;
 - a record's spec names `` `$ONE` ``, which `validate` refuses: write
   `` ['`$NOF`', {min: 1}, a, b] `` for a union;
 - two active records share a path;
-- a path runs through a record that is not a map, or lies under a feature
-  that declares `strict: false`;
+- a path runs through a record, or a part of a record's `type`, that is
+  not a map, or lies under a feature that declares `strict: false`;
 - a record moves an option, and the model generates a target that does not
   read its options through the table, which the error names;
-- a record's `default` does not validate against its `type`, checked with
-  the struct port the js target vendors;
-- a path lies under a record whose keys a caller chooses: a map that
-  declares `` `$CHILD` `` or `` `$OPEN` ``, such as `headers`;
+- a client option's record has both a `type` and a `default`: the spec
+  carries the type, and no target's config starts a client from the default;
+- an option of a feature has a `default` that does not validate against its
+  `type`, checked with the struct port the js target vendors;
+- a path lies under a record, or a part of a record's `type`, whose keys a
+  caller chooses: a map that declares `` `$CHILD` `` or `` `$OPEN` ``, such
+  as `headers`;
 - a segment of a path is not a word: letters and digits, starting with a
   letter.
 
-The last three hold for every record the model writes under
+The last four hold for every record the model writes under
 `main.kit.option`. A record read from `main.kit.optspec` or
 `main.kit.optdoc`, or derived from a feature's `config` and not written
 under `main.kit.option`, that breaks one of them is generated as it was
 before records: generation warns (`option-deferred`), naming where it is
 declared and the rule, and a later release refuses it.
+
+A key of such a declaration is one segment of its path, dots and all:
+`'api.version'` stays the one key it was, and warns as a segment that is not
+a word. A struct directive on `main.kit.optspec` as a whole, such as
+`` `$OPEN` ``, is generated as before and warns the same way, since no
+record can declare it.
+
+A record under `main.kit.option` with neither a `type` nor a `default` names
+no option: it is left out of the spec and the table, as it was before
+records, and generation warns the same way. A declaration under
+`main.kit.optspec` at its path still adds the option, as before.
 
 ### The client options table
 
@@ -1066,6 +1079,14 @@ was before records, and its record's id is where it is declared:
 (`option-adopted`) and names the record to write instead, or the
 declaration to remove where it changes nothing, as one that repeats what
 the generator defines does; a later release refuses these keys.
+
+After the fact pass, `main.kit.optspec` holds the assembled spec without its
+`feature` map, as it did before records, for components that read the spec
+there, such as the language pack's dart and haskell `Schema` components. A
+new component reads the `optspec` fact or calls `optionSpec(model, target)`
+instead. The fact pass reads what a project declares at `main.kit.optspec`
+before it places the spec there, and a second fact pass reads the same
+declarations.
 
 Each option below is named by the path a caller sets, which is the record's
 id except where the [records](#mainkitoptionid) say otherwise.

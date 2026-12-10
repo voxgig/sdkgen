@@ -200,12 +200,13 @@ our $DefaultHttpFetch = sub {
   my $follow = ($method eq 'GET' || $method eq 'HEAD') && !$manual;
   my $signer = _signer($ctx);
   my $resign = 0;
+  my $left = 0;
   my $url = $fullurl;
   for (my $hops = 0; ; $hops++) {
     my $refused = getonly_refusal($url, $method);
     return (undef, $refused) if $refused;
-    # A signature covers one request, so a same-origin hop is signed afresh;
-    # a cross-origin hop has already lost it with the credentials.
+    # A signature covers one request, so a hop is signed afresh while the
+    # chain is on its first origin; once it has left, no hop is signed.
     if ($resign) {
       ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
       return (undef, $refused) if defined $refused;
@@ -223,7 +224,8 @@ our $DefaultHttpFetch = sub {
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
     }
-    $resign = !$crosses && defined $signer;
+    $left ||= $crosses;
+    $resign = !$left && defined $signer;
     $url = $next;
   }
 };
@@ -236,6 +238,7 @@ sub follow_redirects {
   my ($ctx, $fetch, $fullurl, $fetchdef) = @_;
   my $url = $fullurl;
   my $def = { %$fetchdef, redirect => 'manual' };
+  my $left = 0;
   for (my $hops = 0; ; $hops++) {
     my ($res, $err) = $fetch->($url, $def);
     return ($res, $err) if defined $err || ref $res ne 'HASH';
@@ -303,9 +306,10 @@ sub follow_redirects {
     my $refused = getonly_refusal($next, $nextdef->{method});
     return (undef, $refused) if $refused;
 
-    # As in $DefaultHttpFetch: a same-origin hop is signed afresh.
+    # As in $DefaultHttpFetch: a hop is signed afresh while the chain is on its first origin.
+    $left ||= $cross;
     my $signer = _signer($ctx);
-    if (!$cross && $signer) {
+    if (!$left && $signer) {
       ($nextdef, $refused) = $signer->($ctx, $next, $nextdef);
       if (defined $refused) {
         _release($res);

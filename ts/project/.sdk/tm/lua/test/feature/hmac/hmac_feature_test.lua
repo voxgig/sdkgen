@@ -180,6 +180,16 @@ local function with(base, over)
   return out
 end
 
+-- The client marking each request a transfer, whose redirects the SDK
+-- follows itself rather than its transport.
+local function sending_as_transfer(c)
+  local fetcher = c._utility.fetcher
+  c._utility.fetcher = function(ctx, url, fetchdef)
+    return fetcher(ctx, url, with(fetchdef, { transfer = { slot = "", direction = "read" } }))
+  end
+  return c
+end
+
 local function signed_parts(value)
   return string.match(value, 'nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"')
 end
@@ -193,21 +203,34 @@ local function verify(req, secret)
   return nonce
 end
 
--- A local server: /first answers 307 to /second, anything else 200. Lua has
--- no threads, so the server is a second interpreter, printing each request
--- it reads as a line of JSON.
+-- Local servers: as many as the listeners asked for (one unless told
+-- otherwise), answering the requests given between them. A URL among the
+-- redirects route returns for their base URLs answers 307 to its location
+-- (by default /first to /second), anything else 200. Lua has no threads, so
+-- the servers are a second interpreter, printing each request it reads as a
+-- line of JSON. It reads the redirects when the first request arrives, by
+-- which time the route has written them.
 local SERVER = [[
   local socket = require("socket")
   local json = require("dkjson")
-  local server = assert(socket.bind("127.0.0.1", 0))
-  server:settimeout(20)
-  io.stdout:write(select(2, server:getsockname()), "\n")
+  local servers, bases, redirects = {}, {}, nil
+  for i = 1, tonumber(arg[2]) do
+    local server = assert(socket.bind("127.0.0.1", 0))
+    server:settimeout(20)
+    servers[i] = server
+    bases[server] = "http://127.0.0.1:" .. select(2, server:getsockname())
+    io.stdout:write(i > 1 and " " or "", bases[server])
+  end
+  io.stdout:write("\n")
   io.stdout:flush()
   for _ = 1, tonumber(arg[1]) do
-    local sock = server:accept()
+    local ready = socket.select(servers, nil, 20)
+    local server = ready and ready[1]
+    local sock = server and server:accept()
     if not sock then break end
     sock:settimeout(20)
     local method, path = string.match(sock:receive("*l") or "", "^(%S+) (%S+)")
+    local url = bases[server] .. path
     local headers = {}
     while true do
       local line = sock:receive("*l")
@@ -217,35 +240,54 @@ local SERVER = [[
     end
     local length = tonumber(headers["content-length"] or "0")
     local body = length > 0 and sock:receive(length) or ""
-    io.stdout:write(json.encode({ method = method, path = path, headers = headers, body = body }), "\n")
+    io.stdout:write(json.encode({ method = method, path = path, url = url, headers = headers,
+      body = body }), "\n")
     io.stdout:flush()
+    if redirects == nil then
+      local f = assert(io.open(ROUTES))
+      redirects = json.decode(f:read("*a"))
+      f:close()
+    end
     local reply = '{"id":"i1"}'
-    sock:send(path == "/first" and
-      "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" or
+    sock:send(redirects[url] ~= nil and
+      ("HTTP/1.1 307 X\r\nLocation: " .. redirects[url] ..
+        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") or
       ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " .. #reply ..
         "\r\nConnection: close\r\n\r\n" .. reply))
     sock:close()
   end
 ]]
 
--- Runs the server for the requests given; run is handed its base URL. Each
--- request the server read is returned.
-local function serving(requests, run)
+-- Runs the servers for the requests given; run is handed their base URLs.
+-- Each request the servers read is returned, in the order they read them.
+local function serving(requests, run, listeners, route)
   local first = 0
   while arg and arg[first - 1] ~= nil do first = first - 1 end
   local lua = arg and first < 0 and arg[first] or "lua"
-  local script = os.tmpname()
+  local script, routes = os.tmpname(), os.tmpname()
   local f = assert(io.open(script, "w"))
-  f:write(string.format("package.path = %q\npackage.cpath = %q\n", package.path, package.cpath), SERVER)
+  f:write(string.format("package.path = %q\npackage.cpath = %q\nlocal ROUTES = %q\n",
+    package.path, package.cpath, routes), SERVER)
   f:close()
-  local child = assert(io.popen(string.format("%q %q %d", lua, script, requests)))
-  local ok, err = pcall(run, "http://127.0.0.1:" .. assert(child:read("*l")))
+  local child = assert(io.popen(string.format("%q %q %d %d", lua, script, requests, listeners or 1)))
+  local bases = {}
+  for base in string.gmatch(assert(child:read("*l")), "%S+") do
+    bases[#bases + 1] = base
+  end
+  local ok, err = pcall(function()
+    route = route or function(base) return { [base .. "/first"] = "/second" } end
+    local r = assert(io.open(routes, "w"))
+    r:write(json.encode(route((table.unpack or unpack)(bases))))
+    r:close()
+    run((table.unpack or unpack)(bases))
+  end)
   local seen = {}
   for line in child:lines() do
     seen[#seen + 1] = json.decode(line)
   end
   child:close()
   os.remove(script)
+  os.remove(routes)
   assert(ok, err)
   return seen
 end
@@ -390,6 +432,34 @@ describe("hmac", function()
     local signed, refused = counts(c)
     assert.are.equal(2, signed)
     assert.are.equal(0, refused)
+  end)
+
+  ;(has_socket and it or pending)("never signs a redirect chain again once it has left its first origin", function()
+    if skipped(no_scheme()) then return end
+    local route = function(home, away)
+      return { [home .. "/first"] = away .. "/second", [away .. "/second"] = "/third",
+        [away .. "/third"] = home .. "/fourth" }
+    end
+    for _, transfer in ipairs({ false, true }) do
+      local c, home, away
+      local seen = serving(4, function(h, a)
+        home, away = h, a
+        c = signing_as(live_client(home), VENDOR_FORMAT)
+        if transfer then sending_as_transfer(c) end
+        local res = c:direct({ method = "GET", path = "/first" })
+        assert.is_true(res.ok, errtext(res))
+      end, 2, route)
+      local urls = {}
+      for i, req in ipairs(seen) do urls[i] = req.url end
+      assert.are.same({ home .. "/first", away .. "/second", away .. "/third", home .. "/fourth" }, urls)
+      verify(seen[1])
+      for i = 2, #seen do
+        assert.is_nil(seen[i].headers[VENDOR_FORMAT.header], "signed: " .. seen[i].url)
+      end
+      local signed, refused = counts(c)
+      assert.are.equal(1, signed)
+      assert.are.equal(0, refused)
+    end
   end)
 
   it("never signs a response the cache answers", function()

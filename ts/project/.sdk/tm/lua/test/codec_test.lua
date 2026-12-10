@@ -1017,8 +1017,8 @@ describe("binary: origins", function()
     assert.are.equal(0, tally.leaked, "a credential reached another origin")
   end
   local function client_opts(extra)
-    return merge({ base = api.base, apikey = SECRET, secret = SECRET,
-      clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET } }, extra or {})
+    return runner.signed(merge({ base = api.base, apikey = SECRET, secret = SECRET,
+      clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET } }, extra or {}))
   end
   local function client_with(extra)
     return sdk.new(client_opts(extra))
@@ -1069,8 +1069,8 @@ describe("binary: origins", function()
       "a download follows to another origin, bare" or "an upload never follows to another origin"), function()
       clear()
       local want = s.way == "read" and s.point.response.media or "application/json"
-      local client = sdk.new({ base = api.base, apikey = SECRET, secret = SECRET,
-        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })
+      local client = sdk.new(runner.signed({ base = api.base, apikey = SECRET, secret = SECRET,
+        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } }))
       local ent = client[s.accessor](client)
       ent:data_set(params(s.point))
       ent:match_set(params(s.point))

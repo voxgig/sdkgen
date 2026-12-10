@@ -1,6 +1,7 @@
 import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
+import { pathKeys } from './option'
 import type { OptionRecord } from './option'
 
 
@@ -37,7 +38,7 @@ function clientOptions(model: any): ClientOption[] {
   const auth = fact(kit, 'auth')
   const declared = new Set<string>((Object.values(fact(kit, 'option')) as OptionRecord[])
     .filter((rec) => rec.active && null == rec.feature)
-    .map((rec) => rec.path.split('.')[0]))
+    .map((rec) => pathKeys(rec)[0]))
   const svars = fact(kit, 'server')
   const required = svars.filter((v: any) => v.required)
 

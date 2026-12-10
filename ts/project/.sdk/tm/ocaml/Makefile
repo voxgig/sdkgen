@@ -135,7 +135,8 @@ FEATURE_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml 
 
 # Every body point through a local listener, when the SDK has codecs.
 CODEC_TESTS = $(wildcard test/codec_test.ml)
-CODEC_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml $(CODEC_TESTS)
+CODEC_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
+  test/testutil.ml $(CODEC_TESTS)
 
 # Every binary slot through the binary feature; its generated build fragment
 # names the suite when the SDK carries the feature.

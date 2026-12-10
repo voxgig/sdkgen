@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.clientOptions = clientOptions;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
+const option_1 = require("./option");
 // The options a caller sets, in the order a table lists them, by path. Each is
 // listed only where an active option record is set at or under it.
 const DOCUMENTED = [
@@ -25,7 +26,7 @@ function clientOptions(model) {
     const auth = (0, facts_1.fact)(kit, 'auth');
     const declared = new Set(Object.values((0, facts_1.fact)(kit, 'option'))
         .filter((rec) => rec.active && null == rec.feature)
-        .map((rec) => rec.path.split('.')[0]));
+        .map((rec) => (0, option_1.pathKeys)(rec)[0]));
     const svars = (0, facts_1.fact)(kit, 'server');
     const required = svars.filter((v) => v.required);
     const rows = 0 === svars.length ? [] : [{

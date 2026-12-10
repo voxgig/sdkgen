@@ -293,3 +293,15 @@ before the ports that answer them.
   named `Result<[UInt8], HmacUnhashable>`, which the SDK's own `Result`
   class shadows, so it names `Swift.Result`: the same shadowing ocaml's
   `result` had.
+- **A hop is signed only while the chain stays on its first origin.**
+  Recorded on 2026-12-09. Every target but go decided each hop alone, and
+  signed a hop that stayed on the origin of the URL it came from. So when
+  the API redirected to another origin, and that origin redirected to
+  another of its own paths, the second hop was signed afresh: the key's id
+  and a fresh, valid signature went to an origin the API had redirected to
+  and the caller never chose, which could replay or study it. Every target
+  now signs a hop only while every request of the chain is on the first
+  request's origin, as go did; once a hop has left it, no later hop is
+  signed, not even one that comes back. Each hmac suite gains a case for
+  that chain, home to away, within away and back home, in which only the
+  first request carries a signature.

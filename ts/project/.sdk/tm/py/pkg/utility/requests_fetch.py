@@ -36,7 +36,7 @@ class _Refused(Exception):
 # and, on a change of host or port, without its Authorization.
 class _Session(requests.Session):
     # Another origin is sent no credential, under any name; the same origin
-    # keeps the Cookie it was sent, and is signed afresh.
+    # keeps the Cookie it was sent.
     def rebuild_auth(self, prepared_request: requests.PreparedRequest,
                      response: requests.Response) -> None:
         sent = response.request
@@ -51,8 +51,14 @@ class _Session(requests.Session):
             headers.setdefault("Cookie", sent.headers["Cookie"])
         super().rebuild_auth(prepared_request, response)
 
+        # A signature covers one request, so a hop is signed afresh while the
+        # chain is on its first origin; once it has left, no hop is signed.
+        # requests can give a hop a history without its first response, so
+        # each request carries whether its chain has left.
+        left = crosses or getattr(sent, "_chain_left", False)
+        setattr(prepared_request, "_chain_left", left)
         signer = getattr(getattr(ctx, "client", None), "_signer", None)
-        if not crosses and signer is not None:
+        if not left and signer is not None:
             signed, refused = signer(ctx, prepared_request.url, {
                 "method": prepared_request.method, "headers": dict(headers),
                 "body": prepared_request.body})

@@ -101,6 +101,7 @@ async function followRedirects(
 ): Promise<any> {
   let url = fullurl
   let def: Record<string, any> = { ...fetchdef, redirect: 'manual' }
+  let left = false
 
   for (let hops = 0; ; hops++) {
     const res = await fetch(url, def)
@@ -188,10 +189,11 @@ async function followRedirects(
       return refused
     }
 
-    // A signature covers one request, so a same-origin hop is signed afresh;
-    // a cross-origin hop has already lost the signature with the credentials.
+    // A signature covers one request, so a hop is signed afresh while the
+    // chain is on its first origin; once it has left, no hop is signed.
+    left = left || cross
     const signer = (ctx.client as any)?._signer
-    const signed = cross || null == signer ? nextdef : await signer(ctx, next, nextdef)
+    const signed = left || null == signer ? nextdef : await signer(ctx, next, nextdef)
     await cancelBody(res)
     if (signed instanceof Error) {
       return signed
