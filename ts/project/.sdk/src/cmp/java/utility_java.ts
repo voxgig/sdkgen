@@ -9,7 +9,12 @@ import {
   javaMapOf,
   javaMapItems,
   fact,
+  envName,
+  optionPairs,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
@@ -120,9 +125,64 @@ function javaListMatch(entity: any): string {
 }
 
 
+// A put per option on the map `on`, each at its record's path. A block is one
+// Map.of where `inline` says so, else a map declared before its own puts.
+function javaOptionPuts(pairs: OptionPairs, on: string, taken: string[],
+  inline: (block: OptionPairs) => boolean = () => false): string {
+  return pairs.map(([key, value]) => {
+    if (!Array.isArray(value) || inline(value)) {
+      return on + '.put(' + JSON.stringify(key) + ', ' +
+        (Array.isArray(value) ? javaOptionMap(value) : value) + ');\n'
+    }
+    let name = javaVarName(key)
+    for (let n = 2; taken.includes(name); n++) {
+      name = javaVarName(key) + n
+    }
+    taken.push(name)
+    return 'Map<String, Object> ' + name + ' = new java.util.LinkedHashMap<>();\n' +
+      javaOptionPuts(value, name, taken, inline) +
+      on + '.put(' + JSON.stringify(key) + ', ' + name + ');\n'
+  }).join('')
+}
+
+
+function javaOptionMap(pairs: OptionPairs): string {
+  return javaMapOf(pairs.map(([key, value]) =>
+    JSON.stringify(key) + ', ' + (Array.isArray(value) ? javaOptionMap(value) : value)))
+}
+
+
+// The options a quick start's client is given: its credential read from the
+// environment where the start shows one, and each server variable the URL has
+// no default for.
+function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  return optionPairs(model, [
+    ...(showKey ? [['apikey', `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ?
+      [['password', `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+}
+
+
+function quickClient(model: any, options: OptionPairs): string {
+  const SDK = model.const.Name + 'SDK'
+  return 0 === options.length ? `${SDK} client = new ${SDK}();\n` :
+    'Map<String, Object> options = new java.util.LinkedHashMap<>();\n' +
+    javaOptionPuts(options, 'options', ['options', 'client']) +
+    `${SDK} client = new ${SDK}(options);\n`
+}
+
+
 export {
   javaLit,
   javaListMatch,
+  javaOptionMap,
+  javaOptionPuts,
+  quickClient,
+  quickOptions,
   cleanModel,
   javaPackage,
   javaVarName,
