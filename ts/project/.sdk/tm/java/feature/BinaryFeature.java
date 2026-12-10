@@ -26,6 +26,7 @@ import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
@@ -846,11 +847,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     transfer.put("total", length);
 
     boolean memory = "memory".equals(mode);
-    long max = Transfer.numericOption(ctx.options == null ? null : ctx.options.get("maxBuffer"),
-        Transfer.numericOption(Schema.optspec().get("maxBuffer"), 16777216L));
+    long max = Transfer.numericOption(Option.option(ctx, Option.OPTION.get("limit.buffer")),
+        Transfer.numericOption(Option.walk(Schema.optspec(), Option.path("limit.buffer")),
+            16777216L));
     if (memory && length != null && length > max) {
       throw ctx.makeError("binary_too_large", "response: body of " + length
-          + " bytes exceeds maxBuffer (" + max + " bytes)");
+          + " bytes exceeds " + Option.path("limit.buffer") + " (" + max + " bytes)");
     }
 
     String[] named = offeredDigest(Response.headerValue(headers, "content-digest"));
@@ -893,7 +895,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
     Long cap = memory ? Long.valueOf(max) : length == null
         ? Long.valueOf(Transfer.numericOption(this.options.get("maxBytes"), 1073741824L)) : null;
-    return new Expect(length, cap, memory ? "maxBuffer" : "maxBytes",
+    return new Expect(length, cap, memory ? Option.path("limit.buffer") : "maxBytes",
         this.plugins.get("digest") == null ? null : digest, encoded);
   }
 

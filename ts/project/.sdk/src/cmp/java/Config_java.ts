@@ -15,9 +15,7 @@ import {
 
 
 import {
-  KIT,
   Model,
-  getModelPath,
 } from '@voxgig/apidef'
 
 
@@ -40,10 +38,7 @@ const Config = cmp(async function Config(props: any) {
   const model: Model = ctx$.model
   const javapackage = javaPackage(model)
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
-
-  const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef } = configDefinition(model, target.name)
 
@@ -98,25 +93,8 @@ const Config = cmp(async function Config(props: any) {
     featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
 
-  const optionsEntity: Record<string, any> = {}
-  each(entity, (ent: any) => {
-    optionsEntity[ent.name] = {}
-  })
-
-  const options: Record<string, any> = {
-    base: configDef.options.base,
-  }
-
-  // The defaults MakeOptions substitutes for a templated base URL's {name}s.
-  if (null != configDef.options.server) {
-    options.server = configDef.options.server
-  }
-
-  if (null != configDef.options.auth) {
-    options.auth = configDef.options.auth
-  }
-  options.headers = headers
-  options.entity = optionsEntity
+  // Each default sits where the project sets its option.
+  const options = configDef.options
 
   const entityConfig = configDef.entity
 

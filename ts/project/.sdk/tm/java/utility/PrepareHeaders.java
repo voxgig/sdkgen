@@ -15,14 +15,26 @@ final class PrepareHeaders {
   private PrepareHeaders() {}
 
   static Map<String, Object> prepareHeaders(Context ctx) {
-    Map<String, Object> options = ctx.client.optionsMap();
-
-    Object headers = Struct.getprop(options, "headers");
-    Map<String, Object> out = headers == null ? null : Helpers.toMapAny(Struct.clone(headers));
-    if (out == null) {
-      out = new LinkedHashMap<>();
+    Object headers = Option.option(ctx, Option.OPTION.get("headers"));
+    Map<String, Object> own = headers == null ? null : Helpers.toMapAny(Struct.clone(headers));
+    if (own == null) {
+      own = new LinkedHashMap<>();
     }
-    out = Media.headers(ctx.point, out);
+
+    // A call's own headers replace the client's of the same name, whatever its case.
+    Map<String, Object> call = ctx.ctrl == null ? null : ctx.ctrl.headers;
+    if (call != null) {
+      Clean.addSensitiveOptions(Clean.cleanConfig(ctx), Map.of("headers", call));
+      for (Map.Entry<String, Object> e : call.entrySet()) {
+        String lower = String.valueOf(e.getKey()).toLowerCase(Locale.ROOT);
+        own.keySet().removeIf(k -> k != null && k.toLowerCase(Locale.ROOT).equals(lower));
+        if (e.getValue() != null) {
+          own.put(e.getKey(), e.getValue());
+        }
+      }
+    }
+
+    Map<String, Object> out = Media.headers(ctx.point, own);
 
     // A header argument replaces a default of the same name, whatever its case.
     for (Param.CallArg arg : Param.callArgs(ctx, "header")) {

@@ -149,8 +149,9 @@ public final class Media {
         if (max < (long) out.size() + n) {
           in.close();
           throw ctx.makeError("binary_too_large", "A stream given as the body is read into "
-              + "memory before it is sent, and this one is longer than maxBuffer (" + max
-              + " bytes): send it as client.binary.stream(...), which the binary feature streams.");
+              + "memory before it is sent, and this one is longer than "
+              + Option.path("limit.buffer") + " (" + max + " bytes): send it as "
+              + "client.binary.stream(...), which the binary feature streams.");
         }
         out.write(buf, 0, n);
       }
@@ -163,9 +164,8 @@ public final class Media {
 
   static long maxBuffer(JAVAPACKAGE.core.Context ctx) {
     long fallback = Transfer.numericOption(
-        JAVAPACKAGE.core.Schema.optspec().get("maxBuffer"), 16777216L);
-    return Transfer.numericOption(ctx == null || ctx.options == null ? null
-        : ctx.options.get("maxBuffer"), fallback);
+        Option.walk(JAVAPACKAGE.core.Schema.optspec(), Option.path("limit.buffer")), 16777216L);
+    return Transfer.numericOption(Option.option(ctx, Option.OPTION.get("limit.buffer")), fallback);
   }
 
 }

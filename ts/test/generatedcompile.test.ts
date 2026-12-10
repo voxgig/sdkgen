@@ -20231,6 +20231,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'java',
     needs: 'make, java and maven',
     command: () => null == toolchain('mvn') || null == toolchain('java') ? null : makeTest(),
+    ran: /^clean: swept [1-9]\d* surface\(s\), 0 leak\(s\)$/m,
   },
   {
     target: 'kotlin',

@@ -106,9 +106,8 @@ public final class Fetcher {
   // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
   // the authority. Empty is unset; null for neither.
   static String[] tlsTrust(Context ctx) {
-    Map<String, Object> options = ctx.client.optionsMap();
-    Object fpraw = Struct.getpath(options, List.of("tls", "fingerprint"));
-    Object caraw = Struct.getpath(options, List.of("tls", "ca"));
+    Object fpraw = Option.option(ctx, Option.OPTION.get("tls.fingerprint"));
+    Object caraw = Option.option(ctx, Option.OPTION.get("tls.ca"));
     String fingerprint = fpraw instanceof String ? ((String) fpraw).trim() : "";
     String ca = caraw instanceof String ? ((String) caraw).trim() : "";
     if (fingerprint.isEmpty() && ca.isEmpty()) {
@@ -117,7 +116,8 @@ public final class Fetcher {
     String pin = fingerprint.toLowerCase(Locale.ROOT);
     pin = (pin.startsWith("sha256:") ? pin.substring(7) : pin).replace(":", "");
     if (!fingerprint.isEmpty() && !pin.matches("[0-9a-f]{64}")) {
-      throw ctx.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits");
+      throw ctx.makeError("fetch_tls",
+          Option.path("tls.fingerprint") + " is not a SHA-256 fingerprint of 64 hex digits");
     }
     return new String[] {fingerprint.isEmpty() ? "" : pin, ca};
   }
@@ -155,7 +155,8 @@ public final class Fetcher {
             chained.checkServerTrusted(chain, auth);
           }
           if (!pin.equals(sha256Hex(chain[0].getEncoded()))) {
-            throw new CertificateException("the server's certificate is not the one tls.fingerprint names");
+            throw new CertificateException("the server's certificate is not the one "
+                + Option.path("tls.fingerprint") + " names");
           }
           chain[0].checkValidity();
         }
@@ -710,21 +711,17 @@ public final class Fetcher {
               + "\" (URL was: \"" + fullurl + "\")");
     }
 
-    Map<String, Object> options = ctx.client.optionsMap();
-    if (Boolean.TRUE.equals(Struct.getpath(options,
-        List.of("feature", "test", "active")))) {
+    if (Boolean.TRUE.equals(Option.featureOption(ctx, "test", "active"))) {
       throw ctx.makeError("fetch_test_block",
           "Request blocked as test feature is active"
               + " (URL was: \"" + fullurl + "\")");
     }
 
-    Object sysFetch = Struct.getpath(options, List.of("system", "fetch"));
-    if (sysFetch == Struct.UNDEF) {
-      sysFetch = null;
-    }
+    Object sysFetch = Option.option(ctx, Option.OPTION.get("system.fetch"));
 
     if (sysFetch != null && !(sysFetch instanceof BiFunction)) {
-      throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function");
+      throw ctx.makeError("fetch_invalid",
+          Option.path("system.fetch") + " is not a valid function");
     }
     Object system = sysFetch;
 
