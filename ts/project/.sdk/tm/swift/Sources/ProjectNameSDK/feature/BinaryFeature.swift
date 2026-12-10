@@ -1008,7 +1008,17 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
     // Cut in the form the fs plugin's file URL hands the file system, where
     // ts cuts the UTF-8 that Node hands it unchanged.
-    return cutUtf8(base, 255, fileUtf8)
+    return cutUtf8(base, 255, BinaryFeature.fileUtf8)
+  }
+
+  // A scalar's UTF-8 in the path a file URL hands the file system, which
+  // Apple's Foundation decomposes: an é there is three bytes, not two. Here
+  // and not in core, which names no file API.
+  static func fileUtf8(_ scalar: Unicode.Scalar) -> Int {
+    if scalar.isASCII {
+      return 1
+    }
+    return URL(fileURLWithPath: "/" + String(scalar), isDirectory: false).lastPathComponent.utf8.count
   }
 
   // C0 and C1 controls, the line and paragraph separators, every format

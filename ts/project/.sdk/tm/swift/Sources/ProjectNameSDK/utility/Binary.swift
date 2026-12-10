@@ -193,12 +193,3 @@ func cutUtf8(_ text: String, _ max: Int, _ size: (Unicode.Scalar) -> Int = { Str
   }
   return String(out)
 }
-
-// A scalar's UTF-8 in the path a file URL hands the file system, which
-// Apple's Foundation decomposes: an é there is three bytes, not two.
-func fileUtf8(_ scalar: Unicode.Scalar) -> Int {
-  if scalar.isASCII {
-    return 1
-  }
-  return URL(fileURLWithPath: "/" + String(scalar), isDirectory: false).lastPathComponent.utf8.count
-}
