@@ -2993,13 +2993,18 @@ void letGoOnce() {
 // a case ends.
 struct Faulted {
   Faulted(std::function<int64_t(int, const char*, std::size_t, int64_t)> write,
-          std::function<int(int, int64_t)> truncate) {
+          std::function<int(int, int64_t)> truncate, std::function<int(int)> sync = nullptr,
+          std::function<int(int)> close = nullptr) {
     binaryFileWrite = std::move(write);
     binaryFileTruncate = std::move(truncate);
+    binaryFileSync = std::move(sync);
+    binaryFileClose = std::move(close);
   }
   ~Faulted() {
     binaryFileWrite = nullptr;
     binaryFileTruncate = nullptr;
+    binaryFileSync = nullptr;
+    binaryFileClose = nullptr;
   }
 };
 
@@ -3095,6 +3100,46 @@ void h44RestartReleased() {
   expect(1 == released, "the restart's answer was let go " + std::to_string(released) + " time(s)");
   expect(partials(s.dir).empty(), "a partial is left beside the destination");
   expect(!h.token(), "the client holds a token for the slot");
+}
+
+// H45: a save is committed by its sync and its close.
+void h45Commit() {
+  std::function<int(int)> failing = [](int) {
+    errno = EIO;
+    return -1;
+  };
+  // A close that fails has still let its descriptor go.
+  std::function<int(int)> closing = [](int fd) {
+    ::close(fd);
+    errno = EIO;
+    return -1;
+  };
+  auto check = [](const std::string& call, const SdkErrorPtr& err, const std::string& dir,
+                  const std::string& file) {
+    expect(err && "binary_path_refused" == err->code, call + ": wanted binary_path_refused, got " +
+      (err ? err->code + ": " + err->msg : std::string("none")));
+    expect(!exists(file), call + ": the destination was written");
+    expect(partials(dir).empty(), call + ": a partial is left beside the destination");
+  };
+  for (const std::string call : { "sync", "close" }) {
+    Scratch s;
+    std::string file = s.dir + "/c.bin";
+    auto h = readHandle(scripted(answers(quarters)));
+    SdkErrorPtr err;
+    {
+      Faulted disk(nullptr, nullptr, "sync" == call ? failing : nullptr, "close" == call ? closing : nullptr);
+      err = refused([&]() { h.save(file); });
+    }
+    check(call, err, s.dir, file);
+  }
+  Kept k = kept();
+  auto h = readHandle(scripted(answers([]() { return restFrom(5000); })));
+  SdkErrorPtr err;
+  {
+    Faulted disk(nullptr, nullptr, nullptr, closing);
+    err = refused([&]() { h.saveResume(k.file, k.token); });
+  }
+  check("resumed", err, k.dir, k.file);
 }
 #endif
 
@@ -4394,6 +4439,7 @@ void hardCases() {
           h44RolledBack);
         hard("H44: a partial that cannot be rolled back is not kept", h44NotKept);
         hard("H44: a restart whose truncation fails lets its answer go", h44RestartReleased);
+        hard("H45: a save whose final sync or close fails places nothing", h45Commit);
 #endif
         hard("every answer the loop leaves is let go once, a broken one before the rest is asked for",
           letGoOnce);

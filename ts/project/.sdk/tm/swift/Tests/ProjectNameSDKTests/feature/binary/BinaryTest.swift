@@ -3258,15 +3258,21 @@ final class BinaryTest: XCTestCase {
   // The fs plugin's file calls replaced while `run` runs, the platform's put
   // back however it ends.
   static func faulted<T>(write: ((Int32, UnsafeRawPointer?, Int, off_t) -> Int)? = nil,
-    truncate: ((Int32, off_t) -> Int32)? = nil, _ run: () throws -> T) rethrows -> T
+    truncate: ((Int32, off_t) -> Int32)? = nil, sync: ((Int32) -> Int32)? = nil,
+    close: ((Int32) -> Int32)? = nil, _ run: () throws -> T) rethrows -> T
   {
-    let platform = (write: BinaryPlugin.fileWrite, truncate: BinaryPlugin.fileTruncate)
+    let platform = (write: BinaryPlugin.fileWrite, truncate: BinaryPlugin.fileTruncate,
+      sync: BinaryPlugin.fileSync, close: BinaryPlugin.fileClose)
     defer {
       BinaryPlugin.fileWrite = platform.write
       BinaryPlugin.fileTruncate = platform.truncate
+      BinaryPlugin.fileSync = platform.sync
+      BinaryPlugin.fileClose = platform.close
     }
     BinaryPlugin.fileWrite = write ?? platform.write
     BinaryPlugin.fileTruncate = truncate ?? platform.truncate
+    BinaryPlugin.fileSync = sync ?? platform.sync
+    BinaryPlugin.fileClose = close ?? platform.close
     return try run()
   }
 
@@ -3600,6 +3606,38 @@ final class BinaryTest: XCTestCase {
       try check(released.value == 1, "the restart's answer was let go \(released.value) time(s)")
       try check(partials(dir).isEmpty, "a partial is left beside the destination")
       try check(try h.token() == nil, "the client holds a token for the slot")
+    }
+
+    add("H45: a save whose final sync or close fails places nothing") { _ in
+      let failing: (Int32) -> Int32 = { _ in
+        errno = EIO
+        return -1
+      }
+      // A close that fails has still let its descriptor go.
+      let closing: (Int32) -> Int32 = { fd in
+        _ = close(fd)
+        errno = EIO
+        return -1
+      }
+      for call in ["sync", "close"] {
+        let dir = tmpdir()
+        let file = dir + "/c.bin"
+        let h = try handleOf(via(Scripted { _, _, _ in quarters(read) }), read).h
+        let err = faulted(sync: "sync" == call ? failing : nil, close: "close" == call ? closing : nil) {
+          refused { _ = try h.save(file, nil, nil) }
+        }
+        try check(code(err) == "binary_path_refused", call + ": " + seenIn(err))
+        try check(!exists(file), call + ": the destination was written")
+        try check(partials(dir).isEmpty, call + ": a partial is left beside the destination")
+      }
+      let k = try keptPartial(read)
+      let h = try handleOf(via(Scripted { _, _, _ in rest(read, 5000) }), read).h
+      let err = faulted(close: closing) {
+        refused { _ = try h.save(k.file, resumed(k.token), nil) }
+      }
+      try check(code(err) == "binary_path_refused", "resumed: " + seenIn(err))
+      try check(!exists(k.file), "resumed: the destination was written")
+      try check(partials(k.dir).isEmpty, "resumed: a partial is left beside the destination")
     }
     return out
   }

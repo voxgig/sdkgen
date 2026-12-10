@@ -203,7 +203,11 @@ class ProjectNameBinaryStreamPlugin
                                 $at += $wrote;
                             }
                         },
-                        'commit' => fn () => fflush($target),
+                        'commit' => function () use ($target): void {
+                            if (!fflush($target)) {
+                                throw new \RuntimeException('pipe(): the stream refused the write');
+                            }
+                        },
                         'abort' => fn () => null,
                     ];
                 }

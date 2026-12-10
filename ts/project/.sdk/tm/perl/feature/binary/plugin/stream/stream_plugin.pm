@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use IO::Handle ();
 use Scalar::Util ();
 
 my $__dir;
@@ -154,6 +155,14 @@ sub DESTROY {
 
 package ProjectNameFeaturePlugins;
 
+# A tied handle has no buffer of its own to flush.
+sub _stream_flushed {
+  my ($target) = @_;
+  return 1 if 'GLOB' eq (Scalar::Util::reftype($target) // '') && tied *$target;
+  return Scalar::Util::blessed($target)
+    ? (!$target->can('flush') || $target->flush) : IO::Handle::flush($target);
+}
+
 # Where pipe() writes: a filehandle, or a coderef called per chunk.
 sub _stream_sink {
   my ($ctx, $target) = @_;
@@ -162,7 +171,7 @@ sub _stream_sink {
     binmode($target) if Scalar::Util::openhandle($target);
     return {
       write => sub { print {$target} $_[0] or die "write failed: $!\n" },
-      commit => sub { $target->flush if Scalar::Util::blessed($target) && $target->can('flush') },
+      commit => sub { _stream_flushed($target) or die "write failed: $!\n" },
       abort => sub { },
     };
   }
