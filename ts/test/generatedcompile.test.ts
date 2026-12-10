@@ -20182,6 +20182,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'go',
     needs: 'make and go',
     command: () => null == toolchain('go') ? null : makeTest(),
+    ran: /^--- PASS: Test/m,
   },
   {
     target: 'py',

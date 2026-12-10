@@ -27,19 +27,49 @@ const JS_FORMS: [string, RegExp][] = [
   ['a credential key constant', /\bOPTION_(apikey|secret)\b/],
 ]
 
+// A nil check or an assignment builds the context; it reads no option.
+const GO_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.Options\b(?!\s*(=[^=]|[!=]=\s*nil\b))/],
+  ['the copy OptionsMap() hands a caller', /\.OptionsMap\(\)/],
+  ['an option by a literal key in a map', /\bGet(Prop|Path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id',
+    /\b[cC]onfig\s*\[\s*"options"\s*\]|\bGet(Prop|Path)\(\s*(ctx\.)?[cC]onfig\s*,\s*(\[\]any\{\s*)?"options\b/],
+  ['a credential key constant', /\boption(Apikey|Secret)\b/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
+const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
 
-const READERS: Record<string, { forms: [string, RegExp][], boundary: RegExp, main: RegExp }> = {
+type Reader = {
+  forms: [string, RegExp][], client: RegExp, boundary: RegExp, main: RegExp,
+  root: string, skip?: RegExp,
+}
+
+const READERS: Record<string, Reader> = {
   ts: {
     forms: JS_FORMS,
+    client: CLIENT_MAP,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.ts$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.ts$/,
+    root: 'src',
   },
   js: {
     forms: JS_FORMS,
+    client: CLIENT_MAP,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.js$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.js$/,
+    root: 'src',
+  },
+  // go's sources sit at the top of its tree, beside its tests.
+  go: {
+    forms: GO_FORMS,
+    client: GO_CLIENT_MAP,
+    boundary: /[\\/](utility[\\/]make_options|core[\\/]option)\.go$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.go$/,
+    root: '',
+    skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
   },
 }
 
@@ -64,8 +94,10 @@ function targets(): string[] {
 
 
 function sources(target: string): string[] {
-  return [...files(Path.join(SDK, 'tm', target, 'src')), ...files(Path.join(SDK, 'src', 'cmp', target))]
-    .filter((path) => !SKIP.test(Path.basename(path)) && !SKIP.test(path))
+  const reader = READERS[target]
+  return [...files(Path.join(SDK, 'tm', target, reader.root)), ...files(Path.join(SDK, 'src', 'cmp', target))]
+    .filter((path) => !SKIP.test(Path.basename(path)) && !SKIP.test(path) &&
+      !reader.skip?.test(Path.relative(SDK, path)))
 }
 
 
@@ -88,7 +120,7 @@ function mapReads(target: string): string[] {
           found.push(where + ': ' + what + ': ' + line.trim())
         }
       }
-      if (reader.main.test(path) && CLIENT_MAP.test(line)) {
+      if (reader.main.test(path) && reader.client.test(line)) {
         found.push(where + ': the client\'s own options map: ' + line.trim())
       }
     })
@@ -121,6 +153,29 @@ describe('options are read through the table', () => {
       assert.ok(JS_FORMS.some(([, form]) => form.test(line)) || CLIENT_MAP.test(line), line)
     }
     assert.ok(!JS_FORMS.some(([, form]) => form.test('    this._rootctx.options = this._options')))
+
+    const goOld = [
+      'testmode := true == vs.GetPath(options, []any{"__derived__", "testmode"})',
+      'base, _ := ctx.Options["base"].(string)',
+      'options := ctx.Client.OptionsMap()',
+      'if name, ok := vs.GetPath(options, []any{"auth", "name"}).(string); ok && name != "" {',
+      'configopts, _ := ctx.Config["options"].(map[string]any)',
+      'apikey := vs.GetProp(options, optionApikey, notFound)',
+      'return Allowed(vs.GetPath(sdk.options, []any{"allow", "op"}), op)',
+      'options := sdk.options',
+    ]
+    for (const line of goOld) {
+      assert.ok(GO_FORMS.some(([, form]) => form.test(line)) || GO_CLIENT_MAP.test(line), line)
+    }
+    const goBuilds = [
+      '\tsdk.rootctx.Options = sdk.options',
+      '\tif ctx.Options == nil && basectx != nil {',
+      '\tout := vs.Clone(sdk.options)',
+      '\tentity := core.ToMapAny(vs.GetProp(f.options, "entity"))',
+    ]
+    for (const line of goBuilds) {
+      assert.ok(!GO_FORMS.some(([, form]) => form.test(line)) && !GO_CLIENT_MAP.test(line), line)
+    }
   })
 
 
