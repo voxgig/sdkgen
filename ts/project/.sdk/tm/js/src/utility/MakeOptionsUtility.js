@@ -40,12 +40,12 @@ function makeOptions(ctx) {
   //
   // Suppliedness cannot be recovered after validate, hence here. `null ===`
   // rather than `null ==`, so an OMITTED auth is not read as a suppression.
-  const authsuppressed = null === (options || {}).auth
+  const authsuppressed = null === read(options || {}, 'auth')
 
   let opts = struct.clone(options || {})
 
   if (authsuppressed) {
-    delete opts.auth
+    place(opts, OPTION.auth.path, undefined)
   }
 
   // The secret registry exists BEFORE validation, fed from the raw input, so
