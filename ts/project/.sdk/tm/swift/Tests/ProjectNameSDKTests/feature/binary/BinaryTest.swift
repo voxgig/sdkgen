@@ -63,6 +63,15 @@ final class BinaryTest: XCTestCase {
     }
   }
 
+  // A call whose failure ends with what the case tells of it.
+  static func telling(_ story: @autoclosure () -> String, _ run: () throws -> Void) throws {
+    do {
+      try run()
+    } catch {
+      throw Failed(description: errMessage(error) + "; " + story())
+    }
+  }
+
   // A digest field value, by the SDK's own hasher where it has one: without
   // the digest plugin no digest is verified, so any value serves.
   static func sha(_ algorithm: String, _ body: Data) -> String {
@@ -166,17 +175,15 @@ final class BinaryTest: XCTestCase {
     }
   }
 
-  // A body in one chunk, and the last chunk where it ends.
-  static func chunk(_ body: Data, _ ends: Bool) -> Data {
+  // A body in one chunk, and the last chunk.
+  static func chunk(_ body: Data) -> Data {
     var out = Data()
     if !body.isEmpty {
       out.append(Data((String(body.count, radix: 16) + "\r\n").utf8))
       out.append(body)
       out.append(Data("\r\n".utf8))
     }
-    if ends {
-      out.append(Data("0\r\n\r\n".utf8))
-    }
+    out.append(Data("0\r\n\r\n".utf8))
     return out
   }
 
@@ -194,6 +201,10 @@ final class BinaryTest: XCTestCase {
     return nil
   }
 
+  // The wait between a cut answer's bytes and its close: Apple's loader can
+  // fail an answer whose close comes with its bytes, and hand none of them on.
+  static let beforeClose: TimeInterval = 0.25
+
   // A loopback origin serving a generated file per path, with the fault a case asks for.
   final class Server {
     let base: String
@@ -206,6 +217,7 @@ final class BinaryTest: XCTestCase {
     var fault: String? = nil
     var fileName = "take.bin"
     private var resume: Resume? = nil
+    private var served: [String] = []
 
     // Upload sessions, both dialects, each by its create's path: what each
     // holds, and what a case counts.
@@ -321,6 +333,7 @@ final class BinaryTest: XCTestCase {
       fault = nil
       fileName = "take.bin"
       resume = nil
+      served = []
       lock.unlock()
     }
 
@@ -328,6 +341,20 @@ final class BinaryTest: XCTestCase {
       lock.lock()
       defer { lock.unlock() }
       return arrivals
+    }
+
+    // What each answer of the resume plan sent: its status, and its body's
+    // bytes against those the answer declares.
+    var answers: [String] {
+      lock.lock()
+      defer { lock.unlock() }
+      return served
+    }
+
+    private func tally(_ status: Int, _ sent: Int, _ of: Int, _ whole: Bool) {
+      lock.lock()
+      served.append("\(status): \(sent) of \(of) bytes" + (whole ? "" : ", the peer gone first"))
+      lock.unlock()
     }
 
     func file(_ url: String) -> Data {
@@ -386,19 +413,22 @@ final class BinaryTest: XCTestCase {
       }
     }
 
-    private func sendAll(_ conn: Int32, _ data: Data) {
+    @discardableResult
+    private func sendAll(_ conn: Int32, _ data: Data) -> Bool {
       var at = 0
       while at < data.count {
         let wrote = data.subdata(in: at..<data.count).withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
         if wrote <= 0 {
-          return
+          return false
         }
         at += wrote
       }
+      return true
     }
 
+    @discardableResult
     private func answer(_ conn: Int32, _ status: Int, _ headers: [(String, String)], _ body: Data,
-      _ sized: Bool = true)
+      _ sized: Bool = true) -> Bool
     {
       var head = "HTTP/1.1 \(status) X\r\n"
       for (name, value) in headers {
@@ -408,7 +438,7 @@ final class BinaryTest: XCTestCase {
         head += "content-length: \(body.count)\r\n"
       }
       head += "connection: close\r\n\r\n"
-      sendAll(conn, Data(head.utf8) + body)
+      return sendAll(conn, Data(head.utf8) + body)
     }
 
     // One version of the file, honouring a range unless If-Range names
@@ -442,19 +472,26 @@ final class BinaryTest: XCTestCase {
           }
         }
       }
-      // A body of no declared length goes chunked, so that a cut is not an end.
+      // A body of no declared length goes chunked, so that a cut is not an
+      // end, and a cut falls inside its chunk: Apple's loader takes a close
+      // between chunks for the end of the body, which no client of it can see.
       if star || (plan.unsized && 200 == status) {
         out.append(("transfer-encoding", "chunked"))
         let sent = cut.map { part.prefix($0) } ?? part
-        answer(conn, status, out, BinaryTest.chunk(sent, cut == nil), false)
+        let framed = cut == nil ? BinaryTest.chunk(part) : Data((String(part.count, radix: 16) + "\r\n").utf8) + sent
+        tally(status, sent.count, part.count, answer(conn, status, out, framed, false))
+        if cut != nil {
+          Thread.sleep(forTimeInterval: BinaryTest.beforeClose)
+        }
         return
       }
       guard let cut = cut else {
-        answer(conn, status, out, part)
+        tally(status, part.count, part.count, answer(conn, status, out, part))
         return
       }
       out.append(("content-length", String(part.count)))
-      answer(conn, status, out, part.prefix(cut), false)
+      tally(status, min(cut, part.count), part.count, answer(conn, status, out, part.prefix(cut), false))
+      Thread.sleep(forTimeInterval: BinaryTest.beforeClose)
     }
 
     // The session's record: 201 with its Location from a POST, its offset
@@ -1735,6 +1772,15 @@ final class BinaryTest: XCTestCase {
       return net.seen().map { $0.headers["range"] ?? "" }
     }
 
+    // What a failure tells of a save: each range asked, each answer served,
+    // what the save counted where it reports, and what it kept.
+    func told(_ net: Server, _ dir: String, _ reports: Reports? = nil) -> String {
+      let counted = reports.map { "counted " + jsonify(.map($0.last ?? VMap()), indent: 0) + ", " } ?? ""
+      return "asked [" + ranges(net).map { $0.isEmpty ? "the whole" : $0 }.joined(separator: ", ") +
+        "], served [" + net.answers.joined(separator: ", ") + "], " + counted +
+        (BinaryTest.read(dir + "/r.bin").map { "kept \($0.count) bytes" } ?? "kept no file")
+    }
+
     if !has("resume") {
       add("without the resume plugin a cut save fails once, and a token is refused") { net in
         net.plan(Server.Resume(cuts: [1000]))
@@ -1772,10 +1818,13 @@ final class BinaryTest: XCTestCase {
       let h = try handleOf(client(net), read).h
       let dir = tmpdir()
       let reports = Reports()
-      _ = try h.save(dir + "/r.bin", nil, vm(("progress", .nat(reports.report))))
-      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
-      try check(ranges(net) == ["", "bytes=1000-"], ranges(net).joined(separator: ","))
-      try check(reports.last?.entries["total"]?.asInt == Int64(size), jsonify(.map(reports.last ?? VMap()), indent: 0))
+      try telling(told(net, dir, reports)) {
+        _ = try h.save(dir + "/r.bin", nil, vm(("progress", .nat(reports.report))))
+      }
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1; " + told(net, dir, reports))
+      try check(ranges(net) == ["", "bytes=1000-"], ranges(net).joined(separator: ",") + "; " + told(net, dir, reports))
+      try check(reports.last?.entries["total"]?.asInt == Int64(size),
+        jsonify(.map(reports.last ?? VMap()), indent: 0) + "; " + told(net, dir, reports))
     }
 
     add("a resume of no declared length that stops short of the file is refused") { net in
@@ -1783,18 +1832,20 @@ final class BinaryTest: XCTestCase {
       let h = try handleOf(client(net), read).h
       let dir = tmpdir()
       let err = refused { _ = try h.save(dir + "/r.bin", nil, nil) }
-      try check(code(err) == "binary_truncated", seenIn(err))
-      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+      try check(code(err) == "binary_truncated", seenIn(err) + "; " + told(net, dir))
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ",") + "; " + told(net, dir))
     }
 
     add("a resume of unknown total is held to its own range, and asked again") { net in
       net.plan(Server.Resume(cuts: [1000], unsized: true, starShort: 2000, nodigest: true))
       let h = try handleOf(client(net), read).h
       let dir = tmpdir()
-      _ = try h.save(dir + "/r.bin", nil, nil)
-      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try telling(told(net, dir)) {
+        _ = try h.save(dir + "/r.bin", nil, nil)
+      }
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1; " + told(net, dir))
       try check(Array(ranges(net).dropFirst()) == ["bytes=1000-", "bytes=\(size - 2000)-\(size - 1)"],
-        ranges(net).joined(separator: ","))
+        ranges(net).joined(separator: ",") + "; " + told(net, dir))
     }
 
     // The reference cuts at 500; Apple's loader holds an answer back until
@@ -1803,10 +1854,12 @@ final class BinaryTest: XCTestCase {
       net.plan(Server.Resume(cuts: [600, 20000, 9000]))
       let h = try handleOf(client(net), read).h
       let dir = tmpdir()
-      _ = try h.save(dir + "/r.bin", nil, nil)
-      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try telling(told(net, dir)) {
+        _ = try h.save(dir + "/r.bin", nil, nil)
+      }
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1; " + told(net, dir))
       try check(ranges(net) == ["", "bytes=600-69999", "bytes=20600-69999", "bytes=29600-69999"],
-        ranges(net).joined(separator: ","))
+        ranges(net).joined(separator: ",") + "; " + told(net, dir))
     }
 
     add("a server that ignores the range restarts the file from zero, and says so") { net in
@@ -1870,10 +1923,13 @@ final class BinaryTest: XCTestCase {
       add("the digest is verified over the whole resumed file") { net in
         net.plan(Server.Resume(cuts: [33333]))
         let h = try handleOf(client(net), read).h
-        _ = try h.save(tmpdir() + "/r.bin", nil, nil)
+        let dir = tmpdir()
+        try telling(told(net, dir)) {
+          _ = try h.save(dir + "/r.bin", nil, nil)
+        }
         let digest = try h.info()?.entries["digest"]?.asMap
         try check(digest?.entries["algorithm"]?.asString == "sha-256" && digest?.entries["verified"] == .bool(true) &&
-          digest?.entries.count == 2, jsonify(.map(digest ?? VMap()), indent: 0))
+          digest?.entries.count == 2, jsonify(.map(digest ?? VMap()), indent: 0) + "; " + told(net, dir))
       }
     }
 
@@ -2384,6 +2440,13 @@ final class BinaryTest: XCTestCase {
     return true
   }
 
+  // A name's bytes as sent and as a file URL's path holds them, which Apple's
+  // Foundation decomposes.
+  static func lengths(_ name: String) -> String {
+    let held = URL(fileURLWithPath: "/" + name, isDirectory: false).lastPathComponent
+    return "\(name.utf8.count) bytes as sent, \(held.utf8.count) as a file URL holds it"
+  }
+
   // A name as RFC 5987 writes it: every byte outside the unreserved set escaped.
   static func encoded(_ name: String) -> String {
     var out = ""
@@ -2822,7 +2885,7 @@ final class BinaryTest: XCTestCase {
       add("H10: a server name of 250 bytes saves whole; of 300, cut at a character") { _ in
         let longName = String(repeating: "a", count: 246) + ".wav"
         let wide = String(repeating: "\u{e9}", count: 150) + ".wav"
-        for name in [longName, wide] {
+        for (said, name) in [("246 a and .wav", longName), ("150 \u{e9} and .wav", wide)] {
           let dir = tmpdir()
           if !fsHolds(dir, String(repeating: "b", count: 255)) ||
             (!name.utf8.allSatisfy({ $0 < 0x80 }) && !fsHolds(dir, "\u{e9}"))
@@ -2833,13 +2896,17 @@ final class BinaryTest: XCTestCase {
           let s = Scripted { _, _, _ in
             reply(200, typed(read, ("content-disposition", "attachment; filename*=UTF-8''" + encoded(name))), file)
           }
-          _ = try handleOf(via(s), read).h.saveInto(dir, nil, nil)
+          let story = "the name of " + said + " (" + lengths(name) + "), cut to " +
+            lengths(BinaryFeature.safeName(name) ?? "")
+          try telling(story) {
+            _ = try handleOf(via(s), read).h.saveInto(dir, nil, nil)
+          }
           let saved = entries(dir)
-          try check(saved.count == 1, saved.joined(separator: ","))
+          try check(saved.count == 1, story + ": saved " + saved.joined(separator: ","))
           let got = saved[0]
-          try check(got.utf8.count <= 255, got)
-          try check(got == name || name.hasPrefix(got), got)
-          try check(BinaryTest.read(dir + "/" + got) == file, "the saved bytes differ")
+          try check(got.utf8.count <= 255, story + ": saved as " + got + " (" + lengths(got) + ")")
+          try check(got == name || name.hasPrefix(got), story + ": saved as " + got + " (" + lengths(got) + ")")
+          try check(BinaryTest.read(dir + "/" + got) == file, story + ": the saved bytes differ")
         }
       }
 
@@ -3723,6 +3790,9 @@ final class BinaryTest: XCTestCase {
       lines += "\r\n"
       sendAll(conn, Data(lines.utf8) + (start == nil ? BinaryTest.whole.prefix(BinaryTest.cut) :
         BinaryTest.whole.subdata(in: from..<BinaryTest.big)))
+      if start == nil {
+        Thread.sleep(forTimeInterval: beforeClose)
+      }
     }
   }
 
@@ -3733,6 +3803,45 @@ final class BinaryTest: XCTestCase {
         "connection: close\r\n\r\n"
       sendAll(conn, Data(head.utf8) + Data(count: BinaryTest.cut))
     }
+  }
+
+  // A download paced so that a hold applied late is told from none, to a
+  // reader that takes one chunk and stops: the server's count then and every
+  // quarter second after, until a second in which it grows by less than
+  // `still`, the whole is sent, or time runs out. Held is such a second,
+  // below half of the whole.
+  static func heldBack(_ read: Slot) throws -> (held: Bool, told: String) {
+    let total = 64 * 1048576
+    let still = 1048576
+    let step = 0.25
+    let sent = Tally()
+    let listener = Plain { _, conn in
+      let head = "HTTP/1.1 200 OK\r\ncontent-type: \(media(read))\r\ncontent-length: \(total)\r\n" +
+        "connection: close\r\n\r\n"
+      guard sendAll(conn, Data(head.utf8)) else {
+        return
+      }
+      let chunk = Data(count: 65536)
+      while sent.value < total && sendAll(conn, chunk) {
+        sent.add(chunk.count)
+        Thread.sleep(forTimeInterval: 0.002)
+      }
+    }
+    defer { listener.stop() }
+    let reader = try handleOf(at(listener.base), read).h.stream(nil, nil)
+    let took = try reader.read()?.count ?? 0
+    let stopped = Date()
+    var counts = [sent.value]
+    var quiet = false
+    while !quiet && counts[counts.count - 1] < total && counts.count <= 20 {
+      Thread.sleep(until: stopped.addingTimeInterval(step * Double(counts.count)))
+      counts.append(sent.value)
+      quiet = 5 <= counts.count && counts[counts.count - 1] - counts[counts.count - 5] < still
+    }
+    reader.cancel()
+    let samples = counts.enumerated().map { String(format: "%.2f", step * Double($0.offset)) + "s: \($0.element)" }
+    return (quiet && counts[counts.count - 1] < total / 2, "the server sent [" + samples.joined(separator: ", ") +
+      "] of \(total) bytes to a reader that took one chunk of \(took)")
   }
 
   // Swift has no exception that can escape a caller: a failure on
@@ -3920,28 +4029,14 @@ final class BinaryTest: XCTestCase {
 
         #if canImport(FoundationNetworking)
         print("binary: transport: URLSession here cannot hold a download back, its H19 case left out")
+        add("the H19 measure fails URLSession here, which holds nothing back") { _ in
+          let measured = try heldBack(read)
+          try check(!measured.held, "a transport that holds nothing back was held: " + measured.told)
+        }
         #else
         add("H19: the platform transport holds a download back for a slow reader") { _ in
-          let total = 64 * 1048576
-          let sent = Tally()
-          let listener = Plain { _, conn in
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: \(media(read))\r\ncontent-length: \(total)\r\n" +
-              "connection: close\r\n\r\n"
-            guard sendAll(conn, Data(head.utf8)) else {
-              return
-            }
-            let chunk = Data(count: 65536)
-            while sent.value < total && sendAll(conn, chunk) {
-              sent.add(chunk.count)
-            }
-          }
-          defer { listener.stop() }
-          let reader = try handleOf(at(listener.base), read).h.stream(nil, nil)
-          _ = try reader.read()
-          Thread.sleep(forTimeInterval: 1)
-          let moved = sent.value
-          reader.cancel()
-          try check(moved < total / 2, "the server sent \(moved) bytes to a reader that took one chunk")
+          let measured = try heldBack(read)
+          try check(measured.held, measured.told)
         }
         #endif
       }
