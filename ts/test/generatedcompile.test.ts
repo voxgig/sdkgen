@@ -20808,6 +20808,10 @@ describe('a route that needs escaping compiles in every target\'s generated test
 
   const quirk = (target: string) => generateTo(target, Path.join(tmp, target), quotedRoute())
 
+  // With the root README beside the target, as the README test reads it.
+  const quirkDocs = (target: string) =>
+    generateTo(target, Path.join(tmp, target), quotedRoute(), undefined, { top: true })
+
 
   for (const target of ['ts', 'js']) {
     test(target + ': the quirk direct and entity tests pass', async () => {
@@ -20947,24 +20951,25 @@ describe('a route that needs escaping compiles in every target\'s generated test
   })
 
 
-  test('rust: the quirk direct and entity tests pass', async (t) => {
-    const cmd = cargoTest(['--test', 'quirk_direct_test', '--test', 'quirk_entity_test'])
+  test('rust: the quirk direct, entity and README tests pass', async (t) => {
+    const cmd = cargoTest(['--test', 'quirk_direct_test', '--test', 'quirk_entity_test',
+      '--test', 'readme_examples_test'])
     if (null == cmd) return t.skip('needs cargo')
     const root = Path.join(tmp, 'rust')
-    await quirk('rust')
+    await quirkDocs('rust')
     const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('rust: ' + res.out)
     ok(res.ok && /^test result: ok\. [1-9]\d* passed/m.test(res.out), 'rust: a quirk test failed:\n' + tail(res.out))
   })
 
 
-  test('c: the quirk direct and entity tests pass', async (t) => {
+  test('c: the quirk direct, entity and README tests pass', async (t) => {
     const make = toolchain('make')
     const cc = cCompiler()
     if (null == make || null == cc) return t.skip('needs make and a C compiler')
     const root = Path.join(tmp, 'c')
-    await quirk('c')
-    for (const name of ['quirk_direct_test', 'quirk_entity_test']) {
+    await quirkDocs('c')
+    for (const name of ['quirk_direct_test', 'quirk_entity_test', 'readme_examples_test']) {
       const out = 'tests/' + name + '.out'
       const built = run(make, ['CC=' + cc, out], root)
       if (built.timedOut) return t.skip('c: ' + built.out)
@@ -20975,13 +20980,13 @@ describe('a route that needs escaping compiles in every target\'s generated test
   })
 
 
-  test('cpp: the quirk direct and entity tests pass', async (t) => {
+  test('cpp: the quirk direct, entity and README tests pass', async (t) => {
     const make = toolchain('make')
     const cxx = cleanCxx()
     if (null == make || null == cxx) return t.skip('needs make and a C++ compiler')
     const root = Path.join(tmp, 'cpp')
-    await quirk('cpp')
-    for (const name of ['quirk_direct_test', 'quirk_entity_test']) {
+    await quirkDocs('cpp')
+    for (const name of ['quirk_direct_test', 'quirk_entity_test', 'readme_examples_test']) {
       const out = 'test/' + name + '.out'
       const built = run(make, ['-j2', 'CXX=' + cxx, out], root)
       if (built.timedOut) return t.skip('cpp: ' + built.out)
