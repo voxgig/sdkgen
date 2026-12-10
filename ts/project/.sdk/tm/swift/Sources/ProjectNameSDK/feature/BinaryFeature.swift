@@ -1006,7 +1006,9 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     if groups("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", base) != nil {
       base = "_" + base
     }
-    return cutUtf8(base, 255)
+    // Cut in the form the fs plugin's file URL hands the file system, where
+    // ts cuts the UTF-8 that Node hands it unchanged.
+    return cutUtf8(base, 255, fileUtf8)
   }
 
   // C0 and C1 controls, the line and paragraph separators, every format

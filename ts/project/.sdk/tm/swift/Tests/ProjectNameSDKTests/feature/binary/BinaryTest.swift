@@ -63,6 +63,15 @@ final class BinaryTest: XCTestCase {
     }
   }
 
+  // A call whose failure ends with what the case tells of it.
+  static func telling(_ story: @autoclosure () -> String, _ run: () throws -> Void) throws {
+    do {
+      try run()
+    } catch {
+      throw Failed(description: errMessage(error) + "; " + story())
+    }
+  }
+
   // A digest field value, by the SDK's own hasher where it has one: without
   // the digest plugin no digest is verified, so any value serves.
   static func sha(_ algorithm: String, _ body: Data) -> String {
@@ -2384,6 +2393,13 @@ final class BinaryTest: XCTestCase {
     return true
   }
 
+  // A name's bytes as sent and as a file URL's path holds them, which Apple's
+  // Foundation decomposes.
+  static func lengths(_ name: String) -> String {
+    let held = URL(fileURLWithPath: "/" + name, isDirectory: false).lastPathComponent
+    return "\(name.utf8.count) bytes as sent, \(held.utf8.count) as a file URL holds it"
+  }
+
   // A name as RFC 5987 writes it: every byte outside the unreserved set escaped.
   static func encoded(_ name: String) -> String {
     var out = ""
@@ -2827,7 +2843,7 @@ final class BinaryTest: XCTestCase {
       add("H10: a server name of 250 bytes saves whole; of 300, cut at a character") { _ in
         let longName = String(repeating: "a", count: 246) + ".wav"
         let wide = String(repeating: "\u{e9}", count: 150) + ".wav"
-        for name in [longName, wide] {
+        for (said, name) in [("246 a and .wav", longName), ("150 \u{e9} and .wav", wide)] {
           let dir = tmpdir()
           if !fsHolds(dir, String(repeating: "b", count: 255)) ||
             (!name.utf8.allSatisfy({ $0 < 0x80 }) && !fsHolds(dir, "\u{e9}"))
@@ -2838,13 +2854,17 @@ final class BinaryTest: XCTestCase {
           let s = Scripted { _, _, _ in
             reply(200, typed(read, ("content-disposition", "attachment; filename*=UTF-8''" + encoded(name))), file)
           }
-          _ = try handleOf(via(s), read).h.saveInto(dir, nil, nil)
+          let story = "the name of " + said + " (" + lengths(name) + "), cut to " +
+            lengths(BinaryFeature.safeName(name) ?? "")
+          try telling(story) {
+            _ = try handleOf(via(s), read).h.saveInto(dir, nil, nil)
+          }
           let saved = entries(dir)
-          try check(saved.count == 1, saved.joined(separator: ","))
+          try check(saved.count == 1, story + ": saved " + saved.joined(separator: ","))
           let got = saved[0]
-          try check(got.utf8.count <= 255, got)
-          try check(got == name || name.hasPrefix(got), got)
-          try check(BinaryTest.read(dir + "/" + got) == file, "the saved bytes differ")
+          try check(got.utf8.count <= 255, story + ": saved as " + got + " (" + lengths(got) + ")")
+          try check(got == name || name.hasPrefix(got), story + ": saved as " + got + " (" + lengths(got) + ")")
+          try check(BinaryTest.read(dir + "/" + got) == file, story + ": the saved bytes differ")
         }
       }
 
