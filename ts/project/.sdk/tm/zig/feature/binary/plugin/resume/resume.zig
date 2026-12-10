@@ -167,8 +167,10 @@ const Run = struct {
     fn fail(self: *Run, failure: *SdkError) *SdkError {
         const e = transfer.bodyFailure(failure, self.offset, self.total);
         self.letGo();
-        const keep = self.t.keep_partial and 0 < self.offset and strong(self.etag) and
-            self.total != null and self.offset < self.total.? and !std.mem.eql(u8, e.code, "binary_digest_mismatch");
+        // A partial is kept only while it holds exactly the bytes its token binds.
+        const keep = self.t.keep_partial and 0 < self.offset and self.offset == self.ops.size(self.out.ptr) and
+            strong(self.etag) and self.total != null and self.offset < self.total.? and
+            !std.mem.eql(u8, e.code, "binary_digest_mismatch");
         if (keep) {
             self.ops.keep(self.out.ptr);
             const token: ResumeToken = .{
@@ -425,7 +427,14 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
                     .ok => |x| x,
                 };
                 run.part = null;
-                if (run.whole(next, ex)) |e| return run.fail(e);
+                if (run.whole(next, ex)) |e| {
+                    // Raised as it is, past fail(): the answer in hand and
+                    // the partial are still let go.
+                    run.letGo();
+                    out.abort(out.ptr);
+                    env.dropToken(t.slot, run.ops.part(out.ptr));
+                    return e;
+                }
                 run.hash = run.hasher(run.digest);
                 t.total = run.total;
                 t.count = 0;

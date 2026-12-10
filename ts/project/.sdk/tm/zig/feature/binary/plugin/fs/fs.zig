@@ -339,6 +339,16 @@ fn resumePart(file: []const u8, token: *const control.ResumeToken) Res(feature.K
     return .{ .ok = .{ .ptr = @ptrCast(out), .close = Kept.close } };
 }
 
+fn writeAt(file: File, bytes: []const u8, at: u64) anyerror!usize {
+    if (feature.file_write) |call| return call(file, bytes, at);
+    return file.writePositional(h.IO(), &.{bytes}, at);
+}
+
+fn setLength(file: File, len: u64) anyerror!void {
+    if (feature.file_truncate) |call| return call(file, len);
+    return file.setLength(h.IO(), len);
+}
+
 // A temporary file beside the destination, owner-only and created afresh, or
 // a kept partial already opened, moved into place whole or removed, or kept
 // for a later resume. Writes are positioned; a running SHA-256 of what it
@@ -360,8 +370,22 @@ const PartSink = struct {
     fn write(p: *anyopaque, chunk: []const u8) ?*SdkError {
         const self = of(p);
         const file = self.file orelse return null;
-        file.writePositionalAll(h.IO(), chunk, self.position) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
-        self.position += chunk.len;
+        const start = self.position;
+        var at: usize = 0;
+        while (at < chunk.len) {
+            const n = writeAt(file, chunk[at..], self.position) catch |e| {
+                // A chunk is kept whole or not at all; a partial that cannot
+                // be cut back keeps the position of what it holds.
+                if (start < self.position) {
+                    if (setLength(file, start)) |_| {
+                        self.position = start;
+                    } else |_| {}
+                }
+                return failed("binary_path_refused", "The download cannot be written", e);
+            };
+            at += n;
+            self.position += n;
+        }
         self.hash.update(chunk);
         return null;
     }
@@ -369,7 +393,7 @@ const PartSink = struct {
     fn truncate(p: *anyopaque) ?*SdkError {
         const self = of(p);
         const file = self.file orelse return null;
-        file.setLength(h.IO(), 0) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
+        setLength(file, 0) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
         self.position = 0;
         self.hash = Sha256.init(.{});
         return null;
