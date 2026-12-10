@@ -1303,6 +1303,7 @@ defmodule ProjectName.BinaryHardeningTest do
                        "H44: a write that fails partway through a chunk keeps the partial its token resumes",
                        "H44: a partial that cannot be rolled back is not kept",
                        "H44: a restart whose truncation fails lets its answer go",
+                       "H45: a save whose final sync or close fails places nothing",
                        "every answer the loop leaves is let go once, a broken one before the rest is asked for"],
                     else: []),
                 else: []),
@@ -2295,6 +2296,29 @@ defmodule ProjectName.BinaryHardeningTest do
     assert released == 1, "the restart's answer was let go #{released} time(s)"
     assert partials(dir) == [], "a partial is left beside the destination: #{inspect(partials(dir))}"
     assert BinaryHandle.token(hh) == nil, "the client holds a token for the slot"
+  end
+
+  defp run("H45: a save whose final sync or close fails places nothing", _base) do
+    # A close that fails has still let its handle go.
+    faults = [sync: fn _io -> {:error, :eio} end, close: fn io -> :file.close(io) && {:error, :eio} end]
+
+    for {call, fault} <- faults do
+      dir = tmpdir()
+      file = Path.join(dir, "c.bin")
+      {f, _} = scripted(fn _, _, _ -> whole("\"k1\"", quarters()) end)
+      hh = h(via(f))
+      err = faulted([{call, fault}], fn -> refused(fn -> BinaryHandle.save(hh, file) end) end)
+      assert err.code == "binary_path_refused", "#{call}: #{inspect(err)}"
+      refute File.exists?(file), "#{call}: the destination was written"
+      assert partials(dir) == [], "#{call}: a partial is left beside the destination: #{inspect(partials(dir))}"
+    end
+
+    k = kept()
+    {f, _} = scripted(fn _, _, _ -> rest(5000) end)
+    err = faulted([close: faults[:close]], fn -> refused(fn -> BinaryHandle.save(h(via(f)), k.file, resume: k.token) end) end)
+    assert err.code == "binary_path_refused", "resumed: #{inspect(err)}"
+    refute File.exists?(k.file), "resumed: the destination was written"
+    assert partials(k.dir) == [], "resumed: a partial is left beside the destination: #{inspect(partials(k.dir))}"
   end
 
   # Each answer counts the times it is let go; the rest is asked for in the
