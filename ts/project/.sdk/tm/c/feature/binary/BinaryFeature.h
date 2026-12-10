@@ -29,10 +29,12 @@ typedef struct BinarySink {
   char* (*sha256)(void* state);
 } BinarySink;
 
-// The calls the fs plugin's sink writes and cuts its partial through: the
-// platform's own where NULL, replaced only by this SDK's suite.
+// The calls the fs plugin's sink writes, cuts, syncs and closes its partial
+// through: the platform's own where NULL, replaced only by this SDK's suite.
 extern int64_t (*binary_file_write)(int fd, const uint8_t* buf, size_t len, int64_t at);
 extern int (*binary_file_truncate)(int fd, int64_t len);
+extern int (*binary_file_sync)(int fd);
+extern int (*binary_file_close)(int fd);
 
 // What a body must add up to: its declared length (-1: undeclared), else a
 // cap named by the option that sets it; the digest to verify ("" for none,

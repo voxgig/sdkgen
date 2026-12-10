@@ -12,6 +12,7 @@ use warnings;
 use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../../../lib";
+use IO::File ();
 use IO::Socket::INET ();
 use JSON::PP ();
 use Scalar::Util ();
@@ -22,6 +23,8 @@ use Digest::SHA ();
 use MIME::Base64 ();
 use IO::Compress::Gzip ();
 use HTTP::Tiny ();
+use Symbol ();
+use Tie::StdHandle ();
 use Time::HiRes ();
 
 # The binary plugins' file calls, faulted where a case arms them and the
@@ -33,6 +36,7 @@ BEGIN {
     syswrite => sub { CORE::syswrite($_[0], $_[1], $_[2] // length($_[1]), $_[3] // 0) },
     sysread => sub { CORE::sysread($_[0], $_[1], $_[2], $_[3] // 0) },
     truncate => sub { CORE::truncate($_[0], $_[1]) },
+    close => sub { CORE::close($_[0]) },
   );
   no strict 'refs';
   for my $call (keys %real) {
@@ -2063,6 +2067,34 @@ sub hardening_cases {
       });
     }
 
+    $add->('H45: a save whose final sync or close fails places nothing', sub {
+      my $sync = \&IO::Handle::sync;
+      my $failing = sub {
+        my ($call, $save) = @_;
+        no warnings 'redefine';
+        local *IO::Handle::sync = 'sync' eq $call ? sub { $! = POSIX::EIO(); return undef } : $sync;
+        # A close that fails has still let its descriptor go.
+        my $close = sub { CORE::close($_[0]); $! = POSIX::EIO(); return 0 };
+        return $faulted->('close' eq $call ? { close => $close } : {}, sub { refused($save) });
+      };
+      for my $call ('sync', 'close') {
+        my $dir = tmpdir();
+        my $file = "$dir/c.bin";
+        my (undef, $fetch) = scripted(sub { $quarters->() });
+        my $err = $failing->($call, sub { (handle(via($fetch), $read))[1]->save($file) });
+        is(code_of($err), 'binary_path_refused', "$call: refused");
+        ok(!-e $file, "$call: no destination");
+        is_deeply(partials($dir), [], "$call: no partial is left beside the destination");
+      }
+      my $k = $kept->();
+      my (undef, $fetch) = scripted(sub { $rest->(5000) });
+      my $err = $failing->('close',
+        sub { (handle(via($fetch), $read))[1]->save($k->{file}, { resume => $k->{token} }) });
+      is(code_of($err), 'binary_path_refused', 'resumed: refused');
+      ok(!-e $k->{file}, 'resumed: no destination');
+      is_deeply(partials($k->{dir}), [], 'resumed: no partial is left beside the destination');
+    });
+
     # Every answer the loop leaves behind is let go once: a cut one before
     # the rest is asked for, a refused continuation as it fails, an aborted
     # one where the signal stopped it.
@@ -2151,6 +2183,56 @@ sub hardening_cases {
       $expect->("@short_seen" eq '1' && 1 == $nine->{cancelled} && 1 == $ten->{cancelled},
         'short: at ask ' . $asked->(@short_seen) . ", released $nine->{cancelled}, $ten->{cancelled}");
       is_deeply(\@problems, [], join('; ', @problems) || 'each answer let go once');
+    });
+  }
+
+  if ($read && has('stream')) {
+    # A filehandle is committed by its flush: a plain one by IO::Handle's, a
+    # handle object by its own.
+    $add->('H45: a stream sink whose final flush fails fails the transfer', sub {
+      my $piped = sub {
+        my ($sink) = @_;
+        my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+        return refused(sub { (handle(via($fetch), $read))[1]->pipe($sink) });
+      };
+      my $tied = sub { my $fh = Symbol::gensym(); tie *$fh, 'Tie::StdHandle', @_ or die "tie: $!"; $fh };
+      # The sink's own write error, from a tied handle whose write fails.
+      my $wrote = do {
+        no warnings 'redefine';
+        local *Tie::StdHandle::WRITE = sub { $! = POSIX::ENOSPC(); return 0 };
+        $piped->($tied->('>', \my $none));
+      };
+      my $nospace = do { local $! = POSIX::ENOSPC(); "$!" };
+      like("$wrote", qr/write failed: \Q$nospace\E\z/, 'the write fails for want of space');
+      my $same = sub {
+        is_deeply([code_of($_[0]), "$_[0]"], [code_of($wrote), "$wrote"], $_[1]);
+      };
+      {
+        no warnings 'redefine';
+        local *IO::Handle::flush = sub { $! = POSIX::ENOSPC(); return undef };
+        open(my $plain, '+>', undef) or die "open: $!";
+        $same->($piped->($plain), 'a plain handle whose flush fails');
+        my $object = IO::File->new_tmpfile or die "new_tmpfile: $!";
+        $same->($piped->($object), 'a handle object whose flush fails');
+      }
+      # Where the platform has a full device, its own flush fails as its own
+      # write does.
+      if (-c '/dev/full') {
+        open(my $buffered, '>', '/dev/full') or die "open /dev/full: $!";
+        open(my $direct, '>', '/dev/full') or die "open /dev/full: $!";
+        $direct->autoflush(1);
+        $same->($piped->($buffered), 'a full device whose flush fails');
+        $same->($piped->($direct), 'a full device whose write fails');
+        close $buffered;
+        close $direct;
+      }
+      # A tied handle has no buffer of its own to flush.
+      my $sunk = '';
+      my $into = $tied->('>', \$sunk);
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+      (handle(via($fetch), $read))[1]->pipe($into);
+      untie *$into;
+      ok($sunk eq $FILE, 'a tied handle takes the file');
     });
   }
 

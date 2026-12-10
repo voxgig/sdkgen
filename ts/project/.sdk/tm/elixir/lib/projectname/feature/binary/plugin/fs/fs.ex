@@ -332,9 +332,12 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
   def sink(ctx, file, opts, kept \\ nil) do
     {part, io, id} = if kept != nil, do: {kept.part, kept.io, kept.id}, else: fresh(ctx, file)
     writing = fn reason -> failed(ctx, "binary_path_refused", "The download cannot be written", reason) end
-    # Replaced only by this SDK's own tests, to fail a write or a cut.
+    # Replaced only by this SDK's own tests, to fail a write, a cut, a sync or
+    # a close.
     write_at = Process.get({__MODULE__, :write}, &:file.pwrite/3)
     cut_at = Process.get({__MODULE__, :truncate}, &cut/2)
+    sync_at = Process.get({__MODULE__, :sync}, &:file.sync/1)
+    close_at = Process.get({__MODULE__, :close}, &:file.close/1)
 
     ours = fn path ->
       case lstat(path) do
@@ -402,12 +405,14 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       end,
       commit: fn _st ->
         try do
-          case :file.sync(io) do
-            :ok -> :ok
+          # A close that fails has still let the handle go: the abort's own
+          # close answers that it is closed.
+          with :ok <- sync_at.(io), :ok <- close_at.(io) do
+            :ok
+          else
             {:error, reason} -> raise writing.(reason)
           end
 
-          close(io)
           if not ours.(part), do: raise(replaced.())
           place(ctx, part, file, opts)
 

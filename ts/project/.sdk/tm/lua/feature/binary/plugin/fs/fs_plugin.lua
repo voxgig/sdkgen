@@ -301,8 +301,9 @@ local function held(f)
   box.close = function()
     if box.open then
       box.open = false
-      box.f:close()
+      return box.f:close()
     end
+    return true
   end
   return box
 end
@@ -502,10 +503,12 @@ local function sink(ctx, file, opts, kept)
     end,
     commit = function()
       local ok, reason = box.f:flush()
+      if ok then
+        ok, reason = box.close()
+      end
       if not ok then
         error(writing(reason), 0)
       end
-      box.close()
       if not ours(part) then
         error(replaced(), 0)
       end

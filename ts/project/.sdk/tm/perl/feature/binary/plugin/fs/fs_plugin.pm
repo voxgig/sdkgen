@@ -245,7 +245,7 @@ sub _fs_resume_part {
   }
   binmode($fh);
   my $open = 1;
-  my $close = sub { if ($open) { $open = 0; close($fh) } return };
+  my $close = sub { return 1 unless $open; $open = 0; return close($fh) };
   my $kept = eval {
     my @stat = stat($fh);
     die $refused->('its partial file is not a file of this download alone')
@@ -302,7 +302,7 @@ sub _fs_sink {
   my $close = sub {
     if ($open) {
       $open = 0;
-      $kept ? $kept->{close}->() : (close($fh) or die $writing->());
+      ($kept ? $kept->{close}->() : close($fh)) or die $writing->();
     }
   };
   my $overwrite = ref $opts eq 'HASH' && ProjectNameHelpers::is_true($opts->{overwrite});
