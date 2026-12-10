@@ -142,8 +142,15 @@ object ResumePlugin extends BinaryResumePlugin {
       else Transfer.numericOption(opts.get("attempts"), Attempts, 1L)
     private val restart = java.lang.Boolean.FALSE != opts.get("restart")
     private val shorts = Collections.newSetFromMap(new IdentityHashMap[Object, java.lang.Boolean]())
+    private val released = Collections.newSetFromMap(new IdentityHashMap[Response, java.lang.Boolean]())
 
-    private var res: Response = response
+    // An answer the loop leaves behind is let go as it is replaced.
+    private var held: Response = response
+    private def res: Response = held
+    private def res_=(next: Response): Unit = {
+      if (held ne next) release(held)
+      held = next
+    }
     private var expect: BinaryExpect = expect0
     private var etag: String = header(response, "etag").trim
     private var total: Long = expect0.length
@@ -166,11 +173,14 @@ object ResumePlugin extends BinaryResumePlugin {
 
     private def put(key: String, v: Long): Unit = transfer.put(key, java.lang.Long.valueOf(v))
 
+    // A response's release runs once, whoever asks for it first.
+    private def release(answer: Response): Unit = if (answer != null && released.add(answer)) env.cancelBody(answer)
+
     // A final failure: the partial kept with its token where the caller asked
     // and a resume could continue it, else removed.
     private def fail(failure: Object): Nothing = {
       val err = Transfer.bodyFailure(ctx, failure match { case t: Throwable => t; case _ => null }, offset, total)
-      env.cancelBody(res)
+      release(res)
       val keep = java.lang.Boolean.TRUE == transfer.get("keepPartial") && 0 < offset && strong(etag) &&
         0 <= total && offset < total && "binary_digest_mismatch" != code(err)
       if (keep) {
@@ -233,7 +243,7 @@ object ResumePlugin extends BinaryResumePlugin {
         if (!env.digests) digest = null
         // Only a digest of the whole file can stand for it.
         if (digest == null && java.lang.Boolean.TRUE == opts.get("requireDigest")) {
-          env.cancelBody(res)
+          release(res)
           out.keep()
           throw ctx.makeError("binary_digest_required", "The server offered no digest of the whole " +
             "file with the rest of it, and this SDK requires one (option requireDigest).")
@@ -242,7 +252,7 @@ object ResumePlugin extends BinaryResumePlugin {
         transfer.put("restarted", java.lang.Boolean.FALSE)
       }
       else if (206 == res.status || !restart) {
-        env.cancelBody(res)
+        release(res)
         out.keep()
         throw (if (206 == res.status) invalid(ctx, "the server answered a range other than the rest of the file")
           else if (etag != fe) ctx.makeError("binary_changed", "The file changed since the partial was kept.")
@@ -255,9 +265,14 @@ object ResumePlugin extends BinaryResumePlugin {
       }
     }
 
-    // One answer's body appended to the partial: null when it is whole.
+    // One answer's body appended to the partial: null when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for;
+    // an aborted read closes the body through the same release.
     private def drain(): Object = {
-      val body = env.bodyOf(res)
+      val answer = res
+      val body = new java.io.FilterInputStream(env.bodyOf(answer)) {
+        override def close(): Unit = release(answer)
+      }
       val buf = new Array[Byte](Chunk)
       try {
         var n = env.readSome(ctx, body, buf)
@@ -284,7 +299,7 @@ object ResumePlugin extends BinaryResumePlugin {
         }
       }
       catch { case err: Throwable => return err }
-      finally try body.close() catch { case _: Exception => }
+      finally release(answer)
       if (0 <= total && offset != total) {
         val short = ctx.makeError("binary_truncated", "The server sent " + offset + " of the " + total +
           " bytes it declared.")

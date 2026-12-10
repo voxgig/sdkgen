@@ -671,6 +671,7 @@ public final class Transfer {
     private Thread sender;
     private Thread reader;
     private InputStream response;
+    private boolean released;
     private boolean done;
 
     Clock(Context ctx, long connect, long idle, java.util.concurrent.Future<?> signal) {
@@ -723,7 +724,13 @@ public final class Transfer {
       if (this.reader != null) {
         this.reader.interrupt();
       }
-      if (this.response != null) {
+      release();
+    }
+
+    // The response is let go once, by the expiry or by its reader's close.
+    private synchronized void release() {
+      if (this.response != null && !this.released) {
+        this.released = true;
         try {
           this.response.close();
         }
@@ -847,9 +854,9 @@ public final class Transfer {
         }
 
         @Override
-        public void close() throws IOException {
+        public void close() {
           clock.stop();
-          source.close();
+          clock.release();
         }
       };
     }

@@ -170,8 +170,7 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
   set "count" (vint_of !offset);
   let tick () = match getp tmap "tick" with Func _ as t -> ignore (call_vfn t (Bool false)) | _ -> () in
 
-  (* One answer's body appended to the partial: None when it is whole. *)
-  let drain () : exn option =
+  let append () : exn option =
     let next = env.rv_body_chunks !res in
     let rec loop () =
       if env.rv_cancelled () then raise (error "request_aborted" "The file transfer was cancelled.");
@@ -206,6 +205,11 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
        | _ -> None)
     | exception e -> Some e in
 
+  (* One answer's body appended to the partial: None when it is whole. The
+     answer is let go however its body ends, before the rest is asked for. *)
+  let drain () : exn option =
+    Fun.protect ~finally:(fun () -> Sdk_binary.cancel_response !res) append in
+
   let resumable (e : exn) =
     ((match !short with Some s -> s == e | None -> false) || not (List.mem (code_of e) final))
     && not (env.rv_cancelled ()) in
@@ -239,8 +243,6 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
     | None -> ()
     | Some f ->
       if not (resumable f) || !offset = 0 || not (strong !etag) || attempts <= !attempt then fail f;
-      (* A supplied fetch's reader is let go before the rest is asked for. *)
-      Sdk_binary.cancel_response !res;
       let rec ask () =
         incr attempt;
         set "attempt" (vint_of !attempt);

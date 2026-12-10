@@ -1505,6 +1505,26 @@ class _Endless:
         self.closed = True
 
 
+# A body that gives its pieces a read at a time and counts each time it is
+# let go. A piece that is an exception is raised; a function is called.
+class _Let:
+    def __init__(self, *pieces):
+        self.pieces, self.released = list(pieces), 0
+
+    def read(self, _size=-1):
+        if not self.pieces:
+            return b""
+        piece = self.pieces.pop(0)
+        if callable(piece):
+            piece = piece()
+        if isinstance(piece, BaseException):
+            raise piece
+        return piece
+
+    def close(self):
+        self.released += 1
+
+
 def _err_text(err):
     return str(err) + repr(err) + json.dumps({"result": getattr(err, "result", None),
                                               "spec": getattr(err, "spec", None)}, default=str)
@@ -1817,6 +1837,100 @@ def _resume_hardening_cases():
         assert full == content(os.path.join(directory, "a.bin"))
         assert h.token() is None
         assert ["a.bin", "b.bin"] == sorted(os.listdir(directory))
+
+    # Every answer the loop leaves behind is let go once: a cut one before
+    # the rest is asked for, a refused continuation as it fails, an aborted
+    # one where the signal stopped it.
+    @add("every answer the loop leaves is let go once, a broken one before the rest is asked for")
+    def _():
+        import time
+        head = 5000
+        problems = []
+
+        def expect(good, what):
+            if not good:
+                problems.append(what)
+
+        def whole(body):
+            return _answer(200, typed({"etag": '"k1"', "content-length": str(size)}), body)
+
+        def reset():
+            return ConnectionResetError("read: connection reset by peer")
+
+        a = _Let(full[:head], reset())
+        b = _Let(full[head:2 * head], reset())
+        c = _Let(full[2 * head:])
+        seen = []
+
+        def twice(_u, _d, n):
+            if 1 == n:
+                return whole(a)
+            if 2 == n:
+                seen.append(a.released)
+                return rest(head, None, b)
+            seen.append(b.released)
+            return rest(2 * head, None, c)
+        file = os.path.join(_tmpdir(), "r.bin")
+        _handle(_via(scripted(twice)), read)[1].save(file)
+        assert full == content(file), "the file is not the whole"
+        expect([1, 1] == seen, "cut: released before each ask " + str(seen))
+        expect([1, 1, 1] == [a.released, b.released, c.released],
+               "cut: released %d, %d, %d" % (a.released, b.released, c.released))
+
+        d = _Let(full[:head], reset())
+        e = _Let(full[head + 1:])
+        refused = scripted(lambda _u, _d, n: whole(d) if 1 == n else rest(head + 1, None, e))
+        _refused(lambda: _handle(_via(refused), read)[1].save(os.path.join(_tmpdir(), "r.bin")),
+                 "binary_truncated")
+        expect(1 == d.released and 1 == e.released, "refused: released %d, %d" % (d.released, e.released))
+
+        f = _Let(full[:head], full[head:])
+        signal = threading.Event()
+        aborted = scripted(lambda _u, _d, _n: whole(f))
+        _refused(lambda: _handle(_via(aborted), read)[1].save(
+            os.path.join(_tmpdir(), "r.bin"), None, {"signal": signal, "progress": lambda _p: signal.set()}),
+            "request_aborted")
+        expect(1 == f.released, "aborted: released %d" % f.released)
+
+        # The stalled body is given as the transport gives one, so the idle
+        # limit times it; a read past that limit times out, as a socket's does.
+        limits = []
+
+        def stall():
+            idle = limits[0][1]
+            time.sleep(min(0.8, idle))
+            return TimeoutError("timed out") if idle < 0.8 else full[head:]
+        g = _Let(full[:head], stall)
+        h2 = _Let(full[head:])
+        stall_seen = []
+
+        def stalled(_u, d_, n):
+            if 1 == n:
+                limits.append(d_.get("limits"))
+                return dict(whole(None), body=g)
+            stall_seen.append(g.released)
+            return rest(head, None, h2)
+        saved = os.path.join(_tmpdir(), "r.bin")
+        _handle(_via(scripted(stalled), {"idle": 200}), read)[1].save(saved)
+        assert full == content(saved), "the stalled file is not the whole"
+        expect([1] == stall_seen and 1 == g.released and 1 == h2.released,
+               "stall: at ask %s, released %d, %d" % (stall_seen, g.released, h2.released))
+
+        s1 = _Let(full[:head])
+        s2 = _Let(full[head:])
+        short_seen = []
+
+        def short(_u, _d, n):
+            if 1 == n:
+                return whole(s1)
+            short_seen.append(s1.released)
+            return rest(head, None, s2)
+        ended = os.path.join(_tmpdir(), "r.bin")
+        _handle(_via(scripted(short)), read)[1].save(ended)
+        assert full == content(ended), "the short file is not the whole"
+        expect([1] == short_seen and 1 == s1.released and 1 == s2.released,
+               "short: at ask %s, released %d, %d" % (short_seen, s1.released, s2.released))
+        assert not problems, "; ".join(problems)
 
     return out
 

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const attemptsDefault = 5
@@ -221,6 +222,13 @@ type digest struct {
 	value     string
 }
 
+// An answer's release, run once whoever asks for it first.
+func once(job Job, answer any) func() {
+	_, release := job.Chunks(answer)
+	var done sync.Once
+	return func() { done.Do(release) }
+}
+
 // The receive step of a Save(): a body that breaks is asked again from the
 // verified offset with If-Range, appended where the answer is the same
 // version, restarted from zero where it is not, and never a file that joins
@@ -259,7 +267,13 @@ func (plugin) Receive(given any) error {
 	var part *digest
 	var partHash hash.Hash
 
-	_, cancel := job.Chunks(res)
+	cancel := once(job, res)
+	// An answer the loop leaves behind is let go as it is replaced.
+	adopt := func(answer any) {
+		cancel()
+		res = answer
+		cancel = once(job, answer)
+	}
 	fail := func(failure error) error {
 		err := job.BodyFailure(failure, offset, total, hasTotal)
 		cancel()
@@ -379,8 +393,10 @@ func (plugin) Receive(given any) error {
 	capOf, hasCap := whole(expect["cap"])
 	capName, _ := expect["capName"].(string)
 
-	// One answer's body appended to the partial: nil when it is whole.
+	// One answer's body appended to the partial: nil when it is whole. The
+	// answer is let go however its body ends, before the rest is asked for.
 	drain := func() error {
+		defer cancel()
 		next, _ := job.Chunks(res)
 		for {
 			if job.Aborted() {
@@ -438,8 +454,6 @@ func (plugin) Receive(given any) error {
 		if !resumable(failure) || 0 == offset || !strong(etag) || attempts <= attempt {
 			return fail(failure)
 		}
-		// The broken body's connection is let go before the rest is asked for.
-		cancel()
 
 		for {
 			attempt++
@@ -460,8 +474,7 @@ func (plugin) Receive(given any) error {
 			}
 
 			if 206 == job.Status(next) {
-				res = next
-				_, cancel = job.Chunks(res)
+				adopt(next)
 				end, ok := continues(job, next, offset, total, hasTotal, etag)
 				if !ok {
 					return fail(job.Error("binary_truncated", "The server answered a resume with a "+
@@ -481,8 +494,7 @@ func (plugin) Receive(given any) error {
 
 			if 200 == job.Status(next) {
 				answered := strings.TrimSpace(job.Header(next, "etag"))
-				res = next
-				_, cancel = job.Chunks(res)
+				adopt(next)
 				if !restart && answered != etag {
 					return fail(job.Error("binary_changed", "The file changed during the download, and "+
 						"this SDK does not restart one (option restart: false)."))
@@ -504,8 +516,7 @@ func (plugin) Receive(given any) error {
 				break
 			}
 
-			res = next
-			_, cancel = job.Chunks(res)
+			adopt(next)
 			of := ""
 			if hasTotal {
 				of = " of " + strconv.FormatInt(total, 10)

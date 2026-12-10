@@ -166,9 +166,12 @@ def _body_chunks(response):
             yield data
 
 
+# A transport's body is the response's stream as well: it is closed once.
 def _cancel_body(response):
-    for body in (getattr(response, "stream", None), getattr(response, "body", None)):
-        close = getattr(body, "close", None)
+    stream = getattr(response, "stream", None)
+    body = getattr(response, "body", None)
+    for held in (stream,) if body is stream else (stream, body):
+        close = getattr(held, "close", None)
         if callable(close):
             try:
                 close()

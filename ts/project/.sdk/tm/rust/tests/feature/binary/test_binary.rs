@@ -2987,7 +2987,41 @@ impl Read for Broken {
     }
 }
 
+// A body whose every read is its script's next answer: bytes, none at the
+// end, or a failure.
+struct Steps(Box<dyn FnMut(usize) -> std::io::Result<Vec<u8>>>, usize);
+
+impl Read for Steps {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.1 += 1;
+        let piece = (self.0)(self.1)?;
+        buf[..piece.len()].copy_from_slice(&piece);
+        Ok(piece.len())
+    }
+}
+
+// A body that counts each time it is let go.
+struct Held(Streamed, Rc<std::cell::Cell<usize>>);
+
+impl Read for Held {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.1.set(self.1.get() + 1);
+    }
+}
+
 type Reply = (Value, Option<Streamed>);
+
+// An answer whose body, its own or the one given, counts its releases.
+fn held(reply: Reply, released: &Rc<std::cell::Cell<usize>>, body: Option<Streamed>) -> Reply {
+    let (value, own) = reply;
+    (value, body.or(own).map(|b| Box::new(Held(b, released.clone())) as Streamed))
+}
 
 #[derive(Clone)]
 struct Kit {
@@ -3334,6 +3368,126 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
         eq(std::fs::read(dir.join("a.bin")).unwrap_or_default() == rfull(), true, "the whole file")?;
         eq(h.token().map_err(|e| e.msg)?, None, "token after the resume")?;
         eq(listing(&dir), vec!["a.bin".to_string(), "b.bin".to_string()], "listing")
+    }));
+
+    // Every answer the loop leaves behind is let go once: a cut one before
+    // the rest is asked for, a refused continuation as it fails, an aborted
+    // one where the cancel stopped it.
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("every answer the loop leaves is let go once, a broken one before the rest is asked for", Box::new(move || {
+        let head = 5000;
+        let mut problems: Vec<String> = Vec::new();
+        let mut expect = |good: bool, what: String| {
+            if !good {
+                problems.push(what);
+            }
+        };
+        let tally = || Rc::new(std::cell::Cell::new(0usize));
+        let script = |step: Box<dyn FnMut(usize) -> std::io::Result<Vec<u8>>>| -> Streamed { Box::new(Steps(step, 0)) };
+        let whole = |dir: &std::path::Path| std::fs::read(dir.join("r.bin")).unwrap_or_default() == rfull();
+
+        let (a, b, c) = (tally(), tally(), tally());
+        let seen_at_ask: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let (kit, ta, tb, tc, seen) = (k0.clone(), a.clone(), b.clone(), c.clone(), seen_at_ask.clone());
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, n| match n {
+            1 => held(kit.cut(head, vec![]), &ta, None),
+            2 => {
+                seen.borrow_mut().push(ta.get());
+                let broken: Streamed = Box::new(Broken(std::io::Cursor::new(rfull()[head..2 * head].to_vec())));
+                held(kit.rest(head, vec![], None), &tb, Some(broken))
+            }
+            _ => {
+                seen.borrow_mut().push(tb.get());
+                held(kit.rest(2 * head, vec![], None), &tc, None)
+            }
+        });
+        let dir = tmpdir();
+        handle(&cl, &rd).save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        check(whole(&dir), "the file is not the whole")?;
+        let at = seen_at_ask.borrow().clone();
+        expect(at == vec![1, 1], format!("cut: released before each ask {:?}", at));
+        expect((a.get(), b.get(), c.get()) == (1, 1, 1), format!("cut: released {}, {}, {}", a.get(), b.get(), c.get()));
+
+        let (d, e) = (tally(), tally());
+        let (kit, td, te) = (k0.clone(), d.clone(), e.clone());
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, n| {
+            if 1 == n {
+                held(kit.cut(head, vec![]), &td, None)
+            } else {
+                held(kit.rest(head + 1, vec![], None), &te, None)
+            }
+        });
+        let err = refused(handle(&cl, &rd).save(&path_of(&tmpdir(), "r.bin"), Value::Noval, BinaryCtrl::default()))?;
+        eq(err.code.as_str(), "binary_truncated", &err.msg)?;
+        expect((d.get(), e.get()) == (1, 1), format!("refused: released {}, {}", d.get(), e.get()));
+
+        let f = tally();
+        let (kit, tf) = (k0.clone(), f.clone());
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+            let body = script(Box::new(move |k| {
+                Ok(match k {
+                    1 => rfull()[..head].to_vec(),
+                    2 => rfull()[head..].to_vec(),
+                    _ => Vec::new(),
+                })
+            }));
+            held(kit.cut(head, vec![]), &tf, Some(body))
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        let setter = flag.clone();
+        let ctrl = BinaryCtrl {
+            progress: Some(Rc::new(move |_p: &Progress| setter.store(true, Ordering::SeqCst))),
+            cancel: Some(flag),
+            ..Default::default()
+        };
+        let stop = refused(handle(&cl, &rd).save(&path_of(&tmpdir(), "r.bin"), Value::Noval, ctrl))?;
+        eq(stop.code.as_str(), "request_aborted", &stop.msg)?;
+        expect(1 == f.get(), format!("aborted: released {}", f.get()));
+
+        // A socket read under the idle limit waits that long for a byte and
+        // lapses; the transport's own reader turns that into its timeout.
+        let idle = 200;
+        let (g, h2) = (tally(), tally());
+        let stall_seen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let (kit, tg, th, seen) = (k0.clone(), g.clone(), h2.clone(), stall_seen.clone());
+        let (cl, _) = streamed_via(o(vec![("idle", n(idle))]), move |ctx, _, k| {
+            if 1 == k {
+                let body = script(Box::new(move |r| {
+                    if 1 == r {
+                        return Ok(rfull()[..head].to_vec());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(idle));
+                    Err(std::io::ErrorKind::TimedOut.into())
+                }));
+                let timed: Streamed = Box::new(RUSTCRATE::utility::transfer::IdleReader::new(ctx, body, idle));
+                return held(kit.cut(head, vec![]), &tg, Some(timed));
+            }
+            seen.borrow_mut().push(tg.get());
+            held(kit.rest(head, vec![], None), &th, None)
+        });
+        let dir = tmpdir();
+        handle(&cl, &rd).save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        check(whole(&dir), "the stalled file is not the whole")?;
+        let at = stall_seen.borrow().clone();
+        expect(at == vec![1] && 1 == g.get() && 1 == h2.get(), format!("stall: at ask {:?}, released {}, {}", at, g.get(), h2.get()));
+
+        let (s1, s2) = (tally(), tally());
+        let short_seen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let (kit, t1, t2, seen) = (k0.clone(), s1.clone(), s2.clone(), short_seen.clone());
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, k| {
+            if 1 == k {
+                let ended: Streamed = Box::new(std::io::Cursor::new(rfull()[..head].to_vec()));
+                return held(kit.cut(head, vec![]), &t1, Some(ended));
+            }
+            seen.borrow_mut().push(t1.get());
+            held(kit.rest(head, vec![], None), &t2, None)
+        });
+        let dir = tmpdir();
+        handle(&cl, &rd).save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        check(whole(&dir), "the short file is not the whole")?;
+        let at = short_seen.borrow().clone();
+        expect(at == vec![1] && 1 == s1.get() && 1 == s2.get(), format!("short: at ask {:?}, released {}, {}", at, s1.get(), s2.get()));
+        check(problems.is_empty(), &problems.join("; "))
     }));
     out
 }
