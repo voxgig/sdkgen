@@ -682,6 +682,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     url = fullurl
     raw: bytes | _StreamBody | None = None
     hops = 0
+    left = False
     try:
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
@@ -706,10 +707,11 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
             refused = _getonly_refusal(nxt, method)
             if refused is not None:
                 return None, refused
-            # A signature covers one request, so a same-origin hop is signed
-            # afresh; a cross-origin hop has already lost it with the credentials.
+            # A signature covers one request, so a hop is signed afresh while
+            # the chain is on its first origin; once it has left, no hop is signed.
+            left = left or crosses
             signer = getattr(getattr(ctx, "client", None), "_signer", None)
-            if not crosses and signer is not None:
+            if not left and signer is not None:
                 signed, refused = signer(ctx, nxt, dict(
                     fetchdef, method=method, headers=headers, body=data))
                 if refused is not None:
@@ -780,6 +782,7 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
     url = fullurl
     fdef = dict(fetchdef, redirect="manual")
     hops = 0
+    left = False
     while True:
         res, err = fetch(url, fdef)
         if err is not None or not isinstance(res, dict):
@@ -855,9 +858,10 @@ def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, A
             _cancel_body(res)
             return None, refused
 
-        # As the platform loop: a same-origin hop is signed afresh.
+        # As the platform loop: a hop is signed afresh while the chain is on its first origin.
+        left = left or cross
         signer = getattr(getattr(ctx, "client", None), "_signer", None)
-        if not cross and signer is not None:
+        if not left and signer is not None:
             signed, refused = signer(ctx, nxt, nextdef)
             if refused is not None:
                 _cancel_body(res)

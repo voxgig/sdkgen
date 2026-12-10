@@ -182,7 +182,8 @@ object Fetcher {
   // except to a request that carries a file, which never resolves on one.
   @scala.annotation.tailrec
   private[utility] def followRedirects(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
-      hops: Int = 0, supplied: (String, JMap[String, Object]) => Object = null): Object = {
+      hops: Int = 0, supplied: (String, JMap[String, Object]) => Object = null,
+      left: Boolean = false): Object = {
     val answer: Object =
       if (supplied == null) fetchOnce(ctx, fullurl, fetchdef, tlsTrust(ctx))
       else {
@@ -293,16 +294,17 @@ object Fetcher {
 
     closeBody(res)
 
-    // A signature covers one request, so a same-origin hop is signed afresh;
-    // a cross-origin hop has already lost the signature with the credentials.
+    // A signature covers one request, so a hop is signed afresh while the
+    // chain is on its first origin; once it has left, no hop is signed.
     // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+    val gone = left || cross
     val signer = if (ctx == null || ctx.client == null) null else ctx.client.signer
     val signed =
-      if (cross || signer == null || getOnlyRefusal(next.toString, String.valueOf(nextdef.get("method"))) != null)
+      if (gone || signer == null || getOnlyRefusal(next.toString, String.valueOf(nextdef.get("method"))) != null)
         nextdef
       else signer(ctx, next.toString, nextdef)
 
-    followRedirects(ctx, next.toString, signed, hops + 1, supplied)
+    followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone)
   }
 
   private def closeBody(res: JMap[String, Object]): Unit =

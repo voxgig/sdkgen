@@ -120,24 +120,47 @@ sub verify {
   return $nonce;
 }
 
-# A local server in a child process: /first answers 307 to /second, anything
-# else 200. $run is handed the base URL; each request seen is returned.
+# The client marking each request a transfer, whose redirects the SDK follows
+# itself rather than its transport.
+sub sending_as_transfer {
+  my ($sdk) = @_;
+  my $fetcher = $sdk->{_utility}{fetcher};
+  $sdk->{_utility}{fetcher} = sub {
+    my ($ctx, $url, $fetchdef) = @_;
+    return $fetcher->($ctx, $url, { %$fetchdef, transfer => { slot => '', direction => 'read' } });
+  };
+  return $sdk;
+}
+
+# Local servers in a child process: $listeners of them (one unless told
+# otherwise), answering $requests requests between them. A URL among the
+# redirects $route returns for their base URLs answers 307 to its location
+# (by default /first to /second), anything else 200. $run is handed the base
+# URLs; each request seen is returned, in the order the servers saw them.
 sub serving {
-  my ($requests, $run) = @_;
+  my ($requests, $run, $listeners, $route) = @_;
+  require IO::Select;
   require IO::Socket::INET;
   require POSIX;
-  my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1)
-    or die "no listener: $!";
+  my @servers = map {
+    IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1)
+      or die "no listener: $!"
+  } 1 .. ($listeners // 1);
+  my @bases = map { 'http://127.0.0.1:' . $_->sockport } @servers;
+  my $redirects = $route ? $route->(@bases) : { "$bases[0]/first" => '/second' };
   pipe(my $seen_r, my $seen_w) or die "no pipe: $!";
   my $pid = fork();
   die "no fork: $!" unless defined $pid;
   if (0 == $pid) {
     close $seen_r;
     $seen_w->autoflush(1);
+    my $select = IO::Select->new(@servers);
     my @records;
     for (1 .. $requests) {
+      my ($server) = $select->can_read(20) or last;
       my $sock = $server->accept or last;
       my ($method, $path) = split / /, (<$sock> // '');
+      my $url = 'http://127.0.0.1:' . $server->sockport . $path;
       my %headers;
       while (defined(my $line = <$sock>)) {
         last if $line =~ /\A\r?\n\z/;
@@ -145,11 +168,11 @@ sub serving {
       }
       my $body = '';
       read($sock, $body, $headers{'content-length'}) if $headers{'content-length'};
-      push @records, $JSON->encode({ method => $method, path => $path, headers => \%headers,
+      push @records, $JSON->encode({ method => $method, path => $path, url => $url, headers => \%headers,
         body => $body });
       my $reply = '{"id":"i1"}';
-      print {$sock} '/first' eq $path
-        ? "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      print {$sock} exists $redirects->{$url}
+        ? "HTTP/1.1 307 X\r\nLocation: $redirects->{$url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . length($reply)
           . "\r\nConnection: close\r\n\r\n$reply";
       close $sock;
@@ -163,10 +186,9 @@ sub serving {
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
   }
   close $seen_w;
-  my $base = 'http://127.0.0.1:' . $server->sockport;
-  close $server;
-  $run->($base);
-  my @seen = map { my $req = $JSON->decode($_); $req->{url} = $base . $req->{path}; $req } <$seen_r>;
+  close $_ for @servers;
+  $run->(@bases);
+  my @seen = map { $JSON->decode($_) } <$seen_r>;
   waitpid($pid, 0);
   return @seen;
 }
@@ -310,6 +332,29 @@ subtest 'a redirect on the same origin is signed afresh for its own path' => sub
   is_deeply([map { $_->{path} } @seen], ['/first', '/second'], 'both hops sent');
   isnt(verify($seen[0]), verify($seen[1]), 'one nonce per hop');
   is_deeply($sdk->{_hmac}, { signed => 2, refused => 0 });
+};
+
+subtest 'a redirect chain that has left its first origin is never signed again' => sub {
+  plan skip_all => $NO_SCHEME if $NO_SCHEME;
+  my $route = sub {
+    my ($home, $away) = @_;
+    return { "$home/first" => "$away/second", "$away/second" => '/third', "$away/third" => "$home/fourth" };
+  };
+  for my $transfer (0, 1) {
+    my ($sdk, $home, $away);
+    my @seen = serving(4, sub {
+      ($home, $away) = @_;
+      $sdk = signing_as(live_client($home), $VENDOR_FORMAT);
+      sending_as_transfer($sdk) if $transfer;
+      my $res = $sdk->direct({ method => 'GET', path => '/first' });
+      ok($res->{ok}, 'answered') or diag($res->{err});
+    }, 2, $route);
+    is_deeply([map { $_->{url} } @seen], ["$home/first", "$away/second", "$away/third", "$home/fourth"],
+      'every hop sent, in order');
+    verify($seen[0]);
+    ok(!exists $_->{headers}{ $VENDOR_FORMAT->{header} }, "unsigned: $_->{url}") for @seen[1 .. $#seen];
+    is_deeply($sdk->{_hmac}, { signed => 1, refused => 0 }, 'signed once');
+  }
 };
 
 subtest 'a retried write keeps its idempotency key and is signed afresh' => sub {

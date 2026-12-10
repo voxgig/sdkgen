@@ -161,22 +161,39 @@ class ProjectNameHmacTest extends TestCase
     }
 
     /**
-     * A local server, in a child process since PHP serves nothing while it
-     * waits: /first answers 307 to /second, anything else 200. $run is handed
-     * the base URL and returns once its requests are made; each request seen
-     * is returned.
+     * Local servers, in one child process since PHP serves nothing while it
+     * waits: $listeners of them, answering $requests requests between them.
+     * A URL among the redirects $route returns for their base URLs answers
+     * 307 to its location (by default /first to /second), anything else 200.
+     * $run is handed the base URLs and returns once its requests are made;
+     * each request seen is returned, in the order the servers saw them.
      */
-    private function serving(int $requests, callable $run): array
+    private function serving(int $requests, callable $run, int $listeners = 1, ?callable $route = null): array
     {
         if (!function_exists('proc_open')) {
             $this->fail('the server runs in a child process, and proc_open is unavailable');
         }
         $server = <<<'SERVER'
-            $srv = stream_socket_server('tcp://127.0.0.1:0');
-            fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
+            $srvs = [];
+            for ($i = 0; $i < (int)$argv[2]; $i++) {
+                $srvs[] = stream_socket_server('tcp://127.0.0.1:0');
+            }
+            $base = fn ($srv) => 'http://127.0.0.1:' . explode(':', stream_socket_get_name($srv, false))[1];
+            fwrite(STDOUT, implode(' ', array_map($base, $srvs)) . "\n");
             fflush(STDOUT);
-            for ($i = 0; $i < (int)$argv[1] && ($sock = @stream_socket_accept($srv, 20)); $i++) {
+            $redirects = json_decode((string)fgets(STDIN), true);
+            for ($i = 0; $i < (int)$argv[1]; $i++) {
+                $ready = $srvs;
+                $write = $except = null;
+                if (!@stream_select($ready, $write, $except, 20)) {
+                    break;
+                }
+                $srv = reset($ready);
+                if (!($sock = @stream_socket_accept($srv, 20))) {
+                    break;
+                }
                 [$method, $path] = explode(' ', (string)fgets($sock));
+                $url = $base($srv) . $path;
                 $headers = [];
                 while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
                     [$name, $value] = explode(':', rtrim($line, "\r\n"), 2);
@@ -184,24 +201,26 @@ class ProjectNameHmacTest extends TestCase
                 }
                 $length = (int)($headers['content-length'] ?? 0);
                 $body = 0 < $length ? fread($sock, $length) : '';
-                fwrite(STDOUT, json_encode(['method' => $method, 'path' => $path,
+                fwrite(STDOUT, json_encode(['method' => $method, 'path' => $path, 'url' => $url,
                     'headers' => $headers, 'body' => $body]) . "\n");
-                fwrite($sock, '/first' === $path
-                    ? "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                fwrite($sock, isset($redirects[$url])
+                    ? "HTTP/1.1 307 X\r\nLocation: {$redirects[$url]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
                         . "Connection: close\r\n\r\n{\"id\":\"i1\"}");
                 fclose($sock);
             }
             SERVER;
-        $proc = proc_open([PHP_BINARY, '-r', $server, (string)$requests], [1 => ['pipe', 'w']], $pipes);
+        $proc = proc_open([PHP_BINARY, '-r', $server, (string)$requests, (string)$listeners],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
         try {
-            $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $run($base);
+            $bases = explode(' ', trim((string)fgets($pipes[1])));
+            $route ??= fn (string $base): array => [$base . '/first' => '/second'];
+            fwrite($pipes[0], json_encode($route(...$bases)) . "\n");
+            fflush($pipes[0]);
+            $run(...$bases);
             $seen = [];
             for ($i = 0; $i < $requests && false !== ($line = fgets($pipes[1])); $i++) {
-                $req = json_decode($line, true);
-                $req['url'] = $base . $req['path'];
-                $seen[] = $req;
+                $seen[] = json_decode($line, true);
             }
             return $seen;
         } finally {
@@ -371,6 +390,32 @@ class ProjectNameHmacTest extends TestCase
         $this->assertSame(['/first', '/second'], array_column($seen, 'path'));
         $this->assertNotSame($this->verify($seen[0]), $this->verify($seen[1]));
         $this->assertSame(['signed' => 2, 'refused' => 0], $sdk->_hmac);
+    }
+
+    public function testARedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain(): void
+    {
+        $this->skipUnless(self::noScheme());
+        $sdk = null;
+        $route = fn (string $home, string $away): array => [
+            $home . '/first' => $away . '/second',
+            $away . '/second' => '/third',
+            $away . '/third' => $home . '/fourth',
+        ];
+        $bases = [];
+        $seen = $this->serving(4, function (string $home, string $away) use (&$sdk, &$bases): void {
+            $bases = [$home, $away];
+            $sdk = self::signingAs(self::liveClient($home), self::VENDOR_FORMAT);
+            $res = $sdk->direct(['method' => 'GET', 'path' => '/first']);
+            $this->assertTrue($res['ok'], (string)($res['err'] ?? ''));
+        }, 2, $route);
+        [$home, $away] = $bases;
+        $this->assertSame([$home . '/first', $away . '/second', $away . '/third', $home . '/fourth'],
+            array_column($seen, 'url'));
+        $this->verify($seen[0]);
+        foreach (array_slice($seen, 1) as $req) {
+            $this->assertArrayNotHasKey(self::VENDOR_FORMAT['header'], $req['headers'], 'signed: ' . $req['url']);
+        }
+        $this->assertSame(['signed' => 1, 'refused' => 0], $sdk->_hmac);
     }
 
     public function testARetriedWriteKeepsItsIdempotencyKeyAndIsSignedAfresh(): void

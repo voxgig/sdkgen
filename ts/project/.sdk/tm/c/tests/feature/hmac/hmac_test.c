@@ -24,6 +24,7 @@
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -532,6 +533,171 @@ static void t_redirect_signed_afresh(void) {
 #endif
 }
 
+#if !defined(_WIN32)
+// Answers on two listeners, home and away: /first on home moves to /second on
+// away, /second to /third there, /third back to /fourth on home. What each
+// request carried goes to out as the items of a JSON list, the header only
+// where it was sent.
+static void serve_chain(const int fd[2], const int port[2], int out) {
+  const char* origin[2] = { "home", "away" };
+  struct pollfd ready[2] = { { fd[0], POLLIN, 0 }, { fd[1], POLLIN, 0 } };
+  for (int n = 0; n < 4 && 0 < poll(ready, 2, 10000); n++) {
+    int at = 0 != (ready[0].revents & POLLIN) ? 0 : 1;
+    int c = accept(fd[at], NULL, NULL);
+    if (c < 0) return;
+    char head[8192];
+    size_t got = 0;
+    while (got < sizeof(head) - 1) {
+      ssize_t r = read(c, head + got, sizeof(head) - 1 - got);
+      if (r <= 0) break;
+      got += (size_t)r;
+      head[got] = '\0';
+      if (NULL != strstr(head, "\r\n\r\n")) break;
+    }
+    head[got] = '\0';
+    size_t ml = strcspn(head, " ");
+    const char* target = head + ml + 1;
+    size_t tl = strcspn(target, " ");
+    const char* auth = NULL;
+    size_t al = 0;
+    for (const char* line = strstr(head, "\r\n"); NULL != line; line = strstr(line + 2, "\r\n")) {
+      if (0 == strncasecmp(line + 2, "authorization:", 14)) {
+        auth = line + 16;
+        while (' ' == *auth) auth++;
+        al = strcspn(auth, "\r");
+      }
+    }
+    char seen[1024];
+    size_t o = (size_t)snprintf(seen, sizeof(seen), "%s{\"origin\":\"%s\",\"method\":\"%.*s\","
+      "\"path\":\"%.*s\"", 0 == n ? "" : ",", origin[at], (int)ml, head, (int)tl, target);
+    if (NULL != auth) {
+      o += (size_t)snprintf(seen + o, sizeof(seen) - o, ",\"authorization\":\"");
+      for (size_t i = 0; i < al && o < sizeof(seen) - 4; i++) {
+        if ('"' == auth[i] || '\\' == auth[i]) seen[o++] = '\\';
+        seen[o++] = auth[i];
+      }
+      seen[o++] = '"';
+    }
+    snprintf(seen + o, sizeof(seen) - o, "}");
+    if (write(out, seen, strlen(seen)) < 0) return;
+    char location[64] = "";
+    if (0 == strncmp(target, "/first ", 7)) {
+      snprintf(location, sizeof(location), "http://127.0.0.1:%d/second", port[1]);
+    } else if (0 == strncmp(target, "/second ", 8)) {
+      snprintf(location, sizeof(location), "/third");
+    } else if (0 == strncmp(target, "/third ", 7)) {
+      snprintf(location, sizeof(location), "http://127.0.0.1:%d/fourth", port[0]);
+    }
+    char reply[512];
+    if ('\0' != location[0]) {
+      snprintf(reply, sizeof(reply), "HTTP/1.1 307 Temporary Redirect\r\nLocation: %s\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n", location);
+    } else {
+      snprintf(reply, sizeof(reply), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: 11\r\nConnection: close\r\n\r\n{\"id\":\"i1\"}");
+    }
+    for (size_t sent = 0, len = strlen(reply); sent < len; ) {
+      ssize_t w = write(c, reply + sent, len - sent);
+      if (w <= 0) break;
+      sent += (size_t)w;
+    }
+    close(c);
+  }
+}
+#endif
+
+static void t_redirect_left_never_signed_again(void) {
+  if (skipped(no_scheme())) return;
+#if defined(_WIN32)
+  printf("SKIP hmac: this platform has no POSIX sockets for a local server\n");
+#else
+  int fd[2], port[2], wire[2];
+  for (int i = 0; i < 2; i++) {
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    fd[i] = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(0 <= fd[i] && 0 == bind(fd[i], (struct sockaddr*)&addr, sizeof(addr)) &&
+      0 == listen(fd[i], 4), "chain: a loopback listener");
+    getsockname(fd[i], (struct sockaddr*)&addr, &alen);
+    port[i] = ntohs(addr.sin_port);
+  }
+  CHECK(0 == pipe(wire), "chain: a pipe from the server");
+  fflush(NULL);
+  pid_t server = fork();
+  if (0 == server) {
+    close(wire[0]);
+    serve_chain(fd, port, wire[1]);
+    _exit(0);
+  }
+  close(fd[0]);
+  close(fd[1]);
+  close(wire[1]);
+
+  char base[64];
+  snprintf(base, sizeof(base), "http://127.0.0.1:%d", port[0]);
+  voxgig_value* name = getp(scheme(), "name");
+  ProjectNameSDK* sdk = projectname_sdk_new(cmap(9,
+    "test", cmap(1, "active", v_bool(false)),
+    "apikey", v_str(APIKEY),
+    "secret", v_str(SECRET),
+    "base", v_str(base),
+    "prefix", v_str(""),
+    "suffix", v_str(""),
+    "allow", cmap(1, "op", v_str("direct,graphql")),
+    "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
+    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true)))), NULL);
+  CHECK(NULL != sdk, "chain: a live client");
+  if (NULL == sdk) {
+    kill(server, SIGKILL);
+    waitpid(server, NULL, 0);
+    close(wire[0]);
+    return;
+  }
+  signing_as(sdk, json_parse(VENDOR_FORMAT));
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(sdk, cmap(2, "method", v_str("GET"), "path", v_str("/first")), &err);
+  waitpid(server, NULL, 0);
+  char seen[8192] = "[";
+  size_t got = 1;
+  while (got < sizeof(seen) - 2) {
+    ssize_t r = read(wire[0], seen + got, sizeof(seen) - 2 - got);
+    if (r <= 0) break;
+    got += (size_t)r;
+  }
+  close(wire[0]);
+  seen[got++] = ']';
+  seen[got] = '\0';
+  CHECK(res_ok(res), "chain: the request completes");
+  voxgig_value* reqs = json_parse(seen);
+  const char* asked[4][2] = {
+    { "home", "/first" }, { "away", "/second" }, { "away", "/third" }, { "home", "/fourth" },
+  };
+  CHECK_INT_EQ(v_is_list(reqs) ? (int64_t)voxgig_as_list(reqs)->len : -1, 4,
+    "chain: four requests");
+  for (int i = 0; i < 4; i++) {
+    voxgig_value* req = voxgig_getelem(reqs, v_int(i), voxgig_new_undef());
+    CHECK_STR_EQ(get_str(req, "origin"), asked[i][0], "chain: each origin in order");
+    CHECK_STR_EQ(get_str(req, "path"), asked[i][1], "chain: each path in order");
+    if (0 == i) {
+      char nonce[128];
+      CHECK(verify("GET", "/first", get_str(req, "authorization"), SECRET, nonce),
+        "chain: the first request verifies");
+    } else {
+      char said[96];
+      snprintf(said, sizeof(said), "chain: %s %s carries no signature", asked[i][0], asked[i][1]);
+      CHECK(NULL == get_str(req, "authorization"), said);
+    }
+  }
+  int64_t s, r;
+  record(sdk, &s, &r);
+  CHECK_INT_EQ(s, 1, "chain: signed once");
+  CHECK_INT_EQ(r, 0, "chain: refused none");
+#endif
+}
+
 static void t_rfc4231_case_2(void) {
   unsigned char mac[32];
   const char* key = "Jefe";
@@ -731,6 +897,7 @@ int main(void) {
   RUN(t_post_hashes_body);
   RUN(t_untyped_body_signed_as_sent);
   RUN(t_redirect_signed_afresh);
+  RUN(t_redirect_left_never_signed_again);
   RUN(t_hex_key_signs_as_its_bytes);
   RUN(t_rfc4231_case_2);
   RUN(t_uncarried_digest_refused);

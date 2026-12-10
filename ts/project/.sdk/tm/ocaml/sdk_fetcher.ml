@@ -62,7 +62,7 @@ let follow_redirects (ctx : ctx) (options : value)
     | Func _ as c -> (try ignore (call_vfn c Noval) with _ -> ()) | _ -> () in
   let transfer = getp fetchdef "transfer" in
   let tracked = match transfer with Map _ -> true | _ -> false in
-  let rec hop url def hops =
+  let rec hop url def hops left =
     match send url def with
     | (Map _ as res, None) ->
       let status = match getp res "status" with Num n -> int_of_float n | _ -> 0 in
@@ -128,21 +128,22 @@ let follow_redirects (ctx : ctx) (options : value)
                    | Noval | Null -> ignore (delprop nextdef (Str "body"))
                    | b -> setp nextdef "body" b);
                   cancel res;
-                  (* A signature covers one request, so a same-origin hop is
-                     signed afresh; a cross-origin hop has lost it with the
-                     credentials. *)
+                  (* A signature covers one request, so a hop is signed afresh
+                     while the chain is on its first origin; once it has left,
+                     no hop is signed. *)
+                  let left = left || cross in
                   match (cc ctx).cl_signer with
-                  | Some signer when not cross ->
+                  | Some signer when not left ->
                     (match signer ctx next nextdef with
-                     | Ok signed -> hop next signed (hops + 1)
+                     | Ok signed -> hop next signed (hops + 1) left
                      | Error err -> (Noval, Some err))
-                  | _ -> hop next nextdef (hops + 1)
+                  | _ -> hop next nextdef (hops + 1) left
               end
       end
     | other -> other in
   let def0 = copy fetchdef in
   setp def0 "redirect" (Str "manual");
-  hop fullurl def0 0
+  hop fullurl def0 0 false
 
 let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sdk_error option) =
   let client = cc ctx in
