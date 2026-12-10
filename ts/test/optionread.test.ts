@@ -66,6 +66,12 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.py$/,
     tree: 'pkg', comment: PY_COMMENT, client: PY_CLIENT_MAP,
   },
+  'py-data': {
+    forms: PY_FORMS,
+    boundary: /[\\/]pkg[\\/]options\.py$/,
+    main: /[\\/]Main_py-data\.ts$/,
+    tree: 'pkg', comment: PY_COMMENT, client: PY_CLIENT_MAP,
+  },
 }
 
 

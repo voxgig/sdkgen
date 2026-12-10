@@ -5,7 +5,7 @@ import {
   entityCollection, entityOps, entityIdField, canonToDtype, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
-  packageVersion,
+  packageVersion, optionPath,
   TargetLicense,
   LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
@@ -52,6 +52,10 @@ const Main = cmp(function Main(props: any) {
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
   const paging = null != targetFeatures(model, sdk.name).paging
+  // The options the text names, as a caller sets them where the model puts them.
+  const authPath = optionPath(model, 'auth')
+  const authNone = null == authPath ? null : pyKeyword(authPath, 'None')
+  const featureOption = optionPath(model, 'feature') ?? 'feature'
 
   const ents = each(entityCollection(model))
     .filter((e: any) => e && null != e.name && false !== e.active)
@@ -81,7 +85,7 @@ const Main = cmp(function Main(props: any) {
       replace: { ...ctx$.stdrep },
     })
     DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write,
-      paging })
+      paging, authNone, featureOption })
     EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
   })
 
@@ -94,9 +98,9 @@ const Main = cmp(function Main(props: any) {
     FilesTest({ files, dataModule, keyed, secret })
   }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files, quick })
+    write, paging, files, quick, authNone, featureOption })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging })
+    paging, authNone })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
     paging, quick })
 })
@@ -230,7 +234,8 @@ include = ["${dataModule}*"]
 // The DataClient module: `data()` plus the wrapper that owns credential
 // discovery and exposes the raw SDK as an escape hatch.
 const DataClient = cmp(function DataClient(props: any) {
-  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging } = props
+  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging, authNone,
+    featureOption } = props
 
   const baseCheck = needsBase
     ? `
@@ -250,7 +255,7 @@ const DataClient = cmp(function DataClient(props: any) {
       3. environment    — ${found.join(' / ')}
 ${!keyed ? '' : 0 < refused.length ? `
     Where the SDK refuses a client without its credential, data() raises
-    ValueError, which says where to set it. auth=None, test mode and an
+    ValueError, which says where to set it. ${null == authNone ? 'Test mode' : authNone + ', test mode'} and an
     active secrets feature build the client without one, as the SDK does.
 ` : `
     A credential found nowhere is left out, and the client sends none.
@@ -261,8 +266,9 @@ ${!keyed ? '' : 0 < refused.length ? `
 `
   const resolveSecret = secret ? `    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
 ` : ''
-  const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['secret', 'secret']] : [])]
-  const whereFound = given.map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
+  const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['password', 'secret']] : [])]
+  const whereFound = given.map(([id, arg]) =>
+    `    if ${arg}:\n        opts = with_default(opts, OPTION["${id}"]["path"], ${arg})\n`).join('')
   // Whether a client without its credential is refused is the SDK's rule, with
   // its exemptions; data() only turns the refusal into where to set the key.
   const build = keyed ? `    try:
@@ -291,6 +297,7 @@ import pandas as pd
 from . import auth
 from .entity_frames import EntityFrames
 from .frames import records_df
+from .options import OPTION, ${paging ? 'feature_path, option_at, ' : ''}with_default
 
 # The sibling SDK is a separate distribution, so this import stays absolute.
 from ${sdkModule} import ${sdkClass}
@@ -348,18 +355,15 @@ ${discovery}
     Extra keyword arguments are passed straight through to the SDK client, so
     anything the SDK accepts (feature options, headers, timeouts) works here.${paging ? `
     The SDK's paging feature is switched on, so accessors fetch every page,
-    unless \`feature\` sets it.` : ''}
+    unless \`${featureOption}\` sets it.` : ''}
     """
 ${resolve}${resolveSecret}${baseCheck}
-    opts: dict = {}
+    opts: dict = dict(options)
 ${whereFound}    if base_url:
-        opts["base"] = base_url
-    opts.update(options)
-${paging ? `    feature = opts.get("feature")
-    if feature is None or isinstance(feature, dict):
-        feature = dict(feature or {})
-        feature.setdefault("paging", {"active": True})
-        opts["feature"] = feature
+        opts = with_default(opts, OPTION["base"]["path"], base_url)
+${paging ? `    feature = option_at(opts, OPTION["feature"]["path"])
+    if feature is None or (isinstance(feature, dict) and "paging" not in feature):
+        opts = with_default(opts, feature_path("paging", "active"), True)
 ` : ''}
 ${build}`))
 })
@@ -483,6 +487,13 @@ function pyList(items: string[], close = ''): string {
   if (0 === items.length) return '[]'
   const member = close + '    '
   return '[\n' + items.map((i) => `${member}"${i}",`).join('\n') + `\n${close}]`
+}
+
+
+// The keyword argument a caller passes to set a value at an option's path.
+function pyKeyword(path: string, value: string): string {
+  const keys = path.split('.')
+  return keys[0] + '=' + keys.slice(1).reduceRight((shown, key) => '{"' + key + '": ' + shown + '}', value)
 }
 
 
@@ -685,6 +696,7 @@ import pytest
 
 from ${sdkModule} import ${sdkClass}
 from ${dataModule}.entity_frames import EntityFrames
+from ${dataModule}.options import feature_path, option_at, with_option
 
 FRAME_ACCESSORS = ${pyList(accessors)}
 SERIES_ACCESSORS = ${pyList(singles)}
@@ -747,6 +759,7 @@ class TestFramesAgainstTestMode:
 # data() switches the SDK's paging feature on when the SDK has one, so that an
 # accessor drains every page, and leaves one the caller sets alone.
 PAGING = ${paging ? 'True' : 'False'}
+ACTIVE = feature_path("paging", "active")
 
 
 class TestPagingOption:
@@ -759,12 +772,11 @@ class TestPagingOption:
         return seen[0]
 
     def test_paging_is_on_exactly_when_the_sdk_has_it(self, monkeypatch):
-        feature = self._options(monkeypatch).get("feature") or {}
-        assert feature.get("paging") == ({"active": True} if PAGING else None)
+        assert option_at(self._options(monkeypatch), ACTIVE) is (True if PAGING else None)
 
     def test_a_paging_option_given_is_kept(self, monkeypatch):
-        opts = self._options(monkeypatch, feature={"paging": {"active": False}})
-        assert opts["feature"]["paging"] == {"active": False}
+        opts = self._options(monkeypatch, **with_option({}, ACTIVE, False))
+        assert option_at(opts, ACTIVE) is False
 `))
 })
 
@@ -887,7 +899,7 @@ def test_the_slots_are_described(base):
 
 const Readme = cmp(function Readme(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files, quick } = props
+    paging, files, quick, authNone, featureOption } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -934,7 +946,7 @@ const Readme = cmp(function Readme(props: any) {
 3. **environment variables** — the same names
 
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
-an error that says where to set it, unless \`auth=None\`, test mode or an active
+an error that says where to set it, unless ${null == authNone ? '' : '\`' + authNone + '\`, '}test mode or an active
 \`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
 sends none: set one for the calls that need it.`}${'' === said ? '' : `
 ${said}`} In Colab, open the key panel in
@@ -1038,7 +1050,7 @@ ${filesSection(files)}## How it works
 ${paging ? `- **Every page, eagerly.** Analysts want the whole table, not an iterator. The
   SDK's paging feature already normalises \`Link: rel="next"\`, \`X-Next-Page\`
   and body-level \`cursor\`/\`hasMore\` signals; \`data()\` switches it on unless
-  its \`feature\` option sets it, and this package drives them to exhaustion.
+  its \`${featureOption}\` option sets it, and this package drives them to exhaustion.
   \`limit=\` stops early; \`max_pages\` is a backstop against a server that
   never stops offering more.` : `- **One page.** Each accessor fetches one page: the SDK has no paging feature.
   \`limit=\` takes a slice of it.`}
@@ -1135,13 +1147,15 @@ ${rows.join('\n')}
 
 
 const AgentGuide = cmp(function AgentGuide(props: any) {
-  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging } = props
+  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging,
+    authNone } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
 The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
 ${0 < refused.length ? 'This project requires the credential: without it, `data()` raises, as the SDK\n' +
-    'refuses, unless `auth=None`, test mode or an active `secrets` feature exempts the client.' :
+    'refuses, unless ' + (null == authNone ? '' : '`' + authNone + '`, ') +
+    'test mode or an active `secrets` feature exempts the client.' :
     'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 
