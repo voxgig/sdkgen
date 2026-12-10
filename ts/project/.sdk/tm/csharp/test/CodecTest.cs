@@ -1261,7 +1261,7 @@ public class CodecTest
                     ["binary"] = new Dictionary<string, object?> { ["hosts"] = hosts },
                 };
             }
-            last = new ProjectNameSDK(options);
+            last = new ProjectNameSDK(TestRunner.Signed(options));
             var ent = (ProjectNameEntityBase)accessor.Invoke(last, new object?[] { null })!;
             ent.Data(Params(point));
             ent.Match(Params(point));

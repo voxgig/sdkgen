@@ -120,9 +120,11 @@ main: kit: fact: auth: {
         match(maybe($.main.kit.fact.auth.in), "header", true, false), false)))
   required: match(maybe($.main.kit.config.auth.required), true,
     match(maybe($.main.kit.fact.auth.suppressed), true, false, true), false)
-  # The options the scheme authenticates with.
+  # The paths of the options the scheme authenticates with, from their records.
   needs: match(maybe($.main.kit.derive.auth.takes), false, [],
-    match(maybe($.main.kit.fact.auth.secret), true, ["apikey", "secret"], ["apikey"]))
+    match(maybe($.main.kit.fact.auth.secret), true,
+      [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
+      [maybe($.main.kit.option.apikey.path)]))
   # The options construction is refused without: none unless the project requires them.
   credential: match(maybe($.main.kit.fact.auth.required), true, maybe($.main.kit.fact.auth.needs), [])
 }
@@ -159,11 +161,13 @@ schemes: &: {
       match(maybe(..prefix), false, "Bearer", maybe(..prefix)))
     static: match(lower(maybe(..type)), "http", true, "basic", true, "apikey", true, "hmac", true, false)
     needs: match(maybe($.main.kit.fact.auth.suppressed), true, [],
-      match(maybe(.kind), "hmac", ["apikey", "secret"],
+      match(maybe(.kind), "hmac", [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
         match(maybe(..primary), true, maybe($.main.kit.fact.auth.needs),
           match(maybe(.in), "cookie", [], match(maybe(.static), false, [],
-            match(maybe(.kind), "basic", match(maybe(.in), "header", ["apikey", "secret"], ["apikey"]),
-              ["apikey"]))))))
+            match(maybe(.kind), "basic", match(maybe(.in), "header",
+              [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
+              [maybe($.main.kit.option.apikey.path)]),
+              [maybe($.main.kit.option.apikey.path)]))))))
     credential: match(maybe($.main.kit.fact.auth.required), true, maybe(.needs), [])
     hmac: match(maybe(.kind), "hmac", {
       header: lower(maybe(...hmac.header))
@@ -181,9 +185,10 @@ schemes: &: {
 }
 
 # A credential and its placement are listed only where the client takes it.
+# Keyed by option id.
 main: kit: fact: optdoc: {
   apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
-  secret: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
+  password: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
   auth: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.basic': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.in': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)

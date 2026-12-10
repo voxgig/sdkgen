@@ -31,3 +31,11 @@ main: kit: feature: audit: config: optspec: {
   # receives every audit record
   sink: '`$FUNCTION`'
 }
+
+
+main: kit: feature: audit: option: {
+  actor: desc: 'The actor recorded on each operation where the call names none.'
+  max: desc: 'The most records the feature keeps.'
+  now: desc: 'A clock to use in place of the system\'s.'
+  sink: desc: 'A function called with each record.'
+}

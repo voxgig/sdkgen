@@ -12,6 +12,7 @@ import {
   optionSpec, featureOptionSpec, entitySpecMap,
 } from '../dist/helpers/optspec'
 import { sentinel } from '../dist/helpers/canonSpec'
+import { applyFacts } from '../dist/helpers/facts'
 
 import { CLEAN_DEFAULTS, sandboxLoad, struct } from './featureharness'
 
@@ -48,17 +49,19 @@ function accepts(data: any, spec: any): boolean {
 }
 
 
-// A model shaped like a project's: the shipped schema plus a feature map.
+// A model shaped like a project's: the shipped option records plus a feature
+// map, through the fact pass that resolves them.
 function modelWith(feature: Record<string, any>): any {
   const base = baseModel()
-  return {
+  return applyFacts({
+    name: 'demo',
     main: {
       kit: {
-        optspec: base.main.kit.optspec,
-        feature,
+        option: JSON.parse(JSON.stringify(base.main.kit.option)),
+        feature: JSON.parse(JSON.stringify(feature)),
       },
     },
-  }
+  })
 }
 
 
@@ -250,7 +253,7 @@ describe('entitySpecMap: gated on the feature', () => {
       }
     }
     return {
-      main: { kit: { optspec: baseModel().main.kit.optspec, feature, entity: ENTITY } },
+      main: { kit: { option: baseModel().main.kit.option, feature, entity: ENTITY } },
     }
   }
 
@@ -513,7 +516,7 @@ describe('optionSpec: the union every target reads', () => {
     const model = {
       main: {
         kit: {
-          optspec: baseModel().main.kit.optspec,
+          option: baseModel().main.kit.option,
           feature: { validate: { name: 'validate', active: true, config: { options: {} } } },
           entity: {
             widget: {
@@ -529,14 +532,12 @@ describe('optionSpec: the union every target reads', () => {
   })
 
   test('a spec that still names `$ONE` is refused at generation', () => {
-    const model = modelWith({
+    throws(() => modelWith({
       old: {
         name: 'old', active: true,
         config: { options: {}, optspec: { mode: [ONE, sentinel('STRING'), sentinel('NUMBER')] } },
       },
-    })
-    throws(() => optionSpec(model, 'go'), /go: the struct spec names .* at feature\.old\.2\.mode/)
-    throws(() => optionSpec(model, 'swift'), /swift: the struct spec names/)
+    }), /option `feature\.old\.mode`: the struct spec names .* at feature\.old\.mode\.0/)
   })
 
   function treeHas(dir: string, needle: string): boolean {

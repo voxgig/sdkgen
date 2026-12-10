@@ -4,16 +4,17 @@ import { Aontu } from 'aontu'
 import { names } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
-import { docTexts, sentinelName } from './doctext'
+import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
 import { hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
 import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
-import { providedBy } from './applicability'
+import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
+import { assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec } from './option'
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 
@@ -71,7 +72,11 @@ function applyFacts(model: any): any {
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
   const quick = quickCalls(model)
 
-  const optdoc = optionDocRows(model)
+  const options = optionRecords(model)
+  input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
+    .map((rec) => [rec.name, { path: rec.path }]))
+
+  const optdoc = optionDocRows(model, options)
   const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
   const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]))
 
@@ -103,9 +108,12 @@ function applyFacts(model: any): any {
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
   kit.fact.package = projectPackages(model)
-  kit.fact.option = optionRows(kit.optspec)
+  kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
+  kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined), undefined,
+    legacyRoot(kit))
+  placeClientOptspec(kit, kit.fact.optspec)
   kit.fact.optdoc = optionDocFacts(optdoc,
-    schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes))
+    schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, input.option))
   releaseTags(model)
   texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]))
   chooseOptionDescs(kit, optdoc)
@@ -366,15 +374,17 @@ function schemeList(schemes: SchemeFact[]): string {
 }
 
 
-// Rows that depend on every scheme, which aontu cannot iterate. A scheme is
-// worth naming only where there is another to choose.
-function schemeListings(decided: any, auth: any, schemes: SchemeFact[]): any {
+// Rows that depend on every scheme, which aontu cannot iterate, keyed by option
+// id. A scheme is worth naming only where there is another to choose.
+function schemeListings(decided: any, auth: any, schemes: SchemeFact[],
+  option: Record<string, { path: string }>): any {
   const listed = (yes: boolean) => ({ listed: true === auth.apikey && yes })
   const signed = schemes.some((s) => 'hmac' === s.kind)
+  const password = option.password?.path
   return {
     ...mapOr(decided),
-    secret: listed(true === auth.secret ||
-      schemes.some((s) => !s.primary && s.needs.includes('secret'))),
+    password: listed(true === auth.secret ||
+      schemes.some((s) => !s.primary && undefined !== password && s.needs.includes(password))),
     'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
     'system.now': listed(signed),
     'system.nonce': listed(signed),
@@ -427,23 +437,6 @@ function projectPackages(model: any): { jvm: string, py: string } {
     jvm: word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk',
     py: String(project.Name ?? '').toLowerCase() + '_sdk',
   }
-}
-
-
-// One row per client option, in the order main.kit.optspec declares them.
-function optionRows(optspec: any): { name: string, type: string }[] {
-  return Object.entries(mapOr(optspec)).map(([name, spec]) => ({ name, type: optionType(spec) }))
-}
-
-
-function optionType(spec: any): string {
-  if (isMap(spec)) {
-    return 'object'
-  }
-  if ('string' === typeof spec && spec.startsWith('`$')) {
-    return sentinelName(spec)
-  }
-  return typeof spec
 }
 
 

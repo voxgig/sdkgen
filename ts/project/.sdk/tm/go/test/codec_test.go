@@ -1211,9 +1211,9 @@ func codecOrigins(t *testing.T) {
 			if "read" == one.way {
 				want, _ = one.point["response"].(map[string]any)["media"].(string)
 			}
-			client, err := sdk.NewProjectNameSDK(map[string]any{"base": api.URL, "apikey": originSecret, "secret": originSecret,
+			client, err := sdk.NewProjectNameSDK(signed(map[string]any{"base": api.URL, "apikey": originSecret, "secret": originSecret,
 				"clean":   map[string]any{"values": originSecret},
-				"headers": map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}})
+				"headers": map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}}))
 			if err != nil {
 				t.Fatal(err)
 			}

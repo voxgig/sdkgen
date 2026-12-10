@@ -722,25 +722,35 @@ fn pl_auth_probe(sdkopts: Value) -> Option<PlCred> {
     None
 }
 
+// A client that signs leaves the credential to the hmac feature, so these
+// cases run on the scheme keyed pins, and skip where the API declares none.
+fn pl_auth_keyed() -> bool {
+    let found = keyed(Value::Noval).is_some();
+    if !found {
+        println!("SKIP prepare_auth: {}", UNKEYED);
+    }
+    found
+}
+
 fn pl_auth_credential() -> Option<PlCred> {
-    pl_auth_probe(jo(vec![("apikey", Value::str("K")), ("auth", pl_auth("Bearer"))]))
+    pl_auth_probe(keyed(jo(vec![("apikey", Value::str("K")), ("auth", pl_auth("Bearer"))]))?)
 }
 
 // Every credential this SDK could place: both credentials and Basic switched
 // on, so whichever branch the API has, something lands unless it is public.
 fn pl_auth_any_credential() -> Option<PlCred> {
-    pl_auth_probe(jo(vec![
+    pl_auth_probe(keyed(jo(vec![
         ("apikey", Value::str("K")),
         ("secret", Value::str("S")),
         ("auth", jo(vec![("prefix", Value::str("Bearer")), ("basic", Value::Bool(true))])),
-    ]))
+    ]))?)
 }
 
 // Runs prepare_auth over a fresh spec, seeding the credential's slot first
 // when there is a seed, and returns what is left there.
 fn pl_auth_placed(sdkopts: Value, seed: Option<&str>) -> Option<Value> {
     let cred = pl_auth_credential()?;
-    let (client, utility) = pl_client(sdkopts);
+    let (client, utility) = pl_client(keyed(sdkopts)?);
     let ctx = pl_ctx(&client, &utility, None);
     let spec = auth_spec(Value::Noval);
     if let Some(seed) = seed {
@@ -761,6 +771,9 @@ fn pl_auth_placed(sdkopts: Value, seed: Option<&str>) -> Option<Value> {
 // probe misses: every one of them takes the public-API path instead.
 #[test]
 fn pipeline_prepare_auth_probe_finds_the_credential_this_sdk_places() {
+    if !pl_auth_keyed() {
+        return;
+    }
     assert_eq!(
         pl_auth_credential().is_none(),
         pl_auth_any_credential().is_none(),
@@ -770,6 +783,9 @@ fn pipeline_prepare_auth_probe_finds_the_credential_this_sdk_places() {
 
 #[test]
 fn pipeline_prepare_auth_apikey_placed_where_this_api_puts_it() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let sdkopts = jo(vec![("apikey", Value::str("K")), ("auth", pl_auth("Bearer"))]);
     let Some(cred) = pl_auth_credential() else {
         assert!(pl_auth_placed(sdkopts, None).is_none(), "expected no credential placed");
@@ -791,6 +807,9 @@ fn pipeline_prepare_auth_apikey_placed_where_this_api_puts_it() {
 
 #[test]
 fn pipeline_prepare_auth_raw_apikey_empty_prefix_as_is() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let placed = pl_auth_placed(
         jo(vec![("apikey", Value::str("K")), ("auth", pl_auth(""))]),
         None,
@@ -803,6 +822,9 @@ fn pipeline_prepare_auth_raw_apikey_empty_prefix_as_is() {
 
 #[test]
 fn pipeline_prepare_auth_empty_apikey_drops_credential() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let placed = pl_auth_placed(
         jo(vec![("apikey", Value::str("")), ("auth", pl_auth("Bearer"))]),
         Some("stale"),
@@ -812,6 +834,9 @@ fn pipeline_prepare_auth_empty_apikey_drops_credential() {
 
 #[test]
 fn pipeline_prepare_auth_missing_apikey_drops_credential() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let sdkopts = jo(vec![("auth", pl_auth("Bearer"))]);
     let (client, _) = pl_client(sdkopts.clone());
     let options = client.options_map();
@@ -828,6 +853,9 @@ fn pipeline_prepare_auth_missing_apikey_drops_credential() {
 
 #[test]
 fn pipeline_prepare_auth_public_api_no_auth_block_drops_credential() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let sdkopts = jo(vec![("apikey", Value::str("K"))]);
     let (client, _) = pl_client(sdkopts.clone());
     let options = client.options_map();

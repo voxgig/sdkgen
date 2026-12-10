@@ -10,6 +10,7 @@
 #endif
 
 #include "ctest.h"
+#include "feature_harness.h"
 #include "../utility/codec/index.h"
 
 #include <stdio.h>
@@ -1092,10 +1093,10 @@ static void origins_case(int apifd, const char* ename, voxgig_value* point, bool
   getsockname(apifd, (struct sockaddr*)&addr, &alen);
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
   const char* want = download ? str_of(getp(point, "response"), "media") : "application/json";
-  ProjectNameSDK* client = built(cmap(5, "base", v_str(base),
+  ProjectNameSDK* client = built(fh_signed(cmap(5, "base", v_str(base),
     "apikey", v_str(ORIGIN_SECRET), "secret", v_str(ORIGIN_SECRET),
     "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
-    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want))));
+    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want)))));
   Entity* e = sdk_entity(client, ename, NULL);
   e->vt->data(e, params(point));
   e->vt->matchv(e, params(point));

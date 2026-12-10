@@ -270,8 +270,17 @@ sub live_observe {
   return;
 }
 
-# The content a file flow moves, by the rule apidef writes its steps with:
-# bytes as a byte string, text as characters.
+# Whether a client of these options would sign: its scheme is one the hmac
+# feature signs with.
+sub signs {
+  my ($opts) = @_;
+  $opts = {} unless 'HASH' eq ref $opts;
+  my %scope = map { exists $opts->{$_} ? ($_ => $opts->{$_}) : () } qw(auth server base);
+  my $kind = ProjectNameHelpers::gpath(
+    ProjectNameSDK->test(undef, \%scope)->options_map(), '__derived__.scheme.kind') // '';
+  return 'hmac' eq $kind;
+}
+
 # A test of where the credential goes needs a scheme that places one. Where a
 # client of these options would sign, they are pinned to the first declared
 # scheme placing a key where the primary does; undef where there is none.
@@ -281,10 +290,7 @@ use constant UNKEYED => 'a client of these options signs, and this SDK declares 
 sub keyed {
   my ($opts) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
-  my %scope = map { exists $opts->{$_} ? ($_ => $opts->{$_}) : () } qw(auth server base);
-  my $kind = ProjectNameHelpers::gpath(
-    ProjectNameSDK->test(undef, \%scope)->options_map(), '__derived__.scheme.kind') // '';
-  return $opts unless 'hmac' eq $kind;
+  return $opts unless signs($opts);
 
   my $config = ProjectNameConfig::make_config();
   my $where = sub { my ($auth) = @_; ('HASH' eq ref $auth ? $auth->{in} : undef) // 'header' };
@@ -297,6 +303,20 @@ sub keyed {
   return undef;
 }
 
+# A client that would sign is refused while the signer is off, so where this
+# SDK carries the signer these options switch it on, as a caller would.
+sub signed {
+  my ($opts) = @_;
+  $opts = {} unless 'HASH' eq ref $opts;
+  my $features = ProjectNameConfig::make_config()->{feature};
+  return $opts unless 'HASH' eq ref $features && defined $features->{hmac} && signs($opts);
+  my %feature = ('HASH' eq ref $opts->{feature} ? %{ $opts->{feature} } : ());
+  my %hmac = ('HASH' eq ref $feature{hmac} ? %{ $feature{hmac} } : (), 'active' => 1);
+  return { %$opts, 'feature' => { %feature, 'hmac' => \%hmac } };
+}
+
+# The content a file flow moves, by the rule apidef writes its steps with:
+# bytes as a byte string, text as characters.
 sub file_content {
   my ($content, $size, $seed) = @_;
   my $n = 'text' eq $content ? 96 : 256;

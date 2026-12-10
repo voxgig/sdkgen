@@ -152,7 +152,7 @@ const Main = cmp(async function Main(props: any) {
     ${fname}_mod.addImport("voxgig-struct", struct_mod);
     ${fname}_mod.addImport("sdk", sdk_mod);
     ${fname}_mod.addImport("omni", omni_mod);
-    const ${fname}_test = b.addTest(.{ .root_module = ${fname}_mod });
+    const ${fname}_test = b.addTest(.{ .root_module = ${fname}_mod, .filters = test_filters });
     const run_${fname} = b.addRunArtifact(${fname}_test);
     run_${fname}.has_side_effects = true;
     test_step.dependOn(&run_${fname}.step);
@@ -175,7 +175,7 @@ const Main = cmp(async function Main(props: any) {
     });
     codec_mod.addImport("voxgig-struct", struct_mod);
     codec_mod.addImport("sdk", sdk_mod);
-    const codec_test = b.addTest(.{ .root_module = codec_mod });
+    const codec_test = b.addTest(.{ .root_module = codec_mod, .filters = test_filters });
     const run_codec = b.addRunArtifact(codec_test);
     run_codec.has_side_effects = true;
     test_step.dependOn(&run_codec.step);

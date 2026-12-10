@@ -255,3 +255,19 @@ main: kit: feature: binary: config: optspec: {
   # around a supplied fetch
   now: '`$FUNCTION`'
 }
+
+
+main: kit: feature: binary: option: {
+  read: desc: 'Whether a download of bytes may run. False refuses each one before any request.'
+  write: desc: 'Whether an upload of bytes may run. False refuses each one before any request.'
+  maxBytes: { name: 'size.max', desc: 'The cap, in bytes, on a download whose length the server does not declare.' }
+  requireDigest: { name: 'digest.required', desc: 'Whether a download that offers no SHA-256 or SHA-512 digest is refused.' }
+  identity: desc: 'Whether the bytes are asked for as stored, with `accept-encoding: identity`, and a compressed answer refused.'
+  hosts: desc: 'The hosts a file transfer may reach by a redirect to another origin.'
+  connect: desc: 'Milliseconds from the start of a file transfer to its first byte moved. Zero sets no limit.'
+  idle: desc: 'Milliseconds a file transfer may move no byte. Zero sets no limit.'
+  attempts: desc: 'Attempts of one `save()` with the `resume` plugin, the first included.'
+  restart: desc: 'Whether a file that changed between attempts restarts from zero, where false fails with `binary_changed`.'
+  session: desc: 'An upload session\'s appends: `chunk`, the bytes sent per append, and `attempts`, the appends that may fail in a row.'
+  now: desc: 'A clock to use in place of the system\'s.'
+}

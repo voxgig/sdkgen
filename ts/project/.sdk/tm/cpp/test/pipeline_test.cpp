@@ -411,6 +411,12 @@ static SpecPtr authSpec(const Value& headers) {
       {"step", Value("s")}}));
 }
 
+// A client that signs leaves the credential to the hmac feature, so these
+// cases run on the scheme fhKeyed pins; the probe asks under that scheme.
+static Value authScheme(const Value& sdkopts) {
+  return Struct::getpath(sdkopts, {"auth", "scheme"});
+}
+
 static void prepareAuth_guardsMissingSpec() {
   auto client = plClient(fhMap({{"apikey", Value("K")}}));
   UtilityPtr utility = client->getUtility();
@@ -421,8 +427,9 @@ static void prepareAuth_guardsMissingSpec() {
 }
 
 static void prepareAuth_apikeyWithPrefixSpaceJoined() {
-  auto cred = authCredential();
-  auto client = plClient(fhMap({{"apikey", Value("K")}, {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
+  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}, {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
+  auto cred = authCredential(authScheme(sdkopts));
+  auto client = plClient(sdkopts);
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSpec(Value::undef());
@@ -431,8 +438,9 @@ static void prepareAuth_apikeyWithPrefixSpaceJoined() {
 }
 
 static void prepareAuth_rawApikeyEmptyPrefixAsIs() {
-  auto cred = authCredential();
-  auto client = plClient(fhMap({{"apikey", Value("K")}, {"auth", fhMap({{"prefix", Value("")}, {"basic", Value(false)}})}}));
+  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}, {"auth", fhMap({{"prefix", Value("")}, {"basic", Value(false)}})}}));
+  auto cred = authCredential(authScheme(sdkopts));
+  auto client = plClient(sdkopts);
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSpec(Value::undef());
@@ -441,8 +449,9 @@ static void prepareAuth_rawApikeyEmptyPrefixAsIs() {
 }
 
 static void prepareAuth_emptyApikeyDropsHeader() {
-  auto cred = authCredential();
-  auto client = plClient(fhMap({{"apikey", Value("")}, {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
+  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("")}, {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
+  auto cred = authCredential(authScheme(sdkopts));
+  auto client = plClient(sdkopts);
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSeed(cred);
@@ -451,8 +460,9 @@ static void prepareAuth_emptyApikeyDropsHeader() {
 }
 
 static void prepareAuth_missingApikeyDropsHeader() {
-  auto cred = authCredential();
-  auto client = plClient(fhMap({{"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
+  Value sdkopts = fhKeyed(fhMap({{"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
+  auto cred = authCredential(authScheme(sdkopts));
+  auto client = plClient(sdkopts);
   Value options = client->optionsMap();
   Value apikey = getp(options, "apikey");
   if (apikey.is_string() && !apikey.as_string().empty()) {
@@ -467,8 +477,9 @@ static void prepareAuth_missingApikeyDropsHeader() {
 }
 
 static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
-  auto cred = authCredential();
-  auto client = plClient(fhMap({{"apikey", Value("K")}}));
+  Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}}));
+  auto cred = authCredential(authScheme(sdkopts));
+  auto client = plClient(sdkopts);
   Value options = client->optionsMap();
   if (!is_nullish(getp(options, "auth"))) {
     // Option validation supplies an auth shape for this SDK, so a truly
@@ -606,10 +617,14 @@ int main() {
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
   T_RUN(prepareAuth_guardsMissingSpec);
-  T_RUN(prepareAuth_apikeyWithPrefixSpaceJoined);
-  T_RUN(prepareAuth_rawApikeyEmptyPrefixAsIs);
-  T_RUN(prepareAuth_emptyApikeyDropsHeader);
-  T_RUN(prepareAuth_missingApikeyDropsHeader);
-  T_RUN(prepareAuth_publicApiNoAuthBlockDropsHeader);
+  if (fhKeyed(Value::undef()).is_undef()) {
+    std::cout << "  SKIP [prepareAuth]: " << fhUnkeyed << "\n";
+  } else {
+    T_RUN(prepareAuth_apikeyWithPrefixSpaceJoined);
+    T_RUN(prepareAuth_rawApikeyEmptyPrefixAsIs);
+    T_RUN(prepareAuth_emptyApikeyDropsHeader);
+    T_RUN(prepareAuth_missingApikeyDropsHeader);
+    T_RUN(prepareAuth_publicApiNoAuthBlockDropsHeader);
+  }
   return sdktest::summary("pipeline_test");
 }

@@ -438,8 +438,14 @@ final class PipelineTest: XCTestCase {
 
   private func authBag(_ spec: Spec, _ query: Bool) -> VMap { query ? spec.query : spec.headers }
 
+  // A client that signs leaves the credential to the hmac feature, so these
+  // cases run on the scheme keyed pins, and skip where the API declares none.
+  private func authKeyed() throws {
+    if nil == SdkRunner.keyed(nil) { throw XCTSkip(SdkRunner.UNKEYED) }
+  }
+
   private func authRun(_ sdkopts: VMap, _ spec: Spec) {
-    let (client, utility) = plClient(sdkopts)
+    let (client, utility) = plClient(SdkRunner.keyed(sdkopts) ?? sdkopts)
     let ctx = plCtx(client, utility, nil)
     ctx.spec = spec
     _ = try? utility.prepareAuth(ctx)
@@ -488,13 +494,15 @@ final class PipelineTest: XCTestCase {
   }
 
   // Without this every case below could pass on the public-API path.
-  func testPrepareAuthProbeFindsTheCredentialThisSdkPlaces() {
+  func testPrepareAuthProbeFindsTheCredentialThisSdkPlaces() throws {
+    try authKeyed()
     let any = authProbe(vm(("apikey", .string("K")), ("secret", .string("S")),
       ("auth", .map(vm(("prefix", .string("Bearer")), ("basic", .bool(true)))))))
     XCTAssertEqual(authCredential() == nil, any == nil, "the probe missed a credential this SDK places")
   }
 
-  func testPrepareAuthApikeyPlacedWhereThisApiPutsIt() {
+  func testPrepareAuthApikeyPlacedWhereThisApiPutsIt() throws {
+    try authKeyed()
     guard let cred = authCredential() else {
       return XCTAssertNil(authPlaced(vm(("apikey", .string("K")), ("auth", authOpts("Bearer"))), nil))
     }
@@ -505,24 +513,28 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(cred.value, .string(cred.query ? "K" : "Bearer K"))
   }
 
-  func testPrepareAuthRawApikeyEmptyPrefixAsIs() {
+  func testPrepareAuthRawApikeyEmptyPrefixAsIs() throws {
+    try authKeyed()
     let placed = authPlaced(vm(("apikey", .string("K")), ("auth", authOpts(""))), nil)
     guard let cred = authCredential() else { return XCTAssertNil(placed) }
     XCTAssertEqual(placed, .string(cred.pair + "K"))
   }
 
-  func testPrepareAuthEmptyApikeyDropsCredential() {
+  func testPrepareAuthEmptyApikeyDropsCredential() throws {
+    try authKeyed()
     XCTAssertNil(authPlaced(vm(("apikey", .string("")), ("auth", authOpts("Bearer"))), "stale"))
   }
 
-  func testPrepareAuthMissingApikeyDropsCredential() {
+  func testPrepareAuthMissingApikeyDropsCredential() throws {
+    try authKeyed()
     let sdkopts = vm(("auth", authOpts("Bearer")))
     let (client, _) = plClient(sdkopts)
     if let apikey = client.optionsMap().entries["apikey"]?.asString, apikey != "" { return }
     XCTAssertNil(authPlaced(sdkopts, "stale"))
   }
 
-  func testPrepareAuthPublicApiNoAuthBlockDropsCredential() {
+  func testPrepareAuthPublicApiNoAuthBlockDropsCredential() throws {
+    try authKeyed()
     let sdkopts = vm(("apikey", .string("K")))
     let (client, _) = plClient(sdkopts)
     if let auth = client.optionsMap().entries["auth"], !isNil(auth) { return }

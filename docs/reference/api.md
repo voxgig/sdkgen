@@ -245,9 +245,10 @@ The rows of a client options table, as `{ name, kind, desc }`, where `kind`
 is `string`, `map` or `list`. The server variables come first where the
 server URL is a template, marked required when one has no default. The API
 key and the Basic secret follow where the generated `PrepareAuth` places
-them, then each option a caller sets that `main.kit.optspec` declares, and
-`feature`. Each language's model and reference sections print these rows in
-their own spelling.
+them, then each option a caller sets that an active
+[option record](./model.md#mainkitoptionid) declares, and `feature`. Each
+language's model and reference sections print these rows in their own
+spelling.
 
 ### `guardModel(model, log?) → model`
 
@@ -437,9 +438,11 @@ so that it lists the same ones.
 The rows of the client options table, in name order, each as `{ name, type,
 typeCell, value, desc, credential }`: the type as `struct.validate` names it,
 and again escaped for a table cell, the default as a code span escaped for a
-cell (`''` where there is none), and the description escaped for a cell. It
-reads the `optdoc` fact the fact pass writes beside the kit, and leaves out a
-row that fact marks unlisted and every row under a name in `omit`.
+cell (`''` where there is none), and the description escaped for a cell,
+which is the record's `when.required.desc` where the project requires its
+credential and the record has one. It reads the `optdoc` fact, which the
+fact pass builds from the option records, and leaves out a row that fact
+marks unlisted and every row under a name in `omit`.
 `ReadmeRefOptions` prints it; a package's own reference component calls it to
 list the same rows.
 

@@ -639,7 +639,7 @@ func plAuthProbe(t *testing.T, sdkopts map[string]any) *plAuthCred {
 
 func plAuthCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, map[string]any{"apikey": "K", "auth": plAuth("Bearer")})
+	return plAuthProbe(t, keyed(map[string]any{"apikey": "K", "auth": plAuth("Bearer")}))
 }
 
 // plAuthAnyCredential is every credential this SDK could possibly place: both
@@ -647,14 +647,29 @@ func plAuthCredential(t *testing.T) *plAuthCred {
 // something lands unless the API is public.
 func plAuthAnyCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, map[string]any{
+	return plAuthProbe(t, keyed(map[string]any{
 		"apikey": "K",
 		"secret": "S",
 		"auth":   map[string]any{"prefix": "Bearer", "basic": true},
-	})
+	}))
 }
 
 func TestPipelinePrepareAuth(t *testing.T) {
+
+	t.Run("guards-missing-spec", func(t *testing.T) {
+		client, utility := plClient(t, map[string]any{"apikey": "K"})
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = nil
+		if _, err := utility.PrepareAuth(ctx); fhErrCode(err) != "auth_no_spec" {
+			t.Errorf("expected auth_no_spec, got %v", err)
+		}
+	})
+
+	// A client that signs leaves the credential to the hmac feature, so the
+	// cases below run on the scheme keyed pins.
+	if nil == keyed(nil) {
+		t.Skip(unkeyed)
+	}
 
 	cred := plAuthCredential(t)
 
@@ -662,7 +677,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	// first when seed is non-nil, and reports what is left there.
 	placed := func(t *testing.T, sdkopts map[string]any, seed any) (any, bool) {
 		t.Helper()
-		client, utility := plClient(t, sdkopts)
+		client, utility := plClient(t, keyed(sdkopts))
 		ctx := plCtx(client, utility, nil)
 		ctx.Spec = sdk.NewSpec(map[string]any{"step": "s"})
 		if cred != nil && seed != nil {
@@ -680,15 +695,6 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		value, has := plAuthBag(ctx.Spec, cred.where)[cred.name]
 		return value, has
 	}
-
-	t.Run("guards-missing-spec", func(t *testing.T) {
-		client, utility := plClient(t, map[string]any{"apikey": "K"})
-		ctx := plCtx(client, utility, nil)
-		ctx.Spec = nil
-		if _, err := utility.PrepareAuth(ctx); fhErrCode(err) != "auth_no_spec" {
-			t.Errorf("expected auth_no_spec, got %v", err)
-		}
-	})
 
 	// Without this the cases below cannot fail for an SDK whose credential the
 	// probe misses: every one of them takes the public-API path instead.

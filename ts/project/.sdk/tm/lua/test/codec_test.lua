@@ -6,6 +6,7 @@
 -- listener is a second Lua process: the transport blocks this one.
 
 local sdk = require("project-name-_sdk")
+local runner = require("test.runner")
 
 local PROBE = sdk.new({ base = "http://127.0.0.1:1", auth = false })
 local CONFIG = PROBE:get_root_ctx().config
@@ -1015,9 +1016,18 @@ describe("binary: origins", function()
     end
     assert.are.equal(0, tally.leaked, "a credential reached another origin")
   end
-  local function client_with(extra)
-    return sdk.new(merge({ base = api.base, apikey = SECRET, secret = SECRET,
+  local function client_opts(extra)
+    return runner.signed(merge({ base = api.base, apikey = SECRET, secret = SECRET,
       clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET } }, extra or {}))
+  end
+  local function client_with(extra)
+    return sdk.new(client_opts(extra))
+  end
+  -- A signer that hashes the body cannot read a stream, so a stream goes out
+  -- on the scheme keyed pins; nil where the API declares none.
+  local function stream_with()
+    local opts = runner.keyed(client_opts())
+    return opts ~= nil and sdk.new(opts) or nil
   end
   local function fetch(client, path, def)
     local ctx = client:get_root_ctx()
@@ -1059,8 +1069,8 @@ describe("binary: origins", function()
       "a download follows to another origin, bare" or "an upload never follows to another origin"), function()
       clear()
       local want = s.way == "read" and s.point.response.media or "application/json"
-      local client = sdk.new({ base = api.base, apikey = SECRET, secret = SECRET,
-        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })
+      local client = sdk.new(runner.signed({ base = api.base, apikey = SECRET, secret = SECRET,
+        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } }))
       local ent = client[s.accessor](client)
       ent:data_set(params(s.point))
       ent:match_set(params(s.point))
@@ -1114,13 +1124,20 @@ describe("binary: origins", function()
         local i = 0
         return function() i = i + 1 return parts[i] end
       end
+      local streamer = stream_with()
       for _, up in ipairs({ { { body = "UP", transfer = { direction = "write" } }, "bytes" },
         { { body = streamed("U", "P"), transfer = { direction = "write" } }, "stream" },
         { { body = "UP", transfer = { direction = "read" } }, "read direction" } }) do
-        clear()
-        res, err = fetch(client, "/up-out", merge({ method = "PUT" }, up[1]))
-        refused(err, "an upload never follows")
-        assert.are.same({ "api" }, wheres(), up[2])
+        local via = client
+        if up[2] == "stream" then via = streamer end
+        if via == nil then
+          say("binary: origins O3 " .. up[2] .. " skipped: " .. runner.UNKEYED)
+        else
+          clear()
+          res, err = fetch(via, "/up-out", merge({ method = "PUT" }, up[1]))
+          refused(err, "an upload never follows")
+          assert.are.same({ "api" }, wheres(), up[2])
+        end
       end
 
       clear()
@@ -1132,24 +1149,28 @@ describe("binary: origins", function()
       bare()
       tally.followed = tally.followed + 1
 
-      clear()
-      res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("ON", "CE"),
-        transfer = { direction = "write" } })
-      refused(err, "cannot be sent again")
-      assert.are.equal(1, #api.arrived())
+      if streamer == nil then
+        say("binary: origins O5 and O6 skipped: " .. runner.UNKEYED)
+      else
+        clear()
+        res, err = fetch(streamer, "/up-in", { method = "PUT", body = streamed("ON", "CE"),
+          transfer = { direction = "write" } })
+        refused(err, "cannot be sent again")
+        assert.are.equal(1, #api.arrived())
 
-      clear()
-      local reopened = 0
-      res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("RE", "OPEN"),
-        reopen = function() reopened = reopened + 1 return streamed("RE", "OPEN") end,
-        transfer = { direction = "write" } })
-      assert.is_nil(err)
-      assert.are.equal(200, res.status)
-      assert.are.equal(1, reopened)
-      local arr = api.arrived()
-      assert.are.same({ "REOPEN", "REOPEN" }, { arr[1].body, arr[2] and arr[2].body })
-      assert.is_true(carries(arr[2]))
-      tally.followed = tally.followed + 1
+        clear()
+        local reopened = 0
+        res, err = fetch(streamer, "/up-in", { method = "PUT", body = streamed("RE", "OPEN"),
+          reopen = function() reopened = reopened + 1 return streamed("RE", "OPEN") end,
+          transfer = { direction = "write" } })
+        assert.is_nil(err)
+        assert.are.equal(200, res.status)
+        assert.are.equal(1, reopened)
+        local arr = api.arrived()
+        assert.are.same({ "REOPEN", "REOPEN" }, { arr[1].body, arr[2] and arr[2].body })
+        assert.is_true(carries(arr[2]))
+        tally.followed = tally.followed + 1
+      end
 
       clear()
       local cdn = client_with({ feature = { binary = { hosts = { "cdn.example.com" } } } })

@@ -6254,9 +6254,18 @@ const HMAC_SUITE_FEATURES = [
   'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
 ]
 
+// PayConex as the API declares it: the signing scheme first, HTTP Basic
+// beside it, and the signer off until a client switches it on.
+const SIGNING_OFF = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n'
+
 // PayConex as its project declares it: the signing scheme first, HTTP Basic
 // beside it, and the signer on for every client.
 const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
+  'main: kit: feature: hmac: config: options: active: true\n'
+
+// The signer as the API's only scheme: no client of it places a key.
+const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
+  '\nmain: kit: config: auth: active: true\n' +
   'main: kit: feature: hmac: config: options: active: true\n'
 
 // What a suite prints, skipping, where a client of its options would sign
@@ -6268,7 +6277,7 @@ const UNKEYED_REASON = 'a client of these options signs, and this SDK declares n
 // also switches the signer on, which a test that wants a client without the
 // feature must then switch off itself.
 const HMAC_SUITE_MODELS = [
-  { name: '', dir: '', extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' },
+  { name: '', dir: '', extra: SIGNING_OFF },
   { name: ', with the signer on by default', dir: '-on', extra: SIGNING_ON },
 ]
 
@@ -7774,14 +7783,22 @@ const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig',
 const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
 
 // A client of the primary signs rather than placing a key, so only the corpus
-// step runs, on the alternative its runner pins.
+// step and the pipeline suites that pin a scheme run, on the alternative
+// their runners pin.
 const CREDNAME_SIGNING = 'a signing primary with an HTTP Basic alternative, the signer on'
+
+// The signer alone: no scheme places a key, so those steps skip their cases,
+// saying why, and still pass. Run where a generated SDK builds in seconds.
+const CREDNAME_UNKEYED = 'a signing primary with no other scheme, the signer on'
+
+const CREDNAME_UNKEYED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
+  'kotlin', 'rust', 'c', 'elixir', 'ocaml']
 
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean,
+  features?: string[], signs?: boolean, unkeyed?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -7849,6 +7866,15 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     names: 'apikey and secret',
     features: ['test', 'log', 'hmac'],
     signs: true,
+  },
+  {
+    name: CREDNAME_UNKEYED,
+    extra: SIGNING_ONLY,
+    names: 'apikey and secret',
+    features: ['test', 'log', 'hmac'],
+    signs: true,
+    unkeyed: true,
+    lanes: CREDNAME_UNKEYED_LANES,
   },
 ]
 
@@ -7935,11 +7961,17 @@ type CredNameStep = {
   // For a public API, what the step prints in place of `ran`: the corpus
   // step skips the section and says why. Null where the step cannot run.
   public?: RegExp | null,
+  // Where no scheme places a key, what the step prints in place of the
+  // UNKEYED reason, for a runner that does not print a skip's reason.
+  unkeyed?: RegExp,
   // The keyless construction test, whose line `ran` is not: KEYLESS_SENT,
   // or KEYLESS_REFUSED under the model whose project requires the credential.
   keyless?: boolean,
   // Builds what a later step runs, so it runs before the keyless test alone.
   builds?: boolean,
+  // A suite whose cases build a client of the SDK's own options, and so pin
+  // the scheme the runner's keyed helper chooses where the primary signs.
+  pinned?: boolean,
 }
 
 type CredNameLane = {
@@ -8061,6 +8093,7 @@ const CREDNAME_LANES: CredNameLane[] = [
             args: ['test', './test/', '-run', 'TestPipelinePrepareAuth', '-v'],
           }
         },
+        pinned: true,
         ran: /--- PASS: TestPipelinePrepareAuth\b/,
       },
       {
@@ -8153,6 +8186,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // phpunit names a skip's reason only under a flag its versions spell
         // differently, so the summary is what is read.
         public: /Tests: 1, Assertions: \d+, Skipped: 1\./,
+        unkeyed: /Tests: 1, Assertions: \d+, Skipped: 1\./,
       },
       {
         name: 'the keyless construction test',
@@ -8232,7 +8266,9 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the pipeline suite',
-        cmd: () => cargoTest(['--test', 'pipeline_test', 'pipeline_prepare_auth']),
+        cmd: () => cargoTest(['--test', 'pipeline_test', 'pipeline_prepare_auth',
+          '--', '--nocapture']),
+        pinned: true,
         ran: /test result: ok\. [1-9]\d* passed; 0 failed/,
       },
       {
@@ -8275,6 +8311,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'tests', 'pipeline_test.out'), args: [] }),
+        pinned: true,
         ran: /^pipeline: [1-9]\d* checks, 0 failed$/m,
       },
       {
@@ -8315,6 +8352,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'test', 'pipeline_test.out'), args: [] }),
+        pinned: true,
         ran: /^pipeline_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m,
       },
       {
@@ -8349,6 +8387,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: () => dotnetTest('PipelineTest.PrepareAuth'),
+        pinned: true,
         ran: /Passed!\s+-\s+Failed:\s+0,\s+Passed:\s+[1-9]\d*,\s+Skipped:\s+0/,
       },
       {
@@ -8375,6 +8414,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: () => gradleTest('*PipelineTest.prepareAuth*'),
+        pinned: true,
         report: (sdkroot) => junitReport(sdkroot, 'PipelineTest'),
         ran: /<testsuite name="[^"]*\.PipelineTest" tests="[1-9]\d*" skipped="0" failures="0" errors="0"/,
       },
@@ -8409,6 +8449,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: () => swiftTest('PipelineTest/testPrepareAuth'),
+        pinned: true,
         ran: /Executed [1-9]\d* tests?, with 0 failures/,
       },
       {
@@ -8433,6 +8474,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: () => zigTest('pipeline prepare_auth'),
+        pinned: true,
         ran: /\b([1-9]\d*)\/\1 tests passed/,
       },
       {
@@ -8488,9 +8530,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         corpus: true,
         cmd: () => ocamlMake('test-primary'),
         ran: /^PRIMARY CORPUS: PASS 1 {2}FAIL 0$/m,
-        // The runner fails a run that executes no case, and this corpus holds
-        // no case but the one a public API skips.
-        public: null,
+        public: /^SKIP prepareAuth \(this SDK's config declares no auth, so it places no credential\)$/m,
       },
       {
         name: 'the keyless construction test',
@@ -8508,6 +8548,8 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the pipeline suite',
         cmd: () => maven(['-Dtest=PipelineTest#prepareAuth_*']),
+        pinned: true,
+        report: (sdkroot) => surefireReport(sdkroot, 'PipelineTest'),
         ran: /Tests run: [1-9]\d*, Failures: 0, Errors: 0/,
       },
       {
@@ -8726,8 +8768,8 @@ describe('generated auth tests discover the credential name', () => {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
       if (null != lane.only && !lane.only.includes(model.name)) continue
       const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
-        !(model.signs && !step.corpus && !step.builds))
-      if (model.signs && !steps.some((step) => step.corpus)) continue
+        !(model.signs && !step.corpus && !step.builds && !step.pinned))
+      if (model.signs && !steps.some((step) => step.corpus || step.pinned)) continue
 
     test(lane.target + ': ' + model.name,
       async (t) => {
@@ -8790,6 +8832,12 @@ describe('generated auth tests discover the credential name', () => {
             ok(step.public.test(seen),
               lane.target + ': ' + step.name + ' did not report what a public API ' +
               'gets (' + step.public.source + '):\n' + tail(ran.out))
+            continue
+          }
+          if (model.unkeyed && !step.builds) {
+            ok(null == step.unkeyed ? seen.includes(UNKEYED_REASON) : step.unkeyed.test(seen),
+              lane.target + ': ' + step.name + ' did not say why it skipped where no scheme ' +
+              'places a key:\n' + tail(ran.out))
             continue
           }
           ok(step.ran.test(seen),
@@ -9037,11 +9085,16 @@ main: kit: flow: BasicScanFlow: {
 }
 `
 
+// The sweeps whose content canary sends a stream, which the signer refuses:
+// where the primary signs it goes out on the scheme keyed pins, and where the
+// API declares none it is left out, saying why.
+const CLEAN_STREAMED = ['js', 'ts']
+
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
 const CLEAN_MODELS: {
   name: string, server: string, extra: string, features?: string[],
-  mixed?: boolean, only?: (target: string) => boolean,
+  mixed?: boolean, only?: (target: string) => boolean, dir?: string, unkeyed?: boolean,
 }[] = [
   {
     name: 'header',
@@ -9086,6 +9139,26 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
     features: [...CLEAN_FEATURES, 'hmac'],
     only: signs,
+  },
+  // The same API with the signer on for every client, the sweep's offline
+  // ones included: the signer refuses a stream, which it would have to buffer.
+  {
+    name: 'hmac',
+    server: 'a server for each scheme, the signer on by default',
+    extra: SIGNING_ON,
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: signs,
+    dir: '-on',
+    unkeyed: false,
+  },
+  {
+    name: 'hmac',
+    server: 'the signer alone, on by default',
+    extra: SIGNING_ONLY,
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: (target) => CLEAN_STREAMED.includes(target),
+    dir: '-only',
+    unkeyed: true,
   },
 ]
 
@@ -9547,12 +9620,18 @@ describe('the canary sweep runs from a generated SDK', () => {
       test(lane.target + ': no credential leaves the SDK (' + auth.name + ' auth, ' +
         auth.server + ')',
         async (t) => {
-          const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
+          const sdkroot = Path.join(tmp, lane.target + '-' + auth.name + (auth.dir ?? '') +
             (null == auth.features ? '' : '-bare'))
           const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
-          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+          const out = await cleanSweep(t, lane, sdkroot,
+            auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
             shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
             auth.name + ' auth')
+          if (null != out && null != auth.unkeyed && CLEAN_STREAMED.includes(lane.target)) {
+            strictEqual(out.includes(UNKEYED_REASON), auth.unkeyed, lane.target + ': the sweep ' +
+              (auth.unkeyed ? 'did not say why it left the stream out' : 'left the stream out') +
+              ':\n' + tail(out))
+          }
         })
     }
   }
@@ -16298,6 +16377,27 @@ describe('the py utilities type-check from a generated SDK', () => {
 })
 
 
+// What a codec suite's passing run reports.
+function codecVerdict(lane: CodecLane, ran: Run): void {
+  const line = ran.out.match(CODEC_LINE)
+  ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
+    tail(ran.out))
+  ok(0 < Number(line![1]), 'the ' + lane.target + ' codec suite ran nothing')
+  strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+
+  if (!ORIGINS_TARGETS.includes(lane.target)) return
+
+  // A slot's transfer redirected to another origin: refused for an
+  // upload, followed bare for a download, and nothing leaked.
+  const origins = ran.out.match(ORIGINS_LINE)
+  ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+    tail(ran.out))
+  ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+    'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+  strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
+}
+
+
 describe('the body codecs run from a generated SDK', () => {
 
   let tmp = ''
@@ -16342,22 +16442,7 @@ describe('the body codecs run from a generated SDK', () => {
 
       ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
         failedTail(ran.out))
-      const line = ran.out.match(CODEC_LINE)
-      ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
-        tail(ran.out))
-      ok(0 < Number(line![1]), 'the ' + lane.target + ' codec suite ran nothing')
-      strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
-
-      if (!ORIGINS_TARGETS.includes(lane.target)) return
-
-      // A slot's transfer redirected to another origin: refused for an
-      // upload, followed bare for a download, and nothing leaked.
-      const origins = ran.out.match(ORIGINS_LINE)
-      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
-        tail(ran.out))
-      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
-        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
-      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
+      codecVerdict(lane, ran)
     })
   }
 
@@ -18051,6 +18136,68 @@ describe('an upload session runs against the example app', () => {
 })
 
 
+// The codec suites whose stream cases pin a keyed scheme, and skip without one.
+const CODEC_UNKEYED = ['clojure', 'elixir', 'lua', 'perl']
+
+// The binary suites with a client on the API's own scheme, which can sign.
+const BINARY_SIGNING = ['scala']
+
+// A client refused for signing while the signer is off, by code or by words:
+// some suites print a failure's message alone.
+const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
+
+
+// What a binary suite's passing run reports, block by block.
+function binaryVerdict(lane: BinaryLane, ran: Run): void {
+  const line = ran.out.match(BINARY_LINE)
+  ok(null != line, 'the ' + lane.target + ' binary suite did not report what it ran:\n' +
+    tail(ran.out))
+  ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
+  strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
+
+  if (HARDENED_TARGETS.includes(lane.target)) {
+    const hardened = ran.out.match(HARDENED_LINE)
+    ok(null != hardened, 'the ' + lane.target + ' binary suite did not run its hardening ' +
+      'block:\n' + tail(ran.out))
+    ok(0 < Number(hardened![1]), 'the ' + lane.target + ' hardening block ran nothing')
+    strictEqual(Number(hardened![2]), 0, 'the ' + lane.target + ' hardening block reported failures')
+
+    const transport = ran.out.match(TRANSPORT_LINE)
+    ok(null != transport, 'the ' + lane.target + ' binary suite did not run its transport ' +
+      'block:\n' + tail(ran.out))
+    ok(0 < Number(transport![1]), 'the ' + lane.target + ' transport block ran nothing')
+    strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
+  }
+
+  // A broken save() resumed, against a listener and the store's faults.
+  const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
+  if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
+    const resumed = ran.out.match(RESUME_LINE)
+    ok(null != resumed, 'the ' + lane.target + ' binary suite did not run its resume block:\n' +
+      tail(ran.out))
+    ok(0 < Number(resumed![1]), 'the ' + lane.target + ' resume block ran nothing')
+    strictEqual(Number(resumed![2]), 0, 'the ' + lane.target + ' resume block reported failures')
+  }
+
+  if (SESSION_TARGETS.includes(lane.target)) {
+    const session = ran.out.match(SESSION_LINE)
+    ok(null != session, 'the ' + lane.target + ' binary suite did not run its session block:\n' +
+      tail(ran.out))
+    ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
+    strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
+  }
+
+  if (!STORE_TARGETS.includes(lane.target)) return
+
+  // The same handle against the test feature's byte store, offline.
+  const store = ran.out.match(STORE_LINE)
+  ok(null != store, 'the ' + lane.target + ' binary suite did not run its store block:\n' +
+    tail(ran.out))
+  ok(0 < Number(store![1]), 'the ' + lane.target + ' store block ran nothing')
+  strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
+}
+
+
 describe('the binary feature runs from a generated SDK', () => {
 
   let tmp = ''
@@ -18088,53 +18235,127 @@ describe('the binary feature runs from a generated SDK', () => {
 
       ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
         failedTail(ran.out))
-      const line = ran.out.match(BINARY_LINE)
-      ok(null != line, 'the ' + lane.target + ' binary suite did not report what it ran:\n' +
-        tail(ran.out))
-      ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
-      strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
-
-      if (HARDENED_TARGETS.includes(lane.target)) {
-        const hardened = ran.out.match(HARDENED_LINE)
-        ok(null != hardened, 'the ' + lane.target + ' binary suite did not run its hardening ' +
-          'block:\n' + tail(ran.out))
-        ok(0 < Number(hardened![1]), 'the ' + lane.target + ' hardening block ran nothing')
-        strictEqual(Number(hardened![2]), 0, 'the ' + lane.target + ' hardening block reported failures')
-
-        const transport = ran.out.match(TRANSPORT_LINE)
-        ok(null != transport, 'the ' + lane.target + ' binary suite did not run its transport ' +
-          'block:\n' + tail(ran.out))
-        ok(0 < Number(transport![1]), 'the ' + lane.target + ' transport block ran nothing')
-        strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
-      }
-
-      // A broken save() resumed, against a listener and the store's faults.
-      const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
-      if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
-        const resumed = ran.out.match(RESUME_LINE)
-        ok(null != resumed, 'the ' + lane.target + ' binary suite did not run its resume block:\n' +
-          tail(ran.out))
-        ok(0 < Number(resumed![1]), 'the ' + lane.target + ' resume block ran nothing')
-        strictEqual(Number(resumed![2]), 0, 'the ' + lane.target + ' resume block reported failures')
-      }
-
-      if (SESSION_TARGETS.includes(lane.target)) {
-        const session = ran.out.match(SESSION_LINE)
-        ok(null != session, 'the ' + lane.target + ' binary suite did not run its session block:\n' +
-          tail(ran.out))
-        ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
-        strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
-      }
-
-      if (!STORE_TARGETS.includes(lane.target)) return
-
-      // The same handle against the test feature's byte store, offline.
-      const store = ran.out.match(STORE_LINE)
-      ok(null != store, 'the ' + lane.target + ' binary suite did not run its store block:\n' +
-        tail(ran.out))
-      ok(0 < Number(store![1]), 'the ' + lane.target + ' store block ran nothing')
-      strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
+      binaryVerdict(lane, ran)
     })
+
+    // A primary that signs the body cannot hash a stream or a multipart body,
+    // so the suites run their uploads on the scheme their keyed helper pins:
+    // HTTP Basic beside it here.
+    test(lane.target + ': binary lane on a signing primary: the binary and codec suites run ' +
+      'on the scheme they pin', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-signing')
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target) + '\n' + SIGNING_ON, ['test', 'log', 'binary', 'hmac'])
+      const codec = CODEC_LANES.find((c) => c.target === lane.target)!
+      ok(null != files[lane.runner] && null != files[codec.runner],
+        lane.target + ': the binary or the codec suite was not generated')
+
+      const cmd = lane.command()
+      const codecCmd = codec.command()
+      if (null == cmd || null == codecCmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = lane.prepare(sdkroot) ?? (null == codec.prepare ? null : codec.prepare(sdkroot))
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+        'primary signs:\n' + failedTail(ran.out))
+      binaryVerdict(lane, ran)
+      ok(!ran.out.includes(UNKEYED_REASON), lane.target + ': the binary suite found no scheme ' +
+        'to pin beside a signing primary:\n' + tail(ran.out))
+
+      const coded = run(codecCmd.bin, codecCmd.args, sdkroot, codecCmd.env)
+      ok(coded.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+        'primary signs:\n' + failedTail(coded.out))
+      codecVerdict(codec, coded)
+      ok(!coded.out.includes(UNKEYED_REASON), lane.target + ': the codec suite found no scheme ' +
+        'to pin beside a signing primary:\n' + tail(coded.out))
+    })
+
+    // A client on the signing scheme is refused while the signer is off, so a
+    // suite whose client would sign switches the signer on, as a caller would.
+    test(lane.target + ': binary lane on a signing primary, the signer off: each client that ' +
+      'would sign switches it on', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-signer-off')
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
+      const codec = CODEC_LANES.find((c) => c.target === lane.target)!
+      const binary = BINARY_SIGNING.includes(lane.target)
+      ok(null != files[codec.runner] && (!binary || null != files[lane.runner]),
+        lane.target + ': the binary or the codec suite was not generated')
+
+      const cmd = lane.command()
+      const codecCmd = codec.command()
+      if ((binary && null == cmd) || null == codecCmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = (binary ? lane.prepare(sdkroot) : null) ??
+        (null == codec.prepare ? null : codec.prepare(sdkroot))
+      ok(null == notready, lane.target + ': ' + notready)
+
+      if (binary) {
+        const ran = run(cmd!.bin, cmd!.args, sdkroot, cmd!.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+          'primary signs with the signer off:\n' + failedTail(ran.out))
+        binaryVerdict(lane, ran)
+        ok(!HMAC_INACTIVE.test(ran.out), lane.target + ': the binary suite made a client the ' +
+          'signer refuses:\n' + tail(ran.out))
+      }
+
+      const coded = run(codecCmd.bin, codecCmd.args, sdkroot, codecCmd.env)
+      if (coded.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(coded.out, 3))
+      }
+      ok(coded.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+        'primary signs with the signer off:\n' + failedTail(coded.out))
+      codecVerdict(codec, coded)
+      ok(!HMAC_INACTIVE.test(coded.out), lane.target + ': the codec suite made a client the ' +
+        'signer refuses:\n' + tail(coded.out))
+      ok(!coded.out.includes(UNKEYED_REASON), lane.target + ': the codec suite found no scheme ' +
+        'to pin beside a signing primary:\n' + tail(coded.out))
+    })
+
+    // With the signer as the only scheme no client places a key, so a codec
+    // suite whose stream cases pin one skips them, saying why.
+    if (CODEC_UNKEYED.includes(lane.target)) {
+      test(lane.target + ': binary lane on a signing primary alone: the codec suite skips its ' +
+        'stream cases, saying why', async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + '-unkeyed')
+        await generateTo(lane.target, sdkroot,
+          binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+            mixed(lane.target) + '\n' + SIGNING_ONLY, ['test', 'log', 'binary', 'hmac'])
+        const codec = CODEC_LANES.find((c) => c.target === lane.target)!
+
+        const cmd = codec.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == codec.prepare ? null : codec.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+          'only scheme signs:\n' + failedTail(ran.out))
+        codecVerdict(codec, ran)
+        ok(ran.out.includes(UNKEYED_REASON), lane.target + ': the codec suite did not say why ' +
+          'its stream cases skipped:\n' + tail(ran.out))
+      })
+    }
 
     test(lane.target + ': binary trim: the feature leaves nothing behind when off', async (t) => {
       if (null == lane.command()) {
@@ -18183,6 +18404,57 @@ describe('the binary feature runs from a generated SDK', () => {
           lane.target + ' without ' + without + ':\n' + tail(ran.out))
       })
     }
+  }
+})
+
+
+// c ships its transport cases in every SDK, stream uploads among them, and a
+// signer refuses a stream before the transport is reached where the primary
+// hashes the body. Those cases run on the scheme the suite pins, or skip
+// saying why where the API declares none.
+const C_TRANSPORT_LINE = /transport: (\d+) checks, (\d+) failed/
+
+const C_TRANSPORT_MODELS = [
+  { name: 'beside HTTP Basic, which its uploads pin', dir: 'basic', extra: SIGNING_ON, unkeyed: false },
+  { name: 'alone, where its uploads skip', dir: 'alone', extra: SIGNING_ONLY, unkeyed: true },
+]
+
+describe('the c transport suite runs where the primary signs', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ctransport-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const model of C_TRANSPORT_MODELS) {
+    test('c: the transport suite passes where a signing primary stands ' + model.name, async (t) => {
+      const make = toolchain('make')
+      const cc = cCompiler()
+      const sh = toolchain('sh')
+      if (null == make || null == cc || null == sh || !cHasHeaders(cc, ['sys/socket.h'])) {
+        return t.skip('no usable c toolchain here (make, sh and a C compiler with POSIX sockets)')
+      }
+
+      const sdkroot = Path.join(tmp, model.dir)
+      await generateTo('c', sdkroot, model.extra, ['test', 'log', 'hmac'])
+      const built = run(make, ['CC=' + cc, 'tests/transport_test.out'], sdkroot)
+      ok(built.ok, 'c: the transport suite does not build:\n' + tail(built.out))
+
+      const ran = run(sh, ['-c', './tests/transport_test.out'], sdkroot)
+      ok(ran.ok, 'c: the transport suite FAILED where a signing primary stands ' + model.name +
+        ':\n' + failedTail(ran.out))
+      const line = ran.out.match(C_TRANSPORT_LINE)
+      ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
+        'c: the transport suite did not report a clean run:\n' + tail(ran.out))
+      strictEqual(ran.out.includes(UNKEYED_REASON), model.unkeyed, 'c: the transport suite ' +
+        (model.unkeyed ? 'did not say why its uploads skipped' : 'found no scheme to pin') +
+        ':\n' + tail(ran.out))
+    })
   }
 })
 

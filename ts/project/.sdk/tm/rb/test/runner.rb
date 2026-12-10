@@ -217,16 +217,22 @@ module ProjectNameTestRunner
     raise Minitest::Skip, "live run, main.kit.test.live.strict is false: #{error.message}"
   end
 
+  # Whether a client of these options would sign: its scheme is one the hmac
+  # feature signs with.
+  def self.signs(opts = nil)
+    opts = {} unless opts.is_a?(Hash)
+    scope = opts.select { |k, _| ["auth", "server", "base"].include?(k) }
+    "hmac" == ProjectNameStruct.getpath(
+      ProjectNameSDK.test(nil, scope).options_map, "__derived__.scheme.kind")
+  end
+
   # A test of where the credential goes needs a scheme that places one. Where
   # a client of these options would sign, they are pinned to the first
   # declared scheme placing a key where the primary does; nil where there is
   # none.
   def self.keyed(opts = nil)
     opts = {} unless opts.is_a?(Hash)
-    scope = opts.select { |k, _| ["auth", "server", "base"].include?(k) }
-    kind = ProjectNameStruct.getpath(
-      ProjectNameSDK.test(nil, scope).options_map, "__derived__.scheme.kind")
-    return opts unless "hmac" == kind
+    return opts unless signs(opts)
 
     config = ProjectNameConfig.shared_config
     where = ->(auth) { (auth.is_a?(Hash) ? auth["in"] : nil) || "header" }
@@ -242,6 +248,18 @@ module ProjectNameTestRunner
 
   UNKEYED = "a client of these options signs, and this SDK declares no scheme " \
     "placing a credential where its primary does"
+
+  # A client that would sign is refused while the signer is off, so where this
+  # SDK carries the signer these options switch it on, as a caller would.
+  def self.signed(opts = nil)
+    opts = {} unless opts.is_a?(Hash)
+    carried = ProjectNameConfig.shared_config["feature"]
+    return opts unless carried.is_a?(Hash) && carried.key?("hmac") && signs(opts)
+
+    feature = opts["feature"].is_a?(Hash) ? opts["feature"] : {}
+    hmac = feature["hmac"].is_a?(Hash) ? feature["hmac"] : {}
+    opts.merge("feature" => feature.merge("hmac" => hmac.merge("active" => true)))
+  end
 end
 
 # Module-level aliases for test convenience.

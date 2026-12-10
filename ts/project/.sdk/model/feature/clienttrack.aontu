@@ -35,3 +35,12 @@ main: kit: feature: clienttrack: config: optspec: {
   # pins the session id instead of generating one
   sessionId: '`$STRING`'
 }
+
+
+main: kit: feature: clienttrack: option: {
+  clientName: { name: 'name', desc: 'The product token in the `User-Agent`.' }
+  clientVersion: { name: 'version', desc: 'The version in the `User-Agent`.' }
+  headers: desc: 'The names of the headers the feature sets, keyed by role.'
+  idgen: desc: 'A function that makes the ids, in place of a random one.'
+  sessionId: { name: 'session', desc: 'A fixed session id, in place of a generated one.' }
+}

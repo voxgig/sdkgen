@@ -17,6 +17,18 @@ import XCTest
 @testable import ProjectNameSdk
 
 enum SdkRunner {
+  // Whether a client of these options would sign: its scheme is one the hmac
+  // feature signs with.
+  static func signs(_ opts: VMap?) -> Bool {
+    let scope = VMap()
+    for key in ["auth", "server", "base"] {
+      if let v = opts?.entries[key] { scope.entries[key] = v }
+    }
+    let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
+    let name = gpath(ProjectNameSDK.testSDK(nil, scope).optionsMap(), "auth", "scheme")
+    return schemes.contains(where: { name == gp($0, "name") && "hmac" == gp($0, "kind").asString })
+  }
+
   static let UNKEYED = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
 
@@ -26,15 +38,8 @@ enum SdkRunner {
   // none.
   static func keyed(_ opts: VMap?) -> VMap? {
     let out = VMap(opts?.entries ?? [:])
-    let scope = VMap()
-    for key in ["auth", "server", "base"] {
-      if let v = out.entries[key] { scope.entries[key] = v }
-    }
+    guard signs(out) else { return out }
     let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
-    let name = gpath(ProjectNameSDK.testSDK(nil, scope).optionsMap(), "auth", "scheme")
-    guard schemes.contains(where: { name == gp($0, "name") && "hmac" == gp($0, "kind").asString }) else {
-      return out
-    }
     let placement = { (auth: Value) -> String in gp(auth, "in").asString ?? "header" }
     let primary = placement(gpath(SdkConfig.sharedConfig(), "options", "auth"))
     guard let scheme = schemes.first(where: {
@@ -43,6 +48,19 @@ enum SdkRunner {
     let auth = VMap(out.entries["auth"]?.asMap?.entries ?? [:])
     auth.entries["scheme"] = gp(scheme, "name")
     out.entries["auth"] = .map(auth)
+    return out
+  }
+
+  // A client that would sign is refused while the signer is off, so where
+  // this SDK carries the signer these options switch it on, as a caller would.
+  static func signed(_ opts: VMap?) -> VMap {
+    let out = VMap(opts?.entries ?? [:])
+    guard gp(SdkConfig.sharedConfig(), "feature").asMap?.entries["hmac"] != nil, signs(out) else { return out }
+    let feature = VMap(out.entries["feature"]?.asMap?.entries ?? [:])
+    let hmac = VMap(feature.entries["hmac"]?.asMap?.entries ?? [:])
+    hmac.entries["active"] = .bool(true)
+    feature.entries["hmac"] = .map(hmac)
+    out.entries["feature"] = .map(feature)
     return out
   }
 

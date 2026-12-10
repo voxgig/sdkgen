@@ -684,13 +684,13 @@ class CodecTest {
             (if (read) "a download follows to another origin, bare"
             else "an upload never follows to another origin")) {
             synchronized(hops) { hops.clear() }
-            val client = ProjectNameSDK(linkedMapOf<String, Any?>(
+            val client = ProjectNameSDK(RunnerSupport.signed(linkedMapOf<String, Any?>(
               "base" to "http://127.0.0.1:" + api!!.address.port,
               "apikey" to secret,
               "secret" to secret,
               "clean" to mapOf("values" to secret),
               "headers" to linkedMapOf<String, Any?>("authorization" to "Bearer $secret",
-                "x-want" to (if (read) rs["media"] else "application/json"))))
+                "x-want" to (if (read) rs["media"] else "application/json")))))
             val ent = accessor.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
             ent.data(params(point))
             ent.match(params(point))

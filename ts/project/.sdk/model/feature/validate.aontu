@@ -41,3 +41,12 @@ main: kit: feature: validate: {
     PreDone: active: true
   }
 }
+
+
+main: kit: feature: validate: option: {
+  mode: desc: '`throw` refuses the operation; `report` records the failure and carries on.'
+  request: desc: 'Whether outbound payloads are checked.'
+  response: desc: 'Whether returned records are checked.'
+  strict: desc: 'Whether a key the model does not declare is refused.'
+  onInvalid: { name: 'sink', desc: 'A function called with each failure.' }
+}
