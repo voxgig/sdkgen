@@ -40,12 +40,12 @@ defmodule ProjectName.Fetcher do
 
               trust ->
                 send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
-                getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows)
+                getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows, false)
             end
 
           S.isfunc(sys_fetch) ->
             send = fn u, d -> Transfer.timed_supplied(ctx, sys_fetch, u, d) end
-            if governed, do: follow_redirects(ctx, fullurl, fetchdef, 0, send, true, follows), else: send.(fullurl, fetchdef)
+            if governed, do: follow_redirects(ctx, fullurl, fetchdef, 0, send, true, follows, false), else: send.(fullurl, fetchdef)
 
           true ->
             {nil, Context.make_error(ctx, "fetch_invalid", "system.fetch is not a valid function")}
@@ -94,7 +94,7 @@ defmodule ProjectName.Fetcher do
   # instead, where :httpc followed: each hop passes the GET-only guard; past
   # @redirect_max hops, or where a body would go to another origin, the 3xx
   # is the answer.
-  defp follow_redirects(ctx, url, fetchdef, hops, send, governed, follows) do
+  defp follow_redirects(ctx, url, fetchdef, hops, send, governed, follows, left) do
     {res, err} = send.(url, fetchdef)
 
     hop =
@@ -112,20 +112,22 @@ defmodule ProjectName.Fetcher do
       nil -> {res, err}
       {:refused, refusal} -> {nil, refusal}
       {next, nextdef} ->
+        left = left or origin_of(next) != origin_of(url)
+
         getonly_refusal(ctx, next, nextdef) ||
-          case resign(ctx, url, next, nextdef) do
+          case resign(ctx, left, next, nextdef) do
             {nil, refused} -> {nil, refused}
-            {signed, _} -> follow_redirects(ctx, next, signed, hops + 1, send, governed, follows)
+            {signed, _} -> follow_redirects(ctx, next, signed, hops + 1, send, governed, follows, left)
           end
     end
   end
 
-  # A signature covers one request, so a same-origin hop is signed afresh;
-  # a cross-origin hop has already lost it with the credentials.
-  defp resign(ctx, url, next, nextdef) do
+  # A signature covers one request, so a hop is signed afresh while the chain
+  # is on its first origin; once it has left, no hop is signed.
+  defp resign(ctx, left, next, nextdef) do
     signer = S.getprop(S.getprop(ctx, "client"), "_signer")
 
-    if origin_of(next) == origin_of(url) and S.isfunc(signer),
+    if not left and S.isfunc(signer),
       do: signer.(ctx, next, nextdef),
       else: {nextdef, nil}
   end

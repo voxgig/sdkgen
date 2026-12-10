@@ -180,6 +180,12 @@ class HmacTest {
   private fun <T> serving(
     answer: (HttpExchange) -> Unit,
     body: (ProjectNameSDK, List<Sent>) -> T,
+  ): T = listening(answer) { base, seen -> body(live(base), seen) }
+
+  // A local server recording each request, answering through the handler given.
+  private fun <T> listening(
+    answer: (HttpExchange) -> Unit,
+    body: (String, List<Sent>) -> T,
   ): T {
     val seen = java.util.Collections.synchronizedList(mutableListOf<Sent>())
     val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -196,18 +202,19 @@ class HmacTest {
     }
     http.start()
     try {
-      val sdk = ProjectNameSDK(linkedMapOf(
-        "test" to linkedMapOf<String, Any?>("active" to false),
-        "apikey" to APIKEY, "secret" to SECRET,
-        "base" to base, "prefix" to "", "suffix" to "",
-        "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
-        "feature" to hmacOn(),
-      ))
-      return body(signingAs(sdk, VENDOR_FORMAT), seen)
+      return body(base, seen)
     } finally {
       http.stop(0)
     }
   }
+
+  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(linkedMapOf(
+    "test" to linkedMapOf<String, Any?>("active" to false),
+    "apikey" to APIKEY, "secret" to SECRET,
+    "base" to base, "prefix" to "", "suffix" to "",
+    "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
+    "feature" to hmacOn(),
+  )), VENDOR_FORMAT)
 
   private fun answerOk(ex: HttpExchange) {
     val out = "{\"id\":\"i1\"}".toByteArray(Charsets.UTF_8)
@@ -335,6 +342,39 @@ class HmacTest {
       assertEquals(listOf("/first", "/second"), seen.map { URI(it.url).path })
       assertNotEquals(verify(seen[0]), verify(seen[1]))
       assertEquals(2 to 0, counts(sdk))
+    }
+  }
+
+  @Test
+  fun aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain() {
+    scheme()
+    val trail = java.util.Collections.synchronizedList(mutableListOf<String>())
+    var back = ""
+    listening({ ex ->
+      trail.add("away " + ex.requestURI.path)
+      ex.responseHeaders.set("location", if ("/second" == ex.requestURI.path) "/third" else back)
+      ex.sendResponseHeaders(307, -1)
+    }) { there, away ->
+      listening({ ex ->
+        trail.add("home " + ex.requestURI.path)
+        if ("/first" == ex.requestURI.path) {
+          ex.responseHeaders.set("location", "$there/second")
+          ex.sendResponseHeaders(307, -1)
+        } else {
+          answerOk(ex)
+        }
+      }) { here, home ->
+        back = "$here/fourth"
+        val sdk = live(here)
+        val res = sdk.direct(linkedMapOf("method" to "GET", "path" to "/first"))
+        assertEquals(true, res["ok"], res["err"].toString())
+        assertEquals(listOf("home /first", "away /second", "away /third", "home /fourth"), trail.toList())
+        verify(home[0])
+        for (req in listOf(away[0], away[1], home[1])) {
+          assertFalse(req.headers.containsKey("authorization"), req.url + " carries a signature")
+        }
+        assertEquals(1 to 0, counts(sdk))
+      }
     }
   }
 

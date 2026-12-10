@@ -223,6 +223,7 @@ public static partial class SdkUtility
         var trust = TlsTrust(ctx);
         var url = fullurl;
         var def = fetchdef;
+        var left = false;
 
         for (var hops = 0; ; hops++)
         {
@@ -293,11 +294,12 @@ public static partial class SdkUtility
                 def["body"] = body;
             }
 
-            // A signature covers one request, so a same-origin hop is signed afresh;
-            // a cross-origin hop has already lost the signature with the credentials.
+            // A signature covers one request, so a hop is signed afresh while the
+            // chain is on its first origin; once it has left, no hop is signed.
             // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+            left = left || cross;
             var signer = ctx?.Client?.Signer;
-            if (!cross && null != signer && null == GetOnlyRefusal(next.AbsoluteUri, (string)def["method"]!))
+            if (!left && null != signer && null == GetOnlyRefusal(next.AbsoluteUri, (string)def["method"]!))
             {
                 def = signer(ctx!, next.AbsoluteUri, def);
             }
@@ -348,6 +350,7 @@ public static partial class SdkUtility
     {
         var current = fullurl;
         var def = new Dictionary<string, object?>(fetchdef) { ["redirect"] = "manual" };
+        var left = false;
 
         for (var hops = 0; ; hops++)
         {
@@ -466,9 +469,10 @@ public static partial class SdkUtility
                 throw refused;
             }
 
-            // As in DefaultHttpFetch: a same-origin hop is signed afresh.
+            // As in DefaultHttpFetch: a hop is signed afresh while the chain is on its first origin.
+            left = left || cross;
             var signer = ctx?.Client?.Signer;
-            if (!cross && null != signer)
+            if (!left && null != signer)
             {
                 nextdef = signer(ctx!, next.AbsoluteUri, nextdef);
             }

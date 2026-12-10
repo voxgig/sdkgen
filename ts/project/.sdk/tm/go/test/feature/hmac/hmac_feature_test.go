@@ -291,13 +291,9 @@ func vendorWith(entries map[string]any) map[string]any {
 	return format
 }
 
-// A local server recording each request, and a live client of it that signs
-// in the vendor's format.
-func liveServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) (
-	*httptest.Server, *wire, *sdk.ProjectNameSDK) {
-	t.Helper()
-	w := &wire{}
-	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+// A handler recording each request on the wire before it answers.
+func recording(w *wire, handle func(w http.ResponseWriter, r *http.Request)) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		headers := map[string]any{}
 		for name := range r.Header {
@@ -308,7 +304,16 @@ func liveServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request
 			method: r.Method, headers: headers, body: string(body)})
 		w.mu.Unlock()
 		handle(rw, r)
-	}))
+	})
+}
+
+// A local server recording each request, and a live client of it that signs
+// in the vendor's format.
+func liveServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) (
+	*httptest.Server, *wire, *sdk.ProjectNameSDK) {
+	t.Helper()
+	w := &wire{}
+	server := httptest.NewServer(recording(w, handle))
 	t.Cleanup(server.Close)
 	name, _ := scheme["name"].(string)
 	client, err := sdk.NewProjectNameSDK(map[string]any{
@@ -487,6 +492,50 @@ func TestHmacRedirectSameOriginSignedAfresh(t *testing.T) {
 	}
 	if got := record(client); got != [2]int{2, 0} {
 		t.Errorf("record %v", got)
+	}
+}
+
+// Sent plainly, net/http follows the chain; sent as a file transfer, the
+// SDK's own loop does.
+func TestHmacRedirectChainLeftFirstOriginNeverSignedAgain(t *testing.T) {
+	noScheme(t)
+	for _, ctrl := range []map[string]any{{}, {"transfer": map[string]any{"direction": "read"}}} {
+		var away *httptest.Server
+		home, w, client := liveServer(t, func(rw http.ResponseWriter, r *http.Request) {
+			if "/first" == r.URL.Path {
+				rw.Header().Set("location", away.URL+"/second")
+				rw.WriteHeader(307)
+				return
+			}
+			answer(rw)
+		})
+		away = httptest.NewServer(recording(w, func(rw http.ResponseWriter, r *http.Request) {
+			next := map[string]string{"/second": "/third", "/third": home.URL + "/fourth"}
+			rw.Header().Set("location", next[r.URL.Path])
+			rw.WriteHeader(307)
+		}))
+		t.Cleanup(away.Close)
+		res, err := client.Direct(map[string]any{"method": "GET", "path": "/first", "ctrl": ctrl})
+		if err != nil || true != res["ok"] {
+			t.Fatalf("%v: not ok: %v %v", ctrl, err, res["err"])
+		}
+		urls := []string{}
+		for _, req := range w.sent {
+			urls = append(urls, req.url)
+		}
+		want := []string{home.URL + "/first", away.URL + "/second", away.URL + "/third", home.URL + "/fourth"}
+		if !reflect.DeepEqual(urls, want) {
+			t.Fatalf("%v: urls %v, want %v", ctrl, urls, want)
+		}
+		verify(t, w.sent[0], vendor.secret)
+		for _, req := range w.sent[1:] {
+			if signed, ok := req.headers["authorization"]; ok {
+				t.Errorf("%v: %s was sent %v", ctrl, req.url, signed)
+			}
+		}
+		if got := record(client); got != [2]int{1, 0} {
+			t.Errorf("%v: record %v", ctrl, got)
+		}
 	}
 }
 

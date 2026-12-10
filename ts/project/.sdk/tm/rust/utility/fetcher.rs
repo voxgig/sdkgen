@@ -365,6 +365,7 @@ fn default_http_fetch(
         crate::utility::media::body_bytes(&getp(fetchdef, "body")).filter(|b| !b.is_empty())
     };
     let mut hops = 0;
+    let mut left = false;
 
     let resp = loop {
         let mut req = agent.request(&method, &url);
@@ -430,7 +431,8 @@ fn default_http_fetch(
                     if let Some(refused) = getonly_refusal(&next, &next_method) {
                         return Err(refused);
                     }
-                    if !cross {
+                    left = left || cross;
+                    if !left {
                         headers = sign_hop(ctx, fetchdef, !toget, &next, &next_method, headers)?;
                     }
                     url = next;
@@ -469,9 +471,10 @@ fn default_http_fetch(
             return Err(refused);
         }
 
-        // A signature covers one request, so a same-origin hop is signed afresh;
-        // a cross-origin hop has already lost the signature with the credentials.
-        if !cross {
+        // A signature covers one request, so a hop is signed afresh while the
+        // chain is on its first origin; once it has left, no hop is signed.
+        left = left || cross;
+        if !left {
             headers = sign_hop(ctx, fetchdef, false, &next, &next_method, headers)?;
         }
 
@@ -753,6 +756,7 @@ fn supplied_hops(
     setp(&def, "redirect", Value::str("manual"));
     let plan = ctx.plan.borrow().clone();
     let mut hops = 0;
+    let mut left = false;
     loop {
         let out = call_vfn(fetch, &ja(vec![Value::str(url.clone()), def.clone()]));
         if let Some(msg) = get_str(&out, "__err__") {
@@ -803,10 +807,11 @@ fn supplied_hops(
                 if let Some(refused) = getonly_refusal(&next, &next_method) {
                     return Err(refused);
                 }
-                // A signature covers one request, so a same-origin hop is signed afresh;
-                // a cross-origin hop has already lost the signature with the credentials.
+                // A signature covers one request, so a hop is signed afresh while the
+                // chain is on its first origin; once it has left, no hop is signed.
+                left = left || cross;
                 let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
-                let nextdef = match (cross, signer) {
+                let nextdef = match (left, signer) {
                     (false, Some(signer)) => signer(ctx, &next, &nextdef)?,
                     _ => nextdef,
                 };
