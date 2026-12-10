@@ -1636,6 +1636,43 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 }
 
 
+// GitLab's approval: each create route requires a body field the other omits.
+function splitCreate(): string {
+  const param = (n: string) => `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`" }`
+  const point = (parent: string, bf: string[]) => `{
+          bf: ${JSON.stringify(bf)}
+          g: { params: [ ${param('project_id')}, ${param(parent + '_id')} ] }
+          m: "POST", o: "/projects/{project_id}/${parent}/{${parent}_id}/approval"
+          s: [{ lit: "projects" }, { var: "project_id" }, { lit: "${parent}" }, { var: "${parent}_id" }, { lit: "approval" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+          q: { exist: ["project_id", "${parent}_id"] }
+        }`
+  const req = 'op: { create: { req: true } }'
+  return entityOnly(`
+main: kit: entity: approval: {
+  alias: field: {}
+  name: "approval"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "approvals_required": { h: 'ApprovalsRequired', n: "approvals_required", r: false, t: "\`$INTEGER\`", ${req} }
+    "comment": { h: 'Comment', n: "comment", r: false, t: "\`$STRING\`" }
+    "sha": { h: 'Sha', n: "sha", r: false, t: "\`$STRING\`", ${req} }
+    "status": { h: 'Status', n: "status", r: false, t: "\`$STRING\`", ${req} }
+  }
+  op: create: { name: "create", points: [
+    ${point('deployment', ['comment', 'sha', 'status'])}
+    ${point('merge_request', ['approvals_required', 'sha'])} ] }
+}
+
+main: kit: flow: BasicApprovalFlow: {
+  entity: "approval", kind: "basic", name: "BasicApprovalFlow"
+  step: [ { o: "create", i: { ref: "approval_ref01" } } ]
+}
+`)
+}
+
+
 // Bluefin PayConex's payment iframe: every operation is nested under
 // an account, whose `{accountId}` is renamed `account_id`. The flow passes it
 // in the data, so the generated tests reach the other route themselves.
@@ -2884,6 +2921,7 @@ export {
   shadowedLoad,
   actionList,
   parentedCreate,
+  splitCreate,
   nestedEntity,
   quotedRoute,
   QUOTED_SEGMENT,

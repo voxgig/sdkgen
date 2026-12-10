@@ -30,7 +30,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
-  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
+  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource,
@@ -1394,6 +1394,8 @@ pub fn main() void {
     ['a quick start whose entity lists only through actions', 'ts-readme-action-list', actionList()],
     ['create examples whose routes each need a parent of their own', 'ts-readme-parented-create',
       parentedCreate()],
+    ['create examples whose routes each require a body field the other does not send',
+      'ts-readme-split-create', splitCreate()],
     ['an update example whose request carries no id', 'ts-readme-idless-update', idlessUpdate()],
     ['an update example keyed by a parent id whose route needs an id', 'ts-readme-parent-keyed-update',
       parentKeyedUpdate()],
@@ -13753,6 +13755,12 @@ describe('the README examples run for a slug carrying the word client', () => {
           'create example with a parent')
       })
 
+    test(lane.target + ': the README examples run where a create\'s routes each require a body field ' +
+      'the other does not send', async (t) => {
+      await readmeLane(t, lane, lane.target + '-split-create', splitCreate(), /status/,
+        'create example sending the route\'s required field')
+    })
+
     test(lane.target + ': the README examples run where a record is keyed by _id',
       async (t) => {
         await readmeLane(t, lane, lane.target + '-underscore-id', underscoreKeyed(), /_id/,
@@ -21313,4 +21321,72 @@ describe('a route that needs escaping compiles in every target\'s generated test
       }
     })
   }
+})
+
+
+// A call to either route of a create compiles with that route's own fields.
+describe('a create whose routes each require a field the other does not send', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-split-'))
+    materialise(projectTestFiles(makeModel(['ts'], undefined, splitCreate()), null), tmp)
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const split = (target: string) => generateTo(target, Path.join(tmp, target), splitCreate())
+
+  test('ts: the request type and a call to each route compile, and the entity tests pass', async () => {
+    const root = Path.join(tmp, 'ts')
+    const files = await split('ts')
+    const [typesFile, types] = Object.entries(files)
+      .find(([name, text]) => /^src\/[^/]*\.ts$/.test(name) && text.includes('interface ApprovalCreateData')) ??
+      ['', '']
+    ok(/interface ApprovalCreateData \{[^}]*\n  status\?: string\n/.test(types) &&
+      /\n  approvals_required\?: number\n/.test(types) && /\n  sha: string\n/.test(types),
+    'ts: ApprovalCreateData does not require exactly what both routes require:\n' + types)
+    Fs.writeFileSync(Path.join(root, 'src', 'splitcall.ts'),
+      "import type { ApprovalCreateData } from './" + Path.basename(typesFile, '.ts') + "'\n" +
+      "export const deployment: ApprovalCreateData =\n" +
+      "  { project_id: 'p', deployment_id: 'd', sha: 's', status: 'approved' }\n" +
+      "export const mergeRequest: ApprovalCreateData =\n" +
+      "  { project_id: 'p', merge_request_id: 'm', sha: 's', approvals_required: 2 }\n")
+    linkDeps(root)
+    for (const tree of ['src', 'test']) {
+      const built = tsc(root, tree)
+      ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+    }
+    const dir = Path.join('dist-test', 'entity', 'approval')
+    const res = run(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap',
+      Path.join(dir, 'ApprovalEntity.test.js')], root, nestedTestEnv())
+    ok(res.ok && /^# fail 0$/m.test(res.out), 'ts: an approval test failed:\n' + tail(res.out))
+  })
+
+  test('go: the module builds and the entity tests pass', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const root = Path.join(tmp, 'go')
+    await split('go')
+    const vet = run(go, ['vet', './...'], root)
+    if (vet.timedOut) return t.skip('go: ' + vet.out)
+    ok(vet.ok, 'go: the generated module does not vet:\n' + tail(vet.out))
+    const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestApproval'], root)
+    if (res.timedOut) return t.skip('go: ' + res.out)
+    ok(res.ok && res.out.includes('--- PASS: TestApprovalEntity'), 'go: an approval test failed:\n' + tail(res.out))
+  })
+
+  test('java: the entity tests pass', async (t) => {
+    const cmd = maven(['-Dtest=ApprovalEntityTest'])
+    if (null == cmd) return t.skip('needs java and maven')
+    const root = Path.join(tmp, 'java')
+    await split('java')
+    const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('java: ' + res.out)
+    ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*ApprovalEntityTest/.test(res.out),
+      'java: an approval test failed:\n' + tail(res.out, 80))
+  })
 })
