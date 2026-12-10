@@ -3420,6 +3420,51 @@ fn feature_validate_checks_a_binary_field_as_content() {
 }
 
 #[test]
+fn feature_validate_takes_a_byte_list_in_a_binary_field_as_content() {
+    if !fh_present(&["validate"]) {
+        return;
+    }
+    use RUSTCRATE::bytes_value;
+    use RUSTCRATE::feature::validate::lifted_content;
+    let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+    let check = |lifted: Vec<(String, Lifted)>| -> (Vec<String>, Value) {
+        let ctx = client.get_utility().make_context(CtxSpec::default(), Some(&client.get_root_ctx()));
+        *ctx.sources.borrow_mut() = Some(lifted);
+        let payload = jo(vec![]);
+        let (spec, mut errs) = lifted_content(&ctx, &jo(vec![("audio", Value::str("`$STRING`"))]), &payload);
+        let collector = Value::empty_list();
+        let injdef = vs::InjectDef { errs: Some(collector.clone()), ..Default::default() };
+        let _ = vs::validate(&payload, &spec, Some(&injdef));
+        if let Value::List(l) = &collector {
+            errs.extend(l.borrow().iter().map(|e| vs::stringify(e, None, false)));
+        }
+        (errs, getp(&payload, "audio"))
+    };
+    let data = |value: Value| vec![("audio".to_string(), Lifted::Data(value))];
+    let source = |bytes: &[u8]| BinarySource::bytes(bytes.to_vec(), None, None);
+
+    let (errs, desc) = check(data(bytes_value(b"\0secret-bytes")));
+    assert!(errs.is_empty(), "F7: {:?}", errs);
+    assert_eq!(desc, source(b"\0secret-bytes").to_value(), "F7: described as the same bytes in a source");
+
+    let (errs, desc) = check(vec![
+        ("audio".into(), Lifted::Source(source(b"RIFF"))),
+        ("audio".into(), Lifted::Data(Value::list(vec![bytes_value(&[0, 0]), Value::str("text")]))),
+    ]);
+    assert!(errs.is_empty(), "F8: {:?}", errs);
+    assert_eq!(desc, Value::list(vec![
+        source(b"RIFF").to_value(), source(&[0, 0]).to_value(), source(b"text").to_value(),
+    ]), "F8");
+
+    let (errs, desc) = check(data(bytes_value(b"")));
+    assert!(errs.is_empty(), "F9: {:?}", errs);
+    assert_eq!(desc, source(b"").to_value(), "F9: no bytes are an empty file");
+
+    let (errs, _) = check(data(Value::list(vec![Value::Num(1.0), Value::Num(256.0)])));
+    assert!(errs.iter().any(|e| e.contains("audio to be file content")), "F10: {:?}", errs);
+}
+
+#[test]
 fn feature_lift_refuses_a_source_in_a_field_not_binary() {
     let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
     let ctx = client.get_utility().make_context(CtxSpec {
