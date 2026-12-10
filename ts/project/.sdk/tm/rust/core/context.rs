@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::core::control::{Control, Transfer};
 use crate::core::error::ProjectNameError;
@@ -73,7 +73,7 @@ pub struct Context {
     pub reqdata: RefCell<Value>,
     pub mtch: RefCell<Value>,
     pub reqmatch: RefCell<Value>,
-    pub entity: RefCell<Option<Rc<dyn Entity>>>,
+    pub entity: RefCell<Option<Weak<dyn Entity>>>,
     pub shared: RefCell<Value>,
     // The sources the call passed, until the lift takes them.
     pub passed: RefCell<Sources>,
@@ -171,6 +171,7 @@ impl Context {
             .unwrap_or(Value::Noval);
         let entity = ctxspec
             .entity
+            .map(|e| Rc::downgrade(&e))
             .or_else(|| basectx.and_then(|b| b.entity.borrow().clone()));
         let shared = ctxspec
             .shared
@@ -276,12 +277,7 @@ impl Context {
     }
 
     fn resolve_op(&self, opname: &str) -> Rc<Operation> {
-        let entname = self
-            .entity
-            .borrow()
-            .as_ref()
-            .map(|e| e.get_name())
-            .unwrap_or_default();
+        let entname = self.entity().map(|e| e.get_name()).unwrap_or_default();
         let cache_key = format!("{}:{}", entname, opname);
 
         if let Some(op) = self.opmap.borrow().borrow().get(&cache_key) {
@@ -374,6 +370,11 @@ impl Context {
             .borrow()
             .clone()
             .expect("context utility not set")
+    }
+
+    // The entity owns its context, so the context holds it weakly.
+    pub fn entity(&self) -> Option<Rc<dyn Entity>> {
+        self.entity.borrow().as_ref().and_then(Weak::upgrade)
     }
 
     // --- ctx.out staging helpers -----------------------------------------

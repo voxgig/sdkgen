@@ -266,7 +266,7 @@ fn opname(ctx: &Rc<Context>) -> String {
 }
 
 fn entname(ctx: &Rc<Context>) -> String {
-    let name = match ctx.entity.borrow().clone() {
+    let name = match ctx.entity() {
         Some(e) => e.get_name(),
         None => String::new(),
     };
