@@ -1752,6 +1752,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - java rethrows an invalid option as `IllegalArgumentException`
   (`tm/java/utility/MakeOptions.java`), where the other targets raise the
   SDK's own error. Its comment gives the reason, so this may be a ruling.
+  *Amended 2026-12-10 from P4.* Left as it is in java's port: a caller may
+  catch that type, so changing it is a break no minor may make (R15), and
+  it waits for the canonical release. The refusals the design adds are the
+  SDK's own error there, as `auth_required` is.
 - swift ends the process with `fatalError` on an invalid option or a
   missing server variable, since its initialiser cannot throw
   (`tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift:136`).

@@ -637,12 +637,13 @@ The typed-model subsystem (full picture:
 
 ---
 
-## Options in a ts or js template
+## Options in a template
 
-The `ts` and `js` targets read their options through the table, so a
-template or component written for either target, a package's included,
+The `ts`, `js` and `java` targets read their options through the table, so
+a template or component written for one of them, a package's included,
 reads an option the same way. It then reads the option wherever a project
-sets it.
+sets it. The names below are those of `ts` and `js`, and
+[a `java` template](#in-a-java-template) has its own.
 
 ### `OPTION`
 
@@ -671,6 +672,16 @@ of the context's client, or else that client's `options()`.
   holds it.
 - `secretsActive(ctx)`: whether the `secrets` feature places the
   credential.
+
+### In a `java` template
+
+The generated `core/Schema.java` returns the entries from `Schema.option()`,
+and `utility/Option.java` holds them as `Option.OPTION`, keyed by id, beside
+the same accessors as static methods: `Option.option(ctx,
+Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`.
+`Option.path(id)` gives the path a caller sets an option at, which a message
+that names the option prints.
 
 ### A call's `headers`
 
