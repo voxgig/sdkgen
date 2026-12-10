@@ -38,6 +38,7 @@ import {
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
+import { unusable } from './unusable'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
 } from './hmacvectors'
@@ -2928,7 +2929,7 @@ int main(void) {
     }
     if (probe.timedOut) return t.skip('perl: ' + probe.out)
 
-    const gap = UNUSABLE.find((re) => re.test(probe.out))
+    const gap = unusable(probe.out)
     if (null != gap && !probe.ok) {
       return t.skip('perl: toolchain present but not usable (' +
         gap.source + '):\n' + tail(probe.out))
@@ -3821,26 +3822,6 @@ function corpusInert(target: string): string[] {
 const SKIPPED_CASE = 'a case composing a feature the SDK lacks is skipped'
 const SKIPPED_LINE = new RegExp('skip "' + SKIPPED_CASE +
   '": needs the audit feature, which this SDK does not generate')
-
-
-// Output that means the toolchain cannot run here, rather than the generated
-// SDK being wrong: a missing test framework, an unresolvable dependency. That
-// is an environment gap, so the lane skips - visibly, and not as a pass.
-const UNUSABLE = [
-  /No module named pytest/,
-  /cannot load such file -- minitest/,
-  /Could not resolve dependencies/,
-  /Non-resolvable/,
-  /Cannot access central/,
-  /Could not find artifact/,
-  /Could not transfer artifact/,
-  /Network is unreachable/,
-  /Connection (refused|timed out)/,
-  /Read timed out/,
-  /Can't locate Test\/More\.pm/,
-  /Can't locate builtin\.pm/,
-  /requires perl 5\.36 or later/,
-]
 
 
 // The shipped secrets suite answers its token exchange with redirects and
@@ -5190,7 +5171,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     if (ran.timedOut) {
       return t.skip('elixir: ' + ran.out)
     }
-    const gap = UNUSABLE.find((re) => re.test(ran.out))
+    const gap = unusable(ran.out)
     if (null != gap && !ran.ok) {
       return t.skip('elixir: toolchain present but not usable (' +
         gap.source + '):\n' + tail(ran.out))
@@ -5694,7 +5675,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
             tail(probe.out, 3))
         }
         if (probe.timedOut) return t.skip(lane.target + ': ' + probe.out)
-        const gap = UNUSABLE.find((re) => re.test(probe.out))
+        const gap = unusable(probe.out)
         if (null != gap && !probe.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
             tail(probe.out))
@@ -5983,7 +5964,7 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       'here: ' + tail(ran.out, 3))
   }
 
-  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  const gap = unusable(ran.out)
   if (null != gap && !ran.ok) {
     return t.skip(lane.target + ': toolchain present but not usable (' +
       gap.source + '):\n' + tail(ran.out))
@@ -6709,7 +6690,7 @@ describe('the shipped hmac suite runs in each port', () => {
         if (ran.unlaunchable) {
           return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
         }
-        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        const gap = unusable(ran.out)
         if (null != gap && !ran.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
             tail(ran.out))
@@ -9081,7 +9062,7 @@ describe('generated auth tests discover the credential name', () => {
               'here: ' + tail(ran.out, 3))
           }
 
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          const gap = unusable(ran.out)
           if (null != gap && !ran.ok) {
             return t.skip(lane.target + ': toolchain present but not usable (' +
               gap.source + '):\n' + tail(ran.out))
@@ -9206,7 +9187,7 @@ describe('SDKs generated from real definitions, built without their credential',
               tail(ran.out, 3))
           }
 
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          const gap = unusable(ran.out)
           if (null != gap && !ran.ok) {
             return t.skip(lane.target + ': toolchain present but not usable (' +
               gap.source + '):\n' + tail(ran.out))
@@ -9835,7 +9816,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
       tail(ran.out, 3))
   }
 
-  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  const gap = unusable(ran.out)
   if (null != gap && !ran.ok) {
     return t.skip(lane.target + ': toolchain present but not usable (' +
       gap.source + '):\n' + tail(ran.out))
@@ -10132,7 +10113,7 @@ describe('a templated server URL is resolved by the generated SDK', () => {
             tail(ran.out, 3))
         }
 
-        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        const gap = unusable(ran.out)
         if (null != gap && !ran.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' +
             gap.source + '):\n' + tail(ran.out))
@@ -10231,7 +10212,7 @@ describe('a live suite builds its client from the environment', () => {
 
       const refused = await runWatched(gradle, args, root, '', liveEnv(), LONG)
       if (refused.timedOut) return t.skip('kotlin: ' + tail(refused.out))
-      const gap = UNUSABLE.find((re) => re.test(refused.out))
+      const gap = unusable(refused.out)
       if (null != gap && '' === junitReport(root, 'PlanetEntityTest')) {
         return t.skip('kotlin: toolchain present but not usable (' + gap.source + '):\n' + tail(refused.out))
       }
@@ -10331,8 +10312,7 @@ function laneVerdict(lane: ConcurrencyLane, ran: Run): string | null {
     return lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3)
   }
 
-  const gap = [...UNUSABLE, ...(null == lane.unsupported ? [] : [lane.unsupported])]
-    .find((re) => re.test(ran.out))
+  const gap = unusable(ran.out, lane.unsupported)
   if (null != gap && !ran.ok) {
     return lane.target + ': toolchain present but not usable (' +
       gap.source + '):\n' + tail(ran.out)
@@ -11776,7 +11756,7 @@ describe('the feature suite runs from a generated SDK', () => {
           tail(ran.out, 3))
       }
 
-      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      const gap = unusable(ran.out)
       if (null != gap && !ran.ok) {
         return t.skip(lane.target + ': toolchain present but not usable (' +
           gap.source + '):\n' + tail(ran.out))
@@ -11963,7 +11943,7 @@ describe('the secrets suite runs from a generated SDK', () => {
           tail(ran.out, 3))
       }
 
-      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      const gap = unusable(ran.out)
       if (null != gap && !ran.ok) {
         return t.skip(lane.target + ': toolchain present but not usable (' +
           gap.source + '):\n' + tail(ran.out))
@@ -12020,7 +12000,7 @@ describe('the secrets suite runs from a generated SDK', () => {
         if (ran.unlaunchable) {
           return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
         }
-        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        const gap = unusable(ran.out)
         if (null != gap && !ran.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' +
             gap.source + '):\n' + tail(ran.out))
@@ -19885,7 +19865,7 @@ function suiteVerdict(target: string, what: string, ran: Run): string | null {
   if (ran.unlaunchable) {
     return target + ': the toolchain could not be started here: ' + tail(ran.out, 3)
   }
-  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  const gap = unusable(ran.out)
   if (null != gap && !ran.ok) {
     return target + ': toolchain present but not usable (' + gap.source + '):\n' + tail(ran.out)
   }
