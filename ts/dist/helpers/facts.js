@@ -69,6 +69,9 @@ function applyFacts(model) {
     refuseUnreadRenames(kit, options);
     input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
         .map((rec) => [rec.name, { path: rec.path }]));
+    // A sentence names a credential option by its path, or by its id where the
+    // model has retired it.
+    input.optname = Object.fromEntries(['apikey', 'password'].map((id) => [id, input.option[id]?.path ?? id]));
     const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
     const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
@@ -519,7 +522,8 @@ function warnUnsignedDigests(model, log) {
                 unsigned.map((u) => `${u.target} lacks ${u.digest}, which "${u.scheme}" signs with`)
                     .join('; ') +
                 '. Its client refuses that scheme at construction: choose another scheme with ' +
-                'auth.scheme, or generate a target whose signer carries the digest',
+                (model.main[apidef_1.KIT].fact.option['auth.scheme']?.path ?? 'auth.scheme') +
+                ', or generate a target whose signer carries the digest',
         });
     }
     return unsigned;
