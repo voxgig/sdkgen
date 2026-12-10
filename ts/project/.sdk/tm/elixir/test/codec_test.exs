@@ -559,6 +559,12 @@ defmodule ProjectName.CodecOriginsTest do
       :ok
   end
 
+  # A signer that hashes the body cannot read a stream, so a stream goes out
+  # on the scheme keyed pins. Decided as this file compiles, so ExUnit can
+  # skip the stream cases where the API declares none, and say so.
+  @keyless if(nil == ProjectName.Omni.keyed(nil), do: ProjectName.Omni.unkeyed())
+  if @keyless, do: IO.puts("SKIP binary: origins, a stream: " <> @keyless)
+
   setup_all do
     {:ok, net} = Agent.start(fn -> %{arrivals: [], refused: 0, followed: 0, leaked: 0, other: nil} end)
     {api, apiport} = listen()
@@ -645,11 +651,10 @@ defmodule ProjectName.CodecOriginsTest do
     refute ProjectName.Utility.clean(ctx, "at " <> Agent.get(net, & &1.other) <> "/file?sig=" <> @capability) =~ @capability
   end
 
-  test "an upload to another origin is refused, whatever its body or direction", %{net: net, api: api} do
+  test "an upload to another origin is refused, whatever its direction", %{net: net, api: api} do
     {ctx, fetch} = fetcher(client(api))
 
-    for fd <- [transfer("PUT", "write", "UP"), transfer("PUT", "write", Stream.map(["U", "P"], & &1)),
-               transfer("PUT", "read", "UP")] do
+    for fd <- [transfer("PUT", "write", "UP"), transfer("PUT", "read", "UP")] do
       Agent.update(net, &%{&1 | arrivals: []})
       {nil, err} = fetch.(ctx, api <> "/up-out", fd)
       assert err.code == "binary_redirect_refused"
@@ -657,6 +662,17 @@ defmodule ProjectName.CodecOriginsTest do
       assert wheres(net) == ["api"]
       Agent.update(net, &%{&1 | refused: &1.refused + 1})
     end
+  end
+
+  if @keyless, do: @tag(skip: @keyless)
+
+  test "an upload of a stream to another origin is refused", %{net: net, api: api} do
+    {ctx, fetch} = fetcher(streamer(api))
+    {nil, err} = fetch.(ctx, api <> "/up-out", transfer("PUT", "write", Stream.map(["U", "P"], & &1)))
+    assert err.code == "binary_redirect_refused"
+    assert err.msg =~ "an upload never follows a redirect to another origin"
+    assert wheres(net) == ["api"]
+    Agent.update(net, &%{&1 | refused: &1.refused + 1})
   end
 
   test "an upload follows to a host the hosts option names, bare", %{net: net, api: api} do
@@ -668,8 +684,10 @@ defmodule ProjectName.CodecOriginsTest do
     bare(net)
   end
 
+  if @keyless, do: @tag(skip: @keyless)
+
   test "a stream is sent again on a same-origin hop only from its reopen", %{net: net, api: api} do
-    {ctx, fetch} = fetcher(client(api))
+    {ctx, fetch} = fetcher(streamer(api))
     body = fn -> Stream.map(["str", "eam"], & &1) end
     {nil, err} = fetch.(ctx, api <> "/up-in", transfer("PUT", "write", body.()))
     assert err.code == "binary_redirect_refused"
@@ -721,10 +739,17 @@ defmodule ProjectName.CodecOriginsTest do
 
   defp headers, do: S.jm(["authorization", "Bearer " <> @secret])
 
-  defp client(api, extra \\ [], hosts \\ nil) do
+  defp client(api, extra \\ [], hosts \\ nil), do: ProjectName.new(client_opts(api, extra, hosts))
+
+  defp streamer(api) do
+    opts = client_opts(api, [], nil)
+    ProjectName.new(ProjectName.Omni.keyed(opts) || opts)
+  end
+
+  defp client_opts(api, extra, hosts) do
     feature = if hosts, do: [{"feature", S.jm(["binary", S.jm(["hosts", S.jt(hosts)])])}], else: []
 
-    ProjectName.new(S.jm(Enum.flat_map([{"base", api}, {"apikey", @secret}, {"secret", @secret}, {"clean", S.jm(["values", @secret])},
+    ProjectName.Omni.signed(S.jm(Enum.flat_map([{"base", api}, {"apikey", @secret}, {"secret", @secret}, {"clean", S.jm(["values", @secret])},
       {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
       | feature], fn {k, v} -> [k, v] end)))
   end

@@ -2,8 +2,10 @@
 
 Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
 and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
-2026-12-08 by R28, which makes #579's credential refusal opt-in). The
-packages are built in the order of section 11, starting with P1. Checked
+2026-12-08 by R28, which makes #579's credential refusal opt-in, and
+2026-12-09 by R29 to R38, the rulings on the design note of D33, and by
+the points P1 settled as it was built). The packages are built in the
+order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
 the PayConex review's second release and changes the options, and beside the
@@ -11,27 +13,33 @@ HMAC work that follows it, in review as #596 and read at 191db509
 (section 3.7). #579 merged as built on 2026-12-04, and sdkgen `main` was
 read again at ef62c08d: F29 and F30 record what reached it beside #579.
 The binary feature, in review as #557 and #606 and read at 2dd371f0, is
-F31, which this plan missed until after it merged.
+F31, which this plan missed until after it merged. The credentials parts
+(F12, D23 to D33, P6, P7 and section 11) were read again on 2026-12-09,
+with the design note of D33, against sdkgen `main` at 1c034f7f (4.65.0),
+where #596 merged on 2026-12-04, and apidef `main` at 519deadf (8.40.0).
 Paths are relative to the sdkgen repository root unless another repository
 is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 `ts/project/.sdk/src/cmp/`.
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the twenty-eight rulings given on it: one replaces another, R24
-approves the plan, R25 to R27 settle the binary feature's names, and R28
-makes the refusal of a client without its credential opt-in per project.
-Sections 6 to 11 are written to them, and where R28 changed one of them
-after approval the amendment is dated in place. The draft the first
-thirteen were given on is commit 06453bf7 of this file; decisions and
-packages are renumbered here.
+records the thirty-eight rulings given on it: one replaces another, R24
+approves the plan, R25 to R27 settle the binary feature's names, R28
+makes the refusal of a client without its credential opt-in per project,
+and R29 to R38 answer the questions of the design note of D33. Sections
+6 to 11 are written to them, and where a ruling from R28 on changed one
+of them after approval the amendment is dated in place, as are the
+points a package settled as it was built. The draft the
+first thirteen were given on is commit 06453bf7 of this file; decisions
+and packages are renumbered here.
 
 **Identifiers.** RQ names a requirement of the request, F a finding about
 what exists, R a ruling of the maintainer, D a decision this plan makes
 under the rulings, which a later ruling can still reverse, P a work
 package and S a release stage. An identifier of another plan is written
 with that plan's name: PayConex WP2 is a work package of
-`docs/design/payconex-review-plan.md`.
+`docs/design/payconex-review-plan.md`, and the D33 note's C2.7 a decision
+of `docs/design/credentials-note.md`, the design note of D33.
 
 ## 1. Summary
 
@@ -262,6 +270,12 @@ the auth facts.
   all. An empty requirement (`{}`) among its alternatives, or none, leaves
   it open, and `main.kit.info.auth` and `main.kit.info.security` say only
   that a scheme is declared (R28).
+  *Amended 2026-12-09.* apidef keeps the second since 8.39.0: `cr` on
+  each point says what the definition says of the operation's credential
+  (`required`, `optional`, `none` or `unspecified`),
+  `main.kit.info.credential` counts them, and sdkgen reads `cr` as the
+  point's `credential` (`pointCredential`, `ts/src/helpers/quickstart.ts`).
+  Which operation asked for which scheme is still not kept.
 - **F13.** `auth` holds a scheme's settings and no credential, and
   `auth: null` is a second meaning of the same key.
 
@@ -353,6 +367,12 @@ sections 3.1 to 3.6, which describe `main` at 3b14ad14.
   name a scheme is declared under, or a kind that only one scheme has. A
   scheme's kind is a fact computed there, and it is `basic`, `key` or
   `hmac`, in every target.
+  *Amended 2026-12-09.* #596 merged on 2026-12-04, and `main` at
+  1c034f7f carries all of this. It also refuses a chosen scheme that does
+  not sign and is placed elsewhere than the primary (`scheme_placement`),
+  and, outside test mode, a scheme that signs while the `hmac` feature is
+  off (`hmac_inactive`), whether or not the project requires a credential
+  (section 12).
 - **F29.** #595, the fix round that carried #579 to `main`, also carried
   the answer to issue #587. In every bundled target the constructor
   refuses a feature switched on with `feature.<name>.active` that the SDK
@@ -507,8 +527,10 @@ main: kit: option: {
   result. The fact pass assembles the validation spec from the records. A
   project that still writes keys under `main.kit.optspec` has each adopted
   as a record whose id is its path, with a warning at generation that
-  names the record to write. The adoption lasts one minor release and then
-  refuses with the fix. `main.kit.optdoc`, where #579 has merged it (F24),
+  names the record to write. The adoption lasts until the canonical
+  release, which refuses with the fix. *Amended 2026-12-09 from P1:* it
+  said one minor release, but by R15 no minor refuses a model the release
+  before it generated. `main.kit.optdoc`, where #579 has merged it (F24),
   is folded into the records the same way: its `desc` is the record's, and
   its `credential` flag is `secret`.
 - **D3.** A feature's options stay in its own model, in `config.options`
@@ -519,7 +541,8 @@ main: kit: option: {
   mechanism then renames, validates and documents both kinds.
 - **D4.** A feature's option has two names: the canonical name a caller
   types, and the key the feature's source reads (R6). Where they differ
-  the feature's model says so, in a `config.option` block that also holds
+  the feature's model says so, in an `option` block beside its `config`
+  (`main.kit.feature.<name>.option`) that also holds
   the option's description, for which `FeatureDocs` has no source today.
   The feature's source keeps its keys: its initialiser receives its
   options in the shape its own model declares (D17). The canonical names
@@ -578,11 +601,19 @@ main: kit: feature: retry: config: {
   `` `$ALL` ``, `` `$EXACT` ``, `` `$LEN` ``, `` `$RANGE` ``, `` `$LIKE` ``,
   `` `$REST` `` and the `` `$OPEN` `` marker.
 - **D10.** A record with a `default` and no `type` is typed by example, as
-  today. A record with neither is refused.
+  today. A record with neither is refused. *Amended 2026-12-09 from P1's
+  review:* 4.65.0 documented `main.kit.option.<name>` with a name and
+  `active` alone and read nothing there, so until P6 such a record names
+  no option and warns (`option-deferred`).
 - **D11.** Generation checks each record: `` `$ONE` `` is refused, as
   `checkedSpec` refuses it now, and the `default` must validate against
   the `type`, run with the struct package the generator already depends
   on. A model mistake then fails at generation and not in every client.
+  *Amended 2026-12-09 from P1's review:* until every target's config
+  carries a client option's default (section 6.4), a client option's
+  record has a `type` or a `default`, and generation refuses both. The
+  check of the default against the type holds for an option of a
+  feature, whose source starts from its own `config.options`.
 - **D12.** The boundary of rust, c, cpp, zig and ocaml stands: their
   options are a closed value union whose function has one fixed shape, so
   `utility` is not expressible there. A record can name the targets that
@@ -695,6 +726,9 @@ target keeps literal keys.
   share a record. PayConex sends one key pair as Basic to its
   certification server and signs with the same pair in production, so its
   project binds both schemes to one pair.
+  *Amended 2026-12-09 by R34 and R35.* The binding is the project's to
+  write, and the generator infers none, PayConex's included (R34). It
+  lands in 5.0.0 with the role records (R35), not in P7.
 - **D25.** A scheme takes the role options of its kind. Where an API
   declares more than one scheme of a kind, each takes its own name
   instead, reduced to a word as PayConex D13 names servers, and
@@ -717,26 +751,41 @@ target keeps literal keys.
   whose every slot has a value. The first two are ruling H3 of the HMAC
   note (F28), and the third is what several keys sent together and
   alternatives need, the first two shapes of R8.
-- **D28.** *Amended 2026-12-08 by R28.* The refusal that #579 builds
-  (F26) is a requirement the project states, and it no longer generalises
-  to every API that declares security: a declared scheme is not a required
-  credential. In the records' terms a credential record's `required` is
-  `false` unless the project sets it, as the record table of section 6.1
-  has it. `main.kit.config.auth.required: true` is today's spelling of
-  that, and the records take it over. With the requirement on, the
-  constructor refuses a client when no set can be satisfied, with the same
-  exemptions: `auth: null`, test mode and an active `secrets` feature. The
-  error names the options of the first set by path.
+  *Amended 2026-12-09 by R33.* `auth.scheme` names a set of several
+  schemes by their declared names joined by `+`, in any order
+  (`api_email+api_key`), and a lone name or a kind names a set of one
+  scheme, as before (the D33 note's C5).
+- **D28.** *Amended 2026-12-08 by R28, and 2026-12-09 by R36.* The
+  refusal that #579 builds (F26) is a requirement the project states, and
+  it no longer generalises to every API that declares security: a declared
+  scheme is not a required credential. In the records' terms a credential
+  record's `required` is `false` unless the project sets it, as the record
+  table of section 6.1 has it. `main.kit.config.auth.required: true` is
+  today's spelling of that, and the records take it over. With the
+  requirement on, the constructor refuses a client when no set can be
+  satisfied, with the same exemptions: `auth: null`, test mode and an
+  active `secrets` feature. The error names, by path, the options of the
+  set the caller chose, by `auth.scheme` or by the server in use, and
+  where the caller chose none, every set in declared order, sets joined
+  by "or" and options by "and" (R36).
   `main.kit.fact.auth.credential` is then computed from the records, and
   is empty where the project requires nothing, so PayConex #565 keeps one
   rule, switched on in PayConex's own model. Where an API accepts
   alternatives, `required` on each record would demand every set at once,
   so how the records spell a requirement that any one set satisfies is
-  settled in the design note of D33.
+  settled in the design note of D33. *Amended 2026-12-09 by R37.* The
+  switch stays, and no record takes it over: with it on, any one set
+  satisfies the requirement, with the exemptions above, and `required:
+  true` on a record a scheme's slot binds is refused at generation,
+  naming the switch (the D33 note's C8.6). "The records take it over",
+  above, is withdrawn.
   As approved on 2026-12-04, D28 began: "The refusal that #579 builds
   (F26) generalises: the constructor refuses a client when the API
   declares security and no set can be satisfied". R28 replaced that
-  generalisation, for the reason section 12 records.
+  generalisation, for the reason section 12 records. As R28 left it, D28
+  said: "The error names the options of the first set by path." R36
+  replaced that, since a first set of two keys hides that one token would
+  do.
 - **D29.** `auth.active`, default `true`, replaces `auth: null`.
   `auth.basic` (R21) and `auth.in` are retired: the kind and the placement
   of a scheme are facts of the model, and no caller's option.
@@ -745,6 +794,10 @@ target keeps literal keys.
   That is ruling H2 of the HMAC note. A project rebinds a slot in its
   sdkgen model, under `main.kit.config.auth`, where its other auth
   overrides already are.
+  *Amended 2026-12-09 by R30.* The key is `main.kit.config.auth.bind`:
+  under a scheme's declared name, each slot and the id of the record it
+  reads, as `basicAuth: { user: 'key.id', pass: 'key.secret' }` (the D33
+  note's C1.4).
 - **D31.** The `client` and `refresh` kinds are served by the `secrets`
   feature's exchange, which has both grants since 4.57.0, so no grant is
   written. Their options are the feature's four credential options under
@@ -755,13 +808,30 @@ target keeps literal keys.
   the requirement, and a report at generation when a bound scheme needs
   the feature and the feature is off. That is the third shape of R8. The
   `hmac` kind is served by its feature in the same way (F28).
-- **D32.** apidef publishes most of what the kinds need since 8.37.0. Two
-  things are missing. The requirement sets are not kept in declared order
-  where the first needs several schemes, since the primary is always one
-  scheme and such a set goes to `alternatives`. And an exchange is
-  published for the primary scheme alone. Both are added in TypeScript
-  first, then the Go port, the shared fixtures and the downstream goldens,
-  as that repository requires. `mutualTLS` waits with its kind.
+  *Amended 2026-12-09 by R35.* The slots of every other kind are bound at
+  P6. P7 binds those of `client` and `refresh`, the kinds it adds, and a
+  set whose feature is off is refused only where the project requires a
+  credential (the D33 note's C7.4 and C8.4).
+- **D32.** *Amended 2026-12-09 by R29.* apidef publishes most of what the
+  kinds need since 8.37.0. Two things are missing. The requirement sets
+  are not kept in declared order where the first needs several schemes,
+  since the primary is always one scheme and such a set goes to
+  `alternatives`. And an exchange is published for the primary scheme
+  alone. Both arrive in apidef's next major, which replaces `security`,
+  its `alternatives` and its `exchange` with two keys: `info.scheme`, each
+  scheme a set names, by its declared name and with its own exchange, and
+  `info.requirement`, every set in declared order (the D33 note's C2.1).
+  apidef's ADR-003 allows no second representation of one fact, so the
+  old keys go in the same release, and sdkgen derives
+  `main.kit.info.security` from the new ones, in one helper at
+  generation, for a component that still reads it. The change is made in
+  TypeScript first, then the Go port, the shared fixtures and the
+  downstream goldens, as that repository requires. `mutualTLS` waits with
+  its kind.
+  As approved, D32 said: "Both are added in TypeScript first, then the Go
+  port, the shared fixtures and the downstream goldens". R29 made the
+  addition a replacement, in a major, because a published sdkgen accepts
+  any apidef from 8.25.0 up (the D33 note's C2.7).
 - **D33.** A design note precedes P7 and is put to the maintainer before
   any target is written. It settles the model keys of a scheme and its
   binding, the apidef keys of D32, how `clean` treats each slot, what
@@ -773,6 +843,11 @@ target keeps literal keys.
   something a caller types, and by ruling R17 the kinds are D23's: the
   HMAC work's `key` becomes `apikey` or `bearer`. The note settles how
   `auth.scheme` names a set of several schemes.
+  *Amended 2026-12-09.* The note is `docs/design/credentials-note.md`.
+  Its eight questions were put on 2026-12-04 and 2026-12-09 and ruled on
+  2026-12-09, as R29 to R36. Its Q9, written after them on how the
+  records spell the requirement (D28), was ruled the same day as R37,
+  beside R38 on when `hmac_inactive` moves.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
 `auth`. R9 keeps them at the top level, and a project that wants another
@@ -1012,6 +1087,14 @@ A feature's source keeps the keys it reads today (D4), so these 36 names
 change in the feature models, the documents, the tests and the corpus,
 and in no feature's code.
 
+*Amended 2026-12-09 by R32.* `feature.secrets.name` keeps its name and
+changes its default at P6. The provider chain is asked for each
+credential by its option's id (`token`, `client.id`; in an env store
+`TOKEN`, `CLIENT_ID`), and the option, where set, renames a lone
+credential. Under the refresh grant the chain is asked for `refresh`,
+where today it is asked for `name`, `apikey` by default (the D33 note's
+C4).
+
 ### 8.5 Considered and not proposed
 
 - **A timeout and a retry count at the top level.** Six and seven of the
@@ -1040,6 +1123,10 @@ and in no feature's code.
   read from the model can tell an API that needs its key on every
   operation from one that leaves some open, which is why a refusal at
   construction is the project's to ask for (R28).
+  *Amended 2026-12-09.* Since apidef 8.39.0 the model records what the
+  definition says of each operation (F12). A definition can still leave
+  unmarked an operation its server refuses without a key, so the refusal
+  stays the project's to ask for.
 - **A refusal at construction by default.** #579 built it for every API
   whose model declares a static scheme (F26), and D28 as approved
   generalised it. R28 withdrew it on 2026-12-08. A project that wants it
@@ -1056,7 +1143,11 @@ words and are quoted. The others chose one of the answers offered,
 except R28, which answers no question this plan put. On 2026-12-08 the
 maintainer called the refusal that #579 built a flaw and ruled on it,
 after the measurement section 12 records, and its row states the
-question it settles.
+question it settles. R29 to R36 answer the first eight questions of the design
+note of D33 (`docs/design/credentials-note.md`, section 4), put on
+2026-12-04 (Q1 to Q4) and 2026-12-09 (Q5 to Q8) and ruled on 2026-12-09.
+Each chose the answer the note recommended, and the note records each
+answer's words.
 
 | | Question | Ruling |
 | --- | --- | --- |
@@ -1088,6 +1179,16 @@ question it settles.
 | R26 | What is the binary feature's `requireDigest` called? | `digest.required`. |
 | R27 | When do #596's scheme kind and #606's two options take their new names? | In P6, the 5.0.0 release. Both pull requests merge as they are. |
 | R28 | Does an SDK refuse a client made without its credential? | Only where the project asks, in its model (`main: kit: config: auth: required: true`); off by default, because a declared scheme is not a required credential. It replaces the default that #579 built from PayConex Q8, and ships in 4.63.0. |
+| R29 | How does apidef publish every requirement set in declared order, and an exchange for each scheme? | In its next major, two keys replace `security`, `alternatives` and `exchange`: `info.scheme`, each scheme by name with its own exchange, and `info.requirement`, the sets in order. sdkgen derives the old key for a component that reads it, and caps its peer range on apidef below that major from its next release. |
+| R30 | Where does a project bind a scheme's credential slot to an option of its choice? | In its sdkgen model: `main.kit.config.auth.bind.<scheme>.<slot>: '<option id>'`. |
+| R31 | Which credential options does an SDK register for masking in what it emits? | Every credential option but `client.scope`, by the record's `secret` flag. |
+| R32 | By what name does the `secrets` feature ask its stores for each credential? | The option's id (`token`, `client.id`; in an env store `TOKEN`, `CLIENT_ID`), from 5.0.0, with `feature.secrets.name` defaulting to the id and renaming a lone credential. |
+| R33 | How does `auth.scheme` name a set of several schemes sent together? | The declared names joined by `+`, in any order: `api_email+api_key`. A lone name or a kind names a set of one scheme, as before. |
+| R34 | Does the generator bind PayConex's two schemes to one key pair itself? | No. PayConex's project writes the binding under `main.kit.config.auth.bind`, and the generator infers none. |
+| R35 | Does the binding of credential slots to options land in 5.0.0 or in the credentials minor after it? | In 5.0.0, with the role options (P6). |
+| R36 | Where the project requires a credential and the caller chose no set, what does the refusal name? | Every set, in declared order: "set `apiemail` and `apikey`, or `token`". |
+| R37 | How does a project's model state that its SDK requires a credential, once credentials are option records, where its API accepts any one of several sets? | The one switch, `main.kit.config.auth.required`, stays, and no record takes it over: with it on, any one set satisfies it. `required: true` on a record a scheme binds is refused at generation, naming the switch. |
+| R38 | When does `hmac_inactive`, a default refusal since #596, move under the project's requirement? | In P7, with the credential mark's `feature` field, as the D33 note has it. Until then a project with an HMAC scheme switches the `hmac` feature on. |
 
 What the rulings changed, against the draft:
 
@@ -1128,6 +1229,28 @@ What the rulings changed, against the draft:
   on a model that sets it, and a new case pins that a client made without
   its credential constructs where it is not set.
 
+R29 to R38 were given after approval, on the design note of D33:
+
+- **R29** made D32 a replacement in apidef's next major, which S5 now
+  needs, and has sdkgen cap its peer range on apidef from its next
+  release (section 11).
+- **R30** put a project's binding under `main.kit.config.auth.bind`
+  (D30).
+- **R31** made every credential record but `client.scope` secret, from
+  the role records of P6.
+- **R32** named a credential in the provider chain by its option's id,
+  from P6 (section 8.4).
+- **R33** gave `auth.scheme` a name for a set of several schemes (D27).
+- **R34** left PayConex's binding to its project (D24), which section 14
+  had open.
+- **R35** moved the binding from P7 to P6, so that a 5.0.0 SDK asks for a
+  shared pair once.
+- **R36** made the refusal, where the project requires a credential, name
+  every set where the caller chose none (D28).
+- **R37** kept `main.kit.config.auth.required` as the one statement of the
+  requirement, and withdrew D28's "the records take it over".
+- **R38** left `hmac_inactive` in place until P7 (section 12).
+
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
 is 28, and 34 feature options change in all, 36 with the binary feature's
@@ -1161,12 +1284,14 @@ target whose toolchain is absent named as unverified in the pull request.
   section 8 as records: `path`, `type`, `default`, `desc` and `group`,
   written so a project can override them. A record whose canonical name
   is new carries today's key as its path until P6 (D7).
-- Each bundled feature's model gains its `config.option` block: the
+- Each bundled feature's model gains its option block,
+  `main.kit.feature.<name>.option`: the
   canonical names and a description per option (D4).
 - The fact pass: the resolved records, the checks of D6 and D11, the
   derived feature records, the assembled spec. `optionSpec` reads the
   facts. The adoption of D2.
-- `clientOptions` reads the records, and `DOCUMENTED` goes.
+- `clientOptions` reads the records. `DOCUMENTED` goes in P5, as the
+  *As built* note below says.
 - #579's options parts become records (section 3.7, R14):
   `main.kit.optdoc` is folded in (D2), `params` and the string form of
   `server` are records at today's keys, `main.kit.fact.auth.credential`
@@ -1183,6 +1308,88 @@ package follows #579, which merged on 2026-12-04, and it started on the
 maintainer's approval (R24). The options of the binary feature and of
 the HMAC work become records in whichever of P1 and their pull requests
 lands second.
+
+*As built, 2026-12-09.* The package settled six points the plan left
+open, and it carries the cap R29 asks of sdkgen's next release:
+
+- A feature's option block sits at `main.kit.feature.<name>.option`,
+  not in `config`, since `configDefinition` copies `config` into the
+  generated config, which the proof above leaves unchanged. Each key is
+  the key the feature's source reads, with `name` where the canonical
+  name differs and `desc` for its description.
+- The `required` text R28 added to `main.kit.optdoc` is the record's
+  `when.required.desc`: the line a project that requires its credential
+  prints in place of `desc`.
+- An option whose value is a map today, the binary feature's `session`
+  and the `secrets` feature's `exchange`, is one record at today's key.
+  P6 gives each leaf that section 8.4 names a record of its own.
+- The binary feature as merged has a fourteenth option, `now`, the clock
+  of rule 8, which F31 and the counts of section 8.4 leave out because
+  they read the feature before it merged. It keeps its name and is a
+  record.
+- The `hmac` feature's one option is `active`, which takes the
+  description every feature shares, so its model gains no block.
+- `DOCUMENTED` in `clientOptions.ts` stays until P5. Removing it changes
+  every generated README, which the proof above does not allow, and P5's
+  table by group (D34) replaces it.
+- sdkgen's peer range on apidef is capped below 9.0.0 (R29, and C2.7 of
+  the D33 note).
+
+*Compatibility, 2026-12-09.* A minor may not refuse a model the release
+before it generated (R15), and the first cut of this package did: the
+rules of D6 and D11, applied to every record, refused 21 of 35 models
+that declare options the ways 4.65.0 allows. As built:
+
+- The three rules records add (a default its type refuses, a path under
+  a map whose keys a caller chooses, a path segment that is not a word)
+  refuse a record the model writes under `main.kit.option`. A record read
+  from `main.kit.optspec` or `main.kit.optdoc`, or derived from a
+  feature's `config` and not written there, that breaks one is generated
+  as 4.65.0 generates it, with an `option-deferred` warning. P6 refuses
+  it.
+- The rules 4.65.0 also enforces refuse every record: a `$ONE` in a spec,
+  which 4.65.0 failed on partway through generation and P1 refuses before
+  it, and a path through a value that is not a map, which aontu refused.
+- A key under `main.kit.optspec` that is the id of a record at another
+  path (`token`, `username`, `password`, `client.id`, `path.prefix`,
+  `limit.buffer`) is an option at that key, as before. Its record's id is
+  where it is declared, and the warning asks for an id of the project's
+  own. A description under `main.kit.optdoc` of nothing the spec holds, a
+  `feature` key under `main.kit.optspec`, and a declaration that repeats
+  what the generator defines change nothing, and the warning lists them
+  to remove.
+- Proof: the 35 models, each generated for every bundled target by 4.65.0
+  and by P1. Every model 4.65.0 generates, P1 generates byte for byte but
+  one: a `feature` key under `main.kit.optspec` put the feature options in
+  sorted place in each `Schema`, and they now come last, as for every
+  other model, with the same options accepted. Of the five 4.65.0 refuses
+  or fails on, P1 refuses three and generates two: a project's
+  `main.kit.optdoc` description of an option the base model describes,
+  and a project's `main.kit.optspec` type for one, each of which aontu
+  refused as a second value.
+
+*Review, 2026-12-09.* Four gaps the first review found, each fixed in P1:
+
+- A client option's record with both a `type` and a `default` dropped the
+  default: the spec carries the type, and only the config could carry
+  the default, which every target writes field by field. Generation
+  refuses both (D11, amended); lifting it is P2's and P4's, as each
+  target's config learns to carry a record's default.
+- A directive on `main.kit.optspec` as a whole, such as `` `$OPEN` ``,
+  was dropped, closing a spec 4.65.0 left open. It is generated as
+  before, with an `option-deferred` warning, since no record declares it.
+- A key that holds a dot, under `main.kit.optspec` or a feature's
+  `config`, was read as a nested path. It stays one key, as before, and
+  warns as a segment that is not a word.
+- A path through a part of a record's own `type` was not checked: only a
+  prefix with a record of its own was. The check now walks the type, so
+  a value that is not a map, or a map a caller keys, is refused there
+  too.
+- Found beside them: 4.65.0 documented `main.kit.option.<name>` with a
+  name and `active`, and read nothing there. A record with neither a type
+  nor a default, which P1 refused, names no option and warns (D10,
+  amended), and a declaration under `main.kit.optspec` at its path adds
+  the option, as before.
 
 ### P2. The boundary, in ts and js
 
@@ -1219,7 +1426,7 @@ The language-neutral components and the text guard: the options table by
 group (D34), for which the table #579 adds is the starting point (F24),
 the path helper (D35), and the two variations with their pins (D38). A
 target's own components move to the helper in that target's change, P3 or
-P4.
+P4. `DOCUMENTED` goes with the table by group, since P1 left it in place.
 
 ### P6. The canonical release
 
@@ -1255,29 +1462,73 @@ alone, so it is one window.
   feature's `maxBytes` and `requireDigest` become `size.max` and
   `digest.required` (R25, R26), in its model, documents, tests and
   corpus, and in no feature's code (D4).
+- **The binding, and the credentials' names.** *Added 2026-12-09 by R30
+  to R32, R34 and R35.* The binding of each scheme's slots to records
+  lands here, with the role records (R35): the default of the D33 note's
+  C1.3, which counts every declared scheme from this release, and a
+  project's own under `main.kit.config.auth.bind` (R30), which
+  PayConex's project writes for its one pair (R34). Every credential
+  record but `client.scope` is `secret` (R31), so a Basic user name,
+  `username` from this release and matched by no word of `clean.keys`,
+  stays registered, and the redaction sweep has a canary per active
+  credential record. The `secrets` feature asks its provider chain for
+  each credential by its option's id, and `feature.secrets.name`
+  defaults to the id (R32, section 8.4).
+- **Map options.** *Added 2026-12-09 from P1.* An option whose value is
+  a map, the binary feature's `session` and the `secrets` feature's
+  `exchange`, gains a record for each leaf section 8.4 names, in place
+  of the one record P1 gave it at today's key.
+- **Deferred rules and the old declarations.** *Added 2026-12-09 from
+  P1.* What P1 generates with an `option-deferred` warning is refused,
+  wherever the record comes from: a default its type refuses, a path
+  under a map whose keys a caller chooses, and a path segment that is not
+  a word. `main.kit.optspec` and `main.kit.optdoc` are refused with the
+  record to write (D2). The migration page lists each.
 - **Proof.** The moved-options lanes stay green with no transition path.
   A lane constructs a client with each old key and requires the refusal
   naming the new one. The whole-suite lanes run in the nightly.
 
 ### P7. Credentials
 
-- The design note of D33, put to the maintainer before any target is
-  written.
-- The apidef change of D32, released first.
-- Kinds, slots, binding, requirement sets, alternatives and the refusal
-  where the project requires a credential, in every target's
-  `PrepareAuth` and make-options (D23 to D30, R28). No target refuses by
-  default.
+*Amended 2026-12-09 by R29 and R35 to R38.* The design note is ruled,
+the apidef change is a major, and the binding is P6's.
+
+- The design note of D33, `docs/design/credentials-note.md`, ruled on
+  2026-12-09 (R29 to R38). The requirement stays one switch (R37).
+- apidef's next major (D32, R29), released first, and sdkgen's peer range
+  on apidef floored on it, with the helper that derives
+  `main.kit.info.security` for a component that still reads it.
+- Requirement sets, alternatives and the refusal where the project
+  requires a credential, in every target's `PrepareAuth` and make-options
+  (D23 to D30, R28), the refusal naming every set where the caller chose
+  none (R36). No target refuses by default. A chosen set whose feature is
+  off is refused only under the requirement, and otherwise the call's
+  credential mark names the feature; `hmac_inactive`, which refuses by
+  default since #596, moves under it here and not sooner (R38, the D33
+  note's C8.4).
 - The `client` and `refresh` kinds bound to the `secrets` exchange (D31).
   The exchange keeps its source. The `hmac` kind is bound to its feature
-  the same way, where the HMAC release has landed.
+  the same way, as #596, merged on 2026-12-04, binds it today.
 - A corpus case per kind, with a scripted token endpoint for `client`; a
   `refused` case for a requirement no set can satisfy, and one for each
   exemption, which run only on a model that sets the requirement and skip
   by name on one that does not (R28); and a case in which a client of a
   declared scheme, made without its credential and with no requirement
-  set, constructs and sends no credential.
+  set, constructs and sends no credential, and one in which a client
+  whose chosen set needs a feature that is off constructs where no
+  requirement is set.
 - The redaction sweep's canaries cover each new credential option.
+- A section of `docs/how-to/upgrade-the-generator.md`, headed with the
+  version P7 ships in, for what a caller's test can see: the refusal's
+  words, the end of `scheme_placement`, `hmac_inactive` under the
+  requirement, and the set chosen where the caller names none (the rule
+  of R28 in AGENTS.md; the D33 note's C7.4).
+
+As approved, P7's first two items read "The design note of D33, put to
+the maintainer before any target is written." and "The apidef change of
+D32, released first.", and its third began "Kinds, slots, binding,
+requirement sets". The kinds but `client` and `refresh`, the slots and
+the binding are P6's since R35 (the D33 note's C7.4).
 
 ### P8. Outside this repository
 
@@ -1290,8 +1541,10 @@ alone, so it is one window.
   so it reads the generated table.
 - **The two reference SDKs.** Regenerated at P6, and the customisation
   reference given a renamed option as its worked example.
-- **apidef.** D32: TypeScript, then the Go port, the shared fixtures and
-  the downstream goldens.
+- **apidef.** D32, as its next major (R29): TypeScript, then the Go port,
+  the shared fixtures, among them the `exchange-stays-on-security` row of
+  `test/guide-security.tsv` that the change rewrites (the D33 note's
+  C2.3), and the downstream goldens.
 
 ## 11. Order and releases
 
@@ -1301,14 +1554,23 @@ alone, so it is one window.
 | S2 | P2, P3, P5 | minor; a project's rename works in ts and js |
 | S3 | P4, and the packs' part of P8 | minor, one or more; a rename works in every target |
 | S4 | P6, with the rest of P8 | 5.0.0, breaking (R15); every key moves at once |
-| S5 | P7 | minor, after an apidef release |
+| S5 | P7 | minor, on apidef's next major (R29) |
 
 P1 follows #579 (R14) and depends on nothing else. P2 and P3 are one
 change in practice. P6 needs every target of P4 and both packs, since
 from that release a target that does not read through the table is
 refused (D39).
-P7's design note and its apidef change can start beside P4; its work in
-the targets follows P6, because it is written on the role names.
+*Amended 2026-12-09 by R29 and R35.* P7's design note is ruled. Its
+apidef change is apidef's next major (R29), which can start beside P4;
+its work in the targets follows P6, because it is written on the role
+names, and P6 now carries the binding (R35). sdkgen's next release,
+whatever else it carries, caps its peer range on apidef below that major,
+`>=8.25.0 <9.0.0` where it is `>=8.25.0` today, so that no later release
+of sdkgen accepts the major before it can read it. P7's release then
+floors on the major and derives the old key for a component that still
+reads it (the D33 note's C2.6 and C2.7). Releases published before the
+cap take any apidef (section 13). As approved, this paragraph said: "P7's
+design note and its apidef change can start beside P4".
 
 Each SDK regenerated at S4 changes the keys its callers type, so each
 takes a major version of its own. The generator's release is 5.0.0 (R15).
@@ -1330,15 +1592,15 @@ Where it meets other plans:
   may itself be called `name`, so the string form that #579 ships moves
   at P6 with the rest.
 - **HMAC, the PayConex review's fourth release.** Ruled in its own note
-  and in review as #596, in every target (F28). It meets this plan in four
-  places. Its scheme is D23's `hmac` kind, served by its feature as
-  `client` is served by `secrets`. `auth.scheme` is the first rule of D27.
-  Its kinds take D23's names (R17): its `key` becomes `apikey` or
-  `bearer`, by the scheme's type, since a kind is a value a caller types.
-  #596 still spells it `key` in every target and merges so, and P6 renames
-  it (R27). And it is written on today's keys, so its credentials are
-  `apikey` and `secret` until P6 gives them the role names `key.id` and
-  `key.secret` (R16).
+  and merged as #596 on 2026-12-04, in every target (F28). It meets this
+  plan in four places. Its scheme is D23's `hmac` kind, served by its
+  feature as `client` is served by `secrets`. `auth.scheme` is the first
+  rule of D27. Its kinds take D23's names (R17): its `key` becomes
+  `apikey` or `bearer`, by the scheme's type, since a kind is a value a
+  caller types. #596 spells it `key` in every target and merged so, and
+  P6 renames it (R27). And it is written on today's keys, so its
+  credentials are `apikey` and `secret` until P6 gives them the role
+  names `key.id` and `key.secret` (R16).
 - **Compatibility and migration.** An investigation merged on main on
   2026-12-03 (`docs/design/compatibility-and-migration.md`) proposes an
   `alias.option` record: a map from an old key to its new one, applied by
@@ -1395,6 +1657,16 @@ To be confirmed and filed, and fixed in P4 unless noted.
   - An upgrade note goes under the version the change ships in. The
     refusal was filed under 4.58.0 in the upgrade guide and shipped in
     4.61.0.
+- **`hmac_inactive` refuses by default.** Not a P4 item. Since #596 every
+  bundled target refuses a client whose chosen scheme signs while the
+  `hmac` feature is off, outside test mode, whether or not the project
+  requires a credential (`tm/ts/src/utility/MakeOptionsUtility.ts`). An
+  `hmac` API can leave an operation open, as PayConex leaves 1 of its 44,
+  so this is a default of the kind R28 withdrew, made before R28. The D33
+  note moves it under the requirement in P7 (C8.4), and R38 keeps it
+  there until then. Only a project's guide
+  declares an `hmac` scheme (H2), and PayConex's, the one known, sets the
+  requirement, so the move changes no SDK known.
 - java rethrows an invalid option as `IllegalArgumentException`
   (`tm/java/utility/MakeOptions.java`), where the other targets raise the
   SDK's own error. Its comment gives the reason, so this may be a ruling.
@@ -1443,35 +1715,43 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - **The fleet.** A generated runner skips a corpus section its project
   does not have yet, as the standing rule requires.
 - **Other tracks add options while this plan is built.** #579, now
-  merged, the HMAC release, in review as #596, and the binary feature, in
-  review as #557 and #606, add options on today's declarations, and #595
-  added a refusal (section 3.7). #579's become records in P1 (R14). An
-  option added after P1 is a record from the start, and one added before
-  it is one more key for P1 to convert and P6 to move. The binary feature
-  shows the cost of a track the plan does not see: it was open before the
-  plan was drafted and was found only after the plan merged.
+  merged, the HMAC release, merged as #596 on 2026-12-04, and the binary
+  feature, in review as #557 and #606, add options on today's
+  declarations, and #595 added a refusal (section 3.7). #579's become
+  records in P1 (R14). An option added after P1 is a record from the
+  start, and one added before it is one more key for P1 to convert and P6
+  to move. The binary feature shows the cost of a track the plan does not
+  see: it was open before the plan was drafted and was found only after
+  the plan merged.
 - **Test mode changes meaning for one option.** Under D40 a client built
   with `test.active` alone answers from the mock and not the network. P6
   is a major, and the migration page says so.
+- **sdkgen releases published before the cap.** *Added 2026-12-09 by
+  R29.* Their peer range on apidef has no upper bound, so a project that
+  installs apidef's next major beneath one of them generates an SDK from
+  a model with no `security`. That SDK sends its key as
+  `Authorization: Bearer`, without an error, and without the refusal even
+  where the project requires a credential (the D33 note's C2.7). The cap
+  of section 11 reaches only the releases after it. P7's release and
+  apidef's major each carry an upgrade note saying that the two packages
+  move together.
 
 ## 14. Open points
 
-- **The binding of PayConex's two schemes.** Its Basic and HMAC schemes
-  send one key pair. By default each kind takes its own role options, so
-  its project binds both to one pair (D24). Whether the generator should
-  propose that binding itself is for the note of D33.
 - **Lists and integers in every port.** The two numbers of `clean` are
   strings today so that each target reads the same schema, as
   `docs/explanation/secret-redaction.md` says. P6 starts by finding which
   port needs that, before `allow` and `clean` are retyped.
-- **The design note of D33**, before P7.
-- **How the records spell a requirement of one set among several** (D28,
-  R28): `required` on each credential record demands every set, so the
-  note of D33 settles the form an API with alternatives takes.
 - **Three retirements wait on a check.** `entity`, `test.entity` and
   `auth.in` are retired once P6 confirms that no packaged target reads
   them.
-- **The keys of a feature's `config.option` block** (D4), settled in P1.
+
+*Amended 2026-12-09.* Four points left this list. P1 settled the keys of
+a feature's option block (D4), as its *As built* note says. The binding of
+PayConex's two schemes is its project's to write (R34), in 5.0.0 (R35).
+The design note of D33 was put to the maintainer and ruled (R29 to R38).
+How the records spell a requirement that any one of several sets
+satisfies is the one switch no record takes over (R37).
 
 ## 15. Sources for section 5
 

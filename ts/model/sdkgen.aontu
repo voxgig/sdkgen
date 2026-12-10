@@ -222,6 +222,14 @@ main: kit: feature: &: {
     strict: *true | boolean
   }
 
+  # Keyed by the option's key in `config`: its canonical name, where that
+  # differs from the key, and one line on what it does.
+  option: &: {
+    name: **'' | string
+    desc: **'' | string
+  }
+  option: active: desc: *'Whether the feature is on.' | string
+
   plugin: &: {
     name: key()
     active: *false | boolean
@@ -275,93 +283,293 @@ main: kit: feature: &: {
 }
 
 
+# An option a caller sets, keyed by its id. `path` is where a caller sets it,
+# and is the id where empty. A record's own defaults are the weaker kind, so a
+# record below may give a default a project can still replace.
 main: kit: option: &: {
   name: key()
-  active: *true | boolean
+  active: **true | boolean
+  path: **'' | string
+  was: **[] | [&: string]
+  required: **false | boolean
+  secret: **false | boolean
+  group: **'' | string
+  desc: **'' | string
+  target: **[] | [&: string]
+
+  # The description where the project requires the credential, in place of `desc`.
+  when: required: desc: **'' | string
 }
 
 
-main: kit: optspec: {
+main: kit: option: {
 
-  # Credentials. '' is the documented "not supplied" value; `auth: null`
-  # suppresses auth outright and is restored AFTER validate (a stored null
-  # reads as "no value", so the default below would otherwise refill it).
-  apikey: ''
-  secret: ''
+  # '' is the documented "not supplied" value of a credential.
+  apikey: {
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The API key the client authenticates with.' | string
+  }
+  token: {
+    active: *false | boolean
+    path: *'apikey' | string
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The bearer token the client authenticates with.' | string
+  }
+  username: {
+    active: *false | boolean
+    path: *'apikey' | string
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The user name sent as an HTTP Basic credential.' | string
+  }
+  password: {
+    path: *'secret' | string
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The API secret: the password sent with the API key as an HTTP Basic credential, or the key a signing scheme signs each request with.' | string
+  }
+  'client.id': {
+    active: *false | boolean
+    path: *'feature.secrets.exchange.clientid' | string
+    default: *'' | top
+    group: *'credential' | string
+    desc: *'The client id an OAuth2 token exchange sends.' | string
+  }
+  'client.secret': {
+    active: *false | boolean
+    path: *'feature.secrets.exchange.clientsecret' | string
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The client secret an OAuth2 token exchange sends.' | string
+  }
+  'client.scope': {
+    active: *false | boolean
+    path: *'feature.secrets.exchange.scope' | string
+    default: *'' | top
+    group: *'credential' | string
+    desc: *'The scope an OAuth2 token exchange asks for.' | string
+  }
+  refresh: {
+    active: *false | boolean
+    path: *'feature.secrets.exchange.refresh' | string
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The refresh token an OAuth2 token exchange sends.' | string
+  }
+  'key.id': {
+    active: *false | boolean
+    path: *'apikey' | string
+    default: *'' | top
+    group: *'credential' | string
+    desc: *'The id of the key a request is signed with.' | string
+  }
+  'key.secret': {
+    active: *false | boolean
+    path: *'secret' | string
+    default: *'' | top
+    secret: *true | boolean
+    group: *'credential' | string
+    desc: *'The secret a request is signed with.' | string
+  }
 
-  base: 'http://localhost:8000'
-  prefix: ''
-  suffix: ''
-
+  # A map record holds the records under its path. A client restores a
+  # caller's `auth: null` after validate, which would refill it from these.
   auth: {
-    prefix: ''
-    basic: false
+    type: *{} | top
+    group: *'auth' | string
+    desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, even where one is set.' | string
+    when: required: desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.' | string
+  }
+  'auth.active': {
+    active: *false | boolean
+    default: *true | top
+    group: *'auth' | string
+    desc: *'Whether the client sends its credential.' | string
+  }
+  'auth.scheme': {
+    default: *'' | top
+    group: *'auth' | string
+    desc: *'The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: basic, key or hmac. Empty is the scheme of the server the client uses, else the API\'s own.' | string
+  }
+  'auth.name': {
+    default: *'' | top
+    group: *'auth' | string
+    desc: *'The header, query parameter or cookie that carries the credential. Empty is the name the API declares.' | string
+  }
+  'auth.prefix': {
+    default: *'' | top
+    group: *'auth' | string
+    desc: *'The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone.' | string
+  }
+  'auth.basic': {
+    default: *false | top
+    group: *'auth' | string
+    desc: *'Whether the API key is sent as an HTTP Basic credential.' | string
+  }
+  'auth.in': {
+    default: *'' | top
+    group: *'auth' | string
+    desc: *'Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.' | string
+  }
 
-    in: ''
-    name: ''
-    scheme: ''
+  base: {
+    default: *'http://localhost:8000' | top
+    group: *'endpoint' | string
+    desc: *'The base URL every request path is joined to.' | string
+  }
+  'server.name': {
+    path: *'server' | string
+    type: *['`$NOF`', { min: 1 }, '`$STRING`', { '`$CHILD`': '' }, '`$NIL`'] | top
+    group: *'endpoint' | string
+    desc: *'The name of a declared server, or values for the variables in the base URL keyed by variable name. A non-empty `base` wins.' | string
+  }
+  'server.variable': {
+    active: *false | boolean
+    path: *'server' | string
+    type: *{ '`$CHILD`': '`$STRING`' } | top
+    group: *'endpoint' | string
+    desc: *'Values for the variables in the base URL, keyed by variable name.' | string
+  }
+  'path.prefix': {
+    path: *'prefix' | string
+    default: *'' | top
+    group: *'endpoint' | string
+    desc: *'A path added before every request path.' | string
+  }
+  'path.suffix': {
+    path: *'suffix' | string
+    default: *'' | top
+    group: *'endpoint' | string
+    desc: *'A path added after every request path.' | string
   }
 
   headers: {
-    '`$CHILD`': '`$STRING`'
+    type: *{ '`$CHILD`': '`$STRING`' } | top
+    group: *'request' | string
+    desc: *'Headers sent with every request, keyed by header name.' | string
   }
-
-  # Defaults for declared path and query parameters; the call and entity win.
   params: {
-    '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`']
+    type: *{ '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`'] } | top
+    group: *'request' | string
+    desc: *'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.' | string
   }
 
-  allow: {
-    method: 'GET,PUT,POST,PATCH,DELETE,OPTIONS'
-    op: 'create,update,patch,load,list,remove,command,direct,graphql'
+  'system.fetch': {
+    type: *'`$ANY`' | top
+    group: *'transport' | string
+    desc: *'A transport function the client sends every request through, in place of its own.' | string
+  }
+  'system.now': {
+    type: *['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`'] | top
+    group: *'transport' | string
+    desc: *'The time a signed request is stamped with, in seconds since the epoch. Read in test mode only, to pin a signature.' | string
+  }
+  'system.nonce': {
+    type: *['`$NOF`', { min: 1 }, '`$STRING`', '`$NIL`'] | top
+    group: *'transport' | string
+    desc: *'The nonce a signed request carries. Read in test mode only, to pin a signature.' | string
+  }
+  'tls.ca': {
+    default: *'' | top
+    group: *'transport' | string
+    desc: *'A PEM certificate authority, trusted in place of the system\'s.' | string
+  }
+  'tls.fingerprint': {
+    default: *'' | top
+    group: *'transport' | string
+    desc: *'The SHA-256 fingerprint of the one server certificate to trust.' | string
+  }
+  'limit.buffer': {
+    path: *'maxBuffer' | string
+    type: *['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`'] | top
+    group: *'transport' | string
+    desc: *'The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB.' | string
+  }
+  'test.active': {
+    default: *false | top
+    group: *'transport' | string
+    desc: *'Whether the client is in test mode.' | string
+  }
+  'test.entity': {
+    type: *{ '`$OPEN`': true } | top
+    group: *'transport' | string
+    desc: *'Test-mode settings, keyed by entity name.' | string
   }
 
-  # Per-entity overrides. `$OPEN` because an entity entry carries
-  # target-specific keys (aliases, test data) this schema does not enumerate.
-  entity: {
-    '`$CHILD`': {
-      '`$OPEN`': true
-      active: false
-      alias: {}
-    }
+  'allow.method': {
+    default: *'GET,PUT,POST,PATCH,DELETE,OPTIONS' | top
+    group: *'policy' | string
+    desc: *'The HTTP methods the client may send, comma-separated.' | string
   }
-
-  extend: '`$ANY`'
-
-  utility: {}
-  system: {
-    fetch: '`$ANY`'
-    now: ['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`']
-    nonce: ['`$NOF`', { min: 1 }, '`$STRING`', '`$NIL`']
+  'allow.op': {
+    default: *'create,update,patch,load,list,remove,command,direct,graphql' | top
+    group: *'policy' | string
+    desc: *'The operations the client may call, comma-separated, each an operation key such as `load` or `<entity>.<op>`.' | string
   }
-
-  test: {
-    active: false
-    entity: {
-      '`$OPEN`': true
-    }
-  }
-
-  maxBuffer: ['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`']
 
   # Redaction of everything the SDK emits (ADR-003); numbers are strings.
-  clean: {
-    active: true
-    keys: 'key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature'
-    values: ''
-    mask: '[redacted]'
-    hint: '0'
-    min: '4'
+  'clean.active': {
+    default: *true | top
+    group: *'redaction' | string
+    desc: *'Whether the client masks credentials in everything it emits.' | string
+  }
+  'clean.keys': {
+    default: *'key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature' | top
+    group: *'redaction' | string
+    desc: *'Field names whose values are masked, comma-separated, matched by containment ignoring case, `-` and `_`.' | string
+  }
+  'clean.values': {
+    default: *'' | top
+    group: *'redaction' | string
+    desc: *'Further values to mask wherever they appear, comma-separated.' | string
+  }
+  'clean.mask': {
+    default: *'[redacted]' | top
+    group: *'redaction' | string
+    desc: *'The text that replaces a masked value.' | string
+  }
+  'clean.hint': {
+    default: *'0' | top
+    group: *'redaction' | string
+    desc: *'How many trailing characters of a masked value stay visible.' | string
+  }
+  'clean.min': {
+    default: *'4' | top
+    group: *'redaction' | string
+    desc: *'The length of the shortest value the client registers for masking.' | string
   }
 
-  server: ['`$NOF`', { min: 1 }, '`$STRING`', { '`$CHILD`': '' }, '`$NIL`']
-
-  # The default transport's TLS trust: a certificate pin, and a PEM authority.
-  tls: {
-    fingerprint: ''
-    ca: ''
+  # The fact pass places each feature's own options under this one.
+  feature: {
+    type: *{} | top
+    group: *'extension' | string
+    desc: *'Settings per feature, keyed by feature name. Each feature lists its own options.' | string
   }
-
+  extend: {
+    type: *'`$ANY`' | top
+    group: *'extension' | string
+    desc: *'Feature instances to add to the client, beside those its options switch on.' | string
+  }
+  utility: {
+    type: *{} | top
+    group: *'extension' | string
+    desc: *'Utilities to use in place of the client\'s own, keyed by utility name.' | string
+  }
+  # `$OPEN` because an entity entry carries target-specific keys this schema
+  # does not enumerate.
+  entity: {
+    type: *{ '`$CHILD`': { '`$OPEN`': true, active: false, alias: {} } } | top
+    group: *'extension' | string
+    desc: *'Settings per entity, keyed by entity name.' | string
+  }
 }
 
 
@@ -369,65 +577,4 @@ main: kit: optspec: {
 main: kit: quickdoc: {
   optional: *'The calls shown here need no credential, though the API also accepts one, as {credential}.' | string
   unspecified: *'The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.' | string
-}
-
-
-# What each client option means, keyed by its dotted path in the optspec, for
-# every REFERENCE.md's options table; `required`, where the project requires the
-# credential. A credential's default is not printed, and a block is a row only when named.
-main: kit: optdoc: &: {
-  desc: *'' | string
-  credential: *false | boolean
-  required: *'' | string
-}
-
-main: kit: optdoc: {
-  apikey: { credential: true, desc: 'The API key the client authenticates with.' }
-  secret: { credential: true, desc: 'The API secret: the password sent with the API key as an HTTP Basic credential, or the key a signing scheme signs each request with.' }
-
-  base: desc: 'The base URL every request path is joined to.'
-  prefix: desc: 'A path added before every request path.'
-  suffix: desc: 'A path added after every request path.'
-
-  auth: {
-    desc: 'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, even where one is set.'
-    required: 'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.'
-  }
-  'auth.prefix': desc: 'The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone.'
-  'auth.basic': desc: 'Whether the API key is sent as an HTTP Basic credential.'
-  'auth.in': desc: 'Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.'
-  'auth.name': desc: 'The header, query parameter or cookie that carries the credential. Empty is the name the API declares.'
-  'auth.scheme': desc: 'The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: basic, key or hmac. Empty is the scheme of the server the client uses, else the API\'s own.'
-
-  headers: desc: 'Headers sent with every request, keyed by header name.'
-  params: desc: 'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.'
-
-  'allow.method': desc: 'The HTTP methods the client may send, comma-separated.'
-  'allow.op': desc: 'The operations the client may call, comma-separated, each an operation key such as `load` or `<entity>.<op>`.'
-
-  entity: desc: 'Settings per entity, keyed by entity name.'
-  extend: desc: 'Feature instances to add to the client, beside those its options switch on.'
-  feature: desc: 'Settings per feature, keyed by feature name. Each feature lists its own options.'
-
-  utility: desc: 'Utilities to use in place of the client\'s own, keyed by utility name.'
-  'system.fetch': desc: 'A transport function the client sends every request through, in place of its own.'
-  'system.now': desc: 'The time a signed request is stamped with, in seconds since the epoch. Read in test mode only, to pin a signature.'
-  'system.nonce': desc: 'The nonce a signed request carries. Read in test mode only, to pin a signature.'
-
-  'test.active': desc: 'Whether the client is in test mode.'
-  'test.entity': desc: 'Test-mode settings, keyed by entity name.'
-
-  maxBuffer: desc: 'The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB.'
-
-  'clean.active': desc: 'Whether the client masks credentials in everything it emits.'
-  'clean.keys': desc: 'Field names whose values are masked, comma-separated, matched by containment ignoring case, `-` and `_`.'
-  'clean.values': desc: 'Further values to mask wherever they appear, comma-separated.'
-  'clean.mask': desc: 'The text that replaces a masked value.'
-  'clean.hint': desc: 'How many trailing characters of a masked value stay visible.'
-  'clean.min': desc: 'The length of the shortest value the client registers for masking.'
-
-  server: desc: 'The name of a declared server, or values for the variables in the base URL keyed by variable name. A non-empty `base` wins.'
-
-  'tls.fingerprint': desc: 'The SHA-256 fingerprint of the one server certificate to trust.'
-  'tls.ca': desc: 'A PEM certificate authority, trusted in place of the system\'s.'
 }

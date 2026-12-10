@@ -40,6 +40,26 @@ pub fn live_client(opts: Value) *sdk.SDK {
 
 // ---- feature presence guard (mirrors rust fh_present) -------------------
 
+// Whether a client of these options would sign: its scheme is one the hmac
+// feature signs with.
+pub fn signs(opts: Value) bool {
+    const scope = h.omap();
+    if (opts == .object) {
+        for ([_][]const u8{ "auth", "server", "base" }) |key| {
+            if (opts.object.get(key)) |val| h.setp(scope, key, val);
+        }
+    }
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    if (schemes != .array) return false;
+    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return false;
+    for (schemes.array.data.items) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
+            return std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
+        }
+    }
+    return false;
+}
+
 // A test of where the credential goes needs a scheme that places one. Where a
 // client of these options would sign, they are pinned to the first declared
 // scheme placing a key where the primary does; null where there is none.
@@ -57,22 +77,9 @@ pub fn keyed(opts: Value) ?Value {
         var it = opts.object.iterator();
         while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
     }
-    const scope = h.omap();
-    for ([_][]const u8{ "auth", "server", "base" }) |key| {
-        if (given.object.get(key)) |val| h.setp(scope, key, val);
-    }
+    if (!signs(given)) return given;
     const config = sdk.make_config();
     const schemes = h.getp(config, "schemes");
-    if (schemes != .array) return given;
-    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return given;
-    var signs = false;
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
-            signs = std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
-            break;
-        }
-    }
-    if (!signs) return given;
     const primary = placement(h.getpath(&.{ "options", "auth" }, config));
     for (schemes.array.data.items) |s| {
         if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
@@ -88,6 +95,33 @@ pub fn keyed(opts: Value) ?Value {
         return given;
     }
     return null;
+}
+
+// A client that would sign is refused while the signer is off, so where this
+// SDK carries the signer these options switch it on, as a caller would.
+pub fn signed(opts: Value) Value {
+    const given = h.omap();
+    if (opts == .object) {
+        var it = opts.object.iterator();
+        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    if (!fh_has_feature("hmac") or !signs(given)) return given;
+    const feature = h.omap();
+    const was = h.getp(given, "feature");
+    if (was == .object) {
+        var it = was.object.iterator();
+        while (it.next()) |kv| h.setp(feature, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    const hmac = h.omap();
+    const had = h.getp(feature, "hmac");
+    if (had == .object) {
+        var it = had.object.iterator();
+        while (it.next()) |kv| h.setp(hmac, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    h.setp(hmac, "active", h.vbool(true));
+    h.setp(feature, "hmac", hmac);
+    h.setp(given, "feature", feature);
+    return given;
 }
 
 pub fn fh_has_feature(name: []const u8) bool {

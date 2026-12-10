@@ -19,6 +19,7 @@ const applicability_1 = require("./applicability");
 const title_1 = require("./title");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
+const option_1 = require("./option");
 const quickstart_1 = require("./quickstart");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
@@ -64,7 +65,10 @@ function applyFacts(model) {
     const schemes = declaredSchemes(kit.info);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const quick = (0, quickstart_1.quickCalls)(model);
-    const optdoc = (0, optiondoc_1.optionDocRows)(model);
+    const options = (0, option_1.optionRecords)(model);
+    input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
+        .map((rec) => [rec.name, { path: rec.path }]));
+    const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
     const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
     const path = (0, shipped_1.factRulesFile)();
@@ -92,8 +96,10 @@ function applyFacts(model) {
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
     kit.fact.package = projectPackages(model);
-    kit.fact.option = optionRows(kit.optspec);
-    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes));
+    kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
+    kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));
+    (0, option_1.placeClientOptspec)(kit, kit.fact.optspec);
+    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, input.option));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
     (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
@@ -293,15 +299,16 @@ function schemeList(schemes) {
     const names = schemes.map((s) => s.scheme).filter((name) => '' !== name);
     return 0 === names.length ? 'none' : names.join(', ');
 }
-// Rows that depend on every scheme, which aontu cannot iterate. A scheme is
-// worth naming only where there is another to choose.
-function schemeListings(decided, auth, schemes) {
+// Rows that depend on every scheme, which aontu cannot iterate, keyed by option
+// id. A scheme is worth naming only where there is another to choose.
+function schemeListings(decided, auth, schemes, option) {
     const listed = (yes) => ({ listed: true === auth.apikey && yes });
     const signed = schemes.some((s) => 'hmac' === s.kind);
+    const password = option.password?.path;
     return {
         ...mapOr(decided),
-        secret: listed(true === auth.secret ||
-            schemes.some((s) => !s.primary && s.needs.includes('secret'))),
+        password: listed(true === auth.secret ||
+            schemes.some((s) => !s.primary && undefined !== password && s.needs.includes(password))),
         'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
         'system.now': listed(signed),
         'system.nonce': listed(signed),
@@ -344,19 +351,6 @@ function projectPackages(model) {
         jvm: word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk',
         py: String(project.Name ?? '').toLowerCase() + '_sdk',
     };
-}
-// One row per client option, in the order main.kit.optspec declares them.
-function optionRows(optspec) {
-    return Object.entries(mapOr(optspec)).map(([name, spec]) => ({ name, type: optionType(spec) }));
-}
-function optionType(spec) {
-    if (isMap(spec)) {
-        return 'object';
-    }
-    if ('string' === typeof spec && spec.startsWith('`$')) {
-        return (0, doctext_1.sentinelName)(spec);
-    }
-    return typeof spec;
 }
 // The tag before a version: `<prefix>/v`, else `v` for the tree's one npm
 // package or the ts SDK's, else `<target>/v`, and empty when switched off.

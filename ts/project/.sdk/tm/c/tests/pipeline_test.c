@@ -497,14 +497,14 @@ static PlCred pl_auth_probe(voxgig_value* sdkopts) {
 }
 
 static PlCred pl_auth_credential(void) {
-  return pl_auth_probe(cmap(2, "apikey", v_str("K"), "auth", pl_auth("Bearer")));
+  return pl_auth_probe(fh_keyed(cmap(2, "apikey", v_str("K"), "auth", pl_auth("Bearer"))));
 }
 
 // Every credential this SDK could place: both credentials and Basic switched
 // on, so whichever branch the API has, something lands unless it is public.
 static PlCred pl_auth_any_credential(void) {
-  return pl_auth_probe(cmap(3, "apikey", v_str("K"), "secret", v_str("S"),
-    "auth", cmap(2, "prefix", v_str("Bearer"), "basic", v_bool(true))));
+  return pl_auth_probe(fh_keyed(cmap(3, "apikey", v_str("K"), "secret", v_str("S"),
+    "auth", cmap(2, "prefix", v_str("Bearer"), "basic", v_bool(true)))));
 }
 
 // Runs prepare_auth over a fresh spec, seeding the credential's slot first
@@ -512,7 +512,7 @@ static PlCred pl_auth_any_credential(void) {
 static const char* pl_auth_placed(voxgig_value* sdkopts, const char* seed) {
   PlCred cred = pl_auth_credential();
   if (!cred.found) return NULL;
-  pl_client(sdkopts);
+  pl_client(fh_keyed(sdkopts));
   Context* ctx = pl_ctx(NULL);
   ctx->spec = auth_spec(v_undef());
   if (seed) {
@@ -740,12 +740,18 @@ int main(void) {
   RUN(test_feature_order_array_is_explicit);
   RUN(test_feature_order_map_no_test_is_sorted);
   RUN(test_prepare_auth_guards_missing_spec);
-  RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
-  RUN(test_prepare_auth_apikey_placed_where_this_api_puts_it);
-  RUN(test_prepare_auth_raw_apikey_empty_prefix_as_is);
-  RUN(test_prepare_auth_empty_apikey_drops_credential);
-  RUN(test_prepare_auth_missing_apikey_drops_credential);
-  RUN(test_prepare_auth_public_api_no_auth_block_drops_credential);
+  // A client that signs leaves the credential to the hmac feature, so the
+  // cases below run on the scheme fh_keyed pins.
+  if (NULL == fh_keyed(NULL)) {
+    printf("SKIP [prepare_auth]: %s\n", FH_UNKEYED);
+  } else {
+    RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
+    RUN(test_prepare_auth_apikey_placed_where_this_api_puts_it);
+    RUN(test_prepare_auth_raw_apikey_empty_prefix_as_is);
+    RUN(test_prepare_auth_empty_apikey_drops_credential);
+    RUN(test_prepare_auth_missing_apikey_drops_credential);
+    RUN(test_prepare_auth_public_api_no_auth_block_drops_credential);
+  }
   RUN(test_make_point_allow_entry_may_name_an_action);
 
   printf("pipeline: %d unit tests run\n", TESTS);

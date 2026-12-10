@@ -557,6 +557,19 @@ public final class RunnerSupport {
     return out;
   }
 
+  // Whether a client of these options would sign: its scheme is one the hmac
+  // feature signs with.
+  public static boolean signs(Map<String, Object> opts) {
+    Map<String, Object> scope = new LinkedHashMap<>();
+    for (String key : List.of("auth", "server", "base")) {
+      if (null != opts && opts.containsKey(key)) {
+        scope.put(key, opts.get(key));
+      }
+    }
+    return "hmac".equals(Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(),
+        List.of("__derived__", "scheme", "kind")));
+  }
+
   public static final String UNKEYED = "a client of these options signs, and this SDK declares"
       + " no scheme placing a credential where its primary does";
 
@@ -566,15 +579,7 @@ public final class RunnerSupport {
   // none.
   public static Map<String, Object> keyed(Map<String, Object> opts) {
     Map<String, Object> given = null == opts ? new LinkedHashMap<>() : opts;
-    Map<String, Object> scope = new LinkedHashMap<>();
-    for (String key : List.of("auth", "server", "base")) {
-      if (given.containsKey(key)) {
-        scope.put(key, given.get(key));
-      }
-    }
-    Object kind = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(),
-        List.of("__derived__", "scheme", "kind"));
-    if (!"hmac".equals(kind)) {
+    if (!signs(given)) {
       return given;
     }
     Map<String, Object> config = Config.sharedConfig();
@@ -602,5 +607,30 @@ public final class RunnerSupport {
     Map<String, Object> map = Helpers.toMapAny(auth);
     Object in = null == map ? null : map.get("in");
     return null == in ? "header" : in;
+  }
+
+  // A client that would sign is refused while the signer is off, so where
+  // this SDK carries the signer these options switch it on, as a caller would.
+  public static Map<String, Object> signed(Map<String, Object> opts) {
+    Map<String, Object> given = null == opts ? new LinkedHashMap<>() : opts;
+    Map<String, Object> carried = Helpers.toMapAny(Config.sharedConfig().get("feature"));
+    if (null == carried || null == carried.get("hmac") || !signs(given)) {
+      return given;
+    }
+    Map<String, Object> feature = new LinkedHashMap<>();
+    Map<String, Object> was = Helpers.toMapAny(given.get("feature"));
+    if (null != was) {
+      feature.putAll(was);
+    }
+    Map<String, Object> hmac = new LinkedHashMap<>();
+    Map<String, Object> had = Helpers.toMapAny(feature.get("hmac"));
+    if (null != had) {
+      hmac.putAll(had);
+    }
+    hmac.put("active", true);
+    feature.put("hmac", hmac);
+    Map<String, Object> out = new LinkedHashMap<>(given);
+    out.put("feature", feature);
+    return out;
   }
 }

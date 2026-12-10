@@ -1,65 +1,21 @@
-
 import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { SdkGenError } from '../utility'
+import { fact } from './facts'
 import { targetFeatures } from './applicability'
+import { entitySpecs } from './canonSpec'
 import {
-  anyOf, byExampleSpec, entitySpecs, oneUnionPaths, optionalSpec, sentinel,
-} from './canonSpec'
-
-
-const S_CHILD = sentinel('CHILD')
-const S_OPEN = sentinel('OPEN')
-const S_NIL = sentinel('NIL')
-
-
-function optional(spec: any): any[] {
-  return anyOf([spec, S_NIL])
-}
-
-
-// A spec naming `$ONE` fails here rather than in every client at construction.
-function checkedSpec<T>(targetname: string | undefined, spec: T): T {
-  const at = oneUnionPaths(spec)
-  if (0 < at.length) {
-    throw new SdkGenError((null == targetname ? '' : targetname + ': ') +
-      'the struct spec names ' + sentinel('ONE') + ' at ' + at.join(', ') +
-      ', which validate refuses, so every client would fail at construction. ' +
-      'Write [' + sentinel('ONE') + ', a, b] as [' + sentinel('NOF') +
-      ', {min: 1}, a, b].')
-  }
-
-  return spec
-}
+  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, legacyRoot,
+} from './option'
+import type { OptionRecord } from './option'
 
 
 function featureOptionSpec(feat: any): Record<string, any> {
-  const config = (feat && feat.config) || {}
-  const spec: Record<string, any> = {}
-
-  if (false === config.strict) {
-    spec[S_OPEN] = true
-  }
-
-  spec.active = optionalSpec(byExampleSpec(false))
-
-  for (const [name, val] of Object.entries(config.options || {})) {
-    spec[name] = optionalSpec(byExampleSpec(val))
-  }
-
-  // Type-only declarations win: a name in both is one the author gave a
-  // default AND a type, and the type is the more specific statement. Written
-  // as sentinels already, so they are widened for absence but not for kind.
-  for (const [name, val] of Object.entries(config.optspec || {})) {
-    spec[name] = optionalSpec(val)
-  }
-
-  return spec
+  return featureSpec(feat, featureRecords(feat))
 }
 
 
-// The assembled option spec for a target.
+// The assembled option spec for a target, from the option records.
 //
 // `targetname` gates the feature half exactly as `configDefinition` does: a
 // target must not validate against — or document — a feature it has no
@@ -70,29 +26,10 @@ function optionSpec(model: any, targetname?: string): Record<string, any> {
 
 
 function assembledOptionSpec(model: any, targetname?: string): Record<string, any> {
-  const base = getModelPath(model, `main.${KIT}.optspec`,
-    { required: false, only_active: false }) || {}
-
-  const spec: Record<string, any> = JSON.parse(JSON.stringify(base))
-
-  const feature: Record<string, any> = {
-    [S_CHILD]: {
-      [S_OPEN]: true,
-      active: optional(sentinel('BOOLEAN')),
-    },
-  }
-
-  const feats = targetFeatures(model, null == targetname ? undefined : targetname)
-  each(feats).forEach((f: any) => {
-    if (null == f || null == f.name || false === f.active) {
-      return
-    }
-    feature[f.name] = optional(featureOptionSpec(f))
-  })
-
-  spec.feature = feature
-
-  return spec
+  const records = Object.values(fact(model.main[KIT], 'option')) as OptionRecord[]
+  return assembleOptionSpec(records,
+    targetFeatures(model, null == targetname ? undefined : targetname), targetname,
+    legacyRoot(model.main[KIT]))
 }
 
 

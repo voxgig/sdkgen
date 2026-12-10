@@ -643,6 +643,20 @@ public class PipelineTest
         });
     }
 
+    // A client that signs leaves the credential to the hmac feature, so these
+    // cases run on the scheme TestRunner.Keyed pins. xunit 2 has no runtime
+    // skip, so where the API declares none the skip is a printed reason.
+    private static Dictionary<string, object?>? AuthKeyed(Dictionary<string, object?> sdkopts,
+        [System.Runtime.CompilerServices.CallerMemberName] string test = "")
+    {
+        var pinned = TestRunner.Keyed(sdkopts);
+        if (null == pinned) Console.WriteLine("SKIP " + test + ": " + TestRunner.Unkeyed);
+        return pinned;
+    }
+
+    private static object? AuthScheme(Dictionary<string, object?> sdkopts) =>
+        (sdkopts.GetValueOrDefault("auth") as Dictionary<string, object?>)?.GetValueOrDefault("scheme");
+
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
     {
@@ -658,12 +672,14 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthApikeyWithPrefixSpaceJoined()
     {
-        var cred = AuthCredential.Discover();
-        var (client, utility) = PlClient(new Dictionary<string, object?>
+        var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
             ["apikey"] = "K",
             ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = false },
         });
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        var (client, utility) = PlClient(sdkopts);
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthSpec(null);
         utility.PrepareAuth(ctx);
@@ -673,12 +689,14 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthRawApikeyEmptyPrefixAsIs()
     {
-        var cred = AuthCredential.Discover();
-        var (client, utility) = PlClient(new Dictionary<string, object?>
+        var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
             ["apikey"] = "K",
             ["auth"] = new Dictionary<string, object?> { ["prefix"] = "", ["basic"] = false },
         });
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        var (client, utility) = PlClient(sdkopts);
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthSpec(null);
         utility.PrepareAuth(ctx);
@@ -688,12 +706,14 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthEmptyApikeyDropsHeader()
     {
-        var cred = AuthCredential.Discover();
-        var (client, utility) = PlClient(new Dictionary<string, object?>
+        var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
             ["apikey"] = "",
             ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = false },
         });
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        var (client, utility) = PlClient(sdkopts);
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthCredential.Seed(cred);
         utility.PrepareAuth(ctx);
@@ -704,12 +724,14 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthMissingApikeyDropsHeader()
     {
-        var cred = AuthCredential.Discover();
-        var (client, utility) = PlClient(new Dictionary<string, object?>
+        var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
             ["apikey"] = "",
             ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = false },
         });
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        var (client, utility) = PlClient(sdkopts);
         // Removed after the constructor has validated the options, so the
         // case runs whatever the SDK's own configuration supplies.
         client.GetRootCtx().Options!.Remove("apikey");
@@ -724,11 +746,13 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthPublicApiNoAuthBlockDropsHeader()
     {
-        var cred = AuthCredential.Discover();
-        var (client, utility) = PlClient(new Dictionary<string, object?>
+        var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
             ["apikey"] = "K",
         });
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        var (client, utility) = PlClient(sdkopts);
         var options = client.OptionsMap();
         if (options.TryGetValue("auth", out var auth) && auth != null)
         {

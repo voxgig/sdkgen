@@ -5,6 +5,7 @@ const { createServer } = require('node:http')
 
 
 const { ProjectNameSDK } = require('..')
+const { signed } = require('./utility/index')
 
 
 // Every form, multipart and raw point this SDK has, driven through a real
@@ -595,8 +596,8 @@ describe('binary: origins', {
     async () => {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
-      const client = new ProjectNameSDK({ base: apibase, apikey: SECRET, secret: SECRET,
-        clean: { values: SECRET }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })
+      const client = new ProjectNameSDK(signed({ base: apibase, apikey: SECRET, secret: SECRET,
+        clean: { values: SECRET }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } }))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)

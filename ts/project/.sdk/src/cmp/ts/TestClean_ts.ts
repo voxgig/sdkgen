@@ -40,6 +40,7 @@ import { inspect } from 'node:util'
 
 import { SDK, BaseFeature } from '..'
 import { hasFeature } from './feature/harness'
+import { keyed, UNKEYED } from './utility/index'
 
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
@@ -764,12 +765,20 @@ describe('clean', () => {
       return t.skip('no operation of this SDK sends a binary body; nothing to sweep')
     }
 
+    // A signer that hashes the body cannot read a stream, so the stream goes
+    // out on the scheme keyed pins, and is left out where the API declares none.
+    const pinned = keyed({})
+    const carriers = Object.keys(CARRIERS).filter((c) => 'stream' !== c || undefined !== pinned)
+    if (undefined === pinned) {
+      console.log('clean: content stream skipped: ' + UNKEYED)
+    }
+
     const sinks: Sink[] = []
     const sent: Record<string, any> = {}
     const errors: Record<string, any> = {}
     const explains: Record<string, any> = {}
 
-    for (const [carrier, make] of Object.entries(CARRIERS)) {
+    for (const carrier of carriers) {
       for (const scenario of SCENARIOS.slice(0, 4)) {
         for (const variant of [
           { name: 'throw', ctrl: () => ({}) },
@@ -782,9 +791,10 @@ describe('clean', () => {
             sent[key] = fetchdef.body
             return scenario.respond(url, fetchdef, ctx)
           } }
-          const sdk = makeSdk(seen, sinks)
+          const sdk = makeSdk(seen, sinks, undefined, undefined,
+            'stream' === carrier ? pinned.auth : undefined)
           const ctrl: any = variant.ctrl()
-          const err = await drive(sdk, target, ctrl, sinks, { $body: make() })
+          const err = await drive(sdk, target, ctrl, sinks, { $body: CARRIERS[carrier]() })
           if (null != err) errors[key] = err
           if (null != ctrl.explain) explains[key] = ctrl.explain
           sinks.push(...forms('sdk', sdk))
@@ -802,7 +812,7 @@ describe('clean', () => {
       leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
 
     // The request itself is untouched: what the transport was handed is the body.
-    for (const carrier of Object.keys(CARRIERS)) {
+    for (const carrier of carriers) {
       const body = sent[carrier + '/notfound/throw']
       ok(null != body, carrier + ': the transport was not handed a body')
       const text = 'string' === typeof body ? body : Buffer.from(
@@ -820,7 +830,9 @@ describe('clean', () => {
       deepStrictEqual(failed.spec.body, desc, carrier + ': the thrown spec')
       deepStrictEqual(explains[carrier + '/ok/explain']?.spec?.body, desc, carrier + ': the explain record')
     }
-    deepStrictEqual(errors['stream/notfound/throw']?.spec?.body, { binary$: 'stream', type: target.media })
+    if (carriers.includes('stream')) {
+      deepStrictEqual(errors['stream/notfound/throw']?.spec?.body, { binary$: 'stream', type: target.media })
+    }
   })
 
 
