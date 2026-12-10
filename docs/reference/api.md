@@ -637,12 +637,13 @@ The typed-model subsystem (full picture:
 
 ---
 
-## Options in a ts or js template
+## Options in a ts, js or py template
 
-The `ts` and `js` targets read their options through the table, so a
-template or component written for either target, a package's included,
-reads an option the same way. It then reads the option wherever a project
-sets it.
+The `ts`, `js` and `py` targets read their options through the table, so a
+template or component written for any of them, a package's included, reads
+an option the same way. It then reads the option wherever a project sets it.
+In `py` the names below are in snake case, the `Schema` module is
+`schema.py` and the helpers are in `utility/option.py`.
 
 ### `OPTION`
 
