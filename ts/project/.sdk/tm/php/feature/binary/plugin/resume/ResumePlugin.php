@@ -142,8 +142,10 @@ class ProjectNameBinaryResumePlugin
             $settled = true;
             $err = ProjectNameTransfer::bodyFailure($ctx, $failure, $offset, $total);
             $letGo($res);
-            $keep = true === ($transfer['keepPartial'] ?? null) && 0 < $offset && self::strong($etag) &&
-                null !== $total && $offset < $total && 'binary_digest_mismatch' !== $err->sdk_code;
+            // A partial is kept only while it holds exactly the bytes its token binds.
+            $keep = true === ($transfer['keepPartial'] ?? null) && 0 < $offset && $offset === ($out['size'])() &&
+                self::strong($etag) && null !== $total && $offset < $total &&
+                'binary_digest_mismatch' !== $err->sdk_code;
             if ($keep) {
                 ($out['keep'])();
                 $token = [
@@ -371,7 +373,14 @@ class ProjectNameBinaryResumePlugin
                         }
                         $res = $next;
                         $part = null;
-                        $whole($next, $ex);
+                        try {
+                            $whole($next, $ex);
+                        } catch (\Throwable $err) {
+                            // Raised as it is: the unsettled exit lets the answer and the
+                            // partial go, and a token naming the partial goes too.
+                            $feature->dropToken($entity, $transfer['slot'], $out['part']);
+                            throw $err;
+                        }
                         $expect = $ex;
                         $hash = $hasher($digest);
                         $transfer['total'] = $total;

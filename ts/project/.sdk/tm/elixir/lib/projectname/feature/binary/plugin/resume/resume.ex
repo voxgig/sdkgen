@@ -215,9 +215,10 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
     env.cancel.(s.res)
     slot = S.getprop(transfer, "slot")
 
+    # A partial is kept only while it holds exactly the bytes its token binds.
     keep =
-      S.getprop(transfer, "keepPartial") == true and s.offset > 0 and strong?(s.etag) and s.total != nil and
-        s.offset < s.total and err.code != "binary_digest_mismatch"
+      S.getprop(transfer, "keepPartial") == true and s.offset > 0 and s.offset == out.size.(s.st) and
+        strong?(s.etag) and s.total != nil and s.offset < s.total and err.code != "binary_digest_mismatch"
 
     if keep do
       out.keep.(s.st)
@@ -405,7 +406,19 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
             S.setprop(s.transfer, "range", asked)
           end
 
-        s = whole(%{s | part: nil, expect: ex}, next, ex)
+        s =
+          try do
+            whole(%{s | part: nil, expect: ex}, next, ex)
+          rescue
+            e ->
+              # Raised as it is, past fail(): the answer in hand and the partial
+              # are still let go.
+              s.env.cancel.(s.res)
+              s.out.abort.(s.st)
+              s.env.drop_token.(S.getprop(s.transfer, "slot"), s.out.part)
+              reraise e, __STACKTRACE__
+          end
+
         s = %{s | hash: hasher(s, s.digest)}
         S.setprop(s.transfer, "total", s.total)
         S.setprop(s.transfer, "count", 0)

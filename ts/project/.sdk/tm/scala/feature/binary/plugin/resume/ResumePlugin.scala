@@ -181,8 +181,9 @@ object ResumePlugin extends BinaryResumePlugin {
     private def fail(failure: Object): Nothing = {
       val err = Transfer.bodyFailure(ctx, failure match { case t: Throwable => t; case _ => null }, offset, total)
       release(res)
-      val keep = java.lang.Boolean.TRUE == transfer.get("keepPartial") && 0 < offset && strong(etag) &&
-        0 <= total && offset < total && "binary_digest_mismatch" != code(err)
+      // A partial is kept only while it holds exactly the bytes its token binds.
+      val keep = java.lang.Boolean.TRUE == transfer.get("keepPartial") && 0 < offset && offset == out.size &&
+        strong(etag) && 0 <= total && offset < total && "binary_digest_mismatch" != code(err)
       if (keep) {
         out.keep()
         val token = new LinkedHashMap[String, Object]()
@@ -400,7 +401,16 @@ object ResumePlugin extends BinaryResumePlugin {
               res = next
               partDigest = null
               partHash = null
-              whole(next, ex)
+              try whole(next, ex)
+              catch {
+                case err: RuntimeException =>
+                  // Raised as it is, past fail(): the answer in hand and the partial
+                  // are still let go.
+                  release(res)
+                  out.abort()
+                  env.dropToken(out.part)
+                  throw err
+              }
               expect = ex
               hash = hasher(digest)
               if (0 <= total) put("total", total)

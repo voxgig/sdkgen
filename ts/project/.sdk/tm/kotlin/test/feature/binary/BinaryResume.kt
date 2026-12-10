@@ -5,12 +5,15 @@ package KOTLINPACKAGE.sdktest
 // another version; and against the test feature's store and its simulated
 // body faults. Run by BinaryTest, which prints the block's counted line.
 
+import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -28,6 +31,7 @@ import org.opentest4j.TestAbortedException
 
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.struct.Struct
 
 private const val SIZE = 70000
@@ -984,6 +988,106 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       assertEquals(listOf("a.bin", "b.bin"), t.listing(dir))
     }
 
+    add("H44: a write that fails partway through a chunk keeps the partial its token resumes") {
+      val dir = t.tmpdir()
+      val file = dir.resolve("w.bin")
+      val s = arrayOfNulls<BinaryHardening.Scripted>(1)
+      val h = via({ _, _, _ -> quarters(read) }, mapOf(), read, s)
+      val err = faulted("pwrite", filling()).use {
+        t.refused { h.save(file, map("keepPartial", true)) }
+      }
+      assertEquals("binary_path_refused", err.code, err.message)
+      assertEquals(1, s[0]!!.calls(), "a failed write was asked for again")
+      val token = err.resume as Map<String, Any?>?
+      assertTrue(token != null && 0 < t.num(token["offset"]), "the error carries no token")
+      val offset = t.num(token!!["offset"])
+      val part = dir.resolve(token["part"].toString())
+      assertTrue(Files.exists(part), "the token's partial is gone")
+      val held = Files.size(part)
+      assertEquals(offset, held, "the partial holds $held bytes, its token $offset")
+      via({ _, _, _ -> rest(read, offset.toInt()) }, mapOf(), read).save(file, map("resume", token))
+      assertArrayEquals(FULL, Files.readAllBytes(file))
+      assertEquals(listOf<String>(), partials(dir))
+    }
+
+    add("H44: a partial that cannot be rolled back is not kept") {
+      val dir = t.tmpdir()
+      val file = dir.resolve("w.bin")
+      val h = via({ _, _, _ -> quarters(read) }, mapOf(), read)
+      val truncations = AtomicInteger()
+      val err = faulted("pwrite", filling()).use {
+        faulted("ftruncate", stuck(truncations)).use {
+          t.refused { h.save(file, map("keepPartial", true)) }
+        }
+      }
+      assertEquals("binary_path_refused", err.code, err.message)
+      val token = err.resume as Map<String, Any?>?
+      assertNull(token, "the error carries a token from " + token?.get("offset"))
+      assertNull(h.token(), "the client holds a token for the slot")
+      assertEquals(listOf<String>(), partials(dir), "a partial is left beside the destination")
+      assertFalse(Files.exists(file), "the destination was written")
+      assertTrue(0 < truncations.get(), "the partial was never cut back")
+    }
+
+    add("H44: a restart whose truncation fails lets its answer go") {
+      val dir = t.tmpdir()
+      val released = AtomicInteger()
+      val s = arrayOfNulls<BinaryHardening.Scripted>(1)
+      val h = via({ _, _, n ->
+        if (1 == n) cut(read, 5000)
+        else BinaryHardening.answer(200, harden.typed(read, "etag", "\"k2\"",
+          "content-length", RSIZE.toString()), held(released, pieces(FULL)))
+      }, mapOf(), read, s)
+      val err = faulted("ftruncate", stuck(AtomicInteger())).use {
+        t.refused { h.save(dir.resolve("g.bin"), map("keepPartial", true)) }
+      }
+      assertEquals("binary_path_refused", err.code, err.message)
+      assertEquals(2, s[0]!!.calls())
+      assertEquals(1, released.get(), "the restart's answer was let go " + released.get() + " time(s)")
+      assertEquals(listOf<String>(), partials(dir), "a partial is left beside the destination")
+      assertNull(h.token(), "the client holds a token for the slot")
+    }
+
     return out
+  }
+
+  // The fs plugin's write or truncate swapped for a fault until closed. The
+  // plugin is found through the feature, since this file compiles without it.
+  private fun faulted(seam: String, fault: Function<*>): Closeable {
+    val feature = t.client().binaryFeature as BinaryFeature
+    val plugins = BinaryFeature::class.java.getDeclaredField("plugins")
+      .also { it.isAccessible = true }.get(feature) as Map<String, Any?>
+    val fs = plugins.getValue("fs")!!
+    val field = fs.javaClass.getDeclaredField(seam).also { it.isAccessible = true }
+    val real = field.get(fs)
+    field.set(fs, fault)
+    return Closeable { field.set(fs, real) }
+  }
+
+  // A disk that fills: the first write passes, the second writes half of what
+  // it is given, and every one after fails.
+  private fun filling(): (FileChannel, ByteBuffer, Long) -> Int {
+    var calls = 0
+    return { channel, data, at ->
+      calls++
+      if (2 < calls) throw IOException("No space left on device")
+      val some = data.duplicate()
+      if (2 == calls) some.limit(some.position() + some.remaining() / 2)
+      val wrote = channel.write(some, at)
+      data.position(data.position() + wrote)
+      wrote
+    }
+  }
+
+  private fun stuck(calls: AtomicInteger): (FileChannel, Long) -> Unit = { _, _ ->
+    calls.incrementAndGet()
+    throw IOException("Input/output error")
+  }
+
+  // The whole file, with a strong validator, a quarter at a time.
+  private fun quarters(read: BinaryTest.Slot): MutableMap<String, Any?> {
+    val q = RSIZE / 4
+    return opening(read, AtomicInteger(), pieces(FULL.copyOfRange(0, q), FULL.copyOfRange(q, 2 * q),
+      FULL.copyOfRange(2 * q, 3 * q), FULL.copyOfRange(3 * q, RSIZE)))
   }
 }

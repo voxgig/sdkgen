@@ -114,8 +114,9 @@ module ProjectNameBinaryResume
       settled = true
       err = ProjectNameUtilities.body_failure(ctx, failure, offset, total)
       let_go.call(res)
-      keep = transfer["keepPartial"] == true && 0 < offset && strong?(etag) &&
-        !total.nil? && offset < total && err.code != "binary_digest_mismatch"
+      # A partial is kept only while it holds exactly the bytes its token binds.
+      keep = transfer["keepPartial"] == true && 0 < offset && offset == out["size"].call &&
+        strong?(etag) && !total.nil? && offset < total && err.code != "binary_digest_mismatch"
       if keep
         out["keep"].call
         token = {
@@ -310,7 +311,14 @@ module ProjectNameBinaryResume
           end
           res = nxt
           part = nil
-          whole.call(nxt, ex)
+          begin
+            whole.call(nxt, ex)
+          rescue StandardError
+            # Raised as it is: the unsettled exit lets the answer and the
+            # partial go, and a token naming the partial goes too.
+            feature._drop_token(entity, transfer["slot"], out["part"])
+            raise
+          end
           expect = ex
           hash = hasher.call(digest)
           transfer["total"] = total

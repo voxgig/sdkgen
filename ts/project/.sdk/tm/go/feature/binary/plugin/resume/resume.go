@@ -93,6 +93,7 @@ type Job interface {
 
 // The file a save writes into, as the fs plugin's sink answers it.
 type partial interface {
+	Size() int64
 	Write(chunk []byte) error
 	Truncate() error
 	Read() func() ([]byte, error)
@@ -277,8 +278,9 @@ func (plugin) Receive(given any) error {
 	fail := func(failure error) error {
 		err := job.BodyFailure(failure, offset, total, hasTotal)
 		cancel()
-		keep := job.KeepPartial() && 0 < offset && strong(etag) && hasTotal && offset < total &&
-			"binary_digest_mismatch" != job.Code(err)
+		// A partial is kept only while it holds exactly the bytes its token binds.
+		keep := job.KeepPartial() && 0 < offset && offset == out.Size() && strong(etag) && hasTotal &&
+			offset < total && "binary_digest_mismatch" != job.Code(err)
 		if keep {
 			out.Keep()
 			entity, match, slot := job.Call()
@@ -505,7 +507,12 @@ func (plugin) Receive(given any) error {
 				}
 				part, partHash = nil, nil
 				if err := restartWith(next, ex); nil != err {
-					return fail(err)
+					// Returned as it is, past fail(): the answer in hand and the
+					// partial are still let go.
+					cancel()
+					out.Abort()
+					job.Drop(out.Part())
+					return err
 				}
 				expect = ex
 				capOf, hasCap = whole(ex["cap"])

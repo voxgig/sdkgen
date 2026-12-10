@@ -355,10 +355,17 @@ sub _fs_sink {
     write => sub {
       my ($chunk) = @_;
       my $at = 0;
+      my $start = $position;
       while ($at < length $chunk) {
-        defined sysseek($fh, $position, 0) or die $writing->();
-        my $n = syswrite($fh, $chunk, length($chunk) - $at, $at);
-        die $writing->() unless defined $n;
+        my $n = defined sysseek($fh, $position, 0)
+          ? syswrite($fh, $chunk, length($chunk) - $at, $at) : undef;
+        unless (defined $n) {
+          my $err = $writing->();
+          # A chunk is kept whole or not at all; a partial that cannot be cut
+          # back keeps the position of what it holds.
+          $position = $start if $start < $position && truncate($fh, $start);
+          die $err;
+        }
         $at += $n;
         $position += $n;
       }

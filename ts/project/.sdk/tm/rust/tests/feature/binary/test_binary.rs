@@ -22,6 +22,7 @@ use RUSTCRATE::core::control::{BinaryCtrl, DigestInfo, Progress, ResumeToken};
 use RUSTCRATE::core::helpers::{get_str, getp, jo, setp};
 use RUSTCRATE::core::types::FetcherFn;
 use RUSTCRATE::feature::binary::plugin::plugins;
+use RUSTCRATE::feature::binary::{FileTruncate, FileWrite, FILE_TRUNCATE, FILE_WRITE};
 use RUSTCRATE::utility::binary::Sink;
 use RUSTCRATE::utility::clean::base64_encode;
 use RUSTCRATE::{make_config, OpWith, ProjectNameError, Value};
@@ -3083,6 +3084,14 @@ impl Kit {
         self.reply(200, over, Box::new(std::io::Cursor::new(rfull())))
     }
 
+    // The whole file, with a strong validator, a quarter at a time.
+    fn quarters(&self) -> Reply {
+        let over = vec![("etag", Some("\"k1\"".to_string())), ("content-length", Some(RSIZE.to_string()))];
+        let size = RSIZE / 4;
+        let body = Steps(Box::new(move |k| Ok(if k <= 4 { rfull()[(k - 1) * size..k * size].to_vec() } else { Vec::new() })), 0);
+        self.reply(200, over, Box::new(body))
+    }
+
     // A save broken at `at` bytes that kept its partial.
     fn kept(&self, rd: &Slot, at: usize) -> Result<Kept, String> {
         let dir = tmpdir();
@@ -3095,6 +3104,52 @@ impl Kit {
         let part = dir.join(&token.part);
         Ok(Kept { dir, file, err, token, part })
     }
+}
+
+// The fs plugin's file calls replaced for one case, the platform's put back
+// however it ends.
+struct Faulted(Option<Rc<FileWrite>>, Option<Rc<FileTruncate>>);
+
+impl Faulted {
+    fn new(write: Option<Rc<FileWrite>>, truncate: Option<Rc<FileTruncate>>) -> Faulted {
+        Faulted(write.map(|w| FILE_WRITE.with(|c| c.replace(w))), truncate.map(|t| FILE_TRUNCATE.with(|c| c.replace(t))))
+    }
+}
+
+impl Drop for Faulted {
+    fn drop(&mut self) {
+        if let Some(w) = self.0.take() {
+            FILE_WRITE.with(|c| *c.borrow_mut() = w);
+        }
+        if let Some(t) = self.1.take() {
+            FILE_TRUNCATE.with(|c| *c.borrow_mut() = t);
+        }
+    }
+}
+
+// A disk that fills: the first write passes, the second writes half of what
+// it is given, and every one after fails.
+fn filling() -> Rc<FileWrite> {
+    let calls = Rc::new(std::cell::Cell::new(0usize));
+    Rc::new(move |file: &mut dyn Write, buf: &[u8]| {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            1 => file.write(buf),
+            2 => file.write(&buf[..buf.len() / 2]),
+            _ => Err(std::io::ErrorKind::StorageFull.into()),
+        }
+    })
+}
+
+// A truncation that always fails, and how often it was asked.
+fn stuck() -> (Rc<FileTruncate>, Rc<std::cell::Cell<usize>>) {
+    let calls = Rc::new(std::cell::Cell::new(0usize));
+    let seen = calls.clone();
+    let call = move |_: &dyn Fn(u64) -> std::io::Result<()>, _: u64| -> std::io::Result<()> {
+        seen.set(seen.get() + 1);
+        Err(std::io::Error::other("i/o error"))
+    };
+    (Rc::new(call), calls)
 }
 
 fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
@@ -3368,6 +3423,73 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
         eq(std::fs::read(dir.join("a.bin")).unwrap_or_default() == rfull(), true, "the whole file")?;
         eq(h.token().map_err(|e| e.msg)?, None, "token after the resume")?;
         eq(listing(&dir), vec!["a.bin".to_string(), "b.bin".to_string()], "listing")
+    }));
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H44: a write that fails partway through a chunk keeps the partial its token resumes", Box::new(move || {
+        let dir = tmpdir();
+        let file = path_of(&dir, "w.bin");
+        let kit = k0.clone();
+        let (cl, calls) = streamed_via(Value::Noval, move |_, _, _| kit.quarters());
+        let disk = Faulted::new(Some(filling()), None);
+        let e = refused(handle(&cl, &rd).save(&file, keep(), BinaryCtrl::default()));
+        drop(disk);
+        let e = e?;
+        eq(e.code.as_str(), "binary_path_refused", &e.msg)?;
+        eq(calls.borrow().len(), 1, "requests")?;
+        let token = e.resume.clone().filter(|t| 0 < t.offset).ok_or("the error carries no token")?;
+        let held = std::fs::metadata(dir.join(&token.part)).map_err(|_| "the token's partial is gone")?.len();
+        check(held == token.offset, &format!("the partial holds {} bytes, its token {}", held, token.offset))?;
+        let (kit, at) = (k0.clone(), token.offset as usize);
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, _| kit.rest(at, vec![], None));
+        handle(&cl, &rd).save_resume(&file, &token, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        check(std::fs::read(&file).unwrap_or_default() == rfull(), "the file is not the source")?;
+        eq(partials(&dir), Vec::<String>::new(), "partials")
+    }));
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H44: a partial that cannot be rolled back is not kept", Box::new(move || {
+        let dir = tmpdir();
+        let file = path_of(&dir, "w.bin");
+        let kit = k0.clone();
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, _| kit.quarters());
+        let h = handle(&cl, &rd);
+        let (cutback, asked) = stuck();
+        let disk = Faulted::new(Some(filling()), Some(cutback));
+        let e = refused(h.save(&file, keep(), BinaryCtrl::default()));
+        drop(disk);
+        let e = e?;
+        eq(e.code.as_str(), "binary_path_refused", &e.msg)?;
+        let from = e.resume.as_ref().map(|t| t.offset);
+        check(from.is_none(), &format!("the error carries a token from {}", from.unwrap_or_default()))?;
+        check(h.token().map_err(|e| e.msg)?.is_none(), "the client holds a token for the slot")?;
+        check(partials(&dir).is_empty(), "a partial is left beside the destination")?;
+        check(!std::path::Path::new(&file).exists(), "the destination was written")?;
+        check(0 < asked.get(), "the partial was never cut back")
+    }));
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H44: a restart whose truncation fails lets its answer go", Box::new(move || {
+        let dir = tmpdir();
+        let released = Rc::new(std::cell::Cell::new(0usize));
+        let (kit, tally) = (k0.clone(), released.clone());
+        let (cl, calls) = streamed_via(Value::Noval, move |_, _, n| {
+            if 1 == n {
+                kit.cut(5000, vec![])
+            } else {
+                held(kit.whole("\"k2\""), &tally, None)
+            }
+        });
+        let h = handle(&cl, &rd);
+        let disk = Faulted::new(None, Some(stuck().0));
+        let e = refused(h.save(&path_of(&dir, "g.bin"), keep(), BinaryCtrl::default()));
+        drop(disk);
+        let e = e?;
+        eq(e.code.as_str(), "binary_path_refused", &e.msg)?;
+        eq(calls.borrow().len(), 2, "requests")?;
+        check(1 == released.get(), &format!("the restart's answer was let go {} time(s)", released.get()))?;
+        check(partials(&dir).is_empty(), "a partial is left beside the destination")?;
+        check(h.token().map_err(|e| e.msg)?.is_none(), "the client holds a token for the slot")
     }));
 
     // Every answer the loop leaves behind is let go once: a cut one before

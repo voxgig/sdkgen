@@ -328,14 +328,20 @@ extension BinaryPlugin {
       part: URL(fileURLWithPath: part).lastPathComponent,
       size: { position },
       write: { chunk in
+        let start = position
         var at = 0
         while at < chunk.count {
           let wrote = chunk.withUnsafeBytes { buf -> Int in
             guard let open = held.current, let base = buf.baseAddress else { return -1 }
-            return pwrite(open, base + at, buf.count - at, off_t(position))
+            return fileWrite(open, base + at, buf.count - at, off_t(position))
           }
           if wrote <= 0 {
             let number = errno
+            // A chunk is kept whole or not at all; a partial that cannot be
+            // cut back keeps the position of what it holds.
+            if start < position, let open = held.current, 0 == fileTruncate(open, off_t(start)) {
+              position = start
+            }
             throw failed(ctx, "binary_path_refused", "The download cannot be written",
               wrote == 0 ? EIO : held.current == nil ? EBADF : number)
           }
@@ -348,7 +354,7 @@ extension BinaryPlugin {
         guard let open = held.current else {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", EBADF)
         }
-        guard 0 == ftruncate(open, 0) else {
+        guard 0 == fileTruncate(open, 0) else {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
         }
         position = 0

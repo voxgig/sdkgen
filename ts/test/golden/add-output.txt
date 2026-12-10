@@ -186,8 +186,8 @@ tm/clojure/feature/binary/sdk/feature/binary.clj 17e44e344f88
 tm/clojure/feature/binary/sdk/feature/binary/BinaryFeature.clj 2b20939eb856
 tm/clojure/feature/binary/sdk/feature/binary/BinarySession.clj b3063ff01d3d
 tm/clojure/feature/binary/sdk/feature/binary/plugin/digest/digest.clj b7bab3dda954
-tm/clojure/feature/binary/sdk/feature/binary/plugin/fs/fs.clj e4a687e295f1
-tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 90da3ddd8932
+tm/clojure/feature/binary/sdk/feature/binary/plugin/fs/fs.clj 0e235c4b61b8
+tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 3db00dfb31b8
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
@@ -266,7 +266,7 @@ tm/clojure/test/sdk/test/codec_test.clj a148f3da284c
 tm/clojure/test/sdk/test/concurrency.clj 77f7b0103d04
 tm/clojure/test/sdk/test/construction.clj 2332a93f0140
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
-tm/clojure/test/sdk/test/feature/binary/binary_test.clj ca41d3940812
+tm/clojure/test/sdk/test/feature/binary/binary_test.clj 691fd5855952
 tm/clojure/test/sdk/test/feature/hmac.clj 8f40ef7a503b
 tm/clojure/test/sdk/test/feature/secrets.clj 1601a7ef858f
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
@@ -1399,7 +1399,7 @@ tm/ocaml/codec/form_codec.ml 2bee82b460e6
 tm/ocaml/codec/handle_codec.ml 66fcd79eb3ec
 tm/ocaml/codec/multipart_codec.ml bc633d8ece8b
 tm/ocaml/codec/raw_codec.ml 1dbbfb59348d
-tm/ocaml/sdk_binary.ml 187862689845
+tm/ocaml/sdk_binary.ml 245cf7f1875c
 tm/ocaml/sdk_clean.ml 524e3e610501
 tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
@@ -1793,7 +1793,7 @@ tm/py/pkg/utility/requests_fetch.py 5caf4b371998
 tm/py/pkg/utility/result_basic.py 42c7e9e19699
 tm/py/pkg/utility/result_body.py 2edc90fb1681
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py 7fa361caa9ef
+tm/py/pkg/utility/transfer.py aa245727f260
 tm/py/pkg/utility/transform_request.py a1ff116f0a2f
 tm/py/pkg/utility/transform_response.py 600747737e74
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8
@@ -2182,8 +2182,8 @@ tm/scala/feature/TimeoutFeature.scala ba42dc182256
 tm/scala/feature/ValidateFeature.scala 1b77f7c537de
 tm/scala/feature/binary/BinarySession.scala 0f8c719c9303
 tm/scala/feature/binary/plugin/digest/DigestPlugin.scala a146903cd58f
-tm/scala/feature/binary/plugin/fs/FsPlugin.scala 1215f7b6080b
-tm/scala/feature/binary/plugin/resume/ResumePlugin.scala 017d41d30b42
+tm/scala/feature/binary/plugin/fs/FsPlugin.scala 0f9e12f35375
+tm/scala/feature/binary/plugin/resume/ResumePlugin.scala a0a068b5dbdc
 tm/scala/feature/binary/plugin/session_rufh/RufhPlugin.scala fb045157d32a
 tm/scala/feature/binary/plugin/session_tus/TusPlugin.scala 031b053409df
 tm/scala/feature/binary/plugin/stream/StreamPlugin.scala 5fddefeaf804
@@ -2232,7 +2232,7 @@ tm/scala/sdktest/SdkTestMain.scala a5a2f8d9d200
 tm/scala/sdktest/SdkTestSupport.scala f13fcbe68b03
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
-tm/scala/sdktest/feature/binary/BinaryTest.scala 4f1a40480ff7
+tm/scala/sdktest/feature/binary/BinaryTest.scala 547080079abe
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala e1744f892a99
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala e954f57a6935
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
@@ -2604,10 +2604,10 @@ tm/zig/core/types.zig 1fcfc70b4645
 tm/zig/core/utility.zig c33392732004
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
-tm/zig/feature/binary.zig fa6741bd61a6
+tm/zig/feature/binary.zig 3b5f283a44db
 tm/zig/feature/binary/plugin/digest/digest.zig 1b86335f1580
-tm/zig/feature/binary/plugin/fs/fs.zig 5a8ba4299831
-tm/zig/feature/binary/plugin/resume/resume.zig 2320ce06222f
+tm/zig/feature/binary/plugin/fs/fs.zig aebd3af353a2
+tm/zig/feature/binary/plugin/resume/resume.zig 2f627c1d98fc
 tm/zig/feature/binary/plugin/session-rufh/rufh.zig 8e46086ed7e3
 tm/zig/feature/binary/plugin/session-tus/tus.zig 27896c476dc4
 tm/zig/feature/binary/plugin/stream/stream.zig 299763b8f9fb
@@ -2692,7 +2692,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig d6e7c118f8c3
-tm/zig/test/feature/binary/test_binary.zig 7117d6e6d3aa
+tm/zig/test/feature/binary/test_binary.zig 11681eddbaa2
 tm/zig/test/feature/hmac/hmac_test.zig 87011664aff1
 tm/zig/test/feature/secrets/secrets_test.zig c7fbfa3b9c48
 tm/zig/test/feature_test.zig 8270c09948fa

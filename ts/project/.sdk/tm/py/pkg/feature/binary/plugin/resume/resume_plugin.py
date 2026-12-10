@@ -132,7 +132,9 @@ class _Receive:
         ctx, transfer, out = self.ctx, self.transfer, self.out
         err = body_failure(ctx, failure, self.offset, self.total)
         self.let_go(self.res)
-        keep = True is transfer.get("keepPartial") and 0 < self.offset and _strong(self.etag) and \
+        # A partial is kept only while it holds exactly the bytes its token binds.
+        keep = True is transfer.get("keepPartial") and 0 < self.offset and \
+            self.offset == out.size() and _strong(self.etag) and \
             self.total is not None and self.offset < self.total and \
             "binary_digest_mismatch" != getattr(err, "code", None)
         if keep:
@@ -292,8 +294,13 @@ class _Receive:
 
         self.hash = self._hasher(self.digest)
         if self.hash is not None and 0 < self.offset:
-            for chunk in out.read():
-                self.hash.update(chunk)
+            try:
+                for chunk in out.read():
+                    self.hash.update(chunk)
+            except BaseException:
+                # Raised as it is, past fail(): the answer in hand is still let go.
+                self.let_go(self.res)
+                raise
         transfer["total"] = self.total
         transfer["count"] = self.offset
 
@@ -348,7 +355,15 @@ class _Receive:
                         transfer["range"] = asked
                     self.res = nxt
                     self.part = None
-                    self.whole(nxt, ex)
+                    try:
+                        self.whole(nxt, ex)
+                    except BaseException:
+                        # Raised as it is, past fail(): the answer in hand and
+                        # the partial are still let go.
+                        self.let_go(self.res)
+                        out.abort()
+                        self.feature._drop_token(ctx.entity, transfer["slot"], out.part)
+                        raise
                     self.expect = ex
                     self.hash = self._hasher(self.digest)
                     transfer["total"] = self.total

@@ -16,9 +16,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -40,6 +45,7 @@ import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -1132,6 +1138,122 @@ final class BinaryResume {
           assertNull(h.token());
           assertEquals(List.of("a.bin", "b.bin"), BinaryTest.listing(dir));
         });
+
+    add.apply("H44: a write that fails partway through a chunk keeps the partial its token "
+        + "resumes", () -> {
+          Path dir = BinaryTest.tmpdir();
+          Path file = dir.resolve("w.bin");
+          BinaryHardening.Scripted[] s = {null};
+          BinaryTest.H h = via((u, d, n) -> quarters(read), Map.of(), read, s);
+          SdkError err;
+          try (AutoCloseable disk = faulted("pwrite", filling())) {
+            err = BinaryTest.refused(() -> h.save(file, BinaryTest.ctrl("keepPartial", true),
+                null));
+          }
+          assertEquals("binary_path_refused", err.code, err.getMessage());
+          assertEquals(1, s[0].calls(), "a failed write was asked for again");
+          Map<String, Object> token = (Map<String, Object>) err.resume;
+          assertTrue(token != null && 0 < BinaryTest.num(token.get("offset")),
+              "the error carries no token");
+          long offset = BinaryTest.num(token.get("offset"));
+          Path part = dir.resolve(String.valueOf(token.get("part")));
+          assertTrue(Files.exists(part), "the token's partial is gone");
+          long held = Files.size(part);
+          assertEquals(offset, held, "the partial holds " + held + " bytes, its token " + offset);
+          via((u, d, n) -> rest(read, (int) offset), Map.of(), read, null).save(file,
+              BinaryTest.ctrl("resume", token), null);
+          assertArrayEquals(FULL, Files.readAllBytes(file));
+          assertEquals(List.of(), partials(dir));
+        });
+
+    add.apply("H44: a partial that cannot be rolled back is not kept", () -> {
+      Path dir = BinaryTest.tmpdir();
+      Path file = dir.resolve("w.bin");
+      BinaryTest.H h = via((u, d, n) -> quarters(read), Map.of(), read, null);
+      AtomicInteger truncations = new AtomicInteger();
+      SdkError err;
+      try (AutoCloseable disk = faulted("pwrite", filling());
+          AutoCloseable cutback = faulted("ftruncate", stuck(truncations))) {
+        err = BinaryTest.refused(() -> h.save(file, BinaryTest.ctrl("keepPartial", true), null));
+      }
+      assertEquals("binary_path_refused", err.code, err.getMessage());
+      Map<String, Object> token = (Map<String, Object>) err.resume;
+      assertNull(token, "the error carries a token from "
+          + (token == null ? null : token.get("offset")));
+      assertNull(h.token(), "the client holds a token for the slot");
+      assertEquals(List.of(), partials(dir), "a partial is left beside the destination");
+      assertFalse(Files.exists(file), "the destination was written");
+      assertTrue(0 < truncations.get(), "the partial was never cut back");
+    });
+
+    add.apply("H44: a restart whose truncation fails lets its answer go", () -> {
+      Path dir = BinaryTest.tmpdir();
+      AtomicInteger released = new AtomicInteger();
+      BinaryHardening.Scripted[] s = {null};
+      BinaryTest.H h = via((u, d, n) -> 1 == n ? cut(read, 5000)
+          : BinaryHardening.answer(200, BinaryHardening.typed(read, "etag", "\"k2\"",
+              "content-length", String.valueOf(RSIZE)), held(released, pieces(FULL))),
+          Map.of(), read, s);
+      SdkError err;
+      try (AutoCloseable cutback = faulted("ftruncate", stuck(new AtomicInteger()))) {
+        err = BinaryTest.refused(() -> h.save(dir.resolve("g.bin"),
+            BinaryTest.ctrl("keepPartial", true), null));
+      }
+      assertEquals("binary_path_refused", err.code, err.getMessage());
+      assertEquals(2, s[0].calls());
+      assertEquals(1, released.get(), "the restart's answer was let go " + released.get()
+          + " time(s)");
+      assertEquals(List.of(), partials(dir), "a partial is left beside the destination");
+      assertNull(h.token(), "the client holds a token for the slot");
+    });
+  }
+
+  // The fs plugin's write or truncate swapped for a fault until closed. The
+  // plugin is found through the feature, since this file compiles without it.
+  private static AutoCloseable faulted(String seam, InvocationHandler fault) throws Exception {
+    Class<?> fs = ((BinaryFeature) BinaryTest.client(Map.of(), Map.of()).binaryFeature())
+        .plugin("fs").getClass();
+    Field field = fs.getDeclaredField(seam);
+    field.setAccessible(true);
+    Object real = field.get(null);
+    field.set(null, Proxy.newProxyInstance(fs.getClassLoader(), new Class<?>[] {field.getType()},
+        fault));
+    return () -> field.set(null, real);
+  }
+
+  // A disk that fills: the first write passes, the second writes half of what
+  // it is given, and every one after fails.
+  private static InvocationHandler filling() {
+    AtomicInteger calls = new AtomicInteger();
+    return (proxy, method, args) -> {
+      ByteBuffer data = (ByteBuffer) args[1];
+      int n = calls.incrementAndGet();
+      if (2 < n) {
+        throw new IOException("No space left on device");
+      }
+      ByteBuffer some = data.duplicate();
+      if (2 == n) {
+        some.limit(some.position() + some.remaining() / 2);
+      }
+      int wrote = ((FileChannel) args[0]).write(some, (Long) args[2]);
+      data.position(data.position() + wrote);
+      return wrote;
+    };
+  }
+
+  private static InvocationHandler stuck(AtomicInteger calls) {
+    return (proxy, method, args) -> {
+      calls.incrementAndGet();
+      throw new IOException("Input/output error");
+    };
+  }
+
+  // The whole file, with a strong validator, a quarter at a time.
+  private static Map<String, Object> quarters(BinaryTest.Slot read) {
+    int q = RSIZE / 4;
+    return opening(read, new AtomicInteger(), pieces(Arrays.copyOfRange(FULL, 0, q),
+        Arrays.copyOfRange(FULL, q, 2 * q), Arrays.copyOfRange(FULL, 2 * q, 3 * q),
+        Arrays.copyOfRange(FULL, 3 * q, RSIZE)));
   }
 
   private static String code(Object err) {

@@ -2255,6 +2255,85 @@ let resume_hardening_cases (r : slot) =
         check "cleared" (h.bh_token () = None);
         check "listing" (listing dir = ["a.bin"; "b.bin"]));
 
+    (* The fs plugin's file calls faulted for one save through its seam, the
+       platform's put back however it ends. *)
+    let faulted ?write ?truncate f =
+      Sdk_binary.file_write := write;
+      Sdk_binary.file_truncate := truncate;
+      Fun.protect ~finally:(fun () -> Sdk_binary.file_write := None; Sdk_binary.file_truncate := None) f in
+    (* A disk that fills: the first write passes, the second writes half of
+       what it is given, and every one after fails. *)
+    let filling () =
+      let writes = ref 0 in
+      fun platform s at len ->
+        incr writes;
+        if 2 < !writes then raise (Unix.Unix_error (Unix.ENOSPC, "write", ""));
+        platform s at (if 2 = !writes then len / 2 else len) in
+    let stuck asked = fun _ _ -> incr asked; raise (Unix.Unix_error (Unix.EIO, "ftruncate", "")) in
+    (* The whole file, with a strong validator, a quarter at a time. *)
+    let quarters () =
+      reply ~headers:(typed [("etag", "\"k1\""); ("content-length", string_of_int rsize)]) ""
+        (List.init 4 (fun i -> String.sub full (i * (rsize / 4)) (rsize / 4))) in
+    let keep = jo [("keepPartial", Bool true)] in
+
+    add "H44: a write that fails partway through a chunk keeps the partial its token resumes" (fun () ->
+        let dir = tmpdir () in
+        let file = Filename.concat dir "w.bin" in
+        scripted_by (fun _ _ _ -> quarters ());
+        let (_, h) = handle (sclient ()) r in
+        let e = faulted ~write:(filling ()) (fun () -> refused (fun () -> h.bh_save ~opts:keep file)) in
+        check_eq "code" e.err_code "binary_path_refused";
+        check "requests" (!calls = 1);
+        let token = match e.err_resume with
+          | Some t when 0 < t.tk_offset -> t
+          | _ -> raise (Check "the error carries no token") in
+        let held = match Unix.stat (Filename.concat dir token.tk_part) with
+          | st -> st.Unix.st_size
+          | exception _ -> raise (Check "the token's partial is gone") in
+        check (Printf.sprintf "the partial holds %d bytes, its token %d" held token.tk_offset)
+          (held = token.tk_offset);
+        scripted_by (fun _ _ _ -> rest token.tk_offset);
+        let (_, go) = resume_with file token in
+        ignore (go ());
+        check "the file is not the source" (read_file file = full);
+        check "a partial is left beside the destination" (partials dir = []));
+
+    add "H44: a partial that cannot be rolled back is not kept" (fun () ->
+        let dir = tmpdir () in
+        let file = Filename.concat dir "w.bin" in
+        scripted_by (fun _ _ _ -> quarters ());
+        let (_, h) = handle (sclient ()) r in
+        let asked = ref 0 in
+        let e = faulted ~write:(filling ()) ~truncate:(stuck asked) (fun () ->
+            refused (fun () -> h.bh_save ~opts:keep file)) in
+        check_eq "code" e.err_code "binary_path_refused";
+        (match e.err_resume with
+         | Some t -> raise (Check ("the error carries a token from " ^ string_of_int t.tk_offset))
+         | None -> ());
+        check "the client holds a token for the slot" (h.bh_token () = None);
+        check "a partial is left beside the destination" (partials dir = []);
+        check "the destination was written" (not (Sys.file_exists file));
+        check "the partial was never cut back" (0 < !asked));
+
+    add "H44: a restart whose truncation fails lets its answer go" (fun () ->
+        let dir = tmpdir () in
+        let released = ref 0 in
+        scripted_by (fun n _ _ ->
+            if n = 1 then cut 5000
+            else begin
+              let res = whole [("etag", "\"k2\""); ("content-length", string_of_int rsize)] in
+              setp res "cancel" (Func (fun _ _ _ _ -> incr released; Noval));
+              res
+            end);
+        let (_, h) = handle (sclient ()) r in
+        let e = faulted ~truncate:(stuck (ref 0)) (fun () ->
+            refused (fun () -> h.bh_save ~opts:keep (Filename.concat dir "g.bin"))) in
+        check_eq "code" e.err_code "binary_path_refused";
+        check "requests" (!calls = 2);
+        check (Printf.sprintf "the restart's answer was let go %d time(s)" !released) (1 = !released);
+        check "a partial is left beside the destination" (partials dir = []);
+        check "the client holds a token for the slot" (h.bh_token () = None));
+
     (* Every answer the loop leaves behind is let go once: a cut one before
        the rest is asked for, a refused continuation as it fails, an aborted
        one where the signal stopped it. *)

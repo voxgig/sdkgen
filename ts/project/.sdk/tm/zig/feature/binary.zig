@@ -72,6 +72,11 @@ pub const KeptOps = struct {
     sha256: *const fn (ptr: *anyopaque) []const u8,
 };
 
+// The calls the fs plugin's sink writes and cuts its partial through: the
+// platform's own where null, replaced only by this SDK's suite.
+pub var file_write: ?*const fn (file: std.Io.File, bytes: []const u8, at: u64) anyerror!usize = null;
+pub var file_truncate: ?*const fn (file: std.Io.File, len: u64) anyerror!void = null;
+
 // A kept partial, opened and checked before any request; the sink made from
 // it takes its handle, and `close` lets go of one no sink took.
 pub const KeptPart = struct {

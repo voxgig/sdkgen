@@ -281,6 +281,12 @@
           (try (close) (catch Throwable _ nil))
           (throw e))))))
 
+;; The calls a partial is written and cut back through, replaced only by this
+;; SDK's own tests.
+(defn- write-at [^java.nio.channels.FileChannel ch ^java.nio.ByteBuffer buf at] (.write ch buf (long at)))
+
+(defn- truncate-to [^java.nio.channels.FileChannel ch at] (.truncate ch (long at)))
+
 ;; A temporary file beside the destination, created afresh and owner-only,
 ;; or a kept partial already opened; written at its own positions, moved into
 ;; place whole, removed, or kept for a later resume. A running SHA-256 of what
@@ -322,13 +328,21 @@
       :size (fn [] @position)
       :write (fn [ch ^bytes chunk]
                (guard ctx "binary_path_refused" "The download cannot be written"
-                      (let [buf (java.nio.ByteBuffer/wrap chunk)]
-                        (while (.hasRemaining buf)
-                          (swap! position + (.write ^java.nio.channels.FileChannel ch buf (long @position))))))
+                      (let [buf (java.nio.ByteBuffer/wrap chunk)
+                            start @position]
+                        (try
+                          (while (.hasRemaining buf)
+                            (swap! position + (write-at ch buf @position)))
+                          (catch Throwable e
+                            ;; A chunk is kept whole or not at all; a partial that cannot
+                            ;; be cut back keeps the position of what it holds.
+                            (when (< start @position)
+                              (try (truncate-to ch start) (reset! position start) (catch Throwable _ nil)))
+                            (throw e)))))
                (.update ^java.security.MessageDigest @hash chunk)
                ch)
       :truncate (fn [ch]
-                  (guard ctx "binary_path_refused" "The download cannot be written" (.truncate ^java.nio.channels.FileChannel ch 0))
+                  (guard ctx "binary_path_refused" "The download cannot be written" (truncate-to ch 0))
                   (reset! position 0)
                   (reset! hash (java.security.MessageDigest/getInstance "SHA-256"))
                   ch)

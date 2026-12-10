@@ -178,8 +178,9 @@ class ResumePlugin : BinaryFeature.Resumes {
       val err = Transfer.bodyFailure(ctx, failure as? Throwable ?: IOException("failed"), offset,
         total)
       release(res)
-      val keep = true == transfer["keepPartial"] && 0 < offset && strong(etag) && total != null &&
-        offset < total!! && "binary_digest_mismatch" != code(err)
+      // A partial is kept only while it holds exactly the bytes its token binds.
+      val keep = true == transfer["keepPartial"] && 0 < offset && offset == out.size() &&
+        strong(etag) && total != null && offset < total!! && "binary_digest_mismatch" != code(err)
       if (keep) {
         out.keep()
         val token = linkedMapOf<String, Any?>("binary$" to "resume", "entity" to env.entity,
@@ -410,7 +411,16 @@ class ResumePlugin : BinaryFeature.Resumes {
             res = next
             partDigest = null
             partHash = null
-            whole(next, ex)
+            try {
+              whole(next, ex)
+            } catch (e: RuntimeException) {
+              // Raised as it is, past fail(): the answer in hand and the partial
+              // are still let go.
+              release(res)
+              out.abort()
+              env.dropToken(out.part)
+              throw e
+            }
             expect = ex
             hash = hasher(digest)
             transfer["total"] = total

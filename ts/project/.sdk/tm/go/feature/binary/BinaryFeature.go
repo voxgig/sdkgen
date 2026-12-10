@@ -66,6 +66,7 @@ type sink interface {
 // A file sink that can be kept, and so resumed.
 type partialSink interface {
 	sink
+	Size() int64
 	Truncate() error
 	Read() func() ([]byte, error)
 	Sha256() string
@@ -1231,6 +1232,7 @@ func (s *fsSink) partial() partialSink {
 	return s.inner.(partialSink)
 }
 
+func (s *fsSink) Size() int64     { return s.partial().Size() }
 func (s *fsSink) Truncate() error { return core.BinaryError(s.ctx, s.partial().Truncate()) }
 func (s *fsSink) Sha256() string  { return s.partial().Sha256() }
 func (s *fsSink) Part() string    { return s.partial().Part() }

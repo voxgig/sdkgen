@@ -3148,6 +3148,61 @@ final class BinaryTest: XCTestCase {
     return vm(("resume", .map(token)))
   }
 
+  // The whole file, with a strong validator, a quarter at a time.
+  static func quarters(_ read: Slot) -> Value {
+    let size = rsize / 4
+    var at = 0
+    let reader: () throws -> Data? = {
+      if rsize <= at {
+        return nil
+      }
+      at += size
+      return full.subdata(in: (at - size)..<at)
+    }
+    return reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))), nil, reader)
+  }
+
+  // A disk that fills: the first write passes, the second writes half of what
+  // it is given, and every one after finds no space.
+  static func filling() -> (Int32, UnsafeRawPointer?, Int, off_t) -> Int {
+    let calls = Tally()
+    return { fd, buf, count, at in
+      switch calls.add() {
+      case 1:
+        return pwrite(fd, buf, count, at)
+      case 2:
+        return pwrite(fd, buf, count / 2, at)
+      default:
+        errno = ENOSPC
+        return -1
+      }
+    }
+  }
+
+  // A truncation that always fails, each call counted.
+  static func stuck(_ asked: Tally) -> (Int32, off_t) -> Int32 {
+    return { _, _ in
+      asked.add()
+      errno = EIO
+      return -1
+    }
+  }
+
+  // The fs plugin's file calls replaced while `run` runs, the platform's put
+  // back however it ends.
+  static func faulted<T>(write: ((Int32, UnsafeRawPointer?, Int, off_t) -> Int)? = nil,
+    truncate: ((Int32, off_t) -> Int32)? = nil, _ run: () throws -> T) rethrows -> T
+  {
+    let platform = (write: BinaryPlugin.fileWrite, truncate: BinaryPlugin.fileTruncate)
+    defer {
+      BinaryPlugin.fileWrite = platform.write
+      BinaryPlugin.fileTruncate = platform.truncate
+    }
+    BinaryPlugin.fileWrite = write ?? platform.write
+    BinaryPlugin.fileTruncate = truncate ?? platform.truncate
+    return try run()
+  }
+
   static func resumeHardening() -> [Case] {
     guard let read = slots().read.first, has("fs"), has("resume") else {
       return []
@@ -3417,6 +3472,67 @@ final class BinaryTest: XCTestCase {
       try check(BinaryTest.read(dir + "/a.bin") == full, "the file is not whole")
       try check(try h.token() == nil, "the token outlived its partial")
       try check(entries(dir) == ["a.bin", "b.bin"], entries(dir).joined(separator: ","))
+    }
+
+    add("H44: a write that fails partway through a chunk keeps the partial its token resumes") { _ in
+      let dir = tmpdir()
+      let file = dir + "/w.bin"
+      let s = Scripted { _, _, _ in quarters(read) }
+      let h = try handleOf(via(s), read).h
+      let err = faulted(write: filling()) {
+        refused { _ = try h.save(file, vm(("keepPartial", .bool(true))), nil) }
+      }
+      try check(code(err) == "binary_path_refused", seenIn(err))
+      try check(s.calls == 1, "calls \(s.calls)")
+      guard let token = err?.resume, let offset = token.entries["offset"]?.asInt, 0 < offset else {
+        throw Failed(description: "the error carries no token")
+      }
+      guard let held = BinaryTest.read(dir + "/" + (token.entries["part"]?.asString ?? "")) else {
+        throw Failed(description: "the token's partial is gone")
+      }
+      try check(Int64(held.count) == offset, "the partial holds \(held.count) bytes, its token \(offset)")
+      let t = Scripted { _, _, _ in rest(read, Int(offset)) }
+      _ = try handleOf(via(t), read).h.save(file, resumed(token), nil)
+      try check(BinaryTest.read(file) == full, "the file is not the source")
+      try check(partials(dir).isEmpty, partials(dir).joined(separator: ","))
+    }
+
+    add("H44: a partial that cannot be rolled back is not kept") { _ in
+      let dir = tmpdir()
+      let file = dir + "/w.bin"
+      let h = try handleOf(via(Scripted { _, _, _ in quarters(read) }), read).h
+      let asked = Tally()
+      let err = faulted(write: filling(), truncate: stuck(asked)) {
+        refused { _ = try h.save(file, vm(("keepPartial", .bool(true))), nil) }
+      }
+      try check(code(err) == "binary_path_refused", seenIn(err))
+      let from = err?.resume?.entries["offset"]?.asInt
+      try check(err?.resume == nil, "the error carries a token from \(from.map { String($0) } ?? "nowhere")")
+      try check(try h.token() == nil, "the client holds a token for the slot")
+      try check(partials(dir).isEmpty, "a partial is left beside the destination")
+      try check(!exists(file), "the destination was written")
+      try check(0 < asked.value, "the partial was never cut back")
+    }
+
+    add("H44: a restart whose truncation fails lets its answer go") { _ in
+      let dir = tmpdir()
+      let released = Tally()
+      let s = Scripted { _, _, n in
+        if 1 == n {
+          return cutAt(read, 5000)
+        }
+        return reply(200, typed(read, ("etag", "\"k2\""), ("content-length", String(rsize))), full, nil,
+          { released.add() })
+      }
+      let h = try handleOf(via(s), read).h
+      let err = faulted(truncate: stuck(Tally())) {
+        refused { _ = try h.save(dir + "/g.bin", vm(("keepPartial", .bool(true))), nil) }
+      }
+      try check(code(err) == "binary_path_refused", seenIn(err))
+      try check(s.calls == 2, "calls \(s.calls)")
+      try check(released.value == 1, "the restart's answer was let go \(released.value) time(s)")
+      try check(partials(dir).isEmpty, "a partial is left beside the destination")
+      try check(try h.token() == nil, "the client holds a token for the slot")
     }
     return out
   }

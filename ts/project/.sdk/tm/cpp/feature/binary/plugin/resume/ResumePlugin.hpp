@@ -113,8 +113,9 @@ struct Run {
   [[noreturn]] void fail(const SdkErrorPtr& failure) {
     SdkErrorPtr err = util::bodyFailure(ctx, failure, offset, total);
     res->cancelBody();
-    bool keep = t.keepPartial && 0 < offset && strong(etag) && 0 <= total && offset < total &&
-      "binary_digest_mismatch" != err->code;
+    // A partial is kept only while it holds exactly the bytes its token binds.
+    bool keep = t.keepPartial && 0 < offset && offset == out.size() && strong(etag) && 0 <= total &&
+      offset < total && "binary_digest_mismatch" != err->code;
     if (keep) {
       out.keep();
       BinaryResumeToken token;
@@ -166,7 +167,7 @@ struct Run {
 
   // A whole answer (a 200) replaces whatever the partial held.
   void whole(const ResponsePtr& answer, const BinaryExpect& ex) {
-    guarded([&]() { out.truncate(); });
+    out.truncate();
     offset = 0;
     total = ex.length;
     digest = ex.digest;
@@ -299,7 +300,17 @@ struct Run {
         guarded([&]() { ex = env.expect(ctx, next); });
         partDigest.reset();
         partHash.reset();
-        whole(next, ex);
+        try {
+          whole(next, ex);
+        } catch (const SdkErrorPtr&) {
+          // Raised as it is, past fail(): the answer in hand and the partial
+          // are still let go.
+          res->cancelBody();
+          std::string part = out.part();
+          out.abort();
+          env.dropToken(part);
+          throw;
+        }
         hash = hasher(digest);
         t.total = total;
         t.count = 0;
@@ -359,7 +370,7 @@ inline void receive(const BinaryResumeEnv& env, const CtxPtr& ctx, const Respons
         ? ctx->makeError("binary_changed", "The file changed since the partial was kept.")
         : invalid(ctx, "the server answered the whole file where the rest was asked for"));
     } else {
-      r.whole(response, expect);
+      r.guarded([&]() { r.whole(response, expect); });
       t.restarted = true;
     }
   }

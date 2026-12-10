@@ -2391,6 +2391,9 @@ test "binary: hardening" {
                 add(&all, "H25: a kept partial that is a link, has another name, or other content is refused", hH25);
                 add(&all, "H25: a partial swapped for a link while it is written is never moved into place", hH25Swap);
                 add(&all, "H26: a failed save's token is on its error, and a later save of the slot keeps it", hH26);
+                add(&all, "H44: a write that fails partway through a chunk keeps the partial its token resumes", hH44Rolled);
+                add(&all, "H44: a partial that cannot be rolled back is not kept", hH44NotKept);
+                add(&all, "H44: a restart whose truncation fails lets its answer go", hH44Restart);
                 add(&all, "every answer the loop leaves is let go once, a broken one before the rest is asked for", hLetGo);
             }
         }
@@ -3504,6 +3507,108 @@ fn hH26() !void {
     try eqNum(names.len, 2, "files");
     try eqStr(names[0], "a.bin", "files");
     try eqStr(names[1], "b.bin", "files");
+}
+
+// H44: the fs plugin's file calls are faulted through its seam.
+var filled: usize = 0;
+var cutbacks: usize = 0;
+
+// A disk that fills: the first write passes, the second writes half of what
+// it is given, and every one after fails.
+fn filling(handle: std.Io.File, bytes: []const u8, at: u64) anyerror!usize {
+    filled += 1;
+    if (2 < filled) return error.NoSpaceLeft;
+    return handle.writePositional(h.IO(), &.{if (2 == filled) bytes[0 .. bytes.len / 2] else bytes}, at);
+}
+
+fn stuck(_: std.Io.File, _: u64) anyerror!void {
+    cutbacks += 1;
+    return error.InputOutput;
+}
+
+fn partCount(dir: []const u8) usize {
+    var n: usize = 0;
+    for (listing(dir)) |name| {
+        if (std.mem.endsWith(u8, name, ".part")) n += 1;
+    }
+    return n;
+}
+
+// The whole file, with a strong validator, a quarter at a time.
+fn quarters(_: usize, _: Value) Value {
+    const out = answer(200, "OK", overridden(&.{ .{ "etag", "\"k1\"" }, .{ "content-length", fmt("{d}", .{KSIZE}) } }, &.{}));
+    return letAnswer(out, kfull(), null, 0);
+}
+
+fn hH44Rolled() !void {
+    const dir = tmpdir();
+    const file_ = join(dir, "w.bin");
+    let_given.clearRetainingCapacity();
+    const s = kscript(quarters);
+    const e = try readEnt(s.fetch(), h.vnull());
+    filled = 0;
+    bf.file_write = filling;
+    const r = e.xsave.?(e.ptr, hr.?.slot, file_, keepPartial(), .{});
+    bf.file_write = null;
+    const x = try errOf(r);
+    try eqStr(x.code, "binary_path_refused", x.msg);
+    try eqNum(s.calls(), 1, "requests");
+    const token = x.@"resume" orelse return fail("the error carries no token", .{});
+    try check(0 < token.offset, "the error carries no token");
+    const st = Dir.cwd().statFile(h.IO(), join(dir, token.part), .{ .follow_symlinks = false }) catch
+        return fail("the token's partial is gone", .{});
+    if (st.size != token.offset) return fail("the partial holds {d} bytes, its token {d}", .{ st.size, token.offset });
+    kfirst = @intCast(token.offset);
+    kover = &.{};
+    kbody = null;
+    const again = try readEnt(kscript(restOver).fetch(), h.vnull());
+    _ = try okOf(again.xsaveResume.?(again.ptr, hr.?.slot, file_, &token, h.vnull(), .{}));
+    try check(eql(readFile(file_), kfull()), "the file is not the source");
+    try check(0 == partCount(dir), "a partial is left beside the destination");
+}
+
+fn hH44NotKept() !void {
+    const dir = tmpdir();
+    const file_ = join(dir, "w.bin");
+    let_given.clearRetainingCapacity();
+    const e = try readEnt(kscript(quarters).fetch(), h.vnull());
+    filled = 0;
+    cutbacks = 0;
+    bf.file_write = filling;
+    bf.file_truncate = stuck;
+    const r = e.xsave.?(e.ptr, hr.?.slot, file_, keepPartial(), .{});
+    bf.file_write = null;
+    bf.file_truncate = null;
+    const x = try errOf(r);
+    try eqStr(x.code, "binary_path_refused", x.msg);
+    if (x.@"resume") |t| return fail("the error carries a token from {d}", .{t.offset});
+    try check((try tokenOf(e)) == null, "the client holds a token for the slot");
+    try check(0 == partCount(dir), "a partial is left beside the destination");
+    try check(!exists(file_), "the destination was written");
+    try check(0 < cutbacks, "the partial was never cut back");
+}
+
+fn h44Restart(n: usize, _: Value) Value {
+    if (1 == n) return kcut(5000, &.{});
+    const out = answer(200, "OK", overridden(&.{ .{ "etag", "\"k2\"" }, .{ "content-length", fmt("{d}", .{KSIZE}) } }, &.{}));
+    return letAnswer(out, kfull(), null, 0);
+}
+
+fn hH44Restart() !void {
+    const dir = tmpdir();
+    let_given.clearRetainingCapacity();
+    const s = kscript(h44Restart);
+    const e = try readEnt(s.fetch(), h.vnull());
+    bf.file_truncate = stuck;
+    const r = e.xsave.?(e.ptr, hr.?.slot, join(dir, "g.bin"), keepPartial(), .{});
+    bf.file_truncate = null;
+    const x = try errOf(r);
+    try eqStr(x.code, "binary_path_refused", x.msg);
+    try eqNum(s.calls(), 2, "requests");
+    const released = if (1 == let_given.items.len) let_given.items[0].cancels else 0;
+    if (1 != released) return fail("the restart's answer was let go {d} time(s)", .{released});
+    try check(0 == partCount(dir), "a partial is left beside the destination");
+    try check((try tokenOf(e)) == null, "the client holds a token for the slot");
 }
 
 // Every answer the loop leaves behind is let go once: a cut one before the
