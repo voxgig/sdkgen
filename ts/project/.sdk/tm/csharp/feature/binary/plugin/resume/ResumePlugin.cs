@@ -211,6 +211,16 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
 
         private bool Cancelled() => _ctx.Ctrl.Cancelled;
 
+        // An answer the loop leaves behind is let go as it is replaced.
+        private void Answer(Response next)
+        {
+            if (!ReferenceEquals(_res, next))
+            {
+                _env.CancelBody(_res);
+            }
+            _res = next;
+        }
+
         private static string? Code(Exception? err) => (err as ProjectNameError)?.Code;
 
         // A final failure: the partial kept with its token where the caller
@@ -326,13 +336,16 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             }
         }
 
-        // One answer's body appended to the partial: null when it is whole.
+        // One answer's body appended to the partial: null when it is whole. The
+        // answer is let go however its body ends, before the rest is asked for:
+        // the transport here cannot cancel a body it handed over.
         private Exception? Drain()
         {
+            var answer = _res;
             var tick = _transfer.GetValueOrDefault("tick") as Action<bool>;
             try
             {
-                foreach (var chunk in _env.BodyChunks(_ctx, _res))
+                foreach (var chunk in _env.BodyChunks(_ctx, answer))
                 {
                     if (0 == chunk.Length)
                     {
@@ -360,6 +373,10 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             {
                 return err;
             }
+            finally
+            {
+                _env.CancelBody(answer);
+            }
             if (_total != null && _offset != _total)
             {
                 var cut = _ctx.MakeError("binary_truncated", "The server sent " + _offset + " of the " + _total +
@@ -376,8 +393,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
 
         // The rest of the file asked again, from what is verified so far,
         // through the transport seam: retry, timeout, netsim and the test mock
-        // all apply. The transport here cannot cancel a body it handed over:
-        // the broken one is closed before the next is asked for.
+        // all apply.
         private object? Again()
         {
             Dictionary<string, object?> def;
@@ -451,7 +467,6 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                 {
                     attempt++;
                     _transfer["attempt"] = attempt;
-                    _env.CancelBody(_res);
                     var got = Again();
                     if (got is not Response next)
                     {
@@ -465,7 +480,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
 
                     if (206 == next.Status)
                     {
-                        _res = next;
+                        Answer(next);
                         var end = Continues(next, _offset, _total, _etag);
                         if (end == null)
                         {
@@ -490,7 +505,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
 
                     if (200 == next.Status)
                     {
-                        _res = next;
+                        Answer(next);
                         var answered = Header(next, "etag").Trim();
                         if (!_restart && answered != _etag)
                         {
@@ -526,7 +541,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                         break;
                     }
 
-                    _res = next;
+                    Answer(next);
                     throw Fail(_ctx.MakeError("binary_truncated", "The download broke at " + _offset +
                         (_total == null ? "" : " of " + _total) + " bytes, and a resume was answered with status " +
                         next.Status + "."));

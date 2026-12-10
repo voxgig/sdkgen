@@ -526,6 +526,7 @@ object Transfer {
     private var sender: Thread? = null
     private var reader: Thread? = null
     private var response: InputStream? = null
+    private var released = false
     private var done = false
 
     @Synchronized
@@ -562,10 +563,20 @@ object Transfer {
       this.poll?.cancel(false)
       this.sender?.interrupt()
       this.reader?.interrupt()
-      try {
-        this.response?.close()
-      } catch (e: IOException) {
-        // The read waiting on it fails either way.
+      release()
+    }
+
+    // The response is let go once, by the expiry or by its reader's close.
+    @Synchronized
+    private fun release() {
+      val response = this.response
+      if (response != null && !this.released) {
+        this.released = true
+        try {
+          response.close()
+        } catch (e: IOException) {
+          // The read waiting on it fails either way.
+        }
       }
     }
 
@@ -673,7 +684,7 @@ object Transfer {
 
         override fun close() {
           clock.stop()
-          source.close()
+          clock.release()
         }
       }
     }

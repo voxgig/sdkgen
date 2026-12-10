@@ -3,6 +3,7 @@ package binarytest
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -572,6 +573,52 @@ func resumeFull() []byte {
 	return out
 }
 
+// A body that gives its pieces a read at a time and counts each time it is
+// let go: a piece that is an error fails its read, a function gives its own.
+type letGo struct {
+	mu       sync.Mutex
+	pieces   []any
+	pending  []byte
+	released int
+}
+
+func letGoOf(pieces ...any) *letGo {
+	return &letGo{pieces: pieces}
+}
+
+func (b *letGo) Read(buf []byte) (int, error) {
+	for 0 == len(b.pending) {
+		if 0 == len(b.pieces) {
+			return 0, io.EOF
+		}
+		piece := b.pieces[0]
+		b.pieces = b.pieces[1:]
+		if give, ok := piece.(func() any); ok {
+			piece = give()
+		}
+		if err, ok := piece.(error); ok {
+			return 0, err
+		}
+		b.pending = piece.([]byte)
+	}
+	n := copy(buf, b.pending)
+	b.pending = b.pending[n:]
+	return n, nil
+}
+
+func (b *letGo) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.released++
+	return nil
+}
+
+func (b *letGo) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.released
+}
+
 // What a server may answer a resume with, each case on a scripted fetch: a
 // partial answer that is not the continuation, a continuation that fails a
 // first answer's checks, a digest of the part, a partial file swapped.
@@ -965,6 +1012,116 @@ func resumeHardeningCases(reads []slot) []kase {
 		}
 		if "a.bin,b.bin" != strings.Join(entries(t, dir), ",") {
 			t.Fatalf("left %v", entries(t, dir))
+		}
+	})
+
+	// Each answer is handed over as this SDK's own fetcher hands a file, under
+	// body, which the response also reads as its stream.
+	held := func(res map[string]any, body *letGo) map[string]any {
+		delete(res, "stream")
+		res["body"] = body
+		return res
+	}
+	add("every answer the loop leaves is let go once, a broken one before the rest is asked for", func(t *testing.T) {
+		head := 5000
+		problems := []string{}
+		expect := func(good bool, what string, args ...any) {
+			if !good {
+				problems = append(problems, fmt.Sprintf(what, args...))
+			}
+		}
+		reset := func() error { return fmt.Errorf("read: connection reset by peer") }
+		opening := func(body *letGo) map[string]any {
+			return held(answer(200, typed(map[string]string{"etag": `"k1"`, "content-length": strconv.Itoa(rsize)}),
+				nil), body)
+		}
+		restOf := func(first int, body *letGo) map[string]any {
+			return held(rest(first, nil, nil), body)
+		}
+		save := func(s *script, opts map[string]any, gctx context.Context, ctrl map[string]any) (string, error) {
+			file := filepath.Join(tmpdir(t), "r.bin")
+			_, h := handleOf(t, via(t, s, opts, nil), read)
+			_, err := h.Save(gctx, file, nil, ctrl)
+			return file, err
+		}
+
+		a, b, c := letGoOf(full[:head], reset()), letGoOf(full[head:2*head], reset()), letGoOf(full[2*head:])
+		seenAtAsk := []int{}
+		file, err := save(scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
+			if 1 == n {
+				return opening(a), nil
+			}
+			if 2 == n {
+				seenAtAsk = append(seenAtAsk, a.count())
+				return restOf(head, b), nil
+			}
+			seenAtAsk = append(seenAtAsk, b.count())
+			return restOf(2*head, c), nil
+		}), nil, bg(), nil)
+		if nil != err {
+			t.Fatal(err)
+		}
+		mustEqualFile(t, file, full)
+		expect(reflect.DeepEqual([]int{1, 1}, seenAtAsk), "cut: released before each ask %v", seenAtAsk)
+		expect(1 == a.count() && 1 == b.count() && 1 == c.count(), "cut: released %d, %d, %d",
+			a.count(), b.count(), c.count())
+
+		d, e := letGoOf(full[:head], reset()), letGoOf(full[head+1:])
+		_, err = save(scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
+			if 1 == n {
+				return opening(d), nil
+			}
+			return restOf(head+1, e), nil
+		}), nil, bg(), nil)
+		refused(t, err, "binary_truncated")
+		expect(1 == d.count() && 1 == e.count(), "refused: released %d, %d", d.count(), e.count())
+
+		f := letGoOf(full[:head], full[head:])
+		gctx, cancel := context.WithCancel(bg())
+		defer cancel()
+		_, err = save(scripted(func(string, map[string]any, int) (map[string]any, error) {
+			return opening(f), nil
+		}), nil, gctx, map[string]any{"progress": func(map[string]any) { cancel() }})
+		refused(t, err, "request_aborted")
+		expect(1 == f.count(), "aborted: released %d", f.count())
+
+		g := letGoOf(full[:head], func() any {
+			time.Sleep(800 * time.Millisecond)
+			return full[head:]
+		})
+		h2 := letGoOf(full[head:])
+		stallSeen := []int{}
+		file, err = save(scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
+			if 1 == n {
+				return opening(g), nil
+			}
+			stallSeen = append(stallSeen, g.count())
+			return restOf(head, h2), nil
+		}), map[string]any{"idle": 200}, bg(), nil)
+		if nil != err {
+			t.Fatal(err)
+		}
+		mustEqualFile(t, file, full)
+		expect(reflect.DeepEqual([]int{1}, stallSeen) && 1 == g.count() && 1 == h2.count(),
+			"stall: at ask %v, released %d, %d", stallSeen, g.count(), h2.count())
+
+		s1, s2 := letGoOf(full[:head]), letGoOf(full[head:])
+		shortSeen := []int{}
+		file, err = save(scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
+			if 1 == n {
+				return opening(s1), nil
+			}
+			shortSeen = append(shortSeen, s1.count())
+			return restOf(head, s2), nil
+		}), nil, bg(), nil)
+		if nil != err {
+			t.Fatal(err)
+		}
+		mustEqualFile(t, file, full)
+		expect(reflect.DeepEqual([]int{1}, shortSeen) && 1 == s1.count() && 1 == s2.count(),
+			"short: at ask %v, released %d, %d", shortSeen, s1.count(), s2.count())
+		if 0 < len(problems) {
+			t.Fatal(strings.Join(problems, "; "))
 		}
 	})
 

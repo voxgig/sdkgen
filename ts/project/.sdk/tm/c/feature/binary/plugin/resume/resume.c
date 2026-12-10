@@ -244,9 +244,7 @@ static void hash_each(void* user, const uint8_t* chunk, size_t len) {
   h->update(h->state, chunk, len);
 }
 
-// One answer's body appended to the partial: NULL when it is whole, else
-// the failure as it was raised, and whether another attempt can mend it.
-static PNError* drain(Run* r, bool* mendable) {
+static PNError* append(Run* r, bool* mendable) {
   *mendable = false;
   char msg[160];
   for (;;) {
@@ -284,6 +282,15 @@ static PNError* drain(Run* r, bool* mendable) {
     return context_make_error(r->ctx, "binary_truncated", msg);
   }
   return NULL;
+}
+
+// One answer's body appended to the partial: NULL when it is whole, else
+// the failure as it was raised, and whether another attempt can mend it.
+// The answer is let go however its body ends, before the rest is asked for.
+static PNError* drain(Run* r, bool* mendable) {
+  PNError* failure = append(r, mendable);
+  response_body_cancel(r->res);
+  return failure;
 }
 
 // The rest of the file asked again, from what is verified so far, through

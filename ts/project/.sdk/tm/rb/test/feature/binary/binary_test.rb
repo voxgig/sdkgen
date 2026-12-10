@@ -1413,6 +1413,31 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
     end
   end
 
+  # A body that gives its pieces in turn and counts each time it is let go.
+  # A piece that is an exception is raised; a Proc is called.
+  class Let
+    attr_reader :released
+
+    def initialize(*pieces)
+      @pieces = pieces
+      @released = 0
+    end
+
+    def each
+      return enum_for(:each) unless block_given?
+      until @pieces.empty?
+        piece = @pieces.shift
+        piece = piece.call if piece.is_a?(Proc)
+        raise piece if piece.is_a?(Exception)
+        yield piece
+      end
+    end
+
+    def close
+      @released += 1
+    end
+  end
+
   # A system.fetch that answers each request from a script, and counts them.
   # A body it is sent is read whole first, as a transport would.
   def self.scripted(&reply)
@@ -2320,6 +2345,79 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.assert_equal FULL, File.binread(File.join(dir, "a.bin"))
       t.assert_nil h.token
       t.assert_equal ["a.bin", "b.bin"], Dir.children(dir).sort
+    end
+
+    # Every answer the loop leaves behind is let go once: a cut one before
+    # the rest is asked for, a refused continuation as it fails, an aborted
+    # one where the signal stopped it.
+    add("every answer the loop leaves is let go once, a broken one before the rest is asked for") do |t|
+      head = 5000
+      problems = []
+      expect = ->(good, what) { problems << what unless good }
+      whole = ->(body) { answer(200, typed("etag" => '"k1"', "content-length" => RSIZE.to_s), body) }
+      reset = -> { IOError.new("connection reset") }
+
+      a = Let.new(FULL.byteslice(0, head), reset.call)
+      b = Let.new(FULL.byteslice(head, head), reset.call)
+      c = Let.new(FULL.byteslice(2 * head..))
+      seen = []
+      _, twice = scripted do |_u, _d, n|
+        next whole.call(a) if n == 1
+        seen << (n == 2 ? a : b).released
+        n == 2 ? rest(head, {}, b) : rest(2 * head, {}, c)
+      end
+      file = File.join(T.tmpdir, "r.bin")
+      handle(via(twice), READ).save(file)
+      t.assert_equal FULL, File.binread(file), "the file is not the whole"
+      expect.call(seen == [1, 1], "cut: released before each ask #{seen}")
+      expect.call([a, b, c].map(&:released) == [1, 1, 1],
+        "cut: released #{a.released}, #{b.released}, #{c.released}")
+
+      d = Let.new(FULL.byteslice(0, head), reset.call)
+      e = Let.new(FULL.byteslice(head + 1..))
+      _, refused_rest = scripted { |_u, _d, n| n == 1 ? whole.call(d) : rest(head + 1, {}, e) }
+      t.assert_equal "binary_truncated",
+        refused { handle(via(refused_rest), READ).save(File.join(T.tmpdir, "r.bin")) }.code
+      expect.call(d.released == 1 && e.released == 1, "refused: released #{d.released}, #{e.released}")
+
+      f = Let.new(FULL.byteslice(0, head), FULL.byteslice(head..))
+      stopped = false
+      _, aborted = scripted { whole.call(f) }
+      stop = refused do
+        handle(via(aborted), READ).save(File.join(T.tmpdir, "r.bin"), nil,
+          { "signal" => -> { stopped }, "progress" => ->(_p) { stopped = true } })
+      end
+      t.assert_equal "request_aborted", stop.code
+      expect.call(f.released == 1, "aborted: released #{f.released}")
+
+      g = Let.new(FULL.byteslice(0, head), -> { sleep 0.8; FULL.byteslice(head..) })
+      h2 = Let.new(FULL.byteslice(head..))
+      stall_seen = []
+      _, stalled = scripted do |_u, _d, n|
+        next whole.call(g) if n == 1
+        stall_seen << g.released
+        rest(head, {}, h2)
+      end
+      saved = File.join(T.tmpdir, "r.bin")
+      handle(via(stalled, { "idle" => 200 }), READ).save(saved)
+      t.assert_equal FULL, File.binread(saved), "the stalled file is not the whole"
+      expect.call(stall_seen == [1] && g.released == 1 && h2.released == 1,
+        "stall: at ask #{stall_seen}, released #{g.released}, #{h2.released}")
+
+      s1 = Let.new(FULL.byteslice(0, head))
+      s2 = Let.new(FULL.byteslice(head..))
+      short_seen = []
+      _, short = scripted do |_u, _d, n|
+        next whole.call(s1) if n == 1
+        short_seen << s1.released
+        rest(head, {}, s2)
+      end
+      ended = File.join(T.tmpdir, "r.bin")
+      handle(via(short), READ).save(ended)
+      t.assert_equal FULL, File.binread(ended), "the short file is not the whole"
+      expect.call(short_seen == [1] && s1.released == 1 && s2.released == 1,
+        "short: at ask #{short_seen}, released #{s1.released}, #{s2.released}")
+      t.assert_empty problems, problems.join("; ")
     end
   end
 

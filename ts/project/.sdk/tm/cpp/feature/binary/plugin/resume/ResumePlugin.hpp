@@ -177,8 +177,15 @@ struct Run {
   bool resumable(const SdkErrorPtr& err) const { return !final(err->code) && !aborted(); }
 
   // One answer's body appended to the partial: null when it is whole, else
-  // the failure, and whether another attempt can mend it.
+  // the failure, and whether another attempt can mend it. The answer is let
+  // go however its body ends, before the rest is asked for.
   SdkErrorPtr drain(bool& mendable) {
+    SdkErrorPtr failure = append(mendable);
+    res->cancelBody();
+    return failure;
+  }
+
+  SdkErrorPtr append(bool& mendable) {
     mendable = false;
     for (;;) {
       if (aborted()) return ctx->makeError("request_aborted", "request aborted");

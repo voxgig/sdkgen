@@ -450,11 +450,18 @@ Value transferTimedFetch(const CtxPtr& ctx, const Value& fetchdef,
   if (!res.is_map()) return res;
   clock->move();
   if (!stream.is_injector()) return res;
+  // The answer's stream is let go once, whoever asks for it first.
+  auto released = std::make_shared<bool>(false);
+  auto release = [stream, released]() {
+    if (*released) return Value::undef();
+    *released = true;
+    return callValue(stream, Value("cancel"));
+  };
   Value out = vmap();
   for (const auto& kv : *res.as_map()) map_put(out, kv.first, kv.second);
-  map_put(out, "stream", Value(vs::Injector([clock, stream](vs::Injection&, const Value& arg,
+  map_put(out, "stream", Value(vs::Injector([clock, stream, release](vs::Injection&, const Value& arg,
       const std::string&, const Value&) -> Value {
-    if (arg.is_string() && "cancel" == arg.as_string()) return callValue(stream, arg);
+    if (arg.is_string() && "cancel" == arg.as_string()) return release();
     try {
       if (clock->expired) throw clock->expired;
       // The idle timer runs only while a read waits on the network: a reader
@@ -465,7 +472,7 @@ Value transferTimedFetch(const CtxPtr& ctx, const Value& fetchdef,
       if (chunk.is_string() && !chunk.as_string().empty()) clock->move();
       return chunk;
     } catch (...) {
-      if (clock->expired) callValue(stream, Value("cancel"));
+      if (clock->expired) release();
       throw;
     }
   })));

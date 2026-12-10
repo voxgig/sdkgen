@@ -148,10 +148,18 @@ const Run = struct {
         return digests.hasher(offered.algorithm);
     }
 
-    // The supplied fetch lets go of the answer's body.
+    // The supplied fetch lets go of the answer's body, once.
     fn letGo(self: *Run) void {
-        if (self.res.cancel == .function) _ = h.call_vfn(self.res.cancel, h.vnull());
+        const cancel = self.res.cancel;
+        self.res.cancel = h.vnull();
         self.res.stream = h.vnull();
+        if (cancel == .function) _ = h.call_vfn(cancel, h.vnull());
+    }
+
+    // Takes the answer in place of the one being read, which is let go.
+    fn answered(self: *Run, next: *Response) void {
+        self.letGo();
+        self.res = next;
     }
 
     // A final failure: the partial kept with its token where the call asked
@@ -211,8 +219,15 @@ const Run = struct {
         return null;
     }
 
-    // One answer's body appended to the partial: null when it is whole.
+    // One answer's body appended to the partial: null when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for.
     fn drain(self: *Run) ?Failure {
+        const failure = self.append();
+        self.letGo();
+        return failure;
+    }
+
+    fn append(self: *Run) ?Failure {
         const res = self.res;
         var rest: []const u8 = switch (res.body) {
             .string => |s| if (res.stream == .function) "" else s,
@@ -382,7 +397,7 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
 
             if (206 == next.status) {
                 const end = continues(next, run.offset, run.total, run.etag);
-                run.res = next;
+                run.answered(next);
                 if (end == null) return run.fail(mk("binary_truncated", "The server answered a resume with a range other than the rest of the file."));
                 run.total = end;
                 t.total = end;
@@ -396,7 +411,7 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
             }
 
             if (200 == next.status) {
-                run.res = next;
+                run.answered(next);
                 if (!restart and !std.mem.eql(u8, etagOf(next), run.etag)) {
                     return run.fail(mk("binary_changed", "The file changed during the download, and this SDK does not " ++
                         "restart one (option restart: false)."));
@@ -418,7 +433,7 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
                 break;
             }
 
-            run.res = next;
+            run.answered(next);
             return run.fail(mk("binary_truncated", if (run.total) |tot|
                 fmt("The download broke at {d} of {d} bytes, and a resume was answered with status {d}.", .{ run.offset, tot, next.status })
             else

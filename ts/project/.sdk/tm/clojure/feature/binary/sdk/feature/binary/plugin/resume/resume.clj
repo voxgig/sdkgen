@@ -29,6 +29,16 @@
 
 (defn- raise [ctx code msg] (core/sdk-throw (core/ctx-error ctx code msg)))
 
+;; A response's release runs once, whoever asks for it first.
+(defn- once! [response]
+  (when (instance? clojure.lang.IAtom response)
+    (swap! response update :cancel
+           (fn [release]
+             (when (fn? release)
+               (let [done (java.util.concurrent.atomic.AtomicBoolean. false)]
+                 (fn [] (when (.compareAndSet done false true) (release))))))))
+  response)
+
 (defn- invalid [ctx why]
   (core/ctx-error ctx "binary_resume_invalid" (str "The resume token does not fit this download: " why ".")))
 
@@ -92,7 +102,7 @@
         header (fn [r nm] ((:header env) (core/oget r :headers) nm))
         slot (get transfer "slot")
         st (volatile! (:state out))
-        res (volatile! response)
+        res (volatile! (once! response))
         etag (volatile! (str/trim (header response "etag")))
         total (volatile! (:length expect))
         digest (volatile! (:digest expect))
@@ -136,39 +146,48 @@
                 (vreset! digest (:digest e))
                 (vreset! etag (str/trim (header answer "etag"))))
 
+        ;; An answer the loop leaves behind is let go as it is replaced.
+        adopt (fn [next]
+                ((:cancel env) @res)
+                (vreset! res (once! next)))
+
         ;; One answer's body appended to the partial: nil when it is whole,
-        ;; else [kind failure].
+        ;; else [kind failure]. The answer is let go however its body ends,
+        ;; before the rest is asked for.
         drain (fn []
-                (loop [cs ((:body-chunks env) @res)]
-                  (let [s (try (seq cs) (catch Throwable e e))]
-                    (cond
-                      (instance? Throwable s) [:failed s]
-                      (nil? s) (when (and (some? @total) (not= @offset @total))
-                                 [:short (core/ctx-error ctx "binary_truncated" (str "The server sent " @offset " of the "
-                                                                                     @total " bytes it declared."))])
-                      :else
-                      (let [^bytes chunk (first s)
-                            n (+ @offset (alength chunk))
-                            {:keys [cap cap-name]} @ex]
+                (let [answer @res]
+                  (try
+                    (loop [cs ((:body-chunks env) answer)]
+                      (let [s (try (seq cs) (catch Throwable e e))]
                         (cond
-                          (and (some? @total) (< @total n))
-                          [:failed (core/ctx-error ctx "binary_truncated" (str "The server sent more than the " @total " bytes it declared."))]
-                          (and (number? cap) (< cap n))
-                          [:failed (core/ctx-error ctx "binary_too_large" (str "response: body is longer than " cap-name " (" (long cap) " bytes)"))]
+                          (instance? Throwable s) [:failed s]
+                          (nil? s) (when (and (some? @total) (not= @offset @total))
+                                     [:short (core/ctx-error ctx "binary_truncated" (str "The server sent " @offset " of the "
+                                                                                         @total " bytes it declared."))])
                           :else
-                          (let [w (try (vreset! st ((:write out) @st chunk)) nil (catch Throwable e e))]
-                            (if w
-                              [:failed w]
-                              (do (when @hash ((:update @hash) chunk))
-                                  (when-let [h (:hash @part)] ((:update h) chunk))
-                                  (vreset! offset n)
-                                  (.put transfer "count" n)
-                                  ((get transfer "tick") false)
-                                  ;; Checked before the next chunk is pulled, as the feature's own copy
-                                  ;; does, since a pull can wait on the wire.
-                                  (if (aborted?)
-                                    [:failed (core/ctx-error ctx "request_aborted" "request aborted by its signal")]
-                                    (recur (rest s))))))))))))
+                          (let [^bytes chunk (first s)
+                                n (+ @offset (alength chunk))
+                                {:keys [cap cap-name]} @ex]
+                            (cond
+                              (and (some? @total) (< @total n))
+                              [:failed (core/ctx-error ctx "binary_truncated" (str "The server sent more than the " @total " bytes it declared."))]
+                              (and (number? cap) (< cap n))
+                              [:failed (core/ctx-error ctx "binary_too_large" (str "response: body is longer than " cap-name " (" (long cap) " bytes)"))]
+                              :else
+                              (let [w (try (vreset! st ((:write out) @st chunk)) nil (catch Throwable e e))]
+                                (if w
+                                  [:failed w]
+                                  (do (when @hash ((:update @hash) chunk))
+                                      (when-let [h (:hash @part)] ((:update h) chunk))
+                                      (vreset! offset n)
+                                      (.put transfer "count" n)
+                                      ((get transfer "tick") false)
+                                      ;; Checked before the next chunk is pulled, as the feature's own copy
+                                      ;; does, since a pull can wait on the wire.
+                                      (if (aborted?)
+                                        [:failed (core/ctx-error ctx "request_aborted" "request aborted by its signal")]
+                                        (recur (rest s)))))))))))
+                    (finally ((:cancel env) answer)))))
 
         ;; The rest of the file asked again through the transport seam, from
         ;; what is verified so far: the answer, or what failed.
@@ -204,7 +223,7 @@
                         (recur (inc attempt)))
 
                     (= 206 (core/oget next :status))
-                    (do (vreset! res next)
+                    (do (adopt next)
                         (let [end (continues env next @offset @total @etag)]
                           (when (nil? end)
                             (fail (core/ctx-error ctx "binary_truncated" "The server answered a resume with a range other than the rest of the file.")))
@@ -217,7 +236,7 @@
                         attempt)
 
                     (= 200 (core/oget next :status))
-                    (do (vreset! res next)
+                    (do (adopt next)
                         (when (and (not restart) (not= @etag (str/trim (header next "etag"))))
                           (fail (core/ctx-error ctx "binary_changed" "The file changed during the download, and this SDK does not restart one (option restart: false).")))
                         (let [asked (.remove transfer "range")
@@ -234,7 +253,7 @@
                           attempt))
 
                     :else
-                    (do (vreset! res next)
+                    (do (adopt next)
                         (fail (core/ctx-error ctx "binary_truncated"
                                               (str "The download broke at " @offset (when (some? @total) (str " of " @total))
                                                    " bytes, and a resume was answered with status " (core/oget next :status) "."))))))))]
