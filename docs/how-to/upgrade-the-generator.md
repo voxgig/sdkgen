@@ -1096,8 +1096,9 @@ feature and codec test steps, as its other test steps already did, and the
 ## Upgrade to 4.66.1
 
 4.66.1 fixes seven defects that generated SDKs showed on real API
-definitions, and one in how a client that signs its requests follows a
-redirect. Two of the fixes change what a client sends:
+definitions, one in how a client that signs its requests follows a
+redirect, and one in how a download that resumes releases its answers. Two
+of the fixes change what a client sends:
 
 - Which endpoint a call reaches where an operation has several. Read
   [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
@@ -1106,8 +1107,11 @@ redirect. Two of the fixes change what a client sends:
   requests. Read
   [A redirect chain that leaves its first origin is not signed again](#a-redirect-chain-that-leaves-its-first-origin-is-not-signed-again).
 
-The other fixes change no request an SDK sends outside test mode. They
-change the test mock, the generated tests, and the generated examples.
+The other fixes change no request an SDK sends outside test mode. One
+changes when a download that resumes releases an answer, as
+[A resumed download releases each answer once](#a-resumed-download-releases-each-answer-once)
+says. The rest change the test mock, the generated tests, and the generated
+examples.
 
 ### Check which endpoint an operation with several endpoints reaches
 
@@ -1189,6 +1193,29 @@ project has nothing to change.
 [The `hmac` reference](../reference/features.md#hmac) states the rule under
 Redirects.
 
+### A resumed download releases each answer once
+
+With the `resume` plugin of the `binary` feature, a download whose body
+breaks, stalls past its idle limit or ends short asks for the rest with a
+new request. From 4.66.1 the plugin's loop releases each answer it leaves
+once, in every SDK target, and it releases a broken answer before it asks
+for the rest. Before 4.66.1 only `ts`, `js` and `swift` did. In the other
+targets an answer could stay open until the client or the process ended,
+or be released two or three times.
+
+A download's requests do not change, and neither do its offsets, its
+errors or its resume tokens. For a transport you supply through
+`system.fetch`, the change is in the calls that release an answer: none is
+released twice, and a broken one is released before the request for the
+rest. In `c`, `cpp`, `zig`, `ocaml` and `csharp` that transport now gets
+one release after a body that reached its end as well.
+
+One case is as it was. In `go`, `elixir` and `clojure`, an answer that a
+supplied transport returns together with an error is dropped without a
+release. The transports an SDK ships never return both.
+[Resuming a download](../reference/features.md#resuming-a-download)
+describes the plugin.
+
 ### The test mock answers a file slot whose route has no path parameter
 
 In test mode, a file slot at a route with no path parameter, such as
@@ -1263,6 +1290,9 @@ preceding shapes changes these files, and no other:
 | Each SDK target | its test mock | A file slot whose route has no path parameter belongs to the entity's one record. |
 | Each SDK target but `go` | its fetcher | The rule of [A redirect chain that leaves its first origin is not signed again](#a-redirect-chain-that-leaves-its-first-origin-is-not-signed-again). |
 | Each SDK target, in a project with the `hmac` feature | its `hmac` feature test | A case for a chain that leaves its first origin and comes back. |
+| Each SDK target but `ts`, `js` and `swift`, in a project with the `binary` feature | its `resume` plugin; the feature's own file in `csharp`, `go`, `java`, `kotlin`, `py` and `scala`; its transfer utility in `c`, `cpp`, `csharp`, `java`, `kotlin`, `ocaml`, `perl` and `scala` | The rule of [A resumed download releases each answer once](#a-resumed-download-releases-each-answer-once). |
+| Each SDK target but `swift`, in a project with the `binary` feature | its `binary` feature test | A case that counts the releases of each answer a resume leaves. |
+| `c`, `cpp`, `rust`, `ocaml` | its README examples test | The check of each example's delimiters steps over an escaped character inside a string. |
 | `js`, `lua`, `php`, `swift`, `rust`, `c`, `zig`, `clojure`, `elixir`, `ocaml`, `scala` | its corpus runner | It runs the `makePoint` section. |
 | `go`, `py`, `rb` | its pipeline test | Tests of the two rules. In `rb`, `assert_nil` where the test expects nil. |
 | `rb` | `Gemfile`, `<Name>_sdk.gemspec` | The `minitest` range. |
