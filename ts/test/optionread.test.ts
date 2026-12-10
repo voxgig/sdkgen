@@ -25,6 +25,7 @@ const JS_FORMS: [string, RegExp][] = [
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id', /\bconfig\??\.options\??\.\w/],
   ['a credential key constant', /\bOPTION_(apikey|secret)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC(\s+as\s+any\))?\??\.\??(\w|\[)/],
 ]
 
 const JAVA_FORMS: [string, RegExp][] = [
@@ -34,6 +35,7 @@ const JAVA_FORMS: [string, RegExp][] = [
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id', /\bconfig\.get\("options"\)/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bSchema\.optspec\(\)\.get\(/],
 ]
 
 // The client's own map, where the client reads it rather than builds it.
@@ -137,11 +139,15 @@ describe('options are read through the table', () => {
       "const secret = getprop(options, OPTION_secret, NOTFOUND)",
       "const declared = ctx.config?.options?.auth",
       "if (!allowed(this._options.allow.op, 'direct')) {",
+      "    numericOption((OPTSPEC as any)?.maxBuffer, 16777216))",
+      "    numericOption(OPTSPEC?.maxBuffer, 16777216))",
     ]
     for (const line of old) {
       assert.ok(JS_FORMS.some(([, form]) => form.test(line)) || CLIENT_MAP.test(line), line)
     }
     assert.ok(!JS_FORMS.some(([, form]) => form.test('    this._rootctx.options = this._options')))
+    assert.ok(!JS_FORMS.some(([, form]) =>
+      form.test("    numericOption(getpath(OPTSPEC, OPTION['limit.buffer'].path), 16777216))")))
 
     const javaold = [
       'Struct.getpath(this.options, List.of("__derived__", "featureorder"));',
@@ -149,11 +155,14 @@ describe('options are read through the table', () => {
       'Map<String, Object> options = ctx.client.optionsMap();',
       'Object secret = Struct.getprop(options, OPTION_SECRET, NOT_FOUND);',
       'Object configopts = ctx.config == null ? null : ctx.config.get("options");',
+      'Object dflt = Schema.optspec().get("maxBuffer");',
     ]
     for (const line of javaold) {
       assert.ok(JAVA_FORMS.some(([, form]) => form.test(line)), line)
     }
     assert.ok(!JAVA_FORMS.some(([, form]) => form.test('    this.rootctx.options = this.options;')))
+    assert.ok(!JAVA_FORMS.some(([, form]) =>
+      form.test('        Option.walk(Schema.optspec(), Option.path("limit.buffer")),')))
   })
 
 

@@ -4,6 +4,7 @@ const { OPTION, option } = require('../OptionUtility')
 const { isBytes, toBytes } = require('../BinaryUtility')
 const { RAW_BODY, headerInteger, isStream } = require('../MediaUtility')
 const { answeredFile, bodyFailure, lengthFailure, numericOption } = require('../TransferUtility')
+const { getpath } = require('../StructUtility')
 
 /** @typedef {InstanceType<typeof import('../../types').Context>} Context */
 
@@ -14,7 +15,7 @@ const { answeredFile, bodyFailure, lengthFailure, numericOption } = require('../
  */
 function maxBuffer(ctx) {
   return numericOption(option(ctx, OPTION['limit.buffer']),
-    numericOption(OPTSPEC?.maxBuffer, 16777216))
+    numericOption(getpath(OPTSPEC, OPTION['limit.buffer'].path), 16777216))
 }
 
 
