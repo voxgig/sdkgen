@@ -26,11 +26,10 @@ import {
 } from './utility_java'
 
 
-// Generates core/Config.java: the static SDK configuration (makeConfig)
-// and the by-name feature factory (makeFeature). The config itself is
-// emitted as JSON chunks parsed at runtime by utility/Json.java — chunked
-// appends keep every string constant far below the JVM 64KB limit no
-// matter how large the API model grows (N-feature/N-entity safe).
+// Generates core/Config.java: the static SDK configuration (makeConfig) and
+// the by-name feature factory (makeFeature). The config is emitted as JSON
+// chunks parsed at runtime by utility/Json.java, which keeps every string
+// constant below the JVM 64KB limit however large the model grows.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -84,17 +83,13 @@ const Config = cmp(async function Config(props: any) {
 
 `
 
-  // Assemble the config shape (mirrors Config_go's emitted map). The
-  // feature block comes from configDefinition's def, not from f.config,
-  // so it carries each feature's `transport` role (station design §8.4)
+  // The config shape mirrors Config_go's. The feature block comes from
+  // configDefinition's def, so it carries each feature's `transport` role
   // beside its options and cannot drift from the shared emitter.
   const featureConfig: Record<string, any> = {}
   each(feature, (f: any) => {
     featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
-
-  // Each default sits where the project sets its option.
-  const options = configDef.options
 
   const entityConfig = configDef.entity
 
@@ -104,7 +99,7 @@ const Config = cmp(async function Config(props: any) {
   const config = {
     main: configDef.main,
     feature: featureConfig,
-    options,
+    options: configDef.options,
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
