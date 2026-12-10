@@ -32,10 +32,9 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', and `list` a `std::vector` of\nentities, one per record' : ''
 
-  // A closed value union holds no feature instance, so there is no `extend`.
-  const OPTION_KIND: Record<string, string> = { string: 'std::string', map: 'Value', list: '' }
-  const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  // A closed value union holds no feature instance or function: no `extend` or `utility`.
+  const optionRows = clientOptions(model, ['extend', 'utility'])
+    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
 

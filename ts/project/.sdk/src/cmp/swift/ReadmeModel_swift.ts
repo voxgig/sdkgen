@@ -33,9 +33,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', and `list` a `Value` list of entities,\none per record' : ''
 
-  const OPTION_KIND: Record<string, string> = { string: 'String', map: 'VMap', list: 'VList' }
   const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${SDK}
 

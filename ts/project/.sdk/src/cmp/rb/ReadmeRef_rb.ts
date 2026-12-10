@@ -83,9 +83,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'String', map: 'Hash', list: 'Array' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === clientOptions(model).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`ruby
 require_relative '${model.const.Name}_sdk'
@@ -99,8 +98,7 @@ Create a new SDK client instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`Hash\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`Hash\` | SDK configuration options${listed}. |
 `)
 
     ReadmeRefServers({ target })

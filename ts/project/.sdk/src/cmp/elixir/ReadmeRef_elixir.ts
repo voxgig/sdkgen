@@ -54,9 +54,8 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
   File({ name: 'REFERENCE.md' }, () => {
 
-    const OPTION_KIND: Record<string, string> = { string: 'String.t()', map: 'map()', list: 'list()' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const optionKeys = 0 === clientOptions(model).length ? '' :
+      'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     Content(`# ${model.Name} ${target.title} SDK Reference
 
@@ -74,12 +73,7 @@ sdk = ${Name}.new(options)
 Create a new SDK client. \`options\` is a struct value node — build one from a
 native map with \`${Name}.Helpers.deep/1\`.
 
-**Options:**
-
-| Name | Type | Description |
-| --- | --- | --- |
-${optionRows}
-`)
+${optionKeys}`)
 
     ReadmeRefServers({ target })
 

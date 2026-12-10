@@ -83,10 +83,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    // A closed value union holds no feature instance, so there is no `extend`.
-    const OPTION_KIND: Record<string, string> = { string: 'std::string', map: 'Value', list: '' }
-    const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === clientOptions(model, ['extend', 'utility']).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`cpp
 #include "core/sdk.hpp"
@@ -102,8 +100,7 @@ Create a new SDK client instance. \`options\` is an \`sdk::Value\` map.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`Value\` | SDK configuration options (a map). |
-${optionRows}
+| \`options\` | \`Value\` | SDK configuration options (a map)${listed}. |
 `)
 
     ReadmeRefServers({ target })

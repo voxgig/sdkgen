@@ -7,6 +7,7 @@ const types_1 = require("../types");
 const facts_1 = require("../helpers/facts");
 const opShape_1 = require("../helpers/opShape");
 const optional_1 = require("../helpers/optional");
+const ReadmeRefOptions_1 = require("./ReadmeRefOptions");
 const ReadmeModel = (0, component_1.cmp)(function ReadmeModel(props) {
     const { target, ctx$ } = props;
     const { model } = ctx$;
@@ -27,7 +28,7 @@ const ReadmeModel = (0, component_1.cmp)(function ReadmeModel(props) {
     }
     else {
         // Fallback: generic reference summary
-        ReadmeModelGeneric({ target, model, entityList, authActive: (0, facts_1.fact)(model.main[types_1.KIT], 'auth').apikey });
+        ReadmeModelGeneric({ target, model, entityList });
     }
 });
 exports.ReadmeModel = ReadmeModel;
@@ -40,23 +41,18 @@ const GENERIC_OP_ROWS = {
     remove: '| `remove(reqmatch?, ctrl?)` | Remove an entity. |',
 };
 const ReadmeModelGeneric = (0, component_1.cmp)(function ReadmeModelGeneric(props) {
-    const { target, model, entityList, authActive } = props;
-    const apikeyRow = authActive
-        ? '| `apikey` | `string` | API key for authentication. |\n'
-        : '';
-    (0, jostraca_1.Content)(`### ${model.Name}SDK
-
-#### Constructor
+    const { target, model, entityList } = props;
+    const optionRows = (0, ReadmeRefOptions_1.clientOptions)(model)
+        .map((o) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('');
+    const ctorSection = '' === optionRows ? '' : `#### Constructor
 
 | Option | Type | Description |
 | --- | --- | --- |
-${apikeyRow}| \`base\` | \`string\` | Base URL of the API server. |
-| \`prefix\` | \`string\` | URL path prefix prepended to all requests. |
-| \`suffix\` | \`string\` | URL path suffix appended to all requests. |
-| \`feature\` | \`object\` | Feature activation flags. |
-| \`extend\` | \`array\` | Additional Feature instances to load. |
+${optionRows}
+`;
+    (0, jostraca_1.Content)(`### ${model.Name}SDK
 
-#### Methods
+${ctorSection}#### Methods
 
 | Method | Returns | Description |
 | --- | --- | --- |

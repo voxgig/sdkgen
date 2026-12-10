@@ -5,15 +5,16 @@ import { targetFeatures } from './applicability'
 import { alternatives, isAnyOf, sentinel } from './canonSpec'
 import { renderValue, sentinelName } from './doctext'
 import type { DocText } from './doctext'
-import { assembleOptionSpec, isOptionKey, legacyRoot } from './option'
+import { OPTION_GROUPS, assembleOptionSpec, isOptionKey, legacyRoot } from './option'
 import type { OptionRecord } from './option'
 
 
-// A row of the client options table, before its texts are escaped. `id` is
-// the record set at the row's path.
+// A row of the client options table, before its texts are escaped. `id` and
+// `group` are those of the record set at the row's path.
 type OptionDocRow = {
   name: string
   id?: string
+  group: string
   type: string
   value?: any
   desc: string
@@ -85,9 +86,25 @@ function valueAt(obj: any, path: string[]): any {
 }
 
 
-// One row per option of the assembled spec, in name order. A block's members
-// are rows of their own, named by their dotted path, and the block is a row
-// before them where a record is set at its path.
+// A group's place in the table: the concerns in their order, then any other
+// group by name, then rows with none.
+function groupRank(group: string): [number, string] {
+  const at = OPTION_GROUPS.indexOf(group)
+  return -1 < at ? [at, ''] : '' === group ? [OPTION_GROUPS.length + 1, ''] :
+    [OPTION_GROUPS.length, group]
+}
+
+
+function byGroup(a: OptionDocRow, b: OptionDocRow): number {
+  const [ra, ga] = groupRank(a.group)
+  const [rb, gb] = groupRank(b.group)
+  return ra - rb || (ga < gb ? -1 : ga > gb ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+}
+
+
+// One row per option of the assembled spec, by group and then by name. A
+// block's members are rows of their own, named by their dotted path, and the
+// block is a row before them where a record is set at its path.
 function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
   const client = new Map<string, OptionRecord>(records
     .filter((rec) => rec.active && null == rec.feature)
@@ -116,6 +133,7 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
         rows.push({
           name,
           id: rec?.name,
+          group: rec?.group ?? '',
           type: optionType(spec[key]),
           value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
           desc: rec?.desc ?? '',
@@ -131,7 +149,7 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
   walk(assembleOptionSpec(records, targetFeatures(model, undefined), undefined,
     legacyRoot(model.main[KIT])), [])
 
-  return rows
+  return rows.sort(byGroup)
 }
 
 
@@ -140,6 +158,8 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
 function optionDocFacts(rows: OptionDocRow[], decided: any): Record<string, any> {
   return Object.fromEntries(rows.map((row: OptionDocRow) => [row.name, {
     name: row.name,
+    ...(null == row.id ? {} : { id: row.id }),
+    group: row.group,
     credential: row.credential,
     listed: false !== (isMap(decided) && null != row.id ? decided[row.id]?.listed : undefined),
   }]))

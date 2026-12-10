@@ -3,6 +3,7 @@ import type { OptionRecord } from './option';
 type OptionDocRow = {
     name: string;
     id?: string;
+    group: string;
     type: string;
     value?: any;
     desc: string;

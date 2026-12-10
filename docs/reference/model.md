@@ -868,7 +868,7 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `was` | list | `[]` | Paths the option was set at before. A target that [reads its options through the table](#targets-that-read-options-through-the-table) refuses a caller who sets one, naming the path the option is set at now. Any other target keeps the list unread. |
 | `required` | boolean | `false` | Whether a caller must set the option. A target that reads its options through the table refuses a client with no value for it, unless the client is in test mode. Any other target keeps the flag unread. |
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
-| `group` | string | `''` | The part of the client the option configures: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
+| `group` | string | `''` | The part of the client the option configures, in the order the client options table lists them: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
 | `desc` | string | `''` | One line of meaning, printed in the client options table. |
 | `when.required.desc` | string | `''` | The line the table prints in place of `desc` where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef). Empty keeps `desc`. |
 | `target` | list | `[]` | The targets whose spec carries the option. Empty means every target. |
@@ -1005,11 +1005,16 @@ records, and generation warns the same way. A declaration under
 ### The client options table
 
 Each SDK target's `REFERENCE.md` has a `## Client options` section, before its
-features section, written by `ReadmeRefOptions`. Nothing in it is written by
-hand.
+features section, written by `ReadmeRefOptions`, and the constructor's entry
+points to it. The model section of each README lists the same rows without
+their defaults. Nothing in either is written by hand, and both name an option
+by the path its record gives, so a project's rename shows in both.
 
 The rows are the options of the spec the SDK validates against, named by
-path, with the `feature` map each target's spec adds, in name order. A key
+path, with the `feature` map each target's spec adds. They run in the order
+of their records' `group`: `credential`, `auth`, `endpoint`, `request`,
+`transport`, `policy`, `redaction`, `extension` and `feature`, then any other
+group by its name, then the rows of no group, and by name within each. A key
 that is a struct directive, or one wrapped in double underscores such as
 `__derived__`, is never a row. Each row's description is the `desc` of the
 record set at that path, or its `when.required.desc` where the project
@@ -1025,6 +1030,10 @@ to say what the block as a whole takes, such as `auth: null`. A map whose
 keys the caller chooses is one row of type `map`. Such a map declares
 `` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
 `feature` do.
+
+Where the server URL is a template, the row of the option that takes its
+variables ends by naming them, each with its default where it has one, and
+starts with **Required.** where one has none.
 
 A type is printed as `struct.validate` names it, as the feature reference
 prints one: a concrete default names its kind (`string`, `number`,
@@ -1044,9 +1053,9 @@ rules in `ts/model/fact.aontu` keyed by record id. `auth.scheme` is listed
 only where the API declares more than one named scheme, and `system.now` and
 `system.nonce` only where one of its schemes signs. The targets whose
 options are a closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave
-out `extend` and `utility`, since that union holds no feature instance or
-function. `ts/test/generate.test.ts` checks the table in every SDK target's
-`REFERENCE.md`.
+out the records `extend` and `utility`, by id, since that union holds no
+feature instance or function. `ts/test/generate.test.ts` checks the table in
+every SDK target's `REFERENCE.md` and README.
 
 ## `main.kit.optspec`
 
