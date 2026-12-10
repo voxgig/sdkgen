@@ -201,6 +201,10 @@ final class BinaryTest: XCTestCase {
     return nil
   }
 
+  // The wait between a cut answer's bytes and its close: Apple's loader can
+  // fail an answer whose close comes with its bytes, and hand none of them on.
+  static let beforeClose: TimeInterval = 0.25
+
   // A loopback origin serving a generated file per path, with the fault a case asks for.
   final class Server {
     let base: String
@@ -476,6 +480,9 @@ final class BinaryTest: XCTestCase {
         let sent = cut.map { part.prefix($0) } ?? part
         let framed = cut == nil ? BinaryTest.chunk(part) : Data((String(part.count, radix: 16) + "\r\n").utf8) + sent
         tally(status, sent.count, part.count, answer(conn, status, out, framed, false))
+        if cut != nil {
+          Thread.sleep(forTimeInterval: BinaryTest.beforeClose)
+        }
         return
       }
       guard let cut = cut else {
@@ -484,6 +491,7 @@ final class BinaryTest: XCTestCase {
       }
       out.append(("content-length", String(part.count)))
       tally(status, min(cut, part.count), part.count, answer(conn, status, out, part.prefix(cut), false))
+      Thread.sleep(forTimeInterval: BinaryTest.beforeClose)
     }
 
     // The session's record: 201 with its Location from a POST, its offset
@@ -3744,6 +3752,9 @@ final class BinaryTest: XCTestCase {
       lines += "\r\n"
       sendAll(conn, Data(lines.utf8) + (start == nil ? BinaryTest.whole.prefix(BinaryTest.cut) :
         BinaryTest.whole.subdata(in: from..<BinaryTest.big)))
+      if start == nil {
+        Thread.sleep(forTimeInterval: beforeClose)
+      }
     }
   }
 
