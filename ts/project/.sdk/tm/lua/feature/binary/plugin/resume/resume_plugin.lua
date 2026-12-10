@@ -166,8 +166,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
     local keep = transfer.keepPartial == true and 0 < offset and offset == out.size()
       and strong(etag) and total ~= nil and offset < total
       and code_of(err) ~= "binary_digest_mismatch"
-    if keep then
-      out.keep()
+    if keep and out.keep() then
       local token = {
         ["binary$"] = "resume", entity = transfer.record.entity, match = copy(transfer.record.match),
         slot = transfer.slot, part = out.part, offset = offset, size = total, etag = etag,

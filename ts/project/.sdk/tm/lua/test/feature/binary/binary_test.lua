@@ -2155,10 +2155,36 @@ local function hardening_cases(listener)
           return real(path, mode)
         end
       end
-      -- The whole file, with a strong validator, a quarter at a time.
-      local function quarters(etag, seen)
+      -- A buffer whose flush fails, as stdio's does: the second write stays in
+      -- the buffer, and the next `by` of its file (a seek flushes too) fails
+      -- and loses it.
+      local function unflushed(by)
+        local writes, held = 0, nil
+        local hooks = {
+          write = function(real)
+            return function(f, ...)
+              writes = writes + 1
+              if writes ~= 2 then return real(f, ...) end
+              held = f
+              return f
+            end
+          end,
+        }
+        hooks[by] = function(real)
+          return function(f, ...)
+            if f ~= held then return real(f, ...) end
+            held = nil
+            return nil, "No space left on device", 28
+          end
+        end
+        return hooks
+      end
+      -- The whole file, with a strong validator, a quarter at a time; its body
+      -- breaks after `upto` bytes where given.
+      local function quarters(etag, seen, upto)
         local at = 0
         return reply(200, typed({ etag = etag or '"k1"', ["content-length"] = RSIZE }), function()
+          if upto ~= nil and upto <= at then return nil, "cut" end
           if RSIZE <= at then return nil end
           at = at + RSIZE // 4
           return FULL:sub(at - RSIZE // 4 + 1, at)
@@ -2178,6 +2204,53 @@ local function hardening_cases(listener)
         assert.are.equal("binary_path_refused", code_of(err), text_of(err))
         assert.is_nil(err.resume, "the error carries a token from " ..
           tostring(err.resume and err.resume.offset))
+        assert.is_nil(h:token(), "the client holds a token for the slot")
+        assert.are.same({}, partials(dir), "a partial is left beside the destination")
+        assert.is_false(exists(file), "the destination was written")
+      end)
+
+      -- The next write would land short of its offset, and the file saved
+      -- would differ from the bytes its digest was taken over.
+      add("H44: a seek whose flush fails is a failed write", function()
+        local dir = tmpdir()
+        local file = dir .. "/s.bin"
+        local _, fetch = scripted(function()
+          local answer = quarters()
+          answer.headers["repr-digest"] = sha256_field(FULL)
+          return answer
+        end)
+        local _, h = handle(via(fetch), read)
+        local err = faulted(methods, unflushed("seek"), function()
+          local ok, out, failure = pcall(h.save, h, file, { keepPartial = true })
+          if ok then return failure end
+          return out
+        end)
+        local saved = exists(file)
+        local intact = saved and slurp(file) == FULL
+        local verified = ((h:info() or {}).digest or {}).verified == true
+        assert.is_false(saved, "the destination was saved" ..
+          (intact and "" or ", and it differs from what was sent") ..
+          (verified and ", its digest verified" or ""))
+        assert.are.equal("binary_path_refused", code_of(err), text_of(err))
+        assert.is_nil(err.resume, "the error carries a token from " ..
+          tostring(err.resume and err.resume.offset))
+        assert.is_nil(h:token(), "the client holds a token for the slot")
+        assert.are.same({}, partials(dir), "a partial is left beside the destination")
+      end)
+
+      add("H44: a partial whose flush fails is not kept", function()
+        local dir = tmpdir()
+        local file = dir .. "/f.bin"
+        local _, fetch = scripted(function() return quarters(nil, nil, RSIZE // 2) end)
+        local _, h = handle(via(fetch, { attempts = 1 }), read)
+        local err = faulted(methods, unflushed("flush"), function()
+          return refused(function() return h:save(file, { keepPartial = true }) end)
+        end)
+        assert.are.equal("binary_truncated", code_of(err), text_of(err))
+        local token = err.resume
+        assert.is_nil(token, token and "the error carries a token from " ..
+          tostring(token.offset) .. ", and its partial holds " ..
+          #slurp(dir .. "/" .. token.part) .. " bytes")
         assert.is_nil(h:token(), "the client holds a token for the slot")
         assert.are.same({}, partials(dir), "a partial is left beside the destination")
         assert.is_false(exists(file), "the destination was written")

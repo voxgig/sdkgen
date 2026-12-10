@@ -440,9 +440,13 @@ local function sink(ctx, file, opts, kept)
     part = string.match(part, "([^/\\]*)$"),
     size = function() return position end,
     -- Lua writes where the handle stands, so each write seeks its own offset.
+    -- The seek flushes what the last write left in the buffer, and a flush
+    -- that fails has lost those bytes: a failed seek is a failed write.
     write = function(chunk)
-      box.f:seek("set", position)
-      local ok, reason = box.f:write(chunk)
+      local ok, reason = box.f:seek("set", position)
+      if ok then
+        ok, reason = box.f:write(chunk)
+      end
       if not ok then
         -- Lua cannot cut a file short, so a chunk that fails partway is not
         -- taken back: the position is what the file holds, or the chunk's
@@ -485,10 +489,16 @@ local function sink(ctx, file, opts, kept)
         return chunk
       end
     end,
+    -- False where the flush failed: the bytes the buffer held are lost, and
+    -- the partial is left for abort.
     keep = function()
-      pcall(function() box.f:flush() end)
+      local ok, flushed = pcall(function() return box.f:flush() end)
       pcall(box.close)
+      if not (ok and flushed) then
+        return false
+      end
       guard.armed = false
+      return true
     end,
     commit = function()
       local ok, reason = box.f:flush()
