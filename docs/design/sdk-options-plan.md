@@ -1484,6 +1484,16 @@ target they wrap and are checked with it. The defects of section 12 are
 fixed in the target's own pull request, and P2's amendments hold in each
 port.
 
+*Amended 2026-12-10 before P4 began.* The option lanes follow the target
+models: a target whose model declares `provides: { option: true }` runs its
+whole suite where the options moved, and its corpus runner, where it has
+one, reads the three option sections, so the target's own change turns its
+lanes on. Each whole-suite lane names the line that shows its tests ran.
+The work is carried on one branch, so the targets land in waves, one pull
+request per wave with a commit per target: go with go-cli and go-mcp, py
+with py-data, and java; then rb, php and perl; then rust, c and cpp; then
+the rest.
+
 ### P5. Documents read the model
 
 The language-neutral components and the text guard: the options table by
