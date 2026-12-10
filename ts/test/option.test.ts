@@ -582,7 +582,7 @@ describe('option records: the table a target reads them through', () => {
   test('a move warns, and generates, while an active target does not read options through the table', () => {
     const warned = (extra: string) => {
       const out: any[] = []
-      warnUnreadRenames(model(extra, ['ts', 'go']), { warn: (w: any) => out.push(w) })
+      warnUnreadRenames(model(extra, ['ts', 'go', 'lua']), { warn: (w: any) => out.push(w) })
       return out
     }
     const move = `main: kit: option: {
@@ -590,14 +590,14 @@ describe('option records: the table a target reads them through', () => {
   'feature.retry.count': path: 'feature.retry.attempts'
 }\n`
     const [w] = warned(move)
-    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['go'], [
+    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['lua'], [
       { option: 'base', from: 'base', to: 'endpoint.base' },
       { option: 'feature.retry.count', from: 'feature.retry.retries', to: 'feature.retry.attempts' },
     ]])
-    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `go` does not read options through the table/)
+    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `lua` does not read options through the table/)
     match(w.note, /the next major release refuses it/)
     deepStrictEqual([
-      warned(move + `main: kit: target: go: active: false\n`),
+      warned(move + `main: kit: target: lua: active: false\n`),
       warned(`main: kit: option: 'path.suffix': active: false\n`),
       warned(`main: kit: option: base: path: 'base'\n`),
     ], [[], [], []])

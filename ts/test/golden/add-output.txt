@@ -728,13 +728,13 @@ tm/go/core/control.go 09a6d5dc3872
 tm/go/core/error.go c24846011bf8
 tm/go/core/helpers.go 826d484ca9c8
 tm/go/core/operation.go aef48c3c0f8c
-tm/go/core/option.go c6baf4ea6e90
+tm/go/core/option.go a04b9052d7b2
 tm/go/core/response.go c6bcb1d0c18a
 tm/go/core/result.go 52ba12dbf9a9
 tm/go/core/spec.go fcd32dc862ab
 tm/go/core/target.go bad745ed3ff7
 tm/go/core/transfer_check.go ce8ecf05063e
-tm/go/core/types.go 347cf266373f
+tm/go/core/types.go a68d6ebabccc
 tm/go/core/utility_type.go 09786abcdd3a
 tm/go/feature/base_feature.go e32000612074
 tm/go/feature/feature_options.go fc05f13bb467
@@ -752,7 +752,7 @@ tm/go/test/filecontent_test.go edd2ccb6178c
 tm/go/test/netsim_test.go f69183db0400
 tm/go/test/omni/omni.go 68db3c79bc90
 tm/go/test/omni/util.go b0cabf644e04
-tm/go/test/omniresolver_test.go 51bda616d305
+tm/go/test/omniresolver_test.go b20e8a0013c6
 tm/go/test/omnismoke_test.go fb76d8db5060
 tm/go/test/pipeline_test.go 33ef813a769b
 tm/go/test/primary_utility_test.go 49e70a7bb457
