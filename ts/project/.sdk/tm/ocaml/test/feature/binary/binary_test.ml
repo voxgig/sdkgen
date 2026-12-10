@@ -2253,7 +2253,91 @@ let resume_hardening_cases (r : slot) =
         ignore (h.bh_save_resume (Filename.concat dir "a.bin") token);
         check "whole" (read_file (Filename.concat dir "a.bin") = full);
         check "cleared" (h.bh_token () = None);
-        check "listing" (listing dir = ["a.bin"; "b.bin"]))
+        check "listing" (listing dir = ["a.bin"; "b.bin"]));
+
+    (* Every answer the loop leaves behind is let go once: a cut one before
+       the rest is asked for, a refused continuation as it fails, an aborted
+       one where the signal stopped it. *)
+    add "every answer the loop leaves is let go once, a broken one before the rest is asked for" (fun () ->
+        let head = 5000 in
+        let dir = tmpdir () in
+        let problems = ref [] in
+        let problem good what = if not good then problems := !problems @ [what] in
+        (* Each answer a script gave, counting its releases, and the releases
+           of the one before each request after the first. *)
+        let given = ref [] and seen = ref [] in
+        let take res =
+          let n = ref 0 in
+          given := !given @ [n];
+          setp res "cancel" (Func (fun _ _ _ _ -> incr n; Noval));
+          res in
+        let at_ask () = seen := !seen @ [!(List.nth !given (List.length !given - 1))] in
+        let listed l = String.concat ", " (List.map string_of_int l) in
+        let released () = listed (List.map (!) !given) in
+        let each n = List.length !given = n && List.for_all (fun c -> !c = 1) !given in
+        let by f = given := []; seen := []; scripted_by f in
+        let first ?(chunks = [String.sub full 0 head; String.sub full head (rsize - head)]) () =
+          reply ~headers:(typed [("etag", "\"k1\""); ("content-length", string_of_int rsize)]) "" chunks in
+        (* A body that fails where it would end. *)
+        let breaking res =
+          let inner = getp res "stream" in
+          setp res "stream" (Func (fun _ v _ _ ->
+              match call_vfn inner v with Noval -> failwith "connection reset by the peer" | c -> c));
+          res in
+
+        by (fun n _ _ ->
+            if n = 1 then take (cut head)
+            else begin
+              at_ask ();
+              if n = 2 then take (breaking (rest ~body:(String.sub full head head) head))
+              else take (rest (2 * head))
+            end);
+        let (_, h) = handle (sclient ()) r in
+        ignore (h.bh_save (Filename.concat dir "r0.bin"));
+        check "the file is not the whole" (read_file (Filename.concat dir "r0.bin") = full);
+        problem (!seen = [1; 1]) ("cut: released before each ask [" ^ listed !seen ^ "]");
+        problem (each 3) ("cut: released " ^ released ());
+
+        by (fun n _ _ -> take (if n = 1 then cut head else rest (head + 1)));
+        let (_, h) = handle (sclient ()) r in
+        check_eq "refused" (code (fun () -> h.bh_save (Filename.concat dir "r1.bin"))) "binary_truncated";
+        problem (each 2) ("refused: released " ^ released ());
+
+        let stop = ref false in
+        let ctrl = jo [("signal", Func (fun _ _ _ _ -> Bool !stop));
+                       ("progress", Func (fun _ _ _ _ -> stop := true; Noval))] in
+        by (fun _ _ _ -> take (first ()));
+        let (_, h) = handle (sclient ()) r in
+        check_eq "aborted" (code (fun () -> h.bh_save ~ctrl (Filename.concat dir "r2.bin"))) "request_aborted";
+        problem (each 1) ("aborted: released " ^ released ());
+
+        (* The transfer's clock is the suite's: the second read takes 800 ms. *)
+        let clock = ref 0. in
+        by (fun n _ _ ->
+            if n = 1 then begin
+              let res = take (first ()) in
+              let inner = getp res "stream" and pulls = ref 0 in
+              setp res "stream" (Func (fun _ v _ _ ->
+                  incr pulls;
+                  if !pulls = 2 then clock := !clock +. 800.;
+                  call_vfn inner v));
+              res
+            end
+            else (at_ask (); take (rest head)));
+        let now = Func (fun _ _ _ _ -> Num !clock) in
+        let (_, h) = handle (sclient ~opts:[("idle", Num 200.); ("now", now)] ()) r in
+        ignore (h.bh_save (Filename.concat dir "r3.bin"));
+        check "the stalled file is not the whole" (read_file (Filename.concat dir "r3.bin") = full);
+        problem (!seen = [1] && each 2) ("stall: at ask [" ^ listed !seen ^ "], released " ^ released ());
+
+        by (fun n _ _ ->
+            if n = 1 then take (first ~chunks:[String.sub full 0 head] ())
+            else (at_ask (); take (rest head)));
+        let (_, h) = handle (sclient ()) r in
+        ignore (h.bh_save (Filename.concat dir "r4.bin"));
+        check "the short file is not the whole" (read_file (Filename.concat dir "r4.bin") = full);
+        problem (!seen = [1] && each 2) ("short: at ask [" ^ listed !seen ^ "], released " ^ released ());
+        check (String.concat "; " !problems) (!problems = []))
   end;
   !out
 

@@ -2079,8 +2079,10 @@ main: kit: feature: station: {
         }
       }
     }
-    ok(out['ts/README.md'].includes('| `server` | `object` | **Required.** Values for the server-URL ' +
-      'variables: `tenant`, `region` (default `eu`).'), 'the ts options row does not say which variable has a default')
+    const row = String(out['ts/README.md']).split('\n').find((l: string) => l.startsWith('| `server` |'))
+    ok(null != row && row.includes('**Required.**') &&
+      row.includes("The base URL's variables: `tenant`, `region` (default `eu`)."),
+    'the ts options row does not say which variable has a default: ' + row)
   })
 
   // A client built over a templated URL is refused without its required variables.
@@ -8397,32 +8399,45 @@ main: kit: flow: BasicNoteFlow: {
   })
 
 
-  // Every row names an option the assembled option spec holds; and every option
-  // clientOptions lists has its row, but `extend` where a closed value union
-  // holds no feature instance.
-  test('every options table lists the options the option spec holds that a caller sets', async () => {
+  // Every README's options table lists the client options the REFERENCE does,
+  // row for row, from the records; a closed value union leaves out the options
+  // it cannot hold, and the REFERENCE's constructor points to its table.
+  test('every options table lists the options the records document', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
     const closed = ['rust', 'c', 'cpp', 'zig', 'ocaml']
     const out = await generate(targets, undefined, BASIC_TEMPLATED)
     const model = makeModel(targets, undefined, BASIC_TEMPLATED)
-    const declared = Object.keys(fact(model.main[KIT], 'optspec'))
-    const listed = clientOptions(model).map((o: any) => o.name)
-    deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
-    deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params',
-      'feature', 'extend', 'system', 'tls'])
+    const documented = Object.keys(fact(model.main[KIT], 'optdoc'))
     for (const target of targets) {
-      for (const [file, head] of [[target + '/README.md', /\| Option \| [^|]+\| Description \|/],
-        [target + '/REFERENCE.md', /\| (Name|Key) \| [^|]+\| Description \|/]] as [string, RegExp][]) {
-        const text = String(out[file])
-        const at = text.search(head)
-        ok(-1 < at, file + ': no options table')
-        const rows = text.slice(at).split('\n\n')[0].split('\n').slice(2)
-        const names = rows.map((row: string) => /^\| `(?:\$?options(?:\.|\[\"|->\{))?"?([a-z]+)/.exec(row)?.[1])
-          .filter((name: any) => null != name && 'options' !== name)
-        deepStrictEqual(names, listed.filter((name: string) => !closed.includes(target) || 'extend' !== name),
-          file)
-      }
+      const want = optionDocs(model, closed.includes(target) ? ['extend', 'utility'] : [])
+      deepStrictEqual(want.map((o: any) => o.name).filter((name: string) => !documented.includes(name)), [])
+      deepStrictEqual(closed.includes(target), !want.some((o: any) => 'extend' === o.name), target)
+
+      const file = target + '/README.md'
+      const text = String(out[file])
+      const head = /^\| Option \| (Value type|Type) \| Description \|$/m.exec(text)
+      ok(null != head, file + ': no options table')
+      const rows = text.slice(head.index).split('\n\n')[0].split('\n').slice(2)
+      deepStrictEqual(rows, want.map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |'),
+        file)
+
+      const ref = String(out[target + '/REFERENCE.md'])
+      ok(ref.includes('[Client options](#client-options)'), target + '/REFERENCE.md: no pointer to its table')
+      deepStrictEqual(ref.split('\n').filter((l: string) =>
+        l.startsWith('| `apikey` |') || /^\| `\$?options(\.|\[|->)/.test(l)).length, 1,
+      target + '/REFERENCE.md: an option listed outside its table')
     }
+  })
+
+  // A component written against 4.66.0, such as the language pack's or a
+  // project's unrefreshed copy, prints `kind`.
+  test('clientOptions keeps the rows 4.66.0 gave', () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const rows = clientOptions(makeModel(targets, undefined, BASIC_TEMPLATED))
+    deepStrictEqual(rows.map((o: any) => o.name), ['server', 'apikey', 'secret', 'base', 'prefix',
+      'suffix', 'headers', 'params', 'feature', 'extend', 'system', 'tls'])
+    deepStrictEqual(rows.filter((o: any) => !['string', 'map', 'list'].includes(o.kind) ||
+      'name,kind,desc' !== Object.keys(o).join(',')), [])
   })
 
   // Every SDK target's REFERENCE carries the one client options table, row for

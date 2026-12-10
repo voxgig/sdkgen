@@ -1096,12 +1096,26 @@ feature and codec test steps, as its other test steps already did, and the
 ## Upgrade to 4.66.1
 
 4.66.1 fixes seven defects that generated SDKs showed on real API
-definitions. One fix changes which endpoint a call reaches where an
-operation has several: read
-[Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
-before regenerating an SDK that has such operations. The other fixes change
-the test mock, the generated tests and the generated examples, and no
-request an SDK sends outside test mode.
+definitions, one in how a client that signs its requests follows a
+redirect, one in how a download that resumes releases its answers, and one
+that kept every entity of a `swift`, `perl` or `rust` program in memory.
+Two of the fixes change what a client sends:
+
+- Which endpoint a call reaches where an operation has several. Read
+  [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
+  before regenerating an SDK that has such operations.
+- Which hops of a redirect chain carry a signature, where the API signs its
+  requests. Read
+  [A redirect chain that leaves its first origin is not signed again](#a-redirect-chain-that-leaves-its-first-origin-is-not-signed-again).
+
+The other fixes change no request an SDK sends outside test mode. One
+changes when a download that resumes releases an answer, as
+[A resumed download releases each answer once](#a-resumed-download-releases-each-answer-once)
+says. One changes the type of a public field in `rust`: read
+[Read a context's entity through its accessor in `rust`](#read-a-contexts-entity-through-its-accessor-in-rust)
+before regenerating a `rust` SDK whose project has code of its own that
+reads the entity from a context. The rest change the test mock, the
+generated tests, and the generated examples.
 
 ### Check which endpoint an operation with several endpoints reaches
 
@@ -1157,6 +1171,77 @@ client whose `params` option sets none of them.
 
 The `point_no_match` error is as it was. For a call that names an
 `$action`, the fields its message lists as missing follow the first rule.
+
+### A redirect chain that leaves its first origin is not signed again
+
+This concerns a client that signs its requests with the `hmac` feature,
+wherever the SDK follows a redirect itself. Such a client signs each hop of
+a redirect again and gives it a new nonce and timestamp.
+
+Before 4.66.1 every target but `go` signed a hop whenever the hop stayed on
+the origin of the request it came from. Take an API that answers with a
+redirect to another origin, where that origin then redirects to another of
+its own paths. The second hop went out with a valid signature of its own
+and the key's id, to an origin that the API chose and the caller did not.
+
+From 4.66.1 every target follows the rule `go` already kept. A hop is
+signed again only while every request of the chain is on the first
+request's origin. Once a hop has left that origin, no later hop is signed,
+not even one on the first origin after the chain has come back to it.
+Before 4.66.1 a chain that came back signed each further hop it made there.
+Nothing else about a hop changes: the headers it drops, the GET-only guard,
+the rule for a file transfer and the hop limit are as they were.
+
+A call whose redirects stay on one origin is signed as before, and a
+project has nothing to change.
+[The `hmac` reference](../reference/features.md#hmac) states the rule under
+Redirects.
+
+### A resumed download releases each answer once
+
+With the `resume` plugin of the `binary` feature, a download whose body
+breaks, stalls past its idle limit or ends short asks for the rest with a
+new request. From 4.66.1 the plugin's loop releases each answer it leaves
+once, in every SDK target, and it releases a broken answer before it asks
+for the rest. Before 4.66.1 only `ts`, `js` and `swift` did. In the other
+targets an answer could stay open until the client or the process ended,
+or be released two or three times.
+
+A download's requests do not change, and neither do its offsets, its
+errors or its resume tokens. For a transport you supply through
+`system.fetch`, the change is in the calls that release an answer: none is
+released twice, and a broken one is released before the request for the
+rest. In `c`, `cpp`, `zig`, `ocaml` and `csharp` that transport now gets
+one release after a body that reached its end as well.
+
+One case is as it was. In `go`, `elixir` and `clojure`, an answer that a
+supplied transport returns together with an error is dropped without a
+release. The transports an SDK ships never return both.
+[Resuming a download](../reference/features.md#resuming-a-download)
+describes the plugin.
+
+### Read a context's entity through its accessor in `rust`
+
+Before 4.66.1, an entity's own context held the entity in `swift`, `perl`
+and `rust`. Each held the other, so reference counting freed neither:
+every entity a program made, and every entity a list returned, stayed in
+memory until the process ended. From 4.66.1 the context holds its entity
+weakly, and an entity is freed when the caller lets it go. The caller
+holds the entity while one of its operations runs, so an operation's
+context still reaches it.
+
+In `rust` the field changes type, so code of your own that reads or sets
+it changes:
+
+| | Before | From 4.66.1 |
+| --- | --- | --- |
+| The field | `entity: RefCell<Option<Rc<dyn Entity>>>` | `entity: RefCell<Option<Weak<dyn Entity>>>` |
+| Reading it | `ctx.entity.borrow().clone()` | `ctx.entity()`, which returns `Option<Rc<dyn Entity>>` |
+| Setting it | `*ctx.entity.borrow_mut() = Some(ent)` | `*ctx.entity.borrow_mut() = Some(Rc::downgrade(&ent))`, while your code keeps `ent` |
+
+In `swift`, `Context.entity` is declared `weak`, and in `perl` the entity's
+own context holds a weakened reference. Code reads both as before. In all
+three targets, a context that outlives its entity reads no entity.
 
 ### The test mock answers a file slot whose route has no path parameter
 
@@ -1230,6 +1315,13 @@ preceding shapes changes these files, and no other:
 | --- | --- | --- |
 | Each SDK target | its endpoint step | The two rules of [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches). Where the parameter step is a file of its own and changes too, it gains the lookup the two steps share. |
 | Each SDK target | its test mock | A file slot whose route has no path parameter belongs to the entity's one record. |
+| Each SDK target but `go` | its fetcher | The rule of [A redirect chain that leaves its first origin is not signed again](#a-redirect-chain-that-leaves-its-first-origin-is-not-signed-again). |
+| Each SDK target, in a project with the `hmac` feature | its `hmac` feature test | A case for a chain that leaves its first origin and comes back. |
+| Each SDK target but `ts`, `js` and `swift`, in a project with the `binary` feature | its `resume` plugin; the feature's own file in `csharp`, `go`, `java`, `kotlin`, `py` and `scala`; its transfer utility in `c`, `cpp`, `csharp`, `java`, `kotlin`, `ocaml`, `perl` and `scala` | The rule of [A resumed download releases each answer once](#a-resumed-download-releases-each-answer-once). |
+| Each SDK target but `swift`, in a project with the `binary` feature | its `binary` feature test | A case that counts the releases of each answer a resume leaves. |
+| `c`, `cpp`, `rust`, `ocaml` | its README examples test | The check of each example's delimiters steps over an escaped character inside a string. |
+| `swift`, `perl`, `rust` | `Sources/<Name>Sdk/core/Context.swift` in `swift`; each entity's module in `perl`; in `rust`, `core/context.rs`, `utility/make_result.rs`, `utility/op_key.rs`, and where the project has the feature, `feature/validate.rs` and `feature/binary/session.rs` | The context holds its entity weakly, as [Read a context's entity through its accessor in `rust`](#read-a-contexts-entity-through-its-accessor-in-rust) says. |
+| `swift`, `perl`, `rust` | each entity's test; the pipeline test in `swift` and `rust`; the `binary` feature test in `swift` and `perl`, where the project has the feature | Cases that an entity the caller lets go is freed, and that each entity a list made is. The pipeline tests set the context's entity the new way. |
 | `js`, `lua`, `php`, `swift`, `rust`, `c`, `zig`, `clojure`, `elixir`, `ocaml`, `scala` | its corpus runner | It runs the `makePoint` section. |
 | `go`, `py`, `rb` | its pipeline test | Tests of the two rules. In `rb`, `assert_nil` where the test expects nil. |
 | `rb` | `Gemfile`, `<Name>_sdk.gemspec` | The `minitest` range. |
@@ -1262,6 +1354,13 @@ project's:
 | `ts` | `src/utility/MakePointUtility.ts` | `src/feature/test/TestFeature.ts` | |
 | `zig` | `core/utility.zig` | `feature/test.zig` | `test/primary_utility_test.zig` |
 
+The fetcher is `src/utility/FetcherUtility.ts` in `ts` and
+`src/utility/FetcherUtility.js` in `js`, `sdk_fetcher.ml` in `ocaml`,
+`lib/<name>/fetcher.ex` in `elixir`, and the file the endpoint step is in
+for `clojure` and `zig`. In each other target it is the file named
+`fetcher` or `Fetcher` in the `utility` folder, and `py` has
+`requests_fetch.py` beside it.
+
 An API with one of the preceding shapes changes these as well:
 
 | Shape | Target | File | What changes |
@@ -1282,9 +1381,10 @@ by the three-way merge `package update` makes.
 4.67.0 changes how a `ts` or `js` client reads its options. Construction
 builds a table of them, and the client reads each option once, from the
 table, at the path the project's model gives it. A client of any other
-target does what it did, and only `ts` and `js` files change. Most projects
-need do nothing beyond [the safe path](#the-safe-path); a test of a `ts` or
-`js` SDK that matches the words below needs the new ones.
+target does what it did, and of its files only the README and REFERENCE
+change. Most projects need do nothing beyond [the safe path](#the-safe-path);
+a test of a `ts` or `js` SDK that matches the words below needs the new
+ones.
 
 ### Read a refused option by its code
 
@@ -1319,6 +1419,22 @@ entity's operations.
 An entity operation of a `ts` or `js` client takes `headers` in its control,
 for that call alone, as [the API reference](../reference/api.md#a-calls-headers)
 describes. A header given as `null` is removed from that call.
+
+### Print an options table from `optionDocs`
+
+The options table of each target's README lists the options the project's
+option records hold, as the `## Client options` section of its REFERENCE
+does. Each row names the path a caller sets the option at and gives its
+type in the words of the option schema, and the rows run by group, then by
+name. 4.66.0 listed a fixed set of options there and in the constructor's
+entry of the REFERENCE, with their types in the target's own words, and
+that entry now points to the `## Client options` section. A component that prints such a table reads
+its rows from
+[`optionDocs`](../reference/api.md#optiondocsmodel-omit--optiondoc).
+[`clientOptions`](../reference/api.md#clientoptionsmodel--clientoption)
+still gives the rows 4.66.0 printed, so a component written against them,
+such as a copy the project has not refreshed, keeps working; the next major
+release drops them.
 
 ### Move an option only for `ts` and `js`
 

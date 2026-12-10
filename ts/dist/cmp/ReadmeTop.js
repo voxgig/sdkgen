@@ -16,7 +16,7 @@ const canonType_1 = require("../helpers/canonType");
 const naming_1 = require("../helpers/naming");
 const text_1 = require("../helpers/text");
 const facts_1 = require("../helpers/facts");
-const optspec_1 = require("../helpers/optspec");
+const optionkey_1 = require("../helpers/optionkey");
 const surface_1 = require("../helpers/surface");
 const copymerge_1 = require("../helpers/copymerge");
 const packageMeta_1 = require("../helpers/packageMeta");
@@ -52,31 +52,29 @@ function exampleLang(model, sdkTargets) {
     const langs = sdkTargets.map((t) => (0, packageMeta_1.originName)(model, t.name));
     return opExample_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
 }
-// What the constructor needs, where the lead target's caller writes it: the
-// credential where the quick start shows one, and each server variable the
-// URL has no default for.
-function clientNeeds(model, targetname) {
+// What the constructor needs, at the options' paths: the credential where the
+// quick start shows one, and each server variable the URL has no default for.
+function clientNeeds(model) {
     const auth = (0, facts_1.fact)(model.main[types_1.KIT], 'auth');
     const key = (0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.key;
     const svars = (0, facts_1.fact)(model.main[types_1.KIT], 'server').filter((v) => v.required);
-    return (0, optspec_1.optionNodes)(model, targetname, [
+    return (0, optionkey_1.optionPairs)(model, [
         ...(key ? [['apikey', '...']] : []),
-        ...(key && auth.secret ? [['secret', '...']] : []),
+        ...(key && auth.secret ? [['password', '...']] : []),
         ...(0 === svars.length ? [] :
-            [['server', svars.map((v) => [v.name, '...'])]]),
+            [[(0, optionkey_1.serverVariableOption)(model), svars.map((v) => [v.name, '...'])]]),
     ]);
 }
 // A map literal of those needs in an example language, or '' for none.
-function clientArgs(lang, model, targetname) {
-    const needs = clientNeeds(model, targetname);
+function clientArgs(lang, model) {
+    const needs = clientNeeds(model);
     if (0 === needs.length) {
         return '';
     }
     const js = 'ts' === lang || 'js' === lang;
     const str = (v) => js ? "'" + v + "'" : JSON.stringify(v);
-    const map = (nodes, open, close, key, sep) => open + nodes.map((n) => key(n.key) + sep + (null != n.code ? str(n.code) :
-        map(n.fields ?? (n.entries ?? []).map(([k, v]) => ({ key: k, code: v })), open, close, key, sep)))
-        .join(', ') + close;
+    const map = (pairs, open, close, key, sep) => open + pairs.map(([k, v]) => key(k) + sep +
+        ('string' === typeof v ? str(v) : map(v, open, close, key, sep))).join(', ') + close;
     switch (lang) {
         case 'ts':
         case 'js': return map(needs, '{ ', ' }', naming_1.jsKey, ': ');
@@ -256,16 +254,15 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         // In the SDK's own language: ts when it has one, else the first the
         // example helpers can write, else no example at all.
         const lang = exampleLang(model, sdkTargets);
-        const lead = sdkTargets.find((t) => lang === (0, packageMeta_1.originName)(model, t.name));
         let snippet = '';
         if ('ts' === lang) {
-            snippet = `const client = new ${model.Name}SDK(${clientArgs('ts', model, lead.name)})${exCall ? '\n' + exCall : ''}`;
+            snippet = `const client = new ${model.Name}SDK(${clientArgs('ts', model)})${exCall ? '\n' + exCall : ''}`;
         }
         else if (null != lang) {
             const call = ['list', 'load', 'create', 'update', 'patch'].includes(String(primaryOp))
                 ? (0, opExample_1.primaryOpCall)(lang, ex, (0, naming_1.exampleVarName)(ex.toLowerCase(), lang), primaryOp, exIdField, exEnt)
                 : null;
-            snippet = entityExample(lang, model.Name, call, clientArgs(lang, model, lead.name));
+            snippet = entityExample(lang, model.Name, call, clientArgs(lang, model));
         }
         const exBlock = '' === snippet ? '.' :
             `:\n\n\`\`\`${EXAMPLE_FENCE[lang]}\n${snippet}\n\`\`\``;
@@ -566,9 +563,12 @@ forking the SDK.
         (0, jostraca_1.Content)(`
 `);
     }
-    (0, jostraca_1.Content)(`Pass custom features via the \`extend\` option at construction time.
+    const extend = (0, optionkey_1.optionPath)(model, 'extend');
+    if (null != extend) {
+        (0, jostraca_1.Content)(`Pass custom features via the \`${extend}\` option at construction time.
 
 `);
+    }
 });
 const ReadmeTopCustomizing = (0, component_1.cmp)(function ReadmeTopCustomizing(props) {
     const { model, sdkTargets, docTargets, definition } = props.s;

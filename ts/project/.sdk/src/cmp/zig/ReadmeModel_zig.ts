@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -31,10 +31,9 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', or for `list` a slice of entities, one per record\n(`EntListResult`)' : ''
 
-  // A closed value union holds no feature instance, so there is no `extend`.
-  const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map', list: '' }
-  const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  // A closed value union holds no feature instance or function: no `extend` or `utility`.
+  const optionRows = optionDocs(model, ['extend', 'utility'])
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')

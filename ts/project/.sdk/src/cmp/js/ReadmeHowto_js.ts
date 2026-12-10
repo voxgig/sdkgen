@@ -1,6 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, jsOptionText, optionNodes, optionPath } from '@voxgig/sdkgen'
-import type { OptionField } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, jsObject, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -95,18 +94,22 @@ ${stateDataLine}
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
   // A client built over a templated URL needs the variables it has no default for.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields: OptionField[] = [
-    ...(authActive ? [['apikey', `'...'`] as OptionField] : []),
-    ...(authBasic ? [['secret', `'...'`] as OptionField] : []),
+  const needs: [string, any][] = [
+    ...(authActive ? [['apikey', `'...'`] as [string, any]] : []),
+    ...(authBasic ? [['password', `'...'`] as [string, any]] : []),
     ...(0 === svars.length ? [] :
-      [['server', svars.map((v: any) => [v.name, `'...'`])] as OptionField]),
+      [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]
-  const testerFields = jsOptionText(optionNodes(model, target.name, ctorFields))
-  const apikeyTesterCtor = '' === testerFields
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK({ ${testerFields} })`
-  const extendFields = jsOptionText(optionNodes(model, target.name, [...ctorFields,
-    ['feature', '{ logger: { active: true } }'], ['extend', '[logger]']]), '  ')
+  const testerPairs = optionPairs(model, needs)
+  const apikeyTesterCtor = `new ${model.const.Name}SDK(${0 === testerPairs.length ? '' : jsObject(testerPairs)})`
+  // A feature instance is passed in `extend`, and switched on in the feature map.
+  const extendKey = optionPath(model, 'extend')
+  const featureKey = optionPath(model, 'feature')
+  const extendClient = `new ${model.const.Name}SDK(${jsObject(optionPairs(model, [...needs,
+    ['feature', '{ logger: { active: true } }'], ['extend', '[logger]']]), '')})`
+  const decides = null == featureKey ? 'the object\'s own `active` flag decides:' :
+    `\`${featureKey}.<name>.active\` decides, and where the options do not set it, the
+object's own \`active\` flag does:`
   const apikeyEnvLine = authActive
     ? `\n${ENVVAR.apikey}=<your-key>${authBasic ? `\n${ENVVAR.secret}=<your-secret>` : ''}`
     : ''
@@ -120,33 +123,6 @@ ${stateDataLine}
     'Each entity\'s tests also read `' + ENVVAR.prefix + '_TEST_<ENTITY>_ENTID`, with the\n' +
     'entity\'s name in capitals: a JSON object of the ids of existing records, for\n' +
     'the tests that do not create their own.\n\n'
-
-  const extendPath = optionPath(model, target.name, 'extend')
-  const extendSection = null == extendPath ? '' : `### Add custom middleware
-
-Pass features via the \`${extendPath}\` option. A feature is an object with a
-\`name\`, an \`init\` method, and a method named after each pipeline stage it
-hooks. It is installed, and its hooks fire, only while it is active:
-\`feature.<name>.active\` decides, and where the options do not set it, the
-object's own \`active\` flag does:
-
-\`\`\`js
-const logger = {
-  name: 'logger',
-  init() {},
-  PreRequest(ctx) {
-    console.log('Requesting:', ctx.spec.method, ctx.spec.path)
-  },
-  PreResponse(ctx) {
-    console.log('Status:', ctx.out.request?.status)
-  },
-}
-
-const client = new ${model.const.Name}SDK({${extendFields}
-})
-\`\`\`
-
-`
 
   Content(`### Make a direct HTTP request
 
@@ -197,7 +173,29 @@ const client = ${apikeyTesterCtor}
 const testClient = client.tester()
 \`\`\`
 
-${stateSection}${extendSection}### Run live tests
+${stateSection}${null == extendKey ? '' : `### Add custom middleware
+
+Pass features via the \`${extendKey}\` option. A feature is an object with a
+\`name\`, an \`init\` method, and a method named after each pipeline stage it
+hooks. It is installed, and its hooks fire, only while it is active:
+${decides}
+
+\`\`\`js
+const logger = {
+  name: 'logger',
+  init() {},
+  PreRequest(ctx) {
+    console.log('Requesting:', ctx.spec.method, ctx.spec.path)
+  },
+  PreResponse(ctx) {
+    console.log('Status:', ctx.out.request?.status)
+  },
+}
+
+const client = ${extendClient}
+\`\`\`
+
+`}### Run live tests
 
 Create a \`.env.local\` file ${envLocalAt(props.ctx$, target)}:
 

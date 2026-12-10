@@ -2120,6 +2120,112 @@ local function hardening_cases(listener)
         assert.is_nil(h:token())
         assert.are.same({ "a.bin", "b.bin" }, listing(dir))
       end)
+
+      -- Every answer the loop leaves behind is let go once: a cut one before
+      -- the rest is asked for, a refused continuation as it fails, an aborted
+      -- one where the signal stopped it.
+      add("every answer the loop leaves is let go once, a broken one before the rest is asked for", function()
+        local head = 5000
+        local dir = tmpdir()
+        local problems = {}
+        local function expect(good, what)
+          if not good then problems[#problems + 1] = what end
+        end
+        -- A body that gives its pieces in turn, a function called for its
+        -- piece, and its cancels counted.
+        local function let(...)
+          local pieces = { ... }
+          return { cancelled = 0 }, function()
+            local piece = table.remove(pieces, 1)
+            if type(piece) == "function" then return piece() end
+            return piece
+          end
+        end
+        local function whole(seen, body)
+          return reply(200, typed({ etag = '"k1"', ["content-length"] = RSIZE }), body, seen)
+        end
+        local function from(first, seen, body)
+          local answer = rest(first, nil, body)
+          answer.cancel = function() seen.cancelled = seen.cancelled + 1 end
+          return answer
+        end
+        local function reset() return nil, "connection reset" end
+        local function asked(seen) return "[" .. table.concat(seen, ", ") .. "]" end
+
+        local one, onebody = let(FULL:sub(1, head), reset)
+        local two, twobody = let(FULL:sub(head + 1, 2 * head), reset)
+        local three, threebody = let(FULL:sub(2 * head + 1))
+        local seen = {}
+        local _, twice = scripted(function(_, _, n)
+          if n == 1 then return whole(one, onebody) end
+          seen[#seen + 1] = (n == 2 and one or two).cancelled
+          if n == 2 then return from(head, two, twobody) end
+          return from(2 * head, three, threebody)
+        end)
+        local _, h = handle(via(twice), read)
+        assert(h:save(dir .. "/cut.bin"))
+        assert.are.equal(FULL, slurp(dir .. "/cut.bin"), "the cut file is not the whole")
+        expect(asked(seen) == "[1, 1]", "cut: released before each ask " .. asked(seen))
+        expect(one.cancelled == 1 and two.cancelled == 1 and three.cancelled == 1,
+          "cut: released " .. one.cancelled .. ", " .. two.cancelled .. ", " .. three.cancelled)
+
+        local four, fourbody = let(FULL:sub(1, head), reset)
+        local five, fivebody = let(FULL:sub(head + 2))
+        local _, refusing = scripted(function(_, _, n)
+          if n == 1 then return whole(four, fourbody) end
+          return from(head + 1, five, fivebody)
+        end)
+        local _, rh = handle(via(refusing), read)
+        assert.are.equal("binary_truncated", code_of(refused(function() return rh:save(dir .. "/refused.bin") end)))
+        expect(four.cancelled == 1 and five.cancelled == 1,
+          "refused: released " .. four.cancelled .. ", " .. five.cancelled)
+
+        local six, sixbody = let(FULL:sub(1, head), FULL:sub(head + 1))
+        local stopped = false
+        local _, aborting = scripted(function() return whole(six, sixbody) end)
+        local _, ah = handle(via(aborting), read)
+        assert.are.equal("request_aborted", code_of(refused(function()
+          return ah:save(dir .. "/aborted.bin", nil, {
+            signal = function() return stopped end,
+            progress = function() stopped = true end,
+          })
+        end)))
+        expect(six.cancelled == 1, "aborted: released " .. six.cancelled)
+
+        -- A supplied fetch cannot be interrupted, so the stalled body times
+        -- out as a socket's read does at the idle limit.
+        local seven, sevenbody = let(FULL:sub(1, head), function()
+          require("socket").sleep(0.2)
+          return nil, "timeout"
+        end)
+        local eight, eightbody = let(FULL:sub(head + 1))
+        local stall_seen = {}
+        local _, stalling = scripted(function(_, _, n)
+          if n == 1 then return whole(seven, sevenbody) end
+          stall_seen[#stall_seen + 1] = seven.cancelled
+          return from(head, eight, eightbody)
+        end)
+        local _, sh = handle(via(stalling, { idle = 200 }), read)
+        assert(sh:save(dir .. "/stall.bin"))
+        assert.are.equal(FULL, slurp(dir .. "/stall.bin"), "the stalled file is not the whole")
+        expect(asked(stall_seen) == "[1]" and seven.cancelled == 1 and eight.cancelled == 1,
+          "stall: at ask " .. asked(stall_seen) .. ", released " .. seven.cancelled .. ", " .. eight.cancelled)
+
+        local nine, ninebody = let(FULL:sub(1, head))
+        local ten, tenbody = let(FULL:sub(head + 1))
+        local short_seen = {}
+        local _, ending = scripted(function(_, _, n)
+          if n == 1 then return whole(nine, ninebody) end
+          short_seen[#short_seen + 1] = nine.cancelled
+          return from(head, ten, tenbody)
+        end)
+        local _, eh = handle(via(ending), read)
+        assert(eh:save(dir .. "/short.bin"))
+        assert.are.equal(FULL, slurp(dir .. "/short.bin"), "the short file is not the whole")
+        expect(asked(short_seen) == "[1]" and nine.cancelled == 1 and ten.cancelled == 1,
+          "short: at ask " .. asked(short_seen) .. ", released " .. nine.cancelled .. ", " .. ten.cancelled)
+        assert.are.same({}, problems, table.concat(problems, "; "))
+      end)
     end
   end
 

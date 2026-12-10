@@ -2,7 +2,9 @@
 const { OPTSPEC } = require('../Schema')
 
 const { clean, cleanAdd, cleanAddSensitive, makeCleanConfig, splitvalues } = require('./CleanUtility')
-const { OPTION, allowSet, makeOptionTable, refusedOption, secretsActive: secretsPlace } = require('./OptionUtility')
+const {
+  OPTION, allowSet, featurePath, makeOptionTable, refusedOption, secretsActive: secretsPlace,
+} = require('./OptionUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -159,7 +161,6 @@ function makeOptions(ctx) {
   const testmode = true === read(opts, 'test.active') ||
     true === read(opts, 'feature.test.active')
 
-  // A required option the client has no value for, outside test mode.
   const unset = testmode ? undefined : Object.values(OPTION).find((entry) =>
     entry.required && [undefined, null, ''].includes(walk(opts, entry.path)))
   if (null != unset) {
@@ -207,7 +208,8 @@ function makeOptions(ctx) {
           throw new Error(
             sdkname + ": the server variable '" + name +
             "' is required: the API base URL is '" + base +
-            "' — pass { server: { " + name + ": '...' } } in the SDK options")
+            "' — pass " + passed(OPTION['server.name'].path, '{ ' + name + ": '...' }") +
+            ' in the SDK options')
         }
         return val
       }))
@@ -244,9 +246,9 @@ function makeOptions(ctx) {
     if ('hmac' === scheme.kind && !testmode && true !== read(opts, 'feature.hmac.active')) {
       throw clean(cleanctx, ctx.error('hmac_inactive', sdkname + ": the auth scheme '" +
         scheme.name + "' signs every request, and the hmac feature that signs " +
-        (generated.includes('hmac') ? 'is not active: set ' +
-          (OPTION['feature.hmac.active']?.path ?? 'feature.hmac.active') + ', or' :
-          'is not in this SDK:') + ' choose another scheme with ' + OPTION['auth.scheme'].path))
+        (generated.includes('hmac') ? 'is not active: set ' + featurePath('hmac', 'active') +
+          ', or' : 'is not in this SDK:') + ' choose another scheme with ' +
+        OPTION['auth.scheme'].path))
     }
   }
 
@@ -336,6 +338,16 @@ function walk(map, path) {
     node = node[key]
   }
   return node
+}
+
+
+// A value as a caller passes it at a path: `{ a: { b: value } }`.
+/**
+ * @param {string} path
+ * @param {string} value
+ */
+function passed(path, value) {
+  return path.split('.').reduceRight((inner, key) => '{ ' + key + ': ' + inner + ' }', value)
 }
 
 

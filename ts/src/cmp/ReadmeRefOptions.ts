@@ -3,10 +3,15 @@ import { KIT } from '@voxgig/apidef'
 
 import { cmp } from '../helpers/component'
 import { fact } from '../helpers/facts'
+import { serverVariableOption } from '../helpers/optionkey'
 
 
 type OptionDoc = {
   name: string
+  // The id of the record set at the row's path, else the row's name, and the
+  // record's group.
+  id: string
+  group: string
   type: string
   typeCell: string
   // A code span escaped for a table cell, '' where the option has no default.
@@ -16,21 +21,43 @@ type OptionDoc = {
 }
 
 
-// The client options a target's REFERENCE lists, in name order: every listed
-// row of the option table but those under a name in `omit`.
+// The server variables of a templated URL, on the row a caller passes them in.
+function withServerVariables(model: any, rows: OptionDoc[]): void {
+  const svars = fact(model.main[KIT], 'server')
+  const id = serverVariableOption(model)
+  const row = rows.find((o: OptionDoc) => id === o.id)
+  if (0 === svars.length || null == row) {
+    return
+  }
+  const named = [...svars.filter((v: any) => v.required).map((v: any) => '`' + v.name + '`'),
+    ...svars.filter((v: any) => !v.required).map((v: any) => '`' + v.name + '` (default `' + v.dflt + '`)')]
+  row.desc = (svars.some((v: any) => v.required) ? '**Required.** ' : '') +
+    ('' === row.desc ? '' : row.desc + ' ') + 'The base URL\'s variables: ' + named.join(', ') + '.'
+}
+
+
+// The client options a target's REFERENCE lists, by group and then by name:
+// every listed row of the option table but those whose record is named in
+// `omit`, by id, where a block's name leaves out each of its members.
 function optionDocs(model: any, omit: string[] = []): OptionDoc[] {
   const rows: Record<string, any> = fact(model.main[KIT], 'optdoc')
-  return Object.values(rows)
-    .filter((row: any) => true === row.listed &&
-      !omit.some((name: string) => name === row.name || row.name.startsWith(name + '.')))
+  const docs = Object.values(rows)
+    .filter((row: any) => {
+      const id = row.id ?? row.name
+      return true === row.listed && !omit.some((name: string) => name === id || id.startsWith(name + '.'))
+    })
     .map((row: any) => ({
       name: row.name,
+      id: row.id ?? row.name,
+      group: row.group ?? '',
       type: row.type.raw,
       typeCell: row.type.cell,
       value: row.value?.codecell ?? '',
       desc: row.desc?.cell ?? '',
       credential: true === row.credential,
     }))
+  withServerVariables(model, docs)
+  return docs
 }
 
 
@@ -56,7 +83,8 @@ A credential's default is never printed.`
 
 A client takes these options when it is created. Where you leave one out, it
 starts from the default shown: the SDK's own configuration where it sets one,
-else the option schema's.${block}${credential}
+else the option schema's. The rows run by concern, from the credential to the
+code a caller supplies, and by name within each.${block}${credential}
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |

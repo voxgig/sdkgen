@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.OPTION_GROUPS = void 0;
 exports.activeFeatures = activeFeatures;
 exports.assembleOptionSpec = assembleOptionSpec;
 exports.checkedSpec = checkedSpec;
@@ -31,6 +32,10 @@ const shipped_1 = require("./shipped");
 const S_CHILD = (0, canonSpec_1.sentinel)('CHILD');
 const S_OPEN = (0, canonSpec_1.sentinel)('OPEN');
 const S_NIL = (0, canonSpec_1.sentinel)('NIL');
+// The concerns a record's `group` names, in the order an options table lists them.
+const OPTION_GROUPS = ['credential', 'auth', 'endpoint', 'request', 'transport', 'policy',
+    'redaction', 'extension', 'feature'];
+exports.OPTION_GROUPS = OPTION_GROUPS;
 const WORD_RE = /^[A-Za-z][A-Za-z0-9]*$/;
 function isMap(v) {
     return null != v && 'object' === typeof v && !Array.isArray(v);

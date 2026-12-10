@@ -215,7 +215,7 @@ function tlsTrust(fingerprintopt: any, caopt: any): { pin: string, ca: string } 
   }
   const pin = fingerprint.replace(/^sha256:/i, '').replace(/:/g, '').toLowerCase()
   if ('' !== fingerprint && !/^[0-9a-f]{64}$/.test(pin)) {
-    return 'tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits'
+    return OPTION['tls.fingerprint'].path + ' is not a SHA-256 fingerprint of 64 hex digits'
   }
   return { pin: '' === fingerprint ? '' : pin, ca }
 }
@@ -241,7 +241,8 @@ function nodeFetch(trust?: { pin: string, ca: string }, plain = false) {
       return new Error('the server presented no certificate')
     }
     if ('' !== trust!.pin && trust!.pin !== cert.fingerprint256.replace(/:/g, '').toLowerCase()) {
-      return new Error('the server\'s certificate is not the one tls.fingerprint names')
+      return new Error('the server\'s certificate is not the one ' +
+        OPTION['tls.fingerprint'].path + ' names')
     }
     if ('' !== trust!.ca) {
       return

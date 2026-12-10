@@ -1,6 +1,5 @@
 
-import { cmp, each, Content, packageName, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, requiredItems, jsProp, requestExampleItems, sendsId, fact, seriesList, entityListVar, jsOptionText, optionNodes } from '@voxgig/sdkgen'
-import type { OptionField } from '@voxgig/sdkgen'
+import { cmp, each, Content, packageName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, requiredItems, jsProp, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleValue, quickClient } from './utility_ts'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -29,21 +28,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // — makeOptions refuses rather than request a URL with a literal
-  // `{account_id}` in it — so a quickstart that omits them is a quickstart
-  // that throws on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = jsOptionText(optionNodes(model, target.name, [
-    ...(showKey ? [['apikey', `process.env.${envName(model)}_APIKEY`] as OptionField] : []),
-    ...(showSecret ? [['secret', `process.env.${envName(model)}_SECRET`] as OptionField] : []),
-    ...(0 === svars.length ? [] : [['server', svars.map((v: any) => [v.name, `'<${v.name}>'`]),
-      'Required: this API\'s server URL is templated on these.'] as OptionField]),
-  ]), '  ')
-
-  const ctor = '' === ctorFields
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK({${ctorFields}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

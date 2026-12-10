@@ -39,7 +39,7 @@ async function cancel(body) {
  */
 function tooLarge(ctx, code, max, declared) {
   return ctx.error(code, 'response: body ' + (null == declared ? 'is longer than' :
-    'of ' + declared + ' bytes exceeds') + ' maxBuffer (' + max + ' bytes)')
+    'of ' + declared + ' bytes exceeds') + ' ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
 }
 
 

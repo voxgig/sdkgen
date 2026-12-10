@@ -684,6 +684,7 @@ public static partial class SdkUtility
         private readonly TransferWatch _watch;
         private readonly bool _settles;
         private bool _done;
+        private int _released;
 
         public TickingStream(Stream inner, TransferWatch watch, bool settles)
         {
@@ -766,10 +767,19 @@ public static partial class SdkUtility
             }
             try
             {
-                _inner.Dispose();
+                Release();
             }
             catch (Exception)
             {
+            }
+        }
+
+        // The body is let go once, by a failed read or by this reader's dispose.
+        private void Release()
+        {
+            if (0 == Interlocked.Exchange(ref _released, 1))
+            {
+                _inner.Dispose();
             }
         }
 
@@ -781,7 +791,7 @@ public static partial class SdkUtility
                 {
                     _watch.Settle();
                 }
-                _inner.Dispose();
+                Release();
             }
             base.Dispose(disposing);
         }

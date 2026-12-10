@@ -2354,14 +2354,18 @@ object SdkBinaryTestMain {
         FULL.take(at), "cut")
     // A 206 for the rest of the file from `first`, each header overridable,
     // or left out when given as null.
-    def rest(s: Script, first: Int, over: Seq[(String, String)] = Nil, body: Array[Byte] = null) = {
+    def rest(s: Script, first: Int, over: Seq[(String, String)] = Nil, body: Object = null) = {
       val headers = new LinkedHashMap[String, String]()
       typed("etag" -> "\"k1\"", "content-range" -> ("bytes " + first + "-" + (RSIZE - 1) + "/" + RSIZE),
         "content-length" -> String.valueOf(RSIZE - first)).foreach { case (k, v) => headers.put(k, v) }
       over.foreach { case (k, v) => if (v == null) headers.remove(k) else headers.put(k, v) }
       val hs = scala.collection.mutable.ArrayBuffer[(String, String)]()
       headers.forEach((k, v) => hs += (k -> v))
-      answer(s, 206, hs.toSeq, if (body == null) FULL.drop(first) else body)
+      body match {
+        case in: InputStream => s.reply(null, Nil, status = 206, headers = hs.toSeq, extra = Seq("stream" -> in))
+        case b: Array[Byte] => answer(s, 206, hs.toSeq, b)
+        case _ => answer(s, 206, hs.toSeq, FULL.drop(first))
+      }
     }
     def scripted(reply: (Script, Int, JMap[String, Object]) => Object): Script = {
       val s = new Script()
@@ -2385,6 +2389,118 @@ object SdkBinaryTestMain {
       val h = via(s, opts)
       try { save(h, k.file, om("resume" -> (if (t == null) k.token else t))); (h, null) }
       catch { case e: Throwable => unwrapped(e) match { case se: SdkError => (h, se); case o => throw o } }
+    }
+
+    type Tally = java.util.concurrent.atomic.AtomicInteger
+    def tally(): Tally = new java.util.concurrent.atomic.AtomicInteger()
+    def pieces(parts: Array[Byte]*): Int => Array[Byte] = n => if (n <= parts.size) parts(n - 1) else null
+    def breaking(part: Array[Byte]): Int => Array[Byte] = n => {
+      if (1 < n) throw new java.io.IOException("cut")
+      part
+    }
+    // A body read from a script, one piece at a time, that counts its closes;
+    // the script ends it with null.
+    def held(released: Tally, script: Int => Array[Byte]): InputStream = new InputStream {
+      private var n = 0
+      private var piece: Array[Byte] = Array.emptyByteArray
+      private var at = 0
+      override def read(): Int = {
+        val one = new Array[Byte](1)
+        if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+      }
+      override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+        if (piece == null) return -1
+        if (at == piece.length) {
+          n += 1
+          piece = script(n)
+          at = 0
+          if (piece == null) return -1
+        }
+        val k = Math.min(len, piece.length - at)
+        System.arraycopy(piece, at, buf, off, k)
+        at += k
+        k
+      }
+      override def close(): Unit = released.incrementAndGet()
+    }
+    def opening(s: Script, released: Tally, script: Int => Array[Byte]) =
+      s.reply(null, Nil, headers = typed("etag" -> "\"k1\"", "content-length" -> String.valueOf(RSIZE)),
+        extra = Seq("stream" -> held(released, script)))
+    def restOf(s: Script, first: Int, released: Tally, script: Int => Array[Byte]) =
+      rest(s, first, Nil, held(released, script))
+
+    // Every answer the loop leaves behind is let go once: a cut one before
+    // the rest is asked for, a refused continuation as it fails, an aborted
+    // one where the signal stopped it.
+    add("every answer the loop leaves is let go once, a broken one before the rest is asked for") { _ =>
+      val head = 5000
+      val problems = scala.collection.mutable.ArrayBuffer[String]()
+      def expect(good: Boolean, what: => String): Unit = if (!good) problems += what
+
+      val (a, b, c) = (tally(), tally(), tally())
+      val seenAtAsk = scala.collection.mutable.ArrayBuffer[Int]()
+      val file = scratch().resolve("r.bin")
+      save(via(scripted((s, n, _) => n match {
+        case 1 => opening(s, a, breaking(FULL.take(head)))
+        case 2 =>
+          seenAtAsk += a.get
+          restOf(s, head, b, breaking(FULL.slice(head, 2 * head)))
+        case _ =>
+          seenAtAsk += b.get
+          restOf(s, 2 * head, c, pieces(FULL.drop(2 * head)))
+      })), file)
+      same("the file is not the whole", FULL, Files.readAllBytes(file))
+      expect(Seq(1, 1) == seenAtAsk.toSeq, "cut: released before each ask " + seenAtAsk.mkString("[", ", ", "]"))
+      expect(1 == a.get && 1 == b.get && 1 == c.get, "cut: released " + a + ", " + b + ", " + c)
+
+      val (d, e) = (tally(), tally())
+      val err = refused(save(via(scripted((s, n, _) =>
+        if (1 == n) opening(s, d, breaking(FULL.take(head)))
+        else restOf(s, head + 1, e, pieces(FULL.drop(head + 1))))), scratch().resolve("r.bin")))
+      same("refused", "binary_truncated", err.code)
+      expect(1 == d.get && 1 == e.get, "refused: released " + d + ", " + e)
+
+      val f = tally()
+      val signal = new java.util.concurrent.CompletableFuture[Object]()
+      val stop = refused(save(via(scripted((s, _, _) =>
+        opening(s, f, pieces(FULL.take(head), FULL.drop(head))))), scratch().resolve("r.bin"), null,
+        om("signal" -> signal, "progress" -> ((_: JMap[String, Object]) => signal.cancel(true)))))
+      same("aborted", "request_aborted", stop.code)
+      expect(1 == f.get, "aborted: released " + f)
+
+      val (g, h2) = (tally(), tally())
+      val stallSeen = scala.collection.mutable.ArrayBuffer[Int]()
+      val saved = scratch().resolve("r.bin")
+      save(via(scripted((s, n, _) =>
+        if (1 == n) opening(s, g, {
+          case 1 => FULL.take(head)
+          case 2 =>
+            try Thread.sleep(800)
+            catch { case _: InterruptedException => throw new java.io.InterruptedIOException("stalled") }
+            FULL.drop(head)
+          case _ => null
+        })
+        else {
+          stallSeen += g.get
+          restOf(s, head, h2, pieces(FULL.drop(head)))
+        }), om("idle" -> I(200))), saved)
+      same("the stalled file is not the whole", FULL, Files.readAllBytes(saved))
+      expect(Seq(1) == stallSeen.toSeq && 1 == g.get && 1 == h2.get,
+        "stall: at ask " + stallSeen.mkString("[", ", ", "]") + ", released " + g + ", " + h2)
+
+      val (s1, s2) = (tally(), tally())
+      val shortSeen = scala.collection.mutable.ArrayBuffer[Int]()
+      val ended = scratch().resolve("r.bin")
+      save(via(scripted((s, n, _) =>
+        if (1 == n) opening(s, s1, pieces(FULL.take(head)))
+        else {
+          shortSeen += s1.get
+          restOf(s, head, s2, pieces(FULL.drop(head)))
+        })), ended)
+      same("the short file is not the whole", FULL, Files.readAllBytes(ended))
+      expect(Seq(1) == shortSeen.toSeq && 1 == s1.get && 1 == s2.get,
+        "short: at ask " + shortSeen.mkString("[", ", ", "]") + ", released " + s1 + ", " + s2)
+      check(problems.isEmpty, problems.mkString("; "))
     }
 
     add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was") { _ =>

@@ -92,7 +92,7 @@ describe('client options table', () => {
     deepStrictEqual(names.filter((n: string) => n.startsWith('auth')),
       ['auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
     ok(names.indexOf('apikey') < names.indexOf('auth') &&
-      names.indexOf('auth.prefix') < names.indexOf('base'), 'rows out of name order')
+      names.indexOf('auth.prefix') < names.indexOf('base'), 'rows out of group order')
   })
 
 
@@ -114,12 +114,12 @@ describe('client options table', () => {
   test('the auth row says a client is created without a credential only where one is required', async () => {
     const plain = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
     strictEqual(plain.auth[2], 'How the client sends its credential, set key by key in the ' +
-      '`auth.*` rows. Null sends no credential, even where one is set.')
+      'rows that follow it. Null sends no credential, even where one is set.')
 
     const required = table(await render(makeModel(['ts'], undefined,
       BASIC_TEMPLATED + 'main: kit: config: auth: required: true\n')))
     strictEqual(required.auth[2], 'How the client sends its credential, set key by key in the ' +
-      '`auth.*` rows. Null sends no credential, so a client that calls only endpoints needing ' +
+      'rows that follow it. Null sends no credential, so a client that calls only endpoints needing ' +
       'none is created without one.')
     strictEqual(fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'optdoc').auth.required,
       undefined, 'the required text is left beside the desc')
@@ -172,7 +172,7 @@ describe('client options table', () => {
     deepStrictEqual(await listed(BEARER),
       ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
     deepStrictEqual(await listed(BASIC_TEMPLATED),
-      ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix', 'secret'])
+      ['apikey', 'secret', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
     deepStrictEqual(await listed(BASIC_QUERY),
       ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
   })
@@ -198,8 +198,30 @@ describe('client options table', () => {
     strictEqual(await render(bare), '')
 
     const model = makeModel(['ts'])
-    const all = Object.keys(fact(model.main[KIT], 'optdoc'))
+    const all = Object.values(fact(model.main[KIT], 'optdoc')).map((row: any) => row.id)
     strictEqual(await render(model, all), '')
+  })
+
+  // A record's group places its row: the concerns in their order, then any
+  // other group by name, then rows with none; by name within each.
+  test('the rows run by group, and a target leaves out an option by its id', async () => {
+    const model = makeModel(['ts'], undefined, BASIC_TEMPLATED + PROBE +
+      "main: kit: option: 'path.suffix': group: 'zone'\n")
+    const docs = optionDocs(model)
+    const groups = docs.map((o: any) => o.group)
+    deepStrictEqual([...new Set(groups)], ['credential', 'auth', 'endpoint', 'request', 'transport',
+      'policy', 'redaction', 'extension', 'zone', ''])
+    for (const group of new Set(groups)) {
+      const names = docs.filter((o: any) => group === o.group).map((o: any) => o.name)
+      deepStrictEqual(names, [...names].sort(), group + ' is out of name order')
+    }
+    strictEqual(docs.find((o: any) => 'suffix' === o.name)?.id, 'path.suffix')
+
+    const moved = makeModel(['ts'], undefined, BASIC_TEMPLATED +
+      "main: kit: option: utility: path: 'seam.utility'\n")
+    const names = Object.keys(table(await render(moved, ['extend', 'utility'])))
+    ok(!names.includes('seam.utility') && !names.includes('utility'), names.join())
+    ok(Object.keys(table(await render(moved))).includes('seam.utility'))
   })
 
   // The text guard reads the model through a proxy that wraps each value it

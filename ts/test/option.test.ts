@@ -7,9 +7,8 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import { getModelPath } from '@voxgig/apidef'
 
-import {
-  optionSpec, optionTable, featureOptionSpec, optionPath, optionNodes, jsOptionText,
-} from '../dist/helpers/optspec'
+import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
+import { jsObject, optionPairs, optionPath } from '../dist/helpers/optionkey'
 import { configDefinition, configPlaced } from '../dist/utility'
 import { applyFacts, fact, warnRequiredCredentials, warnUnreadRenames } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
@@ -622,24 +621,24 @@ describe('option records: the table a target reads them through', () => {
   'server.name': path: 'endpoint.server'
   extend: { active: false, reason: 'not in this SDK' }
 }\n`
-    const moved = model(moves, ['ts', 'go'])
-    deepStrictEqual(['apikey', 'secret', 'server', 'extend', 'base', 'feature', 'feature.retry.retries']
-      .map((home) => optionPath(moved, 'ts', home)),
-    ['credential.key', 'credential.secret', 'endpoint.server', undefined, 'base', 'feature',
+    const moved = model(moves)
+    const plain = model('')
+    deepStrictEqual(['apikey', 'password', 'server.name', 'extend', 'base', 'feature', 'feature.retry.count']
+      .map((id) => optionPath(moved, id)),
+    ['credential.key', 'credential.secret', 'endpoint.server', null, 'base', 'feature',
       'feature.retry.retries'])
-    deepStrictEqual(['apikey', 'extend'].map((home) => optionPath(moved, 'go', home)), ['apikey', 'extend'])
+    deepStrictEqual([optionPath(plain, 'extend'), optionPath(plain, 'no.such.option')], ['extend', null])
 
-    const fields: any[] = [['apikey', "'k'"], ['secret', "'s'"],
-      ['server', [['tenant', "'t'"]], 'Required: templated.'], ['extend', '[x]']]
-    strictEqual(jsOptionText(optionNodes(model(''), 'ts', fields)),
-      "apikey: 'k', secret: 's', server: { tenant: 't' }, extend: [x]")
-    strictEqual(jsOptionText(optionNodes(model(''), 'ts', fields), '  '),
-      "\n  apikey: 'k',\n  secret: 's',\n  // Required: templated.\n  server: {\n    tenant: 't',\n  },\n  extend: [x],")
-    strictEqual(jsOptionText(optionNodes(moved, 'ts', fields)),
-      "credential: { key: 'k', secret: 's' }, endpoint: { server: { tenant: 't' } }")
-    strictEqual(jsOptionText(optionNodes(moved, 'ts', fields), '  '),
-      '\n  credential: {\n    key: \'k\',\n    secret: \'s\',\n  },\n  endpoint: {\n' +
-      '    // Required: templated.\n    server: {\n      tenant: \'t\',\n    },\n  },')
-    strictEqual(jsOptionText(optionNodes(model(''), 'ts', [])), '')
+    const pairs = (m: any) => optionPairs(m, [['apikey', "'k'"], ['password', "'s'"],
+      ['server.name', [['tenant', "'t'"]], 'Required: templated.'], ['extend', '[x]']])
+    strictEqual(jsObject(pairs(plain)), "{ apikey: 'k', secret: 's', server: { tenant: 't' }, extend: [x] }")
+    strictEqual(jsObject(pairs(plain), ''),
+      "{\n  apikey: 'k',\n  secret: 's',\n  // Required: templated.\n  server: {\n    tenant: 't',\n  },\n" +
+      '  extend: [x],\n}')
+    strictEqual(jsObject(pairs(moved)), "{ credential: { key: 'k', secret: 's' }, endpoint: { server: { tenant: 't' } } }")
+    strictEqual(jsObject(pairs(moved), ''),
+      "{\n  credential: {\n    key: 'k',\n    secret: 's',\n  },\n  endpoint: {\n" +
+      "    // Required: templated.\n    server: {\n      tenant: 't',\n    },\n  },\n}")
+    strictEqual(jsObject(optionPairs(plain, [])), '{}')
   })
 })

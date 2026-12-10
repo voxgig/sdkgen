@@ -149,10 +149,19 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
   local part = nil
   local settled = false
 
+  -- An answer is let go once, whoever asks for it first.
+  local gone = setmetatable({}, { __mode = "k" })
+  local function let_go(answer)
+    if answer ~= nil and not gone[answer] then
+      gone[answer] = true
+      env.cancel_body(answer)
+    end
+  end
+
   local function fail(failure)
     settled = true
     local err = xfer.body_failure(ctx, failure, offset, total)
-    env.cancel_body(res)
+    let_go(res)
     local keep = transfer.keepPartial == true and 0 < offset and strong(etag) and total ~= nil
       and offset < total and code_of(err) ~= "binary_digest_mismatch"
     if keep then
@@ -176,7 +185,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
   -- What leaves untouched: the body let go, the partial kept as it was.
   local function leave(err)
     settled = true
-    env.cancel_body(res)
+    let_go(res)
     out.keep()
     error(err, 0)
   end
@@ -251,9 +260,11 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
     transfer.total = total
     transfer.count = offset
 
-    -- One answer's body appended to the partial: nil when it is whole.
+    -- One answer's body appended to the partial: nil when it is whole. The
+    -- answer is let go however its body ends, before the rest is asked for.
     local function drain()
-      local next_chunk = env.body_chunks(res)
+      local answer = res
+      local next_chunk = env.body_chunks(answer)
       local dok, derr = pcall(function()
         while true do
           if aborted() then
@@ -286,6 +297,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
           transfer.tick()
         end
       end)
+      let_go(answer)
       if not dok then
         -- A read the signal cut short is the cancel, whatever the transport says.
         if aborted() then
@@ -437,7 +449,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
     -- Whatever leaves before the partial is settled removes it.
     if not settled then
       pcall(out.abort)
-      env.cancel_body(res)
+      let_go(res)
     end
     error(err, 0)
   end

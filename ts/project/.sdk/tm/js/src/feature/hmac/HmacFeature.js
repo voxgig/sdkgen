@@ -64,13 +64,14 @@ class HmacFeature extends BaseFeature {
     const id = filled(held) ? held : option(ctx, OPTION.apikey)
     if (!filled(id) || !filled(secret)) {
       return testmode ? fetchdef : this._refuse(ctx, 'hmac_credential',
-        'the hmac scheme signs with the apikey and secret options, and ' +
-        (filled(id) ? 'secret' : 'apikey') + ' is not set')
+        'the hmac scheme signs with the ' + OPTION.apikey.path + ' and ' + OPTION.password.path +
+        ' options, and ' + (filled(id) ? OPTION.password : OPTION.apikey).path + ' is not set')
     }
 
     const key = keyBytes(secret, format.decode)
     if (null == key) {
-      return this._refuse(ctx, 'hmac_secret', 'the secret option is not ' + format.decode)
+      return this._refuse(ctx, 'hmac_secret',
+        'the ' + OPTION.password.path + ' option is not ' + format.decode)
     }
 
     const hashed = format.sign.includes('bodyhash') || format.value.includes('bodyhash')

@@ -5,6 +5,7 @@ import { KIT, getModelPath } from '../types'
 import { atTier } from '../helpers/codec'
 import { entitySession, entitySlots, slotMedia } from '../helpers/opShape'
 import { featureDocs, codeList } from './FeatureDocs'
+import { optionPath } from '../helpers/optionkey'
 
 
 type FileMethod = 'bytes' | 'put' | 'info' | 'stream' | 'open' | 'pipe' | 'save' | 'saveInto'
@@ -97,7 +98,8 @@ function slotMediaCell(media: { read?: string, write?: string }): string {
 
 // What the handle does while the binary feature is inactive, or, in an SDK
 // without it, all it does.
-function coreSentence(lang: FileLang, feature: boolean, token: boolean): string {
+function coreSentence(lang: FileLang, feature: boolean, token: boolean,
+  buffer: string | null): string {
   const m = lang.methods
   const quiet = [m.info.name, ...(token && null != m.token ? [m.token.name] : [])]
   return feature ?
@@ -105,8 +107,9 @@ function coreSentence(lang: FileLang, feature: boolean, token: boolean): string 
     'and refuses a range, ' + m.put.name + ' sends its source without conditions, ' +
     codeListOf(quiet) + (1 === quiet.length ? ' answers' : ' answer') + ' nothing, and every ' +
     'other method fails with `binary_feature_inactive`.' :
-    m.bytes.name + ' reads the whole content into memory, within the client\'s `maxBuffer` ' +
-    'option, and ' + m.put.name + ' sends content held in memory.'
+    m.bytes.name + ' reads the whole content into memory' + (null == buffer ? '' :
+      ', within the client\'s `' + buffer + '` option') + ', and ' + m.put.name +
+    ' sends content held in memory.'
 }
 
 
@@ -163,8 +166,9 @@ hook and every active feature applies to it.
     methodRow(lang.methods[key] as FileMethodDoc)
   }
 
+  const core = coreSentence(lang, feature, shown.includes('token'), optionPath(ctx$.model, 'limit.buffer'))
   Content(`
-${coreSentence(lang, feature, shown.includes('token'))}${feature && 0 < plugins.length ? ' This SDK carries the ' +
+${core}${feature && 0 < plugins.length ? ' This SDK carries the ' +
     codeList(plugins) + ' plugin' + (1 === plugins.length ? '' : 's') + ' of the feature.' : ''}${
     null == lang.control ? '' : '\n' + lang.control}
 A slot the entity does not have fails with \`binary_slot_unknown\`, and a

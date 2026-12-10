@@ -169,8 +169,15 @@ impl<'a> Run<'a> {
         !FINAL.contains(&code) && !self.cancelled()
     }
 
-    // One answer's body appended to the partial: None when it is whole.
+    // One answer's body appended to the partial: None when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for.
     fn drain(&mut self) -> Option<Failure> {
+        let failure = self.append();
+        self.body = None;
+        failure
+    }
+
+    fn append(&mut self) -> Option<Failure> {
         let mut buf = vec![0u8; 65536];
         loop {
             if self.cancelled() {
@@ -217,7 +224,6 @@ impl<'a> Run<'a> {
             self.transfer.borrow_mut().count = next;
             tick(self.transfer, false);
         }
-        self.body = None;
         match self.total {
             Some(total) if self.offset != total => Some(Failure {
                 err: err(

@@ -77,6 +77,10 @@ function applyFacts(model: any): any {
   const options = optionRecords(model)
   input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
     .map((rec) => [rec.name, { path: rec.path }]))
+  // A sentence names a credential option by its path, or by its id where the
+  // model has retired it.
+  input.optname = Object.fromEntries(['apikey', 'password'].map((id) =>
+    [id, input.option[id]?.path ?? id]))
 
   const optdoc = optionDocRows(model, options)
   const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
@@ -670,7 +674,8 @@ function warnUnsignedDigests(model: any, log: any): UnsignedDigest[] {
         unsigned.map((u) => `${u.target} lacks ${u.digest}, which "${u.scheme}" signs with`)
           .join('; ') +
         '. Its client refuses that scheme at construction: choose another scheme with ' +
-        'auth.scheme, or generate a target whose signer carries the digest',
+        (model.main[KIT].fact.option['auth.scheme']?.path ?? 'auth.scheme') +
+        ', or generate a target whose signer carries the digest',
     })
   }
   return unsigned
