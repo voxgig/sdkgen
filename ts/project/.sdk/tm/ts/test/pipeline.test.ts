@@ -4,6 +4,8 @@ import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual } from 'node:assert'
 
 import { ProjectNameSDK, stdutil } from '..'
+import { DERIVED, option } from '../dist/utility/OptionUtility'
+import { atPath } from './utility/index'
 
 
 const struct: any = (stdutil as any).struct
@@ -39,6 +41,7 @@ function base(over?: any): any {
     out: {},
     op: { name: 'load', entity: 'x' },
     ...over,
+    ...(undefined === over?.options ? {} : { options: atPath(over.options) }),
   }
 }
 
@@ -117,7 +120,7 @@ describe('pipeline:makePoint + makeSpec', () => {
 describe('pipeline:direct', () => {
 
   test('direct and graphql answer a method allow.method refuses with a result map', async () => {
-    const sdk = ProjectNameSDK.test({}, { allow: { method: 'GET' } })
+    const sdk = ProjectNameSDK.test({}, atPath({ allow: { method: 'GET' } }))
     const direct: any = await sdk.direct({ path: '/a', method: 'POST' })
     strictEqual(direct.ok, false)
     strictEqual(direct.err.code, 'spec_method_allow')
@@ -368,25 +371,26 @@ describe('pipeline:feature order', () => {
   function resolve(feature: any) {
     const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
     const ctx = { utility: stdutil, options: { feature }, config } as any
-    return (stdutil as any).makeOptions(ctx)
+    const o = (stdutil as any).makeOptions(ctx)
+    return { o, order: option(ctx, DERIVED.featureorder).join(',') }
   }
 
   test('map form is ordered test-first (test is the base transport)', () => {
-    const o = resolve({ metrics: { active: true }, test: { active: true } })
-    strictEqual(o.__derived__.featureorder.join(','), 'test,metrics')
+    const { order } = resolve({ metrics: { active: true }, test: { active: true } })
+    strictEqual(order, 'test,metrics')
   })
 
   test('array form preserves the explicit developer-specified order', () => {
-    const o = resolve([{ name: 'metrics', active: true }, { name: 'test', active: true }])
-    strictEqual(o.__derived__.featureorder.join(','), 'metrics,test')
+    const { o, order } = resolve([{ name: 'metrics', active: true }, { name: 'test', active: true }])
+    strictEqual(order, 'metrics,test')
     // the array is normalized to a map for merge/init, opts preserved
     strictEqual(o.feature.metrics.active, true)
     strictEqual(o.feature.test.active, true)
   })
 
   test('map form with no test orders names deterministically', () => {
-    const o = resolve({ retry: { active: true }, cache: { active: true } })
-    strictEqual(o.__derived__.featureorder.join(','), 'cache,retry')
+    const { order } = resolve({ retry: { active: true }, cache: { active: true } })
+    strictEqual(order, 'cache,retry')
   })
 })
 
@@ -427,7 +431,7 @@ const COOKIE_PAIR = /^[^=;]+=K$/
 describe('pipeline:prepareAuth', () => {
 
   function authCtx(options: any, spec: any) {
-    return base({ client: { options: () => options }, spec })
+    return base({ client: { options: () => atPath(options) }, spec })
   }
 
   function bags(): any {

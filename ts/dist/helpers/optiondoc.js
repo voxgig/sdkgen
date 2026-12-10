@@ -57,9 +57,21 @@ function startValue(spec, configured) {
 function valueAt(obj, path) {
     return path.reduce((at, key) => isMap(at) ? at[key] : undefined, obj);
 }
-// One row per option of the assembled spec, in name order. A block's members
-// are rows of their own, named by their dotted path, and the block is a row
-// before them where a record is set at its path.
+// A group's place in the table: the concerns in their order, then any other
+// group by name, then rows with none.
+function groupRank(group) {
+    const at = option_1.OPTION_GROUPS.indexOf(group);
+    return -1 < at ? [at, ''] : '' === group ? [option_1.OPTION_GROUPS.length + 1, ''] :
+        [option_1.OPTION_GROUPS.length, group];
+}
+function byGroup(a, b) {
+    const [ra, ga] = groupRank(a.group);
+    const [rb, gb] = groupRank(b.group);
+    return ra - rb || (ga < gb ? -1 : ga > gb ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+// One row per option of the assembled spec, by group and then by name. A
+// block's members are rows of their own, named by their dotted path, and the
+// block is a row before them where a record is set at its path.
 function optionDocRows(model, records) {
     const client = new Map(records
         .filter((rec) => rec.active && null == rec.feature)
@@ -85,6 +97,7 @@ function optionDocRows(model, records) {
                 rows.push({
                     name,
                     id: rec?.name,
+                    group: rec?.group ?? '',
                     type: optionType(spec[key]),
                     value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
                     desc: rec?.desc ?? '',
@@ -98,13 +111,15 @@ function optionDocRows(model, records) {
         }
     };
     walk((0, option_1.assembleOptionSpec)(records, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(model.main[apidef_1.KIT])), []);
-    return rows;
+    return rows.sort(byGroup);
 }
 // Each row's fact, in table order; its escaped texts are placed beside it.
 // `decided` is keyed by record id.
 function optionDocFacts(rows, decided) {
     return Object.fromEntries(rows.map((row) => [row.name, {
             name: row.name,
+            ...(null == row.id ? {} : { id: row.id }),
+            group: row.group,
             credential: row.credential,
             listed: false !== (isMap(decided) && null != row.id ? decided[row.id]?.listed : undefined),
         }]));

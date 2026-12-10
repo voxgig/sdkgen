@@ -11,6 +11,7 @@ const TestDefinition = cmp(function TestDefinition(props: any) {
 const { SDK } = require('..')
 const { runDefinitionPoint } = require('./definition-runner')
 const { isControlSkipped } = require('./utility')
+const { atPath } = require('./utility/index')
 
 
 // Generated from the API definition, not from the model this SDK was built
@@ -27,7 +28,7 @@ describe('definition', () => {
         t.skip(control.reason || 'skipped via sdk-test-control.json')
         return
       }
-      await runDefinitionPoint(SDK, point)
+      await runDefinitionPoint(SDK, point, atPath)
     })
   }
 })

@@ -54,13 +54,16 @@ function bigPlan(size: number): any[] {
 function typecheck(source: string): string {
   const dir = mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-testdefinition-'))
   try {
-    mkdirSync(Path.join(dir, 'test'))
+    mkdirSync(Path.join(dir, 'test', 'utility'), { recursive: true })
     writeFileSync(Path.join(dir, 'index.ts'), 'export const SDK: any = undefined\n')
     writeFileSync(Path.join(dir, 'test', 'definition-runner.ts'),
-      'export async function runDefinitionPoint(_sdk: any, _point: any): Promise<void> {}\n')
+      'export async function runDefinitionPoint(_sdk: any, _point: any, ' +
+      '_place: (opts: any) => any): Promise<void> {}\n')
     writeFileSync(Path.join(dir, 'test', 'utility.ts'),
       'export function isControlSkipped(..._args: any[]): { skip: boolean, reason?: string } ' +
       '{ return { skip: false } }\n')
+    writeFileSync(Path.join(dir, 'test', 'utility', 'index.ts'),
+      'export function atPath(opts: any): any { return opts }\n')
     writeFileSync(Path.join(dir, 'test', 'node-test.d.ts'), "declare module 'node:test' {\n" +
       '  export function describe(name: string, fn: () => void): void\n' +
       '  export function test(name: string, fn: (t: any) => any): void\n}\n')

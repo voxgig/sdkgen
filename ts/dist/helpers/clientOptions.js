@@ -21,6 +21,8 @@ const DOCUMENTED = [
 ];
 // The rows of a client options table: the server variables first where the
 // URL is a template, the credential where the auth fact names it, then the rest.
+// Kept as 4.66.0 gave them, for components that read `kind`; the bundled
+// components read optionDocs, which follows the records.
 function clientOptions(model) {
     const kit = model.main[apidef_1.KIT];
     const auth = (0, facts_1.fact)(kit, 'auth');

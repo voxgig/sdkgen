@@ -10,7 +10,7 @@ import assert from 'node:assert'
 import { transform } from 'sucrase'
 import * as struct from '@voxgig/struct'
 
-import { loadFeature } from './featureharness'
+import { loadFeature, schema } from './featureharness'
 import { makeModel, graphqlOnly } from './generateharness'
 
 import { configDefinition, projectConst } from '../dist/sdkgen.js'
@@ -38,6 +38,9 @@ function loadTemplate(file: string): any {
     }
     if (spec.endsWith('/types') || '../types' === spec) {
       return loadTemplate(Path.join(TM_TS, '..', 'Spec.ts'))
+    }
+    if (spec.endsWith('/Schema')) {
+      return schema()
     }
     if (spec.startsWith('.')) {
       const rp = Path.resolve(Path.dirname(file), spec)

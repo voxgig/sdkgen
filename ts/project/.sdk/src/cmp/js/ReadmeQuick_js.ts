@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, packageName, envName, entityIdField, entityOps, safeVarName, exampleVarName, jsKey, matchArg, listMatchArg, matchExampleItems, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, packageName, entityIdField, entityOps, safeVarName, exampleVarName, jsKey, matchArg, listMatchArg, matchExampleItems, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_js'
+import { exampleValue, quickClient } from './utility_js'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -19,19 +19,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
-  // The constructor refuses a templated URL it has no value for, so the quick
-  // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const serverField = 0 === svars.length ? '' :
-    `\n  // Required: this API's server URL is templated on these.\n  server: {` +
-    svars.map((v: any) => `\n    ${v.name}: '<${v.name}>',`).join('') + `\n  },`
-  const ctorFields = (showKey
-    ? `\n  apikey: process.env.${envName(model)}_APIKEY,${
-      showSecret ? `\n  secret: process.env.${envName(model)}_SECRET,` : ''}`
-    : '') + serverField
-  const ctor = '' === ctorFields
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK({${ctorFields}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`
 ### Create a Client

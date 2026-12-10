@@ -7,6 +7,7 @@ import { inspect, isDeepStrictEqual } from 'node:util'
 
 import { SDK, config } from '../../..'
 import { hmac } from '../../../dist/feature/hmac/HmacFeature'
+import { atPath } from '../../utility/index'
 
 
 // The vendor's published example request, and the same request as a POST.
@@ -80,7 +81,7 @@ function client(over: { feature?: any, statuses?: number[], seam?: any, test?: b
     const status = statuses[Math.min(sent.length, statuses.length) - 1]
     return new Response('{"id":"i1"}', { status, headers: { 'content-type': 'application/json' } })
   }
-  const sdk: any = new (SDK as any)({
+  const sdk: any = new (SDK as any)(atPath({
     test: { active: false !== over.test },
     apikey: over.apikey ?? VENDOR.apikey,
     secret: over.secret ?? VENDOR.secret,
@@ -88,7 +89,7 @@ function client(over: { feature?: any, statuses?: number[], seam?: any, test?: b
     auth: { scheme: SCHEME?.name },
     system: { fetch, ...(over.seam ?? { now: VENDOR.now, nonce: VENDOR.nonce }) },
     feature: over.feature ?? { hmac: { active: true } },
-  })
+  }))
   return { sdk, sent }
 }
 
@@ -237,13 +238,13 @@ describe('feature:hmac', () => {
       })
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
       try {
-        const sdk: any = signingAs(new (SDK as any)({
+        const sdk: any = signingAs(new (SDK as any)(atPath({
           test: { active: false },
           apikey: VENDOR.apikey, secret: VENDOR.secret,
           base: 'http://127.0.0.1:' + (server.address() as any).port, prefix: '', suffix: '',
           auth: { scheme: SCHEME.name },
           feature: { hmac: { active: true } },
-        }), VENDOR_FORMAT)
+        })), VENDOR_FORMAT)
         const res = await sdk.direct({ method: 'GET', path: '/first' })
         assert.ok(res.ok, String(res.err))
         assert.deepEqual(seen.map((req) => new URL(req.url).pathname), ['/first', '/second'])
@@ -282,13 +283,13 @@ describe('feature:hmac', () => {
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
       }
       try {
-        const sdk: any = signingAs(new (SDK as any)({
+        const sdk: any = signingAs(new (SDK as any)(atPath({
           test: { active: false },
           apikey: VENDOR.apikey, secret: VENDOR.secret,
           base: origin(home), prefix: '', suffix: '',
           auth: { scheme: SCHEME.name },
           feature: { hmac: { active: true } },
-        }), VENDOR_FORMAT)
+        })), VENDOR_FORMAT)
         const res = await sdk.direct({ method: 'GET', path: '/first' })
         assert.ok(res.ok, String(res.err))
         const route = (req: any) => req.name + ' ' + new URL(req.url).pathname

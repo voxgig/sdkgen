@@ -130,9 +130,9 @@ function directSetup(mockres) {
   if (live) {
     // Merged so the generated fields win: sdk-test-control.json's
     // test.client.options adds to the live client, it does not redirect it.
-    const client = new ${nom(model.const, 'Name')}SDK(
+    const client = new ${nom(model.const, 'Name')}SDK(atPath(
       Object.assign({}, liveClientOptions(), {${apikeyLiveField}${serverLiveField}
-      }))
+      })))
 
     let idmap = env[${lit(entidEnvVar)}]
     if ('string' === typeof idmap && idmap.startsWith('{')) {
@@ -153,11 +153,11 @@ ${exampleIdLine}
     }
   }
 
-  const client = new ${nom(model.const, 'Name')}SDK({
+  const client = new ${nom(model.const, 'Name')}SDK(atPath({
     auth: null,
     base: 'http://localhost:8080',
     system: { fetch: mockFetch },
-  })
+  }))
 
   return { client, calls, live, idmap: {}, body }
 }

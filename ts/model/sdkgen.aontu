@@ -297,6 +297,9 @@ main: kit: option: &: {
   desc: **'' | string
   target: **[] | [&: string]
 
+  # Why a record that is off is off, for the error that refuses a caller who sets it.
+  reason: **'' | string
+
   # The description where the project requires the credential, in place of `desc`.
   when: required: desc: **'' | string
 }
@@ -385,8 +388,8 @@ main: kit: option: {
   auth: {
     type: *{} | top
     group: *'auth' | string
-    desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, even where one is set.' | string
-    when: required: desc: *'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.' | string
+    desc: *'How the client sends its credential, set key by key in the rows that follow it. Null sends no credential, even where one is set.' | string
+    when: required: desc: *'How the client sends its credential, set key by key in the rows that follow it. Null sends no credential, so a client that calls only endpoints needing none is created without one.' | string
   }
   'auth.active': {
     active: *false | boolean
@@ -429,7 +432,7 @@ main: kit: option: {
     path: *'server' | string
     type: *['`$NOF`', { min: 1 }, '`$STRING`', { '`$CHILD`': '' }, '`$NIL`'] | top
     group: *'endpoint' | string
-    desc: *'The name of a declared server, or values for the variables in the base URL keyed by variable name. A non-empty `base` wins.' | string
+    desc: *'The name of a declared server, or values for the variables in the base URL keyed by variable name. A non-empty base URL option wins.' | string
   }
   'server.variable': {
     active: *false | boolean

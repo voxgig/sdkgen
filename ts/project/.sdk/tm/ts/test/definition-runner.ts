@@ -40,12 +40,14 @@ const RAW_TEXT = 'definition-test-body'
 const RAW_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff])
 
 
-async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<void> {
+async function runDefinitionPoint(
+  SDK: any, point: DefinitionPoint, place: (opts: any) => any = (opts) => opts,
+): Promise<void> {
   const sent: { url: URL, init: any }[] = []
   const body = null == point.sample ? null : JSON.stringify(point.sample)
   const reads = null != point.slot && 'load' === point.op
 
-  const client = new SDK({
+  const client = new SDK(place({
     apikey: KEY,
     secret: SECRET,
     base: BASE,
@@ -64,7 +66,7 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
         })
       },
     },
-  })
+  }))
 
   const input: any = { ...point.select }
   for (const arg of point.args) input[arg.name] = arg.value

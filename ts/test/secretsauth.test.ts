@@ -48,12 +48,12 @@ const describesSkip = (src: string): string | null => {
 const SUITES: Record<string, Suite> = {
   ts: {
     file: 'ts/test/feature/secrets/Secrets.test.ts',
-    gate: /const NOAUTH = null == \(config as any\)\.options\?\.auth \?\s*"[^"]+" : false/,
+    gate: /const NOAUTH = null == atHome\(\(config as any\)\.options\)\?\.auth \?\s*"[^"]+" : false/,
     whole: describesSkip,
   },
   js: {
     file: 'js/test/feature/secrets/Secrets.test.js',
-    gate: /const NOAUTH = null == config\.options\?\.auth \?\s*"[^"]+" : false/,
+    gate: /const NOAUTH = null == atHome\(config\.options\)\?\.auth \?\s*"[^"]+" : false/,
     whole: describesSkip,
   },
   go: {

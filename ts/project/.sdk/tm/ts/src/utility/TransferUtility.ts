@@ -1,4 +1,5 @@
 import { headerValue, isStream } from './MediaUtility'
+import { featureOption, featureOptions } from './OptionUtility'
 
 
 // A file transfer is bounded by connect and idle time, never by a deadline on
@@ -23,8 +24,7 @@ function transferOf(ctx: any, fetchdef?: any): any {
 
 
 function binaryOptions(ctx: any): Record<string, any> {
-  const options = ctx?.options ?? ctx?.client?.options?.()
-  return options?.feature?.binary ?? {}
+  return featureOptions(ctx ?? {}, 'binary')
 }
 
 
@@ -271,7 +271,7 @@ function idempotent(ctx: any, fetchdef: any): boolean {
   if (IDEMPOTENT.includes(method)) {
     return true
   }
-  const name = String(ctx?.options?.feature?.idempotency?.header || 'idempotency-key').toLowerCase()
+  const name = String(featureOption(ctx ?? {}, 'idempotency', 'header') || 'idempotency-key').toLowerCase()
   return Object.keys(fetchdef?.headers || {}).some((key) => name === key.toLowerCase())
 }
 

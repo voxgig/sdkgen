@@ -8,7 +8,14 @@ import {
   each,
   opParams,
   jsQuote,
+  envName,
+  fact,
+  jsObject,
+  optionPairs,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
@@ -129,10 +136,27 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
+    ...(showSecret ? [['password', `process.env.${envName(model)}_SECRET`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `'<${v.name}>'`]),
+      'Required: this API\'s server URL is templated on these.'] as [string, any, string]]),
+  ])
+  return `new ${model.const.Name}SDK(${0 === pairs.length ? '' : jsObject(pairs, '')})`
+}
+
+
 export {
   clean,
   formatJSONSrc,
   formatJson,
   projectPath,
   exampleValue,
+  quickClient,
 }

@@ -343,6 +343,9 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	}
 	if expired := t.stopped(); nil != expired {
 		release()
+		if nil != got.err {
+			CancelBody(got.res)
+		}
 		return nil, expired
 	}
 	if nil != got.err {

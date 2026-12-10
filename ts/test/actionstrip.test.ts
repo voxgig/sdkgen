@@ -11,6 +11,8 @@ import * as struct from '@voxgig/struct'
 
 import { configDefinition } from '../dist/sdkgen'
 
+import { schema } from './featureharness'
+
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
@@ -45,13 +47,14 @@ function loadTemplate(rel: string, shims: Record<string, any> = {}): any {
 const IMPL: [string, any, any][] = [
   [
     'ts',
-    loadTemplate('ts/src/utility/PrepareQueryUtility.ts', { '../types': {} }).prepareQuery,
-    loadTemplate('ts/src/utility/TransformRequestUtility.ts', { '../types': {} }).transformRequest,
+    loadTemplate('ts/src/utility/PrepareQueryUtility.ts', { '../types': {}, '../Schema': schema() }).prepareQuery,
+    loadTemplate('ts/src/utility/TransformRequestUtility.ts', { '../types': {}, '../Schema': schema() })
+      .transformRequest,
   ],
   [
     'js',
-    loadTemplate('js/src/utility/PrepareQueryUtility.js').prepareQuery,
-    loadTemplate('js/src/utility/TransformRequestUtility.js').transformRequest,
+    loadTemplate('js/src/utility/PrepareQueryUtility.js', { '../Schema': schema() }).prepareQuery,
+    loadTemplate('js/src/utility/TransformRequestUtility.js', { '../Schema': schema() }).transformRequest,
   ],
 ]
 

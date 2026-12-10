@@ -32,7 +32,8 @@ export function recipeNeeds(value: any): string[] {
   return [...new Set([...(typeof value.from === 'string' ? [value.from] : []), ...Object.values(value).flatMap(recipeNeeds)])]
 }
 
-export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string, liveDefaults: any = {}, settle: LiveSettle = {}) {
+export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string, liveDefaults: any = {}, settle: LiveSettle = {},
+  place: (opts: any) => any = (opts) => opts) {
   const transport = createLiveTransport()
   const steps = plan.map(point => {
     const hint = point.facts.live || {}
@@ -70,7 +71,7 @@ export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string,
         let wire: any
         let wireSchema: any
         const options = liveClientOptions()
-        const client = new SDK({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
+        const client = new SDK(place({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
           feature: { ...options.feature, test: { active: false }, retry: { active: false },
             secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
           system: { ...options.system, fetch: async (url: any, init: any) => {
@@ -93,7 +94,7 @@ export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string,
               if (schema && response.status !== 204) { wireSchema = schema; wire = await response.clone().json() }
             }
             return response
-          } } })
+          } } }))
         if (point.action) input = { ...input, $action: point.action }
         assert(JSON.stringify(input).length <= 1024 * 1024, 'Request exceeds test payload limit')
         const result = await client[point.accessor]()[point.op](input)
