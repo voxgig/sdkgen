@@ -239,7 +239,7 @@ fn write_some(file: &mut File, buf: &[u8]) -> std::io::Result<usize> {
 
 fn set_len(file: &File, len: u64) -> std::io::Result<()> {
     let call = FILE_TRUNCATE.with(|c| c.borrow().clone());
-    call(file, len)
+    call(&|len| file.set_len(len), len)
 }
 
 // The partial a resume token names, opened before any request and checked
