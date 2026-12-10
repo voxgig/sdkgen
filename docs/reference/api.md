@@ -124,9 +124,11 @@ implementation in `ts/project/.sdk/src/cmp/<lang>/`:
 `FeatureHook`.
 
 `ReadmeOptions` is still exported and writes nothing. The constructor's
-options table is in the section `ReadmeModel` writes, and in `REFERENCE.md`,
-both from `clientOptions`. No bundled target ships a `ReadmeOptions_<lang>`
-component, and generation loads none that a package ships.
+options table is in the section `ReadmeModel` writes, from `clientOptions`,
+and in the `## Client options` section of `REFERENCE.md`, from `optionDocs`.
+Both read the option records. No bundled target ships a
+`ReadmeOptions_<lang>` component, and generation loads none that a package
+ships.
 
 #### `ReadmeRefOptions`
 
@@ -138,12 +140,13 @@ Writes the `## Client options` section of `REFERENCE.md`: every option the
 client takes, with its type, the default the client starts from, and one line
 of meaning, as [`optionDocs`](#optiondocsmodel-omit--optiondoc) gives them.
 Each bundled target's `ReadmeRef_<lang>` calls it before its features
-section. `omit` names options the target cannot honour, and a block's name
-leaves out all of its members. The targets whose options are a closed value
-union (`c`, `cpp`, `ocaml`, `rust`, `zig`) omit `extend` and `utility`, since
-that union holds no feature instance or function. With no row to list it
-writes nothing, not even the heading. The rules the rows follow are in
-[the model schema](./model.md#the-client-options-table).
+section, and its constructor's entry points to it. `omit` names, by record
+id, options the target cannot honour, and a block's id leaves out all of its
+members. The targets whose options are a closed value union (`c`, `cpp`,
+`ocaml`, `rust`, `zig`) omit `extend` and `utility`, since that union holds
+no feature instance or function. With no row to list it writes nothing, not
+even the heading. The rules the rows follow, and their order by group, are
+in [the model schema](./model.md#the-client-options-table).
 
 #### `ReadmeIntro`
 
@@ -239,16 +242,38 @@ whose spec omits its security schemes (GitHub's official OpenAPI does) gets
 a credential only when the project sets
 `config: auth: { active: true, prefix: 'Bearer' }`.
 
-### `clientOptions(model) → ClientOption[]`
+### `clientOptions(model, omit?) → ClientOption[]`
 
-The rows of a client options table, as `{ name, kind, desc }`, where `kind`
-is `string`, `map` or `list`. The server variables come first where the
-server URL is a template, marked required when one has no default. The API
-key and the Basic secret follow where the generated `PrepareAuth` places
-them, then each option a caller sets that an active
-[option record](./model.md#mainkitoptionid) declares, and `feature`. Each
-language's model and reference sections print these rows in their own
-spelling.
+The rows of a README's client options table, as `{ name, id, type, desc }`:
+the rows of [`optionDocs`](#optiondocsmodel-omit--optiondoc) without their
+defaults, with the type escaped for a table cell. Each language's model
+section prints them as they are, so every README lists the same options
+under the same paths, and a closed value union passes the `omit` its
+`REFERENCE.md` table does.
+
+### `optionPath(model, id) → string | null`
+
+Where a caller sets an option: the path its record gives, read by id, or
+`null` where the record is retired or the model has none. A component that
+prints an option's key in prose reads it here, so the text follows a
+project's rename.
+
+### `optionPairs(model, values) → OptionPairs`
+
+Values placed at their options' paths, for a component that prints a
+client's options as code. Each entry of `values` is `[id, value, note?]`: a
+value is the code to print, or the pairs of a map nested under its key, and a
+note is a comment a renderer may print before the key. Options whose paths
+share a block share its pairs, and an option the model does not have is left
+out. `jsObject(pairs, indent?)` prints the pairs as a JavaScript object
+literal: on one line, or, given an `indent`, one key per line, each note a
+comment on the line before its key.
+
+### `serverVariableOption(model) → string`
+
+The id of the option a caller passes the server URL's variables in:
+`server.variable` where the model has that record active, else
+`server.name`, which takes a server's name or its variables.
 
 ### `guardModel(model, log?) → model`
 
@@ -444,14 +469,17 @@ so that it lists the same ones.
 
 ### `optionDocs(model, omit?) → OptionDoc[]`
 
-The rows of the client options table, in name order, each as `{ name, type,
-typeCell, value, desc, credential }`: the type as `struct.validate` names it,
-and again escaped for a table cell, the default as a code span escaped for a
-cell (`''` where there is none), and the description escaped for a cell,
-which is the record's `when.required.desc` where the project requires its
-credential and the record has one. It reads the `optdoc` fact, which the
-fact pass builds from the option records, and leaves out a row that fact
-marks unlisted and every row under a name in `omit`.
+The rows of the client options table, by group and then by name, each as
+`{ name, id, group, type, typeCell, value, desc, credential }`: the path a
+caller sets, the id and group of the record set there, the type as
+`struct.validate` names it, and again escaped for a table cell, the default
+as a code span escaped for a cell (`''` where there is none), and the
+description escaped for a cell, which is the record's `when.required.desc`
+where the project requires its credential and the record has one. The row of
+the option that takes the server URL's variables also names them. It reads
+the `optdoc` fact, which the fact pass builds from the option records, and
+leaves out a row that fact marks unlisted and every row whose record id is
+in `omit`, or under one.
 `ReadmeRefOptions` prints it; a package's own reference component calls it to
 list the same rows.
 
@@ -721,9 +749,9 @@ and `SDKGEN_ROOT` is the root of the installed `@voxgig/sdkgen`.
 
 ## Exported types
 
-`SdkGenOptions`, `DepEntry`, `OptionDoc`, and the model interfaces
-`SdkModel`, `ModelKit`, `ModelTarget`, `ModelFeature`, `ModelEntity`,
-`ModelDep`, `ModelHook`. The model interfaces document the fields sdkgen
+`SdkGenOptions`, `DepEntry`, `OptionDoc`, `ClientOption`, `OptionPairs`,
+and the model interfaces `SdkModel`, `ModelKit`, `ModelTarget`,
+`ModelFeature`, `ModelEntity`, `ModelDep`, `ModelHook`. The model interfaces document the fields sdkgen
 relies on and carry permissive index signatures for the dynamic aontu
 metadata.
 See the [model schema](./model.md).

@@ -3,6 +3,7 @@ import {
   File,
   Content,
   fact,
+  optionPath,
 } from '@voxgig/sdkgen'
 
 import {
@@ -27,13 +28,22 @@ const TestClean = cmp(function TestClean(props: any) {
     basic: authFact.basic,
   }
 
-  File({ name: 'clean.test.ts' }, () => Content(render(auth)))
+  const paths = Object.fromEntries(SWEEP_OPTIONS.map((id) => [id, optionPath(model, id)])
+    .filter(([, path]) => null != path))
+
+  File({ name: 'clean.test.ts' }, () => Content(render(auth, paths)))
 })
+
+
+// The options the sweep sets, by their records' ids.
+const SWEEP_OPTIONS = ['apikey', 'password', 'headers', 'base', 'auth', 'auth.scheme',
+  'test.active', 'clean.active', 'clean.keys', 'clean.values', 'feature', 'extend',
+  'utility', 'entity']
 
 
 function render(auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}): string {
+}, paths: Record<string, string>): string {
   return `import { test, describe } from 'node:test'
 import { ok, equal, deepStrictEqual } from 'node:assert'
 import { inspect } from 'node:util'
@@ -45,6 +55,32 @@ import { keyed, UNKEYED } from './utility/index'
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = ${JSON.stringify(auth)}
+
+// Generated: where this SDK takes each option the sweep sets, by its id.
+const PATH: Record<string, string> = ${JSON.stringify(paths)}
+
+// Options given by id, each placed at its path in \`into\`.
+function at(byid: Record<string, any>, into: any = {}): any {
+  for (const [id, value] of Object.entries(byid)) {
+    const keys = (PATH[id] ?? id).split('.')
+    let node = into
+    for (const key of keys.slice(0, -1)) {
+      node = node[key] = null != node[key] && 'object' === typeof node[key] ? node[key] : {}
+    }
+    node[keys[keys.length - 1]] = value
+  }
+  return into
+}
+
+// An option's value in a map of options, by id.
+function optionOf(map: any, id: string): any {
+  return (PATH[id] ?? id).split('.').reduce((node: any, key: string) => node?.[key], map)
+}
+
+// The keys of a clean block, as the ids of its options.
+function cleanIds(block: any): Record<string, any> {
+  return Object.fromEntries(Object.entries(block || {}).map(([key, value]) => ['clean.' + key, value]))
+}
 
 const CANARY = {
   apikey: 'CANARY-APIKEY-k9x2m7q4p1',
@@ -211,14 +247,15 @@ const SCENARIOS: Scenario[] = [
 // Offline, as every generated suite is: the test OPTION resolves a required
 // server variable to test-<name>, and installs no transport.
 function offline(opts: any): any {
-  return { ...opts, test: { active: true } }
+  return at({ 'test.active': true }, { ...opts })
 }
 
 
-// A client the sweep cannot build leaves nothing swept: a harness error, not a leak.
-function construct(opts: any): any {
+// A client the sweep cannot build leaves nothing swept: a harness error, not a
+// leak. Its options are given by id.
+function construct(byid: any): any {
   try {
-    return new (SDK as any)(offline(opts))
+    return new (SDK as any)(offline(at(byid)))
   }
   catch (err: any) {
     throw new Error('clean harness: the client could not be constructed, so nothing was swept: ' +
@@ -230,8 +267,8 @@ function construct(opts: any): any {
 // A signing scheme places no credential in the request: its signature is
 // written on the transport's own copy, which no diagnostic reads.
 const SIGNS = (() => {
-  const sdk = construct({ apikey: CANARY.apikey, secret: CANARY.secret })
-  const name = sdk.options().auth?.scheme
+  const sdk = construct({ apikey: CANARY.apikey, password: CANARY.secret })
+  const name = optionOf(sdk.options(), 'auth.scheme')
   return 'hmac' === (sdk._rootctx.config.schemes || []).find((s: any) => name === s.name)?.kind
 })()
 
@@ -259,9 +296,9 @@ function diagnostics(sinks: Sink[]): any {
 
 function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any[], auth?: any): any {
   const feature: any = diagnostics(sinks)
-  const opts: any = {
+  const byid: any = {
     apikey: CANARY.apikey,
-    secret: CANARY.secret,
+    password: CANARY.secret,
     headers: { 'X-Custom-Token': CANARY.header },
     feature,
     extend: [new CaptureFeature(sinks), ...(extra || [])],
@@ -270,9 +307,9 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
     },
   }
   // null builds the client with no clean block at all, as most callers do.
-  if (null !== cleanopts) opts.clean = { values: CANARY.value, ...(cleanopts || {}) }
-  if (null != auth) opts.auth = auth
-  return construct(opts)
+  if (null !== cleanopts) Object.assign(byid, cleanIds({ values: CANARY.value, ...(cleanopts || {}) }))
+  if (null != auth) byid.auth = auth
+  return construct(byid)
 }
 
 
@@ -524,15 +561,14 @@ function capabilitySdk(sinks: Sink[], listed: boolean, cleanopts?: any): any {
   feature.binary = { active: false, hosts: listed ? [CAP_HOST] : [] }
   // Live, a signing scheme is refused without its feature.
   if (SIGNS) feature.hmac = { active: true }
-  const opts: any = {
+  return new (SDK as any)(at({
     base: 'https://api.example.test',
     apikey: CANARY.apikey,
-    secret: CANARY.secret,
+    password: CANARY.secret,
     feature,
     extend: [new CaptureFeature(sinks)],
-    clean: { values: CANARY.value, ...(cleanopts || {}) },
-  }
-  return new (SDK as any)(opts)
+    ...cleanIds({ values: CANARY.value, ...(cleanopts || {}) }),
+  }))
 }
 
 
@@ -597,10 +633,10 @@ describe('clean', () => {
 
     // A credential mistyped as an object is rejected by validation, whose
     // message quotes the value it rejected; with and without a clean block.
-    for (const cleanblock of [{ clean: { values: CANARY.value } }, {}]) {
+    for (const cleanblock of [cleanIds({ values: CANARY.value }), {}]) {
       let rejected: any = undefined
       try {
-        new (SDK as any)(offline({ apikey: { value: CANARY.apikey }, ...cleanblock }))
+        new (SDK as any)(offline(at({ apikey: { value: CANARY.apikey }, ...cleanblock })))
       }
       catch (e: any) {
         rejected = e
@@ -644,9 +680,9 @@ describe('clean', () => {
     // The generated config's own clean block is read beside the caller's,
     // and is not changed by it.
     const util: any = makeSdk(SCENARIOS[0], sinks).utility()
-    const cfgclean = { keys: 'zzsens', values: CANARY.config }
-    const built: any = { utility: util, config: { options: { clean: cfgclean } },
-      options: { clean: { values: CANARY.value } } }
+    const cfgclean = at(cleanIds({ keys: 'zzsens', values: CANARY.config }))
+    const built: any = { utility: util, config: { options: cfgclean },
+      options: at(cleanIds({ values: CANARY.value })) }
     built.options = util.makeOptions(built)
     const seeded = util.clean(built, 'config ' + CANARY.config + ' caller ' + CANARY.value)
     sinks.push({ name: 'config-clean', text: seeded })
@@ -676,7 +712,7 @@ describe('clean', () => {
     // The clean registry holds every credential in plain form, and is no option.
     const held = construct({ apikey: CANARY.apikey }).options()
     const optsjson = JSON.stringify(held)
-    equal(held.apikey, CANARY.apikey)
+    equal(optionOf(held, 'apikey'), CANARY.apikey)
     deepStrictEqual(leaks(optsjson.replace(JSON.stringify(CANARY.apikey), '')), [],
       'options() carries a credential beyond the option the caller set: ' + optsjson)
 
@@ -714,7 +750,7 @@ describe('clean', () => {
 
     equal(seeded, 'config ' + MASK + ' caller ' + MASK)
     deepStrictEqual(util.clean(built, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
-    deepStrictEqual(cfgclean, { keys: 'zzsens', values: CANARY.config })
+    deepStrictEqual(cfgclean, at(cleanIds({ keys: 'zzsens', values: CANARY.config })))
 
     equal(featured.utility().clean(fctx, 'kind PLAINSETTING-q8w2e4r6'), 'kind PLAINSETTING-q8w2e4r6')
     equal(featured.utility().clean(fctx, 'token FEATTOKEN-z9y8x7w6'), 'token ' + MASK)
@@ -792,7 +828,7 @@ describe('clean', () => {
             return scenario.respond(url, fetchdef, ctx)
           } }
           const sdk = makeSdk(seen, sinks, undefined, undefined,
-            'stream' === carrier ? pinned.auth : undefined)
+            'stream' === carrier ? optionOf(pinned, 'auth') : undefined)
           const ctrl: any = variant.ctrl()
           const err = await drive(sdk, target, ctrl, sinks, { $body: CARRIERS[carrier]() })
           if (null != err) errors[key] = err

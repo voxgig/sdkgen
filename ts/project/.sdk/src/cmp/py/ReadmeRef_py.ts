@@ -82,9 +82,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'str', map: 'dict', list: 'list' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === clientOptions(model).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`python
 from ${model.const.Name.toLowerCase()}_sdk import ${model.const.Name}SDK
@@ -98,8 +97,7 @@ Create a new SDK client instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`dict\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`dict\` | SDK configuration options${listed}. |
 `)
 
     ReadmeRefServers({ target })

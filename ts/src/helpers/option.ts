@@ -79,6 +79,10 @@ const S_CHILD = sentinel('CHILD')
 const S_OPEN = sentinel('OPEN')
 const S_NIL = sentinel('NIL')
 
+// The concerns a record's `group` names, in the order an options table lists them.
+const OPTION_GROUPS = ['credential', 'auth', 'endpoint', 'request', 'transport', 'policy',
+  'redaction', 'extension', 'feature']
+
 const WORD_RE = /^[A-Za-z][A-Za-z0-9]*$/
 
 
@@ -959,6 +963,7 @@ export type {
 }
 
 export {
+  OPTION_GROUPS,
   activeFeatures,
   assembleOptionSpec,
   checkedSpec,

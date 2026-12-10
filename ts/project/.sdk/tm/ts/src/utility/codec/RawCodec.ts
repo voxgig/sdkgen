@@ -23,7 +23,7 @@ async function cancel(body: any): Promise<void> {
 
 function tooLarge(ctx: Context, code: string, max: number, declared?: number): Error {
   return ctx.error(code, 'response: body ' + (null == declared ? 'is longer than' :
-    'of ' + declared + ' bytes exceeds') + ' maxBuffer (' + max + ' bytes)')
+    'of ' + declared + ' bytes exceeds') + ' ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
 }
 
 

@@ -2,7 +2,7 @@ import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
-import { OPTION, configOption, option } from '../../utility/OptionUtility'
+import { OPTION, configOption, featurePath, option } from '../../utility/OptionUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -337,14 +337,14 @@ class SecretsFeature extends BaseFeature {
         if (null == value || '' === value) {
           throw new Error(
             "secrets: no client credentials: the provider chain has no '" +
-            name + "', and feature.secrets.exchange." + option + " is unset")
+            name + "', and " + featurePath('secrets', 'exchange') + '.' + option + " is unset")
         }
       }
     }
     else if (null == this._refresh || "" === this._refresh) {
       throw new Error(
         "secrets: no refresh token: the provider chain has no '" +
-        this._secretname + "', and feature.secrets.exchange.refresh is unset")
+        this._secretname + "', and " + featurePath('secrets', 'exchange') + ".refresh is unset")
     }
 
     const rootctx = this._client._rootctx

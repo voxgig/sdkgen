@@ -15,6 +15,7 @@ import {
 } from '../dist/helpers/textguard.js'
 import type { GuardFinding } from '../dist/helpers/textguard.js'
 import { REQUIRED_FEATURE } from '../dist/helpers/targetguard.js'
+import { providedBy } from '../dist/helpers/applicability.js'
 
 import {
   API_MODEL, KIT, STAGE, SCAFFOLD, makeModel, makeRoot, docsRoot, layeredFs, makeLog,
@@ -40,7 +41,9 @@ type Run = {
   applies: Record<string, string[]>
 }
 
-type Subject = { kind: 'target' | 'feature' | 'entity' | 'op', key: string, words: RegExp[] }
+type Subject = {
+  kind: 'target' | 'feature' | 'entity' | 'op' | 'option', key: string, words: RegExp[]
+}
 
 type Variation = {
   id: string
@@ -93,6 +96,12 @@ const SERVER = {
   defaulted: "main: kit: info: servers: [{ url: 'https://{tenant}.example.test/{region}', variables: { tenant: { default: 'acme' }, region: { default: 'eu' } } }]",
   required: "main: kit: info: servers: [{ url: 'https://{tenant}.example.test/{region}', variables: { tenant: { default: '' }, region: { default: '' } } }]",
 }
+
+
+// The credential every quick start shows is renamed, and the extension point
+// the guides show is retired.
+const RENAMED = { id: 'apikey', path: 'credential.key' }
+const RETIRED = 'extend'
 
 
 // The fixture names entities `console`, `record` and `utility` to collide
@@ -189,6 +198,20 @@ function entityWords(key: string): RegExp[] {
   return [new RegExp('(?<![A-Za-z0-9])(' + key + '|' + pascal(key) + ')(?![a-z0-9])')]
 }
 
+// An option's key as a document prints it: in a code span, as an object or map
+// key, as a member, or named as the option.
+function optionWords(id: string, model: any): RegExp[] {
+  const path: string = fact(model.main[KIT], 'option')[id].path
+  const p = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return [
+    word('`' + path + '`'),
+    word(path + ' option'),
+    new RegExp('(?<![A-Za-z0-9_$.#-])' + p + '\\??\\s*:(?!:)'),
+    new RegExp('["\']' + p + '["\'](?=\\s*(\\]|\\)|:|=>))'),
+    new RegExp('(?<=[.>{])' + p + '(?![A-Za-z0-9_])'),
+  ]
+}
+
 
 function baseline(): Variation {
   return {
@@ -251,6 +274,18 @@ function variations(): Variation[] {
       })
     }
   }
+
+  // A rename only where every target reads options through the table.
+  with_('option-renamed', 'option', {
+    targets: sdk.filter((t: string) => providedBy(model.main[KIT].target[t]).includes('option')),
+    extra: base.extra + `\nmain: kit: option: ${RENAMED.id}: ` +
+      `{ path: '${RENAMED.path}', was: ['${fact(model.main[KIT], 'option')[RENAMED.id].path}'] }`,
+    subject: { kind: 'option', key: RENAMED.id, words: optionWords(RENAMED.id, model) },
+  })
+  with_('option-retired', 'option', {
+    extra: base.extra + `\nmain: kit: option: ${RETIRED}: active: false`,
+    subject: { kind: 'option', key: RETIRED, words: optionWords(RETIRED, model) },
+  })
 
   with_('targets-empty', 'empty', { targets: [] })
   with_('targets-lone', 'lone', { targets: [lead] })

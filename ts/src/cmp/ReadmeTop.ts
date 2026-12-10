@@ -24,6 +24,8 @@ import { canonScalarKey } from '../helpers/canonType'
 import { safeVarName, exampleVarName, jsKey } from '../helpers/naming'
 import { definitionName, modelText } from '../helpers/text'
 import { fact } from '../helpers/facts'
+import { optionPairs, optionPath, serverVariableOption } from '../helpers/optionkey'
+import type { OptionPairs } from '../helpers/optionkey'
 import { documentOrder, externalName, surfaceOf } from '../helpers/surface'
 import { copyMode, MERGE } from '../helpers/copymerge'
 
@@ -81,18 +83,18 @@ function exampleLang(model: any, sdkTargets: any[]): ExampleLang | undefined {
 }
 
 
-// What the constructor needs, as name and value pairs: the credential where
-// the quick start shows one, and each server variable the URL has no default for.
-function clientNeeds(model: any): [string, string | [string, string][]][] {
+// What the constructor needs, at the options' paths: the credential where the
+// quick start shows one, and each server variable the URL has no default for.
+function clientNeeds(model: any): OptionPairs {
   const auth = fact(model.main[KIT], 'auth')
   const key = fact(model.main[KIT], 'quick').top.key
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  return [
-    ...(key ? [['apikey', '...'] as [string, string]] : []),
-    ...(key && auth.secret ? [['secret', '...'] as [string, string]] : []),
+  return optionPairs(model, [
+    ...(key ? [['apikey', '...'] as [string, any]] : []),
+    ...(key && auth.secret ? [['password', '...'] as [string, any]] : []),
     ...(0 === svars.length ? [] :
-      [['server', svars.map((v: any) => [v.name, '...'] as [string, string])] as [string, [string, string][]]]),
-  ]
+      [[serverVariableOption(model), svars.map((v: any) => [v.name, '...'])] as [string, any]]),
+  ])
 }
 
 
@@ -104,7 +106,7 @@ function clientArgs(lang: ExampleLang, model: any): string {
   }
   const js = 'ts' === lang || 'js' === lang
   const str = (v: string) => js ? "'" + v + "'" : JSON.stringify(v)
-  const map = (pairs: [string, string | [string, string][]][], open: string, close: string,
+  const map = (pairs: OptionPairs, open: string, close: string,
     key: (k: string) => string, sep: string): string =>
     open + pairs.map(([k, v]) => key(k) + sep +
       ('string' === typeof v ? str(v) : map(v, open, close, key, sep))).join(', ') + close
@@ -649,9 +651,12 @@ forking the SDK.
 `)
   }
 
-  Content(`Pass custom features via the \`extend\` option at construction time.
+  const extend = optionPath(model, 'extend')
+  if (null != extend) {
+    Content(`Pass custom features via the \`${extend}\` option at construction time.
 
 `)
+  }
 })
 
 

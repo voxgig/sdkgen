@@ -32,10 +32,9 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const removeResult = opUnion.has('remove') ?
     '\n`e_remove` resolves to the entity marked deleted (`e_deleted`); it keeps the\ndata it held.' : ''
 
-  // A closed value union holds no feature instance, so there is no `extend`.
-  const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map', list: '' }
-  const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  // A closed value union holds no feature instance or function: no `extend` or `utility`.
+  const optionRows = clientOptions(model, ['extend', 'utility'])
+    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### Sdk_client
 

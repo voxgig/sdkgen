@@ -49,9 +49,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const loadArg = 0 < loadItems.length ? `{ ${loadItems.map((it: any) =>
     litPair('lua', it.name, it.name === idF ? '"example_id"' : litFor('lua', it.type))).join(', ')} }` : ''
 
-  const OPTION_KIND: Record<string, string> = { string: 'string', map: 'table', list: 'table' }
   const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
 

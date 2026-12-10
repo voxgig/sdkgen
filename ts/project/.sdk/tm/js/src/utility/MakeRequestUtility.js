@@ -51,8 +51,9 @@ async function makeRequest(ctx) {
       const bytes = await readStreamWithin(fetchdef.body, max)
       if (null == bytes) {
         throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
-          'before it is sent, and this one is longer than maxBuffer (' + max + ' bytes): ' +
-          'send it as client.binary.stream(...), which the binary feature streams.')
+          'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
+          ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
+          'feature streams.')
       }
       fetchdef.body = bytes
       delete fetchdef.duplex

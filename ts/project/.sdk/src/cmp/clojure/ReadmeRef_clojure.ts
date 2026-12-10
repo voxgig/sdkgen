@@ -94,9 +94,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map', list: 'vector' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const optionKeys = 0 === clientOptions(model).length ? '' :
+      'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     Content(`\`\`\`clojure
 (require '[sdk.api :as api]
@@ -107,12 +106,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 Create a new SDK client instance. \`options\` is a \`voxgig.struct\` map.
 
-**Options:**
-
-| Key | Type | Description |
-| --- | --- | --- |
-${optionRows}
-`)
+${optionKeys}`)
 
     ReadmeRefServers({ target })
 

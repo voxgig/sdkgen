@@ -95,10 +95,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    // A closed value union holds no feature instance, so there is no `extend`.
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map', list: '' }
-    const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-      .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === clientOptions(model, ['extend', 'utility']).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`ocaml
 open Voxgig_struct
@@ -115,8 +113,7 @@ Create a new SDK client instance from a \`value\` options map. Use
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`value\` | SDK configuration options (a Map). |
-${optionRows}
+| \`options\` | \`value\` | SDK configuration options (a Map)${listed}. |
 `)
 
     ReadmeRefServers({ target })

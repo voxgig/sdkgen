@@ -8,6 +8,7 @@ const types_1 = require("../types");
 const codec_1 = require("../helpers/codec");
 const opShape_1 = require("../helpers/opShape");
 const FeatureDocs_1 = require("./FeatureDocs");
+const optionkey_1 = require("../helpers/optionkey");
 const CORE_METHODS = ['bytes', 'put'];
 const PLUGIN_METHODS = {
     stream: ['stream', 'open', 'pipe'],
@@ -50,7 +51,7 @@ function slotMediaCell(media) {
 }
 // What the handle does while the binary feature is inactive, or, in an SDK
 // without it, all it does.
-function coreSentence(lang, feature, token) {
+function coreSentence(lang, feature, token, buffer) {
     const m = lang.methods;
     const quiet = [m.info.name, ...(token && null != m.token ? [m.token.name] : [])];
     return feature ?
@@ -58,8 +59,9 @@ function coreSentence(lang, feature, token) {
             'and refuses a range, ' + m.put.name + ' sends its source without conditions, ' +
             codeListOf(quiet) + (1 === quiet.length ? ' answers' : ' answer') + ' nothing, and every ' +
             'other method fails with `binary_feature_inactive`.' :
-        m.bytes.name + ' reads the whole content into memory, within the client\'s `maxBuffer` ' +
-            'option, and ' + m.put.name + ' sends content held in memory.';
+        m.bytes.name + ' reads the whole content into memory' + (null == buffer ? '' :
+            ', within the client\'s `' + buffer + '` option') + ', and ' + m.put.name +
+            ' sends content held in memory.';
 }
 // The sections of an entity's REFERENCE entry on its files: its slots, or
 // the upload session it is. Called from inside a target's own reference.
@@ -104,8 +106,9 @@ hook and every active feature applies to it.
     for (const key of shown) {
         methodRow(lang.methods[key]);
     }
+    const core = coreSentence(lang, feature, shown.includes('token'), (0, optionkey_1.optionPath)(ctx$.model, 'limit.buffer'));
     (0, jostraca_1.Content)(`
-${coreSentence(lang, feature, shown.includes('token'))}${feature && 0 < plugins.length ? ' This SDK carries the ' +
+${core}${feature && 0 < plugins.length ? ' This SDK carries the ' +
         (0, FeatureDocs_1.codeList)(plugins) + ' plugin' + (1 === plugins.length ? '' : 's') + ' of the feature.' : ''}${null == lang.control ? '' : '\n' + lang.control}
 A slot the entity does not have fails with \`binary_slot_unknown\`, and a
 read or a write the slot does not offer with \`binary_slot_direction\`.

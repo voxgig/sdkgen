@@ -56,8 +56,8 @@ import { ReadmeExplanation } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
-import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
-import type { OptionDoc } from './cmp/ReadmeRefOptions'
+import { ReadmeRefOptions, clientOptions, optionDocs } from './cmp/ReadmeRefOptions'
+import type { ClientOption, OptionDoc } from './cmp/ReadmeRefOptions'
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
 import { featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
@@ -95,7 +95,8 @@ import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
-import { clientOptions } from './helpers/clientOptions'
+import { jsObject, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
@@ -1068,6 +1069,8 @@ export type {
   ManifestRead,
   FeatureDoc,
   OptionDoc,
+  ClientOption,
+  OptionPairs,
 }
 
 export type {
@@ -1382,6 +1385,10 @@ export {
   targetFeatures,
   featureDocs,
   optionDocs,
+  optionPath,
+  optionPairs,
+  serverVariableOption,
+  jsObject,
   featureTags,
   unknownTags,
   TAGS,

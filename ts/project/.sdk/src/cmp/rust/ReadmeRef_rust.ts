@@ -78,10 +78,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    // A closed value union holds no feature instance, so there is no `extend`.
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map', list: '' }
-    const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-      .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const optionKeys = 0 === clientOptions(model, ['extend', 'utility']).length ? '' :
+      'The keys `options` takes are listed under [Client options](#client-options).\n'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
     const refusal = 0 === required.length ? '' : `
@@ -99,12 +97,7 @@ let client = ${model.const.Name}SDK::new(options).expect("valid client options")
 Create a new SDK client instance. \`options\` is a \`Value\` map
 (\`Value::Noval\` for none).
 ${refusal}
-**Parameters:**
-
-| Key | Value type | Description |
-| --- | --- | --- |
-${optionRows}
-`)
+${optionKeys}`)
 
     ReadmeRefServers({ target })
 
