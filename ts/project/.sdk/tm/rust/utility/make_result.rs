@@ -16,7 +16,7 @@ pub fn make_result_util(
     }
 
     let op = ctx.op.borrow().clone();
-    let entity = ctx.entity.borrow().clone();
+    let entity = ctx.entity();
     let spec = ctx.spec.borrow().clone().ok_or_else(|| {
         ctx.make_error("result_no_spec", "Expected context spec property to be defined.")
     })?;

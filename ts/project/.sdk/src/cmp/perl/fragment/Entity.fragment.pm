@@ -54,6 +54,8 @@ sub new {
     'entity' => $self,
     'entopts' => $entopts,
   }, $client->get_root_ctx);
+  # The entity owns its context; the context's reference back does not.
+  Scalar::Util::weaken($self->{_entctx}{entity});
 
   $self->{_utility}{feature_hook}->($self->{_entctx}, 'PostConstructEntity');
 

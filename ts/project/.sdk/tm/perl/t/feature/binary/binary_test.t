@@ -1403,9 +1403,12 @@ sub hardening_cases {
       ok(!defined $record, 'the transfer record is freed with its call');
       my $info = $h->info;
       Scalar::Util::weaken($info);
+      my $entity = $ent;
+      Scalar::Util::weaken($entity);
       undef $h;
       undef $ent;
       ok(!defined $info, 'info is freed with the entity');
+      ok(!defined $entity, 'the feature keeps no entity alive');
     });
 
     if (has('stream')) {
