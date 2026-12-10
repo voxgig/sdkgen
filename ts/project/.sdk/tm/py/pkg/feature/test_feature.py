@@ -71,12 +71,13 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
     def init(self, ctx, options):
         self.client = ctx.client
         self.options = options
+        own = options if isinstance(options, dict) else {}
 
-        entity = vs.getprop(options, "entity")
+        entity = own.get("entity")
         if not isinstance(entity, dict):
             entity = {}
         self._bytes = {}
-        self.seed_slots(vs.getprop(options, "binary"))
+        self.seed_slots(own.get("binary"))
 
         self.client.mode = "test"
 
@@ -219,7 +220,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         # Enable per test via SDK.test({"net": {"latency": ..., ...}}). When
         # "net" is absent the mock behaves exactly as before (no wrapping),
         # so existing generated tests are unaffected.
-        net = vs.getprop(options, "net")
+        net = own.get("net")
         if isinstance(net, dict):
             ctx.utility.fetcher = self.make_netsim(net, test_fetcher)
         else:

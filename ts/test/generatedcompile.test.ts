@@ -20190,6 +20190,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cmd = pytest(['test/'])
       return null == cmd ? null : { ...cmd, env: process.env }
     },
+    ran: /\b[1-9]\d* passed\b/,
   },
   {
     target: 'php',

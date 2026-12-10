@@ -220,7 +220,7 @@ ${hasList ? `
         cfg = shared_config()
         if isinstance(cfg.get("feature"), dict) and "streaming" in cfg["feature"]:
             sdk = ${model.const.Name}SDK.test(
-                seed, {"feature": {"streaming": {"active": True}}})
+                seed, runner.at_path({"feature": {"streaming": {"active": True}}}))
             got = []
             for item in sdk.${entity.Name}(None).stream("list", None, None):
                 if isinstance(item, list):
@@ -317,7 +317,7 @@ ${fixtureIdentity(entity)}
     options = {}
     options["entity"] = entity_data.get("existing")
 
-    client = ${model.const.Name}SDK.test(options, extra)
+    client = ${model.const.Name}SDK.test(options, runner.at_path(extra))
 
 `)
 
@@ -371,7 +371,7 @@ ${fixtureIdentity(entity)}
             },
             extra or {},
         ])
-        client = ${model.const.Name}SDK(helpers.to_map(merged_opts))
+        client = ${model.const.Name}SDK(runner.at_path(helpers.to_map(merged_opts)))
 
     _live = env.get("${ENVVAR.live}") == "TRUE"
     return {
@@ -812,7 +812,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
         if "rbac" in (shared_config().get("feature") or {}):
             denied = ${Name}SDK.test(
-                None, {"feature": {"rbac": {"active": True, "deny": True}}})
+                None, runner.at_path({"feature": {"rbac": {"active": True, "deny": True}}}))
             with pytest.raises(Exception) as err:
                 list(denied.${Entity}(None).stream("list", None, None))
             assert "rbac_denied" == getattr(err.value, "code", None)
@@ -826,7 +826,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
     def test_should_fire_pre_unexpected(self):
         hook = _FailHook()
-        client = ${Name}SDK({"feature": {"test": {"active": True}}, "extend": [hook]})
+        client = runner.extended_client({"feature": {"test": {"active": True}}, "extend": [hook]})
         with pytest.raises(Exception, match="hook failed"):
             client.${Entity}(None).list(None, None)
         assert 0 < hook.unexpected
@@ -851,7 +851,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
         if "validate" not in (shared_config().get("feature") or {}):
             pytest.skip("feature not present in this SDK: validate")
         client = ${model.const.Name}SDK.test(
-            None, {"feature": {"validate": {"active": True}}})
+            None, runner.at_path({"feature": {"validate": {"active": True}}}))
         with pytest.raises(Exception) as err:
             client.${entity.Name}(None).${bad.op}({${args}}, None)
         assert "validate_failed" == getattr(err.value, "code", None)
@@ -870,7 +870,7 @@ function routeTest(model: Model, entity: ModelEntity): string {
   return `
     def test_should_take_create_route_params(self):
         client = ${model.const.Name}SDK.test(None, None)
-        dflt = ${model.const.Name}SDK.test(None, {"params": ${given}})
+        dflt = ${model.const.Name}SDK.test(None, runner.at_path({"params": ${given}}))
         for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given}),
                           (dflt.${entity.Name}(None), {})]:
             explain = {}
@@ -893,7 +893,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
   return `
     def test_should_take_direct_route_params(self):
         given = ${given}
-        fetchdef = ${model.const.Name}SDK.test(None, {"params": given}).prepare(
+        fetchdef = ${model.const.Name}SDK.test(None, runner.at_path({"params": given})).prepare(
             {"path": ${JSON.stringify(path)}, "method": "GET"})
         for val in given.values():
             assert str(val) in fetchdef["url"], fetchdef["url"]

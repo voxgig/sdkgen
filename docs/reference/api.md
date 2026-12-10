@@ -639,11 +639,13 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js` and `java` targets read their options through the table, so
-a template or component written for one of them, a package's included,
-reads an option the same way. It then reads the option wherever a project
-sets it. The names below are those of `ts` and `js`, and
-[a `java` template](#in-a-java-template) has its own.
+The `ts`, `js`, `py` and `java` targets read their options through the
+table, so a template or component written for one of them, a package's
+included, reads an option the same way. It then reads the option wherever a
+project sets it. The names below are those of `ts` and `js`. In `py` they
+are in snake case, the `Schema` module is `schema.py` and the helpers are in
+`utility/option.py`, and [a `java` template](#in-a-java-template) has names
+of its own.
 
 ### `OPTION`
 

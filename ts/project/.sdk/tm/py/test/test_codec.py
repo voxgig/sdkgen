@@ -17,10 +17,10 @@ from urllib.parse import unquote_to_bytes
 import pytest
 
 from projectname_sdk import ProjectNameSDK
-from test.runner import signed
+from test.runner import at_home, at_path, signed
 
 
-PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
+PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": None}))
 CONFIG = PROBE.get_root_ctx().config
 
 RAN = {"ran": 0, "failed": 0}
@@ -252,8 +252,8 @@ def _cases():
 
                 if "raw" == rb.get("kind") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point):
-                        bounded = ProjectNameSDK({"base": client.options_map().get("base"), "auth": None,
-                                                  "maxBuffer": 1024})
+                        bounded = ProjectNameSDK(at_path({"base": at_home(client.options_map()).get("base"),
+                                                          "auth": None, "maxBuffer": 1024}))
                         net.answer("application/json", b'{"id":"p1"}')
                         ent = getattr(bounded, accessor)()
                         ent.data_set(_params(point))
@@ -595,7 +595,7 @@ def test_codec(base, name, run):
     NET.arrivals.clear()
     NET.reply = {}
     try:
-        run(ProjectNameSDK({"base": base, "auth": None}), NET)
+        run(ProjectNameSDK(at_path({"base": base, "auth": None})), NET)
     except BaseException:
         RAN["failed"] += 1
         raise
@@ -679,7 +679,7 @@ def _live(base, binary=None):
     options = {"base": base, "auth": None, "clean": {"values": ORIGIN_SECRET}}
     if binary is not None:
         options["feature"] = {"binary": binary}
-    client = ProjectNameSDK(options)
+    client = ProjectNameSDK(at_path(options))
 
     def at(raw=True):
         ctx = client.get_utility().make_context({"opname": "load", "ctrl": {}},
@@ -874,7 +874,7 @@ def _fetcher_origins(origins, api, counts):
 
 
 def _origin_slots():
-    probe = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
+    probe = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": None}))
     acc = _accessors(probe)
     slots = []
     for ename in sorted(CONFIG.get("entity") or {}):
@@ -895,10 +895,11 @@ def _handle_origins(origins, api, counts, slots):
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
-        client = ProjectNameSDK(signed({"base": api, "apikey": ORIGIN_SECRET, "secret": ORIGIN_SECRET,
-                                        "clean": {"values": ORIGIN_SECRET},
-                                        "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
-                                                    "x-want": want}}))
+        client = ProjectNameSDK(at_path(signed({"base": api, "apikey": ORIGIN_SECRET,
+                                                "secret": ORIGIN_SECRET,
+                                                "clean": {"values": ORIGIN_SECRET},
+                                                "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
+                                                            "x-want": want}})))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
         ent.match_set(_params(point))
@@ -1037,7 +1038,8 @@ def test_core_read():
         def fetch(_url, fetchdef):
             sent.append(fetchdef.get("headers") or {})
             return {"status": status, "statusText": "OK", "headers": headers, "stream": body}, None
-        client = ProjectNameSDK({"base": "http://api.test", "auth": None, "system": {"fetch": fetch}})
+        client = ProjectNameSDK(at_path({"base": "http://api.test", "auth": None,
+                                         "system": {"fetch": fetch}}))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
         ent.match_set(_params(point))

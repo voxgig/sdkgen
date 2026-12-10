@@ -41,7 +41,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   py: {
     file: 'py/test/test_primary_utility.py',
-    reads: /if "auth" not in shared_config\(\)\.get\("options", \{\}\):\s*pytest\.skip\(/,
+    reads: /if "auth" not in at_home\(shared_config\(\)\.get\("options"\) or \{\}\):\s*pytest\.skip\(/,
     runs: /runsection\('prepareAuth'/,
   },
   rb: {

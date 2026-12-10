@@ -25,6 +25,7 @@ class ProjectNameContext:
     config: dict[str, Any] | None
     entopts: dict[str, Any] | None
     options: dict[str, Any] | None
+    optable: list[Any] | None
     cleancfg: dict[str, Any] | None
     entity: Any
     shared: dict[str, Any] | None
@@ -83,6 +84,8 @@ class ProjectNameContext:
                 self.ctrl.actor = ctrl_raw["actor"]
             if isinstance(ctrl_raw.get("accept"), str):
                 self.ctrl.accept = ctrl_raw["accept"]
+            if isinstance(ctrl_raw.get("headers"), dict):
+                self.ctrl.headers = ctrl_raw["headers"]
             if isinstance(ctrl_raw.get("paging"), dict):
                 self.ctrl.paging = ctrl_raw["paging"]
             if isinstance(ctrl_raw.get("transfer"), dict):
@@ -129,6 +132,10 @@ class ProjectNameContext:
             self.options = basectx.options
         else:
             self.options = None
+
+        # The option table make_options builds; read it through utility/option.
+        ot = get_ctx_prop(ctxmap, "optable")
+        self.optable = ot if ot is not None else getattr(basectx, "optable", None)
 
         # The clean registry, beside the options rather than in them.
         cc = get_ctx_prop(ctxmap, "cleancfg")

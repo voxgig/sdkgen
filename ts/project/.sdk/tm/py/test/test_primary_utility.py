@@ -37,7 +37,8 @@ from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 from test.omni import CtxView, _enrich, makeRunner
-from test.runner import keyed, UNKEYED
+from test.runner import at_home, at_path, keyed, UNKEYED
+from projectname_sdk.schema import OPTION
 from projectname_sdk.core.utility_type import ProjectNameUtility
 
 
@@ -90,7 +91,7 @@ class _AuthProbeClient:
         auth = {"prefix": "", "basic": False}
         if self.name:
             auth["name"] = self.name
-        return {"apikey": "PROBE", "auth": auth}
+        return at_path({"apikey": "PROBE", "auth": auth})
 
 
 def _auth_credential(name=None):
@@ -98,7 +99,10 @@ def _auth_credential(name=None):
     into, and under what name. The name is the API's OWN scheme name, so it
     is discovered by running prepare_auth once rather than assumed."""
     ctx = _make_test_ctx(client, utility)
+    # With no table and no options of its own, the context reads its client's.
     ctx.client = _AuthProbeClient(name)
+    ctx.options = None
+    ctx.optable = None
     ctx.spec = ProjectNameSpec({"headers": {}, "query": {}})
     try:
         utility.prepare_auth(ctx)
@@ -314,9 +318,7 @@ class TestPrimaryUtility:
         init_client = ProjectNameSDK.test(None, None)
         init_utility = init_client._utility
         ctx = _make_test_ctx(init_client, init_utility)
-        ctx.options["feature"] = {
-            "initfeat": {"active": True},
-        }
+        ctx.options["feature"]["initfeat"] = {"active": True}
 
         state = {"called": False}
 
@@ -337,9 +339,7 @@ class TestPrimaryUtility:
         init_client = ProjectNameSDK.test(None, None)
         init_utility = init_client._utility
         ctx = _make_test_ctx(init_client, init_utility)
-        ctx.options["feature"] = {
-            "nofeat": {"active": False},
-        }
+        ctx.options["feature"]["nofeat"] = {"active": False}
 
         state = {"called": False}
 
@@ -363,7 +363,7 @@ class TestPrimaryUtility:
             calls.append({"url": url, "init": fetchdef})
             return {"status": 200, "statusText": "OK"}, None
 
-        live_client = ProjectNameSDK({
+        live_client = ProjectNameSDK(at_path({
             "auth": None,
             # Concrete base: a live construction must satisfy any server
             # variables a templated base URL declares; a literal base
@@ -372,7 +372,7 @@ class TestPrimaryUtility:
             "system": {
                 "fetch": mock_fetch,
             },
-        })
+        }))
         live_utility = live_client._utility
         ctx = live_utility.make_context({
             "opname": "load",
@@ -390,13 +390,13 @@ class TestPrimaryUtility:
         def mock_fetch(url, fetchdef):
             return {}, None
 
-        blocked_client = ProjectNameSDK({
+        blocked_client = ProjectNameSDK(at_path({
             "auth": None,
             "base": "http://localhost:8080",
             "system": {
                 "fetch": mock_fetch,
             },
-        })
+        }))
         blocked_client.mode = "test"
 
         blocked_utility = blocked_client._utility
@@ -441,7 +441,7 @@ class TestPrimaryUtility:
         base = "http://127.0.0.1:%d" % server.server_address[1]
         try:
             for transport in _transports():
-                live_client = ProjectNameSDK(dict(transport, base=base, auth=None))
+                live_client = ProjectNameSDK(at_path(dict(transport, base=base, auth=None)))
                 live_utility = live_client._utility
                 ctx = live_utility.make_context({
                     "opname": "load",
@@ -595,7 +595,7 @@ class TestPrimaryUtility:
             options = dict(extra or {}, base="https://127.0.0.1:%d" % port, auth=None)
             if tls is not None:
                 options["tls"] = tls
-            live_client = ProjectNameSDK(options)
+            live_client = ProjectNameSDK(at_path(options))
             live_utility = live_client._utility
             ctx = live_utility.make_context({"opname": "load"}, live_client.get_root_ctx())
             del seen[:]
@@ -620,7 +620,7 @@ class TestPrimaryUtility:
                     assert seen[-1] == "server /cat/c1" and via + " " + connect in seen, (via, tls, seen)
 
             res, err = fetch("https", {"fingerprint": "00" * 32})
-            assert res is None and "tls.fingerprint" in str(err), err
+            assert res is None and OPTION["tls.fingerprint"]["path"] in str(err), err
             assert "server /cat/c1" not in seen, seen
 
             monkeypatch.setenv("SSL_CERT_FILE", str(untrusted))
@@ -709,9 +709,9 @@ class TestPrimaryUtility:
 
         # The secret is registered as a caller's is: it is the client's apikey.
         def fetch(path, fetchdef, cleanactive=True):
-            live_client = ProjectNameSDK(dict(transport, **{
+            live_client = ProjectNameSDK(at_path(dict(transport, **{
                 "base": bases["api"], "apikey": secret, "auth": None,
-                "clean": {"active": cleanactive}}))
+                "clean": {"active": cleanactive}})))
             live_utility = live_client._utility
             ctx = live_utility.make_context({"opname": "load"}, live_client.get_root_ctx())
             del arrived[:]
@@ -771,7 +771,7 @@ class TestPrimaryUtility:
                 server.server_close()
 
     def test_fetcher_getonly_guard(self, monkeypatch):
-        live_client = ProjectNameSDK({"base": "http://127.0.0.1:9", "auth": None})
+        live_client = ProjectNameSDK(at_path({"base": "http://127.0.0.1:9", "auth": None}))
         live_utility = live_client._utility
         ctx = live_utility.make_context({
             "opname": "create",
@@ -861,13 +861,16 @@ class TestPrimaryUtility:
         def subject(vin):
             if not isinstance(vin, dict):
                 vin = {}
+            config = vin.get("config")
+            if isinstance(config, dict) and config.get("options") is not None:
+                config = dict(config, options=at_path(config["options"]))
             ctx = utility.make_context({
-                "options": vin.get("options"),
-                "config": vin.get("config"),
+                "options": at_path(vin.get("options")),
+                "config": config,
             }, None)
             ctx.client = client
             ctx.utility = utility
-            return utility.make_options(ctx)
+            return at_home(utility.make_options(ctx))
 
         runsection('makeOptions', subject)
 
@@ -933,7 +936,7 @@ class TestPrimaryUtility:
 
     def test_make_spec_basic(self):
         setup = spec.get('makeSpec', {}).get('DEF', {}).get('setup', {})
-        spec_client = ProjectNameSDK.test(None, setup.get('a') or {})
+        spec_client = ProjectNameSDK.test(None, at_path(setup.get('a') or {}))
 
         def subject(ctx):
             ctx.client = spec_client
@@ -947,6 +950,7 @@ class TestPrimaryUtility:
         # hand-written case covering one of this utility's branches; the
         # single-point sanity case is kept below).
         def subject(ctx):
+            ctx.options = at_path(ctx.options)
             point, err = utility.make_point(ctx)
             # The corpus asserts refusals by code (`match: {out: {code:
             # ...}}`), so an error is the RESULT here, as in ts where
@@ -1004,23 +1008,24 @@ class TestPrimaryUtility:
     def test_prepare_auth_basic(self):
         # Read from the config, never from a probe: a probe that finds no
         # credential is the regression this section exists to catch.
-        if "auth" not in shared_config().get("options", {}):
+        if "auth" not in at_home(shared_config().get("options") or {}):
             pytest.skip("this SDK's config declares no auth, so it places no credential")
 
         setup = spec.get('prepareAuth', {}).get('DEF', {}).get('setup', {})
         sdkopts = keyed(setup.get('a') or {})
         if sdkopts is None:
             pytest.skip(UNKEYED)
-        auth_client = ProjectNameSDK.test(None, sdkopts)
+        auth_client = ProjectNameSDK.test(None, at_path(sdkopts))
 
         def subject(ctx):
             ctx.client = auth_client
+            ctx.options = auth_client.options_map()
             return _unwrap(utility.prepare_auth(ctx))
 
         # The corpus writes the credential as `headers.authorization`: a
         # PLACEHOLDER each runner points at the container and name this API
         # actually uses.
-        cred = _auth_credential((auth_client.options_map().get("auth") or {}).get("name"))
+        cred = _auth_credential((at_home(auth_client.options_map()).get("auth") or {}).get("name"))
         assert cred is not None, \
             'prepare_auth placed no credential in headers or query'
 
@@ -1116,6 +1121,7 @@ class TestPrimaryUtility:
 
     def test_resbody_raw(self):
         def subject(ctx):
+            ctx.options = at_path(ctx.options)
             ctx.response.body = _sourced(ctx.response.body)
             utility.result_body(ctx)
             transfer = getattr(ctx.ctrl, "transfer", None)

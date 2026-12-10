@@ -1494,6 +1494,15 @@ request per wave with a commit per target: go with go-cli and go-mcp, py
 with py-data, and java; then rb, php and perl; then rust, c and cpp; then
 the rest.
 
+*Amended 2026-12-10 as py was ported.* py reads its options through the
+table, and py-data sets and reads each option of the client it builds at
+the path the SDK's `OPTION` gives, so it works where a project moves one;
+its model says so with `provides: { option: true }`, and `option-unread`
+no longer names it.
+F16 stays open in py: the client's `options` remains assignable, since
+closing it would make an assignment that succeeds in 4.66.0 raise (R15),
+and a write there changes no request (D20). Closing it goes to P6.
+
 ### P5. Documents read the model
 
 The language-neutral components and the text guard: the options table by

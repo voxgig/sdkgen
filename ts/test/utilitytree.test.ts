@@ -73,7 +73,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
   ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'go', 'kotlin', 'lua', 'ocaml',
-    'perl', 'php', 'py', 'rb', 'rust'].map((target) => [target, { missing: ['Option'],
+    'perl', 'php', 'rb', 'rust'].map((target) => [target, { missing: ['Option'],
     reason: 'the target does not read its options through the table yet' }])),
 }
 

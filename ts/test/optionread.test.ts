@@ -38,12 +38,31 @@ const JAVA_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bSchema\.optspec\(\)\.get\(/],
 ]
 
+const PY_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /\b_?client\.options_map\(\)/],
+  ['the client\'s own options map', /\b_client\._options\b/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id', /\bconfig(\.get\(\s*["']options["']|\[\s*["']options["']\s*\])/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC(\.get\(|\[)/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
+const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
 
-const READERS: Record<string, {
-  forms: [string, RegExp][], boundary: RegExp, main: RegExp, roots?: string[], client?: RegExp,
-}> = {
+// A py target's templates comment with a hash, its components as ts does.
+const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
+
+// A target's runtime sits under `src` unless its reader names other roots.
+type Reader = {
+  forms: [string, RegExp][], boundary: RegExp, main: RegExp,
+  roots?: string[], comment?: RegExp, client?: RegExp,
+}
+
+const READERS: Record<string, Reader> = {
   ts: {
     forms: JS_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.ts$/,
@@ -54,7 +73,19 @@ const READERS: Record<string, {
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.js$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.js$/,
   },
-  // A java template's runtime sits in its package folders, not under src.
+  py: {
+    forms: PY_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.py$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.py$/,
+    roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
+  },
+  'py-data': {
+    forms: PY_FORMS,
+    boundary: /[\\/]pkg[\\/]options\.py$/,
+    main: /[\\/]Main_py-data\.ts$/,
+    roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
+  },
+  // A java template's runtime sits in its package folders.
   java: {
     forms: JAVA_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)\.java$/,
@@ -102,7 +133,7 @@ function mapReads(target: string): string[] {
     }
     const lines = Fs.readFileSync(path, 'utf8').split('\n')
     lines.forEach((line, i) => {
-      if (/^\s*(\/\/|\*|\/\*)/.test(line)) {
+      if ((reader.comment ?? /^\s*(\/\/|\*|\/\*)/).test(line)) {
         return
       }
       const where = Path.relative(SDK, path) + ':' + (i + 1)
@@ -163,6 +194,26 @@ describe('options are read through the table', () => {
     assert.ok(!JAVA_FORMS.some(([, form]) => form.test('    this.rootctx.options = this.options;')))
     assert.ok(!JAVA_FORMS.some(([, form]) =>
       form.test('        Option.walk(Schema.optspec(), Option.path("limit.buffer")),')))
+  })
+
+
+  test('py: each form finds the read it names', () => {
+    const old = [
+      'testmode = vs.getpath(options, "__derived__.testmode") is True',
+      'limit = numeric_option((ctx.options or {}).get("maxBuffer"), 16777216)',
+      'options = ctx.client.options_map()',
+      'b = vs.getprop(options, "base")',
+      'co = config.get("options")',
+      'secret = vs.getprop(options, OPTION_SECRET, NOT_FOUND)',
+      'if vs.getpath(self.options, "feature.test.active") is True:',
+      'limit = OPTSPEC.get("maxBuffer")',
+    ]
+    for (const line of old) {
+      assert.ok(PY_FORMS.some(([, form]) => form.test(line)) || PY_CLIENT_MAP.test(line), line)
+    }
+    assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
+    assert.ok(!PY_FORMS.some(([, form]) =>
+      form.test('                vs.getpath(OPTSPEC, OPTION["limit.buffer"]["path"])):')))
   })
 
 

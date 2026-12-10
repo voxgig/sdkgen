@@ -10,6 +10,10 @@ main: kit: target: 'py-data': {
   consumes: 'py'
   srcfeature: false
 
+  # It sets each option of the clients it builds where the py SDK's table
+  # puts it, so a project's move reaches it as it reaches the SDK.
+  provides: { option: true }
+
   phase: {
     entity:     { active: false }
     feature:    { active: false }

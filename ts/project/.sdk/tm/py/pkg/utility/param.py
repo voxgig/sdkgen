@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
+from projectname_sdk.utility.option import OPTION, option
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -70,7 +71,7 @@ def param_value(ctx: ProjectNameContext, point: dict[str, Any] | None, key: str)
 # The client's params option for a parameter, under the model's name for it,
 # else the API's.
 def param_default(ctx: ProjectNameContext, name: str, orig: str | None = None) -> Any:
-    params = vs.getprop(ctx.options, "params")
+    params = option(ctx, OPTION["params"])
 
     val = vs.getprop(params, name)
 
