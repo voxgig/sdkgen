@@ -918,7 +918,27 @@
                      token (handle-token hh)
                      part (str d "/" (get token "part"))]
                  {:err e :dir d :file f :token token :part part :bytes #(read-bytes part)}))
-        range-of (fn [call] (vs/getprop (vs/getprop (:def call) "headers") "range"))]
+        range-of (fn [call] (vs/getprop (vs/getprop (:def call) "headers") "range"))
+        fs-call (fn [nm] (requiring-resolve (symbol "sdk.feature.binary.plugin.fs.fs" nm)))
+        ;; A disk that fills, through the calls the sink writes with: the first
+        ;; write passes, the second writes half of what it is given, as the
+        ;; platform's own may, and every one after fails for want of space.
+        filling (fn []
+                  (let [real @(fs-call "write-at") calls (atom 0)]
+                    (fn [ch ^java.nio.ByteBuffer buf at]
+                      (case (long (swap! calls inc))
+                        1 (real ch buf at)
+                        2 (let [half (.duplicate buf)]
+                            (.limit half (int (+ (.position half) (quot (.remaining half) 2))))
+                            (let [n (real ch half at)]
+                              (.position buf (int (+ (.position buf) n)))
+                              n))
+                        (throw (java.io.IOException. "No space left on device"))))))
+        stuck (fn [cuts] (fn [_ _] (swap! cuts inc) (throw (java.io.IOException. "Input/output error"))))
+        faulted (fn [faults f] (with-redefs-fn (into {} (map (fn [[nm v]] [(fs-call nm) v]) faults)) f))
+        ;; The whole file, with a strong validator, a quarter at a time.
+        quarters (fn [] (mapv #(slice RFULL (* % (quot RSIZE 4)) (quot RSIZE 4)) (range 4)))
+        whole (fn [etag body] (answer 200 (headers {"content-type" (:media r) "etag" etag "content-length" (str RSIZE)} {}) body))]
     (vec
      (concat
       (when (and r (has "fs") (has "resume"))
@@ -1072,6 +1092,52 @@
               (t/is-true (same? (read-bytes (str d "/a.bin")) RFULL) "the file")
               (t/is-nil (handle-token hh) "token")
               (t/is-eq (ls d) ["a.bin" "b.bin"] "files")))]
+         ["H44: a write that fails partway through a chunk keeps the partial its token resumes"
+          (fn []
+            (let [d (htmp) f (str d "/w.bin")
+                  [fetch _] (scripted (fn [_ _ _] (whole "\"k1\"" (quarters))))
+                  hh (h (via fetch))
+                  e (faulted {"write-at" (filling)} #(refused (fn [] (handle-save hh f {:keepPartial true}))))
+                  offset (get (:resume e) "offset")]
+              (t/is-eq (:code e) "binary_path_refused" "code")
+              (when-not (and (number? offset) (pos? offset)) (t/fail! "the error carries no token"))
+              (let [^java.io.File part (io/file d (str (get (:resume e) "part")))]
+                (when-not (.exists part) (t/fail! "the token's partial is gone"))
+                (when-not (= (.length part) (long offset))
+                  (t/fail! (str "the partial holds " (.length part) " bytes, its token " offset))))
+              (let [[g _] (scripted (fn [_ _ _] (rest* offset)))]
+                (handle-save (h (via g)) f {:resume (:resume e)}))
+              (t/is-true (same? (read-bytes f) RFULL) "the file")
+              (t/is-eq (partials d) [] "left")))]
+         ["H44: a partial that cannot be rolled back is not kept"
+          (fn []
+            (let [d (htmp) f (str d "/w.bin")
+                  [fetch _] (scripted (fn [_ _ _] (whole "\"k1\"" (quarters))))
+                  hh (h (via fetch))
+                  cuts (atom 0)
+                  e (faulted {"write-at" (filling) "truncate-to" (stuck cuts)}
+                             #(refused (fn [] (handle-save hh f {:keepPartial true}))))]
+              (t/is-eq (:code e) "binary_path_refused" "code")
+              (when (some? (:resume e)) (t/fail! (str "the error carries a token from " (get (:resume e) "offset"))))
+              (when (some? (handle-token hh)) (t/fail! "the client holds a token for the slot"))
+              (when (seq (partials d)) (t/fail! (str "a partial is left beside the destination: " (partials d))))
+              (t/is-false (exists? f) "the destination was written")
+              (when (zero? @cuts) (t/fail! "the partial was never cut back"))))]
+         ["H44: a restart whose truncation fails lets its answer go"
+          (fn []
+            (let [d (htmp)
+                  released (atom 0)
+                  ^java.util.Map restarted (whole "\"k2\"" (quarters))
+                  _ (.put restarted "cancel" (fn [] (swap! released inc)))
+                  [fetch calls] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000) restarted)))
+                  hh (h (via fetch))
+                  e (faulted {"truncate-to" (stuck (atom 0))}
+                             #(refused (fn [] (handle-save hh (str d "/g.bin") {:keepPartial true}))))]
+              (t/is-eq (:code e) "binary_path_refused" "code")
+              (when-not (= 2 (count @calls)) (t/fail! (str (count @calls) " request(s)")))
+              (when-not (= 1 @released) (t/fail! (str "the restart's answer was let go " @released " time(s)")))
+              (when (seq (partials d)) (t/fail! (str "a partial is left beside the destination: " (partials d))))
+              (when (some? (handle-token hh)) (t/fail! "the client holds a token for the slot"))))]
          ["every answer the loop leaves is let go once, a broken one before the rest is asked for"
           (fn []
             (let [head 5000
