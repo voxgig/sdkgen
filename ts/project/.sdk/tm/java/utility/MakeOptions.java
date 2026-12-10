@@ -184,7 +184,7 @@ final class MakeOptions {
     layers.add(layer(opts));
     final Map<String, Object> cleancfg =
         Clean.makeCleanConfig(Helpers.toMapAny(Struct.merge(layers)));
-    Clean.addSensitiveOptions(cleancfg, without(opts, "clean"));
+    Clean.addSensitiveOptions(cleancfg, withoutClean(opts));
     for (Object values : Arrays.asList(read(cfgopts, "clean.values"), read(opts, "clean.values"))) {
       for (String raw : Clean.splitvalues(values)) {
         Clean.add(cleancfg, raw);
@@ -485,7 +485,7 @@ final class MakeOptions {
     ctx.cleancfg = cleancfg;
 
     // Again over the merged result: the config's own defaults can carry one.
-    Clean.addSensitiveOptions(cleancfg, without(opts, "clean"));
+    Clean.addSensitiveOptions(cleancfg, withoutClean(opts));
 
     // Last, once the options are final: each is read here, once, by its path.
     ctx.optable = Option.makeOptionTable(opts, featureorder, testmode,
@@ -656,6 +656,33 @@ final class MakeOptions {
         merged.putAll((Map<String, Object>) given);
       }
       out.put(e.getKey(), merged);
+    }
+    return out;
+  }
+
+  // The options without the clean settings, wherever the model places them.
+  private static Map<String, Object> withoutClean(Map<String, Object> map) {
+    Map<String, Object> out = without(map, "clean");
+    for (String key : CLEAN) {
+      out = withoutPath(out, Option.path("clean." + key));
+    }
+    return out;
+  }
+
+  // A copy without the value at a path, copying each map on the way.
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> withoutPath(Map<String, Object> map, String path) {
+    int dot = path.indexOf('.');
+    String key = dot < 0 ? path : path.substring(0, dot);
+    Object val = map.get(key);
+    if (!map.containsKey(key) || (dot >= 0 && !(val instanceof Map))) {
+      return map;
+    }
+    Map<String, Object> out = new LinkedHashMap<>(map);
+    if (dot < 0) {
+      out.remove(key);
+    } else {
+      out.put(key, withoutPath((Map<String, Object>) val, path.substring(dot + 1)));
     }
     return out;
   }

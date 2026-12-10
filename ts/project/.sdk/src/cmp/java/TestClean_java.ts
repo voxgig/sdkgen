@@ -1735,6 +1735,19 @@ public class CleanTest {
   }
 
   @Test
+  public void aCleanSettingRegistersNothingWhereTheModelPlacesIt() {
+    Utility utility = new Utility();
+    Context ctx = utility.makeContext.apply(jm(
+        "utility", utility,
+        "config", jm("options", jm()),
+        "options", RunnerSupport.atPath(jm("clean", jm("keys", "key,pass")))), null);
+    ctx.options = utility.makeOptions.apply(ctx);
+
+    assertEquals("a key,pass b", utility.clean.apply(ctx, "a key,pass b"));
+    assertEquals(jm("pass", MASK), utility.clean.apply(ctx, jm("pass", "v")));
+  }
+
+  @Test
   public void noCapabilityUrlLeavesTheSdkInAnyForm() throws Exception {
     List<Slot> slots = slotsOrSkip();
 
