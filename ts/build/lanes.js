@@ -29,7 +29,8 @@ const TRUSTED_BRANCH = 'main'
 const WEIGHT_FLOOR_MS = 10000
 
 // How the lanes' toolchains are installed and run is part of what they prove.
-const HARNESS = ['.github/actions/toolchains/action.yml', '.github/workflows/lanes.yml']
+const HARNESS = ['.github/actions/toolchains/action.yml', '.github/actions/toolchains/ubuntu-source.sh',
+  '.github/workflows/lanes.yml']
 
 // A consumer target generates beside the SDK it wraps.
 const SIBLINGS = { 'go-cli': ['go'], 'go-mcp': ['go'], 'py-data': ['py'] }

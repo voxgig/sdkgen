@@ -86,19 +86,9 @@ function litPair(lang, name, value) {
         default: return `${litString(lang, name)}: ${value}`;
     }
 }
-// The members an example call must give. Points of one route that each need
-// a selector of their own share none, so the example takes the point that
-// needs fewest when no point is reached by those every point needs.
+// The members an example call must give, as the endpoint it shows requires.
 function requiredItems(ent, op) {
-    const needed = (e) => (0, opShape_1.opRequestShape)(e, op).items.filter((it) => !it.optional);
-    const items = needed(ent);
-    const given = items.map((it) => it.name);
-    const points = (0, opShape_1.selectablePoints)(ent?.op?.[op]);
-    if (points.length < 2 || points.some((pt) => (0, opShape_1.pointRequires)(pt).every((n) => given.includes(n)))) {
-        return items;
-    }
-    const fewest = points.reduce((a, b) => (0, opShape_1.pointRequires)(b).length < (0, opShape_1.pointRequires)(a).length ? b : a);
-    return needed({ ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: [fewest] } } });
+    return (0, opShape_1.exampleRequired)(ent, op);
 }
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
 function requestExampleItems(ent, op) {

@@ -1,7 +1,7 @@
 
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
-import { opRequestShape, opParams, selectablePoints, pointRequires } from './opShape'
+import { opRequestShape, opParams, exampleRequired } from './opShape'
 import type { OpShapeItem } from './opShape'
 
 import { phpEntityAccessor, entityListVar, jsKey, luaKey } from './naming'
@@ -80,19 +80,9 @@ function litPair(lang: LiteralLang, name: string, value: string): string {
 }
 
 
-// The members an example call must give. Points of one route that each need
-// a selector of their own share none, so the example takes the point that
-// needs fewest when no point is reached by those every point needs.
+// The members an example call must give, as the endpoint it shows requires.
 function requiredItems(ent: any, op: string): any[] {
-  const needed = (e: any) => opRequestShape(e, op).items.filter((it: any) => !it.optional)
-  const items = needed(ent)
-  const given = items.map((it: any) => it.name)
-  const points = selectablePoints(ent?.op?.[op])
-  if (points.length < 2 || points.some((pt: any) => pointRequires(pt).every((n) => given.includes(n)))) {
-    return items
-  }
-  const fewest = points.reduce((a: any, b: any) => pointRequires(b).length < pointRequires(a).length ? b : a)
-  return needed({ ...ent, op: { ...ent.op, [op]: { ...ent.op[op], points: [fewest] } } })
+  return exampleRequired(ent, op)
 }
 
 

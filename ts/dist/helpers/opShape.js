@@ -27,6 +27,8 @@ exports.modelRawBody = modelRawBody;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
+exports.pointRequestShape = pointRequestShape;
+exports.exampleRequired = exampleRequired;
 exports.entityIdField = entityIdField;
 exports.entityDataIdField = entityDataIdField;
 exports.entityRecordIdField = entityRecordIdField;
@@ -37,7 +39,9 @@ exports.invalidRequest = invalidRequest;
 exports.entityPrimaryOp = entityPrimaryOp;
 exports.pickExampleEntity = pickExampleEntity;
 exports.entityClassName = entityClassName;
+exports.entityClassNames = entityClassNames;
 exports.entityConstructorName = entityConstructorName;
+exports.entityMatchItems = entityMatchItems;
 exports.entityTypeCollisions = entityTypeCollisions;
 exports.warnEntityTypeCollisions = warnEntityTypeCollisions;
 exports.ungeneratedOps = ungeneratedOps;
@@ -455,6 +459,22 @@ function bodyFieldNames(pt, fields) {
         fields.filter((f) => false !== f.a).map((f) => f.n);
     return names.filter((name) => !readOnly.includes(name));
 }
+// A body member is required only where every endpoint sends and requires it.
+function fieldItem(f, opname, op, points, bodies) {
+    const item = { name: f.n, type: f.t, optional: fieldOptional(f, opname, op) };
+    if (item.optional || null == bodies || bodies.every((names) => names.includes(f.n))) {
+        return item;
+    }
+    item.optional = true;
+    item.requiredBy = points.filter((_pt, i) => bodies[i].includes(f.n))
+        .map((pt) => pointRoute(pt));
+    return item;
+}
+// Encoded as on the wire, so that no target's comment reads an escape in it.
+function pointRoute(pt) {
+    return (null == pt?.m ? '' : String(pt.m).toUpperCase() + ' ') +
+        String(pt?.o ?? '').replace(/[\\#"]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
 // The ordered request-payload members for an entity op, with each member's
 // required/optional decision baked in. `fromParams` records whether the op's
 // declared params were used (true) or the entity-field fallback (false).
@@ -481,8 +501,9 @@ function opRequestShape(ent, opname) {
     const paramNames = new Set(paramItems.map((p) => p.name));
     const allFields = ent.fields ? (0, jostraca_1.each)(ent.fields) : [];
     const points = selectablePoints(op);
-    const sent = isbodyop ? new Set((0 < points.length ? points : [{}])
-        .flatMap((pt) => bodyFieldNames(pt ?? {}, allFields))) : null;
+    const bodies = isbodyop ? (0 < points.length ? points : [{}])
+        .map((pt) => bodyFieldNames(pt ?? {}, allFields)) : null;
+    const sent = null == bodies ? null : new Set(bodies.flat());
     const fields = allFields
         .filter((f) => f.a !== false)
         .filter((f) => fieldInOp(f, opname))
@@ -493,12 +514,31 @@ function opRequestShape(ent, opname) {
         .map((name) => ({ name, type: '`$ANY`', optional: true }));
     const items = paramItems.concat(fields
         .filter((f) => !paramNames.has(f.n))
-        .map((f) => ({
-        name: f.n,
-        type: f.t,
-        optional: fieldOptional(f, opname, op),
-    })), undeclared);
+        .map((f) => fieldItem(f, opname, op, points, bodies)), undeclared);
     return { items, fromParams: false };
+}
+function pointRequestShape(ent, opname, pt) {
+    return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }, opname);
+}
+// What an example must send to the endpoint it reaches, picked as selectPoint
+// picks it; where none is reached, the endpoint that needs fewest.
+function exampleRequired(ent, opname) {
+    const items = opRequestShape(ent, opname).items.filter((it) => !it.optional);
+    const points = selectablePoints(ent?.op?.[opname]);
+    if (points.length < 2) {
+        return items;
+    }
+    const given = items.map((it) => it.name);
+    const reached = points.filter((pt) => pointRequires(pt).every((n) => given.includes(n)));
+    if (0 === reached.length) {
+        const fewest = points.reduce((a, b) => pointRequires(b).length < pointRequires(a).length ? b : a);
+        return pointRequestShape(ent, opname, fewest).items.filter((it) => !it.optional);
+    }
+    const named = (pt) => (activeArgs(pt?.g).params || [])
+        .filter((p) => given.includes(p?.n)).length;
+    const pt = reached.reduce((a, b) => named(a) < named(b) ? b : a);
+    return items.concat(pointRequestShape(ent, opname, pt).items
+        .filter((it) => !it.optional && !given.includes(it.name)));
 }
 function entityIdField(ent) {
     if (null == ent) {
@@ -523,6 +563,32 @@ function entityIdField(ent) {
     // load, e.g. playstation-store's StoreLoadMatch { age, country, ... }) must
     // degrade to a no-arg load(); `.id` access is decided by entityDataIdField.
     return null;
+}
+// What an entity's match holds: each field of its record, then each path
+// parameter of a point of its operations, with every type either is given.
+function entityMatchItems(ent) {
+    const out = [];
+    const byName = Object.create(null);
+    const add = (name, type) => {
+        if (null == name) {
+            return;
+        }
+        const item = byName[name] ?? (byName[name] = { name: String(name), types: [] });
+        if (!out.includes(item)) {
+            out.push(item);
+        }
+        if (!item.types.some((t) => JSON.stringify(t) === JSON.stringify(type))) {
+            item.types.push(type);
+        }
+    };
+    (ent?.fields ? (0, jostraca_1.each)(ent.fields) : [])
+        .filter((f) => false !== f?.a)
+        .forEach((f) => add(f.n, f.t));
+    (0, jostraca_1.each)(ent?.op || {}).forEach((op) => (0, jostraca_1.each)(op?.points || [])
+        .filter((pt) => false !== pt?.a)
+        .forEach((pt) => (activeArgs(pt?.g).params || [])
+        .forEach((p) => add(p?.n, p?.t))));
+    return out;
 }
 // A value of another type for each scalar item type, which validate rejects.
 const MISTYPED = {

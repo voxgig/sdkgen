@@ -60,7 +60,7 @@ runs:
     if: runner.os == 'Linux'
     shell: bash
     run: |
-      sudo apt-get update
+      bash "$GITHUB_ACTION_PATH/ubuntu-source.sh" libcurl4-openssl-dev libssl-dev
       empty="$RUNNER_TEMP/apt-empty"
       mkdir -p "$empty/partial"
       uris=$(sudo apt-get install -y -qq --print-uris -o Dir::Cache::Archives="$empty" \

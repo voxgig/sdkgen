@@ -2431,9 +2431,11 @@ request whose signature does not match or whose nonce it has seen.
 
 **Where the scheme comes from.** The format is part of the API, not of
 the feature. The project's apidef guide declares the scheme, apidef
-records it in the model as `main.kit.info.security`, or among its
-`alternatives`, with an `hmac` block, and the generator compiles that block
-once into the generated config. The feature has no format of its own.
+records it in the model with an `hmac` block, and the generator compiles
+that block once into the generated config. The generator reads it from
+`main.kit.info.security`, or among its `alternatives`, which it derives
+from `main.kit.info.scheme` where apidef 9 built the model; see
+[`main.kit.info`](model.md#mainkitinfo-from-apidef). The feature has no format of its own.
 
 | `hmac` key | Values | Meaning |
 | --- | --- | --- |

@@ -103,23 +103,78 @@ ${'' === link ? '' : `      arrayOf("root README", ${link.split('/').map((seg: s
     return count
   }
 
-  // True when every open/close delimiter balances (ignores the subtlety of
-  // delimiters inside string literals — a generated snippet never nests an
-  // unbalanced delimiter in a string, and this catches truncation).
+  // True when every open/close delimiter of the code balances. String and
+  // character literals and comments are text, as Kotlin reads them; a
+  // template's \${...} hole is code.
   private fun balanced(block: String): Boolean {
     val stack = ArrayDeque<Char>()
-    val pairs = mapOf('(' to ')', '[' to ']', '{' to '}')
-    for (ch in block) {
-      if (pairs.containsKey(ch)) {
-        stack.addLast(pairs[ch]!!)
+    val holes = ArrayDeque<String>()
+    var str: String? = null
+    val n = block.length
+    var i = 0
+    while (i < n) {
+      val ch = block[i]
+      val next = if (i + 1 < n) block[i + 1] else '\\u0000'
+      val open = str
+      if (open != null) {
+        if (open == "\\"" && ch == '\\\\') { i += 2; continue }
+        if (block.startsWith(open, i)) {
+          var end = i + open.length
+          while (open.length == 3 && end < n && block[end] == '"') end++
+          str = null
+          i = end
+          continue
+        }
+        if (ch == '$' && next == '{') {
+          stack.addLast('\\u0000')
+          holes.addLast(open)
+          str = null
+          i += 2
+          continue
+        }
+        i++
+        continue
       }
-      else if (ch == ')' || ch == ']' || ch == '}') {
-        if (stack.isEmpty() || stack.removeLast() != ch) {
-          return false
+      if (ch == '/' && next == '/') {
+        while (i < n && block[i] != '\\n') i++
+        continue
+      }
+      if (ch == '/' && next == '*') {
+        var depth = 0
+        while (i < n) {
+          if (block.startsWith("/*", i)) { depth++; i += 2 }
+          else if (block.startsWith("*/", i)) { depth--; i += 2; if (depth == 0) break }
+          else i++
+        }
+        if (depth != 0) return false
+        continue
+      }
+      if (ch == '\\'') {
+        val end = if (next == '\\\\') block.indexOf('\\'', i + 3) else i + 2
+        if (end in 1 until n && block[end] == '\\'') { i = end + 1; continue }
+        i++
+        continue
+      }
+      if (ch == '"') {
+        val quote = if (block.startsWith("\\"\\"\\"", i)) "\\"\\"\\"" else "\\""
+        str = quote
+        i += quote.length
+        continue
+      }
+      when (ch) {
+        '(' -> stack.addLast(')')
+        '[' -> stack.addLast(']')
+        '{' -> stack.addLast('}')
+        ')', ']', '}' -> {
+          if (stack.isEmpty()) return false
+          val want = stack.removeLast()
+          if (want == '\\u0000' && ch == '}') str = holes.removeLast()
+          else if (want != ch) return false
         }
       }
+      i++
     }
-    return stack.isEmpty()
+    return stack.isEmpty() && str == null
   }
 
 ${'' === link ? '' : `  @Test

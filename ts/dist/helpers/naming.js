@@ -26,6 +26,7 @@ exports.elixirTypeName = elixirTypeName;
 exports.elixirAccessorNames = elixirAccessorNames;
 exports.elixirAccessor = elixirAccessor;
 exports.tsTypeName = tsTypeName;
+exports.tsMatchTypeName = tsMatchTypeName;
 exports.rbTypeName = rbTypeName;
 exports.phpTypeName = phpTypeName;
 exports.swiftTypeName = swiftTypeName;
@@ -324,6 +325,41 @@ function typeNames(entityColl, lang, reserved, fold = false) {
 function tsTypeName(ent, entityColl) {
     return typeNames(entityColl, 'ts', (N) => isTsReservedType(N) || isTsSdkType(N))[ent?.Name] ??
         tsSafeTypeName(ent?.Name);
+}
+const _tsMatchTypeNames = new WeakMap();
+// The type an entity's match() takes in ts, `<Name>Match`, numbered from 2
+// where a data, op or class name, or another match type, already holds it.
+function tsMatchTypeNames(entityColl) {
+    const cached = _tsMatchTypeNames.get(entityColl);
+    if (null != cached) {
+        return cached;
+    }
+    const ents = (0, opShape_1.deriveEntityNames)(entityColl);
+    const held = new Set(Object.values((0, opShape_1.entityClassNames)(entityColl)));
+    for (const e of ents) {
+        held.add(tsTypeName(e, entityColl));
+        for (const op of TYPE_OPS) {
+            if (e.op && e.op[op]) {
+                held.add((0, opShape_1.opTypeName)(e.Name, op));
+            }
+        }
+    }
+    const out = {};
+    for (const e of ents) {
+        let name = e.Name + 'Match';
+        for (let n = 2; held.has(name); n++) {
+            name = e.Name + 'Match' + n;
+        }
+        held.add(name);
+        out[e.name] = name;
+    }
+    if (null != entityColl && 'object' === typeof entityColl) {
+        _tsMatchTypeNames.set(entityColl, out);
+    }
+    return out;
+}
+function tsMatchTypeName(ent, entityColl) {
+    return tsMatchTypeNames(entityColl)[ent?.name] ?? ent?.Name + 'Match';
 }
 function rbTypeName(ent, entityColl) {
     return typeNames(entityColl, 'rb', (N) => isRbCoreConstant(N) || isRbSdkConstant(N))[ent?.Name] ??

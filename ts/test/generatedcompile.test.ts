@@ -30,7 +30,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
-  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
+  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource,
@@ -38,6 +38,7 @@ import {
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
+import { unusable } from './unusable'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
 } from './hmacvectors'
@@ -1393,6 +1394,8 @@ pub fn main() void {
     ['a quick start whose entity lists only through actions', 'ts-readme-action-list', actionList()],
     ['create examples whose routes each need a parent of their own', 'ts-readme-parented-create',
       parentedCreate()],
+    ['create examples whose routes each require a body field the other does not send',
+      'ts-readme-split-create', splitCreate()],
     ['an update example whose request carries no id', 'ts-readme-idless-update', idlessUpdate()],
     ['an update example keyed by a parent id whose route needs an id', 'ts-readme-parent-keyed-update',
       parentKeyedUpdate()],
@@ -1411,6 +1414,8 @@ pub fn main() void {
       idlessArtworkModel],
     ['the file examples, with the binary feature', 'ts-readme-files',
       () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
+    ['the file examples of slots under a parent route, or matched by a parameter its field types otherwise',
+      'ts-readme-files-match', () => matchSlotModel()],
   ] as [string, string, string | undefined | (() => string), string[]?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
@@ -2928,7 +2933,7 @@ int main(void) {
     }
     if (probe.timedOut) return t.skip('perl: ' + probe.out)
 
-    const gap = UNUSABLE.find((re) => re.test(probe.out))
+    const gap = unusable(probe.out)
     if (null != gap && !probe.ok) {
       return t.skip('perl: toolchain present but not usable (' +
         gap.source + '):\n' + tail(probe.out))
@@ -3821,26 +3826,6 @@ function corpusInert(target: string): string[] {
 const SKIPPED_CASE = 'a case composing a feature the SDK lacks is skipped'
 const SKIPPED_LINE = new RegExp('skip "' + SKIPPED_CASE +
   '": needs the audit feature, which this SDK does not generate')
-
-
-// Output that means the toolchain cannot run here, rather than the generated
-// SDK being wrong: a missing test framework, an unresolvable dependency. That
-// is an environment gap, so the lane skips - visibly, and not as a pass.
-const UNUSABLE = [
-  /No module named pytest/,
-  /cannot load such file -- minitest/,
-  /Could not resolve dependencies/,
-  /Non-resolvable/,
-  /Cannot access central/,
-  /Could not find artifact/,
-  /Could not transfer artifact/,
-  /Network is unreachable/,
-  /Connection (refused|timed out)/,
-  /Read timed out/,
-  /Can't locate Test\/More\.pm/,
-  /Can't locate builtin\.pm/,
-  /requires perl 5\.36 or later/,
-]
 
 
 // The shipped secrets suite answers its token exchange with redirects and
@@ -5190,7 +5175,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     if (ran.timedOut) {
       return t.skip('elixir: ' + ran.out)
     }
-    const gap = UNUSABLE.find((re) => re.test(ran.out))
+    const gap = unusable(ran.out)
     if (null != gap && !ran.ok) {
       return t.skip('elixir: toolchain present but not usable (' +
         gap.source + '):\n' + tail(ran.out))
@@ -5694,7 +5679,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
             tail(probe.out, 3))
         }
         if (probe.timedOut) return t.skip(lane.target + ': ' + probe.out)
-        const gap = UNUSABLE.find((re) => re.test(probe.out))
+        const gap = unusable(probe.out)
         if (null != gap && !probe.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
             tail(probe.out))
@@ -5983,7 +5968,7 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       'here: ' + tail(ran.out, 3))
   }
 
-  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  const gap = unusable(ran.out)
   if (null != gap && !ran.ok) {
     return t.skip(lane.target + ': toolchain present but not usable (' +
       gap.source + '):\n' + tail(ran.out))
@@ -6709,7 +6694,7 @@ describe('the shipped hmac suite runs in each port', () => {
         if (ran.unlaunchable) {
           return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
         }
-        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        const gap = unusable(ran.out)
         if (null != gap && !ran.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
             tail(ran.out))
@@ -9081,7 +9066,7 @@ describe('generated auth tests discover the credential name', () => {
               'here: ' + tail(ran.out, 3))
           }
 
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          const gap = unusable(ran.out)
           if (null != gap && !ran.ok) {
             return t.skip(lane.target + ': toolchain present but not usable (' +
               gap.source + '):\n' + tail(ran.out))
@@ -9206,7 +9191,7 @@ describe('SDKs generated from real definitions, built without their credential',
               tail(ran.out, 3))
           }
 
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          const gap = unusable(ran.out)
           if (null != gap && !ran.ok) {
             return t.skip(lane.target + ': toolchain present but not usable (' +
               gap.source + '):\n' + tail(ran.out))
@@ -9835,7 +9820,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
       tail(ran.out, 3))
   }
 
-  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  const gap = unusable(ran.out)
   if (null != gap && !ran.ok) {
     return t.skip(lane.target + ': toolchain present but not usable (' +
       gap.source + '):\n' + tail(ran.out))
@@ -10132,7 +10117,7 @@ describe('a templated server URL is resolved by the generated SDK', () => {
             tail(ran.out, 3))
         }
 
-        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        const gap = unusable(ran.out)
         if (null != gap && !ran.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' +
             gap.source + '):\n' + tail(ran.out))
@@ -10231,7 +10216,7 @@ describe('a live suite builds its client from the environment', () => {
 
       const refused = await runWatched(gradle, args, root, '', liveEnv(), LONG)
       if (refused.timedOut) return t.skip('kotlin: ' + tail(refused.out))
-      const gap = UNUSABLE.find((re) => re.test(refused.out))
+      const gap = unusable(refused.out)
       if (null != gap && '' === junitReport(root, 'PlanetEntityTest')) {
         return t.skip('kotlin: toolchain present but not usable (' + gap.source + '):\n' + tail(refused.out))
       }
@@ -10331,8 +10316,7 @@ function laneVerdict(lane: ConcurrencyLane, ran: Run): string | null {
     return lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3)
   }
 
-  const gap = [...UNUSABLE, ...(null == lane.unsupported ? [] : [lane.unsupported])]
-    .find((re) => re.test(ran.out))
+  const gap = unusable(ran.out, lane.unsupported)
   if (null != gap && !ran.ok) {
     return lane.target + ': toolchain present but not usable (' +
       gap.source + '):\n' + tail(ran.out)
@@ -11776,7 +11760,7 @@ describe('the feature suite runs from a generated SDK', () => {
           tail(ran.out, 3))
       }
 
-      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      const gap = unusable(ran.out)
       if (null != gap && !ran.ok) {
         return t.skip(lane.target + ': toolchain present but not usable (' +
           gap.source + '):\n' + tail(ran.out))
@@ -11963,7 +11947,7 @@ describe('the secrets suite runs from a generated SDK', () => {
           tail(ran.out, 3))
       }
 
-      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      const gap = unusable(ran.out)
       if (null != gap && !ran.ok) {
         return t.skip(lane.target + ': toolchain present but not usable (' +
           gap.source + '):\n' + tail(ran.out))
@@ -12020,7 +12004,7 @@ describe('the secrets suite runs from a generated SDK', () => {
         if (ran.unlaunchable) {
           return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
         }
-        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        const gap = unusable(ran.out)
         if (null != gap && !ran.ok) {
           return t.skip(lane.target + ': toolchain present but not usable (' +
             gap.source + '):\n' + tail(ran.out))
@@ -13773,6 +13757,12 @@ describe('the README examples run for a slug carrying the word client', () => {
           'create example with a parent')
       })
 
+    test(lane.target + ': the README examples run where a create\'s routes each require a body field ' +
+      'the other does not send', async (t) => {
+      await readmeLane(t, lane, lane.target + '-split-create', splitCreate(), /status/,
+        'create example sending the route\'s required field')
+    })
+
     test(lane.target + ': the README examples run where a record is keyed by _id',
       async (t) => {
         await readmeLane(t, lane, lane.target + '-underscore-id', underscoreKeyed(), /_id/,
@@ -13801,6 +13791,12 @@ describe('the README examples run for a slug carrying the word client', () => {
       async (t) => {
         await readmeLane(t, lane, lane.target + '-lone-slot', idlessArtworkModel(), /artwork\.binary|artwork\.Binary|artwork->binary|artwork:binary/i,
           'artwork file example')
+      })
+
+    test(lane.target + ': the README file examples run for slots matched under a parent route, or by an id typed otherwise',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(true), /album_id/,
+          'photo file example')
       })
 
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
@@ -14946,6 +14942,17 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
       await docLane(t, lane, 'files', binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true),
         ['test', 'log', 'binary'], (blocks) => docFileBlocks(lane, blocks))
     })
+  }
+
+  // Slots read through match(): under a parent route, with and without an id
+  // of their own, and by an id the route types otherwise than the record.
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, files matched under a parent route first',
+      async (t) => {
+        await docLane(t, lane, 'files-match', matchSlotModel(), undefined, (blocks) =>
+          ok(['box_id', 'album_id', 'project_id'].every((p) => blocks.some((b) => b.code.includes(p))),
+            lane.target + ': no compiled block matches a slot by a parent or a retyped id'))
+      })
   }
 
   // A block calling a method the SDK lacks fails the lane, and the failure
@@ -19885,7 +19892,7 @@ function suiteVerdict(target: string, what: string, ran: Run): string | null {
   if (ran.unlaunchable) {
     return target + ': the toolchain could not be started here: ' + tail(ran.out, 3)
   }
-  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  const gap = unusable(ran.out)
   if (null != gap && !ran.ok) {
     return target + ': toolchain present but not usable (' + gap.source + '):\n' + tail(ran.out)
   }
@@ -20934,6 +20941,66 @@ main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "Ba
 `
 }
 
+// Slots an example reaches through match(): one whose route's id is typed
+// otherwise than the record's, and three under a parent route, with and
+// without an id of their own. `seeded` keeps the two a README test seeds.
+function matchSlotModel(seeded = false): string {
+  const param = (n: string, t: string) =>
+    `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
+  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
+    const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
+    const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
+      [`{ lit: "${seg}" }`])
+    const params = route.filter(([, p]) => p)
+      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
+    const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}", s: [${segs.join(', ')}]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
+          q: { "$action": "${action}", exist: [${exist}] }
+          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow: {
+  entity: "${name}", kind: "basic", step: []
+  name: "Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow"
+}
+`
+  }
+  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
+    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
+    (seeded ? '' : entity('item_page', 'STRING',
+      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
+    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
+}
+
 // The file-flow lanes run the entity tests of `artwork` and `episode` by
 // name, so a flow shape gives those names to entities of another shape.
 const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
@@ -21332,5 +21399,243 @@ describe('a route that needs escaping compiles in every target\'s generated test
         removeTree(project)
       }
     })
+  }
+})
+
+
+// A call to either route of a create compiles with that route's own fields.
+describe('a create whose routes each require a field the other does not send', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-split-'))
+    materialise(projectTestFiles(makeModel(['ts'], undefined, splitCreate()), null), tmp)
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const split = (target: string) => generateTo(target, Path.join(tmp, target), splitCreate())
+
+  test('ts: the request type and a call to each route compile, and the entity tests pass', async () => {
+    const root = Path.join(tmp, 'ts')
+    const files = await split('ts')
+    const [typesFile, types] = Object.entries(files)
+      .find(([name, text]) => /^src\/[^/]*\.ts$/.test(name) && text.includes('interface ApprovalCreateData')) ??
+      ['', '']
+    ok(/interface ApprovalCreateData \{[^}]*\n  status\?: string\n/.test(types) &&
+      /\n  approvals_required\?: number\n/.test(types) && /\n  sha: string\n/.test(types),
+    'ts: ApprovalCreateData does not require exactly what both routes require:\n' + types)
+    Fs.writeFileSync(Path.join(root, 'src', 'splitcall.ts'),
+      "import type { ApprovalCreateData } from './" + Path.basename(typesFile, '.ts') + "'\n" +
+      "export const deployment: ApprovalCreateData =\n" +
+      "  { project_id: 'p', deployment_id: 'd', sha: 's', status: 'approved' }\n" +
+      "export const mergeRequest: ApprovalCreateData =\n" +
+      "  { project_id: 'p', merge_request_id: 'm', sha: 's', approvals_required: 2 }\n")
+    linkDeps(root)
+    for (const tree of ['src', 'test']) {
+      const built = tsc(root, tree)
+      ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+    }
+    const dir = Path.join('dist-test', 'entity', 'approval')
+    const res = run(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap',
+      Path.join(dir, 'ApprovalEntity.test.js')], root, nestedTestEnv())
+    ok(res.ok && /^# fail 0$/m.test(res.out), 'ts: an approval test failed:\n' + tail(res.out))
+  })
+
+  test('go: the module builds and the entity tests pass', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const root = Path.join(tmp, 'go')
+    await split('go')
+    const vet = run(go, ['vet', './...'], root)
+    if (vet.timedOut) return t.skip('go: ' + vet.out)
+    ok(vet.ok, 'go: the generated module does not vet:\n' + tail(vet.out))
+    const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestApproval'], root)
+    if (res.timedOut) return t.skip('go: ' + res.out)
+    ok(res.ok && res.out.includes('--- PASS: TestApprovalEntity'), 'go: an approval test failed:\n' + tail(res.out))
+  })
+
+  test('java: the entity tests pass', async (t) => {
+    const cmd = maven(['-Dtest=ApprovalEntityTest'])
+    if (null == cmd) return t.skip('needs java and maven')
+    const root = Path.join(tmp, 'java')
+    await split('java')
+    const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('java: ' + res.out)
+    ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*ApprovalEntityTest/.test(res.out),
+      'java: an approval test failed:\n' + tail(res.out, 80))
+  })
+})
+
+
+// A route that holds one bracket, and a block that holds one in each kind of
+// text its language has: the README test's delimiter check reads them as
+// text. A block cut short still fails it.
+const BRACKET_SEGMENT = '2026)'
+
+const BRACKET_LANES: {
+  target: string,
+  fence: string,
+  text: string,
+  run: (root: string) => Run | null,
+  passed: (root: string, out: string) => boolean,
+  refused: RegExp,
+}[] = [
+  {
+    target: 'csharp',
+    fence: 'csharp',
+    text: '// a ( comment\n/* a ] comment */\nvar path = "/reports/2026)/summary";\nvar c = \'(\';\n' +
+      'var v = @"C:\\x"")[";\nvar s = $"{Fn("x)")} and {{ (";\nvar r = """\n  a ( b\n  """;\n',
+    run: (root) => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : run(dotnet, ['test', '--nologo', '-v', 'quiet',
+        '--logger', 'console;verbosity=normal', '--filter', 'FullyQualifiedName~ReadmeExamplesTest', 'test'],
+      root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /Passed!|Passed:\s+[1-9]/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'java',
+    fence: 'java',
+    text: '// a ( comment\n/* a ] comment */\nString path = "/reports/2026)/summary";\nchar c = \'(\';\n' +
+      'String e = "a \\" ( b";\nString t = """\n    a ( b\n    """;\n',
+    run: (root) => {
+      const cmd = maven(['-Dtest=ReadmeExamplesTest'])
+      return null == cmd ? null : run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*ReadmeExamplesTest/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'kotlin',
+    fence: 'kotlin',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nval path = "/reports/2026)/summary"\nval c = \'(\'\n' +
+      'val s = "${fn("x)")} ("\nval r = """a ( ${fn(1)} ["""\nval q = """a ( """"\n',
+    run: (root) => {
+      const cmd = gradleTest('*ReadmeExamplesTest')
+      // The README is not an input Gradle tracks, so the second run would be up to date.
+      return null == cmd ? null : run(cmd.bin, [...cmd.args, '--rerun'], root, undefined, 30 * 60 * 1000)
+    },
+    passed: (root) => /tests="[1-9]\d*"[^>]* failures="0" errors="0"/.test(junitReport(root, 'ReadmeExamplesTest')),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'scala',
+    fence: 'scala',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nval path = "/reports/2026)/summary"\nval c = \'(\'\n' +
+      'val s = s"${fn("x)")} ("\nval r = """a ( ["""\nval q = """a ( """"\n',
+    run: (root) => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : run(scalacli, ['run', '.', '--main-class', 'SdkEntityTestMain'], root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /scala README\.md scala blocks: total=(\d+) balanced=\1\b/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'swift',
+    fence: 'swift',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nlet path = "/reports/2026)/summary"\n' +
+      'let s = "\\(fn("x)")) ("\nlet raw = #"a ( "q" "#\n',
+    run: (root) => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : run(swift, ['test', '-j', '2', '--filter', 'ReadmeExamplesTest'], root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /README\.md swift blocks: total=(\d+) balanced=\1\b/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'rust',
+    fence: 'rust',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nlet path = "/reports/2026)/summary";\nlet c = \'(\';\n' +
+      'let r = r#"a ( "q" ]"#;\nfn f<\'a>(x: &\'a str) -> &\'a str { x }\n',
+    run: (root) => {
+      const cmd = cargoTest(['--test', 'readme_examples_test'])
+      return null == cmd ? null : run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /^test result: ok\. [1-9]\d* passed/m.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'c',
+    fence: 'c',
+    text: '// a ( comment\n/* a ] comment */\nconst char* path = "/reports/2026)/summary";\nchar c = \'(\';\n',
+    run: (root) => {
+      const make = toolchain('make')
+      const cc = cCompiler()
+      if (null == make || null == cc) return null
+      const built = run(make, ['CC=' + cc, 'tests/readme_examples_test.out'], root)
+      return built.ok ? run(Path.join(root, 'tests', 'readme_examples_test.out'), [], root) : built
+    },
+    passed: (_root, out) => /\b0 failed\b|\b0 failures\b/.test(out),
+    refused: /balanced/,
+  },
+  {
+    target: 'cpp',
+    fence: 'cpp',
+    text: '// a ( comment\n/* a ] comment */\nconst char* path = "/reports/2026)/summary";\nchar c = \'(\';\n' +
+      'auto r = R"x(a ( "q" ])x";\n',
+    run: (root) => {
+      const make = toolchain('make')
+      const cxx = cleanCxx()
+      if (null == make || null == cxx) return null
+      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/readme_examples_test.out'], root)
+      return built.ok ? run(Path.join(root, 'test', 'readme_examples_test.out'), [], root) : built
+    },
+    passed: (_root, out) => /\b0 failures\b|\b0 failed\b/.test(out),
+    refused: /balanced/,
+  },
+  {
+    target: 'ocaml',
+    fence: 'ocaml',
+    text: '(* a ( comment *)\nlet path = "/reports/2026)/summary"\nlet c = \'(\'\nlet q = {|a ( "b" ]|}\n',
+    run: (root) => {
+      const cmd = ocamlMake('test-sdk')
+      return null == cmd ? null : run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /^SDK PASS [1-9]\d* {2}FAIL 0$/m.test(out),
+    refused: /balanced delimiters/,
+  },
+]
+
+
+describe('the README test reads a bracket in a string or a comment as text', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-brackets-'))
+    materialise(projectTestFiles(makeModel(['ts'], undefined, quotedRoute(BRACKET_SEGMENT)), null), tmp)
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of BRACKET_LANES) {
+    test(lane.target + ': the README test passes a bracket in text and refuses a block cut short',
+      async (t) => {
+        const root = Path.join(tmp, lane.target)
+        await generateTo(lane.target, root, quotedRoute(BRACKET_SEGMENT), undefined, { top: true })
+        const readme = Path.join(root, 'README.md')
+        Fs.appendFileSync(readme, '\n```' + lane.fence + '\n' + lane.text + '```\n')
+
+        const ran = lane.run(root)
+        if (null == ran) return t.skip('no usable ' + lane.target + ' toolchain here')
+        const skip = suiteVerdict(lane.target, 'README test', ran)
+        if (null != skip) return t.skip(skip)
+        ok(lane.passed(root, ran.out), lane.target + ': the README test did not run:\n' + tail(ran.out))
+
+        Fs.appendFileSync(readme, '\n```' + lane.fence + '\n' + lane.text + 'cut(1,\n```\n')
+        const cut = lane.run(root)!
+        ok(!cut.ok && lane.refused.test(cut.out + junitReport(root, 'ReadmeExamplesTest') +
+          surefireReport(root, 'ReadmeExamplesTest')),
+          lane.target + ': the README test passed a block cut short:\n' + tail(cut.out))
+      })
   }
 })

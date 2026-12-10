@@ -6,6 +6,7 @@ exports.refuseRootPlan = refuseRootPlan;
 exports.unsignedDigests = unsignedDigests;
 exports.warnRequiredCredentials = warnRequiredCredentials;
 exports.warnUnreadRenames = warnUnreadRenames;
+exports.warnServerSets = warnServerSets;
 exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
 const aontu_1 = require("aontu");
@@ -23,9 +24,12 @@ const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
 const option_1 = require("./option");
 const quickstart_1 = require("./quickstart");
+const security_1 = require("./security");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
+// No rule reads these: `info.security` is derived from them.
+const DERIVED_FROM = ['scheme', 'requirement'];
 function isMap(v) {
     return null != v && 'object' === typeof v && !Array.isArray(v);
 }
@@ -44,6 +48,7 @@ function copyFacts(from, to) {
 // Computes every fact once and writes it into the model beside what it
 // describes, as `fact`. Templates read facts with `fact`; none computes one.
 function applyFacts(model) {
+    (0, security_1.deriveSecurity)(model);
     const kit = model?.main?.[apidef_1.KIT];
     if (!isMap(kit)) {
         return model;
@@ -61,7 +66,8 @@ function applyFacts(model) {
         input.feature = withoutFacts(kit.feature);
     }
     input.config = { ...(isMap(kit.config) ? kit.config : {}), auth: mapOr(kit.config?.auth) };
-    input.info = { ...(isMap(kit.info) ? kit.info : {}), security: mapOr(kit.info?.security) };
+    input.info = { ...Object.fromEntries(Object.entries(mapOr(kit.info))
+            .filter(([key]) => !DERIVED_FROM.includes(key))), security: mapOr(kit.info?.security) };
     const server = ruleServer(kit.info);
     const servers = declaredServers(kit.info);
     const schemes = declaredSchemes(kit.info);
@@ -96,7 +102,7 @@ function applyFacts(model) {
     kit.fact.active = activeNames(kit.target);
     serverFacts(kit.fact, server, out.server.variables);
     kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes));
-    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes);
+    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, securityNames(kit.info));
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
@@ -240,7 +246,7 @@ function declaredServers(info) {
 // aontu cannot compare the members of a map, so a name servers share is made
 // unique here: the first keeps it, and each later one takes the lowest suffix
 // `_<n>` no server holds, so no server loses a name of its own.
-function serverNames(servers, decided, schemes) {
+function serverNames(servers, decided, schemes, declared) {
     const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i));
     const taken = new Set();
     return servers.map((server, i) => {
@@ -249,13 +255,36 @@ function serverNames(servers, decided, schemes) {
             name = own[i] + '_' + n;
         }
         taken.add(name);
-        if ('' !== server.scheme && !schemes.some((s) => server.scheme === s.scheme)) {
-            throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
-                '", which the API does not declare: it declares ' + schemeList(schemes) + '.');
+        let scheme = server.scheme;
+        if ('' !== scheme && !schemes.some((s) => scheme === s.scheme)) {
+            if (null == schemeSet(scheme, declared)) {
+                throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + scheme +
+                    '", which the API does not declare: it declares ' + schemeList(schemes) + '.');
+            }
+            scheme = '';
         }
         return { name, url: server.rule.url, description: server.rule.description,
-            variables: server.variables, scheme: server.scheme };
+            variables: server.variables, scheme };
     });
+}
+const SET_JOIN = '+';
+// A server's scheme that names several declared schemes, joined, to send together.
+function schemeSet(scheme, declared) {
+    if (declared.includes(scheme) || !scheme.includes(SET_JOIN)) {
+        return null;
+    }
+    const names = scheme.split(SET_JOIN);
+    return names.every((n) => declared.includes(n)) ? names : null;
+}
+// Every scheme name `info.security` holds, in a set of one or of several.
+function securityNames(info) {
+    const security = info?.security;
+    if (!isMap(security)) {
+        return [];
+    }
+    const sets = Array.isArray(security.alternatives) ? security.alternatives : [];
+    return [security, ...sets.flat()]
+        .map((s) => text(s?.scheme)).filter((n) => '' !== n);
 }
 const HMAC_TOKENS = ['method', 'path', 'query', 'host', 'contenttype', 'nonce', 'timestamp',
     'bodyhash', 'id', 'signature'];
@@ -555,5 +584,23 @@ function warnUnsignedDigests(model, log) {
         });
     }
     return unsigned;
+}
+// A client sends one scheme per server, so a server that names a set has none
+// of its own.
+function warnServerSets(model, log) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const servers = Array.isArray(kit?.info?.servers) ? kit.info.servers : [];
+    const decided = Array.isArray(kit?.fact?.servers) ? kit.fact.servers : [];
+    const sets = servers.map((server, i) => '' !== text(server?.scheme) && '' === decided[i]?.scheme ?
+        `server "${decided[i].name}" names the set "${server.scheme}"` : '')
+        .filter((said) => '' !== said);
+    if (0 < sets.length) {
+        log?.warn?.({
+            point: 'server-scheme-set', sets,
+            note: sets.join('; ') + '. This release sends one scheme per server, so such a server' +
+                ' uses the scheme the client is given, else the API\'s own',
+        });
+    }
+    return sets;
 }
 //# sourceMappingURL=facts.js.map

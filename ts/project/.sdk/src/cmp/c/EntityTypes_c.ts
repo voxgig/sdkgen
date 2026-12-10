@@ -21,10 +21,11 @@ const LANG = 'c'
 
 // One C struct member line. `optional` -> a trailing marker (C has no
 // Option<T>). Member names are snake_case + keyword-safe via cVarName.
-function memberLine(name: string, sentinel: any, optional: boolean): string {
+function memberLine(name: string, sentinel: any, optional: boolean, requiredBy?: string[]): string {
   const ct = canonToType(sentinel, LANG)
   const sep = ct.endsWith('*') ? '' : ' '
-  return `  ${ct}${sep}${cVarName(name)};${optional ? '  // optional' : ''}\n`
+  const by = null == requiredBy ? '' : '; required by ' + requiredBy.join(', ')
+  return `  ${ct}${sep}${cVarName(name)};${optional ? '  // optional' + by : ''}\n`
 }
 
 
@@ -39,7 +40,7 @@ typedef struct {
     const ident = cVarName(it.name)
     if (seen.has(ident)) return
     seen.add(ident)
-    Content(memberLine(it.name, it.type, !!it.optional))
+    Content(memberLine(it.name, it.type, !!it.optional, it.requiredBy))
     count++
   })
   if (0 === count) {

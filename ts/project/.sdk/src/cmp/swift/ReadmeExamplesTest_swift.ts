@@ -91,27 +91,64 @@ ${'' === link ? '' : `      Doc(label: "root README", path: project.appendingPat
     return fenceCount % 2 != 0
   }
 
-  // True when every open/close delimiter balances, ignoring characters inside
-  // string literals and line comments (a generated snippet never nests an
-  // unbalanced delimiter outside those, and this catches truncation).
+  // True when every open/close delimiter of the code balances. String
+  // literals and comments are text, as Swift reads them; an interpolation's
+  // \\(...) is code.
   private func balanced(_ block: String) -> Bool {
-    var stack: [Character] = []
-    var inString = false
-    var escaped = false
     let chars = Array(block)
+    let n = chars.count
+    func starts(_ k: Int, _ s: String) -> Bool {
+      let t = Array(s)
+      return k + t.count <= n && Array(chars[k..<k + t.count]) == t
+    }
+    var stack: [Character] = []
+    var holes: [(String, String)] = []
+    var close: String? = nil
+    var escape = "\\\\"
     var i = 0
-    while i < chars.count {
+    while i < n {
       let ch = chars[i]
-      if inString {
-        if escaped { escaped = false }
-        else if ch == "\\\\" { escaped = true }
-        else if ch == "\\"" { inString = false }
+      if let end = close {
+        if starts(i, escape) {
+          let after = i + escape.count
+          if after < n && chars[after] == "(" {
+            stack.append("\\0")
+            holes.append((end, escape))
+            close = nil
+          }
+          i = after + 1
+          continue
+        }
+        if starts(i, end) {
+          close = nil
+          i += end.count
+          continue
+        }
         i += 1
         continue
       }
-      if ch == "\\"" { inString = true; i += 1; continue }
-      if ch == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
-        while i < chars.count && chars[i] != NL { i += 1 }
+      if starts(i, "//") {
+        while i < n && chars[i] != "\\n" { i += 1 }
+        continue
+      }
+      if starts(i, "/*") {
+        var depth = 0
+        while i < n {
+          if starts(i, "/*") { depth += 1; i += 2 }
+          else if starts(i, "*/") { depth -= 1; i += 2; if depth == 0 { break } }
+          else { i += 1 }
+        }
+        if depth != 0 { return false }
+        continue
+      }
+      var open = i
+      while open < n && chars[open] == "#" { open += 1 }
+      if open < n && chars[open] == "\\"" {
+        let hashes = String(repeating: "#", count: open - i)
+        let quotes = starts(open, "\\"\\"\\"") ? "\\"\\"\\"" : "\\""
+        close = quotes + hashes
+        escape = "\\\\" + hashes
+        i = open + quotes.count
         continue
       }
       switch ch {
@@ -119,12 +156,18 @@ ${'' === link ? '' : `      Doc(label: "root README", path: project.appendingPat
       case "[": stack.append("]")
       case "{": stack.append("}")
       case ")", "]", "}":
-        if stack.isEmpty || stack.removeLast() != ch { return false }
+        guard let want = stack.popLast() else { return false }
+        if want == "\\0" && ch == ")" {
+          let hole = holes.removeLast()
+          close = hole.0
+          escape = hole.1
+        }
+        else if want != ch { return false }
       default: break
       }
       i += 1
     }
-    return stack.isEmpty && !inString
+    return stack.isEmpty && close == nil
   }
 
   private func read(_ path: String) -> String? {
