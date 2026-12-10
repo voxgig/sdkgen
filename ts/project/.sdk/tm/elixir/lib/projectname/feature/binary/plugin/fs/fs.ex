@@ -332,6 +332,9 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
   def sink(ctx, file, opts, kept \\ nil) do
     {part, io, id} = if kept != nil, do: {kept.part, kept.io, kept.id}, else: fresh(ctx, file)
     writing = fn reason -> failed(ctx, "binary_path_refused", "The download cannot be written", reason) end
+    # Replaced only by this SDK's own tests, to fail a write or a cut.
+    write_at = Process.get({__MODULE__, :write}, &:file.pwrite/3)
+    cut_at = Process.get({__MODULE__, :truncate}, &cut/2)
 
     ours = fn path ->
       case lstat(path) do
@@ -354,17 +357,28 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
     %{
       state: %{pos: if(kept == nil, do: 0, else: kept.size), hash: if(kept == nil, do: :crypto.hash_init(:sha256), else: kept.hash)},
       part: Path.basename(part),
-      size: fn st -> st.pos end,
+      # What the file holds: a write that fails cannot hand back its state.
+      size: fn _st ->
+        case info(io) do
+          {:ok, %File.Stat{size: size}} -> size
+          _ -> nil
+        end
+      end,
       write: fn st, chunk ->
-        case :file.pwrite(io, st.pos, chunk) do
-          :ok -> %{st | pos: st.pos + IO.iodata_length(chunk), hash: :crypto.hash_update(st.hash, chunk)}
-          {:error, reason} -> raise writing.(reason)
+        case write_at.(io, st.pos, chunk) do
+          :ok ->
+            %{st | pos: st.pos + IO.iodata_length(chunk), hash: :crypto.hash_update(st.hash, chunk)}
+
+          {:error, reason} ->
+            # A chunk is kept whole or not at all. pwrite does not say how much
+            # it wrote, so the partial is cut back whatever it holds.
+            cut_at.(io, st.pos)
+            raise writing.(reason)
         end
       end,
       truncate: fn st ->
-        with {:ok, _} <- :file.position(io, 0), :ok <- :file.truncate(io) do
-          %{st | pos: 0, hash: :crypto.hash_init(:sha256)}
-        else
+        case cut_at.(io, 0) do
+          :ok -> %{st | pos: 0, hash: :crypto.hash_init(:sha256)}
           {:error, reason} -> raise writing.(reason)
         end
       end,
@@ -411,6 +425,10 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       end,
       abort: abort
     }
+  end
+
+  defp cut(io, at) do
+    with {:ok, _} <- :file.position(io, at), do: :file.truncate(io)
   end
 
   # Owner-only from its creation: made in a directory only the owner can
