@@ -26,12 +26,12 @@ const BEARER = "main: kit: config: auth: { active: true, prefix: 'Bearer', in: '
 const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   ts: {
     file: 'ts/test/utility/PrimaryUtility.test.ts',
-    reads: /if \(null == \(config as any\)\.options\?\.auth\) \{\s*return t\.skip\(/,
+    reads: /if \(null == atHome\(\(config as any\)\.options\)\?\.auth\) \{\s*return t\.skip\(/,
     runs: /runsection\('prepareAuth'/,
   },
   js: {
     file: 'js/test/utility/PrimaryUtility.test.js',
-    reads: /if \(null == config\.options\?\.auth\) \{\s*return t\.skip\(/,
+    reads: /if \(null == atHome\(config\.options\)\?\.auth\) \{\s*return t\.skip\(/,
     runs: /runset\(cases,/,
   },
   go: {
