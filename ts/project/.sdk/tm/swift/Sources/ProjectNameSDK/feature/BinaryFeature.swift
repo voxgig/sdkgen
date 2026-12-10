@@ -58,14 +58,18 @@ public struct BinaryPlugin {
       return fd
     }
 
-    func release() {
+    // The errno of a close that failed, else 0: the descriptor is gone
+    // either way.
+    @discardableResult
+    func release() -> Int32 {
       lock.lock()
       let held = fd
       fd = nil
       lock.unlock()
-      if let one = held {
-        _ = close(one)
+      if let one = held, 0 != BinaryPlugin.fileClose(one) {
+        return errno
       }
+      return 0
     }
   }
 
@@ -96,10 +100,13 @@ public struct BinaryPlugin {
     let abort: () -> Void
   }
 
-  // The calls the fs plugin's sink writes and cuts its partial through: the
-  // platform's own, replaced only by this SDK's own tests.
+  // The calls the fs plugin's sink writes, cuts, syncs and closes its
+  // partial through: the platform's own, replaced only by this SDK's own
+  // tests.
   static var fileWrite: (Int32, UnsafeRawPointer?, Int, off_t) -> Int = { pwrite($0, $1, $2, $3) }
   static var fileTruncate: (Int32, off_t) -> Int32 = { ftruncate($0, $1) }
+  static var fileSync: (Int32) -> Int32 = { fsync($0) }
+  static var fileClose: (Int32) -> Int32 = { close($0) }
 
   // What an upload session sends and reads, by lowercase header name. A
   // dialect with no completeOf completes by the offset alone.
