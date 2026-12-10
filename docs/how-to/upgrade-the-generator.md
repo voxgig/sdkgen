@@ -1460,7 +1460,10 @@ next section first.
 The generator accepts `@voxgig/apidef` from 8.25.0 up to 10.0.0, which it
 excludes. Each release from 4.66.0 to 4.67.0 accepts 8.x alone, so a project
 that installs one of them beside apidef 9 fails at `npm install` with a peer
-conflict. Move the generator first, or both in one change.
+conflict. Move the generator first, or both in one change. A release from
+4.63.0 to 4.65.0 declares no upper bound, so it installs beside apidef 9
+and then cannot read the model: generation stops at a server that names a
+scheme, and without one the SDK is generated with no credential.
 
 apidef 9 no longer writes `main.kit.info.security`. It writes
 `main.kit.info.scheme`, each scheme under the name the API declares, and
@@ -1568,9 +1571,10 @@ these as well:
 
 | Target | File | What changes |
 | --- | --- | --- |
-| Each SDK target | its generated `Schema` module | The operation's spec leaves optional each field that only some endpoints send. |
-| `ts`, `js`, `go`, `py`, `rb`, `php`, `lua`, `rust`, `csharp`, `swift`, `c`, `cpp`, `elixir` | its types file | The operation's request type does the same. |
-| Each SDK target | `README.md`, `REFERENCE.md`, the root `README.md`, and each test that calls the operation | The call sends the fields that the endpoint it reaches requires. |
+| `ts`, `js`, `go`, `py`, `rb`, `php`, `lua`, `rust`, `csharp`, `swift`, `c`, `cpp`, `elixir` | its types file | The operation's request type leaves optional each field that only some endpoints send. |
+| Each SDK target, in a project that has the `validate` feature | its generated `Schema` module | The operation's spec does the same. |
+| Each SDK target | `README.md`, `REFERENCE.md`, the root `README.md`, and the entity's generated test | Where another endpoint requires a field that the endpoint a call reaches does not send, the call no longer sends it. |
+| `py-data` | `README.md`, its agent guide, the package's `__init__.py`, `notebooks/quickstart.ipynb` | The same call, where one of them shows it. |
 
 A model that apidef 9 built in place of apidef 8 changes no file beyond
 these, unless it has one of the three shapes that
