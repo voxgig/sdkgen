@@ -914,6 +914,29 @@ final class PrimaryUtilityTest: XCTestCase {
     XCTAssertNotNil(ctx.point)
   }
 
+  // makePoint throws a refusal; the corpus reads its code.
+  func testMakePointCorpus() {
+    runsection("makePoint") { args in
+      let ctx = OmniResolver.omniCtx(args[0], self.client, self.utility)
+      // The case names its entity by a map, which the context cannot resolve an op from.
+      let entname = getpath(args[0], jtp("entity", "name")).asString ?? ""
+      let opname = getpath(args[0], jtp("opname")).asString ?? ""
+      let points = ctx.config.map { getpath(.map($0), jtp("entity", entname, "op", opname, "points")) }
+      ctx.op = Operation(vm(
+        ("entity", .string(entname)),
+        ("name", .string(opname)),
+        ("input", .string(["create", "update", "patch"].contains(opname) ? "data" : "match")),
+        ("points", points ?? .list(VList()))
+      ))
+      do {
+        guard let point = try self.utility.makePoint(ctx) else { return .noval }
+        return .map(point)
+      } catch let err as ProjectNameError {
+        return .map(vm(("code", .string(err.code))))
+      }
+    }
+  }
+
   func testMakeUrlBasic() {
     runsection("makeUrl") { args in
       let ctx = OmniResolver.omniCtx(args[0], self.client, self.utility)

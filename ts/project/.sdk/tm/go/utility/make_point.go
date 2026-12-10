@@ -65,15 +65,41 @@ func unfilledParams(ctx *core.Context, point map[string]any) []string {
 	return missing
 }
 
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever ParamValue would find it, any other
+// key in the call's argument or the entity's selector.
+func present(ctx *core.Context, reqselector, selector map[string]any, point map[string]any, key string) bool {
+	for _, pd := range core.ParamDefs(point) {
+		if pd.Name == key {
+			return nil != ParamValue(ctx, point, key)
+		}
+	}
+	return nil != vs.GetProp(reqselector, key) || nil != vs.GetProp(selector, key)
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+func named(reqselector map[string]any, point map[string]any) int {
+	count := 0
+	for _, pd := range core.ParamDefs(point) {
+		akey := paramAlias(point, pd.Name)
+		if nil != vs.GetProp(reqselector, pd.Name) ||
+			("" != akey && nil != vs.GetProp(reqselector, akey)) {
+			count++
+		}
+	}
+	return count
+}
+
 // The fields the points' select.exist lists that neither the call nor the
 // entity holds, each named once.
-func absentFields(reqselector, selector map[string]any, points []map[string]any) []string {
+func absentFields(ctx *core.Context, reqselector, selector map[string]any, points []map[string]any) []string {
 	missing := []string{}
 	for _, cand := range points {
 		exist, _ := vs.GetProp(vs.GetProp(cand, "select"), "exist").([]any)
 		for _, ek := range exist {
 			key, _ := ek.(string)
-			if nil != vs.GetProp(reqselector, key) || nil != vs.GetProp(selector, key) {
+			if present(ctx, reqselector, selector, cand, key) {
 				continue
 			}
 			seen := false
@@ -163,8 +189,10 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 			vs.GetProp(vs.GetProp(op.Points[0], "select"), "$action") {
 		ctx.Point = op.Points[0]
 	} else {
+		// Of the points the call satisfies, the one whose path it names most
+		// closely; the first of equals.
 		var point map[string]any
-		matched := false
+		best := -1
 		for i := 0; i < len(op.Points); i++ {
 			cand := op.Points[i]
 			selectDef := core.ToMapAny(vs.GetProp(cand, "select"))
@@ -175,9 +203,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 					if existList, ok := exist.([]any); ok {
 						for _, ek := range existList {
 							existkey, _ := ek.(string)
-							rv := vs.GetProp(reqselector, existkey)
-							sv := vs.GetProp(selector, existkey)
-							if rv == nil && sv == nil {
+							if !present(ctx, reqselector, selector, cand, existkey) {
 								found = false
 								break
 							}
@@ -195,11 +221,13 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 			}
 
 			if found {
-				point = cand
-				matched = true
-				break
+				if score := named(reqselector, cand); best < score {
+					point = cand
+					best = score
+				}
 			}
 		}
+		matched := -1 < best
 
 		// select.exist can list more than the params needed to pick a point,
 		// so nothing matches — fall back to the entity's own route rather
@@ -222,7 +250,7 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 				return nil, ctx.MakeError("point_no_match",
 					"Operation \""+op.Name+"\" action \""+vs.Stringify(action)+
 						"\" has no endpoint whose required fields are all given (missing: "+
-						strings.Join(absentFields(reqselector, selector, acting), ", ")+").")
+						strings.Join(absentFields(ctx, reqselector, selector, acting), ", ")+").")
 			}
 
 			// A call without an action falls back to a point without one, as

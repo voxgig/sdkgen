@@ -988,7 +988,10 @@ range with `416`, ignores any other range, and drops a range whose
 and refuses a write with `412`; `If-Match` that does not match refuses
 either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
 that does not match its bytes is answered with `400`. A slot never written,
-or of a missing record, answers `404`. A text raw point is unchanged: it
+or of a missing record, answers `404`. A slot whose route has no path
+parameter belongs to the entity's one record: the record with the first key
+in sorted order where several are seeded, and none where none is, so a read
+or a write then answers `404`. A text raw point is unchanged: it
 travels as a string under `$body`. A binary raw body that is not a slot's,
 on an entity whose own `load` answers a record, is answered as the
 operation it is: a `create` makes a record, an `update` or `patch` changes
@@ -2523,12 +2526,12 @@ credential header is. One refusal comes at construction instead:
 scheme uses, which `rust`, `c`, `cpp`, `swift`, `ocaml`, and `lua` can
 meet, since they sign with SHA-256 alone.
 
-**Redirects.** Where the SDK follows a redirect itself, a hop on the same
-origin is signed again, with a new nonce and timestamp, over its own
-method, path, and body. A hop to another origin goes unsigned, since it
-goes without every credential; `go` signs a hop only while the chain stays
-on its first origin, which is its rule for every credential. Where the hop
-never reaches the SDK, nothing signs it again: it is sent with the
+**Redirects.** Where the SDK follows a redirect itself, it signs each hop
+again, with a new nonce and timestamp, over the hop's own method, path, and
+body, but only while every request of the chain is on the first request's
+origin. A hop to another origin goes unsigned and without credentials, and
+so does every later hop, even one that comes back to the first origin. Where
+the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing
 it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go through

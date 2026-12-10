@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('java', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,9 +12,9 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**Java:**
 \`\`\`java
 Map<String, Object> result = client.direct(Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", Map.of("${dx.param}", "example")));
+    "params", Map.of(${lit(dx.param)}, "example")));
 \`\`\`
 
 `)

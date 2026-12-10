@@ -73,6 +73,40 @@ public static partial class SdkUtility
         return missing;
     }
 
+    // Whether the call or its entity holds a select.exist key of a point: one
+    // of the point's path parameters wherever ParamUtil would find it, any
+    // other key in the call's argument or the entity's selector.
+    private static bool PointHas(Context ctx, Dictionary<string, object?>? reqselector,
+        Dictionary<string, object?>? selector, Dictionary<string, object?>? point, string key)
+    {
+        if (ParamDef.List(point).Any(pd => key == pd.Name))
+        {
+            return ParamValue(ctx, point, key) != null;
+        }
+        return StructUtils.GetProp(reqselector, key) != null || StructUtils.GetProp(selector, key) != null;
+    }
+
+    // How many of a point's path parameters the call's own argument names,
+    // under the parameter's name or the point's alias for it.
+    private static int PointNamed(Dictionary<string, object?>? reqselector, Dictionary<string, object?>? point)
+    {
+        var count = 0;
+        foreach (var pd in ParamDef.List(point))
+        {
+            if (pd.Name is not string name)
+            {
+                continue;
+            }
+            var akey = ParamAlias(point, name);
+            if (StructUtils.GetProp(reqselector, name) != null ||
+                ("" != akey && StructUtils.GetProp(reqselector, akey) != null))
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
     // Once the point is known, a body of bytes it answers is refused and the
     // sources its binary fields carry are lifted out of the data.
     internal static Dictionary<string, object?>? MakePointUtil(Context ctx)
@@ -144,8 +178,10 @@ public static partial class SdkUtility
         }
         else
         {
+            // Of the points the call satisfies, the one whose path it names
+            // most closely; the first of equals.
             Dictionary<string, object?>? point = null;
-            var matched = false;
+            var best = -1;
             foreach (var candidate in op.Points)
             {
                 var selectDef = Helpers.ToMapAny(StructUtils.GetProp(candidate, "select"));
@@ -157,10 +193,7 @@ public static partial class SdkUtility
                     {
                         foreach (var ek in existList)
                         {
-                            var existkey = ek as string;
-                            var rv = StructUtils.GetProp(reqselector, existkey);
-                            var sv = StructUtils.GetProp(selector, existkey);
-                            if (rv == null && sv == null)
+                            if (!PointHas(ctx, reqselector, selector, candidate, ek as string ?? ""))
                             {
                                 found = false;
                                 break;
@@ -181,11 +214,15 @@ public static partial class SdkUtility
 
                 if (found)
                 {
-                    point = candidate;
-                    matched = true;
-                    break;
+                    var score = PointNamed(reqselector, candidate);
+                    if (best < score)
+                    {
+                        point = candidate;
+                        best = score;
+                    }
                 }
             }
+            var matched = -1 < best;
 
             // select.exist can list more than the params needed to pick a
             // point, so nothing matches — fall back to the entity's own
@@ -212,8 +249,7 @@ public static partial class SdkUtility
                         foreach (var ek in exist as List<object?> ?? new List<object?>())
                         {
                             var key = ek?.ToString() ?? "";
-                            if (null == StructUtils.GetProp(reqselector, key) &&
-                                null == StructUtils.GetProp(selector, key) && !missing.Contains(key))
+                            if (!PointHas(ctx, reqselector, selector, cand, key) && !missing.Contains(key))
                             {
                                 missing.Add(key);
                             }

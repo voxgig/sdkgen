@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('c', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -10,9 +13,9 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
 \`\`\`c
 PNError* err = NULL;
 voxgig_value* result = sdk_direct(client, cmap(3,
-    "path", v_str("${dx.path}"),
+    "path", v_str(${lit(dx.path)}),
     "method", v_str("${dx.method}"),
-    "params", cmap(1, "${dx.param}", v_str("example"))), &err);
+    "params", cmap(1, ${lit(dx.param)}, v_str("example"))), &err);
 \`\`\`
 
 `)

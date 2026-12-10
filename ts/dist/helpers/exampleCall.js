@@ -7,6 +7,7 @@ const canonType_1 = require("./canonType");
 const opShape_1 = require("./opShape");
 const opExample_1 = require("./opExample");
 const naming_1 = require("./naming");
+const sourcestring_1 = require("./sourcestring");
 const C_RESERVED = new Set([
     'auto', 'break', 'case', 'char', 'const', 'continue', 'default', 'do',
     'double', 'else', 'enum', 'extern', 'float', 'for', 'goto', 'if', 'inline',
@@ -178,79 +179,34 @@ const FACTORY = {
     swift: (x) => `client.${entityName(x.ent)}()`,
     zig: (x) => `client.${VAR_NAME.zig(x.ent.name)}(h.vnull())`,
 };
-function cString(s) {
-    return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
-}
-function ocamlString(s) {
-    let out = '';
-    for (const c of s) {
-        const code = c.charCodeAt(0);
-        if ('\\' === c)
-            out += '\\\\';
-        else if ('"' === c)
-            out += '\\"';
-        else if ('\n' === c)
-            out += '\\n';
-        else if ('\r' === c)
-            out += '\\r';
-        else if ('\t' === c)
-            out += '\\t';
-        else if (code < 0x20)
-            out += '\\' + String(code).padStart(3, '0');
-        else
-            out += c;
-    }
-    return '"' + out + '"';
-}
-function swiftString(s) {
-    return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-        .replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
-}
-// `#` too: a double-quoted elixir string interpolates `#{...}`.
-function elixirString(s) {
-    return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/#/g, '\\#')
-        .replace(/\n/g, '\\n').replace(/\t/g, '\\t') + '"';
-}
-function cljString(s) {
-    return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-        .replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r') + '"';
-}
-// A single-quoted perl string, so a `$` or `@` in it is never interpolated.
-function perlString(s) {
-    return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
-}
-// U+0085, U+2028 and U+2029 end a C# string literal.
-function csString(s) {
-    return JSON.stringify(s).replace(/[\u0085\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
-}
 const jsonString = (s) => JSON.stringify(s);
 const GRAMMAR = {
     c: {
-        str: (s) => `v_str(${cString(s)})`, int: 'v_num(1)', float: 'v_num(1)',
+        str: (s) => `v_str(${(0, sourcestring_1.cString)(s)})`, int: 'v_num(1)', float: 'v_num(1)',
         bool: 'v_bool(true)', nul: 'v_null()', arr: 'v_list()', obj: 'v_map()',
-        map: (pairs) => `cmap(${pairs.length}, ${pairs.map(([k, v]) => `${cString(k)}, ${v}`).join(', ')})`,
+        map: (pairs) => `cmap(${pairs.length}, ${pairs.map(([k, v]) => `${(0, sourcestring_1.cString)(k)}, ${v}`).join(', ')})`,
         none: () => 'NULL',
     },
     clojure: {
-        str: cljString, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '(vs/jt)', obj: '(vs/jm)',
-        map: (pairs) => `(vs/jm ${pairs.map(([k, v]) => `${cljString(k)} ${v}`).join(' ')})`,
+        str: sourcestring_1.cljString, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '(vs/jt)', obj: '(vs/jm)',
+        map: (pairs) => `(vs/jm ${pairs.map(([k, v]) => `${(0, sourcestring_1.cljString)(k)} ${v}`).join(' ')})`,
         none: () => 'nil',
     },
     cpp: {
-        str: (s) => `Value(${cString(s)})`, int: 'Value(1)', float: 'Value(1)',
+        str: (s) => `Value(${(0, sourcestring_1.cString)(s)})`, int: 'Value(1)', float: 'Value(1)',
         bool: 'Value(true)', nul: 'Value(nullptr)', arr: 'vlist()', obj: 'vmap()',
-        map: (pairs) => `vmap({${pairs.map(([k, v]) => `{${cString(k)}, ${v}}`).join(', ')}})`,
+        map: (pairs) => `vmap({${pairs.map(([k, v]) => `{${(0, sourcestring_1.cString)(k)}, ${v}}`).join(', ')}})`,
         none: () => 'Value::undef()',
     },
     csharp: {
-        str: csString, int: '1L', float: '1.0', bool: 'true', nul: 'null',
+        str: sourcestring_1.csString, int: '1L', float: '1.0', bool: 'true', nul: 'null',
         arr: 'new List<object?>()', obj: 'new Dictionary<string, object?>()',
-        map: (pairs) => `new Dictionary<string, object?> {${pairs.map(([k, v]) => ` [${csString(k)}] = ${v}`).join(',')} }`,
+        map: (pairs) => `new Dictionary<string, object?> {${pairs.map(([k, v]) => ` [${(0, sourcestring_1.csString)(k)}] = ${v}`).join(',')} }`,
         none: () => 'null',
     },
     elixir: {
-        str: elixirString, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '[]', obj: '%{}',
-        map: (pairs, x) => `${x.model.const.Name}.Helpers.deep(%{${pairs.map(([k, v]) => `${elixirString(k)} => ${v}`).join(', ')}})`,
+        str: sourcestring_1.elixirString, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '[]', obj: '%{}',
+        map: (pairs, x) => `${x.model.const.Name}.Helpers.deep(%{${pairs.map(([k, v]) => `${(0, sourcestring_1.elixirString)(k)} => ${v}`).join(', ')}})`,
         // list takes no match at all; the other ops take an empty one.
         none: (op, x) => 'list' === op ? '' : `${x.model.const.Name}.Helpers.deep(%{})`,
     },
@@ -267,14 +223,14 @@ const GRAMMAR = {
         none: () => 'null',
     },
     ocaml: {
-        str: (s) => `(Str ${ocamlString(s)})`, int: '(Num 1.)', float: '(Num 1.)', bool: '(Bool true)',
+        str: (s) => `(Str ${(0, sourcestring_1.ocamlString)(s)})`, int: '(Num 1.)', float: '(Num 1.)', bool: '(Bool true)',
         nul: 'Null', arr: '(empty_list ())', obj: '(empty_map ())',
-        map: (pairs) => `(jo [${pairs.map(([k, v]) => `(${ocamlString(k)}, ${v})`).join('; ')}])`,
+        map: (pairs) => `(jo [${pairs.map(([k, v]) => `(${(0, sourcestring_1.ocamlString)(k)}, ${v})`).join('; ')}])`,
         none: (op) => 'list' === op ? '(empty_map ())' : 'Noval',
     },
     perl: {
-        str: perlString, int: '1', float: '1', bool: '1', nul: 'undef', arr: '[]', obj: '{}',
-        map: (pairs) => `{ ${pairs.map(([k, v]) => `${perlString(k)} => ${v}`).join(', ')} }`,
+        str: sourcestring_1.perlString, int: '1', float: '1', bool: '1', nul: 'undef', arr: '[]', obj: '{}',
+        map: (pairs) => `{ ${pairs.map(([k, v]) => `${(0, sourcestring_1.perlString)(k)} => ${v}`).join(', ')} }`,
         none: () => '',
     },
     rust: {
@@ -291,9 +247,9 @@ const GRAMMAR = {
         dropNull: true,
     },
     swift: {
-        str: (s) => `.string(${swiftString(s)})`, int: '.int(1)', float: '.double(1.0)', bool: '.bool(true)',
+        str: (s) => `.string(${(0, sourcestring_1.swiftString)(s)})`, int: '.int(1)', float: '.double(1.0)', bool: '.bool(true)',
         nul: '.null', arr: '.list([])', obj: '.map(VMap())',
-        map: (pairs) => `VMap([${pairs.map(([k, v]) => `(${swiftString(k)}, ${v})`).join(', ')}])`,
+        map: (pairs) => `VMap([${pairs.map(([k, v]) => `(${(0, sourcestring_1.swiftString)(k)}, ${v})`).join(', ')}])`,
         none: () => 'nil',
     },
     zig: {

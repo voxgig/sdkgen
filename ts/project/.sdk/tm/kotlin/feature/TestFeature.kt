@@ -428,6 +428,8 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return out
   }
 
+  // The record a slot point names by its path parameters. A point with none
+  // names the entity's one record: the first by key, where more are held.
   private fun slotRecord(ctx: Context, op: Operation, entmap: MutableMap<String, Any?>): Any? {
     val args = linkedMapOf<String, Any?>()
     val parts = Struct.getprop(ctx.point, "parts", null) as? List<*> ?: listOf<Any?>()
@@ -437,10 +439,11 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         args[m.groupValues[1]] = paramValue(ctx, ctx.point, m.groupValues[1])
       }
     }
-    if (args.isEmpty()) {
-      return null
+    val ent = if (args.isEmpty()) {
+      Struct.keysof(entmap).firstOrNull()?.let { entmap[it] }
+    } else {
+      Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null)
     }
-    val ent = Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null)
     if (ent != null) {
       Struct.delprop(ent, "\$KEY")
     }

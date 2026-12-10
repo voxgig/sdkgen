@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { zigVarName } from './utility_zig'
+
+const lit = (text: any): string => stringLiteral('zig', String(text))
+
 
 
 // A type-correct zig expression constructing a voxgig struct Value.
@@ -88,9 +91,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`zig
 const result = client.direct(h.jo(&.{
-    .{ "path", h.vstr("${dx.path}") },
+    .{ "path", h.vstr(${lit(dx.path)}) },
     .{ "method", h.vstr("${dx.method}") },
-    .{ "params", h.jo(&.{.{ "${dx.param}", h.vstr("example") }}) },
+    .{ "params", h.jo(&.{.{ ${lit(dx.param)}, h.vstr("example") }}) },
 }));
 
 if (h.get_bool(result, "ok") orelse false) {
@@ -108,9 +111,9 @@ if (h.get_bool(result, "ok") orelse false) {
 \`\`\`zig
 // prepare() returns the fetch definition (an error union — use \`catch\`/\`try\`).
 const fetchdef = client.prepare(h.jo(&.{
-    .{ "path", h.vstr("${dx.path}") },
+    .{ "path", h.vstr(${lit(dx.path)}) },
     .{ "method", h.vstr("${dx.method}") },
-    .{ "params", h.jo(&.{.{ "${dx.param}", h.vstr("example") }}) },
+    .{ "params", h.jo(&.{.{ ${lit(dx.param)}, h.vstr("example") }}) },
 })) catch unreachable;
 
 std.debug.print("{s}\\n", .{h.get_str(fetchdef, "url") orelse ""});

@@ -34,6 +34,7 @@ function definitionPlan(ctx$) {
     for (const entity of Object.values((0, opShape_1.entityCollection)(model))) {
         if (false === entity.active)
             continue;
+        const slots = (0, opShape_1.entitySlots)(entity);
         for (const [op, operation] of Object.entries(entity.op || {})) {
             if (false === operation?.active || !GENERATED_OPS.includes(op))
                 continue;
@@ -110,6 +111,7 @@ function definitionPlan(ctx$) {
                 const responseMedia = recorded ? successMedia(facts) : [];
                 const rawBody = recorded && BODY_OPS.includes(op) ?
                     rawRequestBody(facts) : undefined;
+                const slot = byteSlot(op, point, slots, rawBody);
                 // An argument the request body declares writable goes out in both, from one value.
                 const declared = ('create' === op || 'update' === op) && null == rawBody ?
                     bodyProperties(facts) : [];
@@ -130,12 +132,14 @@ function definitionPlan(ctx$) {
                     cookies,
                     ...(0 === responseMedia.length ? {} : { responseMedia }),
                     ...(null == rawBody ? {} : { rawBody }),
+                    ...(null == slot ? {} : { slot }),
                     query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
                     queryArgs,
                     ...(0 === bodyArgs.length ? {} : { bodyArgs }),
                     auth: unchecked ? null : credentialSets(facts, own),
                     status: success?.status ?? 200,
-                    sample: null == media ? null : boundedSample(fitting(sampleOf(media), media.schema)),
+                    sample: null != slot || null == media ? null :
+                        boundedSample(fitting(sampleOf(media), media.schema)),
                     idField: entity.id?.field || 'id',
                     ...(null == ownQuery ? {} : { ownQuery }),
                 });
@@ -143,6 +147,16 @@ function definitionPlan(ctx$) {
         }
     }
     return plan;
+}
+// A point that answers bytes is refused by its operation; its slot's handle
+// moves them instead: a read for the load, a write for the slot's writer.
+function byteSlot(op, point, slots, rawBody) {
+    if (!(0, opShape_1.answersBytes)(point))
+        return undefined;
+    const action = String(point.q?.$action ?? '');
+    const slot = slots.find((s) => action === s.action);
+    const moves = 'load' === op ? 'load' === slot?.read : op === slot?.write && null != rawBody;
+    return moves ? action : undefined;
 }
 // The definition's name for each path parameter, keyed by the model's. The
 // model may rename a placeholder, but it keeps the placeholder's place in the

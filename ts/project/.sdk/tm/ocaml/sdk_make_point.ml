@@ -20,6 +20,31 @@ let unfilled_params (ctx : ctx) (point : value) : string list =
         | _ -> None) !r
   | _ -> []
 
+let given (v : value) : bool = match v with Noval | Null -> false | _ -> true
+
+let path_params (point : value) : value list =
+  match getp (getp point "args") "params" with List r -> !r | _ -> []
+
+(* Whether the call or its entity holds a select.exist key of a point: one of
+   the point's path parameters wherever param_util would find it, any other
+   key in the call's argument or the entity's selector. *)
+let point_has (ctx : ctx) (reqselector : value) (selector : value)
+    (point : value) (key : string) : bool =
+  if List.exists (fun pd -> match getp pd "name" with Str n -> n = key | _ -> false)
+       (path_params point)
+  then given (param_value ctx point key)
+  else not (is_noval (getp reqselector key)) || not (is_noval (getp selector key))
+
+(* How many of a point's path parameters the call's own argument names, under
+   the parameter's name or the point's alias for it. *)
+let point_named (reqselector : value) (point : value) : int =
+  List.length (List.filter (fun pd ->
+      match getp pd "name" with
+      | Str name ->
+        let akey = param_alias point name in
+        given (getp reqselector name) || (akey <> "" && given (getp reqselector akey))
+      | _ -> false) (path_params point))
+
 let rec make_point_util (ctx : ctx) : (value * sdk_error option) =
   match select_point ctx with
   | (point, None) ->
@@ -60,13 +85,11 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
           ("Operation \"" ^ op.op_name ^ "\" has no endpoint definitions.")))
       | [single] when agrees single -> ctx.c_point <- single; (ctx.c_point, None)
       | _ ->
+        (* Of the points the call satisfies, the one whose path it names most
+           closely; the first of equals. *)
         let chosen = ref Noval in
-        let matched = ref false in
-        let n = List.length points in
-        let arr = Array.of_list points in
-        let i = ref 0 and stop = ref false in
-        while not !stop && !i < n do
-          let point = arr.(!i) in
+        let best = ref (-1) in
+        List.iter (fun point ->
           let select_def = to_map (getp point "select") in
           let found = ref true in
           (match select_def with
@@ -75,9 +98,8 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
               | List r ->
                 List.iter (fun ek ->
                     if !found then begin
-                      let existkey = vstring ek in
-                      let rv = getp reqselector existkey and sv = getp selector existkey in
-                      if is_noval rv && is_noval sv then found := false
+                      if not (point_has ctx reqselector selector point (vstring ek))
+                      then found := false
                     end) !r
               | _ -> ())
            | _ -> ());
@@ -86,14 +108,16 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
             let select_action = getp select_def "$action" in
             if req_action <> select_action then found := false
           end;
-          if !found then begin chosen := point; matched := true; stop := true end
-          else incr i
-        done;
+          if !found then begin
+            let score = point_named reqselector point in
+            if !best < score then begin chosen := point; best := score end
+          end) points;
+        let matched = -1 < !best in
         (* select.exist can list more than the params needed to pick a point
            (for /boards/{id} it is Trello's 17 optional query-includes), so a
            plain {id} call matches NOTHING. Fall back to the entity's own
            route rather than whichever point came last. *)
-        if not !matched then begin
+        if not matched then begin
           (* A request naming an action reaches here only because that
              action's own point failed its exist test, so it is unbuildable
              whatever we pick. Refuse it BEFORE choosing a fallback: the guard
@@ -111,7 +135,7 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
                    | List r -> List.map vstring !r
                    | _ -> [] in
                  List.fold_left (fun acc k ->
-                     if is_noval (getp reqselector k) && is_noval (getp selector k) && not (List.mem k acc)
+                     if not (point_has ctx reqselector selector p k) && not (List.mem k acc)
                      then acc @ [k] else acc) acc keys) [] acting in
              raise (Sdk_error_exc (ctx_make_error ctx "point_no_match"
                ("Operation \"" ^ op.op_name ^ "\" action \"" ^ stringify unmatched_action ^

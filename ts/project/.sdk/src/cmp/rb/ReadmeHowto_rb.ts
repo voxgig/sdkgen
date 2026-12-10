@@ -1,11 +1,13 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+const lit = (text: any): string => stringLiteral('rb', String(text))
 
 
 function rbLit(type: any): string {
@@ -98,9 +100,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`ruby
 result = client.direct({
-  "path" => "${dx.path}",
+  "path" => ${lit(dx.path)},
   "method" => "${dx.method}",
-  "params" => { "${dx.param}" => "example" },
+  "params" => { ${lit(dx.param)} => "example" },
 })
 
 if result["ok"]
@@ -118,9 +120,9 @@ end
 \`\`\`ruby
 begin
   fetchdef = client.prepare({
-    "path" => "${dx.path}",
+    "path" => ${lit(dx.path)},
     "method" => "${dx.method}",
-    "params" => { "${dx.param}" => "example" },
+    "params" => { ${lit(dx.param)} => "example" },
   })
   puts fetchdef["url"]
   puts fetchdef["method"]

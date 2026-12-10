@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { cljString } from './utility_clojure'
+
+const lit = (text: any): string => stringLiteral('clojure', String(text))
+
 
 
 // A type-correct Clojure literal for a field's canonical type.
@@ -80,9 +83,9 @@ For endpoints not covered by entity operations:
 \`\`\`clojure
 (def result
   (api/direct client
-    (vs/jm "path" "${dx.path}"
+    (vs/jm "path" ${lit(dx.path)}
            "method" "${dx.method}"
-           "params" (vs/jm "${dx.param}" "example"))))
+           "params" (vs/jm ${lit(dx.param)} "example"))))
 
 (if (vs/getprop result "ok")
   (do
@@ -99,9 +102,9 @@ For endpoints not covered by entity operations:
 ;; prepare returns the fetch definition and raises on error.
 (def fetchdef
   (api/prepare client
-    (vs/jm "path" "${dx.path}"
+    (vs/jm "path" ${lit(dx.path)}
            "method" "${dx.method}"
-           "params" (vs/jm "${dx.param}" "example"))))
+           "params" (vs/jm ${lit(dx.param)} "example"))))
 
 (println (vs/getprop fetchdef "url"))
 (println (vs/getprop fetchdef "method"))

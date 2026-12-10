@@ -27,7 +27,11 @@ import {
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectDiscovery,
   fact,
+  stringLiteral,
 } from '@voxgig/sdkgen'
+
+
+const lit = (text: any): string => stringLiteral('java', String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter names.
@@ -115,11 +119,11 @@ const TestDirect = cmp(function TestDirect(props: any) {
   // environment, the same way the apikey is.
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `    envm.put("${ENVVAR.server[v.name]}", ${JSON.stringify(v.dflt)});\n`).join('')
+    .map((v: any) => `    envm.put(${lit(ENVVAR.server[v.name])}, ${JSON.stringify(v.dflt)});\n`).join('')
   const serverLiveField = 0 === svars.length ? '' :
     `      Map<String, Object> serveropt = new LinkedHashMap<>();\n` +
     svars.map((v: any) =>
-      `      serveropt.put("${v.name}", env.get("${ENVVAR.server[v.name]}"));\n`).join('') +
+      `      serveropt.put(${lit(v.name)}, env.get(${lit(ENVVAR.server[v.name])}));\n`).join('') +
     `      mergedOpts.put("server", serveropt);\n`
 
   const opnames = Object.keys(entity.op || {})
@@ -158,7 +162,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   // Required query params with spec-provided examples — needed in live mode.
   const loadLiveQueryLines = liveQueryExamples(loadPoint)
-    .map(([name, ex]) => `      query.put("${name}", ${javaLiteral(ex)});`)
+    .map(([name, ex]) => `      query.put(${lit(name)}, ${javaLiteral(ex)});`)
     .join('\n')
 
   // Path params with spec-provided examples — when ALL load params have
@@ -167,7 +171,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     loadParams.length > 0 &&
     loadParams.every((p: any) => undefined !== p.ex && null !== p.ex)
   const loadExampleLines = loadAllHaveExamples
-    ? loadParams.map((p: any) => `      params.put("${p.n}", ${javaLiteral(p.ex)});`).join('\n')
+    ? loadParams.map((p: any) => `      params.put(${lit(p.n)}, ${javaLiteral(p.ex)});`).join('\n')
     : ''
 
   // Build the ENTID env var name for this entity
@@ -175,7 +179,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   const exampleIds = liveExampleIds(entity)
   const listLiveQueryLines = liveQueryExamples(listPoint)
-    .map(([name, ex]) => `      query.put("${name}", ${javaLiteral(ex)});\n`).join('')
+    .map(([name, ex]) => `      query.put(${lit(name)}, ${javaLiteral(ex)});\n`).join('')
 
   File({ name: entity.Name + 'DirectTest.' + target.ext }, () => {
 
@@ -226,7 +230,7 @@ ${liveStrictNote(liveStrict(model, target.name), '//', '  ')}
     if (hasList && pointIsGraphql(listPoint)) {
       Content(`  @Test
   public void directList${entity.Name}() {
-    Assumptions.assumeTrue(false, "${graphqlDirectSkip('list', entity.name)}");
+    Assumptions.assumeTrue(false, ${lit(graphqlDirectSkip('list', entity.name))});
   }
 
 `)
@@ -246,7 +250,7 @@ ${liveStrictNote(liveStrict(model, target.name), '//', '  ')}
       const listSkipBlock = getOnlyKeysBlock(model, entity, 'direct-list-' + entity.name, listLiveIdKeys) +
         (listLiveIdKeys.length > 0
         ? `    if (setup.live) {
-      for (String liveKey : new String[] { ${listLiveIdKeys.map((k: string) => `"${k}"`).join(', ')} }) {
+      for (String liveKey : new String[] { ${listLiveIdKeys.map((k: string) => `${lit(k)}`).join(', ')} }) {
         if (setup.idmap.get(liveKey) == null) {
           RunnerSupport.liveMiss(LIVE_STRICT, "Live test blocked: needs " + liveKey + " via ${entidEnvVar}");
         }
@@ -280,16 +284,16 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
         listLiveParams.forEach((lp: any, i: number) => {
           const placeholder = 'direct0' + (i + 1)
           Content(`    if (setup.live) {
-      params.put("${lp.name}", setup.idmap.get("${lp.key}"));
+      params.put(${lit(lp.name)}, setup.idmap.get(${lit(lp.key)}));
     }
     else {
-      params.put("${lp.name}", "${placeholder}");
+      params.put(${lit(lp.name)}, ${lit(placeholder)});
     }
 `)
         })
         Content(`
     Map<String, Object> result = client.direct(jm(
-        "path", "${listPath}",
+        "path", ${lit(listPath)},
         "method", "GET",
         "params", params,
         "query", query));
@@ -297,7 +301,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
       } else {
         Content(`
     Map<String, Object> result = client.direct(jm(
-        "path", "${listPath}",
+        "path", ${lit(listPath)},
         "method", "GET",
         "params", new LinkedHashMap<>()));
 `)
@@ -350,7 +354,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
     if (hasLoad && pointIsGraphql(loadPoint)) {
       Content(`  @Test
   public void directLoad${entity.Name}() {
-    Assumptions.assumeTrue(false, "${graphqlDirectSkip('load', entity.name)}");
+    Assumptions.assumeTrue(false, ${lit(graphqlDirectSkip('load', entity.name))});
   }
 
 `)
@@ -368,7 +372,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
       const loadSkipBlock = getOnlyKeysBlock(model, entity, 'direct-load-' + entity.name, loadLiveIdKeys) +
         (loadLiveIdKeys.length > 0
         ? `    if (setup.live) {
-      for (String liveKey : new String[] { ${loadLiveIdKeys.map(k => `"${k}"`).join(', ')} }) {
+      for (String liveKey : new String[] { ${loadLiveIdKeys.map(k => `${lit(k)}`).join(', ')} }) {
         if (setup.idmap.get(liveKey) == null) {
           RunnerSupport.liveMiss(LIVE_STRICT, "Live test blocked: needs " + liveKey + " via ${entidEnvVar}");
         }
@@ -414,7 +418,7 @@ ${loadSkipBlock}    if (setup.live) {
             const key = p.n === 'id'
               ? entity.name + '01'
               : p.n.replace(/_id$/, '') + '01'
-            Content(`      listParams.put("${p.n}", setup.idmap.get("${key}"));
+            Content(`      listParams.put(${lit(p.n)}, setup.idmap.get(${lit(key)}));
 `)
           }
 
@@ -427,7 +431,7 @@ ${loadSkipBlock}    if (setup.live) {
           }
 
           Content(`      Map<String, Object> listResult = client.direct(jm(
-          "path", "${listPath}",
+          "path", ${lit(listPath)},
           "method", "GET",
           "params", listParams${'' === listQueryLines ? '' : `,
           "query", listQuery`}));
@@ -442,18 +446,18 @@ ${loadSkipBlock}    if (setup.live) {
         RunnerSupport.liveEmpty("The account has no ${entity.name} record to load");
       }
       Map<String, Object> firstEnt = Helpers.toMapAny(listData.get(0));
-      if (firstEnt == null || firstEnt.get("${discovery.field}") == null) {
+      if (firstEnt == null || firstEnt.get(${lit(discovery.field)}) == null) {
         RunnerSupport.liveMiss(LIVE_STRICT, "Live load blocked: discovery returned no usable identity");
       }
-      params.put("${discovery.param}", firstEnt.get("${discovery.field}"));
+      params.put(${lit(discovery.param)}, firstEnt.get(${lit(discovery.field)}));
 `)
           for (const p of ancestorParams) {
-            Content(`      params.put("${p.n}", setup.idmap.get("${liveKey(p)}"));
+            Content(`      params.put(${lit(p.n)}, setup.idmap.get(${lit(liveKey(p))}));
 `)
           }
         } else if (loadParams.length > 0) {
           for (const p of loadParams) {
-            Content(`      params.put("${p.n}", setup.idmap.get("${liveKey(p)}"));
+            Content(`      params.put(${lit(p.n)}, setup.idmap.get(${lit(liveKey(p))}));
 `)
           }
         }
@@ -463,7 +467,7 @@ ${loadSkipBlock}    if (setup.live) {
     else {
 `)
           for (let i = 0; i < loadParams.length; i++) {
-            Content(`      params.put("${loadParams[i].n}", "direct0${i + 1}");
+            Content(`      params.put(${lit(loadParams[i].n)}, "direct0${i + 1}");
 `)
           }
         }
@@ -474,7 +478,7 @@ ${loadSkipBlock}    if (setup.live) {
       if (needsQuery) {
         Content(`
     Map<String, Object> result = client.direct(jm(
-        "path", "${loadPath}",
+        "path", ${lit(loadPath)},
         "method", "GET",
         "params", params,
         "query", query));
@@ -482,7 +486,7 @@ ${loadSkipBlock}    if (setup.live) {
       } else {
         Content(`
     Map<String, Object> result = client.direct(jm(
-        "path", "${loadPath}",
+        "path", ${lit(loadPath)},
         "method", "GET",
         "params", new LinkedHashMap<>()));
 `)
@@ -544,11 +548,11 @@ ${loadSkipBlock}    if (setup.live) {
     final List<Map<String, Object>> calls = new ArrayList<>();
 
     Map<String, Object> envm = new LinkedHashMap<>();
-    envm.put("${entidEnvVar}", new LinkedHashMap<>());
-    envm.put("${ENVVAR.live}", "FALSE");
-${authActive ? `    envm.put("${ENVVAR.apikey}", "");\n` : ''}${authSecret ? `    envm.put("${ENVVAR.secret}", "");\n` : ''}${serverEnvEntry}    Map<String, Object> env = RunnerSupport.envOverride(envm);
+    envm.put(${lit(entidEnvVar)}, new LinkedHashMap<>());
+    envm.put(${lit(ENVVAR.live)}, "FALSE");
+${authActive ? `    envm.put(${lit(ENVVAR.apikey)}, "");\n` : ''}${authSecret ? `    envm.put(${lit(ENVVAR.secret)}, "");\n` : ''}${serverEnvEntry}    Map<String, Object> env = RunnerSupport.envOverride(envm);
 
-    boolean live = "TRUE".equals(env.get("${ENVVAR.live}"));
+    boolean live = "TRUE".equals(env.get(${lit(ENVVAR.live)}));
 
     DirectSetup setup = new DirectSetup();
     setup.calls = calls;
@@ -558,11 +562,11 @@ ${authActive ? `    envm.put("${ENVVAR.apikey}", "");\n` : ''}${authSecret ? `  
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> mergedOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-${authActive ? `      mergedOpts.put("apikey", env.get("${ENVVAR.apikey}"));\n` : ''}${authSecret ? `      mergedOpts.put("secret", env.get("${ENVVAR.secret}"));\n` : ''}${serverLiveField}      setup.client = new ${SDK}(mergedOpts);
+${authActive ? `      mergedOpts.put("apikey", env.get(${lit(ENVVAR.apikey)}));\n` : ''}${authSecret ? `      mergedOpts.put("secret", env.get(${lit(ENVVAR.secret)}));\n` : ''}${serverLiveField}      setup.client = new ${SDK}(mergedOpts);
       setup.live = true;
 
       Map<String, Object> idmap = new LinkedHashMap<>();
-      Object entidRaw = env.get("${entidEnvVar}");
+      Object entidRaw = env.get(${lit(entidEnvVar)});
       if (entidRaw instanceof String && ((String) entidRaw).startsWith("{")) {
         Map<String, Object> parsed = Helpers.toMapAny(Json.parseOrNull((String) entidRaw));
         if (parsed != null) {
@@ -574,7 +578,7 @@ ${authActive ? `      mergedOpts.put("apikey", env.get("${ENVVAR.apikey}"));\n` 
       }
 ${0 === exampleIds.length ? '' : `      // A path parameter's example stands in for an id *_ENTID does not give.
       idmap = new LinkedHashMap<>(idmap);
-${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent("${key}", ${javaLiteral(ex)});
+${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent(${lit(key)}, ${javaLiteral(ex)});
 `).join('')}`}      setup.idmap = idmap;
       return setup;
     }

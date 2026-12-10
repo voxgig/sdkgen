@@ -438,7 +438,8 @@ defmodule ProjectName.Feature.Test do
     end)
   end
 
-  # The record a slot point names by its path parameters.
+  # The record a slot point names by its path parameters. A point with none
+  # names the entity's one record: the first by key, where more are held.
   defp slot_record(f, fctx, op, entmap) do
     parts = S.getprop(S.getprop(fctx, "point"), "parts")
 
@@ -451,7 +452,10 @@ defmodule ProjectName.Feature.Test do
       end)
 
     if names == [] do
-      nil
+      case S.keysof(entmap) do
+        [first | _] -> S.getprop(entmap, first)
+        [] -> nil
+      end
     else
       args = S.jm(Enum.flat_map(names, fn n -> [n, Utility.param_value(fctx, S.getprop(fctx, "point"), n)] end))
       found = S.select(entmap, build_args(f, fctx, op, args))

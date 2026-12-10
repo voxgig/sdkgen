@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('zig', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,9 +12,9 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**Zig:**
 \`\`\`zig
 const result = client.direct(h.jo(&.{
-    .{ "path", h.vstr("${dx.path}") },
+    .{ "path", h.vstr(${lit(dx.path)}) },
     .{ "method", h.vstr("${dx.method}") },
-    .{ "params", h.jo(&.{.{ "${dx.param}", h.vstr("example") }}) },
+    .{ "params", h.jo(&.{.{ ${lit(dx.param)}, h.vstr("example") }}) },
 }));
 \`\`\`
 

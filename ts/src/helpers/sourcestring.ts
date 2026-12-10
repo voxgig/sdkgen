@@ -1,5 +1,7 @@
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 
+import { jsQuote, luaString } from './naming'
+
 
 // How each language writes `$` inside an escape-processing string literal, so
 // that vendor text a copy prints never shows jostraca's template pass a `$$`.
@@ -48,8 +50,117 @@ function templateSafe(lang: string, text: string): string {
 }
 
 
+const hex = (c: string, width: number) => c.codePointAt(0)!.toString(16).padStart(width, '0')
+
+
+// Octal for a control character, as in DOLLAR; `?` so no trigraph forms.
+function cString(s: string): string {
+  return '"' + String(s).replace(/[\\"?\x00-\x1f\x7f]/g, (c: string) =>
+    '\\' === c || '"' === c || '?' === c ? '\\' + c
+      : '\\' + c.charCodeAt(0).toString(8).padStart(3, '0')) + '"'
+}
+
+function ocamlString(s: string): string {
+  let out = ''
+  for (const c of s) {
+    const code = c.charCodeAt(0)
+    if ('\\' === c) out += '\\\\'
+    else if ('"' === c) out += '\\"'
+    else if ('\n' === c) out += '\\n'
+    else if ('\r' === c) out += '\\r'
+    else if ('\t' === c) out += '\\t'
+    else if (code < 0x20) out += '\\' + String(code).padStart(3, '0')
+    else out += c
+  }
+  return '"' + out + '"'
+}
+
+function bracedString(s: string): string {
+  return '"' + String(s).replace(/[\\"\x00-\x1f\x7f]/g, (c: string) =>
+    '\\' === c || '"' === c ? '\\' + c
+      : '\n' === c ? '\\n' : '\r' === c ? '\\r' : '\t' === c ? '\\t'
+        : '\\u{' + hex(c, 1) + '}') + '"'
+}
+
+const swiftString = (s: string) => bracedString(s)
+
+// `#` too: a double-quoted elixir string interpolates `#{...}`.
+function elixirString(s: string): string {
+  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/#/g, '\\#')
+    .replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r') + '"'
+}
+
+function cljString(s: string): string {
+  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r') + '"'
+}
+
+// A single-quoted perl string, so a `$` or `@` in it is never interpolated.
+function perlString(s: string): string {
+  return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
+}
+
+// U+0085, U+2028 and U+2029 end a C# string literal.
+function csString(s: string): string {
+  return JSON.stringify(s).replace(/[\u0085\u2028\u2029]/g,
+    (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
+function phpString(s: string): string {
+  return `"${String(s).replace(/[\\"$]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`
+}
+
+function rbString(s: string): string {
+  return JSON.stringify(s).replace(/#(?=[{$@])/g, '\\#')
+}
+
+
+// The whole literal, quotes included, with every quote, escape and interpolation form inert.
+const STRING_LITERAL: Record<string, (s: string) => string> = {
+  json: JSON.stringify,
+  ts: jsQuote,
+  js: jsQuote,
+  py: JSON.stringify,
+  go: JSON.stringify,
+  java: JSON.stringify,
+  scala: JSON.stringify,
+  kotlin: (s) => JSON.stringify(s).replace(/\\\\|\\f|\$/g,
+    (m) => '\\f' === m ? '\\u000c' : '$' === m ? '\\$' : m),
+  csharp: csString,
+  php: phpString,
+  rb: rbString,
+  lua: luaString,
+  perl: perlString,
+  clojure: cljString,
+  elixir: elixirString,
+  ocaml: ocamlString,
+  swift: swiftString,
+  rust: bracedString,
+  zig: bracedString,
+  c: cString,
+  cpp: cString,
+}
+
+
+function stringLiteral(lang: string, text: string): string {
+  const lit = STRING_LITERAL[lang]
+  if (null == lit) {
+    throw new Error(`sdkgen: no string literal for the language '${lang}'`)
+  }
+  return lit(String(text))
+}
+
+
 export {
   DOLLAR,
+  cString,
+  cljString,
+  csString,
+  elixirString,
+  ocamlString,
+  perlString,
   sourceString,
+  stringLiteral,
+  swiftString,
   templateSafe,
 }

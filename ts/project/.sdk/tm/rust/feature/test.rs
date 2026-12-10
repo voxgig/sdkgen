@@ -36,18 +36,23 @@ impl TestFeature {
     }
 }
 
-// The record a slot point names by its path parameters.
+// The record a slot point names by its path parameters. A point with none
+// names the entity's one record: the first by key, where more are held.
 fn slot_record(ctx: &Rc<Context>, entmap: &Value) -> Value {
     let names = store::path_params(&ctx.point.borrow());
-    if names.is_empty() {
-        return Value::Noval;
-    }
-    let args = Value::empty_map();
-    for name in names {
-        setp(&args, &name, param_value(ctx, &ctx.point.borrow().clone(), &name));
-    }
-    let found = vs::select(entmap, &build_args(ctx, &args));
-    let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
+    let ent = if names.is_empty() {
+        match vs::keysof_vec(entmap).first() {
+            Some(first) => vs::get_prop(entmap, &Value::str(first), Value::Noval),
+            None => Value::Noval,
+        }
+    } else {
+        let args = Value::empty_map();
+        for name in names {
+            setp(&args, &name, param_value(ctx, &ctx.point.borrow().clone(), &name));
+        }
+        let found = vs::select(entmap, &build_args(ctx, &args));
+        vs::get_elem(&found, &Value::Num(0.0), Value::Noval)
+    };
     if let Value::Map(_) = &ent {
         vs::del_prop(ent.clone(), &Value::str("$KEY"));
         return ent;

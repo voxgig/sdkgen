@@ -145,10 +145,10 @@ class HmacFeatureTest < Minitest::Test
     nonce
   end
 
-  # A local server recording each request: /first answers 307 to /second,
+  # A local server recording each request into seen: a path in redirects
+  # answers 307 to its location (/first to /second unless told otherwise),
   # anything else 200.
-  def serving
-    seen = []
+  def serving(redirects = { "/first" => "/second" }, seen = [])
     server = TCPServer.new("127.0.0.1", 0)
     base = "http://127.0.0.1:#{server.addr[1]}"
     thread = Thread.new do
@@ -163,8 +163,8 @@ class HmacFeatureTest < Minitest::Test
         length = headers["content-length"].to_i
         seen << { "url" => base + path, "method" => method, "headers" => headers,
                   "body" => 0 < length ? sock.read(length) : "" }
-        sock.write("/first" == path ?
-          "HTTP/1.1 307 Temporary Redirect\r\nLocation: /second\r\nContent-Length: 0\r\n\r\n" :
+        sock.write(redirects.key?(path) ?
+          "HTTP/1.1 307 Temporary Redirect\r\nLocation: #{redirects[path]}\r\nContent-Length: 0\r\n\r\n" :
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"id\":\"i1\"}")
         sock.close
       rescue IOError, SystemCallError
@@ -308,6 +308,27 @@ class HmacFeatureTest < Minitest::Test
       assert_equal %w[/first /second], seen.map { |req| URI.parse(req["url"]).path }
       refute_equal verify(seen[0]), verify(seen[1])
       assert_equal({ "signed" => 2, "refused" => 0 }, signed(sdk))
+    end
+  end
+
+  def test_a_redirect_chain_that_has_left_its_first_origin_is_never_signed_again
+    skip_unless(NO_SCHEME)
+    routes = {}
+    seen = []
+    serving(routes, seen) do |home, _|
+      serving(routes, seen) do |away, _|
+        routes.merge!("/first" => "#{away}/second", "/second" => "/third", "/third" => "#{home}/fourth")
+        sdk = signing_as(live_client(home), VENDOR_FORMAT)
+        res = sdk.direct({ "method" => "GET", "path" => "/first" })
+        assert_equal true, res["ok"], res["err"].to_s
+        assert_equal ["#{home}/first", "#{away}/second", "#{away}/third", "#{home}/fourth"],
+          seen.map { |req| req["url"] }
+        verify(seen[0])
+        seen.drop(1).each do |req|
+          refute req["headers"].key?(VENDOR_FORMAT["header"]), "signed: #{req["url"]}"
+        end
+        assert_equal({ "signed" => 1, "refused" => 0 }, signed(sdk))
+      end
     end
   end
 

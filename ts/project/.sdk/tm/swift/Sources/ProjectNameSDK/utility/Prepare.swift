@@ -300,7 +300,7 @@ func paramUtil(_ ctx: Context, _ paramdef: ParamDef) -> Value {
 }
 
 // The name a point gives a parameter in the call, if it renames it.
-private func paramAlias(_ point: VMap?, _ key: String) -> String {
+func paramAlias(_ point: VMap?, _ key: String) -> String {
   if let alias = gp(point, "alias").asMap, let ak = gp(alias, key).asString {
     return ak
   }

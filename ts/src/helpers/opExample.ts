@@ -4,7 +4,8 @@ import { canonScalarKey } from './canonType'
 import { opRequestShape, opParams, selectablePoints, pointRequires } from './opShape'
 import type { OpShapeItem } from './opShape'
 
-import { phpEntityAccessor, entityListVar, jsKey, jsQuote, luaKey, luaString } from './naming'
+import { phpEntityAccessor, entityListVar, jsKey, luaKey } from './naming'
+import { stringLiteral } from './sourcestring'
 
 
 type ExampleLang = 'ts' | 'js' | 'py' | 'php' | 'rb' | 'lua' | 'go'
@@ -63,14 +64,7 @@ function idLiteral(ent: any, op: string, idF: string | null): string {
 
 // A string literal in the target language.
 function litString(lang: LiteralLang, s: string): string {
-  switch (lang) {
-    case 'php': return `"${s.replace(/[\\"$]/g, '\\$&')}"`
-    case 'rb': return JSON.stringify(s).replace(/#(?=[{$@])/g, '\\#')
-    case 'lua': return luaString(s)
-    case 'ts':
-    case 'js': return jsQuote(s)
-    default: return JSON.stringify(s)
-  }
+  return stringLiteral(lang, s)
 }
 
 

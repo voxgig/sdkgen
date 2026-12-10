@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue } from './utility_ts'
+
+const lit = (text: any): string => stringLiteral('ts', String(text))
+
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -125,7 +128,7 @@ For endpoints not covered by entity methods:
 
 \`\`\`ts
 const result = await client.direct({
-  path: '${dx.path}',
+  path: ${lit(dx.path)},
   method: '${dx.method}',
   params: { ${jsKey(dx.param)}: 'example' },
 })
@@ -140,7 +143,7 @@ if (result.ok) {
 
 \`\`\`ts
 const fetchdef = await client.prepare({
-  path: '${dx.path}',
+  path: ${lit(dx.path)},
   method: '${dx.method}',
   params: { ${jsKey(dx.param)}: 'example' },
 })

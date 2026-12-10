@@ -296,6 +296,7 @@ module ProjectNameUtilities
     url = fullurl
     fdef = governed ? fetchdef.merge("redirect" => "manual") : fetchdef
     hops = 0
+    left = false
     loop do
       res, err = fetch.call(url, fdef)
       return res, err unless err.nil? && res.is_a?(Hash)
@@ -366,9 +367,10 @@ module ProjectNameUtilities
       refused = getonly_refusal(ctx, nxt, nextdef["method"])
       return nil, refused if refused
 
-      # A signature covers one request, so a same-origin hop is signed afresh;
-      # a cross-origin hop has already lost it with the credentials.
-      unless cross || signer.nil?
+      # A signature covers one request, so a hop is signed afresh while the
+      # chain is on its first origin; once it has left, no hop is signed.
+      left ||= cross
+      unless left || signer.nil?
         nextdef, refused = signer.call(ctx, nxt, nextdef)
         if refused
           release_body(res)

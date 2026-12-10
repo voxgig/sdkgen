@@ -60,6 +60,38 @@ defmodule ProjectName.MakePoint do
     end
   end
 
+  defp path_params(point) do
+    pl = S.getpath(point, "args.params")
+
+    if S.islist(pl) and S.size(pl) > 0 do
+      0..(S.size(pl) - 1)
+      |> Enum.map(&S.getprop(S.getelem(pl, &1), "name"))
+      |> Enum.filter(&is_binary/1)
+    else
+      []
+    end
+  end
+
+  # Whether the call or its entity holds a select.exist key of a point: one of
+  # the point's path parameters wherever param_impl would find it, any other
+  # key in the call's argument or the entity's selector.
+  defp present?(ctx, reqselector, selector, point, key) do
+    if key in path_params(point) do
+      Param.param_value(ctx, point, key) != nil
+    else
+      S.getprop(reqselector, key) != nil or S.getprop(selector, key) != nil
+    end
+  end
+
+  # How many of a point's path parameters the call's own argument names, under
+  # the parameter's name or the point's alias for it.
+  defp named(reqselector, point) do
+    Enum.count(path_params(point), fn name ->
+      akey = Param.param_alias(point, name)
+      S.getprop(reqselector, name) != nil or (akey != "" and S.getprop(reqselector, akey) != nil)
+    end)
+  end
+
   # A lone point still needs the call's action to agree with its own; the
   # selection below refuses a mismatch either way.
   defp lone_point_agrees?(ctx, op, point) do
@@ -137,49 +169,37 @@ defmodule ProjectName.MakePoint do
               {S.getprop(ctx, "reqmatch"), S.getprop(ctx, "match")}
             end
 
+          # Of the points the call satisfies, the one whose path it names
+          # most closely; the first of equals.
           point =
-            Enum.reduce(0..(npoints - 1), {:cont, S.getelem(points, 0)}, fn
-              _i, {:halt, p} ->
-                {:halt, p}
+            Enum.reduce(0..(npoints - 1), {nil, -1}, fn i, {best, score} ->
+              cand = S.getelem(points, i)
+              select_def = H.to_map(S.getprop(cand, "select"))
 
-              i, {:cont, _acc} ->
-                point = S.getelem(points, i)
-                select_def = H.to_map(S.getprop(point, "select"))
+              found1 =
+                if selector != nil and select_def != nil do
+                  exist = S.getprop(select_def, "exist")
+                  keys = if S.islist(exist) and S.size(exist) > 0,
+                    do: Enum.map(0..(S.size(exist) - 1), &S.getelem(exist, &1)),
+                    else: []
 
-                found1 =
-                  if selector != nil and select_def != nil do
-                    exist = S.getprop(select_def, "exist")
+                  Enum.all?(keys, fn ek ->
+                    present?(ctx, reqselector, selector, cand,
+                      if(is_binary(ek), do: ek, else: S.stringify(ek)))
+                  end)
+                else
+                  true
+                end
 
-                    if S.islist(exist) do
-                      Enum.reduce_while(0..max(S.size(exist) - 1, 0), true, fn ei, _ ->
-                        if S.size(exist) == 0 do
-                          {:halt, true}
-                        else
-                          ek = S.getelem(exist, ei)
-                          existkey = if is_binary(ek), do: ek, else: S.stringify(ek)
-                          rv = S.getprop(reqselector, existkey)
-                          sv = S.getprop(selector, existkey)
-                          if rv == nil and sv == nil, do: {:halt, false}, else: {:cont, true}
-                        end
-                      end)
-                    else
-                      true
-                    end
-                  else
-                    true
-                  end
+              found =
+                found1 and
+                  S.getprop(reqselector, "$action") == S.getprop(select_def, "$action")
 
-                found =
-                  if found1 do
-                    S.getprop(reqselector, "$action") == S.getprop(select_def, "$action")
-                  else
-                    false
-                  end
-
-                if found, do: {:halt, point}, else: {:cont, point}
+              candscore = if found, do: named(reqselector, cand), else: -1
+              if score < candscore, do: {cand, candscore}, else: {best, score}
             end)
 
-          matched? = match?({:halt, _}, point)
+          matched? = elem(point, 1) > -1
 
           # select.exist can list more than the params needed to pick a point,
           # so nothing matched. A call without an action falls back to a
@@ -187,7 +207,7 @@ defmodule ProjectName.MakePoint do
           # call can fill.
           {point, plain} =
             if matched? do
-              {elem(point, 1), nil}
+              {elem(point, 0), nil}
             else
               all = Enum.map(0..(npoints - 1), &S.getelem(points, &1))
               plain = Enum.filter(all, &(S.getprop(H.to_map(S.getprop(&1, "select")), "$action") == nil))
@@ -214,10 +234,12 @@ defmodule ProjectName.MakePoint do
             |> Enum.flat_map(fn cand ->
               exist = S.getprop(H.to_map(S.getprop(cand, "select")), "exist")
               n = if S.islist(exist), do: S.size(exist), else: 0
-              if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getelem(exist, &1))
+              keys = if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getelem(exist, &1))
+              Enum.map(keys, fn ek -> {cand, if(is_binary(ek), do: ek, else: S.stringify(ek))} end)
             end)
-            |> Enum.map(fn ek -> if is_binary(ek), do: ek, else: S.stringify(ek) end)
-            |> Enum.filter(&(S.getprop(reqselector, &1) == nil and S.getprop(selector, &1) == nil))
+            |> Enum.flat_map(fn {cand, key} ->
+              if present?(ctx, reqselector, selector, cand, key), do: [], else: [key]
+            end)
             |> Enum.uniq()
 
           err =

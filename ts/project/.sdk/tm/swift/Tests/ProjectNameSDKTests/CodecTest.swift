@@ -609,15 +609,19 @@ final class CodecTest: XCTestCase {
         return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
       }
       if let plainCreate = points("create").first(where: { action($0) == nil && isNil(gp($0, "body")) }),
-        !points("load").isEmpty
+        let plainLoad = points("load").first(where: {
+          action($0) == nil && !rawBinary(gp($0, "response")) && gp($0, "active").asBool != false
+        })
       {
         out.append(Case(name: ename + ": a record created where nothing was seeded is kept") { _ in
           let client = ProjectNameSDK.testSDK(nil, nil)
           let made = make(client)
-          _ = try made.create(merge(needs(plainCreate), vm(("title", .string("kept")))), nil)
+          let carried = needs(plainLoad)
+          carried.entries["id"] = nil
+          _ = try made.create(merge(carried, needs(plainCreate), vm(("title", .string("kept")))), nil)
           let id = gp(made.data(nil), "id")
           let again = make(client)
-          _ = try again.load(vm(("id", id)), nil)
+          _ = try again.load(merge(needs(plainLoad), vm(("id", id))), nil)
           try check(gp(again.data(nil), "id") == id, "the created record was not kept")
         })
       }

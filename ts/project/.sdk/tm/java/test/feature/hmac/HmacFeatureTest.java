@@ -506,6 +506,42 @@ public class HmacFeatureTest {
   }
 
   @Test
+  void aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain() throws Exception {
+    skipUnless(NO_SCHEME);
+    List<String> trail = Collections.synchronizedList(new ArrayList<>());
+    String[] back = new String[1];
+    try (Server away = new Server(ex -> {
+          String path = ex.getRequestURI().getPath();
+          trail.add("away " + path);
+          ex.getResponseHeaders().set("location", "/second".equals(path) ? "/third" : back[0]);
+          ex.sendResponseHeaders(307, -1);
+        });
+        Server home = new Server(ex -> {
+          String path = ex.getRequestURI().getPath();
+          trail.add("home " + path);
+          if ("/first".equals(path)) {
+            ex.getResponseHeaders().set("location", away.base() + "/second");
+            ex.sendResponseHeaders(307, -1);
+          }
+          else {
+            Server.ok(ex);
+          }
+        })) {
+      back[0] = home.base() + "/fourth";
+      ProjectNameSDK sdk = home.client();
+      Map<String, Object> res = sdk.direct(map("method", "GET", "path", "/first"));
+      assertEquals(true, res.get("ok"), String.valueOf(res.get("err")));
+      assertEquals(List.of("home /first", "away /second", "away /third", "home /fourth"), trail);
+      verify(home.seen.get(0));
+      for (Map<String, Object> req : List.of(away.seen.get(0), away.seen.get(1), home.seen.get(1))) {
+        assertFalse(((Map<String, Object>) req.get("headers")).containsKey("authorization"),
+            req.get("url") + " carries a signature");
+      }
+      assertEquals(counts(1, 0), signedBy(sdk));
+    }
+  }
+
+  @Test
   void aRetryIsSignedAfreshWhereverHmacIsActivated() throws Exception {
     skipUnless(null != NO_SCHEME ? NO_SCHEME : without("retry"));
     Map<String, Object> retry = map("name", "retry", "active", true, "minDelay", 1, "jitter", false);
