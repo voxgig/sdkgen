@@ -554,7 +554,7 @@ object Param {
   }
 
   // The name a point gives a parameter in the call, if it renames it.
-  private def alias(point: Object, key: String): String = {
+  def alias(point: Object, key: String): String = {
     if (point == null) return ""
     val aliasMap = Helpers.toMapAny(Struct.getprop(point, "alias"))
     if (aliasMap == null) return ""

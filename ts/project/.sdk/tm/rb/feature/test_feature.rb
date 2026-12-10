@@ -350,14 +350,18 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ctx.ctrl.explain["test"] = test.merge("slot" => describe_slot(stored))
   end
 
-  # The record a slot point names by its path parameters.
+  # The record a slot point names by its path parameters. A point with none
+  # names the entity's one record: the first by key, where more are held.
   def slot_record(ctx, op, entmap)
     parts = ProjectNameStruct.getprop(ctx.point, "parts")
     names = (parts.is_a?(Array) ? parts : []).map { |p| p.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
-    return nil if names.empty?
-    args = names.to_h { |name| [name, ProjectNameUtilities.param_value(ctx, ctx.point, name)] }
-    found = ProjectNameStruct.select(entmap, build_args(ctx, op, args))
-    ent = ProjectNameStruct.getelem(found, 0)
+    if names.empty?
+      first = ProjectNameStruct.keysof(entmap).first
+      ent = first.nil? ? nil : ProjectNameStruct.getprop(entmap, first)
+    else
+      args = names.to_h { |name| [name, ProjectNameUtilities.param_value(ctx, ctx.point, name)] }
+      ent = ProjectNameStruct.getelem(ProjectNameStruct.select(entmap, build_args(ctx, op, args)), 0)
+    end
     ProjectNameStruct.delprop(ent, "$KEY") if ent.is_a?(Hash)
     ent
   end

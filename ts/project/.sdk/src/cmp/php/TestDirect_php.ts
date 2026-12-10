@@ -27,9 +27,13 @@ import {
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectDiscovery,
   fact,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import { formatPhpValue } from './utility_php'
+
+
+const lit = (text: any): string => stringLiteral('php', String(text))
 
 
 // Blocked without the ids its request needs, rather than sent with null.
@@ -46,7 +50,7 @@ function getOnlyKeysBlock(model: any, entity: any, test: string, keys: string[])
 
 function liveKeysBlock(keys: string[], entidEnvVar: string): string {
   return 0 === keys.length ? '' : `        if ($setup["live"]) {
-            foreach ([${keys.map((k) => JSON.stringify(k)).join(', ')}] as $_liveKey) {
+            foreach ([${keys.map((k) => lit(k)).join(', ')}] as $_liveKey) {
                 if (null === ($setup["idmap"][$_liveKey] ?? null)) {
                     Runner::live_miss(self::LIVE_STRICT, "Live test blocked: needs " . $_liveKey . " via ${entidEnvVar}");
                 }
@@ -106,10 +110,10 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const authActive = isAuthActive(model)
   const authSecret = authActive && fact(model.main[KIT], 'auth').secret
   const apikeyEnvEntry = authActive
-    ? `\n        "${ENVVAR.apikey}" => "",${authSecret ? `\n        "${ENVVAR.secret}" => "",` : ''}`
+    ? `\n        ${lit(ENVVAR.apikey)} => "",${authSecret ? `\n        ${lit(ENVVAR.secret)} => "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n            "apikey" => $env["${ENVVAR.apikey}"],${authSecret ? `\n            "secret" => $env["${ENVVAR.secret}"],` : ''}`
+    ? `\n            "apikey" => $env[${lit(ENVVAR.apikey)}],${authSecret ? `\n            "secret" => $env[${lit(ENVVAR.secret)}],` : ''}`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -118,11 +122,11 @@ const TestDirect = cmp(function TestDirect(props: any) {
   // takes them from the environment the same way it takes the apikey.
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n        "${ENVVAR.server[v.name]}" => ${formatPhpValue(v.dflt)},`).join('')
+    .map((v: any) => `\n        ${lit(ENVVAR.server[v.name])} => ${formatPhpValue(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
             "server" => [${svars
       .map((v: any) => `
-                "${v.name}" => $env["${ENVVAR.server[v.name]}"],`).join('')}
+                ${lit(v.name)} => $env[${lit(ENVVAR.server[v.name])}],`).join('')}
             ],`
 
   const opnames = Object.keys(entity.op || {})
@@ -162,21 +166,21 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   // Required query params with spec-provided examples — needed in live mode.
   const loadLiveQueryLines = liveQueryExamples(loadPoint)
-    .map(([name, ex]) => `            $query["${name}"] = ${formatPhpValue(ex)};`)
+    .map(([name, ex]) => `            $query[${lit(name)}] = ${formatPhpValue(ex)};`)
     .join('\n')
 
   const loadAllHaveExamples =
     loadParams.length > 0 &&
     loadParams.every((p: any) => undefined !== p.ex && null !== p.ex)
   const loadExampleLines = loadAllHaveExamples
-    ? loadParams.map((p: any) => `            $params["${p.n}"] = ${JSON.stringify(p.ex)};`).join('\n')
+    ? loadParams.map((p: any) => `            $params[${lit(p.n)}] = ${formatPhpValue(p.ex)};`).join('\n')
     : ''
 
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const exampleIds = liveExampleIds(entity)
   const listLiveQueryLines = liveQueryExamples(listPoint)
-    .map(([name, ex]) => `            $query["${name}"] = ${formatPhpValue(ex)};\n`).join('')
+    .map(([name, ex]) => `            $query[${lit(name)}] = ${formatPhpValue(ex)};\n`).join('')
 
   // The *_ENTID key a live test reads a parameter's value from.
   const liveKey = (param: any): string =>
@@ -210,7 +214,7 @@ ${liveStrictNote(liveStrict(model, target.name), '//', '    ')}
     if (hasList && pointIsGraphql(listPoint)) {
       Content(`    public function test_direct_list_${entity.name}(): void
     {
-        $this->markTestSkipped("${graphqlDirectSkip('list', entity.name)}");
+        $this->markTestSkipped(${lit(graphqlDirectSkip('list', entity.name))});
     }
 
 `)
@@ -236,12 +240,12 @@ ${getOnlyKeysBlock(model, entity, 'direct-list-' + entity.name, listParams.map(l
         $query = [];
 ${listLiveQueryLines ? '        if ($setup["live"]) {\n' + listLiveQueryLines + '        }\n' : ''}`)
       listParams.forEach((lp: any, i: number) => {
-        Content(`        $params["${lp.n}"] = $setup["live"] ? ($setup["idmap"]["${liveKey(lp)}"] ?? null) : "direct0${i + 1}";
+        Content(`        $params[${lit(lp.n)}] = $setup["live"] ? ($setup["idmap"][${lit(liveKey(lp))}] ?? null) : "direct0${i + 1}";
 `)
       })
       Content(`
         $result = $client->direct([
-            "path" => "${listPath}",
+            "path" => ${lit(listPath)},
             "method" => "GET",
             "params" => $params,
             "query" => $query,
@@ -271,7 +275,7 @@ ${listLiveQueryLines ? '        if ($setup["live"]) {\n' + listLiveQueryLines + 
     if (hasLoad && pointIsGraphql(loadPoint)) {
       Content(`    public function test_direct_load_${entity.name}(): void
     {
-        $this->markTestSkipped("${graphqlDirectSkip('load', entity.name)}");
+        $this->markTestSkipped(${lit(graphqlDirectSkip('load', entity.name))});
     }
 
 `)
@@ -309,9 +313,9 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
         const listQuery = liveQueryExamples(listPoint)
           .map(([name, ex]) => `${formatPhpValue(name)} => ${formatPhpValue(ex)}`).join(', ')
         Content(`            $list_result = $client->direct([
-                "path" => "${listPath}",
+                "path" => ${lit(listPath)},
                 "method" => "GET",
-                "params" => [${listParams.map((p: any) => `"${p.n}" => $setup["idmap"]["${liveKey(p)}"] ?? null`).join(', ')}],${'' === listQuery ? '' : `
+                "params" => [${listParams.map((p: any) => `${lit(p.n)} => $setup["idmap"][${lit(liveKey(p))}] ?? null`).join(', ')}],${'' === listQuery ? '' : `
                 "query" => [${listQuery}],`}
             ]);
             if (!self::liveOk($list_result)) {
@@ -325,33 +329,33 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
                 Runner::live_empty("The account has no ${entity.name} record to load");
             }
             $first = is_array($records[0]) ? $records[0] : [];
-            $found = $first["${idField}"] ?? null;
+            $found = $first[${lit(idField)}] ?? null;
             if (null === $found) {
                 Runner::live_miss(self::LIVE_STRICT, "Live load blocked: discovery returned no usable identity");
             }
-            $params["${idParam}"] = $found;
+            $params[${lit(idParam)}] = $found;
 `)
         for (const p of loadParams.filter((p: any) => idParam !== p.n)) {
-          Content(`            $params["${p.n}"] = $setup["idmap"]["${liveKey(p)}"] ?? null;
+          Content(`            $params[${lit(p.n)}] = $setup["idmap"][${lit(liveKey(p))}] ?? null;
 `)
         }
       }
       else {
         for (const p of loadParams) {
-          Content(`            $params["${p.n}"] = $setup["idmap"]["${liveKey(p)}"] ?? null;
+          Content(`            $params[${lit(p.n)}] = $setup["idmap"][${lit(liveKey(p))}] ?? null;
 `)
         }
       }
       Content(`        } else {
 `)
       for (let i = 0; i < loadParams.length; i++) {
-        Content(`            $params["${loadParams[i].n}"] = "direct0${i + 1}";
+        Content(`            $params[${lit(loadParams[i].n)}] = "direct0${i + 1}";
 `)
       }
       Content(`        }
 
         $result = $client->direct([
-            "path" => "${loadPath}",
+            "path" => ${lit(loadPath)},
             "method" => "GET",
             "params" => $params,
             "query" => $query,
@@ -390,11 +394,11 @@ function ${entity.name}_direct_setup($mockres)
     $calls = new \\ArrayObject();
 
     $env = Runner::env_override([
-        "${entidEnvVar}" => [],
-        "${ENVVAR.live}" => "FALSE",${apikeyEnvEntry}${serverEnvEntry}
+        ${lit(entidEnvVar)} => [],
+        ${lit(ENVVAR.live)} => "FALSE",${apikeyEnvEntry}${serverEnvEntry}
     ]);
 
-    $live = $env["${ENVVAR.live}"] === "TRUE";
+    $live = $env[${lit(ENVVAR.live)}] === "TRUE";
 
     if ($live) {
         // Merged so the generated fields win: sdk-test-control.json's
@@ -402,9 +406,9 @@ function ${entity.name}_direct_setup($mockres)
         $merged_opts = array_merge(Runner::live_client_options(), [${apikeyLiveField}${serverLiveField}
         ]);
         $client = new ${model.const.Name}SDK($merged_opts);
-        $idmap = $env["${entidEnvVar}"] ?? [];
+        $idmap = $env[${lit(entidEnvVar)}] ?? [];
 ${0 === exampleIds.length ? '' : `        // A path parameter's example stands in for an id *_ENTID does not give.
-        $idmap = array_merge([${exampleIds.map(([key, ex]) => `"${key}" => ${formatPhpValue(ex)}`).join(', ')}],
+        $idmap = array_merge([${exampleIds.map(([key, ex]) => `${lit(key)} => ${formatPhpValue(ex)}`).join(', ')}],
             is_array($idmap) ? $idmap : []);
 `}        return [
             "client" => $client,

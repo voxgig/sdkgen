@@ -1,11 +1,13 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+const lit = (text: any): string => stringLiteral('py', String(text))
 
 
 function pyLit(type: any): string {
@@ -83,9 +85,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`python
 result = client.direct({
-    "path": "${dx.path}",
+    "path": ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": {"${dx.param}": "example"},
+    "params": {${lit(dx.param)}: "example"},
 })
 
 if result["ok"]:
@@ -103,9 +105,9 @@ else:
 \`\`\`python
 # prepare() returns the fetch definition and raises on error.
 fetchdef = client.prepare({
-    "path": "${dx.path}",
+    "path": ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": {"${dx.param}": "example"},
+    "params": {${lit(dx.param)}: "example"},
 })
 
 print(fetchdef["url"])

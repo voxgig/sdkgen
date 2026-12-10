@@ -260,7 +260,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 out.setdefault(entity, {}).setdefault(eid, {})[slot] = _describe(_tagged(stored))
         return out
 
-    # The record a slot point names by its path parameters.
+    # The record a slot point names by its path parameters. A point with none
+    # names the entity's one record: the first by key, where more are held.
     def _slot_record(self, ctx, op, entmap):
         args = {}
         for part in vs.getprop(ctx.point, "parts") or []:
@@ -268,8 +269,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             if m is not None:
                 args[m.group(1)] = param_value(ctx, ctx.point, m.group(1))
         if not args:
-            return None
-        ent = vs.getelem(vs.select(entmap, self.build_args(ctx, op, args)), 0)
+            keys = vs.keysof(entmap)
+            ent = vs.getprop(entmap, keys[0]) if keys else None
+        else:
+            ent = vs.getelem(vs.select(entmap, self.build_args(ctx, op, args)), 0)
         if ent is not None:
             vs.delprop(ent, "$KEY")
         return ent

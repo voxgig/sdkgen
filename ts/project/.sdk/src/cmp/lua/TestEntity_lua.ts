@@ -569,11 +569,14 @@ ${writes ? `    if _live and os.getenv(${lit(LIVE_GETONLY_ENV)}) == "TRUE" then
       return (sha.sha256(data):gsub(".", function(c) return string.format("%02x", c:byte()) end))
     end
 
-    -- Offline, a read of content the flow did not write reads what the mock is seeded with.
+    -- Offline, a read of content the flow did not write reads what the mock is
+    -- seeded with, under the record it names, or with no id the first by key.
     local function seed(match, slot)
+      local sid = match.id ~= nil and tostring(match.id) or
+        (vs.keysof(vs.getpath(setup.data, "existing.${entity.name}"))[1] or "")
       for _, f in ipairs(client.features or {}) do
         if f.name == "test" then
-          f:_seed_slots({ [${lit(entity.name)}] = { [match.id] = {
+          f:_seed_slots({ [${lit(entity.name)}] = { [sid] = {
             [slot == "" and "$body" or slot] = runner.file_content("bytes", 64, 0) } } })
         end
       end

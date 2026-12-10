@@ -372,6 +372,22 @@ object PrimaryCorpus {
 
     runset("done", sdk) { (c, _) => toValue(u.done(c)) }
     runset("makeUrl", sdk) { (c, _) => toValue(u.makeUrl(c)) }
+    // corpusCtx carries no entity, so the op is resolved here as the context
+    // resolves it; a refusal is read as its code.
+    runset("makePoint", sdk) { (c, args) =>
+      val ctxmap = argAt(args, 0)
+      val entname = vget(vget(ctxmap, "entity"), "name") match { case VStr(s) => s; case _ => "" }
+      val opname = vget(ctxmap, "opname") match { case VStr(s) => s; case _ => "" }
+      val input = if (Set("update", "create", "patch").contains(opname)) "data" else "match"
+      val opmap = new LinkedHashMap[String, Object]()
+      opmap.put("entity", entname)
+      opmap.put("name", opname)
+      opmap.put("input", input)
+      opmap.put("points", toJava(vget(vget(vget(vget(vget(vget(ctxmap, "config"), "entity"), entname), "op"), opname), "points")))
+      c.op = new Operation(opmap)
+      try toValue(u.makePoint(c))
+      catch { case e: SdkError => VMap(MLinkedHashMap[String, Value]("code" -> VStr(e.code))) }
+    }
     runset("makeRequest", sdk) { (c, _) => u.makeRequest(c); resultValue(c.result) }
     runset("makeResponse", sdk) { (c, _) => u.makeResponse(c); resultValue(c.result) }
     runset("makeSpec", clientFor("makeSpec", sdk)) { (c, _) =>

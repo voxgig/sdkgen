@@ -646,13 +646,16 @@ ${writes ? `        if (setup.Live && Environment.GetEnvironmentVariable(${lit(L
         static string Sha256(byte[] data) =>
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
 
-        // Offline, a read of content the flow did not write reads what the mock is seeded with.
+        // Offline, a read of content the flow did not write reads what the mock is
+        // seeded with, under the record it names, or with no id the first by key.
         void Seed(Dictionary<string, object?> match, string slot) =>
             client.Features.OfType<TestFeature>().FirstOrDefault()?.SeedSlots(new Dictionary<string, object?>
             {
                 [${lit(entity.name)}] = new Dictionary<string, object?>
                 {
-                    [Convert.ToString(match["id"]) ?? ""] = new Dictionary<string, object?>
+                    [match.GetValueOrDefault("id") is { } id ? Convert.ToString(id) ?? "" :
+                        StructUtils.KeysOf(StructUtils.GetPath(setup.Data, "existing.${entity.name}"))
+                            .FirstOrDefault() ?? ""] = new Dictionary<string, object?>
                     {
                         ["" == slot ? "$body" : slot] = TestRunner.FileContent("bytes", 64, 0),
                     },

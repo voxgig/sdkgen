@@ -42,6 +42,7 @@ type DefinitionPoint = {
         media: string[];
         text: boolean;
     };
+    slot?: string;
 };
 declare function definitionPlan(ctx$: any): DefinitionPoint[];
 export type { DefinitionPoint, };

@@ -294,6 +294,34 @@ let () =
 
   primary_ctx "done" (fun c -> u.u_done c);
   primary_ctx "makeUrl" (fun c -> match make_url_util c with (s, _) -> Str s);
+  (* ctx_from carries no options, config or entity, so the op is resolved here
+   * as the context resolves it; a refusal, returned or raised, is read as its code. *)
+  R.runset_args r "makePoint" (R.getset r ["makePoint"; "basic"])
+    (fun args ->
+       let ctxmap = arg args 0 in
+       let c = ctx_from cl ctxmap in
+       (match R.getp ctxmap "options" with Map _ as m -> c.c_options <- m | _ -> ());
+       let config = R.getp ctxmap "config" in
+       (match config with Map _ -> c.c_config <- config | _ -> ());
+       let str v = match v with Str s -> s | _ -> "" in
+       let entname = str (R.getp (R.getp ctxmap "entity") "name") in
+       let opname = str (R.getp ctxmap "opname") in
+       let input = if List.mem opname ["update"; "create"; "patch"] then "data" else "match" in
+       let opmap = empty_map () in
+       ignore (setprop opmap (Str "entity") (Str entname));
+       ignore (setprop opmap (Str "name") (Str opname));
+       ignore (setprop opmap (Str "input") (Str input));
+       ignore (setprop opmap (Str "points")
+                 (getp (getp (getp (getp (getp config "entity") entname) "op") opname) "points"));
+       c.c_op <- new_operation opmap;
+       let code e =
+         let m = empty_map () in
+         ignore (setprop m (Str "code") (Str e.err_code));
+         m in
+       match make_point_util c with
+       | (_, Some e) -> code e
+       | (p, None) -> p
+       | exception Sdk_error_exc e -> code e);
   primary_ctx "makeRequest"
     (fun c -> ignore (make_request_util c); result_value c.c_result);
   primary_ctx "makeResponse"

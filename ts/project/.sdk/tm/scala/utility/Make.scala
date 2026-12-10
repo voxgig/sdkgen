@@ -128,6 +128,23 @@ object MakePoint {
       case _ => Seq.empty
     }
 
+  // Whether the call or its entity holds a select.exist key of a point: one
+  // of the point's path parameters wherever param finds it, any other key in
+  // the call's argument or the entity's selector.
+  private def pointHas(ctx: Context, reqselector: JMap[String, Object], selector: JMap[String, Object],
+    point: JMap[String, Object], key: String): Boolean =
+    if (ParamDef.list(point).exists(pd => key == pd.name)) Param.paramValue(ctx, point, key) != null
+    else Struct.getprop(reqselector, key, null) != null || Struct.getprop(selector, key, null) != null
+
+  // How many of a point's path parameters the call's own argument names,
+  // under the parameter's name or the point's alias for it.
+  private def pointNamed(reqselector: JMap[String, Object], point: JMap[String, Object]): Int =
+    ParamDef.list(point).count { pd =>
+      val akey = if (pd.name == null) "" else Param.alias(point, pd.name)
+      pd.name != null && (Struct.getprop(reqselector, pd.name, null) != null ||
+        ("" != akey && Struct.getprop(reqselector, akey, null) != null))
+    }
+
   // Once the point is known, a body of bytes it answers is refused and the
   // sources its binary fields carry are lifted out of the data.
   def makePoint(ctx: Context): JMap[String, Object] = {
@@ -174,11 +191,12 @@ object MakePoint {
       Struct.getprop(Helpers.toMapAny(Struct.getprop(op.points.get(0), "select")), "$action", null))) {
       ctx.point = op.points.get(0)
     } else {
+      // Of the points the call satisfies, the one whose path it names most
+      // closely; the first of equals.
       var point: JMap[String, Object] = null
-      var matched = false
+      var best = -1
       var i = 0
-      var break = false
-      while (i < op.points.size() && !break) {
+      while (i < op.points.size()) {
         val cand = op.points.get(i)
         val selectDef = Helpers.toMapAny(Struct.getprop(cand, "select"))
         var found = true
@@ -190,9 +208,7 @@ object MakePoint {
               var ebreak = false
               while (eit.hasNext && !ebreak) {
                 val existkey = eit.next() match { case s: String => s; case _ => "" }
-                val rv = Struct.getprop(reqselector, existkey, null)
-                val sv = Struct.getprop(selector, existkey, null)
-                if (rv == null && sv == null) { found = false; ebreak = true }
+                if (!pointHas(ctx, reqselector, selector, cand, existkey)) { found = false; ebreak = true }
               }
             case _ =>
           }
@@ -204,8 +220,13 @@ object MakePoint {
           if (!Objects.equals(reqAction, selectAction)) found = false
         }
 
-        if (found) { point = cand; matched = true; break = true } else i += 1
+        if (found) {
+          val score = pointNamed(reqselector, cand)
+          if (best < score) { point = cand; best = score }
+        }
+        i += 1
       }
+      val matched = -1 < best
 
       // select.exist can list more than the params needed to pick a point
       // (for /boards/{id} it is Trello's 17 optional query-includes), so a
@@ -233,8 +254,7 @@ object MakePoint {
               case exist: JList[_] =>
                 exist.forEach { ek =>
                   val key = String.valueOf(ek)
-                  if (Struct.getprop(reqselector, key, null) == null &&
-                    Struct.getprop(selector, key, null) == null && !missing.contains(key)) {
+                  if (!pointHas(ctx, reqselector, selector, cand, key) && !missing.contains(key)) {
                     missing.add(key)
                   }
                 }

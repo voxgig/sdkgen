@@ -287,6 +287,116 @@ describe('makePoint', () => {
     })
 
 
+    // A path parameter satisfies a point wherever param() finds its value.
+    test(lang + ': a create reaches the route its match or a default fills', () => {
+      const byid = {
+        parts: ['pet', '{id}'], args: { params: [{ name: 'id', orig: 'petId' }] },
+        select: { exist: ['id'] },
+      }
+      const plain = { parts: ['pet'], args: { params: [] }, select: {} }
+
+      const create = (fill: (ctx: any) => void) => {
+        const ctx: any = makeCtx([byid, plain], {})
+        ctx.op.input = 'data'
+        ctx.match = {}
+        ctx.reqmatch = {}
+        ctx.reqdata = {}
+        ctx.data = {}
+        fill(ctx)
+        return makePoint(ctx)
+      }
+
+      strictEqual(create((ctx) => { ctx.match = { id: 101 } }), byid, 'match')
+      strictEqual(create((ctx) => { ctx.options.params = { id: 101 } }), byid, 'default')
+      strictEqual(create((ctx) => { ctx.options.params = { petId: 101 } }), byid, 'default, API name')
+      strictEqual(create((ctx) => { ctx.reqdata = { id: 101 } }), byid, 'data')
+      strictEqual(create(() => { }), plain, 'nothing given')
+    })
+
+
+    // Only a path parameter widens: a record's other fields never steer a list.
+    test(lang + ': a key that is not a path parameter is read as before', () => {
+      const byq = { parts: ['planet', 'search'], args: { params: [] }, select: { exist: ['q'] } }
+      const plain = { parts: ['planet'], args: { params: [] }, select: {} }
+
+      const ctx: any = makeCtx([byq, plain], {})
+      ctx.reqmatch = {}
+      ctx.match = {}
+      ctx.data = { q: 'held' }
+      strictEqual(makePoint(ctx), plain, 'entity data satisfied a query key')
+
+      ctx.reqmatch = { q: 'asked' }
+      strictEqual(makePoint(ctx), byq)
+    })
+
+
+    // A header every call sends must not shadow the route the call names.
+    test(lang + ': the route the call names most closely wins', () => {
+      const header = [{ name: 'lw_client', orig: 'Lw-Client' }]
+      const users = {
+        parts: ['v2', 'users'], args: { header, params: [] },
+        select: { exist: ['lw_client'] },
+      }
+      const seat = {
+        parts: ['v2', 'seats', '{seat_id}', 'users'],
+        args: { header, params: [{ name: 'seat_id', orig: 'id' }] },
+        select: { exist: ['seat_id'] },
+      }
+      const group = {
+        parts: ['v2', 'user_groups', '{user_group_id}', 'users'],
+        args: { header, params: [{ name: 'user_group_id', orig: 'id' }] },
+        select: { exist: ['user_group_id'] },
+      }
+      const points = [users, seat, group]
+
+      strictEqual(makePoint(makeCtx(points, { seat_id: 'p1', lw_client: 'h1', page: 'v1' })), seat)
+      strictEqual(makePoint(makeCtx(points, { user_group_id: 'g1', lw_client: 'h1' })), group)
+      strictEqual(makePoint(makeCtx(points, { lw_client: 'h1' })), users)
+    })
+
+
+    test(lang + ': a path parameter named under its alias counts', () => {
+      const plain = { parts: ['planet'], args: { params: [] }, select: { exist: [] } }
+      const own = {
+        parts: ['planet', '{id}'], alias: { id: 'planet_id' },
+        args: { params: [{ name: 'id' }] }, select: { exist: ['id'] },
+      }
+
+      strictEqual(makePoint(makeCtx([plain, own], { planet_id: 'p1' })), own)
+    })
+
+
+    test(lang + ': of points named equally, the first wins', () => {
+      const one = { parts: ['a', '{id}'], args: { params: [{ name: 'id' }] }, select: { exist: ['id'] } }
+      const two = { parts: ['b', '{id}'], args: { params: [{ name: 'id' }] }, select: { exist: ['id'] } }
+
+      strictEqual(makePoint(makeCtx([one, two], { id: 'x' })), one)
+      strictEqual(makePoint(makeCtx([two, one], { id: 'x' })), two)
+    })
+
+
+    // What the entity holds satisfies a point but does not draw the call to it.
+    test(lang + ': entity state does not outrank the call', () => {
+      const all = { parts: ['planet'], args: { params: [] }, select: { exist: ['x'] } }
+      const byid = {
+        parts: ['system', '{id}', 'planet'], args: { params: [{ name: 'id' }] },
+        select: { exist: ['id', 'x'] },
+      }
+
+      const ctx: any = makeCtx([all, byid], {})
+      ctx.reqmatch = { x: 1 }
+      ctx.match = { id: 's1' }
+      strictEqual(makePoint(ctx), all, 'held id drew the call')
+
+      ctx.options.params = { id: 's2' }
+      ctx.match = {}
+      strictEqual(makePoint(ctx), all, 'default id drew the call')
+
+      ctx.reqmatch = { x: 1, id: 's3' }
+      strictEqual(makePoint(ctx), byid)
+    })
+
+
     test(lang + ': with no terminal id anywhere, the shallowest path wins', () => {
       const own = { parts: ['boards'], select: { exist: ['not_a_real_key'] } }
       const xref = { parts: ['members', '{id}', 'boards'], select: { exist: ['nope'] } }

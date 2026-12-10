@@ -1,4 +1,12 @@
 declare const DOLLAR: Record<string, string>;
 declare function sourceString(lang: string, text: string): string;
 declare function templateSafe(lang: string, text: string): string;
-export { DOLLAR, sourceString, templateSafe, };
+declare function cString(s: string): string;
+declare function ocamlString(s: string): string;
+declare const swiftString: (s: string) => string;
+declare function elixirString(s: string): string;
+declare function cljString(s: string): string;
+declare function perlString(s: string): string;
+declare function csString(s: string): string;
+declare function stringLiteral(lang: string, text: string): string;
+export { DOLLAR, cString, cljString, csString, elixirString, ocamlString, perlString, sourceString, stringLiteral, swiftString, templateSafe, };

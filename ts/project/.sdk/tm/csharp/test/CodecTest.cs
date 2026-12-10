@@ -626,16 +626,20 @@ public class CodecTest
 
             var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
                 .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
-            if (plainCreate != null && 0 < PointsOf(ops, "load").Count)
+            var plainLoad = PointsOf(ops, "load").FirstOrDefault(p => ActionOf(p) == null &&
+                !RawBinary(p, "response") && p.GetValueOrDefault("active") is not false);
+            if (plainCreate != null && plainLoad != null)
             {
                 cases.Add(new CodecCase(ename + ": a record created where nothing was seeded is kept", net =>
                 {
                     var client = ProjectNameSDK.TestSDK(null, null);
-                    var made = (ProjectNameEntityBase)Entity(client).Create(Merge(Params(plainCreate),
+                    var carried = Params(plainLoad);
+                    carried.Remove("id");
+                    var made = (ProjectNameEntityBase)Entity(client).Create(Merge(carried, Params(plainCreate),
                         new Dictionary<string, object?> { ["title"] = "kept" }))!;
                     var id = (made.Data() as Dictionary<string, object?>)!["id"];
                     var again = Entity(client);
-                    again.Load(new Dictionary<string, object?> { ["id"] = id });
+                    again.Load(Merge(Params(plainLoad), new Dictionary<string, object?> { ["id"] = id }));
                     Assert.Equal(id, (again.Data() as Dictionary<string, object?>)?.GetValueOrDefault("id"));
                 }));
             }

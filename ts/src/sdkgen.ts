@@ -76,7 +76,7 @@ import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
-import { sourceString, templateSafe } from './helpers/sourcestring'
+import { sourceString, stringLiteral, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import { applyFacts, fact, refuseRootPlan, unsignedDigests, warnUnsignedDigests } from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
@@ -1273,6 +1273,7 @@ export {
   guardFlowSteps,
   guardModel,
   sourceString,
+  stringLiteral,
   templateSafe,
   envLocalAt,
   readerDir,

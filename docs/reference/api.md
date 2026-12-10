@@ -286,6 +286,15 @@ prints text from the spec in generated source through it, so the template
 pass never reads a `$$` in the text as a model path. It throws for a language
 it does not know.
 
+### `stringLiteral(lang, text) → string`
+
+The whole string literal, quotes included, that holds `text` in the source of
+the language `lang` (or `json`). Every quote, backslash, control character
+and interpolation form of that language is escaped, so text from the API
+definition, such as a route that holds a quote or a backslash, compiles as the
+string it is. Each bundled SDK target's test components write such text
+through it. It throws for a language it does not know.
+
 ### `templateSafe(lang, text) → string`
 
 Source already formatted for the language `lang` (or `json`), with the `$` of

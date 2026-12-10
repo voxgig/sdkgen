@@ -20,6 +20,7 @@ type DefinitionPoint = {
   cookies?: { name: string, wire: string, value: any }[]
   responseMedia?: string[]
   rawBody?: { media: string[], text: boolean }
+  slot?: string
   query: string[]
   queryArgs?: { name: string, wire: string }[]
   bodyArgs?: string[]
@@ -42,15 +43,21 @@ const RAW_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0
 async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<void> {
   const sent: { url: URL, init: any }[] = []
   const body = null == point.sample ? null : JSON.stringify(point.sample)
+  const reads = null != point.slot && 'load' === point.op
 
   const client = new SDK({
     apikey: KEY,
     secret: SECRET,
     base: BASE,
+    ...(null == point.slot ? {} : { params: slotQuery(point) }),
     feature: { test: { active: false } },
     system: {
       fetch: async (url: any, init: any) => {
         sent.push({ url: new URL(String(url)), init: init || {} })
+        if (reads) {
+          return new Response(204 === point.status ? null : RAW_BYTES,
+            { status: point.status, headers: { 'content-type': byteMedia(point) } })
+        }
         return new Response(204 === point.status ? null : body, {
           status: point.status,
           headers: { 'content-type': 'application/json' },
@@ -69,7 +76,9 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
   let result: any
   let error: any
   try {
-    result = await client[point.accessor]()[point.op](input)
+    const entity = client[point.accessor]()
+    result = null == point.slot ? await entity[point.op](input) :
+      await throughSlot(client, entity, point, input)
   }
   catch (err) {
     error = err
@@ -184,6 +193,12 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
     throw error
   }
 
+  // A byte answer is no record: its bytes come back as the server sent them.
+  if (reads) {
+    assert.deepEqual(bytesOf(result), RAW_BYTES, 'bytes not read as answered')
+    return
+  }
+
   if (null == point.sample) {
     return
   }
@@ -205,6 +220,29 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
         'the entity does not hold the record the definition example returns')
     }
   }
+}
+
+
+// A point that answers bytes is refused by its operation and moved through
+// the slot's handle, the arguments on the entity.
+async function throughSlot(client: any, entity: any, point: DefinitionPoint, input: any): Promise<any> {
+  const match = Object.fromEntries(Object.entries(input).filter(([key]) => !key.startsWith('$')))
+  entity.data(match)
+  entity.match(match)
+  const handle = entity.binary('' === point.slot ? undefined : point.slot)
+  return 'load' === point.op ? handle.bytes() :
+    handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }))
+}
+
+
+// A slot handle takes no argument, so its query is the client's default.
+function slotQuery(point: DefinitionPoint): Record<string, any> {
+  return Object.fromEntries((point.queryArgs || []).map((q) => [q.name, point.select[q.name]]))
+}
+
+
+function byteMedia(point: DefinitionPoint): string {
+  return (point.responseMedia || []).find((type) => !type.includes('*')) ?? 'application/octet-stream'
 }
 
 

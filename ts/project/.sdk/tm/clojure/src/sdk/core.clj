@@ -1682,6 +1682,25 @@
 ;; feature/secrets) go on resolving exactly as before.
 (load "prepare_auth")
 
+;; Whether the call or its entity holds a select.exist key of a point: one of
+;; the point's path parameters wherever u-param would find it, any other key
+;; in the call's argument or the entity's selector.
+(defn- point-has? [ctx reqselector selector point key]
+  (if (some #(= key (:name %)) (param-defs point))
+    (some? (param-value ctx point key))
+    (or (some? (vs/getprop reqselector key)) (some? (vs/getprop selector key)))))
+
+;; How many of a point's path parameters the call's own argument names, under
+;; the parameter's name or the point's alias for it.
+(defn- point-named [reqselector point]
+  (count (filter (fn [pd]
+                   (let [pname (:name pd)
+                         akey (when (string? pname) (param-alias point pname))]
+                     (and (string? pname)
+                          (or (some? (vs/getprop reqselector pname))
+                              (and (seq akey) (some? (vs/getprop reqselector akey)))))))
+                 (param-defs point))))
+
 ;; The path parameters of a point that neither the call nor the entity gives a
 ;; value for, looked up as u-param looks them up.
 (defn- unfilled-params [ctx point]
@@ -1747,10 +1766,9 @@
                       (let [exist (vs/getprop select-def "exist")]
                         (when (vs/islist exist)
                           (doseq [ek (vec exist)]
-                            (when @found
-                              (let [rv (vs/getprop reqselector (str ek))
-                                    sv (vs/getprop selector (str ek))]
-                                (when (and (nil? rv) (nil? sv)) (reset! found false))))))))
+                            (when (and @found
+                                       (not (point-has? ctx reqselector selector p (str ek))))
+                              (reset! found false))))))
                     (when @found
                       (let [ra (vs/getprop reqselector "$action")
                             sa (vs/getprop select-def "$action")]
@@ -1782,7 +1800,13 @@
                                           (if ct cand best)
                                           (if (< (parts-len cand) (parts-len best)) cand best))))
                                     (first ps) ps))
-                matched (first (filter point-matches? (vec (op-points op))))
+;; Of the points the call satisfies, the one whose path it
+                ;; names most closely; the first of equals.
+                matched (reduce (fn [best p]
+                                  (if (or (nil? best)
+                                          (< (point-named reqselector best) (point-named reqselector p)))
+                                    p best))
+                                nil (filter point-matches? (vec (op-points op))))
                 req-action (vs/getprop reqselector "$action")]
             (cond
               ;; select.exist can list more than the params needed to pick a
@@ -1802,8 +1826,7 @@
                                    :let [exist (vs/getprop (to-map (vs/getprop cand "select")) "exist")]
                                    ek (if (vs/islist exist) (vec exist) [])
                                    :let [k (str ek)]
-                                   :when (and (nil? (vs/getprop reqselector k))
-                                              (nil? (vs/getprop selector k)))]
+                                   :when (not (point-has? ctx reqselector selector cand k))]
                                k))]
                 [nil (ctx-error ctx "point_no_match"
                                 (str "Operation \"" (op-name op) "\" action \"" (vs/stringify req-action)

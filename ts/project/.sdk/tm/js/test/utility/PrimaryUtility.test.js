@@ -440,6 +440,11 @@ describe('PrimaryUtility', async () => {
   })
 
 
+  test('makePoint-basic', async () => {
+    await runset(spec.makePoint.basic, utility.makePoint)
+  })
+
+
   test('makePoint-single', () => {
     const ctx = makeCtx()
     const point = {

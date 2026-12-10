@@ -512,11 +512,15 @@ ${writes ? `  if ($_live && ($ENV{${LIVE_GETONLY_ENV}} // '') eq 'TRUE') {
     return $ent;
   };
 
-  # Offline, a read of content the flow did not write reads what the mock is seeded with.
+  # Offline, a read of content the flow did not write reads what the mock is
+  # seeded with, under the record it names, or with no id the first by key.
   my $seed = sub {
     my ($match, $slot) = @_;
     my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} || [] };
-    $test->_seed_slots({ ${perlLit(entity.name)} => { $match->{id} => {
+    my $existing = ${N}Helpers::gpath($setup->{data}, 'existing.${entity.name}');
+    my ($first) = sort keys %{ ref $existing eq 'HASH' ? $existing : {} };
+    my $sid = defined $match->{id} ? $match->{id} : ($first // '');
+    $test->_seed_slots({ ${perlLit(entity.name)} => { $sid => {
       ('' eq $slot ? '$body' : $slot) => ${N}TestRunner::file_content('bytes', 64, 0) } } }) if $test;
   };
 ${lines.join('\n')}
@@ -1064,8 +1068,12 @@ function routeTest(N: string, entity: ModelEntity): string {
   for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}],
     [$dflt->${entity.Name}(undef), {}]) {
     my ($ent, $data) = @$call;
-    is($ent->create($data, undef), $ent,
+    my $explain = {};
+    is($ent->create($data, { explain => $explain }), $ent,
       '${entity.name}: create takes its route parameters from the entity, the data or the params option');
+    my $url = $explain->{fetchdef}{url} // '';
+    my @missing = grep { index($url, "$_") < 0 } values %{${given}};
+    ok(!@missing, '${entity.name}: create reaches the route its parameters fill') or diag($url);
   }
 }
 `

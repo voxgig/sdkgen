@@ -609,20 +609,26 @@ public class TestFeature : BaseFeature
         }
     }
 
-    // The record a slot point names by its path parameters.
+    // The record a slot point names by its path parameters. A point with none
+    // names the entity's one record: the first by key, where more are held.
     private static object? SlotRecord(Context ctx, Operation op, Dictionary<string, object?> entmap)
     {
         var names = PathParams(ctx.Point);
+        object? ent;
         if (names.Count == 0)
         {
-            return null;
+            var keys = StructUtils.KeysOf(entmap);
+            ent = keys.Count == 0 ? null : entmap[keys[0]];
         }
-        var args = new Dictionary<string, object?>();
-        foreach (var name in names)
+        else
         {
-            args[name] = SdkUtility.ParamValue(ctx, ctx.Point, name);
+            var args = new Dictionary<string, object?>();
+            foreach (var name in names)
+            {
+                args[name] = SdkUtility.ParamValue(ctx, ctx.Point, name);
+            }
+            ent = StructUtils.GetElem(StructUtils.Select(entmap, BuildArgs(ctx, op, args)), 0);
         }
-        var ent = StructUtils.GetElem(StructUtils.Select(entmap, BuildArgs(ctx, op, args)), 0);
         if (ent != null)
         {
             StructUtils.DelProp(ent, "$KEY");

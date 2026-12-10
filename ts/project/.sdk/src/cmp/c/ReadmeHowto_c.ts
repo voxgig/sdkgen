@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { cIdent, cVarName, cString } from './utility_c'
+
+const lit = (text: any): string => stringLiteral('c', String(text))
+
 
 
 // A type-correct C expression constructing a voxgig struct Value.
@@ -125,9 +128,9 @@ For endpoints not covered by entity operations:
 \`\`\`c
 PNError* err = NULL;
 voxgig_value* result = sdk_direct(client, cmap(3,
-    "path", v_str("${dx.path}"),
+    "path", v_str(${lit(dx.path)}),
     "method", v_str("${dx.method}"),
-    "params", cmap(1, "${dx.param}", v_str("example"))), &err);
+    "params", cmap(1, ${lit(dx.param)}, v_str("example"))), &err);
 
 if (voxgig_as_bool(getp(result, "ok"))) {
     printf("%lld\\n", (long long)to_int(getp(result, "status")));  // 200
@@ -147,9 +150,9 @@ a result map you branch on via \`getp(result, "ok")\`.
 \`\`\`c
 PNError* err = NULL;
 voxgig_value* fetchdef = sdk_prepare(client, cmap(3,
-    "path", v_str("${dx.path}"),
+    "path", v_str(${lit(dx.path)}),
     "method", v_str("${dx.method}"),
-    "params", cmap(1, "${dx.param}", v_str("example"))), &err);
+    "params", cmap(1, ${lit(dx.param)}, v_str("example"))), &err);
 
 printf("%s\\n", get_str(fetchdef, "url"));
 printf("%s\\n", get_str(fetchdef, "method"));

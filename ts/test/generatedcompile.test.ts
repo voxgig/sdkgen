@@ -32,7 +32,7 @@ import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
-  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
+  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
@@ -65,7 +65,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, SESSION_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, KEPT_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -1407,6 +1407,8 @@ pub fn main() void {
     // An entity's files as the README and the reference show them: by the
     // handle alone, and with the feature, its plugins and an upload session.
     ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples of a slot whose route has no path parameter', 'ts-readme-files-lone',
+      idlessArtworkModel],
     ['the file examples, with the binary feature', 'ts-readme-files',
       () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
   ] as [string, string, string | undefined | (() => string), string[]?][]) {
@@ -8714,6 +8716,10 @@ function pytest(args: string[]) {
 }
 
 
+// The deprecation minitest prints for `assert_equal nil, x`, a failure in its next major.
+const MINITEST_NIL = /Use assert_nil if expecting nil/
+
+
 function minitest(args: string[]) {
   const rb = toolchain('ruby')
   if (null == rb) return null
@@ -8823,6 +8829,9 @@ describe('generated auth tests discover the credential name', () => {
                   ' one that does:\n'
                 : ' - the generated test names the credential instead of reading ' +
                   'where prepareAuth put it:\n') + tail(ran.out))
+
+          ok(!MINITEST_NIL.test(ran.out), lane.target + ': ' + step.name +
+            ' compares with nil through assert_equal for ' + model.name + ':\n' + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.keyless) {
@@ -12519,18 +12528,18 @@ describe('a basic flow loads an entity with no id by the values its record holds
 })
 
 
-// Each target's generated create-route test creates an iframe under its
-// account with the account given on the entity, in the data, and by the
-// client's params option alone; a route left unfilled fails the create. Its
-// direct-route test prepares a direct() call of that route as the API writes
-// it, `{accountId}`, with the option naming the account `account_id`.
+// Each target's create-route test reaches the iframe's nested route with the
+// account given on the entity, in the data, or by the params option alone,
+// never the create's unnested route. Its direct-route test prepares a direct()
+// call of that route as the API writes it, `{accountId}`, with the option
+// naming the account `account_id`.
 describe('a create takes its route parameters from the entity, the data or the params option', () => {
 
   let tmp = ''
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-createroute-'))
-    const model = makeModel(['ts'], undefined, nestedEntity())
+    const model = makeModel(['ts'], undefined, nestedEntity(false, true))
     const dir = Path.join(tmp, '.sdk', 'test', 'entity', 'iframe')
     Fs.mkdirSync(dir, { recursive: true })
     Fs.writeFileSync(Path.join(dir, 'IframeTestData.json'),
@@ -12545,7 +12554,7 @@ describe('a create takes its route parameters from the entity, the data or the p
   for (const target of ['ts', 'js']) {
     test(target + ': the create-route and direct-route tests pass', async () => {
       const root = Path.join(tmp, target)
-      await generateTo(target, root, nestedEntity())
+      await generateTo(target, root, nestedEntity(false, true))
       linkDeps(root)
       if ('ts' === target) {
         for (const tree of ['src', 'test']) {
@@ -12566,7 +12575,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const go = toolchain('go')
     if (null == go) return t.skip('needs go')
     const root = Path.join(tmp, 'go')
-    await generateTo('go', root, nestedEntity())
+    await generateTo('go', root, nestedEntity(false, true))
     const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestIframeEntity$/^(create|direct)-route$'], root)
     if (res.timedOut) return t.skip('go: ' + res.out)
     ok(res.ok && res.out.includes('--- PASS: TestIframeEntity/create-route'), 'go: create-route failed:\n' + tail(res.out))
@@ -12578,7 +12587,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = pytest(['-v', 'test_iframe_entity.py', '-k', 'create_route_params or direct_route_params'])
     if (null == cmd) return t.skip('needs python3 with pytest')
     const root = Path.join(tmp, 'py')
-    await generateTo('py', root, nestedEntity())
+    await generateTo('py', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
     if (res.timedOut) return t.skip('py: ' + res.out)
     ok(res.ok && /::test_should_take_create_route_params PASSED/.test(res.out), 'py: create-route failed:\n' + tail(res.out))
@@ -12590,7 +12599,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const rb = minitest([])
     if (null == rb) return t.skip('needs ruby with minitest')
     const root = Path.join(tmp, 'rb')
-    await generateTo('rb', root, nestedEntity())
+    await generateTo('rb', root, nestedEntity(false, true))
     const res = run(rb.bin, ['test/iframe_entity_test.rb', '-v', '-n', '/^test_(create|direct)_route$/'], root, rb.env)
     if (res.timedOut) return t.skip('rb: ' + res.out)
     ok(res.ok && /#test_create_route = [\d.]+ s = \./.test(res.out), 'rb: create-route failed:\n' + tail(res.out))
@@ -12602,7 +12611,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = phpunitViaComposer(['--filter', '/test_(create|direct)_route$/', 'test/IframeEntityTest.php'])
     if (null == cmd) return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
     const root = Path.join(tmp, 'php')
-    await generateTo('php', root, nestedEntity())
+    await generateTo('php', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root)
     if (res.timedOut) return t.skip('php: ' + res.out)
     ok(res.ok && /OK \(2 tests/.test(res.out), 'php: create-route or direct-route failed:\n' + tail(res.out))
@@ -12614,7 +12623,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     if (null == perl) return t.skip('needs perl')
     if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
     const root = Path.join(tmp, 'perl')
-    await generateTo('perl', root, nestedEntity())
+    await generateTo('perl', root, nestedEntity(false, true))
     const res = run(perl, ['-Ilib', 't/iframe_entity.t'], root)
     if (res.timedOut) return t.skip('perl: ' + res.out)
     const passed = res.out.match(/^ok \d+ - iframe: create takes its route parameters from the entity, the data or the params option$/gm)
@@ -12628,7 +12637,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = maven(['-Dtest=IframeEntityTest#createRoute+directRoute'])
     if (null == cmd) return t.skip('needs java and maven')
     const root = Path.join(tmp, 'java')
-    await generateTo('java', root, nestedEntity())
+    await generateTo('java', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('java: ' + res.out)
     ok(res.ok && /Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, .* in [\w.]*IframeEntityTest/.test(res.out),
@@ -12640,7 +12649,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = gradleTest('*IframeEntityTest.createRoute')
     if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
     const root = Path.join(tmp, 'kotlin')
-    await generateTo('kotlin', root, nestedEntity())
+    await generateTo('kotlin', root, nestedEntity(false, true))
     const res = run(cmd.bin, [...cmd.args, '--tests', '*IframeEntityTest.directRoute'], root, undefined, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('kotlin: ' + res.out)
     ok(res.ok && /tests="2" skipped="0" failures="0" errors="0"/.test(junitReport(root, 'IframeEntityTest')),
@@ -12653,7 +12662,7 @@ describe('a create takes its route parameters from the entity, the data or the p
       'iframe_entity_create_route', 'iframe_entity_direct_route'])
     if (null == cmd) return t.skip('needs cargo')
     const root = Path.join(tmp, 'rust')
-    await generateTo('rust', root, nestedEntity())
+    await generateTo('rust', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('rust: ' + res.out)
     ok(res.ok && /^test iframe_entity_create_route \.\.\. ok$/m.test(res.out), 'rust: create-route failed:\n' + tail(res.out))
@@ -12671,7 +12680,7 @@ describe('a create takes its route parameters from the entity, the data or the p
       return t.skip('needs make and a C compiler (make: ' + make + ', cc: ' + cc + ')')
     }
     const root = Path.join(tmp, 'c')
-    const files = await generateTo('c', root, nestedEntity())
+    const files = await generateTo('c', root, nestedEntity(false, true))
     ok(Object.values(files).some((text) => text.includes('from the params option')),
       'c: no create-route check reads the params option')
     ok(Object.values(files).some((text) => text.includes('"direct takes its route parameters from the params option"')),
@@ -12691,7 +12700,7 @@ describe('a create takes its route parameters from the entity, the data or the p
       return t.skip('needs make and a C++ compiler (make: ' + make + ', cxx: ' + cxx + ')')
     }
     const root = Path.join(tmp, 'cpp')
-    const files = await generateTo('cpp', root, nestedEntity())
+    const files = await generateTo('cpp', root, nestedEntity(false, true))
     ok(Object.values(files).some((text) => text.includes('from the params option')),
       'cpp: no create-route check reads the params option')
     ok(Object.values(files).some((text) => text.includes('T_RUN(iframe_entity_direct_route)')),
@@ -13519,6 +13528,12 @@ describe('the README examples run for a slug carrying the word client', () => {
       async (t) => {
         await readmeLane(t, lane, lane.target + '-quoted', namedFieldEntity('a"b\\c'), /a\\"b|a"b\\\\c/,
           'load or create example with the quoted name')
+      })
+
+    test(lane.target + ': the README file examples run for a slot whose route has no path parameter',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-lone-slot', idlessArtworkModel(), /artwork\.binary|artwork\.Binary|artwork->binary|artwork:binary/i,
+          'artwork file example')
       })
 
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
@@ -16423,8 +16438,8 @@ describe('the body codecs run from a generated SDK', () => {
       const sdkroot = Path.join(tmp, lane.target)
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
-      const files = await generateTo(lane.target, sdkroot,
-        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target))
+      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + KEPT_MODEL +
+        (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) + '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -19609,6 +19624,8 @@ function suiteVerdict(target: string, what: string, ran: Run): string | null {
   }
   ok(!ran.timedOut, 'the generated ' + target + ' ' + what + ' did not finish:\n' + tail(ran.out))
   ok(ran.ok, 'the generated ' + target + ' ' + what + ' FAILED:\n' + suiteFailure(ran.out))
+  ok(!MINITEST_NIL.test(ran.out), 'the generated ' + target + ' ' + what +
+    ' compares with nil through assert_equal:\n' + tail(ran.out))
   return null
 }
 
@@ -20472,6 +20489,27 @@ const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
     }`)
 
 
+// The entity is its bytes, at a route with no path parameter: read, and
+// written beside the read.
+const SHAPE_BADGE = shapeEntity('badge', `
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/badge", s: [{ lit: "badge" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: {}, m: "PUT", o: "/badge", s: [{ lit: "badge" }]
+        rb: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+
 // A model apidef built from one of its own definitions (the file says
 // which), as model text. `rename` takes only the entities it names, each
 // under another name, with its flows.
@@ -20535,6 +20573,62 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: ['binary', 'codec'] },
 ]
 
+// The codec model's episode beside an `artwork` that is its bytes at a route
+// with no path parameter, read only, as apidef builds an entity such as
+// GitHub's octocat: its file flow reads what the mock is seeded with.
+function loneArtworkModel(): string {
+  const cut = (from: string, to: string) =>
+    CODEC_MODEL.slice(CODEC_MODEL.indexOf(from), CODEC_MODEL.indexOf(to))
+  const episode = cut('main: kit: entity: episode:', 'main: kit: entity: artwork:') +
+    cut('main: kit: flow: BasicEpisodeFlow:', 'main: kit: flow: BasicArtworkFlow:') +
+    cut('main: kit: flow: FileEpisodeFlow:', 'main: kit: flow: FileArtworkFlow:')
+  return episode + shapeEntity('artwork', `
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/artwork", s: [{ lit: "artwork" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`) + `
+main: kit: flow: FileArtworkFlow: {
+  entity: "artwork", kind: "file", name: "FileArtworkFlow"
+  step: [
+    { o: "load", i: { ref: "artwork_ref01", suffix: "_tf0" }, m: {}, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+  ]
+}
+`
+}
+
+// An entity with no id and no fields whose one read is at a route with no
+// path parameter, as apidef builds github's octocat.
+function idlessArtworkModel(): string {
+  const cut = (from: string, to: string) =>
+    CODEC_MODEL.slice(CODEC_MODEL.indexOf(from), CODEC_MODEL.indexOf(to))
+  return cut('main: kit: entity: episode:', 'main: kit: entity: artwork:') +
+    cut('main: kit: flow: BasicEpisodeFlow:', 'main: kit: flow: BasicArtworkFlow:') + `
+main: kit: entity: artwork: {
+  alias: field: {}
+  name: "artwork"
+  field: {}
+  fields: {}
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/artwork", s: [{ lit: "artwork" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "BasicArtworkFlow", step: [] }
+`
+}
+
 // The file-flow lanes run the entity tests of `artwork` and `episode` by
 // name, so a flow shape gives those names to entities of another shape.
 const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
@@ -20544,6 +20638,8 @@ const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: b
   { key: 'plain-create', holds: 'a create that takes a plain raw body',
     model: () => apidefShape('shape-request-body.json', { upload: 'artwork', render: 'episode' }),
     nightly: true },
+  { key: 'lone', holds: 'a slot read at a route with no path parameter',
+    model: loneArtworkModel, nightly: true },
 ]
 
 // The targets whose suites take any shape. Another joins as its suites are
@@ -20689,5 +20785,242 @@ describe('a generated suite passes whatever its API holds', () => {
         await fileFlowRun(t, lane, base, model)
       })
     }
+  }
+})
+
+
+
+// A route holding a quote, a backslash and each language's interpolation
+// form: each target's generated direct and entity tests for it compile and
+// pass, so the route is a string literal of the test's language.
+describe('a route that needs escaping compiles in every target\'s generated tests', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-quoted-'))
+    materialise(projectTestFiles(makeModel(['ts'], undefined, quotedRoute()), null), tmp)
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const quirk = (target: string) => generateTo(target, Path.join(tmp, target), quotedRoute())
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': the quirk direct and entity tests pass', async () => {
+      const root = Path.join(tmp, target)
+      await quirk(target)
+      linkDeps(root)
+      if ('ts' === target) {
+        for (const tree of ['src', 'test']) {
+          const built = tsc(root, tree)
+          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+        }
+      }
+      const dir = Path.join('ts' === target ? 'dist-test' : 'test', 'entity', 'quirk')
+      const res = run(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap',
+        Path.join(dir, 'QuirkDirect.test.js'), Path.join(dir, 'QuirkEntity.test.js')], root, nestedTestEnv())
+      ok(res.ok && /^\s*ok \d+ - direct-load-quirk$/m.test(res.out) &&
+        /^\s*ok \d+ - direct-list-quirk$/m.test(res.out), target + ': a quirk test failed:\n' + tail(res.out))
+    })
+  }
+
+
+  test('go: the quirk direct and entity tests pass', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const root = Path.join(tmp, 'go')
+    await quirk('go')
+    const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestQuirk(Direct|Entity)$'], root)
+    if (res.timedOut) return t.skip('go: ' + res.out)
+    ok(res.ok && res.out.includes('--- PASS: TestQuirkDirect'), 'go: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('py: the quirk direct and entity tests pass', async (t) => {
+    const cmd = pytest(['-v', 'test_quirk_direct.py', 'test_quirk_entity.py'])
+    if (null == cmd) return t.skip('needs python3 with pytest')
+    const root = Path.join(tmp, 'py')
+    await quirk('py')
+    const res = run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
+    if (res.timedOut) return t.skip('py: ' + res.out)
+    ok(res.ok && /test_quirk_direct\.py::\S+ PASSED/.test(res.out), 'py: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('rb: the quirk direct and entity tests pass', async (t) => {
+    const rb = minitest([])
+    if (null == rb) return t.skip('needs ruby with minitest')
+    const root = Path.join(tmp, 'rb')
+    await quirk('rb')
+    for (const file of ['test/quirk_direct_test.rb', 'test/quirk_entity_test.rb']) {
+      const res = run(rb.bin, [file], root, rb.env)
+      if (res.timedOut) return t.skip('rb: ' + res.out)
+      ok(res.ok && /[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors/.test(res.out),
+        'rb: ' + file + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('php: the quirk direct and entity tests pass', async (t) => {
+    const cmd = phpunitViaComposer(['test/QuirkDirectTest.php'])
+    if (null == cmd) return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
+    const root = Path.join(tmp, 'php')
+    await quirk('php')
+    for (const file of ['test/QuirkDirectTest.php', 'test/QuirkEntityTest.php']) {
+      const run1 = phpunitViaComposer([file])!
+      const res = run(run1.bin, run1.args, root)
+      if (res.timedOut) return t.skip('php: ' + res.out)
+      ok(res.ok && /^OK\b/m.test(res.out), 'php: ' + file + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('perl: the quirk direct and entity tests pass', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl) return t.skip('needs perl')
+    if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
+    const root = Path.join(tmp, 'perl')
+    await quirk('perl')
+    for (const file of ['t/quirk_direct.t', 't/quirk_entity.t']) {
+      const res = run(perl, ['-Ilib', file], root)
+      if (res.timedOut) return t.skip('perl: ' + res.out)
+      ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+/m.test(res.out), 'perl: ' + file + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('lua: the quirk direct and entity tests pass', async (t) => {
+    const lua = toolchain('lua5.4') || toolchain('lua')
+    const cmd = busted(['-o', 'TAP', 'test/quirk_direct_test.lua', 'test/quirk_entity_test.lua'])
+    if (null == cmd || null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) {
+      return t.skip('needs lua 5.4 with busted and the dkjson rock')
+    }
+    const root = Path.join(tmp, 'lua')
+    await quirk('lua')
+    const res = run(cmd.bin, cmd.args, root)
+    if (res.timedOut) return t.skip('lua: ' + res.out)
+    ok(res.ok && !/^not ok/m.test(res.out) && /^ok \d+ .*direct/m.test(res.out),
+      'lua: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('java: the quirk direct and entity tests pass', async (t) => {
+    const cmd = maven(['-Dtest=QuirkDirectTest,QuirkEntityTest'])
+    if (null == cmd) return t.skip('needs java and maven')
+    const root = Path.join(tmp, 'java')
+    await quirk('java')
+    const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('java: ' + res.out)
+    ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*QuirkDirectTest/.test(res.out),
+      'java: a quirk test failed:\n' + tail(res.out, 80))
+  })
+
+
+  test('kotlin: the quirk direct and entity tests pass', async (t) => {
+    const cmd = gradleTest('*QuirkDirectTest')
+    if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
+    const root = Path.join(tmp, 'kotlin')
+    await quirk('kotlin')
+    const res = run(cmd.bin, [...cmd.args, '--tests', '*QuirkEntityTest'], root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('kotlin: ' + res.out)
+    ok(res.ok && /failures="0" errors="0"/.test(junitReport(root, 'QuirkDirectTest')),
+      'kotlin: a quirk test failed:\n' + tail(res.out, 80))
+  })
+
+
+  test('csharp: the quirk direct and entity tests pass', async (t) => {
+    const dotnet = toolchain('dotnet')
+    if (null == dotnet) return t.skip('needs dotnet')
+    const root = Path.join(tmp, 'csharp')
+    await quirk('csharp')
+    const testproj = Fs.readdirSync(Path.join(root, 'test')).filter((n) => n.endsWith('.csproj'))
+    strictEqual(testproj.length, 1, 'csharp: expected one test csproj, found: ' + JSON.stringify(testproj))
+    const res = run(dotnet, ['test', '--nologo', '-v', 'quiet', '--logger', 'console;verbosity=normal',
+      '--filter', 'FullyQualifiedName~QuirkDirectTest|FullyQualifiedName~QuirkEntityTest',
+      Path.join('test', testproj[0])], root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('csharp: ' + res.out)
+    ok(res.ok && /Passed!|Passed:\s+[1-9]/.test(res.out), 'csharp: a quirk test failed:\n' + tail(res.out, 60))
+  })
+
+
+  test('rust: the quirk direct and entity tests pass', async (t) => {
+    const cmd = cargoTest(['--test', 'quirk_direct_test', '--test', 'quirk_entity_test'])
+    if (null == cmd) return t.skip('needs cargo')
+    const root = Path.join(tmp, 'rust')
+    await quirk('rust')
+    const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('rust: ' + res.out)
+    ok(res.ok && /^test result: ok\. [1-9]\d* passed/m.test(res.out), 'rust: a quirk test failed:\n' + tail(res.out))
+  })
+
+
+  test('c: the quirk direct and entity tests pass', async (t) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return t.skip('needs make and a C compiler')
+    const root = Path.join(tmp, 'c')
+    await quirk('c')
+    for (const name of ['quirk_direct_test', 'quirk_entity_test']) {
+      const out = 'tests/' + name + '.out'
+      const built = run(make, ['CC=' + cc, out], root)
+      if (built.timedOut) return t.skip('c: ' + built.out)
+      ok(built.ok, 'c: ' + name + ' did not build:\n' + tail(built.out))
+      const res = run(Path.join(root, out), [], root)
+      ok(res.ok && /\b0 failed\b|\b0 failures\b/.test(res.out), 'c: ' + name + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  test('cpp: the quirk direct and entity tests pass', async (t) => {
+    const make = toolchain('make')
+    const cxx = cleanCxx()
+    if (null == make || null == cxx) return t.skip('needs make and a C++ compiler')
+    const root = Path.join(tmp, 'cpp')
+    await quirk('cpp')
+    for (const name of ['quirk_direct_test', 'quirk_entity_test']) {
+      const out = 'test/' + name + '.out'
+      const built = run(make, ['-j2', 'CXX=' + cxx, out], root)
+      if (built.timedOut) return t.skip('cpp: ' + built.out)
+      ok(built.ok, 'cpp: ' + name + ' did not build:\n' + tail(built.out))
+      const res = run(Path.join(root, out), [], root)
+      ok(res.ok && /\b0 failures\b|\b0 failed\b/.test(res.out), 'cpp: ' + name + ' failed:\n' + tail(res.out))
+    }
+  })
+
+
+  // These targets' direct tests name no route; their whole suite still
+  // compiles it, in the config and in the README's direct examples.
+  for (const lane of WHOLE_SUITE_LANES.filter((l) =>
+    ['scala', 'swift', 'zig', 'clojure', 'elixir', 'ocaml'].includes(l.target))) {
+    test(lane.target + ': the suite passes with the route in its config', async (t) => {
+      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+      const corpus = projectCorpus()
+      if (null == corpus) {
+        return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+          '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+      }
+      const cmd = lane.command()
+      if (null == cmd) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      const project = Path.join(tmp, 'whole-' + lane.target)
+      const sdkroot = Path.join(project, lane.target)
+      try {
+        const model = quotedRoute() + '\n' + SECRETS_MODEL
+        await generateTo(lane.target, sdkroot, model, EVERY_FEATURE, { top: true })
+        materialise(projectTestFiles(makeModel([lane.target], undefined, model, EVERY_FEATURE), corpus), project)
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+        t.diagnostic(lane.target + ':\n' + tail(ran.out, 8))
+        const skip = suiteVerdict(lane.target, 'suite', ran)
+        if (null != skip) return t.skip(skip)
+      }
+      finally {
+        removeTree(project)
+      }
+    })
   }
 })

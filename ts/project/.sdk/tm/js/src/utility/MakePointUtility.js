@@ -5,7 +5,6 @@ const { opAction, opKeys } = require('./OpKeyUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Point>} Point */
-/** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
 
 
 // The entity's OWN route among an op's points, as opposed to a
@@ -94,22 +93,66 @@ function unfilled(ctx, point) {
 }
 
 
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param() would find it, any other key
+// in the call's argument or the entity's selector.
+/**
+ * @param {Context} ctx
+ * @param {any} reqselector
+ * @param {any} selector
+ * @param {Point} point
+ * @param {string} key
+ * @returns {boolean}
+ */
+function present(ctx, reqselector, selector, point, key) {
+  const params = (point.args && point.args.params) || []
+  if (params.some((/** @type {any} */ pd) => key === (pd && pd.name))) {
+    return null != paramValue(ctx, point, key)
+  }
+  const getprop = ctx.utility.struct.getprop
+  return undefined !== getprop(reqselector, key) || undefined !== getprop(selector, key)
+}
+
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+/**
+ * @param {Context} ctx
+ * @param {any} reqselector
+ * @param {Point} point
+ * @returns {number}
+ */
+function named(ctx, reqselector, point) {
+  const getprop = ctx.utility.struct.getprop
+  let count = 0
+  for (const pd of ((point.args && point.args.params) || [])) {
+    const name = pd && pd.name
+    if ('string' !== typeof name) continue
+    const akey = getprop(point.alias, name)
+    if (null != getprop(reqselector, name) ||
+      (null != akey && null != getprop(reqselector, akey))) {
+      count++
+    }
+  }
+  return count
+}
+
+
 // The fields the points' select.exist lists that neither the call nor the
 // entity holds, each named once.
 /**
- * @param {StructUtility['getprop']} getprop
+ * @param {Context} ctx
  * @param {any} reqselector
  * @param {any} selector
  * @param {Point[]} points
  * @returns {string[]}
  */
-function absent(getprop, reqselector, selector, points) {
+function absent(ctx, reqselector, selector, points) {
   /** @type {string[]} */
   const missing = []
   for (const cand of points) {
     for (const key of ((cand.select && cand.select.exist) || [])) {
-      if (undefined === getprop(reqselector, key) && undefined === getprop(selector, key) &&
-        !missing.includes(key)) {
+      if (!present(ctx, reqselector, selector, cand, key) && !missing.includes(key)) {
         missing.push(key)
       }
     }
@@ -169,8 +212,10 @@ function selectPoint(ctx) {
     ctx.point = op.points[0]
   }
   else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     let point
-    let matched = false
+    let best = -1
     for (let i = 0; i < op.points.length; i++) {
       const cand = op.points[i]
       const select = cand.select
@@ -178,12 +223,7 @@ function selectPoint(ctx) {
 
       if (selector && select.exist) {
         for (let j = 0; j < select.exist.length; j++) {
-          const existkey = select.exist[j]
-
-          if (
-            undefined === getprop(reqselector, existkey)
-            && undefined === getprop(selector, existkey)
-          ) {
+          if (!present(ctx, reqselector, selector, cand, select.exist[j])) {
             found = false
             break
           }
@@ -196,11 +236,14 @@ function selectPoint(ctx) {
       }
 
       if (found) {
-        point = cand
-        matched = true
-        break
+        const score = named(ctx, reqselector, cand)
+        if (best < score) {
+          point = cand
+          best = score
+        }
       }
     }
+    const matched = -1 < best
 
     // select.exist can list more than the params needed to pick a point (for
     // /boards/{id} it is Trello's 17 optional query-includes), so a plain
@@ -224,7 +267,7 @@ function selectPoint(ctx) {
         }
         return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
           reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
-          absent(getprop, reqselector, selector, acting).join(', ') + ').')
+          absent(ctx, reqselector, selector, acting).join(', ') + ').')
       }
 
       // A call without an action falls back to a point without one, as

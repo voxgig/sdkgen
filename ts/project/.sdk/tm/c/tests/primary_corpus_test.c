@@ -25,7 +25,7 @@
  *
  * NOT YET DRIVEN (the corpus carries them; no subject here yet): check,
  * clean, featureAdd, featureHook, featureInit, fetcher, makeFetchDef,
- * makePoint, makeResult.
+ * makeResult.
  */
 
 #include "feature_harness.h" /* test_sdk + Fetcher helpers + ctest.h */
@@ -335,6 +335,27 @@ static voxgig_value* s_make_url(Context* c, voxgig_value* a, char** e) {
   ERRSET(e, pe);
   return u ? v_str(u) : v_undef();
 }
+/* The context takes no entity from a map, so the op is resolved here as
+ * context.c resolves it; a refusal is read as its code. */
+static voxgig_value* s_make_point(Context* c, voxgig_value* a, char** e) {
+  (void)e;
+  voxgig_value* m = arg_at(a, 0);
+  voxgig_value* en = mget(mget(m, "entity"), "name");
+  voxgig_value* on = mget(m, "opname");
+  const char* entname = en && v_is_str(en) ? voxgig_as_string(en) : "";
+  const char* opname = on && v_is_str(on) ? voxgig_as_string(on) : "";
+  const char* keys[6] = {"entity", entname, "op", opname, "points", NULL};
+  voxgig_value* points = getpath_c(c->config, keys);
+  const char* input = (0 == strcmp(opname, "update") || 0 == strcmp(opname, "create") ||
+                       0 == strcmp(opname, "patch")) ? "data" : "match";
+  c->op = operation_new(cmap(4, "entity", v_str(entname), "name", v_str(opname),
+                             "input", v_str(input),
+                             "points", voxgig_is_list(points) ? points : v_list()));
+  PNError* pe = NULL;
+  voxgig_value* point = make_point_util(c, &pe);
+  if (pe) return cmap(1, "code", v_str(pe->code));
+  return point ? point : v_undef();
+}
 static voxgig_value* s_make_request(Context* c, voxgig_value* a, char** e) {
   (void)a;
   PNError* pe = NULL;
@@ -619,6 +640,7 @@ int main(int argc, char** argv) {
 
   runset("done", s_done, NULL);
   runset("makeUrl", s_make_url, NULL);
+  runset("makePoint", s_make_point, NULL);
   runset("makeRequest", s_make_request, NULL);
   runset("makeResponse", s_make_response, NULL);
   runset("makeSpec", s_make_spec, NULL);

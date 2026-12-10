@@ -234,11 +234,14 @@ function fileFlowTest(entity: any, flow: any): string {
   const content = (file: any) => `File_content.file_content ${str(file.content)} ${Number(file.size)} ${Number(file.seed)}`
   const ids = new Set<string>()
   const lines: string[] = []
+  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
+  const lone = entity.name + '01'
 
   for (const step of steps) {
     const files: any[] = step.f || []
     const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
     for (const [k, v] of pairs) if ('id' === k && !created) ids.add(String(v))
+    if (!created && 0 === pairs.length) ids.add(lone)
     const match = '[' + pairs.map(([k, v]) => '(' + str(k) + ', ' +
       ('id' === k && created ? 'getp record ' + str(idField) : 'Str ' + str(v)) + ')').join('; ') + ']'
     const sel = (file: any) => '' === (file.action ?? '') ? '' : '; ("$action", Str ' + str(file.action) + ')'
@@ -306,9 +309,10 @@ let () =
         ent.e_data_set data;
         ent.e_match_set (jo pairs);
         ent in
-      (* A read of content the flow did not write reads what the mock is seeded with. *)
+      (* A read of content the flow did not write reads what the mock is seeded
+         with, under the record it names, or with none the entity's one record. *)
       let seed pairs slot =
-        match List.assoc_opt "id" pairs with
+        match (if [] = pairs then Some (Str ${str(lone)}) else List.assoc_opt "id" pairs) with
         | Some (Str id) ->
           Sdk_features.test_seed_slots client
             (jo [(${str(entity.name)}, jo [(id, jo [((if slot = "" then "$body" else slot),
