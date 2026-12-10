@@ -57,17 +57,22 @@ let extract_ocaml_blocks (md : string) : string list * bool =
   (List.rev !blocks, !in_block)
 
 (* Balanced (), [], {} outside of string literals, with each closer matching
- * the most-recent opener (so "([)]" is rejected, not just counted). Naive
- * quote toggle: the generated snippets never embed an escaped quote inside a
- * string. *)
+ * the most-recent opener (so "([)]" is rejected, not just counted). A
+ * backslash inside a string takes the next character with it. *)
 let is_balanced (block : string) : bool =
   let in_str = ref false in
+  let escaped = ref false in
   let stack = ref [] in
   let ok = ref true in
   String.iter (fun c ->
       if !ok then
-        if c = '"' then in_str := not !in_str
-        else if not !in_str then
+        if !in_str then begin
+          if !escaped then escaped := false
+          else if c = '\\\\' then escaped := true
+          else if c = '"' then in_str := false
+        end
+        else if c = '"' then in_str := true
+        else
           match c with
           | '(' -> stack := ')' :: !stack
           | '[' -> stack := ']' :: !stack
