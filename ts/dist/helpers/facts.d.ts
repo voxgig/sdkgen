@@ -10,4 +10,5 @@ type UnsignedDigest = {
 };
 declare function unsignedDigests(model: any): UnsignedDigest[];
 declare function warnUnsignedDigests(model: any, log: any): UnsignedDigest[];
-export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames, warnUnsignedDigests, };
+declare function warnServerSets(model: any, log: any): string[];
+export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames, warnServerSets, warnUnsignedDigests, };
