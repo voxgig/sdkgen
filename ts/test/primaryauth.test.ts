@@ -36,7 +36,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   go: {
     file: 'go/test/primary_utility_test.go',
-    reads: /sdk\.MakeConfig\(\)\["options"\]\.\(map\[string\]any\); nil == options\["auth"\] \{\s*t\.Skip\(/,
+    reads: /if nil == atHome\(core\.ToMapAny\(sdk\.MakeConfig\(\)\["options"\]\)\)\["auth"\] \{\s*t\.Skip\(/,
     runs: /runsection\(t, "prepareAuth"/,
   },
   py: {
