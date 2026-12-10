@@ -256,9 +256,10 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       RuntimeException err = Transfer.bodyFailure(this.ctx, failure instanceof Throwable
           ? (Throwable) failure : null, this.offset, this.total);
       release(this.res);
+      // A partial is kept only while it holds exactly the bytes its token binds.
       boolean keep = Boolean.TRUE.equals(this.transfer.get("keepPartial")) && 0 < this.offset
-          && strong(this.etag) && this.total != null && this.offset < this.total
-          && !"binary_digest_mismatch".equals(code(err));
+          && this.offset == this.out.size() && strong(this.etag) && this.total != null
+          && this.offset < this.total && !"binary_digest_mismatch".equals(code(err));
       if (keep) {
         this.out.keep();
         Map<String, Object> token = new LinkedHashMap<>();
@@ -533,7 +534,17 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
             answer(next);
             this.partDigest = null;
             this.partHash = null;
-            whole(next, ex);
+            try {
+              whole(next, ex);
+            }
+            catch (RuntimeException err) {
+              // Raised as it is, past fail(): the answer in hand and the partial
+              // are still let go.
+              release(this.res);
+              this.out.abort();
+              this.env.dropToken().accept(this.out.part());
+              throw err;
+            }
             this.expect = ex;
             this.hash = hasher(this.digest);
             this.transfer.put("total", this.total);

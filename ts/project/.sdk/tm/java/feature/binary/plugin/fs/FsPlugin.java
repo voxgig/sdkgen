@@ -39,6 +39,22 @@ public final class FsPlugin implements BinaryFeature.Files {
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
+  // The platform's write and truncate a sink calls, replaced only by this
+  // SDK's own tests.
+  private static Pwrite pwrite = FileChannel::write;
+
+  private static Ftruncate ftruncate = FileChannel::truncate;
+
+  @FunctionalInterface
+  private interface Pwrite {
+    int write(FileChannel channel, ByteBuffer data, long position) throws IOException;
+  }
+
+  @FunctionalInterface
+  private interface Ftruncate {
+    void truncate(FileChannel channel, long size) throws IOException;
+  }
+
   private FsPlugin() {}
 
   @Override
@@ -541,13 +557,26 @@ public final class FsPlugin implements BinaryFeature.Files {
       }
 
       public void write(byte[] buf, int off, int len) {
+        long start = this.position;
         try {
           ByteBuffer data = ByteBuffer.wrap(buf, off, len);
           while (data.hasRemaining()) {
-            this.position += channel.write(data, this.position);
+            this.position += pwrite.write(channel, data, this.position);
           }
         }
         catch (IOException err) {
+          // A chunk is kept whole or not at all. A partial that cannot be cut back
+          // keeps the position and hash of what it holds: where the platform gives
+          // no file key, those are what abort() knows it by.
+          if (start < this.position) {
+            try {
+              ftruncate.truncate(channel, start);
+              this.position = start;
+            }
+            catch (IOException again) {
+              this.hash.update(buf, off, (int) (this.position - start));
+            }
+          }
           throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
         }
         this.hash.update(buf, off, len);
@@ -555,7 +584,7 @@ public final class FsPlugin implements BinaryFeature.Files {
 
       public void truncate() {
         try {
-          channel.truncate(0);
+          ftruncate.truncate(channel, 0);
         }
         catch (IOException err) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
