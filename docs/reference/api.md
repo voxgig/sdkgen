@@ -637,12 +637,13 @@ The typed-model subsystem (full picture:
 
 ---
 
-## Options in a ts or js template
+## Options in a ts, js or go template
 
-The `ts` and `js` targets read their options through the table, so a
-template or component written for either target, a package's included,
+The `ts`, `js` and `go` targets read their options through the table, so a
+template or component written for any of them, a package's included,
 reads an option the same way. It then reads the option wherever a project
-sets it.
+sets it. A `go` template takes each name below from the generated `core`
+package, in Go's casing: `core.OPTION`, `core.Option(ctx, entry)` and so on.
 
 ### `OPTION`
 
@@ -685,6 +686,13 @@ of the client's scheme is sent in place of the client's credential.
 
 ```ts
 await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })
+```
+
+In `go` the control is the operation's last argument:
+
+```go
+planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
+	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
 
 ## Test kit
