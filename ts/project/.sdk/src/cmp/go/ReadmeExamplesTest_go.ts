@@ -1,4 +1,4 @@
-import { cmp, Content, File, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
+import { cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -6,6 +6,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed, goLiteral } from './fileexample_go'
+import { goObject } from './utility_go'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -43,7 +44,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   })
   // The examples of an SDK with the binary feature turn it on.
   const goOpts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    goLiteral({ feature: { binary: { active: true } } }) : 'map[string]any(nil)'
+    goObject(optionPairs(model, [['feature.binary.active', 'true']])) : 'map[string]any(nil)'
+  const auth = optionPath(model, 'auth')
+  const credhint = 'Pass the credential it names' + (null == auth ? '.' : ', or \\"' + auth +
+    '\\": nil for a client that calls only operations needing none.')
   const sessions = active.filter((e: any) => null != entitySession(e))
     .map((e: any) => e.Name).sort()
   const sessionCall = 0 === sessions.length ? '' :
@@ -245,7 +249,7 @@ func (w *readmeBuilds) read(out string, run readmeRun) {
 			}
 			fix := "Change the options as the error says."
 			if strings.HasPrefix(said, "auth_required: ") {
-				fix = "Pass the credential it names, or \\"auth\\": nil for a client that calls only operations needing none."
+				fix = "${credhint}"
 			}
 			w.refused = append(w.refused, run.label+" go block #"+strconv.Itoa(run.index)+
 				" builds a client the SDK refuses outside test mode, as a reader running it would see:\\n    "+

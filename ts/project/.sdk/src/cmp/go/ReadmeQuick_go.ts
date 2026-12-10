@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, entityIdField, entityOps, goModule, listMatchArg, matchExampleItems, litString, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, goModule, listMatchArg, matchExampleItems, litString, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue, goVarName, quickClient } from './utility_go'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -20,22 +20,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // - the SDK refuses rather than request a URL with a literal
-  // {account_id} in it - so a quickstart that omits them is a quickstart
-  // that fails on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const goServerField = 0 === svars.length ? '' :
-    `\n        "server": map[string]any{` +
-    svars.map((v: any) => `\n            "${v.name}": "<${v.name}>",`).join('') +
-    `\n        },`
-
-  const ctor = showKey
-    ? `sdk.New${model.const.Name}SDK(map[string]any{\n        "apikey": os.Getenv("${envName(model)}_APIKEY"),${showSecret ? `\n        "secret": os.Getenv("${envName(model)}_SECRET"),` : ''}${goServerField}\n    })`
-    : ('' === goServerField
-      ? `sdk.New()`
-      : `sdk.New${model.const.Name}SDK(map[string]any{${goServerField}\n    })`)
+  const ctor = quickClient(model, showKey, showSecret, '    ')
 
   const body: string[] = []
   let usesFmt = false
@@ -162,7 +147,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const imports: string[] = []
   if (usesFmt) imports.push(`    "fmt"`)
-  if (showKey) imports.push(`    "os"`)
+  if (ctor.includes('os.Getenv(')) imports.push(`    "os"`)
   imports.push(`    sdk "${gomodule}"`)
 
   let program = `package main
