@@ -329,13 +329,14 @@ def _timeout_kind(err: Any) -> str | None:
 
 
 # A body read under the limits: each chunk is a byte moved, and once a limit
-# has expired no read is taken again.
+# has expired no read is taken again. Its end closes it, and it is closed once.
 class _TickingBody:
     def __init__(self, inner: Any, timer: _Timer,
                  release: Callable[[], None] | None = None) -> None:
         self._inner = inner
         self._timer = timer
         self._release = release
+        self._shut = False
 
     def read(self, size: int = -1) -> Any:
         if self._timer.expired is not None:
@@ -376,6 +377,9 @@ class _TickingBody:
         if self._release is not None:
             self._release()
             self._release = None
+        if self._shut:
+            return
+        self._shut = True
         close = getattr(self._inner, "close", None)
         if callable(close):
             close()

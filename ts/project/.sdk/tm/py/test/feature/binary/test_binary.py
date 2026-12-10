@@ -2031,6 +2031,14 @@ def _resume_hardening_cases():
         assert full == content(ended), "the short file is not the whole"
         expect([1] == short_seen and 1 == s1.released and 1 == s2.released,
                "short: at ask %s, released %d, %d" % (short_seen, s1.released, s2.released))
+
+        # A whole body given as the transport gives one is read under the
+        # limits, by a reader that closes it at its end.
+        w = _Let(full)
+        timed = os.path.join(_tmpdir(), "r.bin")
+        _handle(_via(scripted(lambda _u, _d, _n: dict(whole(None), body=w))), read)[1].save(timed)
+        assert full == content(timed), "the timed file is not the whole"
+        expect(1 == w.released, "timed: released %d" % w.released)
         assert not problems, "; ".join(problems)
 
     return out
