@@ -24,6 +24,8 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.clean import clean_util, clean_add_util, make_clean_config
 from projectname_sdk.schema import OPTSPEC
 
+from test.runner import at_home, at_path
+
 
 # True when this SDK was generated with the named feature.
 def has_feature(name):
@@ -34,7 +36,7 @@ def has_feature(name):
 # A clean registry of the client's own, as make_options builds it, with the
 # given secret values registered and, where given, its own sensitive key names.
 def clean_config(*secrets, keys=None):
-    cleanopts = dict(OPTSPEC.get("clean") or {})
+    cleanopts = dict(at_home(OPTSPEC).get("clean") or {})
     if keys is not None:
         cleanopts["keys"] = keys
     cleancfg = make_clean_config(cleanopts)
@@ -209,11 +211,11 @@ class Harness:
         self.headers = headers or {}
         self.server = server if server is not None else default_server()
         self.utility = _Utility(self.server)
-        self.client = _Client(mode, {
+        self.client = _Client(mode, at_path({
             "base": base,
             "headers": dict(self.headers),
             "feature": {},
-        })
+        }))
 
         self.rootctx = _Ctx(self.client, self.utility,
                             op=_Op("root", "_"), entity=None)

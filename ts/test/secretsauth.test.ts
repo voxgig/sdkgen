@@ -66,7 +66,7 @@ const SUITES: Record<string, Suite> = {
   },
   py: {
     file: 'py/test/feature/secrets/test_secrets.py',
-    gate: /^NOAUTH = "auth" not in shared_config\(\)\.get\("options", \{\}\)\nplacing = pytest\.mark\.skipif\(\s*NOAUTH, reason=/m,
+    gate: /^NOAUTH = "auth" not in at_home\(shared_config\(\)\.get\("options"\) or \{\}\)\nplacing = pytest\.mark\.skipif\(\s*NOAUTH, reason=/m,
     whole: (src) => {
       const classes = count(src, /^class Test\w+\(unittest\.TestCase\):$/gm)
       const placed = count(src, /^@keying\n@placing\nclass Test\w+\(unittest\.TestCase\):$/gm)

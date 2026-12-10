@@ -5,6 +5,7 @@ import os
 import json
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.schema import OPTION
 
 _ENV_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SDKREL", ".env.local")
 
@@ -318,15 +319,130 @@ def file_content(content, size, seed):
     return bytes(out)
 
 
+# Each option the model sets elsewhere than the generator: from where, to where.
+_MOVED = [entry for entry in OPTION.values() if entry.get("home") is not None]
+_TO_PATH = sorted([(entry["home"], entry["path"]) for entry in _MOVED],
+                  key=lambda move: -len(move[0].split(".")))
+_TO_HOME = sorted([(entry["path"], entry["home"]) for entry in _MOVED],
+                  key=lambda move: -len(move[0].split(".")))
+
+
+def at_path(opts):
+    """Options a test writes at the generator's paths, at this SDK's model paths."""
+    return _moved(opts, _TO_PATH)
+
+
+def at_home(opts):
+    """Options this SDK hands back, where the generator sets them."""
+    return _moved(opts, _TO_HOME)
+
+
+def path_of(home):
+    """Where this SDK's model sets what the generator sets at a path."""
+    return _renamed(home, _TO_PATH)
+
+
+def home_of(path):
+    return _renamed(path, _TO_HOME)
+
+
+def _renamed(path, moves):
+    found = sorted([move for move in moves if path == move[0] or path.startswith(move[0] + ".")],
+                   key=lambda move: -len(move[0]))
+    return path if not found else found[0][1] + path[len(found[0][0]):]
+
+
+def _moved(opts, moves):
+    """Deepest first, each value leaves the maps it emptied and merges into a
+    map already at its new path. A feature list is moved as the map it names."""
+    if not moves or not isinstance(opts, dict):
+        return opts
+    out = _copy(opts)
+    flist = out.get("feature") if isinstance(out.get("feature"), list) else None
+
+    def named(item):
+        return isinstance(item, dict) and isinstance(item.get("name"), str)
+
+    if flist is not None:
+        out["feature"] = {item["name"]: _copy({k: v for k, v in item.items() if "name" != k})
+                          for item in flist if named(item)}
+    for frm, to in moves:
+        found, val = _take(out, frm.split("."))
+        if found:
+            _put(out, to.split("."), val)
+    if flist is not None:
+        fmap = out.get("feature") if isinstance(out.get("feature"), dict) else {}
+        out["feature"] = [
+            {"name": item["name"], **(fmap.get(item["name"]) or {})} if named(item) else item
+            for item in flist
+        ] + [{"name": name, **fmap[name]} for name in fmap
+             if not any(named(item) and name == item["name"] for item in flist)]
+    return out
+
+
+def _copy(val):
+    return {k: _copy(v) for k, v in val.items()} if isinstance(val, dict) else val
+
+
+# Whether the value was there, even as None, and the value.
+def _take(node, keys):
+    chain = [node]
+    for key in keys[:-1]:
+        node = node.get(key)
+        if not isinstance(node, dict):
+            return False, None
+        chain.append(node)
+    if keys[-1] not in node:
+        return False, None
+    val = node.pop(keys[-1])
+    i = len(chain) - 1
+    while 0 < i and 0 == len(chain[i]):
+        del chain[i - 1][keys[i - 1]]
+        i -= 1
+    return True, val
+
+
+def _put(node, keys, val):
+    for key in keys[:-1]:
+        if not isinstance(node.get(key), dict):
+            node[key] = {}
+        node = node[key]
+    last = keys[-1]
+    node[last] = {**val, **node[last]} \
+        if isinstance(node.get(last), dict) and isinstance(val, dict) else val
+
+
+def extended_client(opts):
+    """A client with features of a test's own, given as `extend`. Where this
+    SDK retires that option, each active one joins the client after
+    construction, at the end of its features, as the constructor would have
+    added it."""
+    from projectname_sdk import ProjectNameSDK
+
+    placed = at_path(opts)
+    extend = placed.get("extend") if isinstance(placed, dict) else None
+    if (OPTION.get("extend") or {}).get("retired") is None or not isinstance(extend, list):
+        return ProjectNameSDK(placed)
+    client = ProjectNameSDK({k: v for k, v in placed.items() if "extend" != k})
+    for f in extend:
+        active = f.get("active") if isinstance(f, dict) else getattr(f, "active", None)
+        if active is True:
+            client._utility.feature_add(client._rootctx, f)
+    return client
+
+
 def signs(opts=None):
     """Whether a client of these options would sign: its scheme is one the
     hmac feature signs with."""
     from projectname_sdk import ProjectNameSDK
+    from projectname_sdk.config import shared_config
 
     opts = {} if opts is None else opts
     scope = {k: opts[k] for k in ("auth", "server", "base") if k in opts}
-    options = ProjectNameSDK.test(None, scope).options_map()
-    return "hmac" == ((options.get("__derived__") or {}).get("scheme") or {}).get("kind")
+    held = at_home(ProjectNameSDK.test(None, at_path(scope)).options_map())
+    name = (held.get("auth") or {}).get("scheme")
+    return "hmac" == next((s.get("kind") for s in shared_config().get("schemes") or []
+                           if name == s.get("name")), None)
 
 
 def keyed(opts=None):
@@ -344,7 +460,7 @@ def keyed(opts=None):
         return (auth if isinstance(auth, dict) else {}).get("in") or "header"
 
     config = shared_config()
-    primary = where((config.get("options") or {}).get("auth"))
+    primary = where(at_home(config.get("options") or {}).get("auth"))
     for scheme in config.get("schemes") or []:
         if "hmac" != scheme.get("kind") and primary == where(scheme.get("auth")):
             auth = dict(opts.get("auth") or {})

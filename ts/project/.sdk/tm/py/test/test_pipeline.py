@@ -24,6 +24,9 @@ from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.option import DERIVED, option
+
+from test.runner import at_home, at_path
 
 
 def _client():
@@ -35,6 +38,14 @@ def _ctx(client, opname="load", ctrl=None):
     if ctrl is not None:
         ctxmap["ctrl"] = ctrl
     return client._utility.make_context(ctxmap, client.get_root_ctx())
+
+
+def _own(ctx, options):
+    """A context with options of its own, read as make_options would read
+    them: at this SDK's paths, and without the client's table."""
+    ctx.options = at_path(options)
+    ctx.optable = None
+    return ctx
 
 
 def _full_spec():
@@ -68,8 +79,7 @@ class TestMakePointAndMakeSpec:
 
     def test_make_point_rejects_a_disallowed_operation(self):
         client = _client()
-        ctx = _ctx(client, opname="nope")
-        ctx.options = {"allow": {"op": "load"}}
+        ctx = _own(_ctx(client, opname="nope"), {"allow": {"op": "load"}})
         _, err = client._utility.make_point(ctx)
         assert err is not None
         assert err.code == "point_op_allow"
@@ -126,7 +136,7 @@ class TestMakePointAndMakeSpec:
             ctx.op = ProjectNameOperation({"name": "load", "entity": "episode",
                                            "input": "match",
                                            "points": [plain, audio]})
-            ctx.options = {"allow": {"op": allow}}
+            _own(ctx, {"allow": {"op": allow}})
             ctx.reqmatch = reqmatch
             ctx.match = {}
             out, err = client._utility.make_point(ctx)
@@ -156,7 +166,7 @@ class TestMakePointAndMakeSpec:
             ctx = _ctx(client, opname="create")
             ctx.op = ProjectNameOperation({"name": "create", "entity": "pet",
                                            "input": "data", "points": [byid, plain]})
-            ctx.options = {**ctx.options, "params": params or {}}
+            _own(ctx, {**at_home(ctx.options), "params": params or {}})
             ctx.match = match or {}
             ctx.reqmatch = {}
             ctx.reqdata = reqdata or {}
@@ -611,11 +621,14 @@ class TestPrepareAuth:
         def options_map(self):
             return self._options
 
-    # Fake client so the exact options.auth / apikey shape is controlled.
+    # Fake client so the exact options.auth / apikey shape is controlled. A
+    # context with no table and no options of its own reads its client's.
     def _auth_ctx(self, client, options, spec):
         utility = client._utility
         ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())
-        ctx.client = self._AuthClient(options)
+        ctx.client = self._AuthClient(at_path(options))
+        ctx.options = None
+        ctx.optable = None
         ctx.spec = spec
         return ctx
 
@@ -761,7 +774,7 @@ class TestResultHelpers:
 class TestFeatureOrder:
     # options["feature"] accepts an ordered LIST (developer
     # add-order) or a map (defaults test-first); make_options records the
-    # resolved order in __derived__.featureorder.
+    # resolved order in the option table.
 
     # The config declares each feature named here: make_options refuses any other.
     def _resolve(self, feature):
@@ -773,8 +786,8 @@ class TestFeatureOrder:
             "config": {"options": {},
                        "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
-        opts = client._utility.make_options(ctx)
-        return ",".join(opts["__derived__"]["featureorder"])
+        client._utility.make_options(ctx)
+        return ",".join(option(ctx, DERIVED["featureorder"]))
 
     def test_map_form_is_test_first(self):
         assert self._resolve(
