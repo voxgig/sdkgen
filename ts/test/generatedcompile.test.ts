@@ -6838,12 +6838,12 @@ const OPTION_LANE: Record<string, number | string[]> = {
 }
 
 // D37: every option a caller sets that a project can move, moved, each with
-// its earlier path as `was`, one required and one retired. The feature map,
-// the utility map, `extend`, `entity` and `test` hold what the SDK builds
-// itself, and stay. A read the accessor missed fails the corpus there.
+// its earlier path as `was`, and one retired. The feature map, the utility
+// map, `extend`, `entity` and `test` hold what the SDK builds itself, and
+// stay. A read the accessor missed fails the corpus there.
 const MOVED_OPTIONS = `
 main: kit: option: {
-  apikey: { path: 'credential.key', was: ['apikey'], required: true }
+  apikey: { path: 'credential.key', was: ['apikey'] }
   password: { path: 'credential.secret', was: ['secret'] }
   headers: { path: 'request.headers', was: ['headers'] }
   params: { path: 'request.params', was: ['params'] }
@@ -6876,6 +6876,11 @@ main: kit: option: {
   'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
 }
 `
+
+// The moved corpus lane's one required option. A credential a declared scheme
+// takes is the auth switch's to require, so it is not one; the hmac case's live
+// client sets this option, and the whole suite's live clients do not.
+const MOVED_REQUIRED = `main: kit: option: 'auth.scheme': required: true\n`
 
 // The moved-options lane runs every option case.
 const OPTION_MOVED: Record<string, number | string[]> = { rename: 2, was: 2, required: 2 }
@@ -6910,7 +6915,8 @@ describe('the corpus runs from an SDK whose options moved', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, corpusModel(lane.target) + MOVED_OPTIONS, CORPUS_FEATURES)
+          lane.target, sdkroot, corpusModel(lane.target) + MOVED_OPTIONS + MOVED_REQUIRED,
+          CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files, OPTION_MOVED)
