@@ -19,7 +19,7 @@ src/cmp/c/Main_c.ts 103ac39ef3a9
 src/cmp/c/Package_c.ts e1fcd4b774ba
 src/cmp/c/PrepareAuth_c.ts 327fea17f9a3
 src/cmp/c/ReadmeEntity_c.ts b449dcfa0720
-src/cmp/c/ReadmeExamplesTest_c.ts 3dc42af9ca21
+src/cmp/c/ReadmeExamplesTest_c.ts 797a6aeaab5c
 src/cmp/c/ReadmeExplanation_c.ts 0f057bfd314d
 src/cmp/c/ReadmeHowto_c.ts 2d9934ca2dc6
 src/cmp/c/ReadmeInstall_c.ts 6a883fc7dd3d
@@ -299,7 +299,7 @@ src/cmp/cpp/Main_cpp.ts 961d39702327
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
 src/cmp/cpp/PrepareAuth_cpp.ts 6ad15ef75fc4
 src/cmp/cpp/ReadmeEntity_cpp.ts 1339ed367ea4
-src/cmp/cpp/ReadmeExamplesTest_cpp.ts 6a1e68aaa0e0
+src/cmp/cpp/ReadmeExamplesTest_cpp.ts 7ca0988fd746
 src/cmp/cpp/ReadmeExplanation_cpp.ts e3180957f5fd
 src/cmp/cpp/ReadmeHowto_cpp.ts f506f9277df9
 src/cmp/cpp/ReadmeInstall_cpp.ts b38e0b6a85c3
@@ -1373,7 +1373,7 @@ src/cmp/ocaml/Main_ocaml.ts a23ec22b44fc
 src/cmp/ocaml/Package_ocaml.ts e81aafa466ed
 src/cmp/ocaml/PrepareAuth_ocaml.ts 5e05ee313b2b
 src/cmp/ocaml/ReadmeEntity_ocaml.ts 546b6edb6bd4
-src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts dcdd847125a0
+src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts 3a936a93b90a
 src/cmp/ocaml/ReadmeExplanation_ocaml.ts 576a600366a7
 src/cmp/ocaml/ReadmeHowto_ocaml.ts 9b9ea8c61858
 src/cmp/ocaml/ReadmeInstall_ocaml.ts 201a7204312f
@@ -1980,7 +1980,7 @@ src/cmp/rust/Main_rust.ts 5048f30cb006
 src/cmp/rust/Package_rust.ts 06e8d00089d7
 src/cmp/rust/PrepareAuth_rust.ts 50c33d733bd5
 src/cmp/rust/ReadmeEntity_rust.ts e0efa68a364e
-src/cmp/rust/ReadmeExamplesTest_rust.ts 30491c3da12d
+src/cmp/rust/ReadmeExamplesTest_rust.ts e9a1374fd7cf
 src/cmp/rust/ReadmeExplanation_rust.ts ae117bc8a6b6
 src/cmp/rust/ReadmeHowto_rust.ts 28705cf5c1fb
 src/cmp/rust/ReadmeInstall_rust.ts 562fe858e901
