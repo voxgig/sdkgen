@@ -3,6 +3,7 @@ import type { Context } from '../../types'
 import { BinarySourceBase, isBlob, isBytes, toBytes } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerValue } from '../../utility/MediaUtility'
 import { numericOption, transferHosts } from '../../utility/TransferUtility'
+import { OPTION, option } from '../../utility/OptionUtility'
 
 
 const PLUGIN: Map<string, string> = new Map([['tus', 'session-tus'], ['ietf', 'session-rufh']])
@@ -249,7 +250,7 @@ function asSource(entity: any, source: any): any {
 
 function apiOrigin(ctx: any): string | undefined {
   try {
-    return new URL(ctx.options?.base).origin
+    return new URL(option(ctx, OPTION.base)).origin
   }
   catch (_e) {
     return undefined

@@ -19,6 +19,7 @@ import { exampleParts, entityName } from '../helpers/exampleCall'
 import type { ExampleInput } from '../helpers/exampleCall'
 import { originName } from '../helpers/packageMeta'
 import { hasDirect } from './ReadmeAgentSetup'
+import { optionPath } from '../helpers/optionkey'
 
 
 function cap(s: string): string {
@@ -39,7 +40,7 @@ type StateExample = ExampleInput & {
 
 
 type LangExplain = {
-  featureKind: string
+  featureKind: string | ((model: any) => string)
   // Stateful-entity explanation and example, driven by the entity's PRIMARY
   // op, never a hardcoded `load` a create-only entity lacks. A language
   // without one has no entity object to keep state in, and writes nothing.
@@ -64,14 +65,19 @@ shows exactly what \`direct\` would send.
 
 
 const TS_EXPLAIN = (fence: string): LangExplain => ({
-  featureKind: `Features are the extension mechanism. A feature is an object with a
+  featureKind: (model: any) => {
+    const extend = optionPath(model, 'extend')
+    const fmap = optionPath(model, 'feature')
+    return `Features are the extension mechanism. A feature is an object with a
 \`name\`, an \`init\` method, and a method named after each pipeline stage
-it hooks; each method receives the context. A feature passed in \`extend\`
+it hooks; each method receives the context. A feature${null == extend ? '' :
+  ` passed in \`${extend}\``}
 is installed, and its hooks fire, only while it is active:
-\`feature.<name>.active\` decides, and where the options do not set it, the
+${null == fmap ? 'its options decide' : `\`${fmap}.<name>.active\` decides`}, and where the options do not set it, the
 feature's own \`active\` flag does.
 
-`,
+`
+  },
   entityState: ({ eName, eLower, op, arg, matchIdF, idLit }) => `Entity instances are stateful. After a successful \`${op}\`, the entity
 stores the returned data and match criteria internally. Subsequent
 calls on the same instance can rely on this state.
@@ -550,7 +556,7 @@ in this language.
 
 `)
 
-  Content(lang.featureKind)
+  Content('string' === typeof lang.featureKind ? lang.featureKind : lang.featureKind(model))
 
   // This section describes a TARGET's features.
   const features = featureDocs(model, target)

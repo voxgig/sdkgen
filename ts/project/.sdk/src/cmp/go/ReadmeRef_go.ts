@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -66,9 +66,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map[string]any', list: '[]any' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model).length ? '' :
+      ', listed under [Client options](#client-options)'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
     const refusal = 0 === required.length ? '' : `
@@ -87,8 +86,7 @@ ${refusal}
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`map[string]any\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`map[string]any\` | SDK configuration options${listed}. |
 `)
 
     ReadmeRefServers({ target })

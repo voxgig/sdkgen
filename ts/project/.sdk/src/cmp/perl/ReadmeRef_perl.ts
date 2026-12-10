@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -92,9 +92,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'hashref', list: 'arrayref' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `$options->{' + o.name + '}` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`perl
 use lib 'lib';
@@ -109,8 +108,7 @@ Create a new SDK client instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`$options\` | \`hashref\` | SDK configuration options. |
-${optionRows}
+| \`$options\` | \`hashref\` | SDK configuration options${listed}. |
 `)
 
     ReadmeRefServers({ target })

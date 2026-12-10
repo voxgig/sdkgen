@@ -26,6 +26,7 @@ const { join } = require('node:path')
 const { isDeepStrictEqual } = require('node:util')
 
 const { SDK, TEST_JSON_FILE } = require('../utility/index')
+const { OPTION } = require('../../src/Schema')
 
 
 // Features with a corpus section — read from the corpus itself, so a
@@ -34,13 +35,15 @@ const { SDK, TEST_JSON_FILE } = require('../utility/index')
 // node test runner collects the per-feature tests at describe time,
 // before any `before` hook fires. An SDK generated without a listed
 // feature still skips, not fails.
-const FEATURES = Object.keys((() => {
+const SECTIONS = (() => {
   try {
-    return JSON.parse(readFileSync(
-      join(__dirname, '..', TEST_JSON_FILE), 'utf8')).feature || {}
+    return JSON.parse(readFileSync(join(__dirname, '..', TEST_JSON_FILE), 'utf8'))
   }
   catch (e) { return {} }
-})()).sort()
+})()
+
+const FEATURES = Object.keys(SECTIONS.feature || {}).sort()
+const OPTION_SECTIONS = Object.keys(SECTIONS.option || {}).sort()
 
 
 // One operation this SDK can actually perform is described by
@@ -114,13 +117,95 @@ function makeClient(kase, sent = [], at = [], got = []) {
   // transport, so the scripted fetcher below still stands — the FEATURE
   // is transport: 'base' and would shadow it, which is why this cannot
   // just turn the feature on. A case's `options` are client options beside
-  // its features: a credential, a seam, even `test` itself.
-  return new SDK({
-    test: { active: true },
-    ...(kase.options || {}),
-    feature: kase.feature,
-    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) },
-  })
+  // its features: a credential, a seam, even `test` itself. A key a token
+  // became is a dotted path.
+  const opts = {}
+  place(opts, pathOf('test.active'), true)
+  const given = {}
+  for (const key of Object.keys(kase.options || {})) { place(given, key, kase.options[key]) }
+  for (const key of Object.keys(given)) { define(opts, key, given[key]) }
+  place(opts, pathOf('feature'), kase.feature, true)
+  place(opts, pathOf('utility'),
+    { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true)
+  return new SDK(opts)
+}
+
+
+// Each option by its id and by each path it was set at, and each feature's
+// options by the key its source reads.
+const BYNAME = {}
+const BYKEY = {}
+for (const id of Object.keys(OPTION)) {
+  const entry = OPTION[id]
+  BYNAME[id] = entry
+  for (const was of entry.was || []) { BYNAME[was] = entry }
+  if (null != entry.feature) { BYKEY[entry.feature + '.' + entry.key] = entry }
+}
+const NAMES = Object.keys(BYNAME)
+
+const isMap = (v) => null != v && 'object' === typeof v && !Array.isArray(v)
+
+function define(node, key, value) {
+  Object.defineProperty(node, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
+// Where this SDK sets an option, by its id; a name no option has, beneath one
+// that has, follows it.
+function pathOf(name) {
+  const head = NAMES.filter((n) => name === n || name.startsWith(n + '.'))
+    .sort((a, b) => b.length - a.length)[0]
+  return null == head ? name : BYNAME[head].path + name.slice(head.length)
+}
+
+// A value at a dotted path, merged with a map already there unless it replaces it.
+function place(node, path, value, replace = false) {
+  const keys = path.split('.')
+  for (const key of keys.slice(0, -1)) {
+    if (!isMap(node[key]) || !Object.prototype.hasOwnProperty.call(node, key)) { define(node, key, {}) }
+    node = node[key]
+  }
+  const last = keys[keys.length - 1]
+  const here = Object.prototype.hasOwnProperty.call(node, last) ? node[last] : undefined
+  define(node, last, !replace && isMap(here) && isMap(value) ? { ...here, ...value } : value)
+}
+
+// A case names an option by its id, or a path it was set at (D36): each is
+// placed where this SDK sets it, before tokens are read, so a token stays as
+// the case wrote it. A feature's own key is renamed within its entry while the
+// option stays in the feature's block.
+function translated(kase) {
+  const options = {}
+  const visit = (node, prefix) => {
+    for (const key of Object.keys(node)) {
+      const name = '' === prefix ? key : prefix + '.' + key
+      const value = node[key]
+      if (isMap(value) && 0 < Object.keys(value).length && NAMES.some((n) => n.startsWith(name + '.'))) {
+        visit(value, name)
+      }
+      else {
+        place(options, pathOf(name), value)
+      }
+    }
+  }
+  visit(kase.options || {}, '')
+
+  const block = pathOf('feature') + '.'
+  const entry = (item) => {
+    if (!isMap(item) || 'string' !== typeof item.name) { return item }
+    const out = {}
+    for (const key of Object.keys(item)) {
+      const opt = 'name' === key ? undefined :
+        BYNAME['feature.' + item.name + '.' + key] ?? BYKEY[item.name + '.' + key]
+      if (null == opt) { define(out, key, item[key]) }
+      else if (opt.path.startsWith(block + item.name + '.')) {
+        place(out, opt.path.slice((block + item.name + '.').length), item[key])
+      }
+      else { place(options, opt.path, item[key]) }
+    }
+    return out
+  }
+  const feature = Array.isArray(kase.feature) ? kase.feature.map(entry) : kase.feature
+  return { ...kase, options, feature }
 }
 
 
@@ -323,10 +408,8 @@ async function runStep(client, ref, step, ctrl) {
     ctrl = { ...ctrl, signal: controller.signal }
     timer = setTimeout(() => controller.abort(), step.cancel)
   }
-  const options = client._rootctx.options
-  const prior = options.headers
   if (null != step.headers) {
-    options.headers = { ...(prior || {}), ...step.headers }
+    ctrl = { ...ctrl, headers: { ...(ctrl.headers || {}), ...step.headers } }
   }
   try {
     if (null != step.direct) {
@@ -349,7 +432,6 @@ async function runStep(client, ref, step, ctrl) {
     }
   }
   finally {
-    options.headers = prior
     clearTimeout(timer)
   }
 }
@@ -522,12 +604,13 @@ function bytesFetcher(res, sent) {
 // what it refused with, what the handle records, and what was sent.
 async function runBinaryCase(kase, ref) {
   const sent = []
-  const client = new SDK({
-    ...(kase.options || {}),
-    test: { active: true },
-    feature: kase.feature,
-    utility: { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) },
-  })
+  const opts = {}
+  for (const key of Object.keys(kase.options || {})) { place(opts, key, kase.options[key]) }
+  place(opts, pathOf('test.active'), true)
+  place(opts, pathOf('feature'), kase.feature, true)
+  place(opts, pathOf('utility'),
+    { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) }, true)
+  const client = new SDK(opts)
   const ent = client[ref.accessor]()
   ent.data(ref.params)
   ent.match(ref.params)
@@ -602,6 +685,77 @@ function busiest(sent, ms) {
     most = Math.max(most, sent.filter((t) => sent[i] <= t && t < sent[i] + ms).length)
   }
   return most
+}
+
+
+// One case: refused at construction, or its steps run against a client of
+// its options, then what it expects of the requests, the sink and, for a
+// feature section, the feature's own record.
+async function runCase(kase, byKey, feature) {
+  if (null != kase.refused) {
+    refusal(kase)
+    return
+  }
+
+  const sent = []
+  const at = []
+  const got = []
+  const sunk = []
+  const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk),
+    options: kase.options }, sent, at, got)
+
+  // A case-level ctrl is one control object every step shares.
+  for (const step of (kase.op || [])) {
+    const ref = null == step.direct ? byKey[step.op] : DIRECT
+    ok(null != ref, `${kase.name}: no operation ${step.op}`)
+    for (const err of await runCalls(client, ref, step, step.ctrl || kase.ctrl || {})) {
+      if (null == step.err) {
+        ok(undefined === err,
+          `${kase.name}: ${step.op} failed unexpectedly: ${err?.message}`)
+        continue
+      }
+      ok(undefined !== err, `${kase.name}: ${step.op} was expected to fail, and did not`)
+      if ('string' === typeof step.err) {
+        deepStrictEqual(err.code, step.err, `${kase.name}: wrong error code`)
+      }
+    }
+  }
+
+  if (null != kase.pace) {
+    const most = busiest(at, kase.pace.ms)
+    ok(most <= kase.pace.max, `${kase.name}: ${most} requests within ${kase.pace.ms} ms, ` +
+      `want at most ${kase.pace.max}`)
+  }
+
+  if (null != kase.sent) {
+    checkSent(sent, got, kase.sent, kase.name)
+  }
+  if (null != kase.sink) {
+    subset(sunk, kase.sink, `${kase.name}: sink`)
+  }
+  if (null != feature) {
+    subset(client[`_${feature}`], kase.out, `${kase.name}: _${feature}`)
+  }
+  deepStrictEqual(shared(), PRISTINE,
+    `${kase.name}: the case wrote onto Object or Object.prototype`)
+}
+
+
+// #WAS and #NOW: an option's earlier path and the path it is set at now;
+// #RETIRED: an option that is retired; #REQUIRED: one that is required.
+function optionTokens() {
+  const entries = Object.keys(OPTION).sort().map((id) => OPTION[id])
+  const tokens = {}
+  const moved = entries.find((e) => e.active && 0 < (e.was || []).length)
+  if (null != moved) {
+    tokens['#WAS'] = moved.was[0]
+    tokens['#NOW'] = moved.path
+  }
+  const retired = entries.find((e) => undefined !== e.retired)
+  if (null != retired) { tokens['#RETIRED'] = retired.path }
+  const required = entries.find((e) => e.active && e.required)
+  if (null != required) { tokens['#REQUIRED'] = required.path }
+  return tokens
 }
 
 
@@ -690,7 +844,7 @@ describe('FeatureCorpus', () => {
           return t.skip('this SDK has no binary slot the corpus can drive')
         }
         for (const raw of cases) {
-          const kase = resolve(raw, { '#SLOT1': ref.slot, '#MEDIA': ref.media })
+          const kase = resolve(translated(raw), { '#SLOT1': ref.slot, '#MEDIA': ref.media })
           ran++
           try {
             await runBinaryCase(kase, ref)
@@ -758,55 +912,12 @@ describe('FeatureCorpus', () => {
           tokens['#HMAC'] = signing.name
         }
 
-        const kase = resolve(raw, tokens)
+        const kase = resolve(translated(raw), tokens)
         ran++
 
         // Every failing case is reported, not only the first.
         try {
-          if (null != kase.refused) {
-            refusal(kase)
-            continue
-          }
-
-          const sent = []
-          const at = []
-          const got = []
-          const sunk = []
-          const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk),
-            options: kase.options }, sent, at, got)
-
-          // A case-level ctrl is one control object every step shares.
-          for (const step of (kase.op || [])) {
-            const ref = null == step.direct ? byKey[step.op] : DIRECT
-            ok(null != ref, `${kase.name}: no operation ${step.op}`)
-            for (const err of await runCalls(client, ref, step, step.ctrl || kase.ctrl || {})) {
-              if (null == step.err) {
-                ok(undefined === err,
-                  `${kase.name}: ${step.op} failed unexpectedly: ${err?.message}`)
-                continue
-              }
-              ok(undefined !== err, `${kase.name}: ${step.op} was expected to fail, and did not`)
-              if ('string' === typeof step.err) {
-                deepStrictEqual(err.code, step.err, `${kase.name}: wrong error code`)
-              }
-            }
-          }
-
-          if (null != kase.pace) {
-            const most = busiest(at, kase.pace.ms)
-            ok(most <= kase.pace.max, `${kase.name}: ${most} requests within ${kase.pace.ms} ms, ` +
-              `want at most ${kase.pace.max}`)
-          }
-
-          if (null != kase.sent) {
-            checkSent(sent, got, kase.sent, kase.name)
-          }
-          if (null != kase.sink) {
-            subset(sunk, kase.sink, `${kase.name}: sink`)
-          }
-          subset(client[`_${name}`], kase.out, `${kase.name}: _${name}`)
-          deepStrictEqual(shared(), PRISTINE,
-            `${kase.name}: the case wrote onto Object or Object.prototype`)
+          await runCase(kase, byKey, name)
         }
         catch (err) {
           const msg = String(err?.message ?? err)
@@ -832,6 +943,71 @@ describe('FeatureCorpus', () => {
         `case(s) against ${ops.length} operation(s)`)
       ok(0 < ran, `every feature.${name} case was skipped`)
       deepStrictEqual(failed, [], `feature.${name}: ${failed.length} case(s) failed`)
+    })
+  }
+
+
+  test('the corpus carries an option section', (t) => {
+    if (null == corpus.option) {
+      return t.skip('this project\'s test.json has no `option` section - recompile the ' +
+        'corpus to run its cases')
+    }
+  })
+
+
+  // A case needing an option this SDK does not have (#WAS, #RETIRED,
+  // #REQUIRED) skips by name, and a section whose every case does is inert.
+  for (const name of OPTION_SECTIONS) {
+
+    test('option.' + name, async (t) => {
+      const cases = corpus.option?.[name]?.basic?.set || []
+      ok(0 < cases.length, `corpus section option.${name} ran ZERO cases`)
+
+      const options = optionTokens()
+      let ran = 0
+      const lacking = []
+      const failed = []
+      for (const raw of cases) {
+        const text = JSON.stringify(raw)
+        const need = tokensUsed(raw)
+        const absent = ['#WAS', '#NOW', '#RETIRED', '#REQUIRED']
+          .find((tok) => null == options[tok] && new RegExp(tok + '\\b').test(text))
+        if (null != absent) {
+          t.diagnostic(`skip "${raw.name}": needs ${absent}, which this SDK does not have`)
+          lacking.push(absent)
+          continue
+        }
+        if (ops.length < need) {
+          t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${ops.length}`)
+          continue
+        }
+        const missing = missingFeature(makeClient({}), raw)
+        if (null != missing) {
+          t.diagnostic(`skip "${raw.name}": needs the ${missing} feature, which this SDK does not generate`)
+          continue
+        }
+
+        const tokens = { ...options }
+        for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = ops[i].key }
+        const kase = resolve(translated(raw), tokens)
+        ran++
+        try {
+          await runCase(kase, byKey)
+        }
+        catch (err) {
+          const msg = String(err?.message ?? err)
+          failed.push(msg.startsWith(kase.name) ? msg : kase.name + ': ' + msg)
+        }
+      }
+
+      if (0 === ran && lacking.length === cases.length) {
+        t.diagnostic(`option.${name}: inert (every case needs an option this SDK does not ` +
+          `have: ${[...new Set(lacking)].sort().join(', ')})`)
+        return t.skip(`every option.${name} case needs an option this SDK does not have`)
+      }
+      t.diagnostic(`option.${name}: ran ${ran} of ${cases.length} case(s)`)
+      ok(0 < ran, `every option.${name} case was skipped`)
+      deepStrictEqual(failed, [], `option.${name}: ${failed.length} case(s) failed`)
     })
   }
 })

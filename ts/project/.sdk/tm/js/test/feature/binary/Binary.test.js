@@ -7,6 +7,7 @@ const Fs = require('node:fs')
 const Os = require('node:os')
 const Path = require('node:path')
 const { ProjectNameSDK } = require('../../..')
+const { atPath } = require('../../utility/index')
 
 
 // Every binary slot this SDK has, moved through the binary feature against a
@@ -15,12 +16,12 @@ const { ProjectNameSDK } = require('../../..')
 // client's own config, so no case names an entity.
 
 
-const PROBE = new ProjectNameSDK({ base: 'http://127.0.0.1:1', auth: null })
+const PROBE = new ProjectNameSDK(atPath({ base: 'http://127.0.0.1:1', auth: null }))
 const CONFIG = PROBE._rootctx.config
 // The plugins this SDK was generated with, as the active feature holds them.
-const PLUGINS = Object.keys(new ProjectNameSDK({
+const PLUGINS = Object.keys(new ProjectNameSDK(atPath({
   base: 'http://127.0.0.1:1', auth: null, feature: { binary: { active: true } },
-})._binary._plugins).sort()
+}))._binary._plugins).sort()
 const has = (plugin) => PLUGINS.includes(plugin)
 
 const ETAG = '"v1"'
@@ -115,9 +116,9 @@ function lacking(block, why) {
 
 
 function client(base, opts = {}, sdkopts = {}) {
-  return new ProjectNameSDK({
+  return new ProjectNameSDK(atPath({
     base, auth: null, ...sdkopts, feature: { binary: { active: true, ...opts } },
-  })
+  }))
 }
 
 
@@ -853,7 +854,7 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
       entity: { [slot.entity]: { p1: needs(slot.point).match } },
       binary: { [slot.entity]: { p1: { [slot.slot || '$body']: {
         data: new Uint8Array(seeded(slot)), type: media, ...extra } } } },
-    }, { feature: { binary: { active: true } } })
+    }, atPath({ feature: { binary: { active: true } } }))
   }
 
   const cases = []
@@ -1247,7 +1248,7 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
       binary: { [read.entity]: { p1: { [read.slot || '$body']: {
         data: new Uint8Array(seed), type: read.point.response.media } } } },
       net,
-    }, { feature: { binary: { active: true, ...opts } } })
+    }, atPath({ feature: { binary: { active: true, ...opts } } }))
 
     add('offline: a cut in the store\'s answer is resumed to the whole file', async () => {
       const { h } = handle(offline({ body: { cut: { after: 12345, times: 2 } } }), read)
@@ -3238,10 +3239,10 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
   if (null != read && has('stream') && featured('metrics') && featured('audit')) {
     add('A6: a stream() is recorded as handed over, with no byte count', async () => {
       const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
-      const sdk = new ProjectNameSDK({
+      const sdk = new ProjectNameSDK(atPath({
         base: 'http://api.test', auth: null, system: { fetch: s.fetch },
         feature: { binary: { active: true }, metrics: { active: true }, audit: { active: true } },
-      })
+      }))
       const { h } = handle(sdk, read)
       let size = 0
       for await (const chunk of await h.stream()) size += chunk.byteLength
@@ -3472,9 +3473,9 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       add('H38: a simulated body fault touches a transfer and nothing else', async () => {
         const s = scripted((url) => url.includes('/plain') ?
           json('{"id":"p1","pad":"' + 'z'.repeat(40) + '"}') : answer(200, typed(), FILE))
-        const sdk = new ProjectNameSDK({ base: 'http://api.test', auth: null, system: { fetch: s.fetch },
-          feature: { binary: { active: true },
-            netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } })
+        const sdk = new ProjectNameSDK(atPath({ base: 'http://api.test', auth: null,
+          system: { fetch: s.fetch }, feature: { binary: { active: true },
+            netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } }))
         const plain = await sdk.direct({ path: '/plain' })
         strictEqual(plain.ok, true)
         deepStrictEqual(plain.data, { id: 'p1', pad: 'z'.repeat(40) })

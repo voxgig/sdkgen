@@ -9,8 +9,9 @@ where its edges are.
 ## Two layers
 
 **The value registry.** The SDK registers every secret it handles at the
-moment it receives it: the `apikey` and `secret` options, any option whose key
-name is sensitive (a custom auth header, a feature credential), every value
+moment it receives it: the `apikey` and `secret` options, at whatever path the
+project's model gives them, any option whose key name is sensitive (a custom
+auth header, a feature credential), every value
 in `clean.values`, the Basic credential it composes, the value a call passes
 for an argument that carries the credential header, every value the
 `secrets` feature resolves or exchanges, and the credentials embedded in a

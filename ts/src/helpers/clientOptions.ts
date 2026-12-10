@@ -33,6 +33,8 @@ const DOCUMENTED: [string, OptionKind, string][] = [
 
 // The rows of a client options table: the server variables first where the
 // URL is a template, the credential where the auth fact names it, then the rest.
+// Kept as 4.66.0 gave them, for components that read `kind`; the bundled
+// components read optionDocs, which follows the records.
 function clientOptions(model: any): ClientOption[] {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')

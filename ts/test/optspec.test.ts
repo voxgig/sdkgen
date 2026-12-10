@@ -14,7 +14,7 @@ import {
 import { sentinel } from '../dist/helpers/canonSpec'
 import { applyFacts } from '../dist/helpers/facts'
 
-import { CLEAN_DEFAULTS, sandboxLoad, struct } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, struct, schema } from './featureharness'
 
 
 const MODEL = Path.resolve(__dirname, '..', 'model', 'sdkgen.aontu')
@@ -457,7 +457,7 @@ describe('optionSpec: the shipped feature set', () => {
 
     const { makeOptions } = sandboxLoad(Path.join(tm, 'MakeOptionsUtility.' + lang), {
       '../types': {},
-      '../Schema': { OPTSPEC: full },
+      '../Schema': schema({ OPTSPEC: full }),
       './CleanUtility': {
         clean: (_c: any, v: any) => v,
         cleanAdd: () => null,
@@ -581,10 +581,10 @@ describe('optionSpec: closed for a known feature, open for an extend name', () =
   function makeOptionsOver(spec: any): any {
     const media = sandboxLoad(Path.join(TM, 'MediaUtility.ts'), {})
     const clean = sandboxLoad(Path.join(TM, 'CleanUtility.ts'), {
-      '../types': {}, '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } }, './MediaUtility': media,
+      '../types': {}, '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }), './MediaUtility': media,
     })
     return sandboxLoad(Path.join(TM, 'MakeOptionsUtility.ts'), {
-      '../types': {}, '../Schema': { OPTSPEC: spec }, './CleanUtility': clean,
+      '../types': {}, '../Schema': schema({ OPTSPEC: spec }), './CleanUtility': clean,
     }).makeOptions
   }
 
@@ -604,7 +604,9 @@ describe('optionSpec: closed for a known feature, open for an extend name', () =
     } }
     const opts = makeOptions(ctx)
     strictEqual(opts.feature.station.active, true)
-    ok(opts.__derived__.featureorder.includes('station'))
+    const { DERIVED, option } = sandboxLoad(Path.join(TM, 'OptionUtility.ts'),
+      { '../types': {}, '../Schema': schema() })
+    ok(option(ctx, DERIVED.featureorder).includes('station'))
 
     const bad: any = { utility: { struct }, config, options: {
       feature: { retry: { active: true, retires: 5 } },

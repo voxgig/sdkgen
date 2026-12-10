@@ -1,5 +1,6 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps, jsKey, optionPairs } from '@voxgig/sdkgen'
+import type { OptionPairs } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -47,33 +48,36 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   const returnBullets = retBullets.join('\n')
 
-  const authActive = isAuthActive(model)
-  const authBasic = authActive && fact(model.main[KIT], 'auth').secret
-  const apikeyOptionType = authActive ? `\n  apikey?: string` : ''
-  const secretOptionType = authBasic ? `\n  secret?: string` : ''
+  const options = optionDocs(model)
+  const listed = new Set(options.map((o: any) => o.id))
 
   const svars = fact(model.main[KIT], 'server')
   const optional = (required: boolean) => required ? '' : '?'
   const svarsRequired = svars.some((v: any) => v.required)
-  const serverOptionType = 0 === svars.length ? '' :
-    `\n  server${optional(svarsRequired)}: { ${svars.map((v: any) =>
-      `${v.name}${optional(v.required)}: string`).join(', ')} }`
+  const records = fact(model.main[KIT], 'option')
+  const member = (id: string, type: string, required?: boolean): [string, any] =>
+    [id, { type, required: required ?? true === records[id]?.required }]
+  const signature = optionPairs(model, [
+    ...(listed.has('apikey') ? [member('apikey', 'string')] : []),
+    ...(listed.has('password') ? [member('password', 'string')] : []),
+    ...(0 === svars.length ? [] : [member('server.name', `{ ${svars.map((v: any) =>
+      `${v.name}${optional(v.required)}: string`).join(', ')} }`, svarsRequired)]),
+    member('base', 'string'),
+    member('path.prefix', 'string'),
+    member('path.suffix', 'string'),
+    member('feature', 'Record<string, { active: boolean }>'),
+    member('extend', 'Feature[]'),
+  ])
 
-  const OPTION_KIND: Record<string, string> = { string: 'string', map: 'object', list: 'Feature[]' }
-  const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  const optionRows = options
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
 
 #### Constructor
 
 \`\`\`ts
-new ${model.const.Name}SDK(options${optional(svarsRequired)}: {${apikeyOptionType}${secretOptionType}${serverOptionType}
-  base?: string
-  prefix?: string
-  suffix?: string
-  feature?: Record<string, { active: boolean }>
-  extend?: Feature[]
+new ${model.const.Name}SDK(options${optional(anyRequired(signature))}: {${typeMembers(signature, '  ')}
 })
 \`\`\`
 
@@ -187,6 +191,20 @@ ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
 })
 
+
+
+// Whether a member of an options type, or one nested in it, is required.
+function anyRequired(pairs: OptionPairs): boolean {
+  return pairs.some(([, v]) => Array.isArray(v) ? anyRequired(v) : v.required)
+}
+
+
+// The members of an options type, one per line, a block nested a step deeper.
+function typeMembers(pairs: OptionPairs, indent: string): string {
+  return pairs.map(([key, v]) => '\n' + indent + jsKey(key) +
+    ((Array.isArray(v) ? anyRequired(v) : v.required) ? '' : '?') + ': ' +
+    (Array.isArray(v) ? '{' + typeMembers(v, indent + '  ') + '\n' + indent + '}' : v.type)).join('')
+}
 
 export {
   ReadmeModel

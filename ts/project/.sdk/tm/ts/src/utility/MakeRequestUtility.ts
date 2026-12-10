@@ -4,6 +4,7 @@ import { Context, Response, Result } from '../types'
 import { BodyPlan } from './BinaryUtility'
 import { isStream, readStreamWithin } from './MediaUtility'
 import { numericOption, registerLocation } from './TransferUtility'
+import { OPTION, option } from './OptionUtility'
 
 
 async function makeRequest(ctx: Context): Promise<Response | Error> {
@@ -45,8 +46,9 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
       const bytes = await readStreamWithin(fetchdef.body, max)
       if (null == bytes) {
         throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
-          'before it is sent, and this one is longer than maxBuffer (' + max + ' bytes): ' +
-          'send it as client.binary.stream(...), which the binary feature streams.')
+          'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
+          ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
+          'feature streams.')
       }
       fetchdef.body = bytes
       delete fetchdef.duplex
@@ -101,7 +103,7 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
 
 
 function maxBuffer(ctx: Context): number {
-  return numericOption(ctx.options?.maxBuffer, 16777216)
+  return numericOption(option(ctx, OPTION['limit.buffer']), 16777216)
 }
 
 

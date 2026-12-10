@@ -1,4 +1,5 @@
 const { headerValue, isStream } = require('./MediaUtility')
+const { featureOption, featureOptions } = require('./OptionUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {{ first: number, last: number, total?: number }} ContentRange */
@@ -31,12 +32,11 @@ function transferOf(ctx, fetchdef) {
 
 
 /**
- * @param {Context | undefined} ctx
+ * @param {any} ctx
  * @returns {Record<string, any>}
  */
 function binaryOptions(ctx) {
-  const options = ctx?.options ?? ctx?.client?.options?.()
-  return options?.feature?.binary ?? {}
+  return featureOptions(ctx ?? {}, 'binary')
 }
 
 
@@ -369,7 +369,7 @@ function redirectRefused(ctx, status, why) {
 // A method whose request may be sent again with the same effect, or one the
 // idempotency feature keyed.
 /**
- * @param {Context | undefined} ctx
+ * @param {any} ctx
  * @param {Record<string, any>} [fetchdef]
  * @returns {boolean}
  */
@@ -378,7 +378,7 @@ function idempotent(ctx, fetchdef) {
   if (IDEMPOTENT.includes(method)) {
     return true
   }
-  const name = String(ctx?.options?.feature?.idempotency?.header || 'idempotency-key').toLowerCase()
+  const name = String(featureOption(ctx ?? {}, 'idempotency', 'header') || 'idempotency-key').toLowerCase()
   return Object.keys(fetchdef?.headers || {}).some((key) => name === key.toLowerCase())
 }
 

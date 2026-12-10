@@ -25,6 +25,7 @@ const {
   makeStepData,
   makeValid,
 } = require('../../utility')
+const { atPath, extendedClient } = require('../../utility/index')
 
 
 describe('EntityNameEntity', async () => {

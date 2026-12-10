@@ -7,13 +7,16 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import { getModelPath } from '@voxgig/apidef'
 
-import { optionSpec, featureOptionSpec } from '../dist/helpers/optspec'
-import { applyFacts, fact } from '../dist/helpers/facts'
+import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
+import { jsObject, optionPairs, optionPath } from '../dist/helpers/optionkey'
+import { configDefinition, configPlaced } from '../dist/utility'
+import { applyFacts, fact, warnRequiredCredentials, warnUnreadRenames } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
 import { KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED } from './generateharness'
 import { PAYCONEX_MODEL } from './hmacvectors'
+import { sandboxLoad } from './featureharness'
 
 
 const BT = String.fromCharCode(96)
@@ -482,4 +485,189 @@ main: kit: feature: retry: config: options: { max_wait: 100 }
 main: kit: option: 'feature.retry.max_wait': desc: 'The longest wait.'
 `, ['retry']), /`max_wait` is not a word/)
   })
+})
+
+
+describe('option records: the table a target reads them through', () => {
+
+  // As the Root prepares the model before a target's config reads it.
+  const model = (extra: string, targets = ['ts'], features = ['test', 'log', 'retry']) => {
+    const out = makeModel(targets, undefined, extra, features)
+    out.const = { name: out.name, Name: 'Demo' }
+    return out
+  }
+  const entry = (table: any[], id: string) => table.find((e: any) => id === e.id)
+
+  test('one entry per record the target carries, active or not, in id order', () => {
+    const table = optionTable(model(''), 'ts')
+    const ids = table.map((e: any) => e.id)
+    deepStrictEqual([ids, table.map((e: any) => e.slot)], [[...ids].sort(), ids.map((_: any, i: number) => i)])
+    deepStrictEqual(entry(table, 'feature.retry.count'),
+      { id: 'feature.retry.count', slot: entry(table, 'feature.retry.count').slot,
+        path: 'feature.retry.retries', was: [], active: true, required: false, secret: false,
+        feature: 'retry', key: 'retries' })
+    deepStrictEqual([entry(table, 'token').active, 'retired' in entry(table, 'token')], [false, false])
+  })
+
+  test('an earlier path is refused only where no active option is set at, under or over it', () => {
+    const table = optionTable(model(`main: kit: option: {
+  apikey: { path: 'credential.key', was: ['apikey', 'base', 'headers.trace', 'credential'], required: true }
+  token: required: true
+}`), 'ts')
+    deepStrictEqual([entry(table, 'apikey').was, entry(table, 'apikey').required], [['apikey'], true])
+    strictEqual(entry(table, 'token').required, false)
+  })
+
+  test('a credential a declared scheme authenticates with is not required by its record', () => {
+    const secured = (extra: string) => {
+      const out = makeModel(['ts'], undefined, `main: kit: info: security: { scheme: 'basicAuth',
+  type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic' }
+` + extra, ['test', 'log', 'retry'], 'target', API_MODEL.replace('auth: false', 'auth: true'))
+      out.const = { name: out.name, Name: 'Demo' }
+      return out
+    }
+    const warnings = (m: any) => {
+      const warned: any[] = []
+      warnRequiredCredentials(m, { warn: (w: any) => warned.push(w) })
+      return warned
+    }
+
+    const marked = secured(`main: kit: option: {
+  apikey: required: true
+  password: required: true
+  base: required: true
+}`)
+    const table = optionTable(marked, 'ts')
+    deepStrictEqual(['apikey', 'password', 'base'].map((id) => entry(table, id).required),
+      [false, false, true])
+    const warned = warnings(marked)
+    deepStrictEqual(warned.map((w: any) => [w.point, w.options]),
+      [['option-required-credential', ['apikey', 'password']]])
+    match(warned[0].note, /options `apikey`, `password` required, and a declared security scheme/)
+    match(warned[0].note, /Set `main\.kit\.config\.auth\.required: true`/)
+    match(warned[0].note, /The next major release refuses the mark/)
+
+    deepStrictEqual(warnings(secured('')), [])
+    deepStrictEqual(warnings(model('main: kit: option: apikey: required: true')), [],
+      'no scheme authenticates with an option where the API declares none')
+  })
+
+  test('an option that is off holds its default, and is retired only where the generator has it on', () => {
+    const table = optionTable(model(`main: kit: option: {
+  'path.suffix': { active: false, reason: 'not in this SDK' }
+  headers: active: false
+}`), 'ts')
+    deepStrictEqual([entry(table, 'path.suffix').retired, entry(table, 'path.suffix').default],
+      ['not in this SDK', ''])
+    deepStrictEqual([entry(table, 'headers').retired, entry(table, 'headers').default],
+      ['', { 'content-type': 'application/json' }])
+  })
+
+  test('the config holds each default where the project sets its option, and the model keeps its own', () => {
+    const moved = model(`main: kit: option: {
+  base: path: 'endpoint.base'
+  'feature.retry.count': path: 'feature.retry.attempts'
+  'feature.retry.delay.min': path: 'retry.delay.min'
+}`)
+    const def = configDefinition(moved, 'ts').def
+    deepStrictEqual([def.options.endpoint, 'base' in def.options, def.options.retry],
+      [{ base: '' }, false, { delay: { min: 50 } }])
+    const retry = def.feature.retry.options
+    deepStrictEqual([retry.attempts, 'retries' in retry, 'minDelay' in retry], [2, false, false])
+    const own = moved.main[KIT].feature.retry.config.options
+    deepStrictEqual([own.retries, own.minDelay, 'attempts' in own], [2, 50, false])
+    deepStrictEqual([configPlaced(moved, 'ts'), configPlaced(model(''), 'ts')], [true, false])
+  })
+
+  test('a move warns, and generates, while an active target does not read options through the table', () => {
+    const warned = (extra: string) => {
+      const out: any[] = []
+      warnUnreadRenames(model(extra, ['ts', 'go']), { warn: (w: any) => out.push(w) })
+      return out
+    }
+    const move = `main: kit: option: {
+  base: path: 'endpoint.base'
+  'feature.retry.count': path: 'feature.retry.attempts'
+}\n`
+    const [w] = warned(move)
+    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['go'], [
+      { option: 'base', from: 'base', to: 'endpoint.base' },
+      { option: 'feature.retry.count', from: 'feature.retry.retries', to: 'feature.retry.attempts' },
+    ]])
+    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `go` does not read options through the table/)
+    match(w.note, /the next major release refuses it/)
+    deepStrictEqual([
+      warned(move + `main: kit: target: go: active: false\n`),
+      warned(`main: kit: option: 'path.suffix': active: false\n`),
+      warned(`main: kit: option: base: path: 'base'\n`),
+    ], [[], [], []])
+  })
+
+  test('an entry the model moves holds the generator\'s path as its home, and no other does', () => {
+    const table = optionTable(model(`main: kit: option: {
+  apikey: path: 'credential.key'
+  'feature.retry.count': path: 'feature.retry.attempts'
+  base: path: 'base'
+  'path.suffix': { active: false, reason: 'not in this SDK' }
+}`), 'ts')
+    deepStrictEqual(['apikey', 'feature.retry.count', 'base', 'path.suffix', 'headers']
+      .map((id) => entry(table, id).home), ['apikey', 'feature.retry.retries', undefined, undefined, undefined])
+    deepStrictEqual(optionTable(model(''), 'ts').filter((e: any) => 'home' in e), [])
+  })
+
+  test('an example writes each option where the model sets it, and leaves out one it retires', () => {
+    const moves = `main: kit: option: {
+  apikey: path: 'credential.key'
+  password: path: 'credential.secret'
+  'server.name': path: 'endpoint.server'
+  extend: { active: false, reason: 'not in this SDK' }
+}\n`
+    const moved = model(moves)
+    const plain = model('')
+    deepStrictEqual(['apikey', 'password', 'server.name', 'extend', 'base', 'feature', 'feature.retry.count']
+      .map((id) => optionPath(moved, id)),
+    ['credential.key', 'credential.secret', 'endpoint.server', null, 'base', 'feature',
+      'feature.retry.retries'])
+    deepStrictEqual([optionPath(plain, 'extend'), optionPath(plain, 'no.such.option')], ['extend', null])
+
+    const pairs = (m: any) => optionPairs(m, [['apikey', "'k'"], ['password', "'s'"],
+      ['server.name', [['tenant', "'t'"]], 'Required: templated.'], ['extend', '[x]']])
+    strictEqual(jsObject(pairs(plain)), "{ apikey: 'k', secret: 's', server: { tenant: 't' }, extend: [x] }")
+    strictEqual(jsObject(pairs(plain), ''),
+      "{\n  apikey: 'k',\n  secret: 's',\n  // Required: templated.\n  server: {\n    tenant: 't',\n  },\n" +
+      '  extend: [x],\n}')
+    strictEqual(jsObject(pairs(moved)), "{ credential: { key: 'k', secret: 's' }, endpoint: { server: { tenant: 't' } } }")
+    strictEqual(jsObject(pairs(moved), ''),
+      "{\n  credential: {\n    key: 'k',\n    secret: 's',\n  },\n  endpoint: {\n" +
+      "    // Required: templated.\n    server: {\n      tenant: 't',\n    },\n  },\n}")
+    strictEqual(jsObject(optionPairs(plain, [])), '{}')
+  })
+})
+
+
+describe('option records: a feature reads its options where the model moved them', () => {
+
+  // Options that swap paths: each holds the other's key in the caller's map.
+  const swapped = () => {
+    const out = makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.count': path: 'feature.retry.minDelay'
+  'feature.retry.delay.min': path: 'feature.retry.retries'
+}`, ['test', 'retry'])
+    out.const = { name: out.name, Name: 'Demo' }
+    return out
+  }
+
+  for (const lang of ['ts', 'js']) {
+    test(lang + ': each key is the value at its option\'s path, though the paths swap', () => {
+      const OPTION = Object.fromEntries(optionTable(swapped(), 'ts')
+        .map(({ id, ...entry }: any) => [id, entry]))
+      const { featureOptions, makeOptionTable } = sandboxLoad(
+        Path.join(SCAFFOLD, 'tm', lang, 'src', 'utility', 'OptionUtility.' + lang),
+        { '../types': {}, '../Schema': { OPTION } })
+      const opts = { feature: { retry: { active: true, minDelay: 1, retries: 0 } } }
+      const ctx: any = { optable: makeOptionTable(opts, { featureorder: [], testmode: false,
+        scheme: undefined, allowmethod: new Set(), allowop: new Set() }) }
+      deepStrictEqual(featureOptions(ctx, 'retry'), { active: true, retries: 1, minDelay: 0 })
+    })
+  }
 })

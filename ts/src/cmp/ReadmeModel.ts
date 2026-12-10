@@ -10,6 +10,7 @@ import {
 import { fact } from '../helpers/facts'
 import { entityClassName, entityCollection, introOps } from '../helpers/opShape'
 import { optionalComponent } from '../helpers/optional'
+import { optionDocs } from './ReadmeRefOptions'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -37,7 +38,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   else {
     // Fallback: generic reference summary
-    ReadmeModelGeneric({ target, model, entityList, authActive: fact(model.main[KIT], 'auth').apikey })
+    ReadmeModelGeneric({ target, model, entityList })
   }
 })
 
@@ -53,24 +54,19 @@ const GENERIC_OP_ROWS: Record<string, string> = {
 
 
 const ReadmeModelGeneric = cmp(function ReadmeModelGeneric(props: any) {
-  const { target, model, entityList, authActive } = props
-  const apikeyRow = authActive
-    ? '| `apikey` | `string` | API key for authentication. |\n'
-    : ''
-
-  Content(`### ${model.Name}SDK
-
-#### Constructor
+  const { target, model, entityList } = props
+  const optionRows = optionDocs(model)
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
+  const ctorSection = '' === optionRows ? '' : `#### Constructor
 
 | Option | Type | Description |
 | --- | --- | --- |
-${apikeyRow}| \`base\` | \`string\` | Base URL of the API server. |
-| \`prefix\` | \`string\` | URL path prefix prepended to all requests. |
-| \`suffix\` | \`string\` | URL path suffix appended to all requests. |
-| \`feature\` | \`object\` | Feature activation flags. |
-| \`extend\` | \`array\` | Additional Feature instances to load. |
+${optionRows}
+`
 
-#### Methods
+  Content(`### ${model.Name}SDK
+
+${ctorSection}#### Methods
 
 | Method | Returns | Description |
 | --- | --- | --- |

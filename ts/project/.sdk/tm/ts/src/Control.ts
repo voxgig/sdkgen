@@ -8,6 +8,8 @@ class Control {
   explain?: any
   // One of the point's declared response types, sent as Accept.
   accept?: string
+  // Headers for this call alone, over the client's headers option.
+  headers?: Record<string, string>
   // Cancels the request in flight, which ts and js alone do so far.
   signal?: AbortSignal
   // Set by an entity's binary handle: the slot and the direction its bytes move.
@@ -20,6 +22,7 @@ class Control {
     this.err = getprop(ctrlmap, 'err')
     this.explain = getprop(ctrlmap, 'explain')
     this.accept = getprop(ctrlmap, 'accept')
+    this.headers = getprop(ctrlmap, 'headers')
     this.signal = getprop(ctrlmap, 'signal')
     this.transfer = getprop(ctrlmap, 'transfer')
     this.progress = getprop(ctrlmap, 'progress')

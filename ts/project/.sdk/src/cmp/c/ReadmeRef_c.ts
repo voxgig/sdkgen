@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -83,10 +83,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    // A closed value union holds no feature instance, so there is no `extend`.
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map', list: '' }
-    const optionRows = clientOptions(model).filter((o: any) => 'extend' !== o.name)
-      .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const optionKeys = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+      'The keys `options` takes are listed under [Client options](#client-options).\n'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
     const refusal = 0 === required.length ? '' : `
@@ -105,12 +103,7 @@ ${Name}SDK* client = ${ident}_sdk_new(options, &err);
 Create a new SDK client instance. \`options\` is a \`voxgig_value*\` map
 (\`NULL\` for none).
 ${refusal}
-**Parameters (\`options\` map keys):**
-
-| Key | Value type | Description |
-| --- | --- | --- |
-${optionRows}
-`)
+${optionKeys}`)
 
     ReadmeRefServers({ target })
 

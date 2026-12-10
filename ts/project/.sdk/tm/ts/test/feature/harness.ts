@@ -1,6 +1,7 @@
 
 
 import { config, stdutil } from '../..'
+import { atPath } from '../utility/index'
 
 
 const struct: any = (stdutil as any).struct
@@ -93,27 +94,31 @@ function makeClient(spec: {
     fetcher: server,
   }
 
-  // One clean registry per client, as makeOptions gives a real one, so a value
-  // a feature registers with cleanAdd is masked by every clean after it.
-  const regctx: any = {
-    utility, options: { feature: { test: { active: true } }, ...(spec.options || {}) },
-    config: { feature: { test: {} } },
-  }
-  const derived = (stdutil as any).makeOptions(regctx).__derived__
-
-  const client: any = {
-    _mode: spec.mode || 'test',
-    _features: [],
-    _options: { base, headers: spec.headers || {}, feature: {}, __derived__: derived },
-    options() { return this._options },
-    utility() { return utility },
-  }
-
   function makeErr(code: string, msg: string): any {
     const e: any = new Error(msg)
     e.code = code
     e.isSdkError = true
     return e
+  }
+
+  // One clean registry and option table per client, as makeOptions gives a
+  // real one, so a value a feature registers with cleanAdd is masked by every
+  // clean after it.
+  const regctx: any = {
+    utility,
+    options: atPath({ base, headers: spec.headers || {}, feature: { test: { active: true } },
+      ...(spec.options || {}) }),
+    config: { feature: { test: {} } },
+    error: makeErr,
+  }
+  ;(stdutil as any).makeOptions(regctx)
+
+  const client: any = {
+    _mode: spec.mode || 'test',
+    _features: [],
+    _options: atPath({ base, headers: spec.headers || {}, feature: {} }),
+    options() { return this._options },
+    utility() { return utility },
   }
 
   let idseq = 0
@@ -125,6 +130,7 @@ function makeClient(spec: {
       client,
       utility,
       options: client._options,
+      optable: regctx.optable,
       cleancfg: regctx.cleancfg,
       out: {},
       ctrl: over.ctrl || {},

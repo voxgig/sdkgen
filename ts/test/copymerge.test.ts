@@ -372,14 +372,15 @@ describe('target add in merge mode', () => {
     const rel = 'src/cmp/ts/utility_ts.ts'
     const path = ROOT + '/' + rel
     const current = String(project.fs.readFileSync(path, 'utf8'))
-    ok(current.includes('  projectPath,\n  exampleValue,\n}'), 'the export list moved')
+    ok(current.includes('  projectPath,\n  exampleValue,\n  quickClient,\n}'), 'the export list moved')
 
     const older = current.replace('  exampleValue,\n', '')
     project.fs.mkdirSync(ROOT + '/log/base/src/cmp/ts', { recursive: true })
     project.fs.writeFileSync(ROOT + '/log/base/' + rel, older)
     project.fs.appendFileSync(ROOT + '/log/copies.jsonl',
       JSON.stringify({ op: 'add', files: { [rel]: fingerprint(older) } }) + '\n')
-    project.fs.writeFileSync(path, older.replace('  projectPath,\n}', '  projectPath,\n  localHelper,\n}'))
+    project.fs.writeFileSync(path, older.replace('  projectPath,\n  quickClient,\n}',
+      '  projectPath,\n  localHelper,\n  quickClient,\n}'))
 
     await rejects(target_add([targetRef('ts')], project.actx),
       (err: any) => err.message.includes(rel) && /re-run with\s+--keep/.test(err.message))

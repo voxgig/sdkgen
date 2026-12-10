@@ -2,9 +2,11 @@
 
 Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
 and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
-2026-12-08 by R28, which makes #579's credential refusal opt-in, and
+2026-12-08 by R28, which makes #579's credential refusal opt-in,
 2026-12-09 by R29 to R38, the rulings on the design note of D33, and by
-the points P1 settled as it was built). The packages are built in the
+the points P1 settled as it was built, and 2026-12-10 by R39 and R40, on
+apidef's next major as it was built, and by the point P2 settled as it was
+built). The packages are built in the
 order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
@@ -23,10 +25,12 @@ is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the thirty-eight rulings given on it: one replaces another, R24
+records the forty rulings given on it: one replaces another, R24
 approves the plan, R25 to R27 settle the binary feature's names, R28
 makes the refusal of a client without its credential opt-in per project,
-and R29 to R38 answer the questions of the design note of D33. Sections
+R29 to R38 answer the questions of the design note of D33, and R39 and
+R40 settle the order of apidef's requirement sets and the release of its
+next major. Sections
 6 to 11 are written to them, and where a ruling from R28 on changed one
 of them after approval the amendment is dated in place, as are the
 points a package settled as it was built. The draft the
@@ -778,7 +782,12 @@ target keeps literal keys.
   satisfies the requirement, with the exemptions above, and `required:
   true` on a record a scheme's slot binds is refused at generation,
   naming the switch (the D33 note's C8.6). "The records take it over",
-  above, is withdrawn.
+  above, is withdrawn. *Amended 2026-12-10 from P2.* The mark is not
+  checked at construction, in ts and js, on an option a declared scheme
+  authenticates with, and the fact pass warns of it
+  (`option-required-credential`) and generates. The refusal lands in the
+  canonical release, not in P7: by R15 no minor refuses a model the release
+  before it generated, 4.66.0 generated the mark, and S5 is a minor.
   As approved on 2026-12-04, D28 began: "The refusal that #579 builds
   (F26) generalises: the constructor refuses a client when the API
   declares security and no set can be satisfied". R28 replaced that
@@ -812,7 +821,8 @@ target keeps literal keys.
   P6. P7 binds those of `client` and `refresh`, the kinds it adds, and a
   set whose feature is off is refused only where the project requires a
   credential (the D33 note's C7.4 and C8.4).
-- **D32.** *Amended 2026-12-09 by R29.* apidef publishes most of what the
+- **D32.** *Amended 2026-12-09 by R29 and 2026-12-10 by R39.* apidef
+  publishes most of what the
   kinds need since 8.37.0. Two things are missing. The requirement sets
   are not kept in declared order where the first needs several schemes,
   since the primary is always one scheme and such a set goes to
@@ -820,7 +830,9 @@ target keeps literal keys.
   alone. Both arrive in apidef's next major, which replaces `security`,
   its `alternatives` and its `exchange` with two keys: `info.scheme`, each
   scheme a set names, by its declared name and with its own exchange, and
-  `info.requirement`, every set in declared order (the D33 note's C2.1).
+  `info.requirement`, every set, the one that holds the scheme apidef 8
+  names primary first and the rest in declared order (the D33 note's C2.1
+  and C2.2, R39).
   apidef's ADR-003 allows no second representation of one fact, so the
   old keys go in the same release, and sdkgen derives
   `main.kit.info.security` from the new ones, in one helper at
@@ -831,7 +843,8 @@ target keeps literal keys.
   As approved, D32 said: "Both are added in TypeScript first, then the Go
   port, the shared fixtures and the downstream goldens". R29 made the
   addition a replacement, in a major, because a published sdkgen accepts
-  any apidef from 8.25.0 up (the D33 note's C2.7).
+  any apidef from 8.25.0 up (the D33 note's C2.7). Until R39,
+  `info.requirement` held "every set in declared order".
 - **D33.** A design note precedes P7 and is put to the maintainer before
   any target is written. It settles the model keys of a scheme and its
   binding, the apidef keys of D32, how `clean` treats each slot, what
@@ -858,6 +871,14 @@ layout writes `path`.
 - **D34.** The client options table of each target's REFERENCE derives
   from the records: path, type, default and description, by group. That is
   PayConex #568, and the `DOCUMENTED` table goes.
+  *Amended 2026-12-10 from P5.* The bundled targets' tables read
+  `optionDocs` from 4.67.0, and the exported `clientOptions` keeps the rows
+  4.66.0 gave, `{ name, kind, desc }` from `DOCUMENTED`, until the
+  canonical release. The language pack's three targets print `kind`, and
+  so does every project's copy of a bundled component until its next
+  `target add`, so rows without it would print `undefined` in a minor,
+  which R15 does not allow. The packs move to `optionDocs` before the
+  canonical release (P8), and `DOCUMENTED` goes with it.
 - **D35.** A component that prints an option's key reads its path through
   one helper. That covers the quick-start examples, the redaction sweep's
   canaries and every error message naming an option.
@@ -882,6 +903,14 @@ layout writes `path`.
   From the canonical release it refuses to generate such a target at all,
   naming it and the release in which targets adopted the table. The two
   packs adopt before that release (P8).
+  *Amended 2026-12-10 from P2.* Until the canonical release the fact pass
+  warns (`option-unread`), naming each such target, and generates it as
+  4.66.0 did, where it said it refuses: by R15 no minor refuses a model the
+  release before it generated, and 4.66.0 generated a move for every
+  target. Such a target reads the option at the generator's path, which
+  construction no longer accepts, so its callers cannot set the option,
+  and where the config holds a default there, none of its clients can be
+  built; the warning says so. The canonical release refuses, as above.
 
 ### 6.10 Test mode
 
@@ -1147,7 +1176,10 @@ question it settles. R29 to R36 answer the first eight questions of the design
 note of D33 (`docs/design/credentials-note.md`, section 4), put on
 2026-12-04 (Q1 to Q4) and 2026-12-09 (Q5 to Q8) and ruled on 2026-12-09.
 Each chose the answer the note recommended, and the note records each
-answer's words.
+answer's words. R39 and R40 were put on 2026-12-09, when building apidef's
+next major found that the order of C2.2 moves the first set away from the
+scheme apidef 8 names primary, and ruled on 2026-12-10; each chose the
+answer recommended.
 
 | | Question | Ruling |
 | --- | --- | --- |
@@ -1189,6 +1221,8 @@ answer's words.
 | R36 | Where the project requires a credential and the caller chose no set, what does the refusal name? | Every set, in declared order: "set `apiemail` and `apikey`, or `token`". |
 | R37 | How does a project's model state that its SDK requires a credential, once credentials are option records, where its API accepts any one of several sets? | The one switch, `main.kit.config.auth.required`, stays, and no record takes it over: with it on, any one set satisfies it. `required: true` on a record a scheme binds is refused at generation, naming the switch. |
 | R38 | When does `hmac_inactive`, a default refusal since #596, move under the project's requirement? | In P7, with the credential mark's `feature` field, as the D33 note has it. Until then a project with an HMAC scheme switches the `hmac` feature on. |
+| R39 | Which set comes first in apidef's `info.requirement`? | The set that holds the scheme apidef 8 names primary, a set holding it alone before one that pairs it, then the rest in the order they first appear. A guide's primary still leads. |
+| R40 | When is apidef's next major released? | Once it is merged and sdkgen 4.66.0, which caps its range below it, is on npm: npm 9.0.0 and Go 0.37.0. apidef-validate's goldens and pins follow in a pull request of their own, merged as the others. |
 
 What the rulings changed, against the draft:
 
@@ -1250,6 +1284,17 @@ R29 to R38 were given after approval, on the design note of D33:
 - **R37** kept `main.kit.config.auth.required` as the one statement of the
   requirement, and withdrew D28's "the records take it over".
 - **R38** left `hmac_inactive` in place until P7 (section 12).
+
+R39 and R40 were given on 2026-12-10, on apidef's next major as it was
+built:
+
+- **R39** put first the requirement set that holds the scheme apidef 8
+  names primary, so that a consumer that falls back to the first set
+  sends what it sent before. It amends D32 and the D33 note's C2.2, which
+  had every set in declared order.
+- **R40** cleared that major for release as npm 9.0.0 and Go 0.37.0, once
+  merged and once sdkgen 4.66.0 was on npm, with apidef-validate's goldens
+  and pins to follow (P8).
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
@@ -1401,6 +1446,24 @@ returns the map. The generated `Schema` gains `OPTION`. Corpus sections
 translation of D36; a case that needs a moved option skips, by name, in
 an SDK that has none.
 
+*Amended 2026-12-10 as P2 was built.* `required` is checked on every
+option but one a declared scheme authenticates with, as D28 now says. A
+value that a call's `headers` gives under a sensitive name is registered
+for cleaning, as the client's own `headers` option is (D21), and a header
+given as `null` is removed from the call. Outside ts and js, the generated
+output of 65 models, 20 of them the characterisation set, is byte-identical
+to that of the main branch P2 was built on, 4.66.0 and the 31 commits after
+it.
+
+*Amended 2026-12-10 from review.* A credential is registered for cleaning
+by its record's `secret` flag, at its record's path, before validation and
+again over the merged options, so one a project moves to a path no word of
+`clean.keys` names is masked as before; the role records of P6 widen the
+same registration (R31). A feature's options map, rebuilt in the shape its
+own model declares, drops every moved key before it restores any, so two
+options that swap paths each keep their value. The moved-options lane moves
+the credentials to such a path.
+
 ### P3. The accessor, in ts and js
 
 Every option read in the ts and js templates and components goes through
@@ -1418,7 +1481,8 @@ rust, c, cpp, zig, perl, clojure, elixir and ocaml, one pull request per
 target, each with its moved-options lane and `provides: { option: true }`.
 The consumer targets, go-cli, go-mcp and py-data, pass options to the
 target they wrap and are checked with it. The defects of section 12 are
-fixed in the target's own pull request.
+fixed in the target's own pull request, and P2's amendments hold in each
+port.
 
 ### P5. Documents read the model
 
@@ -1427,6 +1491,8 @@ group (D34), for which the table #579 adds is the starting point (F24),
 the path helper (D35), and the two variations with their pins (D38). A
 target's own components move to the helper in that target's change, P3 or
 P4. `DOCUMENTED` goes with the table by group, since P1 left it in place.
+*Amended 2026-12-10.* The bundled targets' tables stop reading it, and the
+exported `clientOptions` keeps it until P6 (D34).
 
 ### P6. The canonical release
 
@@ -1448,7 +1514,8 @@ alone, so it is one window.
   feature on (D40).
 - **Everything that writes a key.** Templates, components, each target's
   tests, the generated README and REFERENCE, and this repository's
-  reference pages.
+  reference pages. The exported `clientOptions` gives the rows of
+  `optionDocs`, and `DOCUMENTED` goes (D34).
 - **A migration page.** Every old key and its new one, generated from the
   `was` lists, so it cannot disagree with what the constructors refuse.
 - **Outside.** The corpus in canonical ids, the scaffold, the reference
@@ -1490,12 +1557,15 @@ alone, so it is one window.
 
 ### P7. Credentials
 
-*Amended 2026-12-09 by R29 and R35 to R38.* The design note is ruled,
-the apidef change is a major, and the binding is P6's.
+*Amended 2026-12-09 by R29 and R35 to R38, and 2026-12-10 by R39 and
+R40.* The design note is ruled, the apidef change is a major, cleared for
+release as npm 9.0.0 and Go 0.37.0, and the binding is P6's.
 
 - The design note of D33, `docs/design/credentials-note.md`, ruled on
   2026-12-09 (R29 to R38). The requirement stays one switch (R37).
-- apidef's next major (D32, R29), released first, and sdkgen's peer range
+- apidef's next major (D32, R29), its first requirement set the one that
+  holds the scheme apidef 8 names primary (R39), released first (R40),
+  and sdkgen's peer range
   on apidef floored on it, with the helper that derives
   `main.kit.info.security` for a component that still reads it.
 - Requirement sets, alternatives and the refusal where the project
@@ -1536,7 +1606,9 @@ the binding are P6's since R35 (the D33 note's C7.4).
   ids at P6, and the scaffold's model.
 - **The language pack and the infrastructure pack.** Their targets'
   make-options and reads, with `provides: { option: true }`, before P6
-  (D39), and their `engines.sdkgen` ranges move to 5 at P6 (R15).
+  (D39), and their `engines.sdkgen` ranges move to 5 at P6 (R15). The
+  language pack's options tables move from `clientOptions` to
+  `optionDocs` before P6 (D34).
 - **station.** It constructs clients and names a secret per credential,
   so it reads the generated table.
 - **The two reference SDKs.** Regenerated at P6, and the customisation
@@ -1544,7 +1616,7 @@ the binding are P6's since R35 (the D33 note's C7.4).
 - **apidef.** D32, as its next major (R29): TypeScript, then the Go port,
   the shared fixtures, among them the `exchange-stays-on-security` row of
   `test/guide-security.tsv` that the change rewrites (the D33 note's
-  C2.3), and the downstream goldens.
+  C2.3), and the downstream goldens, which follow the release (R40).
 
 ## 11. Order and releases
 

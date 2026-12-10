@@ -15,13 +15,16 @@ import Crypto from 'node:crypto'
 import * as struct from '@voxgig/struct'
 
 import {
-  makeClient, makeClock, makeResponse, loadBase, loadFeature, loadFeatureModule,
+  jsSchema, makeClient, makeClock, makeResponse, loadBase, loadFeature, loadFeatureModule,
   sandboxLoad, struct as vstruct, UTILITY_DIR,
 } from './featureharness'
 
 import {
   PAYCONEX_FORMAT, PAYCONEX_SCHEME, PAYCONEX_GET, PAYCONEX_POST, RFC4231_2,
 } from './hmacvectors'
+
+
+jsSchema()
 
 
 // A transport that records every request and replies from a scripted queue
@@ -905,7 +908,9 @@ describe('feature:idempotency', () => {
 describe('feature:hmac', () => {
 
   // A client that chose PayConex's scheme, in test mode, its time and nonce pinned.
-  function signer(over: { features?: any[], server?: any, options?: any, lang?: 'ts' | 'js' } = {}) {
+  function signer(over: {
+    features?: any[], server?: any, options?: any, derived?: any, lang?: 'ts' | 'js'
+  } = {}) {
     const rec = recordingServer()
     const h = makeClient({
       lang: over.lang,
@@ -917,9 +922,9 @@ describe('feature:hmac', () => {
         secret: PAYCONEX_GET.secret,
         auth: { scheme: 'hmac' },
         system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
-        __derived__: { testmode: true, scheme: PAYCONEX_SCHEME },
         ...(over.options || {}),
       },
+      derived: over.derived || { testmode: true, scheme: PAYCONEX_SCHEME },
     })
     return { h, rec }
   }
@@ -1037,9 +1042,7 @@ describe('feature:hmac', () => {
   })
 
   test('the time and nonce options are read in test mode only', async () => {
-    const { h, rec } = signer({
-      options: { __derived__: { testmode: false, scheme: PAYCONEX_SCHEME } },
-    })
+    const { h, rec } = signer({ derived: { testmode: false, scheme: PAYCONEX_SCHEME } })
     const before = Math.floor(Date.now() / 1000)
     await h.op({ op: 'load', path: PAYCONEX_GET.path })
     const { nonce, timestamp } = verify(rec.calls[0])
@@ -1049,7 +1052,7 @@ describe('feature:hmac', () => {
 
   test('a live client without its secret is refused; a test client is sent unsigned', async () => {
     const live = signer({
-      options: { secret: undefined, __derived__: { testmode: false, scheme: PAYCONEX_SCHEME } },
+      options: { secret: undefined }, derived: { testmode: false, scheme: PAYCONEX_SCHEME },
     })
     const refused = await live.h.op({ op: 'load', path: PAYCONEX_GET.path })
     strictEqual(refused.error.code, 'hmac_credential')
@@ -1064,15 +1067,15 @@ describe('feature:hmac', () => {
 
   test('a secret that is not in the declared encoding is refused', async () => {
     const scheme = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, decode: 'hex' } }
-    const { h, rec } = signer({ options: { secret: 'not-hex', __derived__: { testmode: true, scheme } } })
+    const { h, rec } = signer({ options: { secret: 'not-hex' }, derived: { testmode: true, scheme } })
     strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).error.code, 'hmac_secret')
     strictEqual(rec.calls.length, 0)
   })
 
   test('another scheme, or auth off, leaves the request as it is', async () => {
     const basic = { testmode: true, scheme: { name: 'basicAuth', kind: 'basic' } }
-    for (const options of [{ auth: null }, { __derived__: basic }]) {
-      const { h, rec } = signer({ options })
+    for (const over of [{ options: { auth: null } }, { derived: basic }]) {
+      const { h, rec } = signer(over)
       strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
       strictEqual(rec.calls[0].fetchdef.headers.authorization, undefined)
       deepStrictEqual(h.client._hmac, { signed: 0, refused: 0 })
@@ -1081,7 +1084,7 @@ describe('feature:hmac', () => {
 
   test('a signature header the clean keys do not name is masked by its name', async () => {
     const scheme = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, header: 'x-hmac' } }
-    const { h, rec } = signer({ options: { __derived__: { testmode: true, scheme } } })
+    const { h, rec } = signer({ derived: { testmode: true, scheme } })
     await h.op({ op: 'load', path: PAYCONEX_GET.path })
     strictEqual(rec.calls[0].fetchdef.headers['x-hmac'], PAYCONEX_GET.header)
     strictEqual(h.utility.cleanSecret(h.rootctx, 'X-Hmac', 'plain'), true)
