@@ -173,6 +173,22 @@ let () =
           ("netsim", jo [("rateLimitTimes", Num 1.); ("retryAfter", Num 2.)]);
           ("retry", jo [("retries", Num 2.); ("minDelay", Num 10.); ("maxDelay", Num 60000.); ("jitter", Bool false); ("sleep", clock_sleep_fn c)]) ] in
         check "ok" (op h ~op:"load" ()).or_ok; check "wait" (clock_now c = 2000.));
+    test "retry.honours_a_retry_after_date" (fun () ->
+        let c = make_clock () in
+        let at = Unix.gmtime (Float.round (Unix.gettimeofday ()) +. 3.) in
+        let date = Printf.sprintf "%s, %02d %s %04d %02d:%02d:%02d GMT"
+            (List.nth ["Sun"; "Mon"; "Tue"; "Wed"; "Thu"; "Fri"; "Sat"] at.Unix.tm_wday) at.Unix.tm_mday
+            (List.nth ["Jan"; "Feb"; "Mar"; "Apr"; "May"; "Jun"; "Jul"; "Aug"; "Sep"; "Oct"; "Nov"; "Dec"] at.Unix.tm_mon)
+            (at.Unix.tm_year + 1900) at.Unix.tm_hour at.Unix.tm_min at.Unix.tm_sec in
+        let state = ref 0 in
+        let server _ _ _ =
+          incr state;
+          if !state = 1 then (make_response ~headers:[("Retry-After", Str date)] 503 Noval, None)
+          else (make_response 200 (jo [("ok", Bool true)]), None) in
+        let h = make_client ~server [("retry", jo [("retries", Num 1.); ("minDelay", Num 10.); ("maxDelay", Num 60000.);
+                                                   ("jitter", Bool false); ("sleep", clock_sleep_fn c)])] in
+        check "ok" (op h ~op:"load" ()).or_ok;
+        check (Printf.sprintf "waited %.0fms for %s" (clock_now c) date) (clock_now c > 1000. && clock_now c <= 3500.));
     test "retry.non_numeric_status_not_retryable" (fun () ->
         let (srv, calls) = recording_server ~reply:(fun _ _ -> (jo [("status", Str "weird"); ("json", json_thunk (empty_map ())); ("headers", empty_map ())], None)) () in
         let h = make_client ~server:srv [("retry", jo [("retries", Num 3.); ("minDelay", Num 0.)])] in
@@ -221,6 +237,12 @@ let () =
         let r = op h ~op:"load" () in
         check_str "code" (err_code r) "timeout";
         check_vnum "count" (getp (track h "timeout") "count") 1.);
+    (* No clock is supplied, and a call blocked in the transport spends no
+       processor time. *)
+    test "timeout.blocked_call_times_out_without_now" (fun () ->
+        let server _ _ _ = Unix.sleepf 0.3; (make_response 200 (jo [("ok", Bool true)]), None) in
+        let h = make_client ~server [("timeout", jo [("ms", Num 50.)])] in
+        check_str "code" (err_code (op h ~op:"load" ())) "timeout");
     test "timeout.fast_passes" (fun () ->
         let h = make_client [("timeout", jo [("ms", Num 1000.)])] in check "ok" (op h ~op:"load" ()).or_ok);
     test "timeout.ms_zero_disables" (fun () ->

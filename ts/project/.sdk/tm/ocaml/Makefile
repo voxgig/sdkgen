@@ -27,9 +27,10 @@ CC ?= cc
 # specific order, a library archive, a C stub and its link flags. A
 # generator component emits feature/<name>/feature.mk for such a feature
 # ONLY when the model activates it, and this Makefile includes whatever
-# fragments exist. Without one every variable below stays EMPTY: a tree
-# whose model never activated such a feature compiles nothing extra and
-# links the OCaml distribution alone.
+# fragments exist. Without one every variable below stays EMPTY but
+# FEATURE_LIB, which holds the runtime's own unix.cma: a tree whose model
+# never activated such a feature compiles nothing extra and links the OCaml
+# distribution alone.
 #
 # WHY A FRAGMENT AND NOT A WILDCARD. ocamlc compiles a module before anything
 # that uses it and has no link-time reordering, so a `$(wildcard)` over a
@@ -54,7 +55,11 @@ FEATURE_LINK ?=
 BINARY_TESTS ?=
 -include $(wildcard feature/*/feature.mk)
 
-INC = -I utility -I codec -I . -I test -I test/vendor/omni $(FEATURE_INC)
+# The runtime's default clock is Unix.gettimeofday: every program that links
+# the runtime links unix.cma, first and once.
+FEATURE_LIB := unix.cma $(filter-out unix.cma,$(FEATURE_LIB))
+
+INC = -I utility -I codec -I . -I test -I test/vendor/omni -I +unix $(FEATURE_INC)
 
 # The shared JSON corpus lives in the sibling .sdk workspace.
 CORPUS = SDKREL/.sdk/test/test.json
@@ -185,18 +190,14 @@ test-codec: run_codec_test
 test-binary: run_binary_test
 	./run_binary_test
 
-# The sdk suite sets the GET-only flag with Unix.putenv; a feature tier that
-# links unix.cma already brings it.
-SDK_UNIX = $(if $(filter unix.cma,$(FEATURE_LIB)),,unix.cma)
-
 # Every executable that links the RUNTIME links the gated feature tier with
 # it: library archives FIRST (an archive must precede the modules that use
 # it), stub objects and link flags LAST.
 run_sdk_test: $(SDK_TEST) $(FEATURE_OBJ)
-	$(OCAMLC) $(INC) -I +unix $(SDK_UNIX) $(FEATURE_LIB) $(SDK_TEST) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_sdk_test
+	$(OCAMLC) $(INC) $(FEATURE_LIB) $(SDK_TEST) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_sdk_test
 
 run_feature_test: $(FEATURE_SUITE) $(FEATURE_OBJ)
-	$(OCAMLC) $(INC) -I +unix $(SDK_UNIX) $(FEATURE_LIB) $(FEATURE_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_feature_test
+	$(OCAMLC) $(INC) $(FEATURE_LIB) $(FEATURE_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_feature_test
 
 run_omni_smoke: $(SMOKE_SRC)
 	$(OCAMLC) $(INC) $(SMOKE_SRC) -o run_omni_smoke

@@ -1277,6 +1277,69 @@ An API with one of the preceding shapes changes these as well:
 A project that changed its copy of one of these templates takes the change
 by the three-way merge `package update` makes.
 
+## Upgrade to 4.67.0
+
+4.67.0 times the `ocaml` SDK by the wall clock, and so changes how a program
+that uses that SDK links. Every other target generates as before. Read
+[Link the `ocaml` SDK with the `unix` library](#link-the-ocaml-sdk-with-the-unix-library)
+before regenerating an `ocaml` SDK. For the rest of a project,
+[the safe path](#the-safe-path) is the whole upgrade.
+
+### Link the `ocaml` SDK with the `unix` library
+
+Until 4.67.0 the `ocaml` SDK's default clock was `Sys.time`, which counts
+the processor time of the process. A call blocked on the network spends
+almost none, so a stall never reached the `timeout` feature's limit or a
+file transfer's connect and idle limits, and the durations that `metrics`,
+`telemetry`, `debug` and `audit` record read close to zero. The default
+clock is now `Unix.gettimeofday`, from the `unix` library that ships with
+OCaml. A caller who passes a feature's `now` option keeps that clock.
+
+The SDK's runtime refers to that library, so a program that links the SDK
+links it too. Add it to the `ocamlc` line, before the SDK's modules:
+
+```bash
+ocamlc -I +unix unix.cma <the SDK's include paths and modules> your_app.ml -o your_app
+```
+
+A link line without it stops with `No implementation provided for the
+following modules: Unix referenced from Sdk_helpers`. The SDK's own
+`Makefile` links the library in every recipe and puts it first in
+`FEATURE_LIB`, so a program linked with the Makefile's `$(INC)` and
+`$(FEATURE_LIB)` needs no edit. Neither does a program whose SDK carries
+the `hmac` or `secrets` feature, or the `binary` feature's `fs` plugin,
+since each of those linked the library already.
+
+Two more readings follow the clock. The `binary` feature paces its
+`progress` calls by elapsed time, at most one in each 100 milliseconds
+before the final call, where it counted processor time. The `retry`
+feature's delay follows a `Retry-After` header that gives an HTTP date, up
+to `maxDelay`, as in every other target. Before 4.67.0 the `ocaml` target
+ignored a date and applied its backoff.
+
+Two cases pin the clock, and `ts/test/generatedcompile.test.ts` runs both:
+the binary suite's `H47`, a transfer that stalls past the idle limit
+without spending processor time, and the feature suite's
+`timeout.blocked_call_times_out_without_now`.
+
+### Know which generated files change in 4.67.0
+
+Regenerating an `ocaml` SDK changes these files, and no other:
+
+| File | In | What changes |
+| --- | --- | --- |
+| `sdk_helpers.ml` | each SDK | The default clock. |
+| `sdk_features.ml` | each SDK | The `retry` feature reads a `Retry-After` date against the clock. |
+| `sdk_transfer.ml` | each SDK | A comment names the clock. |
+| `Makefile` | each SDK | `unix.cma` in every link, and `-I +unix` in `INC`. |
+| `README.md` | each SDK | The install section names the library. |
+| `test/t_feature.ml` | each SDK | The `timeout` and `retry` cases. |
+| `feature/binary/BinaryFeature.ml`, `feature/binary/BinarySession.ml` | an SDK with the `binary` feature | The progress interval reads the clock. |
+| `test/feature/binary/binary_test.ml` | an SDK with the `binary` feature | Case `H47`. |
+
+A project that changed its copy of one of these templates takes the change
+by the three-way merge `package update` makes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
