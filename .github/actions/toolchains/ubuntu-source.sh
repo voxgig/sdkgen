@@ -10,10 +10,13 @@ MIRRORS=${UBUNTU_MIRRORS:-/etc/apt/apt-mirrors.txt}
 OS_RELEASE=${UBUNTU_OS_RELEASE:-/etc/os-release}
 KEYRING=${UBUNTU_KEYRING:-/usr/share/keyrings/ubuntu-archive-keyring.gpg}
 
+# The policy is read whole and then searched: a search that stops at its first
+# match can end apt-cache with SIGPIPE, which pipefail reports as a failure.
 candidates() {
-  local pkg
+  local pkg policy found='Candidate: [^(]'
   for pkg in "$@"; do
-    apt-cache policy "$pkg" | grep -q 'Candidate: [^(]' || return 1
+    policy=$(apt-cache policy "$pkg") || return 1
+    [[ $policy =~ $found ]] || return 1
   done
 }
 
