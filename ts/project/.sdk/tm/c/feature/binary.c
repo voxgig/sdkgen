@@ -19,6 +19,8 @@
 
 int64_t (*binary_file_write)(int fd, const uint8_t* buf, size_t len, int64_t at) = NULL;
 int (*binary_file_truncate)(int fd, int64_t len) = NULL;
+int (*binary_file_sync)(int fd) = NULL;
+int (*binary_file_close)(int fd) = NULL;
 
 typedef enum { MODE_MEMORY, MODE_SINK, MODE_DEFER } ReadMode;
 

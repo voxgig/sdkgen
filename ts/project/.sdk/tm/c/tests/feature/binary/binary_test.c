@@ -4896,6 +4896,69 @@ static bool h44_restart_released(void) {
   return true;
 }
 
+// H45: a save is committed by its sync and its close.
+static int failed_sync(int fd) {
+  (void)fd;
+  errno = EIO;
+  return -1;
+}
+
+// A close that fails has still let its descriptor go.
+static int failed_close(int fd) {
+  close(fd);
+  errno = EIO;
+  return -1;
+}
+
+static bool h45_commit(void) {
+  const char* names[] = { "sync", "close", "resumed" };
+  for (int i = 0; i < 3; i++) {
+    script_reset();
+    Kept k;
+    memset(&k, 0, sizeof(k));
+    char* dir = NULL;
+    char file[512];
+    if (2 == i) {
+      k = kept_partial();
+      if (NULL == k.token) {
+        kept_free(&k);
+        WHY = "no partial was kept";
+        return false;
+      }
+      dir = k.dir;
+      snprintf(file, sizeof(file), "%s", k.file);
+    } else {
+      dir = tmpdir();
+      snprintf(file, sizeof(file), "%s/c.bin", dir);
+    }
+    PNError* err = NULL;
+    if (0 == i) binary_file_sync = failed_sync;
+    else binary_file_close = failed_close;
+    if (2 == i) {
+      err = resume_with(s_rest, NULL, file, k.token, NULL, NULL);
+    } else {
+      BinaryHandle h = read_handle(scripted(s_quarters, NULL, NULL));
+      binary_handle_save(&h, file, NULL, NULL, &err);
+    }
+    binary_file_sync = NULL;
+    binary_file_close = NULL;
+    bool refused = NULL != err && 0 == strcmp(err->code, "binary_path_refused");
+    bool written = exists(file);
+    size_t left = part_files(dir);
+    if (2 == i) kept_free(&k);
+    else rmtree(dir);
+    script_reset();
+    snprintf(WHYBUF, sizeof(WHYBUF), "%s: wanted binary_path_refused, got %.200s%s%.200s", names[i],
+      NULL == err ? "none" : err->code, NULL == err ? "" : ": ", NULL == err ? "" : err->msg);
+    EXPECT(refused, WHYBUF);
+    snprintf(WHYBUF, sizeof(WHYBUF), "%s: the destination was written", names[i]);
+    EXPECT(!written, WHYBUF);
+    snprintf(WHYBUF, sizeof(WHYBUF), "%s: a partial is left beside the destination", names[i]);
+    EXPECT(0 == left, WHYBUF);
+  }
+  return true;
+}
+
 // H38: a body fault touches a transfer and nothing else.
 static voxgig_value* s_json_then_file(int call, const char* url, voxgig_value* def) {
   (void)url; (void)def;
@@ -6791,6 +6854,7 @@ int main(void) {
       h44_rolled_back);
     hard("H44: a partial that cannot be rolled back is not kept", h44_not_kept);
     hard("H44: a restart whose truncation fails lets its answer go", h44_restart_released);
+    hard("H45: a save whose final sync or close fails places nothing", h45_commit);
     hard("every answer the loop leaves is let go once, a broken one before the rest is asked for",
       let_go_once);
   }
