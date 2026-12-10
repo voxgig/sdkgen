@@ -3184,6 +3184,71 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           strictEqual(released, 1, 'the continuation was let go ' + released + ' time(s)')
         })
       }
+
+      add('H45: a save whose final sync or close fails places nothing', async () => {
+        const proto = await fileHandle()
+        // A handle's close is its own, not its prototype's, so each handle the
+        // save opens is faulted as it is opened. A close that fails has still
+        // let its descriptor go.
+        const faults: Record<string, () => any> = {
+          sync: () => mock.method(proto, 'sync', async () => {
+            throw errno('EIO', 'i/o error', 'fsync')
+          }),
+          close: () => {
+            const open: any = Fs.promises.open
+            return mock.method(Fs.promises, 'open', async (...args: any[]) => {
+              const opened = await open(...args)
+              const close = opened.close
+              opened.close = async () => {
+                await close()
+                throw errno('EIO', 'i/o error', 'close')
+              }
+              return opened
+            })
+          },
+        }
+        const failing = async (call: string, save: () => Promise<any>) => {
+          const fault = faults[call]()
+          try {
+            return await refused(save())
+          }
+          finally {
+            fault.mock.restore()
+          }
+        }
+        for (const call of ['sync', 'close']) {
+          const dir = tmpdir()
+          const file = Path.join(dir, 'c.bin')
+          const err = await failing(call, () =>
+            handle(via(scripted(() => answer(200, typed(), FILE)).fetch), read).h.save(file))
+          strictEqual(err.code, 'binary_path_refused', call + ': ' + err.message)
+          ok(!Fs.existsSync(file), call + ': the destination was written')
+          deepStrictEqual(partials(dir), [], call + ': a partial is left beside the destination')
+        }
+        const k = await kept()
+        const err = await failing('close', () =>
+          handle(via(scripted(() => rest(5000)).fetch), read).h.save(k.file, { resume: k.token }))
+        strictEqual(err.code, 'binary_path_refused', 'resumed: ' + err.message)
+        ok(!Fs.existsSync(k.file), 'resumed: the destination was written')
+        deepStrictEqual(partials(k.dir), [], 'resumed: a partial is left beside the destination')
+      })
+    }
+
+    if (null != read && has('stream')) {
+      // A WritableStream is committed by its close.
+      add('H45: a stream sink whose final flush fails fails the transfer', async () => {
+        const fault = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        const piped = (sink: WritableStream) =>
+          refused(handle(via(scripted(() => answer(200, typed(), FILE)).fetch), read).h.pipe(sink))
+        const wrote = await piped(new WritableStream({ write() { throw fault() } }))
+        let written = 0
+        const closed = await piped(new WritableStream({
+          write(chunk: Uint8Array) { written += chunk.byteLength },
+          close() { throw fault() },
+        }))
+        strictEqual(written, FILE.length, 'the close came before the last write')
+        deepStrictEqual([closed.code, closed.message], [wrote.code, wrote.message])
+      })
     }
 
     if (null != write) {
