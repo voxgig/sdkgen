@@ -554,7 +554,8 @@ Three things follow. Each is checked BEFORE a change is proposed.
   `main.kit.info.requirement` instead, and `deriveSecurity`
   (`ts/src/helpers/security.ts`) writes `main.kit.info.security` from them
   in `generate()` and at the top of `applyFacts`, so every reader takes the
-  one key; it is the only code that reads the new two. apidef records the requirement per operation: `cr` on each point,
+  one key; it is the only code that reads the new two. apidef records the
+  requirement per operation: `cr` on each point,
   which sdkgen exposes as the point's `credential`, and the four counts in
   `main.kit.info.credential`. `unspecified` is not `none`: the definition
   did not say. A model built by an apidef older than 8.39.0 carries

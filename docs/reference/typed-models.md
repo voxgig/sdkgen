@@ -58,7 +58,12 @@ the result.
      the model records no `bf`, and never a read-only (`ro`) field. A name
      the body declares that no entity field carries is an optional member
      of any type. Create takes a field's own requirement for create
-     (`op.create.req`) over its record-wide `r`.
+     (`op.create.req`) over its record-wide `r`. Where the op has several
+     endpoints, a member is required only where every endpoint sends the
+     field and the field requires it. A field that only some of them send
+     is optional, and its member records the endpoints that send and
+     require it (`requiredBy`), which the `c`, `cpp` and `elixir` type
+     comments name.
    - **Collision handling** — two entity names whose PascalCase forms
      meet once case is ignored never reach an emitter: generation renames
      one of them on the model first (see
