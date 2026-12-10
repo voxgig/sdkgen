@@ -5,6 +5,7 @@ import {
   cmp,
   invalidRequest,
   opReachable,
+  routeParams,
 } from '@voxgig/sdkgen'
 
 
@@ -34,7 +35,7 @@ final class ${entity.Name}EntityTest: XCTestCase {
     let ent = sdk.${entity.Name}()
     XCTAssertEqual(ent.getName(), "${entity.name}")
   }
-`)
+${freedTest(Name, entity)}`)
 
     if (hasList) {
       Content(`
@@ -155,6 +156,45 @@ final class ${entity.Name}EntityTest: XCTestCase {
 `)
   })
 })
+
+
+// An entity the caller lets go is freed, and so is one that ran the first of
+// list and load its route parameters reach, with each entity a list made.
+function freedTest(Name: string, entity: any): string {
+  const freed = ['list', 'load'].map((op) => ({ op, params: routeParams(entity.op?.[op]) }))
+    .find(({ op, params }) => opReachable(entity.op?.[op], params.map((p) => p.name)))
+  const args = null == freed || 0 === freed.params.length ? 'VMap()' : 'vm(' + freed.params
+    .map((p) => '(' + JSON.stringify(p.name) + ', ' + swiftValue(p.value) + ')').join(', ') + ')'
+  const listed = 'list' === freed?.op
+
+  return `
+  func testFreed() throws {
+    struct Held { weak var ent: ${Name}EntityBase? }
+    let sdk = ${Name}SDK.testSDK(vm(("entity", .map(vm(("${entity.name}", .map(vm(
+      ("f1", .map(vm(("id", .string("f1"))))),
+      ("f2", .map(vm(("id", .string("f2")))))))))))), nil)
+
+    var made = Held()
+    do {
+      let ent = sdk.${entity.Name}()
+      made.ent = ent
+    }
+    XCTAssertNil(made.ent, "an entity the caller let go outlived its scope")
+` + (null == freed ? '' : `
+    var ran = Held()${listed ? `
+    var items: [Held] = []` : ''}
+    do {
+      let ent = sdk.${entity.Name}()
+      ran.ent = ent
+      ${listed ? 'let out =' : '_ ='} try? ent.${freed.op}(${args}, nil)${listed ? `
+      items = (out?.asList?.items ?? []).map { Held(ent: $0.asNative as? ${Name}EntityBase) }` : ''}
+    }
+    XCTAssertNil(ran.ent, "an entity that ran ${freed.op} outlived its scope")
+` + (!listed ? '' : (0 < freed.params.length ? '' : `    XCTAssertFalse(items.isEmpty, "list made no entity")
+`) + `    XCTAssertTrue(items.allSatisfy { nil == $0.ent }, "an entity list made outlived its scope")
+`)) + `  }
+`
+}
 
 
 function swiftValue(v: any): string {

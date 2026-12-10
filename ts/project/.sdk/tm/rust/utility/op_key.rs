@@ -26,7 +26,7 @@ pub fn op_keys(ctx: &Context) -> Vec<String> {
     let entity = if "_" != opentity && !opentity.is_empty() {
         opentity
     } else {
-        match ctx.entity.borrow().as_ref().map(|e| e.get_name()) {
+        match ctx.entity().map(|e| e.get_name()) {
             Some(n) if !n.is_empty() => n,
             _ => "_".to_string(),
         }

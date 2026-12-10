@@ -2391,6 +2391,7 @@ test "binary: hardening" {
                 add(&all, "H25: a kept partial that is a link, has another name, or other content is refused", hH25);
                 add(&all, "H25: a partial swapped for a link while it is written is never moved into place", hH25Swap);
                 add(&all, "H26: a failed save's token is on its error, and a later save of the slot keeps it", hH26);
+                add(&all, "every answer the loop leaves is let go once, a broken one before the rest is asked for", hLetGo);
             }
         }
     }
@@ -3503,6 +3504,150 @@ fn hH26() !void {
     try eqNum(names.len, 2, "files");
     try eqStr(names[0], "a.bin", "files");
     try eqStr(names[1], "b.bin", "files");
+}
+
+// Every answer the loop leaves behind is let go once: a cut one before the
+// rest is asked for, a refused continuation as it fails, an aborted one
+// where the cancel stopped it.
+const LET_HEAD: usize = 5000;
+
+// An answer's body in pieces of LET_HEAD bytes that counts each cancel: a
+// read past `fail_at` fails, and the pull after the first piece waits
+// `stall_ms` before it answers.
+const Let = struct {
+    data: []const u8,
+    fail_at: ?usize = null,
+    stall_ms: i64 = 0,
+    at: usize = 0,
+    cancels: usize = 0,
+
+    fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Let = @ptrCast(@alignCast(p));
+        if (self.fail_at) |f| {
+            if (f <= self.at) return h.vnull();
+        }
+        if (0 < self.stall_ms and 0 < self.at) {
+            sleepMs(self.stall_ms);
+            self.stall_ms = 0;
+        }
+        const end = @min(self.data.len, self.at + LET_HEAD, self.fail_at orelse self.data.len);
+        const chunk = self.data[self.at..end];
+        self.at = end;
+        return h.vstr(chunk);
+    }
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Let = @ptrCast(@alignCast(p));
+        self.cancels += 1;
+        return h.vnull();
+    }
+};
+
+var let_given: std.ArrayList(*Let) = .empty;
+var let_seen: std.ArrayList(usize) = .empty;
+// 0: a cut body continued twice; 1: the rest refused; 2: aborted; 3: a
+// stall; 4: a body that ends short.
+var let_way: usize = 0;
+
+fn letAnswer(out: Value, data: []const u8, fail_at: ?usize, stall_ms: i64) Value {
+    const l = A().create(Let) catch unreachable;
+    l.* = .{ .data = data, .fail_at = fail_at, .stall_ms = stall_ms };
+    let_given.append(A(), l) catch {};
+    h.setp(out, "stream", h.callable(@ptrCast(l), Let.next));
+    h.setp(out, "cancel", h.callable(@ptrCast(l), Let.cancel));
+    return out;
+}
+
+fn letReply(n: usize, _: Value) Value {
+    const full = kfull();
+    if (1 == n) {
+        const out = answer(200, "OK", overridden(&.{ .{ "etag", "\"k1\"" }, .{ "content-length", fmt("{d}", .{KSIZE}) } }, &.{}));
+        return switch (let_way) {
+            0, 1 => letAnswer(out, full, LET_HEAD, 0),
+            3 => letAnswer(out, full, null, 800),
+            4 => letAnswer(out, full[0..LET_HEAD], null, 0),
+            else => letAnswer(out, full, null, 0),
+        };
+    }
+    let_seen.append(A(), let_given.items[let_given.items.len - 1].cancels) catch {};
+    if (1 == let_way) return letAnswer(krest(LET_HEAD + 1, &.{}, null), full[LET_HEAD + 1 ..], null, 0);
+    if (0 == let_way and 2 == n) return letAnswer(krest(LET_HEAD, &.{}, null), full[LET_HEAD..], LET_HEAD, 0);
+    const first = if (0 == let_way) 2 * LET_HEAD else LET_HEAD;
+    return letAnswer(krest(first, &.{}, null), full[first..], null, 0);
+}
+
+fn letScript(way: usize) *Script {
+    let_way = way;
+    let_given.clearRetainingCapacity();
+    let_seen.clearRetainingCapacity();
+    return kscript(letReply);
+}
+
+fn letList(nums: []const usize) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (nums, 0..) |n, i| {
+        if (0 < i) out.appendSlice(A(), ", ") catch {};
+        out.appendSlice(A(), fmt("{d}", .{n})) catch {};
+    }
+    return out.items;
+}
+
+fn letReleased() []const u8 {
+    var counts: std.ArrayList(usize) = .empty;
+    for (let_given.items) |l| counts.append(A(), l.cancels) catch {};
+    return letList(counts.items);
+}
+
+fn letEach(n: usize) bool {
+    if (let_given.items.len != n) return false;
+    for (let_given.items) |l| {
+        if (1 != l.cancels) return false;
+    }
+    return true;
+}
+
+fn letSeen(want: []const usize) bool {
+    return std.mem.eql(usize, let_seen.items, want);
+}
+
+fn letProblem(problems: *std.ArrayList(u8), good: bool, what: []const u8) void {
+    if (good) return;
+    if (0 < problems.items.len) problems.appendSlice(A(), "; ") catch {};
+    problems.appendSlice(A(), what) catch {};
+}
+
+fn hLetGo() !void {
+    const dir = tmpdir();
+    const full = kfull();
+    var problems: std.ArrayList(u8) = .empty;
+
+    const cut = try readEnt(letScript(0).fetch(), h.vnull());
+    _ = try okOf(cut.xsave.?(cut.ptr, hr.?.slot, join(dir, "r0.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "r0.bin")), full), "the file is not the whole");
+    letProblem(&problems, letSeen(&.{ 1, 1 }), fmt("cut: released before each ask [{s}]", .{letList(let_seen.items)}));
+    letProblem(&problems, letEach(3), fmt("cut: released {s}", .{letReleased()}));
+
+    const refused = try readEnt(letScript(1).fetch(), h.vnull());
+    try expectCode(refused.xsave.?(refused.ptr, hr.?.slot, join(dir, "r1.bin"), h.vnull(), .{}), "binary_truncated", "refused");
+    letProblem(&problems, letEach(2), fmt("refused: released {s}", .{letReleased()}));
+
+    var flag = std.atomic.Value(bool).init(false);
+    var stop: Seen = .{ .cancel = &flag };
+    const aborted = try readEnt(letScript(2).fetch(), h.vnull());
+    try expectCode(aborted.xsave.?(aborted.ptr, hr.?.slot, join(dir, "r2.bin"), h.vnull(), stop.ctrl()), "request_aborted", "aborted");
+    letProblem(&problems, letEach(1), fmt("aborted: released {s}", .{letReleased()}));
+
+    const stalled = try readEnt(letScript(3).fetch(), opt("idle", h.vnum(200)));
+    _ = try okOf(stalled.xsave.?(stalled.ptr, hr.?.slot, join(dir, "r3.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "r3.bin")), full), "the stalled file is not the whole");
+    letProblem(&problems, letSeen(&.{1}) and letEach(2), fmt("stall: at ask [{s}], released {s}", .{ letList(let_seen.items), letReleased() }));
+
+    const short = try readEnt(letScript(4).fetch(), h.vnull());
+    _ = try okOf(short.xsave.?(short.ptr, hr.?.slot, join(dir, "r4.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "r4.bin")), full), "the short file is not the whole");
+    letProblem(&problems, letSeen(&.{1}) and letEach(2), fmt("short: at ask [{s}], released {s}", .{ letList(let_seen.items), letReleased() }));
+
+    try check(0 == problems.items.len, problems.items);
 }
 
 // H23's second half: a body closed early is asked again from where it

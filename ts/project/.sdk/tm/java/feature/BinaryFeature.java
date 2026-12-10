@@ -1010,7 +1010,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   private static void cancelBody(Response response) {
     if (response != null) {
       close(response.stream);
-      close(response.body);
+      if (response.body != response.stream) {
+        close(response.body);
+      }
     }
   }
 

@@ -38,7 +38,8 @@ public final class Context {
   public var sources: VMap? = nil
   // A binary handle's transfer: the control's own record, counted in place.
   public var transfer: VMap? = nil
-  public var entity: Entity?
+  // The entity owns its context, so the context holds it weakly.
+  public weak var entity: Entity?
   public var shared: VMap?
 
   public init(_ ctxmap: [String: Any?]?, _ basectx: Context?) {
