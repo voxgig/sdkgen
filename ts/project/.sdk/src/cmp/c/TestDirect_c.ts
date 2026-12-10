@@ -16,10 +16,14 @@ import {
   pointPlaceholders,
   pointIsGraphql,
   graphqlDirectSkip,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 
 import { cIdent, cVarName } from './utility_c'
+
+
+const lit = (text: any): string => stringLiteral('c', String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter
@@ -153,7 +157,7 @@ int main(void) {
     // ---- list test ----
     if (hasList && pointIsGraphql(listPoint)) {
       Content(`
-  printf("skip: %s\\n", "${graphqlDirectSkip('list', entity.name)}");
+  printf("skip: %s\\n", ${lit(graphqlDirectSkip('list', entity.name))});
 `)
     }
     else if (listRest) {
@@ -169,12 +173,12 @@ int main(void) {
 `)
       for (let i = 0; i < listParams.length; i++) {
         const placeholder = 'direct0' + (i + 1)
-        Content(`    setp(params, "${listParams[i].n}", v_str("${placeholder}"));
+        Content(`    setp(params, ${lit(listParams[i].n)}, v_str(${lit(placeholder)}));
 `)
       }
       Content(`    PNError* err = NULL;
     voxgig_value* result = sdk_direct(sdk, cmap(3,
-      "path", v_str("${listPath}"),
+      "path", v_str(${lit(listPath)}),
       "method", v_str("GET"),
       "params", params), &err);
     CHECK(err == NULL, "list: no error");
@@ -200,7 +204,7 @@ int main(void) {
     // ---- load test ----
     if (hasLoad && pointIsGraphql(loadPoint)) {
       Content(`
-  printf("skip: %s\\n", "${graphqlDirectSkip('load', entity.name)}");
+  printf("skip: %s\\n", ${lit(graphqlDirectSkip('load', entity.name))});
 `)
     }
     else if (loadRest) {
@@ -214,12 +218,12 @@ int main(void) {
 `)
       for (let i = 0; i < loadParams.length; i++) {
         const placeholder = 'direct0' + (i + 1)
-        Content(`    setp(params, "${loadParams[i].n}", v_str("${placeholder}"));
+        Content(`    setp(params, ${lit(loadParams[i].n)}, v_str(${lit(placeholder)}));
 `)
       }
       Content(`    PNError* err = NULL;
     voxgig_value* result = sdk_direct(sdk, cmap(3,
-      "path", v_str("${loadPath}"),
+      "path", v_str(${lit(loadPath)}),
       "method", v_str("GET"),
       "params", params), &err);
     CHECK(err == NULL, "load: no error");

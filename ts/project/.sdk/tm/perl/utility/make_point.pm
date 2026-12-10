@@ -72,6 +72,38 @@ sub _unfilled {
   return @missing;
 }
 
+sub _point_params {
+  my ($point) = @_;
+  my $params = ProjectNameHelpers::gpath($point, 'args.params');
+  return grep { defined $_ && !ref $_ }
+    map { ProjectNameHelpers::gp($_, 'name') } (ref $params eq 'ARRAY' ? @$params : ());
+}
+
+# Whether the call or its entity holds a select.exist key of a point: one of
+# the point's path parameters wherever param() would find it, any other key
+# in the call's argument or the entity's selector.
+sub _point_has {
+  my ($ctx, $reqselector, $selector, $point, $key) = @_;
+  if (grep { $_ eq $key } _point_params($point)) {
+    return defined param_value($ctx, $point, $key) ? 1 : 0;
+  }
+  return (defined ProjectNameHelpers::gp($reqselector, $key)
+    || defined ProjectNameHelpers::gp($selector, $key)) ? 1 : 0;
+}
+
+# How many of a point's path parameters the call's own argument names, under
+# the parameter's name or the point's alias for it.
+sub _point_named {
+  my ($reqselector, $point) = @_;
+  my $count = 0;
+  for my $name (_point_params($point)) {
+    my $akey = _param_alias($point, $name);
+    $count++ if defined ProjectNameHelpers::gp($reqselector, $name)
+      || (defined $akey && '' ne $akey && defined ProjectNameHelpers::gp($reqselector, $akey));
+  }
+  return $count;
+}
+
 # Once the point is known, a body of bytes it answers is refused and the
 # sources its binary fields carry are lifted out of the data.
 # (ProjectNameContext $ctx) -> (HashRef|undef, ProjectNameError|undef)
@@ -127,8 +159,10 @@ sub _select_point {
     $ctx->{point} = $op->{points}[0];
   }
   else {
+    # Of the points the call satisfies, the one whose path it names most
+    # closely; the first of equals.
     my $point;
-    my $matched = 0;
+    my $best = -1;
     for my $p (@{ $op->{points} }) {
       my $select_def = ProjectNameHelpers::to_map(ProjectNameHelpers::gp($p, 'select'));
       my $found = 1;
@@ -137,9 +171,7 @@ sub _select_point {
         my $exist = ProjectNameHelpers::gp($select_def, 'exist');
         if (Voxgig::Struct::islist($exist)) {
           for my $ek (@$exist) {
-            my $rv = ProjectNameHelpers::gp($reqselector, "$ek");
-            my $sv = ProjectNameHelpers::gp($selector, "$ek");
-            if (!defined $rv && !defined $sv) {
+            if (!_point_has($ctx, $reqselector, $selector, $p, "$ek")) {
               $found = 0;
               last;
             }
@@ -154,11 +186,14 @@ sub _select_point {
       }
 
       if ($found) {
-        $point = $p;
-        $matched = 1;
-        last;
+        my $score = _point_named($reqselector, $p);
+        if ($best < $score) {
+          $point = $p;
+          $best = $score;
+        }
       }
     }
+    my $matched = -1 < $best;
 
     # select.exist can list more than the params needed to pick a point, so
     # nothing matches — fall back to the entity's own route rather than
@@ -180,8 +215,7 @@ sub _select_point {
         for my $cand (@acting) {
           my $exist = ProjectNameHelpers::gp(ProjectNameHelpers::gp($cand, 'select'), 'exist');
           for my $key (map { "$_" } (ref $exist eq 'ARRAY' ? @$exist : ())) {
-            next if defined ProjectNameHelpers::gp($reqselector, $key)
-              || defined ProjectNameHelpers::gp($selector, $key);
+            next if _point_has($ctx, $reqselector, $selector, $cand, $key);
             push @missing, $key unless grep { $_ eq $key } @missing;
           }
         }

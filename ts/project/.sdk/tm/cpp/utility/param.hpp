@@ -18,6 +18,7 @@ struct CallArg {
 
 Value param(CtxPtr ctx, const ParamDef& paramdef);
 Value paramValue(CtxPtr ctx, const Value& point, const std::string& key);
+std::string paramAlias(const Value& point, const std::string& key);
 Value paramDefault(CtxPtr ctx, const std::string& name, const std::string& orig = "");
 Value directParams(CtxPtr ctx, const std::string& path, const Value& params);
 std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind);

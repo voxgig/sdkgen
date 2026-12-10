@@ -79,7 +79,7 @@ ${hasJson ? '' : `
     }
 
     Content(`
-  spec.add_development_dependency "minitest", "~> 5.0"
+  spec.add_development_dependency "minitest", ">= 5.0", "< 7"
   spec.add_development_dependency "rake", "~> 13.0"
 end
 `)

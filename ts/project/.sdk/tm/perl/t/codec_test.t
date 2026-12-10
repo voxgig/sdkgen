@@ -500,9 +500,12 @@ sub mock_store_case {
     }
     if ($write) {
       $hook->{add} = {};
-      my $gone = $none->$accessor();
+      # A route with no path parameter names the one record held, so a
+      # record not held is written through a client that holds none.
+      my $owner = %{ params($write) } ? $none : $mock->({ entity => { $ename => {} } });
+      my $gone = $owner->$accessor();
       $gone->match_set({ id => 'gone', map { ($_ => 'gone') } keys %{ params($read) } });
-      eval { $gone->binary('' eq $slot ? undef : $slot)->put($none->binary->bytes('x')) };
+      eval { $gone->binary('' eq $slot ? undef : $slot)->put($owner->binary->bytes('x')) };
       same($hook->{seen}{status}, 404, 'PUT to a missing record: 404');
     }
     my $text = JSON::PP->new->canonical->allow_blessed->encode($client->{features}[0]->can('slots')

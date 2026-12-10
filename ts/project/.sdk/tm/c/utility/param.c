@@ -6,7 +6,6 @@
 #include <stdlib.h>  // qsort
 #include <string.h>
 
-static const char* param_alias(voxgig_value* point, const char* key);
 
 voxgig_value* param_util(Context* ctx, const ParamDef* paramdef) {
   const char* key = paramdef->name;
@@ -21,7 +20,7 @@ voxgig_value* param_util(Context* ctx, const ParamDef* paramdef) {
 }
 
 // The name a point gives a parameter in the call, if it renames it.
-static const char* param_alias(voxgig_value* point, const char* key) {
+const char* param_alias(voxgig_value* point, const char* key) {
   if (v_is_noval(point)) return NULL;
   voxgig_value* alias = to_map(getp(point, "alias"));
   if (v_is_noval(alias)) return NULL;

@@ -6,7 +6,7 @@ import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
-from projectname_sdk.utility.param import param_value
+from projectname_sdk.utility.param import _param_alias, param_value
 from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.op_key import op_action, op_keys
 from projectname_sdk.utility.binary import bytes_refused, lift_sources
@@ -62,16 +62,44 @@ def _unfilled(ctx: ProjectNameContext, point: dict[str, Any]) -> list[str]:
     return missing
 
 
+def _path_params(point: dict[str, Any]) -> list[str]:
+    pl = vs.getpath(point, "args.params")
+    names = [vs.getprop(pd, "name") for pd in (pl if isinstance(pl, list) else [])]
+    return [name for name in names if isinstance(name, str)]
+
+
+# Whether the call or its entity holds a select.exist key of a point: one of
+# the point's path parameters wherever param() would find it, any other key
+# in the call's argument or the entity's selector.
+def _present(ctx: ProjectNameContext, reqselector: Any, selector: Any,
+             point: dict[str, Any], key: str) -> bool:
+    if key in _path_params(point):
+        return param_value(ctx, point, key) is not None
+    return vs.getprop(reqselector, key) is not None or vs.getprop(selector, key) is not None
+
+
+# How many of a point's path parameters the call's own argument names, under
+# the parameter's name or the point's alias for it.
+def _named(reqselector: Any, point: dict[str, Any]) -> int:
+    count = 0
+    for name in _path_params(point):
+        akey = _param_alias(point, name)
+        if vs.getprop(reqselector, name) is not None or \
+                ("" != akey and vs.getprop(reqselector, akey) is not None):
+            count += 1
+    return count
+
+
 # The fields the points' select.exist lists that neither the call nor the
 # entity holds, each named once.
-def _absent(reqselector: Any, selector: Any, points: list[dict[str, Any]]) -> list[str]:
+def _absent(ctx: ProjectNameContext, reqselector: Any, selector: Any,
+            points: list[dict[str, Any]]) -> list[str]:
     missing: list[str] = []
     for cand in points:
         exist = vs.getprop(vs.getprop(cand, "select"), "exist")
         for key in (exist if isinstance(exist, list) else []):
             key = str(key)
-            if vs.getprop(reqselector, key) is None and vs.getprop(selector, key) is None \
-                    and key not in missing:
+            if not _present(ctx, reqselector, selector, cand, key) and key not in missing:
                 missing.append(key)
     return missing
 
@@ -127,8 +155,10 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
             vs.getprop(vs.getprop(op.points[0], "select"), "$action"):
         ctx.point = op.points[0]
     else:
+        # Of the points the call satisfies, the one whose path it names most
+        # closely; the first of equals.
         point = None
-        matched = False
+        best = -1
         for i in range(len(op.points)):
             cand = op.points[i]
             select_def = to_map(vs.getprop(cand, "select"))
@@ -138,10 +168,7 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
                 exist = vs.getprop(select_def, "exist")
                 if isinstance(exist, list):
                     for ek in exist:
-                        existkey = str(ek)
-                        rv = vs.getprop(reqselector, existkey)
-                        sv = vs.getprop(selector, existkey)
-                        if rv is None and sv is None:
+                        if not _present(ctx, reqselector, selector, cand, str(ek)):
                             found = False
                             break
 
@@ -152,9 +179,11 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
                     found = False
 
             if found:
-                point = cand
-                matched = True
-                break
+                score = _named(reqselector, cand)
+                if best < score:
+                    point = cand
+                    best = score
+        matched = -1 < best
 
         # select.exist can list more than the params needed to pick a point,
         # so nothing matches — fall back to the entity's own route rather
@@ -178,7 +207,7 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
                 return None, ctx.make_error("point_no_match",
                     'Operation "' + op.name + '" action "' + vs.stringify(req_action) +
                     '" has no endpoint whose required fields are all given (missing: ' +
-                    ", ".join(_absent(reqselector, selector, acting)) + ').')
+                    ", ".join(_absent(ctx, reqselector, selector, acting)) + ').')
 
             # A call without an action falls back to a point without one, as
             # generation does, and only to a route the call can fill.

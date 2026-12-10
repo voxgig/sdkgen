@@ -195,11 +195,15 @@ function fileFlowCase(Name: string, ident: string, evar: string, entity: any, fl
   const q = (v: any) => JSON.stringify(String(v))
   const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
 
+  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
+  const lone = entity.name + '01'
+  const unbound = (step: any) => !created && 0 === binding(step).length
   const seeds: Record<string, Record<string, any>> = {}
   if (!created) {
     for (const step of steps) {
       const m = Object.fromEntries(binding(step))
       if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+      if (unbound(step)) seeds[lone] = { ...(seeds[lone] || {}), id: lone }
     }
   }
   const record = (m: Record<string, any>) => {
@@ -291,7 +295,8 @@ ${'' === (file.action ?? '') ? '' : `      setp(data, "$action", v_str(${q(file.
         const sized = null != file.size
         lines.push(`    {
       voxgig_value* m = ${match};
-${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, m, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
+${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, ${unbound(step) ?
+  `ff_match(1, "id", v_str(${q(lone)}))` : 'm'}, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
       BinaryHandle h = entity_binary(ff_at(fsdk, ${q(entity.name)}, record, m), ${slot(file)});
       size_t len = 0;
       uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
@@ -336,22 +341,32 @@ function routeTest(Name: string, ident: string, evar: string, entity: ModelEntit
   }
   const given = 'cmap(' + params.length + ', ' + params.map((p) => JSON.stringify(p.name) + ', ' +
     ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
   return `
   {
     ${Name}SDK* rsdk = test_sdk(NULL, NULL);
+    voxgig_value* explains[] = { voxgig_new_map(), voxgig_new_map(), voxgig_new_map() };
     Entity* onent = ${ident}_${evar}(rsdk, ${given});
     PNError* oerr = NULL;
-    CHECK(onent == onent->vt->create(onent, voxgig_new_map(), NULL, &oerr) && NULL == oerr,
-      "create takes its route parameters from the entity");
+    CHECK(onent == onent->vt->create(onent, voxgig_new_map(), cmap(1, "explain", explains[0]), &oerr) &&
+      NULL == oerr, "create takes its route parameters from the entity");
     Entity* indata = ${ident}_${evar}(rsdk, NULL);
     PNError* derr = NULL;
-    CHECK(indata == indata->vt->create(indata, ${given}, NULL, &derr) && NULL == derr,
-      "create takes its route parameters from the data");
+    CHECK(indata == indata->vt->create(indata, ${given}, cmap(1, "explain", explains[1]), &derr) &&
+      NULL == derr, "create takes its route parameters from the data");
     ${Name}SDK* dsdk = test_sdk(NULL, cmap(1, "params", ${given}));
     Entity* byopt = ${ident}_${evar}(dsdk, NULL);
     PNError* perr = NULL;
-    CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), NULL, &perr) && NULL == perr,
-      "create takes its route parameters from the params option");
+    CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), cmap(1, "explain", explains[2]), &perr) &&
+      NULL == perr, "create takes its route parameters from the params option");
+    const char* shown[] = { ${shown} };
+    for (size_t i = 0; i < 3; i++) {
+      voxgig_value* url = getpath2(explains[i], "fetchdef", "url");
+      for (size_t j = 0; j < sizeof(shown) / sizeof(shown[0]); j++) {
+        CHECK(voxgig_is_string(url) && NULL != strstr(voxgig_as_string(url), shown[j]),
+          "create reaches the route its parameters fill");
+      }
+    }
   }
 `
 }

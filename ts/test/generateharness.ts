@@ -1639,7 +1639,8 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 // Bluefin PayConex's payment iframe: every operation is nested under
 // an account, whose `{accountId}` is renamed `account_id`. The flow passes it
 // in the data, so the generated tests reach the other route themselves.
-function nestedEntity(query = false): string {
+// `unnested` adds a create route after it, as petstore's `POST /pet`.
+function nestedEntity(query = false, unnested = false): string {
   const param = (n: string, or: string) => `{ k: "param", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
   const body = `{ currency: "\`reqdata.currency\`", label: "\`reqdata.label\`" }`
   const pageSize = `, query: [ { k: "query", n: "page_size", or: "pageSize", r: false, t: "\`$INTEGER\`" } ]`
@@ -1663,7 +1664,9 @@ main: kit: entity: iframe: {
     "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
   }
   op: {
-    create: { name: "create", points: [ ${point('POST', false, true)} ] }
+    create: { name: "create", points: [ ${point('POST', false, true)}${unnested ? ` {
+      bf: ["currency", "label"], g: {}, m: "POST", o: "/payment-iframe", s: [{ lit: "payment-iframe" }]
+      t: { req: ${body}, res: "\`body\`" } }` : ''} ] }
     list: { name: "list", points: [ ${point('GET', false, false)} ] }
     load: { name: "load", points: [ ${point('GET', true, false)} ] }
     update: { name: "update", points: [ ${point('PUT', true, true)} ] }
@@ -2807,6 +2810,44 @@ main: kit: flow: BasicAssetFlow: {
 `
 
 
+// A route and a required query parameter whose text every target's string
+// literal must escape or keep from interpolating, as OData routes do.
+const QUOTED_SEGMENT = `Items('a"b\\c$d*#$e%s#@f')`
+const QUOTED_LIST_PATH = 'odata/' + QUOTED_SEGMENT
+const QUOTED_QUERY = '$filter'
+const QUOTED_EXAMPLE = `it's "x" \\ $y #@z`
+
+function quotedRoute(): string {
+  const str = (s: string) => JSON.stringify(s)
+  const point = (load: boolean) => `{
+      g: { ${load ? 'params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`" } ]' :
+    `query: [ { k: "query", n: ${str(QUOTED_QUERY)}, or: ${str(QUOTED_QUERY)}, r: true, t: "\`$STRING\`", ex: ${str(QUOTED_EXAMPLE)} } ]`} }
+      m: "GET", o: ${str('/' + QUOTED_LIST_PATH + (load ? '/{id}' : ''))}
+      s: [ { lit: "odata" }, { lit: ${str(QUOTED_SEGMENT)} }${load ? ', { var: "id" }' : ''} ]
+      t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  return entityOnly(`
+main: kit: entity: quirk: {
+  alias: field: {}
+  name: "quirk"
+  id: { field: "id", name: "id" }
+  fields: { "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" } }
+  op: {
+    list: { name: "list", points: [ ${point(false)} ] }
+    load: { name: "load", points: [ ${point(true)} ] }
+  }
+}
+
+main: kit: flow: BasicQuirkFlow: {
+  entity: "quirk", kind: "basic", name: "BasicQuirkFlow"
+  step: [
+    { o: "list", i: { ref: "quirk_ref01" } }
+    { o: "load", i: { ref: "quirk_ref01", srcdatavar: "quirk_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`)
+}
+
+
 export {
   KIT,
   STAGE,
@@ -2844,6 +2885,11 @@ export {
   actionList,
   parentedCreate,
   nestedEntity,
+  quotedRoute,
+  QUOTED_SEGMENT,
+  QUOTED_LIST_PATH,
+  QUOTED_QUERY,
+  QUOTED_EXAMPLE,
   underscoreKeyed,
   idlessUpdate,
   parentKeyedUpdate,

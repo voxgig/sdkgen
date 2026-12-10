@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { kotlinVarName, kotlinString } from './utility_kotlin'
+
+const lit = (text: any): string => stringLiteral('kotlin', String(text))
+
 
 
 // A type-correct Kotlin literal for a field's canonical type.
@@ -102,9 +105,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`kotlin
 val result = client.direct(mutableMapOf<String, Any?>(
-    "path" to "${dx.path}",
+    "path" to ${lit(dx.path)},
     "method" to "${dx.method}",
-    "params" to mapOf("${dx.param}" to "example")))
+    "params" to mapOf(${lit(dx.param)} to "example")))
 
 if (result["ok"] == true) {
     println(result["status"])  // 200
@@ -123,9 +126,9 @@ else {
 \`\`\`kotlin
 // prepare() returns the fetch definition and raises on error.
 val fetchdef = client.prepare(mutableMapOf<String, Any?>(
-    "path" to "${dx.path}",
+    "path" to ${lit(dx.path)},
     "method" to "${dx.method}",
-    "params" to mapOf("${dx.param}" to "example")))
+    "params" to mapOf(${lit(dx.param)} to "example")))
 
 println(fetchdef["url"])
 println(fetchdef["method"])

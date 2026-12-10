@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { csVarName, csStringLiteral } from './utility_csharp'
+
+const lit = (text: any): string => stringLiteral('csharp', String(text))
+
 
 
 // A type-correct C# literal for a field's canonical type.
@@ -106,9 +109,9 @@ For endpoints not covered by entity methods:
 \`\`\`csharp
 var result = client.Direct(new Dictionary<string, object?>
 {
-    ["path"] = "${dx.path}",
+    ["path"] = ${lit(dx.path)},
     ["method"] = "${dx.method}",
-    ["params"] = new Dictionary<string, object?> { ["${dx.param}"] = "example" },
+    ["params"] = new Dictionary<string, object?> { [${lit(dx.param)}] = "example" },
 });
 
 if (Equals(result["ok"], true))
@@ -133,9 +136,9 @@ else
 // Prepare() returns the fetch definition and raises on error.
 var fetchdef = client.Prepare(new Dictionary<string, object?>
 {
-    ["path"] = "${dx.path}",
+    ["path"] = ${lit(dx.path)},
     ["method"] = "${dx.method}",
-    ["params"] = new Dictionary<string, object?> { ["${dx.param}"] = "example" },
+    ["params"] = new Dictionary<string, object?> { [${lit(dx.param)}] = "example" },
 });
 
 Console.WriteLine(fetchdef["url"]);

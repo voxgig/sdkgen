@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, cdTarget, directRoute, fact } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { scalaVarName, scalaLit } from './utility_scala'
+
+const lit = (text: any): string => stringLiteral('scala', String(text))
+
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -72,9 +75,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`scala
 val result = client.direct(java.util.Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", java.util.Map.of("${dx.param}", "example")))
+    "params", java.util.Map.of(${lit(dx.param)}, "example")))
 
 if (java.lang.Boolean.TRUE == result.get("ok")) {
     println(result.get("status"))  // 200
@@ -93,9 +96,9 @@ else {
 \`\`\`scala
 // prepare() returns the fetch definition and raises on error.
 val fetchdef = client.prepare(java.util.Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", java.util.Map.of("${dx.param}", "example")))
+    "params", java.util.Map.of(${lit(dx.param)}, "example")))
 
 println(fetchdef.get("url"))
 println(fetchdef.get("method"))

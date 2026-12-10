@@ -23,7 +23,8 @@ defmodule ProjectName.Param do
   end
 
   # The name a point gives a parameter in the call, if it renames it.
-  defp param_alias(point, key) do
+  @spec param_alias(Utility.vmap() | nil, binary()) :: binary()
+  def param_alias(point, key) do
     alias = if point != nil, do: H.to_map(S.getprop(point, "alias")), else: nil
     ak = if alias != nil, do: S.getprop(alias, key), else: nil
     if is_binary(ak), do: ak, else: ""

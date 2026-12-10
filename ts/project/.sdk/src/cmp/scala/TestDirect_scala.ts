@@ -16,7 +16,11 @@ import {
   pointPlaceholders,
   pointIsGraphql,
   graphqlDirectSkip,
+  stringLiteral,
 } from '@voxgig/sdkgen'
+
+
+const lit = (text: any): string => stringLiteral('scala', String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter
@@ -165,11 +169,11 @@ object ${EntityName}DirectTest {
       val params = new LinkedHashMap[String, Object]()
 `)
       listParams.forEach((p: any, i: number) => {
-        Content(`      params.put("${p.n}", "direct0${i + 1}")
+        Content(`      params.put(${lit(p.n)}, "direct0${i + 1}")
 `)
       })
       Content(`      val result = client.direct(SdkTestSupport.om(
-          "path" -> "${listPath}",
+          "path" -> ${lit(listPath)},
           "method" -> "GET",
           "params" -> params))
 
@@ -208,11 +212,11 @@ object ${EntityName}DirectTest {
       val params = new LinkedHashMap[String, Object]()
 `)
       loadParams.forEach((p: any, i: number) => {
-        Content(`      params.put("${p.n}", "direct0${i + 1}")
+        Content(`      params.put(${lit(p.n)}, "direct0${i + 1}")
 `)
       })
       Content(`      val result = client.direct(SdkTestSupport.om(
-          "path" -> "${loadPath}",
+          "path" -> ${lit(loadPath)},
           "method" -> "GET",
           "params" -> params))
 

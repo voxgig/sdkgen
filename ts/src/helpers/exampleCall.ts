@@ -6,6 +6,7 @@ import { entityCollection } from './opShape'
 import { exampleArgItems, javaMapOf } from './opExample'
 import type { ArgItem } from './opExample'
 import { elixirAccessor, exampleVarName } from './naming'
+import { cString, cljString, csString, elixirString, ocamlString, perlString, swiftString } from './sourcestring'
 
 
 // The bundled languages outside EXAMPLE_LANGS, whose call text the wording
@@ -239,52 +240,6 @@ const FACTORY: Record<CallLang, (x: ExampleInput) => string> = {
   zig: (x) => `client.${VAR_NAME.zig(x.ent.name)}(h.vnull())`,
 }
 
-
-function cString(s: string): string {
-  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
-}
-
-function ocamlString(s: string): string {
-  let out = ''
-  for (const c of s) {
-    const code = c.charCodeAt(0)
-    if ('\\' === c) out += '\\\\'
-    else if ('"' === c) out += '\\"'
-    else if ('\n' === c) out += '\\n'
-    else if ('\r' === c) out += '\\r'
-    else if ('\t' === c) out += '\\t'
-    else if (code < 0x20) out += '\\' + String(code).padStart(3, '0')
-    else out += c
-  }
-  return '"' + out + '"'
-}
-
-function swiftString(s: string): string {
-  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-    .replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"'
-}
-
-// `#` too: a double-quoted elixir string interpolates `#{...}`.
-function elixirString(s: string): string {
-  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/#/g, '\\#')
-    .replace(/\n/g, '\\n').replace(/\t/g, '\\t') + '"'
-}
-
-function cljString(s: string): string {
-  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-    .replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r') + '"'
-}
-
-// A single-quoted perl string, so a `$` or `@` in it is never interpolated.
-function perlString(s: string): string {
-  return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
-}
-
-// U+0085, U+2028 and U+2029 end a C# string literal.
-function csString(s: string): string {
-  return JSON.stringify(s).replace(/[\u0085\u2028\u2029]/g,
-    (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
-}
 
 const jsonString = (s: string) => JSON.stringify(s)
 

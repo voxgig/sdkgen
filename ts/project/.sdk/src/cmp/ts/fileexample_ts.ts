@@ -243,15 +243,16 @@ function fileSeed(model: any, entities: any[], target: any): {
   for (const ent of entities) {
     const slots = entitySlots(ent)
     const idF = entityIdField(ent)
-    if (0 === slots.length || null == idF) {
+    if (0 === slots.length) {
       continue
     }
     const items = slots.flatMap((s: any) => [
       ...(null == s.read ? [] : fileIdentity(ent, s.read, 'read')),
       ...(null == s.write ? [] : fileIdentity(ent, s.write, 'write')),
     ])
-    const id = items.find((it) => it.name === idF)?.value
-    if (null == id) {
+    // Slots whose routes name no record belong to the entity's one record.
+    const id = 0 === items.length ? 'example_id' : items.find((it) => it.name === idF)?.value
+    if (null == id || (null == idF && 0 < items.length)) {
       continue
     }
     const record: Record<string, any> = { id }

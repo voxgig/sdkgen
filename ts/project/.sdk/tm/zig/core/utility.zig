@@ -1442,14 +1442,47 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
     return missing.toOwnedSlice(h.A()) catch &.{};
 }
 
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param_util would find it, any other
+// key in the call's argument or the entity's selector.
+fn point_has(ctx: *Context, reqselector: Value, selector: Value, point: Value, key: []const u8) bool {
+    const pl: Value = h.getpath(&.{ "args", "params" }, point);
+    if (pl == .array) {
+        for (pl.array.data.items) |pd| {
+            const name = h.getp(pd, "name");
+            if (name == .string and std.mem.eql(u8, name.string, key)) {
+                return !h.is_noval(param_value(ctx, point, key));
+            }
+        }
+    }
+    return !h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key));
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+fn point_named(reqselector: Value, point: Value) i64 {
+    var count: i64 = 0;
+    const pl: Value = h.getpath(&.{ "args", "params" }, point);
+    if (pl != .array) return count;
+    for (pl.array.data.items) |pd| {
+        const name = h.getp(pd, "name");
+        if (name != .string) continue;
+        const akey = param_alias(point, name.string);
+        if (!h.is_noval(h.getp(reqselector, name.string)) or
+            (akey.len != 0 and !h.is_noval(h.getp(reqselector, akey)))) count += 1;
+    }
+    return count;
+}
+
 // The fields the action's points' select.exist lists that neither the call
 // nor the entity holds, each named once; null when no point declares it.
-fn absent_fields(points: Value, plen: i64, action: Value, reqselector: Value, selector: Value) ?[][]const u8 {
+fn absent_fields(ctx: *Context, points: Value, plen: i64, action: Value, reqselector: Value, selector: Value) ?[][]const u8 {
     var missing: std.ArrayList([]const u8) = .empty;
     var acting = false;
     var i: i64 = 0;
     while (i < plen) : (i += 1) {
-        const select = h.to_map(h.getp(h.get_elem(points, h.vnum(i), h.vnull()), "select"));
+        const cand = h.get_elem(points, h.vnum(i), h.vnull());
+        const select = h.to_map(h.getp(cand, "select"));
         if (!h.veq(action, h.getp(select, "$action"))) continue;
         acting = true;
         const exist = h.getp(select, "exist");
@@ -1457,7 +1490,7 @@ fn absent_fields(points: Value, plen: i64, action: Value, reqselector: Value, se
         for (exist.array.data.items) |ek| {
             if (ek != .string) continue;
             const key = ek.string;
-            if (!h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key))) continue;
+            if (point_has(ctx, reqselector, selector, cand, key)) continue;
             var seen = false;
             for (missing.items) |m| seen = seen or std.mem.eql(u8, m, key);
             if (!seen) missing.append(h.A(), key) catch {};
@@ -1522,8 +1555,10 @@ fn select_point(ctx: *Context) E!Value {
     if (plen == 1 and h.veq(h.getp(reqselector, "$action"), h.getp(h.to_map(h.getp(lone, "select")), "$action"))) {
         ctx.point = lone;
     } else {
+        // Of the points the call satisfies, the one whose path it names most
+        // closely; the first of equals.
         var point: Value = h.vnull();
-        var matched = false;
+        var best: i64 = -1;
         var i: i64 = 0;
         while (i < plen) : (i += 1) {
             const cand = h.get_elem(points, h.vnum(i), h.vnull());
@@ -1535,10 +1570,7 @@ fn select_point(ctx: *Context) E!Value {
                 if (exist == .array) {
                     for (exist.array.data.items) |ek| {
                         if (ek == .string) {
-                            const existkey = ek.string;
-                            const rv = h.getp(reqselector, existkey);
-                            const sv = h.getp(selector, existkey);
-                            if (h.is_noval(rv) and h.is_noval(sv)) {
+                            if (!point_has(ctx, reqselector, selector, cand, ek.string)) {
                                 found = false;
                                 break;
                             }
@@ -1554,11 +1586,14 @@ fn select_point(ctx: *Context) E!Value {
             }
 
             if (found) {
-                point = cand;
-                matched = true;
-                break;
+                const score = point_named(reqselector, cand);
+                if (best < score) {
+                    point = cand;
+                    best = score;
+                }
             }
         }
+        const matched = -1 < best;
 
         // select.exist can list more than the params needed to pick a point
         // (for /boards/{id} it is Trello's 17 optional query-includes), so a
@@ -1573,7 +1608,7 @@ fn select_point(ctx: *Context) E!Value {
             // point itself.
             const unmatched_action = h.getp(reqselector, "$action");
             if (!h.is_noval(unmatched_action)) {
-                if (absent_fields(points, plen, unmatched_action, reqselector, selector)) |absent| {
+                if (absent_fields(ctx, points, plen, unmatched_action, reqselector, selector)) |absent| {
                     const missing = std.mem.join(h.A(), ", ", absent) catch "";
                     return ctx.fail("point_no_match", fmt("Operation \"{s}\" action \"{s}\" has no endpoint whose required fields are all given (missing: {s}).", .{ op.name, h.stringify(unmatched_action), missing }));
                 }

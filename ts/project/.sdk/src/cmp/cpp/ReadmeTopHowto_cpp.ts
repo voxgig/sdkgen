@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('cpp', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,9 +12,9 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**${target.title}:**
 \`\`\`cpp
 Value result = client->direct(vmap({
-    {"path", Value("${dx.path}")},
+    {"path", Value(${lit(dx.path)})},
     {"method", Value("${dx.method}")},
-    {"params", vmap({{"${dx.param}", Value("example")}})},
+    {"params", vmap({{${lit(dx.param)}, Value("example")}})},
 }));
 \`\`\`
 

@@ -327,10 +327,14 @@ ${writes ? `    if (live && 'TRUE' === process.env.${LIVE_GETONLY_ENV}) {
     // The model's digest of what a read must return, independent of fileContent.
     const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 
-    // Offline, a read of content the flow did not write reads what the mock is seeded with.
+    // Offline, a read of content the flow did not write reads what the mock is
+    // seeded with, under the record it names, or with no id the first by key.
     const seed = (match, slot) => client._features
       .find((f) => 'test' === f.name)?._seedSlots({
-        ${JSON.stringify(entity.name)}: { [match.id]: { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) } },
+        ${JSON.stringify(entity.name)}: {
+          [match.id ?? Object.keys(setup.data.existing.${entity.name} ?? {}).sort()[0]]:
+            { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) },
+        },
       })
 ${lines.join('\n')}
 
