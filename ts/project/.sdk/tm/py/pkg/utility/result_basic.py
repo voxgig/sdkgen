@@ -41,8 +41,10 @@ def _credential_hint(ctx: ProjectNameContext, status: int) -> str:
     out = getattr(ctx, "out", None)
     mark = out.get("credential") if isinstance(out, dict) else None
     mark = mark if isinstance(mark, dict) else {}
-    needs = mark.get("needs") if isinstance(mark.get("needs"), list) else []
-    unset = mark.get("unset") if isinstance(mark.get("unset"), list) else []
+    needs = mark.get("needs")
+    needs = needs if isinstance(needs, list) else []
+    unset = mark.get("unset")
+    unset = unset if isinstance(unset, list) else []
     if status not in (401, 403) or mark.get("sent") is not False or 0 == len(needs):
         return ""
     if mark.get("off") is True:
