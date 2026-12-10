@@ -70,19 +70,32 @@ restore it afterwards.
 Do not create or copy `.zip`, `.tgz`, or `npm pack` snapshots into SDK projects
 or ad hoc `vendor/` folders just to use local changes. Keep temporary links in
 ignored dependency directories; keep machine-specific paths and temporary
-`file:` dependencies out of committed manifests and lockfiles. Shared builds
-and CI should use published versions or explicitly check out and build the
-required source revisions.
+`file:` dependencies out of committed manifests and lockfiles.
+
+**Every committed dependency is a published release, in every port.** This
+is the maintainer's instruction of 10 December 2026: "for all ports,
+ts,go,rs, each repo MUST use public published versions of deps". A committed
+manifest names a version that the npm registry, the Go module proxy or
+crates.io serves, and every shared build and every CI run installs exactly
+that, from the lockfile, as a consumer does. No workflow checks out, builds or
+links another repository in place of a dependency, and a git reference is
+not a release, whatever its host. A change in another repository arrives
+here by its release: when this one needs a change that is not out yet, the
+other repository releases first. A run against a linked sibling is a
+development aid, and says nothing about what a consumer installs. Reading
+another repository's test data is not a dependency, as the `create-sdkgen`
+corpus is read, so long as nothing built from that clone stands in for a
+package.
 
 Archives are appropriate when testing package contents or installation from a
 packed release. Put those artifacts in a temporary test directory and clean
 up artifacts created by the test afterward; do not scatter them across repos.
 
 **`make deps` is the gate on all of that**, and it judges only what git
-TRACKS, so local wiring stays legal right up to the moment it is staged. A
-committed dependency must name a published npm package or a GitHub reference;
-`file:`, `link:`, `portal:`, `workspace:`, `catalog:`, a bare filesystem path,
-a packed `.tgz`/`.zip`, a git reference to a host other than github.com, an
+TRACKS, so local wiring stays legal right up to the moment it is staged. It
+passes a committed dependency that names a published npm package or a GitHub
+reference; `file:`, `link:`, `portal:`, `workspace:`, `catalog:`, a bare
+filesystem path, a packed `.tgz`/`.zip`, a git reference to a host other than github.com, an
 off-registry `overrides`/`resolutions`, a lockfile entry resolving from a path
 or a foreign registry, a Go `replace` reaching outside the repo, a committed
 `go.work` at all, a Cargo `path` dependency leaving it, a committed symlink escaping it or pointing
@@ -90,7 +103,9 @@ into `node_modules`, a committed archive and a `.npmrc` naming another registry
 are all findings. It runs in `make test`, in `npm test`, in `.githooks/pre-push`
 and in CI. An exception goes in `tools/dep-gate.json` WITH a reason; the gate
 reports an entry that has stopped matching anything, so the list cannot outlive
-what it excused. `make deps-test` is its own suite.
+what it excused. `make deps-test` is its own suite. The gate is looser than
+the rule above in one place: a GitHub reference passes it and is no published
+release, so do not commit one.
 
 This is the manual for automated agents working in or with
 `@voxgig/sdkgen`. It is intentionally dense. Read it before making
