@@ -562,7 +562,7 @@ ${authActive ? `    envm.put(${lit(ENVVAR.apikey)}, "");\n` : ''}${authSecret ? 
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> mergedOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-${authActive ? `      mergedOpts.put("apikey", env.get(${lit(ENVVAR.apikey)}));\n` : ''}${authSecret ? `      mergedOpts.put("secret", env.get(${lit(ENVVAR.secret)}));\n` : ''}${serverLiveField}      setup.client = new ${SDK}(mergedOpts);
+${authActive ? `      mergedOpts.put("apikey", env.get(${lit(ENVVAR.apikey)}));\n` : ''}${authSecret ? `      mergedOpts.put("secret", env.get(${lit(ENVVAR.secret)}));\n` : ''}${serverLiveField}      setup.client = new ${SDK}(RunnerSupport.atPath(mergedOpts));
       setup.live = true;
 
       Map<String, Object> idmap = new LinkedHashMap<>();
@@ -596,10 +596,10 @@ ${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent(${lit(key)}, ${javaLite
               "body", body);
         };
 
-    setup.client = new ${SDK}(jm(
+    setup.client = new ${SDK}(RunnerSupport.atPath(jm(
         "auth", null,
         "base", "http://localhost:8080",
-        "system", jm("fetch", mockFetch)));
+        "system", jm("fetch", mockFetch))));
     setup.live = false;
     setup.idmap = new LinkedHashMap<>();
     setup.body = body;

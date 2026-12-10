@@ -78,7 +78,8 @@ public class SecretsFeatureTest {
   static final String CREDHEADER = credheader();
 
   static String credheader() {
-    Object auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth");
+    Object auth = RunnerSupport.atHome(
+        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth");
     Object name = auth instanceof Map ? ((Map<String, Object>) auth).get("name") : null;
     return name instanceof String && !"".equals(name)
         ? ((String) name).toLowerCase(java.util.Locale.ROOT) : "authorization";
@@ -90,7 +91,8 @@ public class SecretsFeatureTest {
   static final Map<String, Object> CREDFORM = credform();
 
   static Map<String, Object> credform() {
-    Object auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth");
+    Object auth = RunnerSupport.atHome(
+        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth");
     Map<String, Object> am = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     Object prefix = am.get("prefix");
     return Map.of("prefix", prefix instanceof String ? prefix : "",
@@ -291,13 +293,13 @@ public class SecretsFeatureTest {
   static ProjectNameSDK withSecrets(Map<String, Object> opts,
       java.util.function.Function<Map<String, Object>, ProjectNameSDK> build) {
     Map<String, Object> pinned = keyed(opts);
-    ProjectNameSDK client = build.apply(pinned);
+    ProjectNameSDK client = build.apply(RunnerSupport.atPath(pinned));
     if (featureOf(client) != null) {
       return client;
     }
     Map<String, Object> adopted = new LinkedHashMap<>(pinned);
     adopted.put("extend", List.of(new SecretsFeature()));
-    return build.apply(adopted);
+    return RunnerSupport.extendedClient(adopted, build);
   }
 
   // The secrets feature options: active, with the given provider chain.
@@ -436,7 +438,8 @@ public class SecretsFeatureTest {
     if (test.getTestMethod().map(m -> m.getName().startsWith("authOff_")).orElse(false)) {
       return;
     }
-    Map<String, Object> options = Helpers.toMapAny(Config.sharedConfig().get("options"));
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     Assumptions.assumeTrue(null != options && options.containsKey("auth"),
         "this SDK's config declares no auth, so it places no credential");
     Assumptions.assumeTrue(null != RunnerSupport.keyed(null), RunnerSupport.UNKEYED);
@@ -453,9 +456,9 @@ public class SecretsFeatureTest {
 
   @Test
   public void inactive_apikeyOptionBehavesExactlyAsBefore() {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, keyed(map(
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(map(
         "apikey", "OPTKEY01",
-        "feature", map("secrets", map("active", false)))));
+        "feature", map("secrets", map("active", false))))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
     Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
@@ -467,8 +470,8 @@ public class SecretsFeatureTest {
 
   @Test
   public void inactive_noApikeyMeansNoCredentialHeader() {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, keyed(map(
-        "feature", map("secrets", map("active", false)))));
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(map(
+        "feature", map("secrets", map("active", false))))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
     Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
@@ -504,7 +507,7 @@ public class SecretsFeatureTest {
         List.of(memoryStore("envlike", "APIKEY", "CHAINKEY02"))));
 
     // Before any op, nothing has been resolved.
-    assertEquals("", client.optionsMap().get("apikey"),
+    assertEquals("", RunnerSupport.atHome(client.optionsMap()).get("apikey"),
         "the apikey resolved before any operation");
 
     driveEntityOp(client, wire);
@@ -516,7 +519,7 @@ public class SecretsFeatureTest {
     // concurrent operation), so the state assertion reads the feature.
     credentialIs(wire.api().get(0).auth, "CHAINKEY02");
     assertEquals("CHAINKEY02", requireFeature(client).credential());
-    assertEquals("", client.optionsMap().get("apikey"),
+    assertEquals("", RunnerSupport.atHome(client.optionsMap()).get("apikey"),
         "the shared options map must stay unwritten");
   }
 
@@ -940,7 +943,7 @@ public class SecretsFeatureTest {
 
     // The suppression survives option validation rather than being
     // replaced by the optspec's default auth map.
-    Map<String, Object> optsmap = client.optionsMap();
+    Map<String, Object> optsmap = RunnerSupport.atHome(client.optionsMap());
     assertTrue(optsmap.containsKey("auth"), "options.auth must stay PRESENT");
     assertNull(optsmap.get("auth"), "options.auth must stay a present NULL");
   }
@@ -1093,8 +1096,8 @@ public class SecretsFeatureTest {
       opts.put("auth", auth);
       liveClient(wire, opts).direct(map("path", "/thing"));
 
-      Map<String, Object> fetchdef = ProjectNameSDK.testSDK(null,
-          keyed(map("secret", "PASS01", "auth", auth, "apikey", "ACCESS02")))
+      Map<String, Object> fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(
+          keyed(map("secret", "PASS01", "auth", auth, "apikey", "ACCESS02"))))
           .prepare(map("path", "/"));
       Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
 
@@ -1634,7 +1637,8 @@ public class SecretsFeatureTest {
 
   @Test
   public void authOff_placesNoCredentialAndBuysNoToken() {
-    Map<String, Object> options = Helpers.toMapAny(Config.sharedConfig().get("options"));
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     boolean declared = null != options && options.containsKey("auth");
     List<String> secrets = List.of("OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01");
     java.util.function.Predicate<Call> carries = (call) ->

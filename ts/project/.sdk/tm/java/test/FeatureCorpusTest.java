@@ -24,10 +24,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -37,11 +39,13 @@ import org.junit.jupiter.api.Test;
 
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Feature;
+import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.Option;
 
 @SuppressWarnings({"unchecked"})
 public class FeatureCorpusTest {
@@ -173,27 +177,138 @@ public class FeatureCorpusTest {
 
   private static ProjectNameSDK buildClient(Map<String, Object> kase, List<String> sent,
       List<Long> sentAt, List<Map<String, Object>> got) {
-    Map<String, Object> utility = new LinkedHashMap<>();
-    utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
-
     // "test" is the OPTION, not the `test` FEATURE: it says "this client is
     // not live", so a REQUIRED OpenAPI server variable resolves to a
     // deterministic test-<name> instead of failing construction. It installs
     // no transport, so the scripted fetcher still stands.
     Map<String, Object> opts = new LinkedHashMap<>();
-    Map<String, Object> testopt = new LinkedHashMap<>();
-    testopt.put("active", true);
-    opts.put("test", testopt);
+    place(opts, pathOf("test.active"), true, false);
     // A case's `options` are client options beside its features: a
-    // credential, a seam, even `test` itself.
+    // credential, a seam, even `test` itself. A key a token became is a dotted path.
+    Map<String, Object> given = new LinkedHashMap<>();
     if (kase.get("options") instanceof Map) {
-      opts.putAll((Map<String, Object>) kase.get("options"));
+      for (Map.Entry<String, Object> e : ((Map<String, Object>) kase.get("options")).entrySet()) {
+        place(given, e.getKey(), e.getValue(), false);
+      }
     }
-    opts.put("utility", utility);
+    opts.putAll(given);
     if (kase.get("feature") != null) {
-      opts.put("feature", kase.get("feature"));
+      place(opts, pathOf("feature"), kase.get("feature"), true);
     }
+    Map<String, Object> utility = new LinkedHashMap<>();
+    utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
+    place(opts, pathOf("utility"), utility, true);
     return new ProjectNameSDK(opts);
+  }
+
+  // Each option by its id and by each path it was set at, and each feature's
+  // options by the key its source reads.
+  private static final Map<String, OptionEntry> BYNAME = new LinkedHashMap<>();
+  private static final Map<String, OptionEntry> BYKEY = new LinkedHashMap<>();
+
+  static {
+    for (Map.Entry<String, OptionEntry> e : Option.OPTION.entrySet()) {
+      BYNAME.put(e.getKey(), e.getValue());
+      for (String was : e.getValue().was()) {
+        BYNAME.put(was, e.getValue());
+      }
+      if (null != e.getValue().feature()) {
+        BYKEY.put(e.getValue().feature() + "." + e.getValue().key(), e.getValue());
+      }
+    }
+  }
+
+  // Where this SDK sets an option, by its id; a name no option has, beneath one
+  // that has, follows it.
+  private static String pathOf(String name) {
+    String head = null;
+    for (String n : BYNAME.keySet()) {
+      if ((name.equals(n) || name.startsWith(n + "."))
+          && (null == head || head.length() < n.length())) {
+        head = n;
+      }
+    }
+    return null == head ? name : BYNAME.get(head).path() + name.substring(head.length());
+  }
+
+  // A value at a dotted path, merged with a map already there unless it replaces it.
+  private static void place(Map<String, Object> node, String path, Object value, boolean replace) {
+    String[] keys = path.split("\\.", -1);
+    for (int i = 0; i < keys.length - 1; i++) {
+      Object next = node.get(keys[i]);
+      Map<String, Object> copy = next instanceof Map
+          ? new LinkedHashMap<>((Map<String, Object>) next) : new LinkedHashMap<>();
+      node.put(keys[i], copy);
+      node = copy;
+    }
+    String last = keys[keys.length - 1];
+    Object here = node.get(last);
+    if (!replace && here instanceof Map && value instanceof Map) {
+      Map<String, Object> merged = new LinkedHashMap<>((Map<String, Object>) here);
+      merged.putAll((Map<String, Object>) value);
+      node.put(last, merged);
+    }
+    else {
+      node.put(last, value);
+    }
+  }
+
+  // A case names an option by its id, or a path it was set at (D36): each is
+  // placed where this SDK sets it, before tokens are read, so a token stays as
+  // the case wrote it. A feature's own key is renamed within its entry while
+  // the option stays in the feature's block.
+  private static Map<String, Object> translated(Map<String, Object> kase) {
+    Map<String, Object> options = new LinkedHashMap<>();
+    if (kase.get("options") instanceof Map) {
+      visit(options, (Map<String, Object>) kase.get("options"), "");
+    }
+    Map<String, Object> out = new LinkedHashMap<>(kase);
+    out.put("options", options);
+    if (kase.get("feature") instanceof List) {
+      List<Object> feature = new ArrayList<>();
+      for (Object item : (List<Object>) kase.get("feature")) {
+        feature.add(entry(item, options));
+      }
+      out.put("feature", feature);
+    }
+    return out;
+  }
+
+  private static void visit(Map<String, Object> options, Map<String, Object> node, String prefix) {
+    for (Map.Entry<String, Object> e : node.entrySet()) {
+      String name = "".equals(prefix) ? e.getKey() : prefix + "." + e.getKey();
+      Object value = e.getValue();
+      if (value instanceof Map && !((Map<String, Object>) value).isEmpty()
+          && BYNAME.keySet().stream().anyMatch((n) -> n.startsWith(name + "."))) {
+        visit(options, (Map<String, Object>) value, name);
+      }
+      else {
+        place(options, pathOf(name), value, false);
+      }
+    }
+  }
+
+  private static Object entry(Object item, Map<String, Object> options) {
+    if (!(item instanceof Map) || !(((Map<String, Object>) item).get("name") instanceof String)) {
+      return item;
+    }
+    String name = (String) ((Map<String, Object>) item).get("name");
+    String block = pathOf("feature") + "." + name + ".";
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (Map.Entry<String, Object> e : ((Map<String, Object>) item).entrySet()) {
+      OptionEntry opt = "name".equals(e.getKey()) ? null
+          : BYNAME.getOrDefault("feature." + name + "." + e.getKey(), BYKEY.get(name + "." + e.getKey()));
+      if (null == opt) {
+        out.put(e.getKey(), e.getValue());
+      }
+      else if (opt.path().startsWith(block)) {
+        place(out, opt.path().substring(block.length()), e.getValue(), false);
+      }
+      else {
+        place(options, opt.path(), e.getValue(), false);
+      }
+    }
+    return out;
   }
 
   /**
@@ -585,6 +700,16 @@ public class FeatureCorpusTest {
       withsignal.put("signal", signal);
       ctrl = withsignal;
     }
+    if (step.get("headers") instanceof Map) {
+      Map<String, Object> headers = new LinkedHashMap<>();
+      if (ctrl.get("headers") instanceof Map) {
+        headers.putAll((Map<String, Object>) ctrl.get("headers"));
+      }
+      headers.putAll((Map<String, Object>) step.get("headers"));
+      Map<String, Object> withheaders = new LinkedHashMap<>(ctrl);
+      withheaders.put("headers", headers);
+      ctrl = withheaders;
+    }
     try {
       return stepCall(client, op, step, ctrl);
     }
@@ -619,29 +744,7 @@ public class FeatureCorpusTest {
       }
       return items;
     }
-    if (!(step.get("headers") instanceof Map)) {
-      return invoke(client, op, ctrl, args);
-    }
-    Map<String, Object> options = client.getRootCtx().options;
-    boolean had = options.containsKey("headers");
-    Object prior = options.get("headers");
-    Map<String, Object> merged = new LinkedHashMap<>();
-    if (prior instanceof Map) {
-      merged.putAll((Map<String, Object>) prior);
-    }
-    merged.putAll((Map<String, Object>) step.get("headers"));
-    options.put("headers", merged);
-    try {
-      return invoke(client, op, ctrl, args);
-    }
-    finally {
-      if (had) {
-        options.put("headers", prior);
-      }
-      else {
-        options.remove("headers");
-      }
-    }
+    return invoke(client, op, ctrl, args);
   }
 
   /**
@@ -1020,17 +1123,17 @@ public class FeatureCorpusTest {
 
     Map<String, Object> opts = new LinkedHashMap<>();
     if (kase.get("options") instanceof Map) {
-      opts.putAll((Map<String, Object>) kase.get("options"));
+      for (Map.Entry<String, Object> e : ((Map<String, Object>) kase.get("options")).entrySet()) {
+        place(opts, e.getKey(), e.getValue(), false);
+      }
     }
-    Map<String, Object> testopt = new LinkedHashMap<>();
-    testopt.put("active", true);
-    opts.put("test", testopt);
+    place(opts, pathOf("test.active"), true, false);
+    if (kase.get("feature") != null) {
+      place(opts, pathOf("feature"), kase.get("feature"), true);
+    }
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", bytesFetcher(res, sent));
-    opts.put("utility", utility);
-    if (kase.get("feature") != null) {
-      opts.put("feature", kase.get("feature"));
-    }
+    place(opts, pathOf("utility"), utility, true);
     ProjectNameSDK client = new ProjectNameSDK(opts);
     Entity ent = (Entity) ref.accessor.invoke(client, new Object[] {null});
     ent.data(new LinkedHashMap<>(ref.params));
@@ -1096,6 +1199,78 @@ public class FeatureCorpusTest {
     }
   }
 
+  /**
+   * One case: refused at construction, or its steps run against a client of
+   * its options, then what it expects of the requests, the sink and, for a
+   * feature section, the feature's own record.
+   */
+  private void runCase(Map<String, Object> kase, String label, Map<String, Op> byKey,
+      String feature) throws Exception {
+    if (kase.containsKey("refused")) {
+      refusal(kase, label);
+      return;
+    }
+
+    List<String> sent = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Long> sentAt = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Map<String, Object>> got = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
+    kase.put("feature", sinks(kase.get("feature"), sunk));
+    ProjectNameSDK client = buildClient(kase, sent, sentAt, got);
+
+    // A case-level ctrl is one control object every step shares.
+    Map<String, Object> shared = kase.get("ctrl") instanceof Map
+        ? (Map<String, Object>) kase.get("ctrl") : null;
+    List<Object> steps = kase.get("op") instanceof List
+        ? (List<Object>) kase.get("op") : List.of();
+    for (Object stepRaw : steps) {
+      Map<String, Object> step = (Map<String, Object>) stepRaw;
+      Op op = step.get("direct") instanceof Map ? DIRECT : byKey.get(step.get("op"));
+      assertNotNull(op, label + ": no operation " + step.get("op"));
+      Map<String, Object> ctrl = step.get("ctrl") instanceof Map
+          ? new LinkedHashMap<>((Map<String, Object>) step.get("ctrl"))
+          : null != shared ? shared : new LinkedHashMap<>();
+      Object wanterr = step.get("err");
+
+      for (Throwable err : calls(client, op, step, ctrl)) {
+        if (null == err) {
+          if (null != wanterr) {
+            fail(label + ": " + step.get("op") + " was expected to fail, and did not");
+          }
+          continue;
+        }
+        assertNotNull(wanterr,
+            label + ": " + step.get("op") + " failed unexpectedly: " + err);
+        if (wanterr instanceof String) {
+          // The CODE, not the message: makeError prefixes and humanises
+          // the text, so matching it would pass on any error that
+          // happened to mention the word.
+          String code = err instanceof SdkError ? ((SdkError) err).code : null;
+          assertEquals(wanterr, code, label + ": wrong error code (" + err + ")");
+        }
+      }
+    }
+
+    if (kase.get("pace") != null) {
+      Map<String, Object> pace = (Map<String, Object>) kase.get("pace");
+      long ms = ((Number) pace.get("ms")).longValue();
+      int max = ((Number) pace.get("max")).intValue();
+      int most = busiest(new ArrayList<>(sentAt), ms);
+      assertTrue(most <= max,
+          label + ": " + most + " requests within " + ms + " ms, want at most " + max);
+    }
+
+    if (kase.get("sent") != null) {
+      checkSent(new ArrayList<>(sent), new ArrayList<>(got), kase.get("sent"), label);
+    }
+    if (kase.get("sink") != null) {
+      subset(new ArrayList<>(sunk), kase.get("sink"), label + ": sink");
+    }
+    if (null != feature) {
+      subset(record(client, feature), kase.get("out"), label + ": _" + feature);
+    }
+  }
+
   // The binary section drives a slot's handle rather than an operation.
   private void runBinarySection(List<Object> cases, List<String> failed) {
     SlotRef ref = slotFor(buildClient(Map.of()));
@@ -1108,7 +1283,8 @@ public class FeatureCorpusTest {
     tokens.put("#MEDIA", ref.media);
     int ran = 0;
     for (Object rawCase : cases) {
-      Map<String, Object> kase = (Map<String, Object>) resolve(rawCase, tokens);
+      Map<String, Object> kase =
+          (Map<String, Object>) resolve(translated((Map<String, Object>) rawCase), tokens);
       String label = String.valueOf(kase.get("name"));
       ran++;
       try {
@@ -1301,73 +1477,14 @@ public class FeatureCorpusTest {
         if (null != signing) {
           tokens.put("#HMAC", (String) signing.get("name"));
         }
-        Map<String, Object> kase = (Map<String, Object>) resolve(rawCase, tokens);
+        Map<String, Object> kase =
+            (Map<String, Object>) resolve(translated((Map<String, Object>) rawCase), tokens);
         String label = String.valueOf(kase.get("name"));
         ran++;
 
         // Every failing case is reported, not only the first.
         try {
-          if (kase.containsKey("refused")) {
-            refusal(kase, label);
-            continue;
-          }
-
-          List<String> sent = java.util.Collections.synchronizedList(new ArrayList<>());
-          List<Long> sentAt = java.util.Collections.synchronizedList(new ArrayList<>());
-          List<Map<String, Object>> got = java.util.Collections.synchronizedList(new ArrayList<>());
-          List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
-          kase.put("feature", sinks(kase.get("feature"), sunk));
-          ProjectNameSDK client = buildClient(kase, sent, sentAt, got);
-
-          // A case-level ctrl is one control object every step shares.
-          Map<String, Object> shared = kase.get("ctrl") instanceof Map
-              ? (Map<String, Object>) kase.get("ctrl") : null;
-          List<Object> steps = kase.get("op") instanceof List
-              ? (List<Object>) kase.get("op") : List.of();
-          for (Object stepRaw : steps) {
-            Map<String, Object> step = (Map<String, Object>) stepRaw;
-            Op op = step.get("direct") instanceof Map ? DIRECT : byKey.get(step.get("op"));
-            assertNotNull(op, label + ": no operation " + step.get("op"));
-            Map<String, Object> ctrl = step.get("ctrl") instanceof Map
-                ? new LinkedHashMap<>((Map<String, Object>) step.get("ctrl"))
-                : null != shared ? shared : new LinkedHashMap<>();
-            Object wanterr = step.get("err");
-
-            for (Throwable err : calls(client, op, step, ctrl)) {
-              if (null == err) {
-                if (null != wanterr) {
-                  fail(label + ": " + step.get("op") + " was expected to fail, and did not");
-                }
-                continue;
-              }
-              assertNotNull(wanterr,
-                  label + ": " + step.get("op") + " failed unexpectedly: " + err);
-              if (wanterr instanceof String) {
-                // The CODE, not the message: makeError prefixes and humanises
-                // the text, so matching it would pass on any error that
-                // happened to mention the word.
-                String code = err instanceof SdkError ? ((SdkError) err).code : null;
-                assertEquals(wanterr, code, label + ": wrong error code (" + err + ")");
-              }
-            }
-          }
-
-          if (kase.get("pace") != null) {
-            Map<String, Object> pace = (Map<String, Object>) kase.get("pace");
-            long ms = ((Number) pace.get("ms")).longValue();
-            int max = ((Number) pace.get("max")).intValue();
-            int most = busiest(new ArrayList<>(sentAt), ms);
-            assertTrue(most <= max,
-                label + ": " + most + " requests within " + ms + " ms, want at most " + max);
-          }
-
-          if (kase.get("sent") != null) {
-            checkSent(new ArrayList<>(sent), new ArrayList<>(got), kase.get("sent"), label);
-          }
-          if (kase.get("sink") != null) {
-            subset(new ArrayList<>(sunk), kase.get("sink"), label + ": sink");
-          }
-          subset(record(client, name), kase.get("out"), label + ": _" + name);
+          runCase(kase, label, byKey, name);
         }
         catch (AssertionError | Exception e) {
           String msg = String.valueOf(e.getMessage());
@@ -1409,6 +1526,126 @@ public class FeatureCorpusTest {
 
     if (!failed.isEmpty()) {
       fail(failed.size() + " feature corpus case(s) failed:\n  " + String.join("\n  ", failed));
+    }
+  }
+
+  // #WAS and #NOW: an option's earlier path and the path it is set at now;
+  // #RETIRED: an option that is retired; #REQUIRED: one that is required.
+  private static Map<String, String> optionTokens() {
+    List<String> ids = new ArrayList<>(Option.OPTION.keySet());
+    Collections.sort(ids);
+    Map<String, String> tokens = new LinkedHashMap<>();
+    for (String id : ids) {
+      OptionEntry entry = Option.OPTION.get(id);
+      if (!tokens.containsKey("#WAS") && entry.active() && !entry.was().isEmpty()) {
+        tokens.put("#WAS", entry.was().get(0));
+        tokens.put("#NOW", entry.path());
+      }
+      if (!tokens.containsKey("#RETIRED") && null != entry.retired()) {
+        tokens.put("#RETIRED", entry.path());
+      }
+      if (!tokens.containsKey("#REQUIRED") && entry.active() && entry.required()) {
+        tokens.put("#REQUIRED", entry.path());
+      }
+    }
+    return tokens;
+  }
+
+  @Test
+  public void corpusCarriesAnOptionSection() {
+    assumeTrue(null != corpus().get("option"),
+        "this project's test.json has no `option` section - recompile the corpus to run its cases");
+    assertNotNull(corpus().get("option"));
+  }
+
+  // A case needing an option this SDK does not have (#WAS, #RETIRED,
+  // #REQUIRED) skips by name, and a section whose every case does is inert.
+  @Test
+  public void optionCorpus() throws Exception {
+    Map<String, Object> sections =
+        (Map<String, Object>) corpus().getOrDefault("option", Map.of());
+    assumeTrue(!sections.isEmpty(),
+        "this project's test.json has no `option` section - recompile the corpus to run its cases");
+
+    List<Op> ops = usableOps(2);
+    Map<String, Op> byKey = new LinkedHashMap<>();
+    for (Op o : ops) {
+      byKey.put(o.key, o);
+    }
+    Map<String, String> options = optionTokens();
+    Map<String, Boolean> have = new LinkedHashMap<>();
+    List<String> failed = new ArrayList<>();
+    for (String name : new TreeMap<>(sections).keySet()) {
+      Object basic = sections.get(name) instanceof Map
+          ? ((Map<String, Object>) sections.get(name)).get("basic") : null;
+      List<Object> cases = basic instanceof Map
+          ? (List<Object>) ((Map<String, Object>) basic).getOrDefault("set", List.of())
+          : List.of();
+      assertTrue(0 < cases.size(), "corpus section option." + name + " ran ZERO cases");
+
+      int ran = 0;
+      List<String> lacking = new ArrayList<>();
+      for (Object rawCase : cases) {
+        Map<String, Object> raw = (Map<String, Object>) rawCase;
+        String rawName = String.valueOf(raw.get("name"));
+        String text = RunnerSupport.jsonStr(raw);
+        String absent = null;
+        for (String tok : List.of("#WAS", "#NOW", "#RETIRED", "#REQUIRED")) {
+          if (null == options.get(tok) && Pattern.compile(tok + "\\b").matcher(text).find()) {
+            absent = tok;
+            break;
+          }
+        }
+        if (null != absent) {
+          System.err.println(String.format(
+              "skip \"%s\": needs %s, which this SDK does not have", rawName, absent));
+          lacking.add(absent);
+          continue;
+        }
+        int need = tokensUsed(raw);
+        if (need > ops.size()) {
+          System.err.println(String.format(
+              "skip \"%s\": needs %d operations, this SDK offers %d", rawName, need, ops.size()));
+          continue;
+        }
+        String missing = missingFeature(raw, have);
+        if (null != missing) {
+          System.err.println(String.format(
+              "skip \"%s\": needs the %s feature, which this SDK does not generate",
+              rawName, missing));
+          continue;
+        }
+
+        Map<String, String> tokens = new LinkedHashMap<>(options);
+        for (int i = 0; i < need; i++) {
+          tokens.put("#OP" + (i + 1), ops.get(i).key);
+        }
+        Map<String, Object> kase = (Map<String, Object>) resolve(translated(raw), tokens);
+        String label = String.valueOf(kase.get("name"));
+        ran++;
+        try {
+          runCase(kase, label, byKey, null);
+        }
+        catch (AssertionError | Exception e) {
+          String msg = String.valueOf(e.getMessage());
+          failed.add(msg.startsWith(label) ? msg : label + ": " + msg);
+        }
+      }
+
+      if (0 == ran && lacking.size() == cases.size()) {
+        System.err.println(String.format(
+            "option.%s: inert (every case needs an option this SDK does not have: %s)",
+            name, String.join(", ", new TreeSet<>(lacking))));
+        continue;
+      }
+      System.err.println(String.format("option.%s: ran %d of %d case(s)", name, ran, cases.size()));
+      if (0 == ran) {
+        failed.add("every option." + name + " case was skipped");
+      }
+    }
+
+    if (!failed.isEmpty()) {
+      fail(failed.size() + " option corpus case(s) failed:\n  " + String.join("\n  ", failed));
     }
   }
 }

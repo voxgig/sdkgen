@@ -29,10 +29,12 @@ import org.junit.jupiter.api.Test;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
+import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
+import JAVAPACKAGE.utility.Option;
 
 public class ConstructionTest {
 
@@ -40,23 +42,39 @@ public class ConstructionTest {
     return fhMap(
         "main", fhMap("name", "Probe"),
         "feature", fhMap("secrets", fhMap(), "test", fhMap()),
-        "options", fhMap(
+        "options", RunnerSupport.atPath(fhMap(
             "base", "https://{region}.api.example.test",
-            "server", fhMap("region", "eu")),
+            "server", fhMap("region", "eu"))),
         "servers", List.of(
             fhMap("name", "production", "url", "https://{region}.api.example.test",
                 "variables", fhMap("region", "eu")),
             fhMap("name", "sandbox", "url", "https://sandbox.example.test")),
-        "credential", List.of("apikey", "secret"));
+        "credential", List.of(RunnerSupport.pathOf("apikey"), RunnerSupport.pathOf("secret")));
   }
 
   static Map<String, Object> construct(Map<String, Object> options) {
     ProjectNameSDK client = ProjectNameSDK.testSDK(null, null);
     Utility utility = client.getUtility();
-    Context ctx = utility.makeContext.apply(fhMap("options", options, "config", config()), null);
+    Context ctx = utility.makeContext.apply(
+        fhMap("options", RunnerSupport.atPath(options), "config", config()), null);
     ctx.client = client;
     ctx.utility = utility;
     return utility.makeOptions.apply(ctx);
+  }
+
+  static Object base(Map<String, Object> options) {
+    return RunnerSupport.atHome(construct(options)).get("base");
+  }
+
+  // How a refusal spells passing null at an option's path.
+  static String nullAt(String path) {
+    String[] keys = path.split("\\.", -1);
+    String inner = "null";
+    for (int i = keys.length - 1; 0 < i; i--) {
+      inner = ("null".equals(inner) ? "Collections.singletonMap(\"" : "Map.of(\"")
+          + keys[i] + "\", " + inner + ")";
+    }
+    return "options.put(\"" + keys[0] + "\", " + inner + ")";
   }
 
   static void refused(Map<String, Object> options, String code, String... words) {
@@ -69,9 +87,12 @@ public class ConstructionTest {
 
   @Test
   public void refusesAClientWithNoCredential() {
-    refused(fhMap(), "auth_required", "apikey and secret options", "options.put(\"auth\", null)");
-    refused(fhMap("apikey", "k1"), "auth_required", "the secret option");
-    refused(fhMap("apikey", "k1", "secret", ""), "auth_required", "the secret option");
+    String apikey = RunnerSupport.pathOf("apikey");
+    String secret = RunnerSupport.pathOf("secret");
+    refused(fhMap(), "auth_required", apikey + " and " + secret + " options",
+        nullAt(RunnerSupport.pathOf("auth")));
+    refused(fhMap("apikey", "k1"), "auth_required", "the " + secret + " option");
+    refused(fhMap("apikey", "k1", "secret", ""), "auth_required", "the " + secret + " option");
     refused(fhMap("feature", fhMap("secrets", fhMap("active", false))), "auth_required");
   }
 
@@ -89,15 +110,13 @@ public class ConstructionTest {
 
   @Test
   public void namesAServer() {
-    assertEquals("https://sandbox.example.test",
-        construct(fhMap("auth", null, "server", "sandbox")).get("base"));
-    assertEquals("https://eu.api.example.test",
-        construct(fhMap("auth", null, "server", "production")).get("base"));
+    assertEquals("https://sandbox.example.test", base(fhMap("auth", null, "server", "sandbox")));
+    assertEquals("https://eu.api.example.test", base(fhMap("auth", null, "server", "production")));
     assertEquals("http://localhost:9000",
-        construct(fhMap("auth", null, "server", "sandbox", "base", "http://localhost:9000")).get("base"));
-    assertEquals("https://eu.api.example.test", construct(fhMap("auth", null)).get("base"));
+        base(fhMap("auth", null, "server", "sandbox", "base", "http://localhost:9000")));
+    assertEquals("https://eu.api.example.test", base(fhMap("auth", null)));
     assertEquals("https://us.api.example.test",
-        construct(fhMap("auth", null, "server", fhMap("region", "us"))).get("base"));
+        base(fhMap("auth", null, "server", fhMap("region", "us"))));
     refused(fhMap("auth", null, "server", "prod"), "server_unknown", "'prod'", "production, sandbox");
     refused(fhMap("auth", null, "server", "prod", "test", fhMap("active", true)), "server_unknown");
   }
@@ -115,12 +134,21 @@ public class ConstructionTest {
         "feature_unknown", "no feature is named '[redacted]'");
     construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", false))));
     construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap())));
-    construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", true)),
-        "extend", List.of(new BaseFeature("nosuch", "0.0.1", false))));
+    OptionEntry extend = Option.OPTION.get("extend");
+    if (null == extend || null == extend.retired()) {
+      construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", true)),
+          "extend", List.of(new BaseFeature("nosuch", "0.0.1", false))));
+    }
   }
 
   // A base of its own, so the client takes the first scheme, not a server's.
   static final String KEYLESS_BASE = "https://keyless.example.test";
+
+  // The config's options where the generator sets them.
+  static Map<String, Object> configured(Map<String, Object> config) {
+    Map<String, Object> options = RunnerSupport.atHome(Helpers.toMapAny(config.get("options")));
+    return options == null ? new LinkedHashMap<>() : options;
+  }
 
   // A client built with no credential, outside test mode, as this SDK's config
   // describes it: created, with its one request carrying none, unless the
@@ -129,10 +157,7 @@ public class ConstructionTest {
   @SuppressWarnings("unchecked")
   public void keyless() {
     Map<String, Object> config = Config.makeConfig();
-    Map<String, Object> options = Helpers.toMapAny(config.get("options"));
-    if (options == null) {
-      options = new LinkedHashMap<>();
-    }
+    Map<String, Object> options = configured(config);
     Map<String, Object> scheme = null;
     if (config.get("schemes") instanceof List && !((List<Object>) config.get("schemes")).isEmpty()) {
       scheme = Helpers.toMapAny(((List<Object>) config.get("schemes")).get(0));
@@ -178,18 +203,19 @@ public class ConstructionTest {
     Map<String, Object> opts = fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher));
 
     if (!credential.isEmpty()) {
-      SdkError err = assertThrows(SdkError.class, () -> new ProjectNameSDK(opts));
+      SdkError err = assertThrows(SdkError.class, () -> new ProjectNameSDK(RunnerSupport.atPath(opts)));
       assertEquals("auth_required", err.code, err.getMessage());
       for (String name : credential) {
         assertTrue(err.getMessage().contains(name), name + ": " + err.getMessage());
       }
-      assertTrue(err.getMessage().contains("options.put(\"auth\", null)"), err.getMessage());
+      assertTrue(err.getMessage().contains(nullAt(RunnerSupport.pathOf("auth"))), err.getMessage());
       assertEquals(0, sent.size(), "a refused client sent a request");
       System.out.println("keyless: refused without " + String.join(", ", credential));
       return;
     }
 
-    Map<String, Object> res = new ProjectNameSDK(opts).direct(fhMap("path", "/keyless", "method", "GET"));
+    Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(opts))
+        .direct(fhMap("path", "/keyless", "method", "GET"));
     assertTrue(Boolean.TRUE.equals(res.get("ok")), "the request failed: " + res.get("err"));
     assertEquals(1, sent.size(), "one request");
 
@@ -239,10 +265,7 @@ public class ConstructionTest {
   @SuppressWarnings("unchecked")
   public void keyless401() {
     Map<String, Object> config = Config.makeConfig();
-    Map<String, Object> options = Helpers.toMapAny(config.get("options"));
-    if (options == null) {
-      options = new LinkedHashMap<>();
-    }
+    Map<String, Object> options = configured(config);
     Map<String, Object> scheme = null;
     if (config.get("schemes") instanceof List && !((List<Object>) config.get("schemes")).isEmpty()) {
       scheme = Helpers.toMapAny(((List<Object>) config.get("schemes")).get(0));
@@ -279,7 +302,7 @@ public class ConstructionTest {
     Function<Map<String, Object>, String> answer = (set) -> {
       Map<String, Object> opts = fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher));
       opts.putAll(set);
-      ProjectNameSDK client = new ProjectNameSDK(opts);
+      ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(opts));
       Utility utility = client.getUtility();
       Context ctx = utility.makeContext.apply(fhMap("opname", "list", "point", point), client.getRootCtx());
       utility.makeSpec.apply(ctx);
@@ -302,7 +325,7 @@ public class ConstructionTest {
         List<String> set = needs.subList(1, needs.size());
         Map<String, Object> only = new LinkedHashMap<>();
         for (String name : set) {
-          only.put(name, "k1");
+          only.put(RunnerSupport.homeOf(name), "k1");
         }
         assertEquals(bare + unset.apply(needs.subList(0, 1)), answer.apply(only));
         System.out.println("keyless: 401 with " + String.join(" and ", set) + " set names " + needs.get(0));
@@ -315,7 +338,7 @@ public class ConstructionTest {
     }
     Map<String, Object> keys = new LinkedHashMap<>();
     for (String name : needs.isEmpty() ? List.of("apikey") : needs) {
-      keys.put(name, "k1");
+      keys.put(RunnerSupport.homeOf(name), "k1");
     }
     String keyed = answer.apply(keys);
     assertEquals(bare, keyed);
