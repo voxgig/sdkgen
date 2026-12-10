@@ -196,7 +196,9 @@ extension BinaryPlugin {
       res.cancel?()
       let wanted = transfer.entries["keepPartial"] == .bool(true)
       let inside = total.map { offset < $0 } ?? false
-      let keep = wanted && 0 < offset && ResumeRun.strong(etag) && inside && code(err) != "binary_digest_mismatch"
+      // A partial is kept only while it holds exactly the bytes its token binds.
+      let keep = wanted && 0 < offset && offset == out.size() && ResumeRun.strong(etag) && inside &&
+        code(err) != "binary_digest_mismatch"
       if keep, let size = total {
         out.keep()
         let token = vm(
@@ -442,7 +444,12 @@ extension BinaryPlugin {
             do {
               try restartWith(next, ex)
             } catch {
-              throw failed(error)
+              // Raised as it is, past failed(): the answer in hand and the
+              // partial are still let go.
+              res.cancel?()
+              out.abort()
+              env.dropToken(out.part)
+              throw error
             }
             expect = ex
             hash = digest.flatMap { env.hasher($0.algorithm) }
