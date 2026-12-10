@@ -16,7 +16,7 @@ const { test, describe, beforeEach, after } = require('node:test')
 const assert = require('node:assert')
 const Http = require('node:http')
 
-const { SDK, keyed, UNKEYED } = require('../../utility/index')
+const { SDK, atHome, atPath, keyed, UNKEYED } = require('../../utility/index')
 
 const { config } = require('../../..')
 
@@ -26,7 +26,7 @@ const ENVPREFIX = 'PROJECTENV_TEST_SECRETS_'
 
 // Read from the config, never from a probe: an SDK whose config declares no
 // auth places no credential, and these tests assert on the one it places.
-const NOAUTH = null == config.options?.auth ?
+const NOAUTH = null == atHome(config.options)?.auth ?
   "this SDK's config declares no auth, so it places no credential" : false
 
 
@@ -34,11 +34,11 @@ const NOAUTH = null == config.options?.auth ?
 const KEYLESS = undefined === keyed({}) ? UNKEYED : false
 
 function keyedSdk(sdkopts) {
-  return new SDK(keyed(sdkopts))
+  return new SDK(atPath(keyed(sdkopts)))
 }
 
 function keyedTest(sdkopts) {
-  return SDK.test({}, keyed(sdkopts))
+  return SDK.test({}, atPath(keyed(sdkopts)))
 }
 
 
@@ -46,7 +46,7 @@ function keyedTest(sdkopts) {
 // lower-cased as prepareAuth sends it. Read from a default client because
 // a test's `auth: null` leaves no name to read.
 const CREDHEADER = (() => {
-  const auth = keyedTest({}).options().auth
+  const auth = atHome(keyedTest({}).options()).auth
   const name = null == auth ? null : auth.name
   return 'string' === typeof name && '' !== name ?
     name.toLowerCase() : 'authorization'
@@ -67,7 +67,7 @@ async function prepared(sdkopts) {
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
 const CREDFORM = (() => {
-  const auth = keyedTest({}).options().auth || {}
+  const auth = atHome(keyedTest({}).options()).auth || {}
   return { prefix: 'string' === typeof auth.prefix ? auth.prefix : '', basic: true === auth.basic }
 })()
 
@@ -237,7 +237,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
       // The suppression survives option validation rather than being
       // replaced by the optspec's default auth map.
-      assert.equal(sdk.options().auth, null)
+      assert.equal(atHome(sdk.options()).auth, null)
     })
 
 
@@ -269,7 +269,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   test('active: a miss everywhere leaves the header off', async () => {
     const { sdk, fetchdef } = await prepared(envchain())
     assert.equal(fetchdef.headers[CREDHEADER], undefined)
-    assert.equal(sdk.options().apikey, '')
+    assert.equal(atHome(sdk.options()).apikey, '')
   })
 
 
@@ -640,7 +640,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     // hypothetical: sdkgen's own generate fixture has seven entities and
     // the first of them, `ambient`, has no list.
     let op = null
-    for (const name of Object.keys(sdk.options().entity || {})) {
+    for (const name of Object.keys(atHome(sdk.options()).entity || {})) {
       const accessor = name.charAt(0).toUpperCase() + name.slice(1)
       if ('function' !== typeof sdk[accessor]) continue
       const ent = sdk[accessor]()
@@ -656,7 +656,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     }
 
     // Before any op, nothing has been resolved.
-    assert.equal(sdk.options().apikey, '')
+    assert.equal(atHome(sdk.options()).apikey, '')
 
     // The op itself may fail (no seeded data, no live API) — irrelevant
     // here. What matters is that the awaited PreSpec hook ran and the
@@ -668,7 +668,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     assert.equal(sdk._secrets.credential(), 'ENVKEY02',
       'the entity op did not resolve the secret through PreSpec')
-    assert.equal(sdk.options().apikey, '', 'the resolved secret was written into the options')
+    assert.equal(atHome(sdk.options()).apikey, '', 'the resolved secret was written into the options')
   })
 
 })
@@ -1622,7 +1622,7 @@ describe('secrets with auth off', () => {
 
 
   async function offsdk(stub, sdkopts, fopts) {
-    const sdk = new SDK({
+    const sdk = new SDK(atPath({
       ...sdkopts,
       ...AUTHOFF.opts,
       base: BASE,
@@ -1634,7 +1634,7 @@ describe('secrets with auth off', () => {
           ...fopts,
         },
       },
-    })
+    }))
     await sdk.direct({ path: '/thing' })
     sent.push(...stub.api())
     bought += stub.token().length

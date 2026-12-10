@@ -3,6 +3,7 @@ import { LiveBlocked, runLiveSteps, settleLiveReport, createLiveTransport } from
 import type { LiveSettle } from './live-runner'
 import { requestContract, synthesizeInput, validateContract } from './live-contract'
 import { liveClientOptions, liveDelayMs, isControlSkipped } from './utility'
+import { atPath } from './utility/index'
 
 const at = (value: any, path?: string): any => (path || '').split('.').filter(Boolean).reduce((v, k) => v?.[k], value)
 export function resolveRecipe(recipe: any, values: Map<string, any>): any {
@@ -70,7 +71,7 @@ export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string,
         let wire: any
         let wireSchema: any
         const options = liveClientOptions()
-        const client = new SDK({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
+        const client = new SDK(atPath({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
           feature: { ...options.feature, test: { active: false }, retry: { active: false },
             secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
           system: { ...options.system, fetch: async (url: any, init: any) => {
@@ -93,7 +94,7 @@ export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string,
               if (schema && response.status !== 204) { wireSchema = schema; wire = await response.clone().json() }
             }
             return response
-          } } })
+          } } }))
         if (point.action) input = { ...input, $action: point.action }
         assert(JSON.stringify(input).length <= 1024 * 1024, 'Request exceeds test payload limit')
         const result = await client[point.accessor]()[point.op](input)

@@ -11,6 +11,7 @@ const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 
 const { ProjectNameSDK, stdutil } = require('..')
 const { DERIVED, option } = require('../src/utility/OptionUtility')
+const { atPath } = require('./utility/index')
 
 
 const struct = stdutil.struct
@@ -46,6 +47,7 @@ function base(over) {
     out: {},
     op: { name: 'load', entity: 'x' },
     ...over,
+    ...(undefined === over?.options ? {} : { options: atPath(over.options) }),
   }
 }
 
@@ -124,7 +126,7 @@ describe('pipeline:makePoint + makeSpec', () => {
 describe('pipeline:direct', () => {
 
   test('direct and graphql answer a method allow.method refuses with a result map', async () => {
-    const sdk = ProjectNameSDK.test({}, { allow: { method: 'GET' } })
+    const sdk = ProjectNameSDK.test({}, atPath({ allow: { method: 'GET' } }))
     const direct = await sdk.direct({ path: '/a', method: 'POST' })
     strictEqual(direct.ok, false)
     strictEqual(direct.err.code, 'spec_method_allow')
@@ -436,7 +438,7 @@ describe('pipeline:prepareAuth', () => {
 
   // Fake client so the exact options.auth / apikey shape is controlled.
   function authCtx(options, spec) {
-    return base({ client: { options: () => options }, spec })
+    return base({ client: { options: () => atPath(options) }, spec })
   }
 
   function bags() {

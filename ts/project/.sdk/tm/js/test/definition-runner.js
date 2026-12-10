@@ -4,7 +4,7 @@
 
 const assert = require('node:assert/strict')
 
-
+const { atPath } = require('./utility/index')
 
 
 const KEY = 'definition-test-key'
@@ -20,7 +20,7 @@ async function runDefinitionPoint(SDK, point) {
   const body = null == point.sample ? null : JSON.stringify(point.sample)
   const reads = null != point.slot && 'load' === point.op
 
-  const client = new SDK({
+  const client = new SDK(atPath({
     apikey: KEY,
     secret: SECRET,
     base: BASE,
@@ -39,7 +39,7 @@ async function runDefinitionPoint(SDK, point) {
         })
       },
     },
-  })
+  }))
 
   const input = { ...point.select }
   for (const arg of point.args) input[arg.name] = arg.value

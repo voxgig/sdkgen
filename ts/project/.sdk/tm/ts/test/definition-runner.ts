@@ -4,6 +4,8 @@
 
 import assert from 'node:assert/strict'
 
+import { atPath } from './utility/index'
+
 
 type Credential = { in: string, name: string, scheme?: string }
 
@@ -45,7 +47,7 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
   const body = null == point.sample ? null : JSON.stringify(point.sample)
   const reads = null != point.slot && 'load' === point.op
 
-  const client = new SDK({
+  const client = new SDK(atPath({
     apikey: KEY,
     secret: SECRET,
     base: BASE,
@@ -64,7 +66,7 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
         })
       },
     },
-  })
+  }))
 
   const input: any = { ...point.select }
   for (const arg of point.args) input[arg.name] = arg.value
