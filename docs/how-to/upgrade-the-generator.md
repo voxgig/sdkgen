@@ -1097,8 +1097,9 @@ feature and codec test steps, as its other test steps already did, and the
 
 4.66.1 fixes seven defects that generated SDKs showed on real API
 definitions, one in how a client that signs its requests follows a
-redirect, and one in how a download that resumes releases its answers. Two
-of the fixes change what a client sends:
+redirect, one in how a download that resumes releases its answers, and one
+that kept every entity of a `swift`, `perl` or `rust` program in memory.
+Two of the fixes change what a client sends:
 
 - Which endpoint a call reaches where an operation has several. Read
   [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
@@ -1110,8 +1111,11 @@ of the fixes change what a client sends:
 The other fixes change no request an SDK sends outside test mode. One
 changes when a download that resumes releases an answer, as
 [A resumed download releases each answer once](#a-resumed-download-releases-each-answer-once)
-says. The rest change the test mock, the generated tests, and the generated
-examples.
+says. One changes the type of a public field in `rust`: read
+[Read a context's entity through its accessor in `rust`](#read-a-contexts-entity-through-its-accessor-in-rust)
+before regenerating a `rust` SDK whose project has code of its own that
+reads the entity from a context. The rest change the test mock, the
+generated tests, and the generated examples.
 
 ### Check which endpoint an operation with several endpoints reaches
 
@@ -1216,6 +1220,29 @@ release. The transports an SDK ships never return both.
 [Resuming a download](../reference/features.md#resuming-a-download)
 describes the plugin.
 
+### Read a context's entity through its accessor in `rust`
+
+Before 4.66.1, an entity's own context held the entity in `swift`, `perl`
+and `rust`. Each held the other, so reference counting freed neither:
+every entity a program made, and every entity a list returned, stayed in
+memory until the process ended. From 4.66.1 the context holds its entity
+weakly, and an entity is freed when the caller lets it go. The caller
+holds the entity while one of its operations runs, so an operation's
+context still reaches it.
+
+In `rust` the field changes type, so code of your own that reads or sets
+it changes:
+
+| | Before | From 4.66.1 |
+| --- | --- | --- |
+| The field | `entity: RefCell<Option<Rc<dyn Entity>>>` | `entity: RefCell<Option<Weak<dyn Entity>>>` |
+| Reading it | `ctx.entity.borrow().clone()` | `ctx.entity()`, which returns `Option<Rc<dyn Entity>>` |
+| Setting it | `*ctx.entity.borrow_mut() = Some(ent)` | `*ctx.entity.borrow_mut() = Some(Rc::downgrade(&ent))`, while your code keeps `ent` |
+
+In `swift`, `Context.entity` is declared `weak`, and in `perl` the entity's
+own context holds a weakened reference. Code reads both as before. In all
+three targets, a context that outlives its entity reads no entity.
+
 ### The test mock answers a file slot whose route has no path parameter
 
 In test mode, a file slot at a route with no path parameter, such as
@@ -1293,6 +1320,8 @@ preceding shapes changes these files, and no other:
 | Each SDK target but `ts`, `js` and `swift`, in a project with the `binary` feature | its `resume` plugin; the feature's own file in `csharp`, `go`, `java`, `kotlin`, `py` and `scala`; its transfer utility in `c`, `cpp`, `csharp`, `java`, `kotlin`, `ocaml`, `perl` and `scala` | The rule of [A resumed download releases each answer once](#a-resumed-download-releases-each-answer-once). |
 | Each SDK target but `swift`, in a project with the `binary` feature | its `binary` feature test | A case that counts the releases of each answer a resume leaves. |
 | `c`, `cpp`, `rust`, `ocaml` | its README examples test | The check of each example's delimiters steps over an escaped character inside a string. |
+| `swift`, `perl`, `rust` | `Sources/<Name>Sdk/core/Context.swift` in `swift`; each entity's module in `perl`; in `rust`, `core/context.rs`, `utility/make_result.rs`, `utility/op_key.rs`, and where the project has the feature, `feature/validate.rs` and `feature/binary/session.rs` | The context holds its entity weakly, as [Read a context's entity through its accessor in `rust`](#read-a-contexts-entity-through-its-accessor-in-rust) says. |
+| `swift`, `perl`, `rust` | each entity's test; the pipeline test in `swift` and `rust`; the `binary` feature test in `swift` and `perl`, where the project has the feature | Cases that an entity the caller lets go is freed, and that each entity a list made is. The pipeline tests set the context's entity the new way. |
 | `js`, `lua`, `php`, `swift`, `rust`, `c`, `zig`, `clojure`, `elixir`, `ocaml`, `scala` | its corpus runner | It runs the `makePoint` section. |
 | `go`, `py`, `rb` | its pipeline test | Tests of the two rules. In `rb`, `assert_nil` where the test expects nil. |
 | `rb` | `Gemfile`, `<Name>_sdk.gemspec` | The `minitest` range. |
