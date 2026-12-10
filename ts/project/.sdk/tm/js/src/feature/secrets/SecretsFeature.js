@@ -1,7 +1,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
-const { OPTION, configOption, option } = require('../../utility/OptionUtility')
+const { OPTION, configOption, featurePath, option } = require('../../utility/OptionUtility')
 const { Sekreto, envkey } = require('./sekreto')
 
 
@@ -464,14 +464,14 @@ class SecretsFeature extends BaseFeature {
         if (null == value || '' === value) {
           throw new Error(
             "secrets: no client credentials: the provider chain has no '" +
-            name + "', and feature.secrets.exchange." + option + ' is unset')
+            name + "', and " + featurePath('secrets', 'exchange') + '.' + option + ' is unset')
         }
       }
     }
     else if (null == this._refresh || '' === this._refresh) {
       throw new Error(
         "secrets: no refresh token: the provider chain has no '" +
-        this._secretname + "', and feature.secrets.exchange.refresh is unset")
+        this._secretname + "', and " + featurePath('secrets', 'exchange') + ".refresh is unset")
     }
 
     const rootctx = this._client._rootctx

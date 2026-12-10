@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, jsObject, optionPairs, optionPath, serverVariableOption } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -91,18 +91,22 @@ ${stateDataLine}
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
   // A client built over a templated URL needs the variables it has no default for.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const testerFields = [
-    ...(authActive ? [`apikey: '...'`] : []),
-    ...(authBasic ? [`secret: '...'`] : []),
-    ...(0 === svars.length ? [] : [`server: { ${svars.map((v: any) => `${v.name}: '...'`).join(', ')} }`]),
+  const needs: [string, any][] = [
+    ...(authActive ? [['apikey', `'...'`] as [string, any]] : []),
+    ...(authBasic ? [['password', `'...'`] as [string, any]] : []),
+    ...(0 === svars.length ? [] :
+      [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]
-  const apikeyTesterCtor = 0 === testerFields.length
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK({ ${testerFields.join(', ')} })`
-  const apikeyExtendField = (authActive
-    ? `\n  apikey: '...',${authBasic ? `\n  secret: '...',` : ''}`
-    : '') + (0 === svars.length ? '' :
-      `\n  server: {${svars.map((v: any) => `\n    ${v.name}: '...',`).join('')}\n  },`)
+  const testerPairs = optionPairs(model, needs)
+  const apikeyTesterCtor = `new ${model.const.Name}SDK(${0 === testerPairs.length ? '' : jsObject(testerPairs)})`
+  // A feature instance is passed in `extend`, and switched on in the feature map.
+  const extendKey = optionPath(model, 'extend')
+  const featureKey = optionPath(model, 'feature')
+  const extendClient = `new ${model.const.Name}SDK(${jsObject(optionPairs(model, [...needs,
+    ['feature', '{ logger: { active: true } }'], ['extend', '[logger]']]), '')})`
+  const decides = null == featureKey ? 'the object\'s own `active` flag decides:' :
+    `\`${featureKey}.<name>.active\` decides, and where the options do not set it, the
+object's own \`active\` flag does:`
   const apikeyEnvLine = authActive
     ? `\n${ENVVAR.apikey}=<your-key>${authBasic ? `\n${ENVVAR.secret}=<your-secret>` : ''}`
     : ''
@@ -166,13 +170,12 @@ const client = ${apikeyTesterCtor}
 const testClient = client.tester()
 \`\`\`
 
-${stateSection}### Add custom middleware
+${stateSection}${null == extendKey ? '' : `### Add custom middleware
 
-Pass features via the \`extend\` option. A feature is an object with a
+Pass features via the \`${extendKey}\` option. A feature is an object with a
 \`name\`, an \`init\` method, and a method named after each pipeline stage it
 hooks. It is installed, and its hooks fire, only while it is active:
-\`feature.<name>.active\` decides, and where the options do not set it, the
-object's own \`active\` flag does:
+${decides}
 
 \`\`\`js
 const logger = {
@@ -186,13 +189,10 @@ const logger = {
   },
 }
 
-const client = new ${model.const.Name}SDK({${apikeyExtendField}
-  feature: { logger: { active: true } },
-  extend: [logger],
-})
+const client = ${extendClient}
 \`\`\`
 
-### Run live tests
+`}### Run live tests
 
 Create a \`.env.local\` file ${envLocalAt(props.ctx$, target)}:
 
