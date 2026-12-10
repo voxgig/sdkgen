@@ -6,7 +6,8 @@ import { fact } from './facts'
 import { targetFeatures } from './applicability'
 import { entitySpecs } from './canonSpec'
 import {
-  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, legacyRoot, tableEntries,
+  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, legacyRoot, schemeBound,
+  tableEntries,
 } from './option'
 import type { OptionEntry, OptionRecord } from './option'
 
@@ -38,7 +39,7 @@ function assembledOptionSpec(model: any, targetname?: string): Record<string, an
 function optionTable(model: any, targetname: string): OptionEntry[] {
   const records = Object.values(fact(model.main[KIT], 'option')) as OptionRecord[]
   return tableEntries(records, Object.keys(targetFeatures(model, targetname)), targetname,
-    configOff(model, targetname))
+    configOff(model, targetname), schemeBound(model.main[KIT]))
 }
 
 

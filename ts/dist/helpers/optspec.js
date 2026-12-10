@@ -30,7 +30,7 @@ function assembledOptionSpec(model, targetname) {
 // What a target's make-options builds its table from: one entry per option.
 function optionTable(model, targetname) {
     const records = Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'option'));
-    return (0, option_1.tableEntries)(records, Object.keys((0, applicability_1.targetFeatures)(model, targetname)), targetname, (0, utility_1.configOff)(model, targetname));
+    return (0, option_1.tableEntries)(records, Object.keys((0, applicability_1.targetFeatures)(model, targetname)), targetname, (0, utility_1.configOff)(model, targetname), (0, option_1.schemeBound)(model.main[apidef_1.KIT]));
 }
 function entitySpecMap(model, targetname) {
     const feats = (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname);

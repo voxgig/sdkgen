@@ -1,4 +1,6 @@
 declare function applyFacts(model: any): any;
+declare function warnUnreadRenames(model: any, log: any): void;
+declare function warnRequiredCredentials(model: any, log: any): void;
 declare function fact(node: any, name: string): any;
 declare function refuseRootPlan(model: any, external?: string[]): void;
 type UnsignedDigest = {
@@ -8,4 +10,4 @@ type UnsignedDigest = {
 };
 declare function unsignedDigests(model: any): UnsignedDigest[];
 declare function warnUnsignedDigests(model: any, log: any): UnsignedDigest[];
-export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnUnsignedDigests, };
+export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames, warnUnsignedDigests, };

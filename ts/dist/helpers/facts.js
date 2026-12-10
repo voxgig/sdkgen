@@ -4,6 +4,8 @@ exports.applyFacts = applyFacts;
 exports.fact = fact;
 exports.refuseRootPlan = refuseRootPlan;
 exports.unsignedDigests = unsignedDigests;
+exports.warnRequiredCredentials = warnRequiredCredentials;
+exports.warnUnreadRenames = warnUnreadRenames;
 exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
 const aontu_1 = require("aontu");
@@ -66,7 +68,6 @@ function applyFacts(model) {
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const quick = (0, quickstart_1.quickCalls)(model);
     const options = (0, option_1.optionRecords)(model);
-    refuseUnreadRenames(kit, options);
     input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
         .map((rec) => [rec.name, { path: rec.path }]));
     const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
@@ -111,24 +112,51 @@ function applyFacts(model) {
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
 }
-// A rename works only in a target that reads its options through the table;
-// any other would read the option where the generator put it.
-function refuseUnreadRenames(kit, records) {
-    const moved = (0, option_1.renamedRecords)(records);
-    if (0 === moved.length) {
+// A move takes effect only in a target that reads its options through the
+// table. Any other generates as 4.66.0 did, and the next major refuses it.
+function warnUnreadRenames(model, log) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const moved = isMap(kit) ? (0, option_1.renamedRecords)((0, option_1.optionRecords)(model)) : [];
+    const unread = 0 === moved.length ? [] : activeNames(kit.target)
+        .filter((name) => !(0, applicability_1.providedBy)(kit.target[name]).includes('option'));
+    if (0 === unread.length) {
         return;
     }
-    const unread = activeNames(kit.target)
-        .filter((name) => !(0, applicability_1.providedBy)(kit.target[name]).includes('option'));
-    if (0 < unread.length) {
-        throw new utility_1.SdkGenError('sdkgen options: the model moves ' +
-            moved.map((rec) => 'option `' + rec.name + '` to `' + rec.path + '`').join(', ') +
-            ', and ' + (1 === unread.length ? 'target ' : 'targets ') +
-            unread.map((name) => '`' + name + '`').join(', ') +
-            (1 === unread.length ? ' does' : ' do') + ' not read options through the table ' +
-            '(`provides: { option: true }`): generate ' + (1 === unread.length ? 'it' : 'them') +
-            ' without the move, or move the option only in a model for targets that do.');
+    const one = 1 === unread.length;
+    log.warn({
+        point: 'option-unread',
+        moved: moved.map(({ rec, from }) => ({ option: rec.name, from, to: rec.path })),
+        targets: unread,
+        note: 'the model moves ' + moved.map(({ rec, from }) => 'option `' + rec.name + '` from `' + from + '` to `' + rec.path + '`').join(', ') +
+            ', and ' + (one ? 'target ' : 'targets ') + unread.map((name) => '`' + name + '`').join(', ') +
+            (one ? ' does' : ' do') + ' not read options through the table (`provides: { option: true }`). ' +
+            (one ? 'Its client reads' : 'Their clients read') + ' each option at the generator\'s path, ' +
+            'where construction no longer accepts it, so a caller cannot set it, and a default ' +
+            'the config holds there stops every client from being built. Generate ' +
+            (one ? 'it' : 'them') + ' without the move: the next major release refuses it.',
+    });
+}
+// The mark goes unread on a credential: `main.kit.config.auth.required`
+// decides, with its exemptions.
+function warnRequiredCredentials(model, log) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const bound = isMap(kit) ? (0, option_1.schemeBound)(kit) : new Set();
+    const marked = 0 === bound.size ? [] : (0, option_1.optionRecords)(model)
+        .filter((rec) => rec.active && rec.required && bound.has(rec.path));
+    if (0 === marked.length) {
+        return;
     }
+    const one = 1 === marked.length;
+    log.warn({
+        point: 'option-required-credential',
+        options: marked.map((rec) => rec.name),
+        note: 'the model marks ' + (one ? 'option ' : 'options ') +
+            marked.map((rec) => '`' + rec.name + '`').join(', ') + ' required, and a declared ' +
+            'security scheme authenticates with ' + (one ? 'it' : 'them') + ', so construction ' +
+            'does not check the mark. Set `main.kit.config.auth.required: true` to refuse a client ' +
+            'made without its credential: test mode, an active `secrets` feature and `auth: null` ' +
+            'stay exempt. The next major release refuses the mark.',
+    });
 }
 const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
 const QUICK_NOTES = ['optional', 'unspecified'];

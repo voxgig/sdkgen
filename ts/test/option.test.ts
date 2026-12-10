@@ -9,7 +9,7 @@ import { getModelPath } from '@voxgig/apidef'
 
 import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
 import { configDefinition, configPlaced } from '../dist/utility'
-import { applyFacts, fact } from '../dist/helpers/facts'
+import { applyFacts, fact, warnRequiredCredentials, warnUnreadRenames } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
@@ -516,6 +516,40 @@ describe('option records: the table a target reads them through', () => {
     strictEqual(entry(table, 'token').required, false)
   })
 
+  test('a credential a declared scheme authenticates with is not required by its record', () => {
+    const secured = (extra: string) => {
+      const out = makeModel(['ts'], undefined, `main: kit: info: security: { scheme: 'basicAuth',
+  type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic' }
+` + extra, ['test', 'log', 'retry'], 'target', API_MODEL.replace('auth: false', 'auth: true'))
+      out.const = { name: out.name, Name: 'Demo' }
+      return out
+    }
+    const warnings = (m: any) => {
+      const warned: any[] = []
+      warnRequiredCredentials(m, { warn: (w: any) => warned.push(w) })
+      return warned
+    }
+
+    const marked = secured(`main: kit: option: {
+  apikey: required: true
+  password: required: true
+  base: required: true
+}`)
+    const table = optionTable(marked, 'ts')
+    deepStrictEqual(['apikey', 'password', 'base'].map((id) => entry(table, id).required),
+      [false, false, true])
+    const warned = warnings(marked)
+    deepStrictEqual(warned.map((w: any) => [w.point, w.options]),
+      [['option-required-credential', ['apikey', 'password']]])
+    match(warned[0].note, /options `apikey`, `password` required, and a declared security scheme/)
+    match(warned[0].note, /Set `main\.kit\.config\.auth\.required: true`/)
+    match(warned[0].note, /The next major release refuses the mark/)
+
+    deepStrictEqual(warnings(secured('')), [])
+    deepStrictEqual(warnings(model('main: kit: option: apikey: required: true')), [],
+      'no scheme authenticates with an option where the API declares none')
+  })
+
   test('an option that is off holds its default, and is retired only where the generator has it on', () => {
     const table = optionTable(model(`main: kit: option: {
   'path.suffix': { active: false, reason: 'not in this SDK' }
@@ -543,11 +577,27 @@ describe('option records: the table a target reads them through', () => {
     deepStrictEqual([configPlaced(moved, 'ts'), configPlaced(model(''), 'ts')], [true, false])
   })
 
-  test('a move is refused while an active target does not read options through the table', () => {
-    const move = `main: kit: option: base: path: 'endpoint.base'\n`
-    throws(() => model(move, ['ts', 'go']),
-      /moves option `base` to `endpoint.base`, and target `go` does not read options through the table/)
-    model(move + `main: kit: target: go: active: false\n`, ['ts', 'go'])
-    model(`main: kit: option: 'path.suffix': active: false\n`, ['ts', 'go'])
+  test('a move warns, and generates, while an active target does not read options through the table', () => {
+    const warned = (extra: string) => {
+      const out: any[] = []
+      warnUnreadRenames(model(extra, ['ts', 'go']), { warn: (w: any) => out.push(w) })
+      return out
+    }
+    const move = `main: kit: option: {
+  base: path: 'endpoint.base'
+  'feature.retry.count': path: 'feature.retry.attempts'
+}\n`
+    const [w] = warned(move)
+    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['go'], [
+      { option: 'base', from: 'base', to: 'endpoint.base' },
+      { option: 'feature.retry.count', from: 'feature.retry.retries', to: 'feature.retry.attempts' },
+    ]])
+    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `go` does not read options through the table/)
+    match(w.note, /the next major release refuses it/)
+    deepStrictEqual([
+      warned(move + `main: kit: target: go: active: false\n`),
+      warned(`main: kit: option: 'path.suffix': active: false\n`),
+      warned(`main: kit: option: base: path: 'base'\n`),
+    ], [[], [], []])
   })
 })

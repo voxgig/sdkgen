@@ -6,6 +6,7 @@ import type { StructUtility } from './StructUtility'
 import { callArgs } from './ParamUtility'
 import { mediaHeaders } from './MediaUtility'
 import { OPTION, option } from './OptionUtility'
+import { cleanAddSensitive } from './CleanUtility'
 
 
 function prepareHeaders(ctx: Context): Record<string, any> {
@@ -17,12 +18,15 @@ function prepareHeaders(ctx: Context): Record<string, any> {
   const own = clone(option(ctx, OPTION.headers) || {})
   const call = ctx.ctrl?.headers
   if (null != call && 'object' === typeof call) {
+    cleanAddSensitive(ctx, { headers: call })
     for (const name of Object.keys(call)) {
       const lower = name.toLowerCase()
       for (const key of Object.keys(own)) {
         if (lower === key.toLowerCase()) delete own[key]
       }
-      own[name] = call[name]
+      if (null != call[name]) {
+        own[name] = call[name]
+      }
     }
   }
 

@@ -866,7 +866,7 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `type` | any | — | A `struct.validate` spec for the value. |
 | `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. A client option has a `type` or a `default`. An option of a feature may have both, since the feature starts from its own `config.options`. |
 | `was` | list | `[]` | Paths the option was set at before. A target that [reads its options through the table](#targets-that-read-options-through-the-table) refuses a caller who sets one, naming the path the option is set at now. Any other target keeps the list unread. |
-| `required` | boolean | `false` | Whether a caller must set the option. A target that reads its options through the table refuses a client with no value for it, unless the client is in test mode. Any other target keeps the flag unread. |
+| `required` | boolean | `false` | Whether a caller must set the option. A target that reads its options through the table refuses a client with no value for it, unless the client is in test mode. Any other target keeps the flag unread. No target reads it on an option a declared security scheme authenticates with: [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) requires a credential, and generation warns of the flag there (`option-required-credential`). |
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
 | `group` | string | `''` | The part of the client the option configures: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
 | `desc` | string | `''` | One line of meaning, printed in the client options table. |
@@ -897,10 +897,14 @@ main: kit: option: {
 }
 ```
 
-A project moves an option's `path` only for targets that read their options
-through the table, described next: the fact pass refuses the move while the
-model generates any other target. `ts/test/option.test.ts` pins an option
-moved, retired, given a new default, and added.
+A project's move of an option's `path` takes effect in a target that reads
+its options through the table, described next. Any other target still reads
+the option at the path the generator gives it, where construction no longer
+accepts it, so its callers cannot set it, and a default the config holds
+there stops every client from being built. Generation warns of the move
+(`option-unread`), naming each such target, and the next major release
+refuses it. `ts/test/option.test.ts` pins an option moved, retired, given a
+new default, and added.
 
 ### Targets that read options through the table
 

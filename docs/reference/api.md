@@ -638,9 +638,10 @@ The control an entity operation takes after its match or data accepts
 `headers`, beside `accept` and `signal`: headers for that call alone. A
 header named there replaces the one of the same name in the client's
 `headers` option, whatever its case, and a header argument of the
-operation replaces both. A value under the credential header of the
-client's scheme is sent in place of the client's credential, and is
-registered for cleaning, as a header argument of that name is.
+operation replaces both. A header given as `null` is removed from the
+call. A value under a sensitive name is registered for cleaning, as one in
+the client's `headers` option is, and a value under the credential header
+of the client's scheme is sent in place of the client's credential.
 
 ```ts
 await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })

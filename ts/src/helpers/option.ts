@@ -748,6 +748,7 @@ function assembleOptionSpec(
 // where the generator has it on.
 function tableEntries(
   records: OptionRecord[], features: string[], target: string, off: Map<string, any> = new Map(),
+  bound: Set<string> = new Set(),
 ): OptionEntry[] {
   const shipped = generatorRecords()
   const held = records
@@ -763,7 +764,9 @@ function tableEntries(
     const entry: OptionEntry = {
       id: rec.name, slot, path: rec.path,
       was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
-      active: rec.active, required: rec.active && rec.required, secret: rec.secret,
+      // A credential a scheme takes is the auth switch's to demand, not its record's.
+      active: rec.active, required: rec.active && rec.required && !bound.has(rec.path),
+      secret: rec.secret,
     }
     if (!rec.active) {
       if (false !== shipped.get(rec.name)?.active && free(rec.path)) {
@@ -780,6 +783,16 @@ function tableEntries(
     }
     return entry
   })
+}
+
+
+// The paths a declared scheme authenticates with, the primary's and each
+// alternative's, as the fact pass decided them.
+function schemeBound(kit: any): Set<string> {
+  const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : []
+  return new Set([kit?.fact?.auth?.needs, ...schemes.map((s: any) => s?.needs)]
+    .flatMap((needs: any) => Array.isArray(needs) ? needs : [])
+    .filter((path: any) => 'string' === typeof path))
 }
 
 
@@ -801,12 +814,14 @@ function generatorRecords(): Map<string, { path: string, active: boolean }> {
 }
 
 
-// The active records a project sets somewhere other than where the generator does.
-function renamedRecords(records: OptionRecord[]): OptionRecord[] {
+// The active records a project sets somewhere other than where the generator
+// does, each with the generator's path.
+function renamedRecords(records: OptionRecord[]): { rec: OptionRecord, from: string }[] {
   const base = generatorRecords()
-  return records.filter((rec) => rec.active && (null != rec.feature ?
-    rec.path !== 'feature.' + rec.feature + '.' + rec.key :
-    base.has(rec.name) && rec.path !== base.get(rec.name)?.path))
+  return records.filter((rec) => rec.active).map((rec) => ({
+    rec, from: null != rec.feature ? 'feature.' + rec.feature + '.' + rec.key : base.get(rec.name)?.path,
+  })).filter((moved): moved is { rec: OptionRecord, from: string } =>
+    null != moved.from && moved.rec.path !== moved.from)
 }
 
 
@@ -958,6 +973,7 @@ export {
   recordSpec,
   renamedRecords,
   resolveOptions,
+  schemeBound,
   tableEntries,
   warnAdoptedOptions,
 }

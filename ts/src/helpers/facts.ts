@@ -15,9 +15,8 @@ import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
 import {
-  assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, renamedRecords,
+  assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, renamedRecords, schemeBound,
 } from './option'
-import type { OptionRecord } from './option'
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 
@@ -76,7 +75,6 @@ function applyFacts(model: any): any {
   const quick = quickCalls(model)
 
   const options = optionRecords(model)
-  refuseUnreadRenames(kit, options)
   input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
     .map((rec) => [rec.name, { path: rec.path }]))
 
@@ -130,24 +128,54 @@ function applyFacts(model: any): any {
 }
 
 
-// A rename works only in a target that reads its options through the table;
-// any other would read the option where the generator put it.
-function refuseUnreadRenames(kit: any, records: OptionRecord[]): void {
-  const moved = renamedRecords(records)
-  if (0 === moved.length) {
+// A move takes effect only in a target that reads its options through the
+// table. Any other generates as 4.66.0 did, and the next major refuses it.
+function warnUnreadRenames(model: any, log: any): void {
+  const kit = model?.main?.[KIT]
+  const moved = isMap(kit) ? renamedRecords(optionRecords(model)) : []
+  const unread = 0 === moved.length ? [] : activeNames(kit.target)
+    .filter((name) => !providedBy(kit.target[name]).includes('option'))
+  if (0 === unread.length) {
     return
   }
-  const unread = activeNames(kit.target)
-    .filter((name) => !providedBy(kit.target[name]).includes('option'))
-  if (0 < unread.length) {
-    throw new SdkGenError('sdkgen options: the model moves ' +
-      moved.map((rec) => 'option `' + rec.name + '` to `' + rec.path + '`').join(', ') +
-      ', and ' + (1 === unread.length ? 'target ' : 'targets ') +
-      unread.map((name) => '`' + name + '`').join(', ') +
-      (1 === unread.length ? ' does' : ' do') + ' not read options through the table ' +
-      '(`provides: { option: true }`): generate ' + (1 === unread.length ? 'it' : 'them') +
-      ' without the move, or move the option only in a model for targets that do.')
+  const one = 1 === unread.length
+  log.warn({
+    point: 'option-unread',
+    moved: moved.map(({ rec, from }) => ({ option: rec.name, from, to: rec.path })),
+    targets: unread,
+    note: 'the model moves ' + moved.map(({ rec, from }) =>
+      'option `' + rec.name + '` from `' + from + '` to `' + rec.path + '`').join(', ') +
+      ', and ' + (one ? 'target ' : 'targets ') + unread.map((name) => '`' + name + '`').join(', ') +
+      (one ? ' does' : ' do') + ' not read options through the table (`provides: { option: true }`). ' +
+      (one ? 'Its client reads' : 'Their clients read') + ' each option at the generator\'s path, ' +
+      'where construction no longer accepts it, so a caller cannot set it, and a default ' +
+      'the config holds there stops every client from being built. Generate ' +
+      (one ? 'it' : 'them') + ' without the move: the next major release refuses it.',
+  })
+}
+
+
+// The mark goes unread on a credential: `main.kit.config.auth.required`
+// decides, with its exemptions.
+function warnRequiredCredentials(model: any, log: any): void {
+  const kit = model?.main?.[KIT]
+  const bound = isMap(kit) ? schemeBound(kit) : new Set<string>()
+  const marked = 0 === bound.size ? [] : optionRecords(model)
+    .filter((rec) => rec.active && rec.required && bound.has(rec.path))
+  if (0 === marked.length) {
+    return
   }
+  const one = 1 === marked.length
+  log.warn({
+    point: 'option-required-credential',
+    options: marked.map((rec) => rec.name),
+    note: 'the model marks ' + (one ? 'option ' : 'options ') +
+      marked.map((rec) => '`' + rec.name + '`').join(', ') + ' required, and a declared ' +
+      'security scheme authenticates with ' + (one ? 'it' : 'them') + ', so construction ' +
+      'does not check the mark. Set `main.kit.config.auth.required: true` to refuse a client ' +
+      'made without its credential: test mode, an active `secrets` feature and `auth: null` ' +
+      'stay exempt. The next major release refuses the mark.',
+  })
 }
 
 
@@ -654,5 +682,7 @@ export {
   fact,
   refuseRootPlan,
   unsignedDigests,
+  warnRequiredCredentials,
+  warnUnreadRenames,
   warnUnsignedDigests,
 }

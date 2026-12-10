@@ -17,6 +17,7 @@ exports.placeDefaults = placeDefaults;
 exports.recordSpec = recordSpec;
 exports.renamedRecords = renamedRecords;
 exports.resolveOptions = resolveOptions;
+exports.schemeBound = schemeBound;
 exports.tableEntries = tableEntries;
 exports.warnAdoptedOptions = warnAdoptedOptions;
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -590,7 +591,7 @@ function assembleOptionSpec(records, features, target, root = {}) {
 // `was` path is refused only where no active option is set at, under or over
 // it, so the refusal replaces one validation makes; and a retired option only
 // where the generator has it on.
-function tableEntries(records, features, target, off = new Map()) {
+function tableEntries(records, features, target, off = new Map(), bound = new Set()) {
     const shipped = generatorRecords();
     const held = records
         .filter((rec) => (null == rec.feature || features.includes(rec.feature)) &&
@@ -602,7 +603,9 @@ function tableEntries(records, features, target, off = new Map()) {
         const entry = {
             id: rec.name, slot, path: rec.path,
             was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
-            active: rec.active, required: rec.active && rec.required, secret: rec.secret,
+            // A credential a scheme takes is the auth switch's to demand, not its record's.
+            active: rec.active, required: rec.active && rec.required && !bound.has(rec.path),
+            secret: rec.secret,
         };
         if (!rec.active) {
             if (false !== shipped.get(rec.name)?.active && free(rec.path)) {
@@ -620,6 +623,14 @@ function tableEntries(records, features, target, off = new Map()) {
         return entry;
     });
 }
+// The paths a declared scheme authenticates with, the primary's and each
+// alternative's, as the fact pass decided them.
+function schemeBound(kit) {
+    const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : [];
+    return new Set([kit?.fact?.auth?.needs, ...schemes.map((s) => s?.needs)]
+        .flatMap((needs) => Array.isArray(needs) ? needs : [])
+        .filter((path) => 'string' === typeof path));
+}
 let shipped = null;
 // Each option the base model defines: where it puts it, and whether it is on.
 function generatorRecords() {
@@ -635,12 +646,13 @@ function generatorRecords() {
     }
     return shipped;
 }
-// The active records a project sets somewhere other than where the generator does.
+// The active records a project sets somewhere other than where the generator
+// does, each with the generator's path.
 function renamedRecords(records) {
     const base = generatorRecords();
-    return records.filter((rec) => rec.active && (null != rec.feature ?
-        rec.path !== 'feature.' + rec.feature + '.' + rec.key :
-        base.has(rec.name) && rec.path !== base.get(rec.name)?.path));
+    return records.filter((rec) => rec.active).map((rec) => ({
+        rec, from: null != rec.feature ? 'feature.' + rec.feature + '.' + rec.key : base.get(rec.name)?.path,
+    })).filter((moved) => null != moved.from && moved.rec.path !== moved.from);
 }
 // The defaults a generated config holds, each moved to where the project sets
 // its option, for a target that reads options through the table. A default

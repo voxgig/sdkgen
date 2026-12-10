@@ -109,7 +109,7 @@ function makeOptions(ctx: Context): Record<string, any> {
   }
 
   const testmode = true === read(opts, 'test.active') ||
-    true === (opts.feature && opts.feature.test && opts.feature.test.active)
+    true === read(opts, 'feature.test.active')
 
   // A required option the client has no value for, outside test mode.
   const unset = testmode ? undefined : Object.values(OPTION).find((entry) =>
@@ -180,23 +180,27 @@ function makeOptions(ctx: Context): Record<string, any> {
     throw clean(cleanctx, ctx.error('auth_required', sdkname +
       ': the API requires a credential: set the ' + missing.join(' and ') + ' option' +
       (1 < missing.length ? 's' : '') + ', or, for a client that calls only endpoints ' +
-      'needing no credential, pass auth: null'))
+      'needing no credential, pass ' + OPTION.auth.path + ': null'))
   }
 
   if (null != scheme && !authSuppressed) {
     place(opts, OPTION['auth.scheme'].path, scheme.name)
-    if ('hmac' === scheme.kind && !testmode && true !== opts.feature?.hmac?.active) {
+    if ('hmac' === scheme.kind && !testmode && true !== read(opts, 'feature.hmac.active')) {
       throw clean(cleanctx, ctx.error('hmac_inactive', sdkname + ": the auth scheme '" +
         scheme.name + "' signs every request, and the hmac feature that signs " +
-        (generated.includes('hmac') ? 'is not active: set feature.hmac.active, or' :
-          'is not in this SDK:') + ' choose another scheme with auth.scheme'))
+        (generated.includes('hmac') ? 'is not active: set ' +
+          (OPTION['feature.hmac.active']?.path ?? 'feature.hmac.active') + ', or' :
+          'is not in this SDK:') + ' choose another scheme with ' + OPTION['auth.scheme'].path))
     }
   }
 
   // Names an explicit array order leaves out follow it test-first, then sorted,
   // so the outcome is deterministic and `test` is the base transport of a map.
   {
-    let names = Object.keys(opts.feature || {})
+    // A feature this SDK generates is placed too where its switch sits outside the map.
+    const listed = Object.keys(opts.feature || {})
+    let names = listed.concat(generated.filter((n: string) =>
+      !listed.includes(n) && true === read(opts, 'feature.' + n + '.active')))
       .filter((n: string) => !featureorder.includes(n)).sort()
     names = names.indexOf('test') < 0
       ? names

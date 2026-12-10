@@ -522,6 +522,8 @@ function SdkGen(opts) {
         (0, opShape_1.warnUngeneratedOps)(model, log, (0, resolve_1.targetOrigins)(model));
         (0, facts_1.warnUnsignedDigests)(model, log);
         (0, option_1.warnAdoptedOptions)(model, log);
+        (0, facts_1.warnUnreadRenames)(model, log);
+        (0, facts_1.warnRequiredCredentials)(model, log);
         let Root = spec.root;
         if (null == Root && null != config?.root) {
             clear(config.root);

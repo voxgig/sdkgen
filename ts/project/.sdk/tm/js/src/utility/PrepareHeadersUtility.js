@@ -2,6 +2,7 @@
 const { callArgs } = require('./ParamUtility')
 const { mediaHeaders } = require('./MediaUtility')
 const { OPTION, option } = require('./OptionUtility')
+const { cleanAddSensitive } = require('./CleanUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -19,12 +20,15 @@ function prepareHeaders(ctx) {
   const own = clone(option(ctx, OPTION.headers) || {})
   const call = ctx.ctrl?.headers
   if (null != call && 'object' === typeof call) {
+    cleanAddSensitive(ctx, { headers: call })
     for (const name of Object.keys(call)) {
       const lower = name.toLowerCase()
       for (const key of Object.keys(own)) {
         if (lower === key.toLowerCase()) delete own[key]
       }
-      own[name] = call[name]
+      if (null != call[name]) {
+        own[name] = call[name]
+      }
     }
   }
 

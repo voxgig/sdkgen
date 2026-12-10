@@ -5,7 +5,8 @@ and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
 2026-12-08 by R28, which makes #579's credential refusal opt-in,
 2026-12-09 by R29 to R38, the rulings on the design note of D33, and by
 the points P1 settled as it was built, and 2026-12-10 by R39 and R40, on
-apidef's next major as it was built). The packages are built in the
+apidef's next major as it was built, and by the point P2 settled as it was
+built). The packages are built in the
 order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
@@ -781,7 +782,12 @@ target keeps literal keys.
   satisfies the requirement, with the exemptions above, and `required:
   true` on a record a scheme's slot binds is refused at generation,
   naming the switch (the D33 note's C8.6). "The records take it over",
-  above, is withdrawn.
+  above, is withdrawn. *Amended 2026-12-10 from P2.* The mark is not
+  checked at construction, in ts and js, on an option a declared scheme
+  authenticates with, and the fact pass warns of it
+  (`option-required-credential`) and generates. The refusal lands in the
+  canonical release, not in P7: by R15 no minor refuses a model the release
+  before it generated, 4.66.0 generated the mark, and S5 is a minor.
   As approved on 2026-12-04, D28 began: "The refusal that #579 builds
   (F26) generalises: the constructor refuses a client when the API
   declares security and no set can be satisfied". R28 replaced that
@@ -889,6 +895,14 @@ layout writes `path`.
   From the canonical release it refuses to generate such a target at all,
   naming it and the release in which targets adopted the table. The two
   packs adopt before that release (P8).
+  *Amended 2026-12-10 from P2.* Until the canonical release the fact pass
+  warns (`option-unread`), naming each such target, and generates it as
+  4.66.0 did, where it said it refuses: by R15 no minor refuses a model the
+  release before it generated, and 4.66.0 generated a move for every
+  target. Such a target reads the option at the generator's path, which
+  construction no longer accepts, so its callers cannot set the option,
+  and where the config holds a default there, none of its clients can be
+  built; the warning says so. The canonical release refuses, as above.
 
 ### 6.10 Test mode
 
@@ -1423,6 +1437,14 @@ returns the map. The generated `Schema` gains `OPTION`. Corpus sections
 `option.rename`, `option.was` and `option.required`, with the runner's
 translation of D36; a case that needs a moved option skips, by name, in
 an SDK that has none.
+
+*Amended 2026-12-10 as P2 was built.* `required` is checked on every
+option but one a declared scheme authenticates with, as D28 now says. A
+value that a call's `headers` gives under a sensitive name is registered
+for cleaning, as the client's own `headers` option is (D21), and a header
+given as `null` is removed from the call. Outside ts and js, the generated
+output of 65 models, 20 of them the characterisation set, is byte-identical
+to 4.66.0's.
 
 ### P3. The accessor, in ts and js
 

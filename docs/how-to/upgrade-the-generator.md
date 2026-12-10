@@ -1093,6 +1093,58 @@ change with them. A generated `build.zig` passes `-Dtest-filter` to its
 feature and codec test steps, as its other test steps already did, and the
 `ocaml` `Makefile` builds the codec suite with the shared test helpers.
 
+## Upgrade to 4.67.0
+
+4.67.0 changes how a `ts` or `js` client reads its options. Construction
+builds a table of them, and the client reads each option once, from the
+table, at the path the project's model gives it. A client of any other
+target does what it did, and only `ts` and `js` files change. Most projects
+need do nothing beyond [the safe path](#the-safe-path); a test of a `ts` or
+`js` SDK that matches the words below needs the new ones.
+
+### Read a refused option by its code
+
+A `ts` or `js` client given an option at a path the model has moved it from
+is refused with `option_moved`, naming the path the option is set at now. One
+given a retired option is refused with `option_retired`, giving the reason
+the model records. 4.66.0 refused both as keys the spec does not hold, with
+`Unexpected keys at field <root>`.
+
+### Set an option the project marks required
+
+Where the project's model marks an option `required`, a `ts` or `js` client
+made without it is refused with `option_required`, naming its path, unless
+the client is in test mode. 4.66.0 read the mark nowhere. The mark is not
+read on an option a declared security scheme authenticates with, such as
+`apikey` or `secret`: a project requires its credential with
+[`main.kit.config.auth.required`](../reference/model.md#mainkitconfig-from-apidef),
+which keeps the exemptions for test mode, an active `secrets` feature and
+`auth: null`. Generation warns of the mark there, as
+`option-required-credential`.
+
+### Read what the caller set from `options()`
+
+`options()` on a `ts` or `js` client returns what the caller set. It no
+longer carries `__derived__`, which held the values construction derives,
+and a test client made without seed data no longer shows the `test`
+feature's store under `feature.test.entity`. Read the records through the
+entity's operations.
+
+### Give one call its own headers
+
+An entity operation of a `ts` or `js` client takes `headers` in its control,
+for that call alone, as [the API reference](../reference/api.md#a-calls-headers)
+describes. A header given as `null` is removed from that call.
+
+### Move an option only for `ts` and `js`
+
+A project's model can move an option to another `path`, and a `ts` or `js`
+client reads it there. Every other target still reads the option at the
+generator's path, where construction no longer accepts it, as in 4.66.0.
+Generation now warns of such a move, as `option-unread`, naming each active
+target that does not read options through the table. Generate those targets
+without the move: the next major release refuses it.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
