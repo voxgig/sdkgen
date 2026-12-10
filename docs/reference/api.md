@@ -478,7 +478,8 @@ It is `false` for a target that does not read its options through the table.
 The entries a target's generated `Schema` module carries as `OPTION`, in id
 order: one per record the target carries, active or not, each with its
 `slot`, `path`, the earlier paths a caller is refused at (`was`), and its
-`active`, `required` and `secret` flags. An entry whose option is off also
+`active`, `required` and `secret` flags. An entry the model moves also holds
+the generator's path for it, as `home`. An entry whose option is off also
 holds the value read in its place, as `default`, and `retired`, the record's
 `reason`, where the generator has the option on. A feature's option names
 the feature and the key its source reads. The

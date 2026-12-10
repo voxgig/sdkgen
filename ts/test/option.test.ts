@@ -600,4 +600,16 @@ describe('option records: the table a target reads them through', () => {
       warned(`main: kit: option: base: path: 'base'\n`),
     ], [[], [], []])
   })
+
+  test('an entry the model moves holds the generator\'s path as its home, and no other does', () => {
+    const table = optionTable(model(`main: kit: option: {
+  apikey: path: 'credential.key'
+  'feature.retry.count': path: 'feature.retry.attempts'
+  base: path: 'base'
+  'path.suffix': { active: false, reason: 'not in this SDK' }
+}`), 'ts')
+    deepStrictEqual(['apikey', 'feature.retry.count', 'base', 'path.suffix', 'headers']
+      .map((id) => entry(table, id).home), ['apikey', 'feature.retry.retries', undefined, undefined, undefined])
+    deepStrictEqual(optionTable(model(''), 'ts').filter((e: any) => 'home' in e), [])
+  })
 })

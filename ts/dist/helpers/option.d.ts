@@ -24,6 +24,7 @@ type OptionEntry = {
     id: string;
     slot: number;
     path: string;
+    home?: string;
     was: string[];
     active: boolean;
     required: boolean;

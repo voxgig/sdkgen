@@ -600,8 +600,12 @@ function tableEntries(records, features, target, off = new Map(), bound = new Se
     const live = held.filter((rec) => rec.active).map((rec) => rec.path);
     const free = (path) => !live.some((at) => at === path || at.startsWith(path + '.') || path.startsWith(at + '.'));
     return held.map((rec, slot) => {
+        const home = !rec.active ? undefined : null != rec.feature ?
+            'feature.' + rec.feature + '.' + rec.key :
+            shipped.get(rec.name)?.active ? shipped.get(rec.name)?.path : undefined;
         const entry = {
             id: rec.name, slot, path: rec.path,
+            ...(null == home || home === rec.path ? {} : { home }),
             was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
             // A credential a scheme takes is the auth switch's to demand, not its record's.
             active: rec.active, required: rec.active && rec.required && !bound.has(rec.path),

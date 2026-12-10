@@ -23,11 +23,13 @@ const { Spec } = require('./Spec')
 
 /**
  * An option as the generated table holds it (Schema's OPTION): its slot, the
- * path a caller sets it at, the earlier paths a caller is refused at, its
- * flags, and for an option that is off, its default and whether it is retired.
+ * path a caller sets it at, the generator's path where the model moved it, the
+ * earlier paths a caller is refused at, its flags, and for an option that is
+ * off, its default and whether it is retired.
  * @typedef {object} OptionEntry
  * @property {number} slot
  * @property {string} path
+ * @property {string} [home]
  * @property {string[]} was
  * @property {boolean} active
  * @property {boolean} required

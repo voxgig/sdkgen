@@ -31,13 +31,15 @@ type OptionRecord = {
   keys?: string[]
 }
 
-// A record as a target's generated table holds it. `was` lists only the
+// A record as a target's generated table holds it. `home` is the generator's
+// path where the model sets the option elsewhere. `was` lists only the
 // earlier paths a caller is refused at, and `retired` is set where the
 // record's own path is refused.
 type OptionEntry = {
   id: string
   slot: number
   path: string
+  home?: string
   was: string[]
   active: boolean
   required: boolean
@@ -761,8 +763,12 @@ function tableEntries(
     at === path || at.startsWith(path + '.') || path.startsWith(at + '.'))
 
   return held.map((rec, slot) => {
+    const home = !rec.active ? undefined : null != rec.feature ?
+      'feature.' + rec.feature + '.' + rec.key :
+      shipped.get(rec.name)?.active ? shipped.get(rec.name)?.path : undefined
     const entry: OptionEntry = {
       id: rec.name, slot, path: rec.path,
+      ...(null == home || home === rec.path ? {} : { home }),
       was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
       // A credential a scheme takes is the auth switch's to demand, not its record's.
       active: rec.active, required: rec.active && rec.required && !bound.has(rec.path),
