@@ -5530,8 +5530,15 @@ type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'pr
   unbuildable?: RegExp,
 }
 
+// SECRETS_MODEL's plugin group compiles c's and cpp's vendored plugin layer,
+// whose HTTPS client and child-process launcher need POSIX headers and
+// OpenSSL's: mingw has neither.
+const SECRETS_PLUGIN_UNBUILDABLE =
+  /(netdb|poll|arpa\/inet|netinet\/\w+|sys\/(socket|wait)|openssl\/\w+)\.h(: No such file|' file not found)/
+
 const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
-  ...SECRETS_SKIP_LANES,
+  ...SECRETS_SKIP_LANES.map((lane) => 'c' === lane.target || 'cpp' === lane.target
+    ? { ...lane, unbuildable: SECRETS_PLUGIN_UNBUILDABLE } : lane),
   {
     target: 'ts',
     suite: 'test/feature/secrets/Secrets.test.ts',
@@ -5672,9 +5679,10 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         if (null != lane.prepare) {
           const built = lane.prepare(sdkroot)
           if (built.timedOut) return t.skip(lane.target + ': ' + built.out)
-          if (!built.ok && null != lane.unbuildable && lane.unbuildable.test(built.out)) {
-            return t.skip(lane.target + ': not buildable here:\n' + tail(built.out, 10))
-          }
+          const unbuildable = lane.unbuildable
+          const gap = built.ok || null == unbuildable ? undefined
+            : built.out.split('\n').find((line) => unbuildable.test(line))
+          if (null != gap) return t.skip(lane.target + ': not buildable here: ' + gap.trim())
           ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
         }
 
