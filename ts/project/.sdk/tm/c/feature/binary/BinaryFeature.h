@@ -17,15 +17,22 @@ typedef struct BinarySink {
   void (*abort)(void* state);
   // The fs plugin's partial, which the resume plugin continues or keeps;
   // NULL in every other sink. keep closes it and leaves the file; part is
-  // its base name; read hands each chunk of what it holds to `each`; sha256
-  // is the running digest of what it holds, as base64, malloc'd.
+  // its base name; size is the bytes it holds; read hands each chunk of what
+  // it holds to `each`; sha256 is the running digest of what it holds, as
+  // base64, malloc'd.
   void (*keep)(void* state);
   const char* (*part)(void* state);
+  int64_t (*size)(void* state);
   PNError* (*truncate)(void* state);
   PNError* (*read)(void* state, void (*each)(void* user, const uint8_t* chunk, size_t len),
                    void* user);
   char* (*sha256)(void* state);
 } BinarySink;
+
+// The calls the fs plugin's sink writes and cuts its partial through: the
+// platform's own where NULL, replaced only by this SDK's suite.
+extern int64_t (*binary_file_write)(int fd, const uint8_t* buf, size_t len, int64_t at);
+extern int (*binary_file_truncate)(int fd, int64_t len);
 
 // What a body must add up to: its declared length (-1: undeclared), else a
 // cap named by the option that sets it; the digest to verify ("" for none,
