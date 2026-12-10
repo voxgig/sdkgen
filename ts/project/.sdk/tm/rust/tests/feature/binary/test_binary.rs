@@ -3131,7 +3131,7 @@ impl Drop for Faulted {
 // it is given, and every one after fails.
 fn filling() -> Rc<FileWrite> {
     let calls = Rc::new(std::cell::Cell::new(0usize));
-    Rc::new(move |file: &mut std::fs::File, buf: &[u8]| {
+    Rc::new(move |file: &mut dyn Write, buf: &[u8]| {
         calls.set(calls.get() + 1);
         match calls.get() {
             1 => file.write(buf),
@@ -3145,7 +3145,7 @@ fn filling() -> Rc<FileWrite> {
 fn stuck() -> (Rc<FileTruncate>, Rc<std::cell::Cell<usize>>) {
     let calls = Rc::new(std::cell::Cell::new(0usize));
     let seen = calls.clone();
-    let call = move |_: &std::fs::File, _: u64| -> std::io::Result<()> {
+    let call = move |_: &dyn Fn(u64) -> std::io::Result<()>, _: u64| -> std::io::Result<()> {
         seen.set(seen.get() + 1);
         Err(std::io::Error::other("i/o error"))
     };

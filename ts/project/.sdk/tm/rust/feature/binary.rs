@@ -102,19 +102,21 @@ pub trait ChunkSink {
 }
 
 #[doc(hidden)]
-pub type FileWrite = dyn Fn(&mut std::fs::File, &[u8]) -> std::io::Result<usize>;
+pub type FileWrite = dyn Fn(&mut dyn std::io::Write, &[u8]) -> std::io::Result<usize>;
 #[doc(hidden)]
-pub type FileTruncate = dyn Fn(&std::fs::File, u64) -> std::io::Result<()>;
+pub type FileTruncate = dyn Fn(&dyn Fn(u64) -> std::io::Result<()>, u64) -> std::io::Result<()>;
 
 thread_local! {
     // The calls the fs plugin's sink writes and cuts its partial through:
-    // the platform's own, replaced only by this SDK's suite.
+    // the platform's own, replaced only by this SDK's suite. They take the
+    // plugin's file as a writer and its truncation, so only the plugin names
+    // the file system.
     #[doc(hidden)]
     pub static FILE_WRITE: RefCell<Rc<FileWrite>> =
-        RefCell::new(Rc::new(|file: &mut std::fs::File, buf: &[u8]| std::io::Write::write(file, buf)));
+        RefCell::new(Rc::new(|file: &mut dyn std::io::Write, buf: &[u8]| std::io::Write::write(file, buf)));
     #[doc(hidden)]
     pub static FILE_TRUNCATE: RefCell<Rc<FileTruncate>> =
-        RefCell::new(Rc::new(|file: &std::fs::File, len: u64| file.set_len(len)));
+        RefCell::new(Rc::new(|cut: &dyn Fn(u64) -> std::io::Result<()>, len: u64| cut(len)));
 }
 
 // The loop that resumes a broken save(), and the check of a caller's token.
