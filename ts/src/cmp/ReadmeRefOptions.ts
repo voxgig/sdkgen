@@ -61,23 +61,6 @@ function optionDocs(model: any, omit: string[] = []): OptionDoc[] {
 }
 
 
-type ClientOption = {
-  name: string
-  id: string
-  // Struct's word for the option's type, escaped for a table cell.
-  type: string
-  desc: string
-}
-
-
-// The rows of a client options table without its defaults: those optionDocs
-// gives, in its order and under the same names.
-function clientOptions(model: any, omit: string[] = []): ClientOption[] {
-  return optionDocs(model, omit).map((o: OptionDoc) =>
-    ({ name: o.name, id: o.id, type: o.typeCell, desc: o.desc }))
-}
-
-
 const ReadmeRefOptions = cmp(function ReadmeRefOptions(props: any) {
   const { ctx$, omit } = props
   const options = optionDocs(ctx$.model, omit)
@@ -119,8 +102,7 @@ code a caller supplies, and by name within each.${block}${credential}
 
 export {
   ReadmeRefOptions,
-  clientOptions,
   optionDocs,
 }
 
-export type { ClientOption, OptionDoc }
+export type { OptionDoc }

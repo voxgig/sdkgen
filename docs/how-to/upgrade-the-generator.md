@@ -1282,9 +1282,10 @@ by the three-way merge `package update` makes.
 4.67.0 changes how a `ts` or `js` client reads its options. Construction
 builds a table of them, and the client reads each option once, from the
 table, at the path the project's model gives it. A client of any other
-target does what it did, and only `ts` and `js` files change. Most projects
-need do nothing beyond [the safe path](#the-safe-path); a test of a `ts` or
-`js` SDK that matches the words below needs the new ones.
+target does what it did, and of its files only the README and REFERENCE
+change. Most projects need do nothing beyond [the safe path](#the-safe-path);
+a test of a `ts` or `js` SDK that matches the words below needs the new
+ones.
 
 ### Read a refused option by its code
 
@@ -1319,6 +1320,22 @@ entity's operations.
 An entity operation of a `ts` or `js` client takes `headers` in its control,
 for that call alone, as [the API reference](../reference/api.md#a-calls-headers)
 describes. A header given as `null` is removed from that call.
+
+### Print an options table from `optionDocs`
+
+The options table of each target's README lists the options the project's
+option records hold, as the `## Client options` section of its REFERENCE
+does. Each row names the path a caller sets the option at and gives its
+type in the words of the option schema, and the rows run by group, then by
+name. 4.66.0 listed a fixed set of options there and in the constructor's
+entry of the REFERENCE, with their types in the target's own words, and
+that entry now points to the `## Client options` section. A component that prints such a table reads
+its rows from
+[`optionDocs`](../reference/api.md#optiondocsmodel-omit--optiondoc).
+[`clientOptions`](../reference/api.md#clientoptionsmodel--clientoption)
+still gives the rows 4.66.0 printed, so a component written against them,
+such as a copy the project has not refreshed, keeps working; the next major
+release drops them.
 
 ### Move an option only for `ts` and `js`
 

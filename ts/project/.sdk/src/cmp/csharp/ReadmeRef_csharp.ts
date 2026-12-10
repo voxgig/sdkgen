@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -71,7 +71,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === clientOptions(model).length ? '' :
+    const listed = 0 === optionDocs(model).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`csharp

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -33,8 +33,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     '\n`e_remove` resolves to the entity marked deleted (`e_deleted`); it keeps the\ndata it held.' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = clientOptions(model, ['extend', 'utility'])
-    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model, ['extend', 'utility'])
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### Sdk_client
 

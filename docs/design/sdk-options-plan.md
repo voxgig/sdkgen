@@ -871,6 +871,14 @@ layout writes `path`.
 - **D34.** The client options table of each target's REFERENCE derives
   from the records: path, type, default and description, by group. That is
   PayConex #568, and the `DOCUMENTED` table goes.
+  *Amended 2026-12-10 from P5.* The bundled targets' tables read
+  `optionDocs` from 4.67.0, and the exported `clientOptions` keeps the rows
+  4.66.0 gave, `{ name, kind, desc }` from `DOCUMENTED`, until the
+  canonical release. The language pack's three targets print `kind`, and
+  so does every project's copy of a bundled component until its next
+  `target add`, so rows without it would print `undefined` in a minor,
+  which R15 does not allow. The packs move to `optionDocs` before the
+  canonical release (P8), and `DOCUMENTED` goes with it.
 - **D35.** A component that prints an option's key reads its path through
   one helper. That covers the quick-start examples, the redaction sweep's
   canaries and every error message naming an option.
@@ -1473,6 +1481,8 @@ group (D34), for which the table #579 adds is the starting point (F24),
 the path helper (D35), and the two variations with their pins (D38). A
 target's own components move to the helper in that target's change, P3 or
 P4. `DOCUMENTED` goes with the table by group, since P1 left it in place.
+*Amended 2026-12-10.* The bundled targets' tables stop reading it, and the
+exported `clientOptions` keeps it until P6 (D34).
 
 ### P6. The canonical release
 
@@ -1494,7 +1504,8 @@ alone, so it is one window.
   feature on (D40).
 - **Everything that writes a key.** Templates, components, each target's
   tests, the generated README and REFERENCE, and this repository's
-  reference pages.
+  reference pages. The exported `clientOptions` gives the rows of
+  `optionDocs`, and `DOCUMENTED` goes (D34).
 - **A migration page.** Every old key and its new one, generated from the
   `was` lists, so it cannot disagree with what the constructors refuse.
 - **Outside.** The corpus in canonical ids, the scaffold, the reference
@@ -1585,7 +1596,9 @@ the binding are P6's since R35 (the D33 note's C7.4).
   ids at P6, and the scaffold's model.
 - **The language pack and the infrastructure pack.** Their targets'
   make-options and reads, with `provides: { option: true }`, before P6
-  (D39), and their `engines.sdkgen` ranges move to 5 at P6 (R15).
+  (D39), and their `engines.sdkgen` ranges move to 5 at P6 (R15). The
+  language pack's options tables move from `clientOptions` to
+  `optionDocs` before P6 (D34).
 - **station.** It constructs clients and names a secret per credential,
   so it reads the generated table.
 - **The two reference SDKs.** Regenerated at P6, and the customisation

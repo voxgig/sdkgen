@@ -10,7 +10,7 @@ import {
 import { fact } from '../helpers/facts'
 import { entityClassName, entityCollection, introOps } from '../helpers/opShape'
 import { optionalComponent } from '../helpers/optional'
-import { clientOptions } from './ReadmeRefOptions'
+import { optionDocs } from './ReadmeRefOptions'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -55,8 +55,8 @@ const GENERIC_OP_ROWS: Record<string, string> = {
 
 const ReadmeModelGeneric = cmp(function ReadmeModelGeneric(props: any) {
   const { target, model, entityList } = props
-  const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model)
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const ctorSection = '' === optionRows ? '' : `#### Constructor
 
 | Option | Type | Description |

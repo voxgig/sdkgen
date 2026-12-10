@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, listMatchArg, matchExampleItems, litPair, litFor, entityClassName, entityCollection, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityIdField, listMatchArg, matchExampleItems, litPair, litFor, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -49,8 +49,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const loadArg = 0 < loadItems.length ? `{ ${loadItems.map((it: any) =>
     litPair('lua', it.name, it.name === idF ? '"example_id"' : litFor('lua', it.type))).join(', ')} }` : ''
 
-  const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model)
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
 

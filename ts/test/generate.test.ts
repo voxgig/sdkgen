@@ -8409,7 +8409,7 @@ main: kit: flow: BasicNoteFlow: {
     const model = makeModel(targets, undefined, BASIC_TEMPLATED)
     const documented = Object.keys(fact(model.main[KIT], 'optdoc'))
     for (const target of targets) {
-      const want = clientOptions(model, closed.includes(target) ? ['extend', 'utility'] : [])
+      const want = optionDocs(model, closed.includes(target) ? ['extend', 'utility'] : [])
       deepStrictEqual(want.map((o: any) => o.name).filter((name: string) => !documented.includes(name)), [])
       deepStrictEqual(closed.includes(target), !want.some((o: any) => 'extend' === o.name), target)
 
@@ -8418,7 +8418,7 @@ main: kit: flow: BasicNoteFlow: {
       const head = /^\| Option \| (Value type|Type) \| Description \|$/m.exec(text)
       ok(null != head, file + ': no options table')
       const rows = text.slice(head.index).split('\n\n')[0].split('\n').slice(2)
-      deepStrictEqual(rows, want.map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |'),
+      deepStrictEqual(rows, want.map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |'),
         file)
 
       const ref = String(out[target + '/REFERENCE.md'])
@@ -8427,6 +8427,17 @@ main: kit: flow: BasicNoteFlow: {
         l.startsWith('| `apikey` |') || /^\| `\$?options(\.|\[|->)/.test(l)).length, 1,
       target + '/REFERENCE.md: an option listed outside its table')
     }
+  })
+
+  // A component written against 4.66.0, such as the language pack's or a
+  // project's unrefreshed copy, prints `kind`.
+  test('clientOptions keeps the rows 4.66.0 gave', () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const rows = clientOptions(makeModel(targets, undefined, BASIC_TEMPLATED))
+    deepStrictEqual(rows.map((o: any) => o.name), ['server', 'apikey', 'secret', 'base', 'prefix',
+      'suffix', 'headers', 'params', 'feature', 'extend', 'system', 'tls'])
+    deepStrictEqual(rows.filter((o: any) => !['string', 'map', 'list'].includes(o.kind) ||
+      'name,kind,desc' !== Object.keys(o).join(',')), [])
   })
 
   // Every SDK target's REFERENCE carries the one client options table, row for

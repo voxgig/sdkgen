@@ -31,8 +31,8 @@ import { ReadmeExplanation } from './cmp/ReadmeExplanation';
 import { ReadmeRef } from './cmp/ReadmeRef';
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures';
 import { ReadmeRefServers } from './cmp/ReadmeRefServers';
-import { ReadmeRefOptions, clientOptions, optionDocs } from './cmp/ReadmeRefOptions';
-import type { ClientOption, OptionDoc } from './cmp/ReadmeRefOptions';
+import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions';
+import type { OptionDoc } from './cmp/ReadmeRefOptions';
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles';
 import { featureDocs } from './cmp/FeatureDocs';
 import type { FeatureDoc } from './cmp/FeatureDocs';
@@ -60,6 +60,7 @@ import { fileContentDigest } from './helpers/fileFlow';
 import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape';
 import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming';
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars';
+import { clientOptions } from './helpers/clientOptions';
 import { jsObject, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey';
 import type { OptionPairs } from './helpers/optionkey';
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools';
@@ -137,7 +138,7 @@ declare function SdkGen(opts: SdkGenOptions): {
 declare namespace SdkGen {
     var makeBuild: (opts: SdkGenOptions) => Promise<(model: any, build: any, ctx: any) => Promise<any>>;
 }
-export type { SdkGenOptions, ExampleLang, LiteralLang, McpTool, Consumed, DepEntry, LiveFlowNeeds, LiveIdentity, LiveExcluded, LiveGetOnly, LiveGate, LiveKeyExcluded, FlowRouteArg, FlowLoadRoute, PathSegment, LiveDiscovery, FeatureSource, DoctorReport, RegisterOptions, Manifest, ManifestRead, FeatureDoc, OptionDoc, ClientOption, OptionPairs, };
+export type { SdkGenOptions, ExampleLang, LiteralLang, McpTool, Consumed, DepEntry, LiveFlowNeeds, LiveIdentity, LiveExcluded, LiveGetOnly, LiveGate, LiveKeyExcluded, FlowRouteArg, FlowLoadRoute, PathSegment, LiveDiscovery, FeatureSource, DoctorReport, RegisterOptions, Manifest, ManifestRead, FeatureDoc, OptionDoc, OptionPairs, };
 export type { SdkModel, ModelKit, ModelTarget, ModelFeature, ModelEntity, ModelDep, ModelHook, } from './types';
 export type { FileLang, FileMethod, FileMethodDoc, } from './cmp/ReadmeFiles';
 type Component = (props: any, children?: any) => void;

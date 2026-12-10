@@ -113,7 +113,6 @@ function makeOptions(ctx: Context): Record<string, any> {
   const testmode = true === read(opts, 'test.active') ||
     true === read(opts, 'feature.test.active')
 
-  // A required option the client has no value for, outside test mode.
   const unset = testmode ? undefined : Object.values(OPTION).find((entry) =>
     entry.required && [undefined, null, ''].includes(walk(opts, entry.path)))
   if (null != unset) {

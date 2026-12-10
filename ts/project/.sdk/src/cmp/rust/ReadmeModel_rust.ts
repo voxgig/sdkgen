@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -33,8 +33,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const listResult = opUnion.has('list') ? ', and `list` a `Vec` of\nentities, one per record' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = clientOptions(model, ['extend', 'utility'])
-    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model, ['extend', 'utility'])
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')
   const refusal = 0 === required.length ? '' : `

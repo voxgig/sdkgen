@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, entityClassName, entityCollection, fact, clientOptions, entityOps, entityPath, introOps, jsKey, optionPairs } from '@voxgig/sdkgen'
+import { cmp, each, Content, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps, jsKey, optionPairs } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import {
@@ -48,7 +48,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   const returnBullets = retBullets.join('\n')
 
-  const options = clientOptions(model)
+  const options = optionDocs(model)
   const listed = new Set(options.map((o: any) => o.id))
 
   const svars = fact(model.main[KIT], 'server')
@@ -70,7 +70,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   ])
 
   const optionRows = options
-    .map((o: any) => '| `' + o.name + '` | ' + o.type + ' | ' + o.desc + ' |\n').join('')
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
 

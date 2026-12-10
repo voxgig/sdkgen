@@ -124,11 +124,10 @@ implementation in `ts/project/.sdk/src/cmp/<lang>/`:
 `FeatureHook`.
 
 `ReadmeOptions` is still exported and writes nothing. The constructor's
-options table is in the section `ReadmeModel` writes, from `clientOptions`,
-and in the `## Client options` section of `REFERENCE.md`, from `optionDocs`.
-Both read the option records. No bundled target ships a
-`ReadmeOptions_<lang>` component, and generation loads none that a package
-ships.
+options table is in the section `ReadmeModel` writes and in the
+`## Client options` section of `REFERENCE.md`, both from `optionDocs`, which
+reads the option records. No bundled target ships a `ReadmeOptions_<lang>`
+component, and generation loads none that a package ships.
 
 #### `ReadmeRefOptions`
 
@@ -242,14 +241,17 @@ whose spec omits its security schemes (GitHub's official OpenAPI does) gets
 a credential only when the project sets
 `config: auth: { active: true, prefix: 'Bearer' }`.
 
-### `clientOptions(model, omit?) → ClientOption[]`
+### `clientOptions(model) → ClientOption[]`
 
-The rows of a README's client options table, as `{ name, id, type, desc }`:
-the rows of [`optionDocs`](#optiondocsmodel-omit--optiondoc) without their
-defaults, with the type escaped for a table cell. Each language's model
-section prints them as they are, so every README lists the same options
-under the same paths, and a closed value union passes the `omit` its
-`REFERENCE.md` table does.
+The rows of a client options table as 4.66.0 gave them, as
+`{ name, kind, desc }`, where `kind` is `string`, `map` or `list`. The server
+variables come first where the server URL is a template, marked required when
+one has no default. The API key and the Basic secret follow where the
+generated `PrepareAuth` places them, then each option a caller sets that an
+active [option record](./model.md#mainkitoptionid) declares, from a fixed
+list, and `feature`. A component written against these rows keeps working.
+The bundled targets read [`optionDocs`](#optiondocsmodel-omit--optiondoc)
+instead, which lists every option the records hold, under its path.
 
 ### `optionPath(model, id) → string | null`
 
@@ -749,9 +751,9 @@ and `SDKGEN_ROOT` is the root of the installed `@voxgig/sdkgen`.
 
 ## Exported types
 
-`SdkGenOptions`, `DepEntry`, `OptionDoc`, `ClientOption`, `OptionPairs`,
-and the model interfaces `SdkModel`, `ModelKit`, `ModelTarget`,
-`ModelFeature`, `ModelEntity`, `ModelDep`, `ModelHook`. The model interfaces document the fields sdkgen
+`SdkGenOptions`, `DepEntry`, `OptionDoc`, `OptionPairs`, and the model
+interfaces `SdkModel`, `ModelKit`, `ModelTarget`, `ModelFeature`,
+`ModelEntity`, `ModelDep`, `ModelHook`. The model interfaces document the fields sdkgen
 relies on and carry permissive index signatures for the dynamic aontu
 metadata.
 See the [model schema](./model.md).

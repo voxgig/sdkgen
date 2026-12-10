@@ -1,7 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeRefOptions = void 0;
-exports.clientOptions = clientOptions;
 exports.optionDocs = optionDocs;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
@@ -43,11 +42,6 @@ function optionDocs(model, omit = []) {
     }));
     withServerVariables(model, docs);
     return docs;
-}
-// The rows of a client options table without its defaults: those optionDocs
-// gives, in its order and under the same names.
-function clientOptions(model, omit = []) {
-    return optionDocs(model, omit).map((o) => ({ name: o.name, id: o.id, type: o.typeCell, desc: o.desc }));
 }
 const ReadmeRefOptions = (0, component_1.cmp)(function ReadmeRefOptions(props) {
     const { ctx$, omit } = props;
