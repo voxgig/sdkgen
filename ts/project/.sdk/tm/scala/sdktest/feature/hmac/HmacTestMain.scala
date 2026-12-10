@@ -209,7 +209,11 @@ object HmacTestMain {
 
   // A local server recording each request, and a live client of it signing in
   // the vendor's format.
-  private def serving[T](answer: HttpExchange => Unit)(body: (ProjectNameSDK, ArrayList[Sent]) => T): T = {
+  private def serving[T](answer: HttpExchange => Unit)(body: (ProjectNameSDK, ArrayList[Sent]) => T): T =
+    listening(answer)((base, seen) => body(live(base), seen))
+
+  // A local server recording each request, answering through the handler given.
+  private def listening[T](answer: HttpExchange => Unit)(body: (String, ArrayList[Sent]) => T): T = {
     val seen = new ArrayList[Sent]()
     val http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     val base = "http://127.0.0.1:" + http.getAddress.getPort
@@ -225,18 +229,17 @@ object HmacTestMain {
       ex.close()
     })
     http.start()
-    try {
-      val sdk = new ProjectNameSDK(jmap(
-        "test" -> jmap("active" -> java.lang.Boolean.FALSE),
-        "apikey" -> APIKEY, "secret" -> SECRET,
-        "base" -> base, "prefix" -> "", "suffix" -> "",
-        "auth" -> jmap("scheme" -> SCHEME.get("name")),
-        "feature" -> hmacOn(),
-      ))
-      body(signingAs(sdk, VENDOR_FORMAT), seen)
-    }
+    try body(base, seen)
     finally http.stop(0)
   }
+
+  private def live(base: String): ProjectNameSDK = signingAs(new ProjectNameSDK(jmap(
+    "test" -> jmap("active" -> java.lang.Boolean.FALSE),
+    "apikey" -> APIKEY, "secret" -> SECRET,
+    "base" -> base, "prefix" -> "", "suffix" -> "",
+    "auth" -> jmap("scheme" -> SCHEME.get("name")),
+    "feature" -> hmacOn(),
+  )), VENDOR_FORMAT)
 
   private def answerOk(ex: HttpExchange): Unit = {
     val out = "{\"id\":\"i1\"}".getBytes(StandardCharsets.UTF_8)
@@ -355,6 +358,35 @@ object HmacTestMain {
       same(List("/first", "/second"), seen.toArray.toList.map { case s: Sent => new URI(s.url).getPath })
       check(verify(seen.get(0)) != verify(seen.get(1)), "one nonce per request")
       same((2, 0), counts(sdk))
+    }
+  }
+
+  def aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain(): Unit = {
+    scheme()
+    val trail = new ArrayList[String]()
+    var back = ""
+    listening { ex =>
+      trail.synchronized(trail.add("away " + ex.getRequestURI.getPath))
+      ex.getResponseHeaders.set("location", if ("/second" == ex.getRequestURI.getPath) "/third" else back)
+      ex.sendResponseHeaders(307, -1)
+    } { (there, away) =>
+      listening { ex =>
+        trail.synchronized(trail.add("home " + ex.getRequestURI.getPath))
+        if ("/first" == ex.getRequestURI.getPath) {
+          ex.getResponseHeaders.set("location", there + "/second")
+          ex.sendResponseHeaders(307, -1)
+        }
+        else answerOk(ex)
+      } { (here, home) =>
+        back = here + "/fourth"
+        val sdk = live(here)
+        okOf(sdk.direct(jmap("method" -> "GET", "path" -> "/first")))
+        same(List("home /first", "away /second", "away /third", "home /fourth"), trail.toArray.toList)
+        verify(home.get(0))
+        for (req <- List(away.get(0), away.get(1), home.get(1)))
+          check(!req.headers.containsKey("authorization"), req.url + " carries a signature")
+        same((1, 0), counts(sdk))
+      }
     }
   }
 
@@ -555,6 +587,8 @@ object HmacTestMain {
       "theSigningPrimitiveMeetsRfc4231TestCase2" -> (() => theSigningPrimitiveMeetsRfc4231TestCase2()),
       "aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath" ->
         (() => aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath()),
+      "aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain" ->
+        (() => aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain()),
       "anUntypedBodyIsSignedWithTheTypeItIsSentWith" -> (() => anUntypedBodyIsSignedWithTheTypeItIsSentWith()),
       "aHexKeySignsAsTheBytesItSpells" -> (() => aHexKeySignsAsTheBytesItSpells()),
       "aRetryIsSignedAfreshWhereverHmacIsActivated" -> (() => aRetryIsSignedAfreshWhereverHmacIsActivated()),

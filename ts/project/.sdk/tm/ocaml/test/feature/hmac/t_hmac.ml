@@ -267,6 +267,54 @@ let () =
          ja [named "retry" (retry ()); named "hmac" (on ())];
          jo [("hmac", on ()); ("retry", retry ())]]);
 
+  (* This SDK ships no transport for a listener to answer, so the supplied
+     fetch answers for both origins, home and away, and a read transfer is
+     the request whose redirects the SDK follows itself. *)
+  case "a redirect chain that has left its first origin is never signed again" no_scheme (fun () ->
+      let home = "http://127.0.0.1:8401" and away = "http://127.0.0.1:8402" in
+      let seen = ref [] in
+      let moved location =
+        jo [("status", Num 307.); ("statusText", Str "Temporary Redirect");
+            ("headers", jo [("location", Str location)]); ("body", Str "")] in
+      let fetch = Func (fun _ args _ _ ->
+          let url, fd = match args with
+            | List l -> (match !l with Str u :: fd :: _ -> (u, fd) | _ -> ("", Noval))
+            | _ -> ("", Noval) in
+          seen := !seen @ [(url, clone (getp fd "headers"))];
+          if url = home ^ "/first" then moved (away ^ "/second")
+          else if url = away ^ "/second" then moved "/third"
+          else if url = away ^ "/third" then moved (home ^ "/fourth")
+          else jo [("status", Num 200.); ("statusText", Str "OK");
+                   ("headers", jo [("content-type", Str "application/json")]);
+                   ("body", Str "{\"id\":\"i1\"}");
+                   ("json", json_thunk (jo [("id", Str "i1")]))]) in
+      let c = Sdk_client.make (jo [
+          ("test", jo [("active", Bool false)]);
+          ("apikey", Str apikey);
+          ("secret", Str secret);
+          ("base", Str home);
+          ("prefix", Str "");
+          ("suffix", Str "");
+          ("allow", jo [("op", Str "direct,graphql")]);
+          ("auth", jo [("scheme", getp scheme "name")]);
+          ("system", jo [("fetch", fetch)]);
+          ("feature", jo [("hmac", jo [("active", Bool true)])])]) in
+      signing_as c (Sdk_json.json_read vendor_format);
+      let res = Sdk_client.direct c (jo [("method", Str "GET"); ("path", Str "/first");
+                                         ("ctrl", jo [("transfer", jo [("direction", Str "read")])])]) in
+      check ("chain: the request completes " ^ res_err res) (res_ok res);
+      let asked = [home ^ "/first"; away ^ "/second"; away ^ "/third"; home ^ "/fourth"] in
+      check_int "chain: four requests" (List.length !seen) (List.length asked);
+      List.iteri (fun i (url, headers) ->
+          check_str "chain: each request in order" url (List.nth asked i);
+          let sent = Sdk_media.header_ci headers "authorization" in
+          if i = 0 then
+            check "chain: the first request verifies"
+              (match sent with Str s -> verify "GET" "/first" s secret | _ -> false)
+          else check ("chain: " ^ url ^ " carries no signature") (sent = Noval)) !seen;
+      check_int "chain: signed once" (record c "signed") 1;
+      check_int "chain: refused none" (record c "refused") 0);
+
   case "a cached response is never signed" (either no_scheme (without "cache")) (fun () ->
       let c, w = client { (over ()) with
                           feature = jo [("cache", jo [("active", Bool true); ("ttl", Num 10000.)]);

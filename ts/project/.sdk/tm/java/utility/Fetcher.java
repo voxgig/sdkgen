@@ -271,6 +271,7 @@ public final class Fetcher {
     boolean manual = "manual".equals(fetchdef.get("redirect"));
     String url = fullurl;
     Map<String, Object> def = fetchdef;
+    boolean left = false;
 
     for (int hops = 0; ; hops++) {
       boolean governed = Transfer.governed(ctx, def);
@@ -398,11 +399,12 @@ public final class Fetcher {
 
       release(res);
 
-      // A signature covers one request, so a same-origin hop is signed afresh;
-      // a cross-origin hop has already lost the signature with the credentials.
+      // A signature covers one request, so a hop is signed afresh while the
+      // chain is on its first origin; once it has left, no hop is signed.
       // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+      left = left || cross;
       SdkClient.Signer signer = ctx == null || ctx.client == null ? null : ctx.client.signer;
-      if (!cross && signer != null
+      if (!left && signer != null
           && getOnlyRefusal(next.toString(), (String) nextdef.get("method")) == null) {
         nextdef = signer.sign(ctx, next.toString(), nextdef);
       }

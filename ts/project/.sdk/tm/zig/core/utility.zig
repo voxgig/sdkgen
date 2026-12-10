@@ -3424,6 +3424,7 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
     var def = h.clone(fetchdef);
     h.setp(def, "redirect", h.vstr("manual"));
     var hops: usize = 0;
+    var left = false;
     while (true) {
         const out = try sendOnce(ctx, fetch, url, def);
         const status: i64 = if (h.getp(out, "status") == .null) 0 else h.to_int(h.getp(out, "status"));
@@ -3469,11 +3470,12 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
                 if (getonly_refusal(f.next, nextdef)) |msg| return ctx.fail("fetch_getonly_block", msg);
                 url = f.next;
                 def = nextdef;
-                // A signature covers one request, so a same-origin hop is
-                // signed afresh; a cross-origin hop has lost it with the
-                // credentials.
+                // A signature covers one request, so a hop is signed afresh
+                // while the chain is on its first origin; once it has left,
+                // no hop is signed.
+                left = left or f.cross;
                 const signer: ?types.Fetcher = if (ctx.client) |client| client.hopSigner else null;
-                if (!f.cross and signer != null) def = try signer.?.invoke(ctx, url, def);
+                if (!left and signer != null) def = try signer.?.invoke(ctx, url, def);
                 hops += 1;
             },
         }

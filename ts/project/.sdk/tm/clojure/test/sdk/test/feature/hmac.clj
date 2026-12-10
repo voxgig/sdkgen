@@ -124,20 +124,19 @@
 
 (defn- sig [req] (get (:headers req) SIGNHEADER))
 
-(defn- ok! [res]
+(defn- ok! [res & [how]]
   (let [err (vs/getprop res "err")]
-    (t/is-true (true? (vs/getprop res "ok")) (str "the call failed: " (when err (core/err-msg err))))))
+    (t/is-true (true? (vs/getprop res "ok"))
+               (str (when how (str how ": ")) "the call failed: " (when err (core/err-msg err))))))
 
 ;; The client signing with the format given in place of its API's.
 (defn- signing-as [sdk fmt]
   (swap! (hmac-of sdk) assoc :format fmt)
   sdk)
 
-;; A local server recording each request, and a live client of it signing in
-;; the vendor's format; `body` is called with both.
-(defn- serving [answer body]
-  (let [seen (atom [])
-        http (com.sun.net.httpserver.HttpServer/create (java.net.InetSocketAddress. "127.0.0.1" 0) 0)
+;; A started local server recording each request in `seen`, and its base URL.
+(defn- listening [seen answer]
+  (let [http (com.sun.net.httpserver.HttpServer/create (java.net.InetSocketAddress. "127.0.0.1" 0) 0)
         base (str "http://127.0.0.1:" (.getPort (.getAddress http)))]
     (.createContext http "/"
                     (reify com.sun.net.httpserver.HttpHandler
@@ -151,15 +150,30 @@
                         (answer ex)
                         (.close ex))))
     (.start http)
+    [http base]))
+
+;; A live client of base, signing in the vendor's format.
+(defn- live-client [base]
+  (signing-as (client/make-sdk
+               (vs/jm "test" (vs/jm "active" false)
+                      "apikey" APIKEY "secret" SECRET
+                      "base" base "prefix" "" "suffix" ""
+                      "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
+                      "feature" (hmac-on)))
+              VENDOR-FORMAT))
+
+;; A local server recording each request, and a live client of it signing in
+;; the vendor's format; `body` is called with both.
+(defn- serving [answer body]
+  (let [seen (atom [])
+        [^com.sun.net.httpserver.HttpServer http base] (listening seen answer)]
     (try
-      (let [sdk (client/make-sdk
-                 (vs/jm "test" (vs/jm "active" false)
-                        "apikey" APIKEY "secret" SECRET
-                        "base" base "prefix" "" "suffix" ""
-                        "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
-                        "feature" (hmac-on)))]
-        (body (signing-as sdk VENDOR-FORMAT) seen))
+      (body (live-client base) seen)
       (finally (.stop http 0)))))
+
+(defn- redirect [^com.sun.net.httpserver.HttpExchange ex location]
+  (.set (.getResponseHeaders ex) "location" location)
+  (.sendResponseHeaders ex 307 -1))
 
 (defn- answer-ok [^com.sun.net.httpserver.HttpExchange ex]
   (let [out (.getBytes "{\"id\":\"i1\"}" "UTF-8")]
@@ -232,6 +246,32 @@
                           "each path requested")
                  (t/is-true (not= (verify (first @seen)) (verify (second @seen))) "one nonce per request")
                  (t/is-eq (counts sdk) [2 0] "signed twice"))))]
+
+   ;; A plain request and a transfer take the loop's two hop rules.
+   ["a redirect chain that has left its first origin is never signed again"
+    (fn []
+      (scheme!)
+      (doseq [[how ctrl] [["sent plainly" (vs/jm)]
+                          ["as a read transfer" (vs/jm "transfer" (vs/jm "direction" "read"))]]]
+        (let [seen (atom [])
+              away (promise)
+              path (fn [^com.sun.net.httpserver.HttpExchange ex] (.getPath (.getRequestURI ex)))
+              [^com.sun.net.httpserver.HttpServer home-http home]
+              (listening seen (fn [ex] (if (= "/first" (path ex)) (redirect ex (str @away "/second")) (answer-ok ex))))
+              [^com.sun.net.httpserver.HttpServer away-http away-base]
+              (listening seen (fn [ex] (redirect ex (if (= "/second" (path ex)) "/third" (str home "/fourth")))))]
+          (deliver away away-base)
+          (try
+            (let [sdk (live-client home)]
+              (ok! (client/direct sdk (vs/jm "method" "GET" "path" "/first" "ctrl" ctrl)) how)
+              (t/is-eq (mapv :url @seen)
+                       [(str home "/first") (str away-base "/second") (str away-base "/third") (str home "/fourth")]
+                       (str how ": each request, in order"))
+              (verify (first @seen))
+              (doseq [req (rest @seen)]
+                (t/is-false (contains? (:headers req) "authorization") (str how ": " (:url req) " was signed")))
+              (t/is-eq (counts sdk) [1 0] (str how ": signed once")))
+            (finally (.stop home-http 0) (.stop away-http 0))))))]
 
    ;; java.net.http adds no Content-Type of its own, so an untyped body is
    ;; signed and sent untyped.

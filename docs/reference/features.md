@@ -2526,12 +2526,12 @@ credential header is. One refusal comes at construction instead:
 scheme uses, which `rust`, `c`, `cpp`, `swift`, `ocaml`, and `lua` can
 meet, since they sign with SHA-256 alone.
 
-**Redirects.** Where the SDK follows a redirect itself, a hop on the same
-origin is signed again, with a new nonce and timestamp, over its own
-method, path, and body. A hop to another origin goes unsigned, since it
-goes without every credential; `go` signs a hop only while the chain stays
-on its first origin, which is its rule for every credential. Where the hop
-never reaches the SDK, nothing signs it again: it is sent with the
+**Redirects.** Where the SDK follows a redirect itself, it signs each hop
+again, with a new nonce and timestamp, over the hop's own method, path, and
+body, but only while every request of the chain is on the first request's
+origin. A hop to another origin goes unsigned and without credentials, and
+so does every later hop, even one that comes back to the first origin. Where
+the hop never reaches the SDK, nothing signs it again: it is sent with the
 signature of the request that drew it, and an API that verifies it refuses
 the hop. That is so in a browser, which follows a redirect without showing
 it to the SDK, and in `cpp`, `ocaml`, and `zig`, whose requests go through

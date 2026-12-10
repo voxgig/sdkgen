@@ -41,6 +41,7 @@ Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
   Value def = vmap();
   for (const auto& kv : *fetchdef.as_map()) map_put(def, kv.first, kv.second);
   map_put(def, "redirect", Value("manual"));
+  bool left = false;
   for (int hops = 0;; hops++) {
     Value res = send(url, def);
     if (!res.is_map()) return res;
@@ -78,9 +79,10 @@ Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
       if (reopen.is_injector()) map_put(next, "reopen", reopen);
     }
     if (SdkErrorPtr refused = getOnlyRefusal(ctx, h.next, next)) throw refused;
-    // A signature covers one request, so a same-origin hop is signed afresh;
-    // a cross-origin hop has already lost the signature with the credentials.
-    if (!h.cross && ctx->client && ctx->client->signer) next = ctx->client->signer(ctx, h.next, next);
+    // A signature covers one request, so a hop is signed afresh while the
+    // chain is on its first origin; once it has left, no hop is signed.
+    left = left || h.cross;
+    if (!left && ctx->client && ctx->client->signer) next = ctx->client->signer(ctx, h.next, next);
     url = h.next;
     def = next;
   }

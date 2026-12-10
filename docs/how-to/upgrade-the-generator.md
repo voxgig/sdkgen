@@ -1057,6 +1057,42 @@ handling" section do not change. The files of each SDK target, where
 A project that changed its copy of one of these templates takes the change
 by the three-way merge `package update` makes.
 
+## Upgrade to 4.66.0
+
+4.66.0 changes nothing a generated client does. It changes where the
+generator keeps the client's options, the generated test suites of an SDK
+whose API signs its requests, and one build file in the `zig` and `ocaml`
+targets. [The safe path](#the-safe-path) is the whole upgrade.
+
+The client options are records under `main: kit: option` in the base model,
+and each bundled feature's model names and describes its options. The
+generator assembles the options' validation spec and each Client options
+table from those records, and the records change no generated file. A
+project that declares client options of its own under `main: kit: optspec`
+or `main: kit: optdoc` still generates as before. The generator reads each
+such declaration as a record and warns, naming the record to write in its
+place, since the next major release refuses those keys. A declaration that
+breaks a rule of option records still generates as before, with a warning
+that names the rule. [`main.kit.option.<id>`](../reference/model.md#mainkitoptionid)
+lists the fields a record takes.
+
+Where the API's primary scheme signs requests, the generated suites now
+build the client of a case whose subject is not signing as a caller of such
+an SDK would:
+
+- with the `hmac` signer on, where the case needs a client on the API's own
+  scheme;
+- on the first declared scheme that does not sign, where the case sends a
+  stream body, which the signer refuses, or tests where the auth step places
+  a credential. Where the API declares no such scheme, the case skips and
+  says why.
+
+Before 4.66.0 those cases failed in such an SDK, or passed without testing
+what they name. In any other SDK the suites run as they did. Two build files
+change with them. A generated `build.zig` passes `-Dtest-filter` to its
+feature and codec test steps, as its other test steps already did, and the
+`ocaml` `Makefile` builds the codec suite with the shared test helpers.
+
 ## Upgrade to 4.66.1
 
 4.66.1 fixes seven defects that generated SDKs showed on real API

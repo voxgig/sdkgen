@@ -5532,8 +5532,15 @@ type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'pr
   unbuildable?: RegExp,
 }
 
+// SECRETS_MODEL's plugin group compiles c's and cpp's vendored plugin layer,
+// whose HTTPS client and child-process launcher need POSIX headers and
+// OpenSSL's: mingw has neither.
+const SECRETS_PLUGIN_UNBUILDABLE =
+  /(netdb|poll|arpa\/inet|netinet\/\w+|sys\/(socket|wait)|openssl\/\w+)\.h(: No such file|' file not found)/
+
 const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
-  ...SECRETS_SKIP_LANES,
+  ...SECRETS_SKIP_LANES.map((lane) => 'c' === lane.target || 'cpp' === lane.target
+    ? { ...lane, unbuildable: SECRETS_PLUGIN_UNBUILDABLE } : lane),
   {
     target: 'ts',
     suite: 'test/feature/secrets/Secrets.test.ts',
@@ -5674,9 +5681,10 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         if (null != lane.prepare) {
           const built = lane.prepare(sdkroot)
           if (built.timedOut) return t.skip(lane.target + ': ' + built.out)
-          if (!built.ok && null != lane.unbuildable && lane.unbuildable.test(built.out)) {
-            return t.skip(lane.target + ': not buildable here:\n' + tail(built.out, 10))
-          }
+          const unbuildable = lane.unbuildable
+          const gap = built.ok || null == unbuildable ? undefined
+            : built.out.split('\n').find((line) => unbuildable.test(line))
+          if (null != gap) return t.skip(lane.target + ': not buildable here: ' + gap.trim())
           ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
         }
 
@@ -6313,7 +6321,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'ts',
     needs: 'the local typescript (run `npm install`)',
-    tests: 14,
+    tests: 15,
     prepare: (sdkroot) => {
       for (const tree of ['src', 'test']) {
         const built = tsc(sdkroot, tree)
@@ -6328,14 +6336,14 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'js',
     needs: 'node',
-    tests: 14,
+    tests: 15,
     command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
     tally: tapTally,
   },
   {
     target: 'go',
     needs: 'go',
-    tests: 14,
+    tests: 15,
     command: () => {
       const go = toolchain('go')
       return null == go ? null
@@ -6349,7 +6357,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'py',
     needs: 'python3 with pytest',
-    tests: 14,
+    tests: 15,
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
@@ -6364,7 +6372,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'rb',
     needs: 'ruby with minitest',
-    tests: 14,
+    tests: 15,
     command: () => {
       const rb = toolchain('ruby')
       if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
@@ -6380,7 +6388,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'php',
     needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
-    tests: 14,
+    tests: 15,
     command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
     tally: (out) => {
       const ok = /^OK \((\d+) tests?, /m.exec(out)
@@ -6393,7 +6401,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'perl',
     needs: 'perl with Test::More',
-    tests: 14,
+    tests: 15,
     command: () => {
       const perl = toolchain('perl')
       return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
@@ -6407,7 +6415,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
-    tests: 14,
+    tests: 15,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -6479,7 +6487,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
-    tests: 14,
+    tests: 15,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -6489,7 +6497,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
-    tests: 14,
+    tests: 15,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -6508,7 +6516,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
-    tests: 14,
+    tests: 15,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -6520,7 +6528,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
-    tests: 14,
+    tests: 15,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -6535,7 +6543,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'elixir',
     runner: 'test/feature/hmac/hmac_test.exs',
     needs: 'elixir + mix',
-    tests: 14,
+    tests: 15,
     command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
     // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
     passed: (out) => {
@@ -6548,7 +6556,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'zig',
     runner: 'test/feature/hmac/hmac_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
-    tests: 13,
+    tests: 14,
     command: () => {
       const zig = toolchain('zig')
       if (null == zig) return null
@@ -6568,7 +6576,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'rust',
     runner: 'tests/feature/hmac/main.rs',
     needs: 'cargo',
-    tests: 14,
+    tests: 15,
     command: () => {
       const cargo = toolchain('cargo')
       return null == cargo ? null
@@ -6583,7 +6591,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'c',
     runner: 'tests/feature/hmac/hmac_test.c',
     needs: 'make and a C compiler',
-    tests: 14,
+    tests: 15,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
         sdkroot)
@@ -6597,7 +6605,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'cpp',
     runner: 'test/feature/hmac/hmac_test.cpp',
     needs: 'make and a C++ compiler',
-    tests: 13,
+    tests: 14,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
         sdkroot)
@@ -6611,7 +6619,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'ocaml',
     runner: 'test/feature/hmac/t_hmac.ml',
     needs: 'make and ocamlc',
-    tests: 13,
+    tests: 14,
     command: () => {
       const make = toolchain('make')
       return null == make || null == toolchain('ocamlc') ? null
@@ -6623,7 +6631,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'lua',
     runner: 'test/feature/hmac/hmac_feature_test.lua',
     needs: 'lua5.4 with busted, dkjson and luasocket',
-    tests: 14,
+    tests: 15,
     command: () => {
       const lua = toolchain('lua5.4')
       const busted = toolchain('busted')
@@ -6637,7 +6645,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
-    tests: 14,
+    tests: 15,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null

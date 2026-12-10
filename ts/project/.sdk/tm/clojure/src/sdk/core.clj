@@ -3560,14 +3560,15 @@
 ;; are taken here, around the platform's client or a supplied fetch. Each
 ;; passes the GET-only guard; past the last hop allowed, the 3xx is the
 ;; answer, unless the request moves a file. A signature covers one request,
-;; so a same-origin hop is signed afresh; a cross-origin hop has already lost
-;; the signature with the credentials.
+;; so a hop is signed afresh while the chain is on its first origin; once it
+;; has left, no hop is signed.
 (defn- follow-redirects [ctx fullurl fetchdef send governed follows]
   (let [^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})
         signer (some-> (oget ctx :client) :signer deref)]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
-           hops 0]
+           hops 0
+           left false]
       (let [[res err :as answer] (send url fdef)
             [next-url next-def :as hop]
             (cond
@@ -3581,14 +3582,15 @@
             refused (cond
                       (= :refused next-url) next-def
                       hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))
-            signed (when (and hop (nil? refused) signer
-                              (= (origin-of (URI/create next-url)) (origin-of (URI/create url))))
+            left (or left (and hop (nil? refused)
+                               (not= (origin-of (URI/create next-url)) (origin-of (URI/create url)))))
+            signed (when (and hop (nil? refused) signer (not left))
                      (signer ctx next-url next-def))]
         (cond
           (nil? hop) answer
           refused [nil refused]
           (vector? signed) signed
-          :else (recur next-url (or signed next-def) (inc hops)))))))
+          :else (recur next-url (or signed next-def) (inc hops) left))))))
 
 ;; A supplied fetch on a file transfer, under the transfer's limits: connect
 ;; until it returns (the call is all of it this side can see), then idle
