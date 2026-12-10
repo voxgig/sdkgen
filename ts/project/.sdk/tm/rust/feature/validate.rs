@@ -317,8 +317,8 @@ fn close(node: &Value) -> Value {
 
 // A binary field's value was lifted out of the data before this hook: it is
 // checked as file content and described in the payload, never typed as text.
-// Content is a source the call passed, or a string in the data; a list of
-// numbers in the data is not content here, since the data holds no bytes.
+// Content is a source the call passed, or in the data a string or bytes, a
+// list of byte values; any other list holds content item by item.
 pub fn lifted_content(ctx: &Rc<Context>, opspec: &Value, payload: &Value) -> (Value, Vec<String>) {
     use crate::utility::binary::Lifted;
     let sources = ctx.sources.borrow();
@@ -335,15 +335,14 @@ pub fn lifted_content(ctx: &Rc<Context>, opspec: &Value, payload: &Value) -> (Va
     for (name, value) in lifted {
         let (descs, what) = match value {
             Lifted::Source(src) => (vec![Some(src.to_value())], ""),
-            Lifted::Data(Value::Str(text)) => (vec![Some(text_desc(text))], ""),
-            Lifted::Data(Value::List(items)) => (
-                items.borrow().iter().filter(|v| !v.is_nullish()).map(|v| match v {
-                    Value::Str(text) => Some(text_desc(text)),
-                    _ => None,
-                }).collect(),
-                "a list holding other values",
-            ),
-            Lifted::Data(other) => (vec![None], type_word(other)),
+            Lifted::Data(v) => match (content_desc(v), v) {
+                (Some(desc), _) => (vec![Some(desc)], ""),
+                (None, Value::List(items)) => (
+                    items.borrow().iter().filter(|v| !v.is_nullish()).map(content_desc).collect(),
+                    "a list holding other values",
+                ),
+                (None, other) => (vec![None], type_word(other)),
+            },
         };
         match found.iter_mut().find(|(n, _, _)| n == name) {
             Some((_, all, _)) => all.extend(descs),
@@ -369,11 +368,9 @@ pub fn lifted_content(ctx: &Rc<Context>, opspec: &Value, payload: &Value) -> (Va
     (spec, errs)
 }
 
-fn text_desc(text: &str) -> Value {
-    crate::core::helpers::jo(vec![
-        ("binary$", Value::str("bytes")),
-        ("size", Value::Num(text.len() as f64)),
-    ])
+fn content_desc(v: &Value) -> Option<Value> {
+    crate::utility::media::body_bytes(v)
+        .map(|bytes| crate::utility::binary::BinarySource::bytes(bytes, None, None).to_value())
 }
 
 fn type_word(v: &Value) -> &'static str {

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use codec_entities::{entity, new_client, CodecEntity};
 use RUSTCRATE::core::helpers::{get_str, getp, jo, setp};
-use RUSTCRATE::{make_config, BinarySource, OpWith, Value};
+use RUSTCRATE::{bytes_value, make_config, BinarySource, OpWith, Value};
 
 #[derive(Clone, Default)]
 struct Answer {
@@ -289,7 +289,8 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
 }
 
-fn multipart_parts(arrived: &Arrived) -> Vec<Part> {
+// Each part of a multipart body, as its head and its content.
+fn multipart_chunks(arrived: &Arrived) -> Vec<(String, Vec<u8>)> {
     let ty = arrived.header("content-type");
     let boundary = ty.split("boundary=").nth(1).expect("no boundary in the content type");
     let boundary = boundary.split(';').next().unwrap().to_string();
@@ -298,7 +299,7 @@ fn multipart_parts(arrived: &Arrived) -> Vec<Part> {
     let close = format!("--{}--\r\n", boundary).into_bytes();
     assert!(body.ends_with(&close), "the body does not close");
 
-    let mut parts = Vec::new();
+    let mut chunks = Vec::new();
     let mut at = find(body, &delim, 0).expect("no first delimiter");
     loop {
         let start = at + delim.len();
@@ -308,8 +309,15 @@ fn multipart_parts(arrived: &Arrived) -> Vec<Part> {
         let next = find(body, &delim, start).expect("an unterminated part");
         let chunk = &body[start + 2..next - 2];
         let split = find(chunk, b"\r\n\r\n", 0).expect("a part without a blank line");
-        let head = String::from_utf8_lossy(&chunk[..split]).to_string();
-        let content = chunk[split + 4..].to_vec();
+        chunks.push((String::from_utf8_lossy(&chunk[..split]).to_string(), chunk[split + 4..].to_vec()));
+        at = next;
+    }
+    chunks
+}
+
+fn multipart_parts(arrived: &Arrived) -> Vec<Part> {
+    let mut parts = Vec::new();
+    for (head, content) in multipart_chunks(arrived) {
         let mut name = String::new();
         let mut filename = None;
         let mut ctype = None;
@@ -333,9 +341,29 @@ fn multipart_parts(arrived: &Arrived) -> Vec<Part> {
             Some(_) => Part::File(name, content, filename, ctype),
             None => Part::Text(name, content),
         });
-        at = next;
     }
     parts
+}
+
+// The parts a multipart body sent for one field, each as its head and its content.
+fn field_parts(arrived: &Arrived, field: &str) -> Vec<(String, Vec<u8>)> {
+    let disposition = format!("Content-Disposition: form-data; name=\"{}\"", field);
+    multipart_chunks(arrived)
+        .into_iter()
+        .filter(|(head, _)| {
+            let first = head.split("\r\n").next().unwrap_or("");
+            first == disposition || first.starts_with(&format!("{};", disposition))
+        })
+        .collect()
+}
+
+// Bytes in a file field's data, and the content of each part sent for them.
+fn given_bytes() -> Vec<(&'static str, Value, Vec<&'static str>)> {
+    vec![
+        ("bytes sends one file", bytes_value(b"hello"), vec!["hello"]),
+        ("a list of bytes sends a file each", Value::list(vec![bytes_value(b"one"), bytes_value(b"two")]), vec!["one", "two"]),
+        ("no bytes sends an empty file", bytes_value(b""), vec![""]),
+    ]
 }
 
 fn code(res: Result<impl Sized, RUSTCRATE::ProjectNameError>) -> String {
@@ -408,6 +436,42 @@ fn cases() -> Vec<Case> {
                             assert_eq!(got, expect);
                         }),
                     });
+                }
+
+                if "multipart" == rbkind && writes {
+                    for field in strs(&getp(&rb, "fields")) {
+                        let name = match get_str(&field, "name") {
+                            Some(name) if getp(&field, "binary") == Value::Bool(true) => name,
+                            _ => continue,
+                        };
+                        for (what, value, files) in given_bytes() {
+                            let (ename, opname, point, name) =
+                                (ename.clone(), opname.clone(), point.clone(), name.clone());
+                            out.push(Case {
+                                name: format!("{}: file field \"{}\" given {}", label, name, what),
+                                run: Box::new(move |base, net| {
+                                    let parts = |value: Value, sources: Vec<(String, BinarySource)>| {
+                                        let a = args(&point);
+                                        if !value.is_noval() {
+                                            setp(&a, &name, value);
+                                        }
+                                        net.answer("application/json", b"{\"id\":\"p1\"}");
+                                        (ent(base, &ename).op)(&opname, a, Value::Noval, OpWith::sources(sources))
+                                            .expect("the operation");
+                                        field_parts(&net.arrived(), &name)
+                                    };
+                                    let src = BinarySource::bytes(b"hello".to_vec(), None, None);
+                                    let head = match parts(Value::Noval, vec![(name.clone(), src)]).as_slice() {
+                                        [(head, content)] if content == b"hello" => head.clone(),
+                                        other => panic!("a byte source in the field arrived as {:?}", other),
+                                    };
+                                    let want: Vec<(String, Vec<u8>)> =
+                                        files.iter().map(|f| (head.clone(), f.as_bytes().to_vec())).collect();
+                                    assert_eq!(parts(value.clone(), Vec::new()), want);
+                                }),
+                            });
+                        }
+                    }
                 }
 
                 let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
