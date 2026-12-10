@@ -38,6 +38,13 @@ the result.
      `<Name>UpdateData`, `<Name>PatchData` (`OP_SUFFIX`). The entity data type is plain
      `<Name>`. Elixir renders the same scheme snake_cased
      (`<ename>_load_match`, …) derived from the shared `OP_SUFFIX`.
+   - **The match type** — ts also declares `<Name>Match`, the type
+     `match()` takes and returns (`entityMatchItems`). It holds every field
+     of the record and every path parameter of a point of the entity's
+     operations, each optional. A parameter that shares a field's name
+     takes either type: GitLab's project record has a number `id`, and its
+     routes take a string. A name another generated type or class already
+     holds takes the lowest free number from 2 (`tsMatchTypeName`).
    - **Partiality** — `opRequestShape(ent, op)` decides an op's request
      members and their optionality: op-declared params win (required =
      intersection across alternative points; `$action` points excluded);
@@ -130,10 +137,12 @@ per-language decision:
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in
   ts/py/csharp/swift/rust; inherent nullability on the JVM; comment-only in
   c/cpp; dart renders all fields nullable and notes requiredness in docs.
-- The ts base class types accreted match state as `Partial<D>` (and go's
-  `MatchTyped` takes the data type), but a load match can legitimately
-  carry non-entity keys (query params) — op signatures use the accurate
-  `<Name>*Match` types; the persistent match-state slot is looser.
+- go's `MatchTyped` takes the data type, so it cannot hold a parent's path
+  parameter, or an id that a route types otherwise than the record does.
+  The untyped `Match` holds both.
+- An entity's match fills path parameters alone. A query parameter reaches
+  the request only through the operation's own argument, typed by
+  `<Name>*Match`, so `<Name>Match` does not carry one.
 - The documentary-tier targets deliberately do NOT wire types into op
   signatures. Promoting one to go's additive `*Typed`-wrapper tier is a
   per-language feature (conversion helpers + wrappers), and needs

@@ -1414,6 +1414,8 @@ pub fn main() void {
       idlessArtworkModel],
     ['the file examples, with the binary feature', 'ts-readme-files',
       () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
+    ['the file examples of slots under a parent route, or matched by a parameter its field types otherwise',
+      'ts-readme-files-match', () => matchSlotModel()],
   ] as [string, string, string | undefined | (() => string), string[]?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
@@ -13791,6 +13793,12 @@ describe('the README examples run for a slug carrying the word client', () => {
           'artwork file example')
       })
 
+    test(lane.target + ': the README file examples run for slots matched under a parent route, or by an id typed otherwise',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(true), /album_id/,
+          'photo file example')
+      })
+
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
       { todo: README_PENDING[lane.target + ' basic-templated'] }, async (t) => {
         await readmeLane(t, lane, lane.target + '-basic-templated', BASIC_TEMPLATED, /APIKEY/,
@@ -14934,6 +14942,17 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
       await docLane(t, lane, 'files', binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true),
         ['test', 'log', 'binary'], (blocks) => docFileBlocks(lane, blocks))
     })
+  }
+
+  // Slots read through match(): under a parent route, with and without an id
+  // of their own, and by an id the route types otherwise than the record.
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, files matched under a parent route first',
+      async (t) => {
+        await docLane(t, lane, 'files-match', matchSlotModel(), undefined, (blocks) =>
+          ok(['box_id', 'album_id', 'project_id'].every((p) => blocks.some((b) => b.code.includes(p))),
+            lane.target + ': no compiled block matches a slot by a parent or a retyped id'))
+      })
   }
 
   // A block calling a method the SDK lacks fails the lane, and the failure
@@ -20920,6 +20939,66 @@ main: kit: entity: artwork: {
 
 main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "BasicArtworkFlow", step: [] }
 `
+}
+
+// Slots an example reaches through match(): one whose route's id is typed
+// otherwise than the record's, and three under a parent route, with and
+// without an id of their own. `seeded` keeps the two a README test seeds.
+function matchSlotModel(seeded = false): string {
+  const param = (n: string, t: string) =>
+    `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
+  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
+    const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
+    const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
+      [`{ lit: "${seg}" }`])
+    const params = route.filter(([, p]) => p)
+      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
+    const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}", s: [${segs.join(', ')}]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
+          q: { "$action": "${action}", exist: [${exist}] }
+          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow: {
+  entity: "${name}", kind: "basic", step: []
+  name: "Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow"
+}
+`
+  }
+  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
+    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
+    (seeded ? '' : entity('item_page', 'STRING',
+      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
+    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
 }
 
 // The file-flow lanes run the entity tests of `artwork` and `episode` by

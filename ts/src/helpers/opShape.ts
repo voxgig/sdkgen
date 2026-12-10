@@ -670,6 +670,38 @@ function entityIdField(ent: any): string | null {
 }
 
 
+// What an entity's match holds: each field of its record, then each path
+// parameter of a point of its operations, with every type either is given.
+function entityMatchItems(ent: any): { name: string, types: any[] }[] {
+  const out: { name: string, types: any[] }[] = []
+  const byName: Record<string, { name: string, types: any[] }> = Object.create(null)
+  const add = (name: any, type: any) => {
+    if (null == name) {
+      return
+    }
+    const item = byName[name] ?? (byName[name] = { name: String(name), types: [] })
+    if (!out.includes(item)) {
+      out.push(item)
+    }
+    if (!item.types.some((t: any) => JSON.stringify(t) === JSON.stringify(type))) {
+      item.types.push(type)
+    }
+  }
+
+  ;(ent?.fields ? each(ent.fields) : [])
+    .filter((f: any) => false !== f?.a)
+    .forEach((f: any) => add(f.n, f.t))
+
+  each(ent?.op || {}).forEach((op: any) =>
+    each(op?.points || [])
+      .filter((pt: any) => false !== pt?.a)
+      .forEach((pt: any) => (activeArgs(pt?.g).params || [])
+        .forEach((p: any) => add(p?.n, p?.t))))
+
+  return out
+}
+
+
 // A value of another type for each scalar item type, which validate rejects.
 const MISTYPED: Record<string, any> = {
   STRING: 1,
@@ -1146,7 +1178,9 @@ export {
   entityPrimaryOp,
   pickExampleEntity,
   entityClassName,
+  entityClassNames,
   entityConstructorName,
+  entityMatchItems,
   entityTypeCollisions,
   warnEntityTypeCollisions,
   ungeneratedOps,
