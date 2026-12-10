@@ -568,6 +568,8 @@ public class TestFeature extends BaseFeature {
     return out;
   }
 
+  // The record a slot point names by its path parameters. A point with none
+  // names the entity's one record: the first by key, where more are held.
   private Object slotRecord(Context ctx, Operation op, Map<String, Object> entmap) {
     Map<String, Object> args = new LinkedHashMap<>();
     Object parts = Struct.getprop(ctx.point, "parts", null);
@@ -578,10 +580,13 @@ public class TestFeature extends BaseFeature {
         args.put(m.group(1), Param.paramValue(ctx, ctx.point, m.group(1)));
       }
     }
+    Object ent;
     if (args.isEmpty()) {
-      return null;
+      List<String> keys = Struct.keysof(entmap);
+      ent = keys.isEmpty() ? null : entmap.get(keys.get(0));
+    } else {
+      ent = Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null);
     }
-    Object ent = Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), 0, null);
     if (ent != null) {
       Struct.delprop(ent, "$KEY");
     }

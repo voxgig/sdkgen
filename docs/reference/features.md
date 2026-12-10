@@ -988,7 +988,10 @@ range with `416`, ignores any other range, and drops a range whose
 and refuses a write with `412`; `If-Match` that does not match refuses
 either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
 that does not match its bytes is answered with `400`. A slot never written,
-or of a missing record, answers `404`. A text raw point is unchanged: it
+or of a missing record, answers `404`. A slot whose route has no path
+parameter belongs to the entity's one record: the record with the first key
+in sorted order where several are seeded, and none where none is, so a read
+or a write then answers `404`. A text raw point is unchanged: it
 travels as a string under `$body`. A binary raw body that is not a slot's,
 on an entity whose own `load` answers a record, is answered as the
 operation it is: a `create` makes a record, an `update` or `patch` changes

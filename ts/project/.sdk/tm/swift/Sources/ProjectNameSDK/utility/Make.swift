@@ -34,6 +34,31 @@ private func unfilledParams(_ ctx: Context, _ point: VMap) -> [String] {
   return missing
 }
 
+private func pointParams(_ point: VMap) -> [String] {
+  return (gpath(point, "args", "params").asList?.items ?? []).compactMap { gp($0, "name").asString }
+}
+
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever paramUtil would find it, any other key
+// in the call's argument or the entity's selector.
+private func pointHas(_ ctx: Context, _ reqselector: VMap, _ selector: VMap, _ point: VMap,
+  _ key: String) -> Bool {
+  if pointParams(point).contains(key) {
+    return !isNil(paramValue(ctx, point, key))
+  }
+  return !isNil(getprop(.map(reqselector), .string(key))) ||
+    !isNil(getprop(.map(selector), .string(key)))
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+private func pointNamed(_ reqselector: VMap, _ point: VMap) -> Int {
+  return pointParams(point).filter { name in
+    let akey = paramAlias(point, name)
+    return !isNil(gp(reqselector, name)) || (akey != "" && !isNil(gp(reqselector, akey)))
+  }.count
+}
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 func makePointUtil(_ ctx: Context) throws -> VMap? {
@@ -82,8 +107,10 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
     gp(reqselector, "$action") == gp(gp(op.points[0], "select"), "$action") {
     ctx.point = op.points[0]
   } else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     var point: VMap? = nil
-    var matched = false
+    var best = -1
     for candidate in op.points {
       let selectDef = gp(candidate, "select").asMap
       var found = true
@@ -91,10 +118,9 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
       if let selectDef = selectDef {
         if let existList = gp(selectDef, "exist").asList {
           for ek in existList.items {
-            let existkey = ek.asString ?? ""
-            let rv = getprop(.map(reqselector), .string(existkey))
-            let sv = getprop(.map(selector), .string(existkey))
-            if isNil(rv) && isNil(sv) { found = false; break }
+            if !pointHas(ctx, reqselector, selector, candidate, ek.asString ?? "") {
+              found = false; break
+            }
           }
         }
       }
@@ -106,11 +132,14 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
       }
 
       if found {
-        point = candidate
-        matched = true
-        break
+        let score = pointNamed(reqselector, candidate)
+        if best < score {
+          point = candidate
+          best = score
+        }
       }
     }
+    let matched = -1 < best
 
     // select.exist can list more than the params needed to pick a point (for
     // /boards/{id} it is Trello's 17 optional query-includes), so a plain
@@ -130,8 +159,7 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
         for cand in acting {
           for ek in gp(gp(cand, "select"), "exist").asList?.items ?? [] {
             let key = ek.asString ?? stringify(ek)
-            if isNil(getprop(.map(reqselector), .string(key))) &&
-              isNil(getprop(.map(selector), .string(key))) && !missing.contains(key) {
+            if !pointHas(ctx, reqselector, selector, cand, key) && !missing.contains(key) {
               missing.append(key)
             }
           }

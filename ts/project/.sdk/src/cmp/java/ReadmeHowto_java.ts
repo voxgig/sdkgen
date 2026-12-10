@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, javaLit } from './utility_java'
+
+const lit = (text: any): string => stringLiteral('java', String(text))
+
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -89,9 +92,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`java
 Map<String, Object> result = client.direct(Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", Map.of("${dx.param}", "example")));
+    "params", Map.of(${lit(dx.param)}, "example")));
 
 if (Boolean.TRUE.equals(result.get("ok"))) {
     System.out.println(result.get("status"));  // 200
@@ -110,9 +113,9 @@ else {
 \`\`\`java
 // prepare() returns the fetch definition and raises on error.
 Map<String, Object> fetchdef = client.prepare(Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", Map.of("${dx.param}", "example")));
+    "params", Map.of(${lit(dx.param)}, "example")));
 
 System.out.println(fetchdef.get("url"));
 System.out.println(fetchdef.get("method"));

@@ -372,10 +372,12 @@ ${uses('sha256.(') ? `
     # The model's digest of what a read must return, independent of FileContent.
     sha256 = fn data -> Base.encode16(:crypto.hash(:sha256, data), case: :lower) end
 ` : ''}${uses('seed.(') ? `
-    # A read of content the flow did not write reads what the mock is seeded with.
+    # A read of content the flow did not write reads what the mock is seeded
+    # with, under the record it names, or with no id the first by key.
     seed = fn pairs, slot ->
       test = Enum.find(S.getprop(sdk, "features"), &(S.getprop(&1, "name") == "test"))
-      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end)
+      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end) ||
+        List.first(S.keysof(H.or_(S.getpath(fixture(), ${ex('existing.' + entity.name)}), S.jm([])))) || ""
       key = if slot == "", do: "$body", else: slot
       S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => %{id => %{key => FileContent.content("bytes", 64, 0)}}}))
     end

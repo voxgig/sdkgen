@@ -2363,9 +2363,11 @@ let test_feature () : feature =
       let t = match getp ex "test" with Map _ as m -> m | _ -> let m = empty_map () in setp ex "test" m; m in
       setp t "slot" (describe_slot st)
     | _ -> () in
+  (* The record a slot point names by its path parameters. A point with none
+     names the entity's one record: the first by key, where more are held. *)
   let slot_record fctx op entmap =
     match path_params fctx.c_point with
-    | [] -> Noval
+    | [] -> (match keysof entmap with first :: _ -> getp entmap first | [] -> Noval)
     | names ->
       let args = jo (List.map (fun n -> (n, param_value fctx fctx.c_point n)) names) in
       let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in

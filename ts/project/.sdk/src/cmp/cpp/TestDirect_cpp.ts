@@ -16,10 +16,14 @@ import {
   pointPlaceholders,
   pointIsGraphql,
   graphqlDirectSkip,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 
 import { cppVarName } from './utility_cpp'
+
+
+const lit = (text: any): string => stringLiteral('cpp', String(text))
 
 
 function normalizePathParams(
@@ -178,12 +182,12 @@ static void ${evar}_direct_list() {
 `)
       listParams.forEach((p: any, i: number) => {
         const placeholder = 'direct0' + (i + 1)
-        Content(`  setp(params, "${p.n}", Value("${placeholder}"));
+        Content(`  setp(params, ${lit(p.n)}, Value(${lit(placeholder)}));
 `)
       })
       Content(`
   Value result = client->direct(vmap({
-    {"path", Value("${listPath}")},
+    {"path", Value(${lit(listPath)})},
     {"method", Value("GET")},
     {"params", params}
   }));
@@ -233,12 +237,12 @@ static void ${evar}_direct_load() {
 `)
       loadParams.forEach((p: any, i: number) => {
         const placeholder = 'direct0' + (i + 1)
-        Content(`  setp(params, "${p.n}", Value("${placeholder}"));
+        Content(`  setp(params, ${lit(p.n)}, Value(${lit(placeholder)}));
 `)
       })
       Content(`
   Value result = client->direct(vmap({
-    {"path", Value("${loadPath}")},
+    {"path", Value(${lit(loadPath)})},
     {"method", Value("GET")},
     {"params", params}
   }));

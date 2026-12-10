@@ -991,6 +991,35 @@ describe("PrimaryUtility", function()
 
 
   it("makePoint-basic", function()
+    runsection("makePoint", function(cin)
+      if type(cin) ~= "table" then
+        cin = {}
+      end
+      local ctx = make_ctx_from_map(cin, client, utility)
+      -- The case names its entity by a table, which the context cannot resolve an op from.
+      local entname = (type(cin.entity) == "table" and cin.entity.name) or ""
+      local opname = cin.opname or ""
+      local opcfg = (((ctx.config or {}).entity or {})[entname] or {}).op or {}
+      local input = "match"
+      if opname == "create" or opname == "update" or opname == "patch" then
+        input = "data"
+      end
+      ctx.op = Operation.new({
+        entity = entname,
+        name = opname,
+        input = input,
+        points = (opcfg[opname] or {}).points or {},
+      })
+      local point, err = utility.make_point(ctx)
+      if err ~= nil then
+        return { code = err.code }
+      end
+      return point
+    end)
+  end)
+
+
+  it("makePoint-single", function()
     local ctx = make_test_ctx(client, utility, nil)
     local point = {
       parts = { "items", "{id}" },

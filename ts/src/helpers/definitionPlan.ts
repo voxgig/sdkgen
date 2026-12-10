@@ -2,7 +2,8 @@
 
 import { KIT, nom } from '@voxgig/apidef'
 
-import { CANON_OP_ORDER, entityCollection } from './opShape'
+import { CANON_OP_ORDER, answersBytes, entityCollection, entitySlots } from './opShape'
+import type { BinarySlot } from './opShape'
 import { pointSegments } from './pointPath'
 import { pointFacts } from './resolved'
 import { isAuthSuppressed, resolveAuthIn, resolveAuthName, resolveAuthScheme } from '../utility'
@@ -36,6 +37,7 @@ type DefinitionPoint = {
   ownQuery?: string
   responseMedia?: string[]
   rawBody?: { media: string[], text: boolean }
+  slot?: string
 }
 
 
@@ -71,6 +73,8 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
 
   for (const entity of Object.values(entityCollection(model)) as any[]) {
     if (false === entity.active) continue
+
+    const slots = entitySlots(entity)
 
     for (const [op, operation] of Object.entries(entity.op || {}) as any[]) {
       if (false === operation?.active || !GENERATED_OPS.includes(op)) continue
@@ -154,6 +158,7 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
         const responseMedia = recorded ? successMedia(facts) : []
         const rawBody = recorded && BODY_OPS.includes(op) ?
           rawRequestBody(facts) : undefined
+        const slot = byteSlot(op, point, slots, rawBody)
 
         // An argument the request body declares writable goes out in both, from one value.
         const declared = ('create' === op || 'update' === op) && null == rawBody ?
@@ -176,12 +181,14 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
           cookies,
           ...(0 === responseMedia.length ? {} : { responseMedia }),
           ...(null == rawBody ? {} : { rawBody }),
+          ...(null == slot ? {} : { slot }),
           query: params.filter((p: any) => 'query' === p?.in).map((p: any) => p.name),
           queryArgs,
           ...(0 === bodyArgs.length ? {} : { bodyArgs }),
           auth: unchecked ? null : credentialSets(facts, own),
           status: success?.status ?? 200,
-          sample: null == media ? null : boundedSample(fitting(sampleOf(media), media.schema)),
+          sample: null != slot || null == media ? null :
+            boundedSample(fitting(sampleOf(media), media.schema)),
           idField: entity.id?.field || 'id',
           ...(null == ownQuery ? {} : { ownQuery }),
         })
@@ -190,6 +197,17 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
   }
 
   return plan
+}
+
+
+// A point that answers bytes is refused by its operation; its slot's handle
+// moves them instead: a read for the load, a write for the slot's writer.
+function byteSlot(op: string, point: any, slots: BinarySlot[], rawBody?: any): string | undefined {
+  if (!answersBytes(point)) return undefined
+  const action = String(point.q?.$action ?? '')
+  const slot = slots.find((s) => action === s.action)
+  const moves = 'load' === op ? 'load' === slot?.read : op === slot?.write && null != rawBody
+  return moves ? action : undefined
 }
 
 

@@ -29,7 +29,7 @@ class ProjectNameParam
     }
 
     // The name a point gives a parameter in the call, if it renames it.
-    private static function alias(mixed $point, string $key): string
+    public static function alias(mixed $point, string $key): string
     {
         if ($point) {
             $alias_map = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($point, 'alias'));

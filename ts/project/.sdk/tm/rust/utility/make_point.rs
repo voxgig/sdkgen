@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{allowed, getp, getpath, to_map};
+use crate::core::helpers::{allowed, get_str, getp, getpath, to_map};
 use crate::core::types::OutVal;
 use crate::utility::binary::{bytes_refused, lift_sources};
 use crate::utility::make_url::placeholders;
 use crate::utility::op_key::{op_action, op_keys};
-use crate::utility::param::param_value;
+use crate::utility::param::{param_alias, param_value};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -70,6 +70,39 @@ fn unfilled(ctx: &Rc<Context>, point: &Value) -> Vec<String> {
         }
     }
     missing
+}
+
+fn path_params(point: &Value) -> Vec<String> {
+    match getp(&getp(point, "args"), "params") {
+        Value::List(pl) => pl.borrow().iter().filter_map(|pd| get_str(pd, "name")).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn given(val: &Value) -> bool {
+    !val.is_noval() && !val.is_null()
+}
+
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param_util would find it, any other
+// key in the call's argument or the entity's selector.
+fn present(ctx: &Rc<Context>, reqselector: &Value, selector: &Value, point: &Value, key: &str) -> bool {
+    if path_params(point).iter().any(|name| name == key) {
+        return given(&param_value(ctx, point, key));
+    }
+    !getp(reqselector, key).is_noval() || !getp(selector, key).is_noval()
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+fn named(reqselector: &Value, point: &Value) -> usize {
+    path_params(point)
+        .iter()
+        .filter(|name| {
+            let akey = param_alias(point, name);
+            given(&getp(reqselector, name)) || (!akey.is_empty() && given(&getp(reqselector, &akey)))
+        })
+        .count()
 }
 
 // Once the point is known, a body of bytes it answers is refused and the
@@ -142,8 +175,10 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     {
         *ctx.point.borrow_mut() = lone;
     } else {
+        // Of the points the call satisfies, the one whose path it names most
+        // closely; the first of equals.
         let mut point = Value::Noval;
-        let mut matched = false;
+        let mut best: Option<usize> = None;
         for i in 0..plen {
             let cand = vs::get_elem(&points, &Value::Num(i as f64), Value::Noval);
             let select_def = to_map(&getp(&cand, "select"));
@@ -153,9 +188,7 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                 if let Value::List(el) = getp(&select_def, "exist") {
                     for ek in el.borrow().iter() {
                         if let Value::Str(existkey) = ek {
-                            let rv = getp(&reqselector, existkey);
-                            let sv = getp(&selector, existkey);
-                            if rv.is_noval() && sv.is_noval() {
+                            if !present(ctx, &reqselector, &selector, &cand, existkey) {
                                 found = false;
                                 break;
                             }
@@ -173,11 +206,14 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
             }
 
             if found {
-                point = cand;
-                matched = true;
-                break;
+                let score = named(&reqselector, &cand);
+                if best < Some(score) {
+                    point = cand;
+                    best = Some(score);
+                }
             }
         }
+        let matched = best.is_some();
 
         // select.exist can list more than the params needed to pick a point,
         // so nothing matches — fall back to the entity's own route rather
@@ -202,8 +238,7 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                                 Value::Str(s) => s.to_string(),
                                 other => vs::stringify(other, None, false),
                             };
-                            if getp(&reqselector, &key).is_noval()
-                                && getp(&selector, &key).is_noval()
+                            if !present(ctx, &reqselector, &selector, cand, &key)
                                 && !missing.contains(&key)
                             {
                                 missing.push(key);

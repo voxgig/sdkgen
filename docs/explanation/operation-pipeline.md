@@ -48,9 +48,25 @@ the idiom of each target.
 
 An operation can declare several endpoints, each with the fields it
 requires (`select.exist`) and, for a custom action, the `$action` that
-names it. A call without `$action` takes the entity's own endpoint among
-those it can fill; when none can be filled, it fails with
-`point_no_match`, naming the missing path parameters. A call that names
+names it. A required field that is one of the endpoint's path parameters
+counts as given wherever the path takes its value from: the call's
+argument, the entity's match or data, under the parameter's name or the
+endpoint's alias for it, or the client's `params` option. Any other
+required field counts as given only in the call's argument or in what the
+entity holds for that operation.
+
+Of the endpoints a call satisfies, it takes the one with the most path
+parameters that its own argument names; among equals, the endpoint
+declared first. What the entity holds and the `params` option satisfy an
+endpoint but do not draw the call to it. So a create given only an
+account in the `params` option reaches `/accounts/{accountId}/items`
+rather than a shorter route the model declares after it, and a list that
+names `seat_id` reaches `/seats/{seat_id}/users` rather than a route
+that every call satisfies.
+
+A call without `$action` that satisfies no endpoint takes the entity's
+own endpoint among those it can fill; when none can be filled, it fails
+with `point_no_match`, naming the missing path parameters. A call that names
 an `$action` takes that action's endpoint. When the action names an
 endpoint but the call lacks a field the endpoint requires, it fails with
 `point_no_match` as well, naming the missing fields. Only an action that
@@ -59,6 +75,13 @@ no endpoint declares fails with `point_action_invalid`.
 **Migration.** Before this release a call that named a declared action
 but lacked a required field failed with `point_action_invalid`; it now
 fails with `point_no_match`, and the message names the missing fields.
+
+**Migration.** Before this release the first endpoint whose required
+fields the call or the entity's selector held won, so a path parameter
+given only in the entity's match or the `params` option did not count,
+and a route every call satisfies could shadow one the call named. A call
+that reached the wrong route that way now reaches the one its path
+parameters fill.
 
 ## Choosing the response type
 

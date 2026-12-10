@@ -560,12 +560,10 @@ function TestFeature:_seed_slots(seeds)
 end
 
 
--- The record a slot point names by its path parameters.
+-- The record a slot point names by its path parameters. A point with none
+-- names the entity's one record: the first by key, where more are held.
 function TestFeature:_slot_record(ctx, op, entmap)
   local names = path_params(ctx.point)
-  if #names == 0 then
-    return nil
-  end
   local want = {}
   for _, name in ipairs(names) do
     want[name] = helpers.param_value(ctx, ctx.point, name)

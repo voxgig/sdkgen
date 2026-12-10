@@ -676,7 +676,8 @@ static const char* id_text(voxgig_value* id, char* buf, size_t cap) {
   return buf;
 }
 
-// The record a slot point names by its path parameters.
+// The record a slot point names by its path parameters. A point with none
+// names the entity's one record: the first by key, where more are held.
 static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
   voxgig_value* parts = getp(ctx->point, "parts");
   voxgig_value* args = v_map();
@@ -694,9 +695,14 @@ static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
       any = true;
     }
   }
-  if (!any) return NULL;
-  voxgig_value* found = voxgig_select(entmap, build_args(ctx, args));
-  voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
+  voxgig_value* ent = NULL;
+  if (!any) {
+    voxgig_strvec keys = voxgig_keysof(entmap);
+    ent = 0 < keys.len ? getp(entmap, keys.data[0]) : NULL;
+    voxgig_strvec_free(&keys);
+  } else {
+    ent = voxgig_getelem(voxgig_select(entmap, build_args(ctx, args)), v_int(0), NULL);
+  }
   if (!voxgig_is_map(ent)) return NULL;
   voxgig_delprop(ent, v_str("$KEY"));
   return ent;

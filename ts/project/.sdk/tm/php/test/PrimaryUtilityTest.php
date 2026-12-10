@@ -749,6 +749,31 @@ class PrimaryUtilityTest extends TestCase
     }
 
 
+    // === Test: makePoint-corpus ===
+
+    // makePoint answers a refusal as its second value; the corpus reads its code.
+    public function test_make_point_corpus(): void
+    {
+        $client = self::client();
+        $utility = $client->get_utility();
+
+        $this->runsection('makePoint', function (array $ctxmap) use ($client, $utility) {
+            $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
+            // The case names its entity by a map, which the context cannot resolve an op from.
+            $ent = (string) \Voxgig\Struct\Struct::getpath($ctxmap, 'entity.name');
+            $opname = (string) ($ctxmap['opname'] ?? '');
+            $ctx->op = new ProjectNameOperation([
+                'entity' => $ent,
+                'name' => $opname,
+                'input' => in_array($opname, ['create', 'update', 'patch'], true) ? 'data' : 'match',
+                'points' => \Voxgig\Struct\Struct::getpath($ctx->config, "entity.{$ent}.op.{$opname}.points") ?? [],
+            ]);
+            [$point, $err] = ($utility->make_point)($ctx);
+            return null === $err ? $point : ['code' => $err->sdk_code];
+        });
+    }
+
+
     // === Test: makeUrl-basic ===
 
     public function test_make_url_basic(): void

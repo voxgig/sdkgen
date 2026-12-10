@@ -959,6 +959,43 @@ const MEDIA_MODEL: any = {
   } } } },
 }
 
+const BYTES = { rs: { kind: 'raw', media: 'image/png', binary: true } }
+const THUMB = (m: string, extra: any = {}) => MEDIA_POINT(m, '/cats/{cat_id}/thumb',
+  { q: { $action: 'thumb', exist: ['id'] }, ...extra })
+
+// The cat's own bytes on its load, and a thumb slot read, at a size, and written.
+const BYTES_MODEL: any = {
+  main: { kit: { entity: { cat: {
+    name: 'cat',
+    id: { field: 'id', name: 'id' },
+    op: {
+      list: MEDIA_MODEL.main.kit.entity.cat.op.list,
+      load: { points: [
+        MEDIA_POINT('GET', '/cats/{cat_id}', BYTES),
+        THUMB('GET', { ...BYTES, g: { params: [{ n: 'id', or: 'cat_id' }], query: [{ n: 'size' }] } }),
+      ] },
+      update: { points: [
+        MEDIA_POINT('PUT', '/cats/{cat_id}', { rb: { kind: 'raw', media: 'image/png', binary: true } }),
+        THUMB('PUT', { ...BYTES, rb: { kind: 'raw', media: 'image/png', binary: true } }),
+      ] },
+    },
+  } } } },
+}
+
+const BYTES_DEF: any = { ...MEDIA_DEF, paths: {
+  ...MEDIA_DEF.paths,
+  '/cats/{cat_id}': { ...MEDIA_DEF.paths['/cats/{cat_id}'],
+    get: { responses: { '200': { content: { 'image/png': {} } } } } },
+  '/cats/{cat_id}/thumb': {
+    parameters: MEDIA_DEF.paths['/cats/{cat_id}'].parameters,
+    get: {
+      parameters: [{ in: 'query', name: 'size', schema: { type: 'string' }, example: 'small' }],
+      responses: { '200': { content: { 'image/png': {} } } },
+    },
+    put: MEDIA_DEF.paths['/cats/{cat_id}'].put,
+  },
+} }
+
 const mediaPlan = (def: any, model: any = MEDIA_MODEL) => definitionPlan({ model, meta: { apidef: {
   operation: (m: string, o: string) => operationFacts(def, { m, o }),
 } } })
@@ -1023,6 +1060,23 @@ describe('definitionPlan: media types', () => {
     deepStrictEqual(update.responseMedia, ['application/json'])
     deepStrictEqual(update.rawBody, { media: ['application/octet-stream'], text: false })
   })
+
+  // GitLab's project snapshot and GitHub's octocat: a load that answers bytes
+  // is refused by load, and read through its slot's handle.
+  test('a point that answers bytes is planned through its slot', () => {
+    const plan = mediaPlan(BYTES_DEF, BYTES_MODEL)
+    const at = (op: string, path: string): any => plan.find((p: any) => op === p.op && path === p.path)
+    strictEqual(at('load', '/cats/{cat_id}').slot, '')
+    strictEqual(at('load', '/cats/{cat_id}/thumb').slot, 'thumb')
+    strictEqual(at('update', '/cats/{cat_id}/thumb').slot, 'thumb')
+    strictEqual(at('load', '/cats/{cat_id}').sample, null)
+    deepStrictEqual(at('load', '/cats/{cat_id}/thumb').responseMedia, ['image/png'])
+    deepStrictEqual(at('load', '/cats/{cat_id}/thumb').queryArgs, [{ name: 'size', wire: 'size' }])
+    strictEqual(at('load', '/cats/{cat_id}/thumb').select.size, 'small')
+    strictEqual(at('list', '/cats').slot, undefined)
+    strictEqual(at('update', '/cats/{cat_id}').slot, undefined)
+  })
+
 
   test('a model that records no media type is not checked for one', () => {
     const model = JSON.parse(JSON.stringify(MEDIA_MODEL))
@@ -1117,6 +1171,104 @@ for (const [lang, runner] of [
     test('catches a raw body sent under an undeclared type', async () => {
       await rejects(runDefinitionPoint(mediaSDK('raw-type'), point('update')),
         /raw body sent as a type the definition does not declare: application\/json/)
+    })
+  })
+}
+
+
+// A cat SDK whose bytes, like the generated one's, are refused by the plain
+// operation and move through the slot's handle, unless one defect is on.
+function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query-lost') {
+  return class {
+    opts: any
+    binary = { bytes: (data: any, opts: any) => ({ binary$: true, data, type: opts?.type }) }
+    constructor(opts: any) { this.opts = opts }
+
+    Cat() {
+      const opts = this.opts
+      let match: any = {}
+      const refused = async () => {
+        throw new Error('answers bytes, which never enter the entity\'s data')
+      }
+      const route = (slot?: string) => '/cats/' + match.id + (null == slot ? '' : '/' + slot)
+      // A slot read takes its query argument from the client's params option alone.
+      const query = (slot?: string) => 'thumb' !== slot || 'query-lost' === defect ||
+        null == opts.params?.size ? '' : '?size=' + encodeURIComponent(opts.params.size)
+      const ent: any = {
+        list: async () => {
+          const res = await opts.system.fetch(opts.base + '/cats',
+            { method: 'GET', headers: { accept: 'application/json' } })
+          return (await res.json()).map((rec: any) => ({ data: () => rec }))
+        },
+        load: refused,
+        update: async (d: any) => {
+          if (null != d.$action) return refused()
+          await opts.system.fetch(opts.base + '/cats/' + d.id, { method: 'PUT',
+            headers: { accept: 'image/png', 'content-type': 'image/png' }, body: d.$body })
+          return ent
+        },
+        match: (m?: any) => {
+          if (null != m) match = 'match-lost' === defect ? {} : { ...m }
+          return match
+        },
+        data: () => ({}),
+        binary: (slot?: string) => ({
+          bytes: async () => {
+            const res = await opts.system.fetch(opts.base + route(slot) + query(slot),
+              { method: 'GET', headers: { accept: 'image/png' } })
+            const bytes = new Uint8Array(await res.arrayBuffer())
+            return 'bytes-lost' === defect ? bytes.subarray(1) : bytes
+          },
+          put: async (source: any) => {
+            await opts.system.fetch(opts.base + route(slot), { method: 'PUT',
+              headers: { accept: 'image/png', 'content-type': source.type },
+              body: 'put-lost' === defect ? new Uint8Array(0) : source.data })
+            return ent
+          },
+        }),
+      }
+      return ent
+    }
+  }
+}
+
+
+for (const [lang, runner] of [
+  ['ts', loadRunner()],
+  ['js', require(Path.join(TM, 'js', 'test', 'definition-runner.js'))],
+] as [string, any][]) {
+  describe(lang + ' definition runner: bytes', () => {
+
+    const { runDefinitionPoint } = runner
+    const plan = mediaPlan(BYTES_DEF, BYTES_MODEL)
+    const at = (op: string, path: string) => plan.find((p: any) => op === p.op && path === p.path)!
+
+    test('a point that answers bytes is read through its slot, with and without an action', async () => {
+      for (const p of plan) {
+        await runDefinitionPoint(bytesSDK(''), p)
+      }
+    })
+
+    test('catches bytes read other than as answered', async () => {
+      await rejects(runDefinitionPoint(bytesSDK('bytes-lost'), at('load', '/cats/{cat_id}')),
+        /bytes not read as answered/)
+      await rejects(runDefinitionPoint(bytesSDK('bytes-lost'), at('load', '/cats/{cat_id}/thumb')),
+        /bytes not read as answered/)
+    })
+
+    test('catches a slot read that drops its path parameters', async () => {
+      await rejects(runDefinitionPoint(bytesSDK('match-lost'), at('load', '/cats/{cat_id}/thumb')),
+        /route/)
+    })
+
+    test('catches a slot read that drops its query argument', async () => {
+      await rejects(runDefinitionPoint(bytesSDK('query-lost'), at('load', '/cats/{cat_id}/thumb')),
+        /query parameter not sent: size/)
+    })
+
+    test('catches a slot write that drops its bytes', async () => {
+      await rejects(runDefinitionPoint(bytesSDK('put-lost'), at('update', '/cats/{cat_id}/thumb')),
+        /raw body not sent as given/)
     })
   })
 }

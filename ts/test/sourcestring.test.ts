@@ -3,7 +3,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
-import { sourceString } from '../dist/sdkgen.js'
+import { sourceString, stringLiteral } from '../dist/sdkgen.js'
 import { DOLLAR } from '../dist/helpers/sourcestring.js'
 
 
@@ -35,5 +35,25 @@ describe('sourceString', () => {
 
   test('a language it does not know is refused', () => {
     throws(() => sourceString('cobol', '$'), /no string escape for the language 'cobol'/)
+  })
+})
+
+
+describe('stringLiteral', () => {
+
+  test('kotlin writes a form feed as a unicode escape, and keeps a backslash before f', () => {
+    strictEqual(stringLiteral('kotlin', 'a\fb'), '"a\\u000cb"')
+    strictEqual(stringLiteral('kotlin', 'a\\fb'), '"a\\\\fb"')
+    strictEqual(stringLiteral('kotlin', '$x'), '"\\$x"')
+  })
+
+  test('JSON and JavaScript read the literal back', () => {
+    const text = `it's "x" \\ $y #@z \f\n`
+    strictEqual(JSON.parse(stringLiteral('json', text)), text)
+    strictEqual(new Function('return ' + stringLiteral('js', text))(), text)
+  })
+
+  test('a language it does not know is refused', () => {
+    throws(() => stringLiteral('cobol', 'x'))
   })
 })

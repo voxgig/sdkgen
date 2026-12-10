@@ -313,6 +313,7 @@
     "sourceString",
     "srcFeatureExcludes",
     "stationLibrary",
+    "stringLiteral",
     "swiftSafeTypeName",
     "swiftTypeName",
     "targetFeatures",

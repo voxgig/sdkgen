@@ -68,6 +68,47 @@ local function unfilled(ctx, point)
 end
 
 
+local function path_params(point)
+  local names = {}
+  local params = vs.getpath(point, "args.params")
+  for _, pd in ipairs(type(params) == "table" and params or {}) do
+    local name = vs.getprop(pd, "name")
+    if type(name) == "string" then
+      names[#names + 1] = name
+    end
+  end
+  return names
+end
+
+
+-- Whether the call or its entity holds a select.exist key of a point: one of
+-- the point's path parameters wherever param finds it, any other key in the
+-- call's argument or the entity's selector.
+local function present(ctx, reqselector, selector, point, key)
+  for _, name in ipairs(path_params(point)) do
+    if name == key then
+      return helpers.param_value(ctx, point, key) ~= nil
+    end
+  end
+  return vs.getprop(reqselector, key) ~= nil or vs.getprop(selector, key) ~= nil
+end
+
+
+-- How many of a point's path parameters the call's own argument names, under
+-- the parameter's name or the point's alias for it.
+local function named(reqselector, point)
+  local count = 0
+  for _, name in ipairs(path_params(point)) do
+    local akey = helpers.param_alias(point, name)
+    if vs.getprop(reqselector, name) ~= nil or
+        (akey ~= "" and vs.getprop(reqselector, akey) ~= nil) then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+
 local function select_point(ctx)
   if ctx.out["point"] ~= nil then
     local preset = ctx.out["point"]
@@ -120,8 +161,10 @@ local function select_point(ctx)
         vs.getprop(vs.getprop(op.points[1], "select"), "$action") then
     ctx.point = op.points[1]
   else
+    -- Of the points the call satisfies, the one whose path it names most
+    -- closely; the first of equals.
     local point = nil
-    local matched = false
+    local best = -1
     for i = 1, #op.points do
       local cand = op.points[i]
       local select_def = helpers.to_map(vs.getprop(cand, "select"))
@@ -131,10 +174,7 @@ local function select_point(ctx)
         local exist = vs.getprop(select_def, "exist")
         if type(exist) == "table" then
           for _, ek in ipairs(exist) do
-            local existkey = tostring(ek)
-            local rv = vs.getprop(reqselector, existkey)
-            local sv = vs.getprop(selector, existkey)
-            if rv == nil and sv == nil then
+            if not present(ctx, reqselector, selector, cand, tostring(ek)) then
               found = false
               break
             end
@@ -151,11 +191,14 @@ local function select_point(ctx)
       end
 
       if found then
-        point = cand
-        matched = true
-        break
+        local score = named(reqselector, cand)
+        if best < score then
+          point = cand
+          best = score
+        end
       end
     end
+    local matched = -1 < best
 
     -- select.exist can list more than the params needed to pick a point, so
     -- nothing matches — fall back to the entity's own route rather than
@@ -182,8 +225,7 @@ local function select_point(ctx)
           local exist = vs.getprop(vs.getprop(cand, "select"), "exist")
           for _, ek in ipairs(type(exist) == "table" and exist or {}) do
             local key = tostring(ek)
-            if vs.getprop(reqselector, key) == nil and vs.getprop(selector, key) == nil
-                and not seen[key] then
+            if not present(ctx, reqselector, selector, cand, key) and not seen[key] then
               seen[key] = true
               missing[#missing + 1] = key
             end

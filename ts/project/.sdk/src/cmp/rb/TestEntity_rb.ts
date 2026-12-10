@@ -541,10 +541,12 @@ ${writes ? `    if _live && ENV[${JSON.stringify(LIVE_GETONLY_ENV)}] == "TRUE"
     # The model's digest of what a read must return, independent of file_content.
     sha256 = ->(data) { Digest::SHA256.hexdigest(data) }
 
-    # Offline, a read of content the flow did not write reads what the mock is seeded with.
+    # Offline, a read of content the flow did not write reads what the mock is
+    # seeded with, under the record it names, or with no id the first by key.
     seed = lambda do |match, slot|
       mock = client.features.find { |f| f.get_name == "test" }
-      mock.seed_slots({ ${JSON.stringify(entity.name)} => { match["id"].to_s =>
+      sid = match["id"].nil? ? Vs.keysof(Vs.getpath(setup[:data], "existing.${entity.name}")).first.to_s : match["id"].to_s
+      mock.seed_slots({ ${JSON.stringify(entity.name)} => { sid =>
         { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) } } })
     end
 ${lines.join('\n')}
@@ -1047,7 +1049,10 @@ function routeTest(model: Model, entity: ModelEntity): string {
     dflt = ${model.const.Name}SDK.test(nil, { "params" => ${given} })
     [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}],
      [dflt.${entity.Name}(nil), {}]].each do |ent, data|
-      assert_same ent, ent.create(data, nil)
+      explain = {}
+      assert_same ent, ent.create(data, { "explain" => explain })
+      url = explain["fetchdef"]["url"].to_s
+      ${given}.each_value { |val| assert_includes url, val.to_s }
     end
   end
 ${directRouteTest(model, entity)}`

@@ -35,12 +35,16 @@ import {
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary,
   liveDirectDiscovery, liveIdKey,
   fact,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 
 import {
   projectPath
 } from './utility_ts'
+
+
+const lit = (text: any): string => stringLiteral('ts', String(text))
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -62,7 +66,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const authActive = isAuthActive(model)
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
   const apikeyEnvEntry = authActive
-    ? `\n    '${ENVVAR.apikey}': '',${authBasic ? `\n    '${ENVVAR.secret}': '',` : ''}`
+    ? `\n    ${lit(ENVVAR.apikey)}: '',${authBasic ? `\n    ${lit(ENVVAR.secret)}: '',` : ''}`
     : ''
   const apikeyLiveField = authActive
     ? `
@@ -72,7 +76,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${JSON.stringify(v.dflt)},`).join('')
+    .map((v: any) => `\n    ${lit(ENVVAR.server[v.name])}: ${JSON.stringify(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
       server: {${svars
       .map((v: any) => `
@@ -121,8 +125,8 @@ function directSetup(mockres?: any) {
   const calls: any[] = []
 
   const env = envOverride({
-    '${entidEnvVar}': {},
-    '${ENVVAR.live}': 'FALSE',${apikeyEnvEntry}${serverEnvEntry}
+    ${lit(entidEnvVar)}: {},
+    ${lit(ENVVAR.live)}: 'FALSE',${apikeyEnvEntry}${serverEnvEntry}
   })
 
   const live = 'TRUE' === env.${ENVVAR.live}
@@ -135,7 +139,7 @@ function directSetup(mockres?: any) {
       Object.assign({}, liveClientOptions(), { system: { fetch: transport.fetch },${apikeyLiveField}${serverLiveField}
       }))
 
-    let idmap: any = env['${entidEnvVar}']
+    let idmap: any = env[${lit(entidEnvVar)}]
     if ('string' === typeof idmap && idmap.startsWith('{')) {
       idmap = JSON.parse(idmap)
     }
@@ -241,7 +245,7 @@ function generateDirectGraphql(
   const liveVarLines = liveVars.map((v: any) => {
     const from = v.from || v.name
     const key = ('id' === from ? entity.name : from.replace(/_id$/, '')) + '01'
-    return varLine('variables', `setup.idmap['${key}']`, v)
+    return varLine('variables', `setup.idmap[${lit(key)}]`, v)
   }).join('\n')
 
   const liveIdKeys = liveVars.map((v: any) => {
@@ -372,9 +376,9 @@ ${loadParams.map((p: any, i: number) => `      ${jsProp('params', p.n)} = 'direc
       .map((p: any) => ({ name: p.n, key: liveIdKey(entity.name, p.n) }))
     liveIdKeys = [...new Set([...liveListParams, ...liveAncestorParams].map((lp: any) => lp.key))]
     const listParamLines = liveListParams.map((lp: any) =>
-      `        ${lp.name}: setup.idmap['${lp.key}'],`).join('\n')
+      `        ${jsKey(lp.name)}: setup.idmap[${lit(lp.key)}],`).join('\n')
     const ancestorParamLines = liveAncestorParams.map((lp: any) =>
-      `      ${jsProp('params', lp.name)} = setup.idmap['${lp.key}']`).join('\n')
+      `      ${jsProp('params', lp.name)} = setup.idmap[${lit(lp.key)}]`).join('\n')
     // The list sends the query its route requires, as direct-list does.
     const listQueryLines = liveQueryExamples(listPoint)
       .map(([name, ex]) => `\n          ${jsKey(name)}: ${JSON.stringify(ex)},`).join('')
@@ -384,7 +388,7 @@ ${loadParams.map((p: any, i: number) => `      ${jsProp('params', p.n)} = 'direc
 
     liveParamsBlock = `    if (setup.live) {
 ${liveQueryPrefix}      const listResult: any = await client.direct({
-        path: '${listPath}',
+        path: ${lit(listPath)},
         method: 'GET',
         params: {
 ${listParamLines}
@@ -416,7 +420,7 @@ ${loadParams.map((p: any, i: number) => `      ${jsProp('params', p.n)} = 'direc
     liveIdKeys = liveLoadParams.map((lp: any) => lp.key)
     liveParamsBlock = `    if (setup.live) {
 ${liveQueryPrefix}${liveLoadParams.map((lp: any) =>
-      `      ${jsProp('params', lp.name)} = setup.idmap['${lp.key}']`).join('\n')}
+      `      ${jsProp('params', lp.name)} = setup.idmap[${lit(lp.key)}]`).join('\n')}
     } else {
 ${loadParams.map((p: any, i: number) => `      ${jsProp('params', p.n)} = 'direct0${i + 1}'`).join('\n')}
     }`
@@ -451,7 +455,7 @@ ${getOnlyKeysLine(model, entity, 'direct-load-' + entity.name, liveIdKeys)}${ski
 ${liveParamsBlock}
 
     const result: any = await client.direct({
-      path: '${loadPath}',
+      path: ${lit(loadPath)},
       method: 'GET',
       params,
       query,
@@ -496,7 +500,7 @@ function generateDirectList(model: Model, entity: ModelEntity) {
     const liveLines = [
       liveQueryLines,
       liveParams.map((lp: any) =>
-        `      ${jsProp('params', lp.name)} = setup.idmap['${lp.key}']`).join('\n'),
+        `      ${jsProp('params', lp.name)} = setup.idmap[${lit(lp.key)}]`).join('\n'),
     ].filter(Boolean).join('\n')
     const mockLines = listParams.map((p: any, i: number) =>
       `      ${jsProp('params', p.n)} = 'direct0${i + 1}'`).join('\n')
@@ -545,7 +549,7 @@ ${getOnlyKeysLine(model, entity, 'direct-list-' + entity.name, liveIdKeys)}${ski
 
 ${paramsBlock}
     const result: any = await client.direct({
-      path: '${listPath}',
+      path: ${lit(listPath)},
       method: 'GET',
       params,
       query,

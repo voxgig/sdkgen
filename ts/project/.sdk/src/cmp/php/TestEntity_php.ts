@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { stringLiteral, flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -37,6 +37,9 @@ import {
 import { formatPhpValue } from './utility_php'
 
 
+const lit = (text: any): string => stringLiteral('php', String(text))
+
+
 // The live prologue of a flow built from offline fixtures: blocked without
 // the ids it binds, a create-less load reading the first listed record, and
 // a lenient run observing its checks rather than failing on them.
@@ -46,7 +49,7 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   if (null != needs.examples) {
     out += `        if (!empty($setup["live"])) {
             foreach ([${needs.examples
-      .map(([k, ex]: any) => JSON.stringify(k) + ' => ' + formatPhpValue(ex)).join(', ')}] as $_liveKey => $_liveEx) {
+      .map(([k, ex]: any) => lit(k) + ' => ' + formatPhpValue(ex)).join(', ')}] as $_liveKey => $_liveEx) {
                 if (!empty($setup["synthetic_only"]) || null === ($setup["idmap"][$_liveKey] ?? null)) {
                     $setup["idmap"][$_liveKey] = $_liveEx;
                 }
@@ -56,7 +59,7 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   }
   if (0 < needs.keys.length) {
     out += `        if (!empty($setup["live"])) {
-            foreach ([${needs.keys.map((k: string) => JSON.stringify(k)).join(', ')}] as $_liveKey) {
+            foreach ([${needs.keys.map((k: string) => lit(k)).join(', ')}] as $_liveKey) {
                 if (!empty($setup["synthetic_only"]) || null === ($setup["idmap"][$_liveKey] ?? null)) {
                     Runner::live_miss(self::LIVE_STRICT, "Live entity test blocked: needs " . $_liveKey . " via ${entidEnv}");
                 }
@@ -66,32 +69,32 @@ function liveFlowGate(entity: any, needs: any, identity: any, entidEnv: string, 
   }
   if (null != needs.blocked) {
     out += `        if (!empty($setup["live"])) {
-            Runner::live_miss(self::LIVE_STRICT, "Live entity test blocked: " . ${JSON.stringify(needs.blocked)});
+            Runner::live_miss(self::LIVE_STRICT, "Live entity test blocked: " . ${lit(needs.blocked)});
         }
 `
   }
   out += '        $client = $setup["client"];\n'
   if (null != needs.record) {
-    const id = `$setup["idmap"][${JSON.stringify(needs.record)}] ?? null`
+    const id = `$setup["idmap"][${lit(needs.record)}] ?? null`
     out += `        if (!empty($setup["live"])) {
-            Runner::live_existing($setup, self::LIVE_STRICT, ${JSON.stringify(entity.name)},
-                fn() => [["id" => ${id}]], ${JSON.stringify(identity.field)}, ${id});
+            Runner::live_existing($setup, self::LIVE_STRICT, ${lit(entity.name)},
+                fn() => [["id" => ${id}]], ${lit(identity.field)}, ${id});
         }
 `
   }
   if (null != needs.discover) {
     const match = '[' + Object.entries(needs.discover)
-      .map(([k, v]: any) => `${JSON.stringify(k)} => $setup["idmap"][${JSON.stringify(v)}] ?? null`)
+      .map(([k, v]: any) => `${lit(k)} => $setup["idmap"][${lit(v)}] ?? null`)
       .concat(liveRouteExamples(entity, 'list', Object.keys(needs.discover))
-        .map(([k, ex]) => `${JSON.stringify(k)} => ${formatPhpValue(ex)}`)).join(', ') + ']'
+        .map(([k, ex]) => `${lit(k)} => ${formatPhpValue(ex)}`)).join(', ') + ']'
     const omit = needs.unrouted || []
     out += `        if (!empty($setup["live"])) {
-            $_liveId = empty($setup["synthetic_only"]) ? ($setup["idmap"][${JSON.stringify(identity.key)}] ?? null) : null;
+            $_liveId = empty($setup["synthetic_only"]) ? ($setup["idmap"][${lit(identity.key)}] ?? null) : null;
 ${undefined === identity.ex ? '' : `            $_liveId = $_liveId ?? ${formatPhpValue(identity.ex)};
 `}${0 === omit.length ? '' : `            $_liveMatch = ${match};
 ${liveOmit(omit, '_liveMatch', '            ')}`}            Runner::live_pace();
-            Runner::live_existing($setup, self::LIVE_STRICT, ${JSON.stringify(entity.name)},
-                fn() => $client->${accessor}(null)->list(${0 === omit.length ? match : '$_liveMatch'}, null), ${JSON.stringify(identity.field)}, $_liveId);
+            Runner::live_existing($setup, self::LIVE_STRICT, ${lit(entity.name)},
+                fn() => $client->${accessor}(null)->list(${0 === omit.length ? match : '$_liveMatch'}, null), ${lit(identity.field)}, $_liveId);
         }
 `
   }
@@ -146,10 +149,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const authActive = isAuthActive(model)
   const authSecret = authActive && fact(model.main[KIT], 'auth').secret
   const apikeyEnvEntry = authActive
-    ? `\n        "${ENVVAR.apikey}" => "",${authSecret ? `\n        "${ENVVAR.secret}" => "",` : ''}`
+    ? `\n        ${lit(ENVVAR.apikey)} => "",${authSecret ? `\n        ${lit(ENVVAR.secret)} => "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n                "apikey" => $env["${ENVVAR.apikey}"],${authSecret ? `\n                "secret" => $env["${ENVVAR.secret}"],` : ''}`
+    ? `\n                "apikey" => $env[${lit(ENVVAR.apikey)}],${authSecret ? `\n                "secret" => $env[${lit(ENVVAR.secret)}],` : ''}`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -158,16 +161,16 @@ const TestEntity = cmp(function TestEntity(props: any) {
   // takes them from the environment the same way it takes the apikey.
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n        "${ENVVAR.server[v.name]}" => ${formatPhpValue(v.dflt)},`).join('')
+    .map((v: any) => `\n        ${lit(ENVVAR.server[v.name])} => ${formatPhpValue(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
                 "server" => [${svars
       .map((v: any) => `
-                    "${v.name}" => $env["${ENVVAR.server[v.name]}"],`).join('')}
+                    ${lit(v.name)} => $env[${lit(ENVVAR.server[v.name])}],`).join('')}
                 ],`
 
   const idnames = [...new Set([...(dobasic ? buildIdNames(entity, basicflow as any) : []),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
-  const idnamesStr = idnames.map(n => `"${n}"`).join(', ')
+  const idnamesStr = idnames.map(n => `${lit(n)}`).join(', ')
 
   const allSteps = (dobasic ? Object.values(flowSteps(basicflow as any)) : []) as any[]
   const updateData = Object.entries(Object.assign({}, ...allSteps
@@ -217,7 +220,7 @@ ${hasList ? `
     {
         $seed = [
             "entity" => [
-                "${entity.name}" => [
+                ${lit(entity.name)} => [
                     "s1" => ["id" => "s1"],
                     "s2" => ["id" => "s2"],
                     "s3" => ["id" => "s3"],
@@ -253,7 +256,7 @@ ${failureTests(model, entity, accessor)}${validateListTest(model, entity, access
         $setup = ${entity.name}_basic_setup(null);
         // Per-op sdk-test-control.json skip.
         $_live = !empty($setup["live"]);
-        foreach ([${(Array.from(new Set((allSteps as any[]).map((s: any) => s.o).filter(Boolean)))).map(o => `"${o}"`).join(', ')}] as $_op) {
+        foreach ([${(Array.from(new Set((allSteps as any[]).map((s: any) => s.o).filter(Boolean)))).map(o => `${lit(o)}`).join(', ')}] as $_op) {
             [$_shouldSkip, $_reason] = Runner::is_control_skipped("entityOp", "${entity.name}." . $_op, $_live ? "live" : "unit");
             if ($_shouldSkip) {
                 $this->markTestSkipped($_reason ?? "skipped via sdk-test-control.json");
@@ -359,17 +362,17 @@ ${fixtureIdentity(entity)}
 
     Content(`    // Whether *_ENTID supplied the idmap, read before env_override consumes
     // it: without it, the ids a live flow binds are the fixture's synthetic ones.
-    $entid_env_raw = getenv("${ENVVAR.entid[entity.name]}");
+    $entid_env_raw = getenv(${lit(ENVVAR.entid[entity.name])});
     $idmap_overridden = $entid_env_raw !== false && str_starts_with(trim($entid_env_raw), "{");
 
     $env = Runner::env_override([
-        "${ENVVAR.entid[entity.name]}" => $idmap,
-        "${ENVVAR.live}" => "FALSE",
+        ${lit(ENVVAR.entid[entity.name])} => $idmap,
+        ${lit(ENVVAR.live)} => "FALSE",
         "${PROJUPPER}_TEST_EXPLAIN" => "FALSE",${apikeyEnvEntry}${serverEnvEntry}
     ]);
 
     $idmap_resolved = Helpers::to_map(
-        $env["${ENVVAR.entid[entity.name]}"]);
+        $env[${lit(ENVVAR.entid[entity.name])}]);
     if ($idmap_resolved === null) {
         $idmap_resolved = Helpers::to_map($idmap);
     }
@@ -377,14 +380,14 @@ ${fixtureIdentity(entity)}
 
     // Add aliases
     for (const [key, val] of aliases) {
-      Content(`    if (!isset($idmap_resolved["${key}"])) {
-        $idmap_resolved["${key}"] = $idmap_resolved["${val}"];
+      Content(`    if (!isset($idmap_resolved[${lit(key)}])) {
+        $idmap_resolved[${lit(key)}] = $idmap_resolved[${lit(val)}];
     }
 `)
     }
 
     Content(`
-    if ($env["${ENVVAR.live}"] === "TRUE") {
+    if ($env[${lit(ENVVAR.live)}] === "TRUE") {
         $merged_opts = Vs::merge([
             // FIRST, so the generated fields below win: sdk-test-control.json's
             // test.client.options adds to the live client, it does not redirect it.
@@ -408,7 +411,7 @@ ${fixtureIdentity(entity)}
         $client = new ${model.const.Name}SDK(Helpers::to_map($merged_opts) ?? []);
     }
 
-    $live = $env["${ENVVAR.live}"] === "TRUE";
+    $live = $env[${lit(ENVVAR.live)}] === "TRUE";
     return [
         "client" => $client,
         "data" => $entity_data,
@@ -437,14 +440,14 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
   const created = steps.some((step: any) => 'create' === step.o)
   const recid = `$record[${null == entity.id ? '"id"' : rid(entity)}]`
   const content = (file: any) =>
-    `Runner::file_content("${file.content}", ${Number(file.size)}, ${Number(file.seed)})`
+    `Runner::file_content(${lit(file.content)}, ${Number(file.size)}, ${Number(file.seed)})`
   const source = (file: any) => 'bytes' === file.content ?
     `$client->binary()->bytes(${content(file)})` : content(file)
   const select = (file: any) => '' === (file.action ?? '') ? '' :
-    `'$action' => ${JSON.stringify(file.action)}, `
+    `'$action' => ${lit(file.action)}, `
   const phpStr = (v: string) => "'" + v.replace(/[\\']/g, '\\$&') + "'"
   const handle = (file: any) => '' === (file.action ?? '') ? 'binary()' :
-    `binary(${JSON.stringify(file.action)})`
+    `binary(${lit(file.action)})`
 
   const lines: string[] = []
   for (const step of steps) {
@@ -452,8 +455,8 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
     const suffix = step.i?.suffix ?? ''
     const match = '[' + Object.entries(step.m || {})
       .filter(([k]) => !k.endsWith('$'))
-      .map(([k, v]) => `${JSON.stringify(k)} => ` + ('id' === k && created ? recid :
-        `($setup["idmap"][${JSON.stringify(v)}] ?? $setup["idmap"][${JSON.stringify(k)}] ?? null)`))
+      .map(([k, v]) => `${lit(k)} => ` + ('id' === k && created ? recid :
+        `($setup["idmap"][${lit(v)}] ?? $setup["idmap"][${lit(k)}] ?? null)`))
       .join(', ') + ']'
 
     lines.push(`
@@ -462,14 +465,14 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
 
     if ('create' === step.o) {
       const data = '$create' + suffix
-      lines.push(`        ${data} = Helpers::to_map(Vs::getprop(Vs::getpath($setup["data"], "new.${entity.name}"), ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')})) ?? [];`)
+      lines.push(`        ${data} = Helpers::to_map(Vs::getprop(Vs::getpath($setup["data"], "new.${entity.name}"), ${lit(step.i?.ref ?? entity.name + '_ref01')})) ?? [];`)
       for (const [k, v] of Object.entries(step.m || {})) {
-        if (!k.endsWith('$')) lines.push(`        ${data}[${JSON.stringify(k)}] = $setup["idmap"][${JSON.stringify(v)}] ?? null;`)
+        if (!k.endsWith('$')) lines.push(`        ${data}[${lit(k)}] = $setup["idmap"][${lit(v)}] ?? null;`)
       }
       for (const file of files) {
         const key = 'field' === file.via ? file.field : '$body'
         lines.push(`        ${data}[${phpStr(key)}] = ${source(file)};`)
-        if ('' !== (file.action ?? '')) lines.push(`        ${data}['$action'] = ${JSON.stringify(file.action)};`)
+        if ('' !== (file.action ?? '')) lines.push(`        ${data}['$action'] = ${lit(file.action)};`)
       }
       lines.push(`        $record = Helpers::to_map($client->${accessor}(null)->create(${data}, null)->data_get()) ?? [];
         $this->assertNotNull(${recid} ?? null);
@@ -499,20 +502,20 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`        if (empty($setup["live"])) {
-            $seed(${match}, ${JSON.stringify(file.action ?? '')});
+            $seed(${match}, ${lit(file.action ?? '')});
         }`)
         }
         lines.push(`        ${got} = $at(${match})->${handle(file)}->bytes();`)
         lines.push(null == file.size ? `        $this->assertGreaterThan(0, strlen(${got}));` :
           `        $this->assertSame(${content(file)}, ${got});
-        $this->assertSame(${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, hash("sha256", ${got}));`)
+        $this->assertSame(${lit(fileContentDigest(file.content, file.size, file.seed))}, hash("sha256", ${got}));`)
       }
       else {
         lines.push(`        if (!empty($setup["live"])) {
             ${got} = Helpers::to_map($at(${match})->load(array_merge(${match}, [${select(file)}]), null)->data_get())['$body'] ?? null;
             ${null == file.size ? `$this->assertTrue(is_string(${got}) && '' !== ${got});` :
           `$this->assertSame(${content(file)}, ${got});
-            $this->assertSame(${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, hash("sha256", (string)${got}));`}
+            $this->assertSame(${lit(fileContentDigest(file.content, file.size, file.seed))}, hash("sha256", (string)${got}));`}
         }`)
       }
       // The mock keeps no text body: a text step runs live only.
@@ -529,14 +532,14 @@ function fileFlowTest(model: any, entity: any, flow: any, accessor: string): str
     {
         $setup = ${entity.name}_basic_setup(null);
         $_live = !empty($setup["live"]);
-        foreach ([${ops.map((o) => JSON.stringify(o)).join(', ')}] as $_op) {
+        foreach ([${ops.map((o) => lit(o)).join(', ')}] as $_op) {
             [$_shouldSkip, $_reason] = Runner::is_control_skipped("entityOp", "${entity.name}." . $_op, $_live ? "live" : "unit");
             if ($_shouldSkip) {
                 $this->markTestSkipped($_reason ?? "skipped via sdk-test-control.json");
                 return;
             }
         }
-${writes ? `        if ($_live && getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) === "TRUE") {
+${writes ? `        if ($_live && getenv(${lit(LIVE_GETONLY_ENV)}) === "TRUE") {
             $this->markTestSkipped("GET-only live run: the ${flow.name} flow writes");
             return;
         }
@@ -553,11 +556,16 @@ ${writes ? `        if ($_live && getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) ==
             return $ent;
         };
 
-        // Offline, a read of content the flow did not write reads what the mock is seeded with.
-        $seed = function (array $match, string $slot) use ($client): void {
+        // Offline, a read of content the flow did not write reads what the mock is
+        // seeded with, under the record it names, or with no id the first by key.
+        $seed = function (array $match, string $slot) use ($client, $setup): void {
+            $keys = array_map('strval', array_keys(Helpers::to_map(
+                Vs::getpath($setup["data"], "existing.${entity.name}")) ?? []));
+            sort($keys, SORT_STRING);
+            $sid = isset($match["id"]) ? (string)$match["id"] : ($keys[0] ?? "");
             foreach ($client->features as $mock) {
                 if ("test" === $mock->get_name()) {
-                    $mock->seedSlots([${JSON.stringify(entity.name)} => [(string)$match["id"] =>
+                    $mock->seedSlots([${lit(entity.name)} => [$sid =>
                         ["" === $slot ? '$body' : $slot => Runner::file_content("bytes", 64, 0)]]]);
                 }
             }
@@ -598,17 +606,17 @@ const generateCreate: OpGen = (ctx, step, index) => {
 
   if (hasDatvar) {
     Content(`        $${datavar} = Helpers::to_map(Vs::getprop(
-            Vs::getpath($setup["data"], "new.${entity.name}"), "${ref}"));
+            Vs::getpath($setup["data"], "new.${entity.name}"), ${lit(ref)}));
 `)
   } else {
     Content(`        $${datavar} = Helpers::to_map(Vs::getprop(
-            Vs::getpath($setup["data"], "new.${entity.name}"), "${ref}"));
+            Vs::getpath($setup["data"], "new.${entity.name}"), ${lit(ref)}));
 `)
   }
 
   const matchEntries = getMatchEntries(step)
   for (const [key, val] of matchEntries) {
-    Content(`        $${datavar}["${key}"] = $setup["idmap"]["${val}"];
+    Content(`        $${datavar}[${lit(key)}] = $setup["idmap"][${lit(val)}];
 `)
   }
 
@@ -653,7 +661,7 @@ const generateList: OpGen = (ctx, step, index) => {
     // *_ENTID may not give a binding the live route does not take.
     const unrouted = liveUnrouted(entity, step, flow).map(([name]) => name)
     for (const [key, val] of matchEntries) {
-      Content(`            "${key}" => $setup["idmap"]["${val}"]${unrouted.includes(key) ? ' ?? null' : ''},
+      Content(`            ${lit(key)} => $setup["idmap"][${lit(val)}]${unrouted.includes(key) ? ' ?? null' : ''},
 `)
     }
     Content(`        ];
@@ -727,7 +735,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
   if (step.d) {
     const dataEntries = Object.entries(step.d).filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
     for (const [key] of dataEntries) {
-      Content(`            "${key}" => $setup["idmap"]["${key}"],
+      Content(`            ${lit(key)} => $setup["idmap"][${lit(key)}],
 `)
     }
   }
@@ -741,7 +749,7 @@ const generateUpdate: OpGen = (ctx, step, index) => {
         const fieldname = step.i.textfield
         const fieldvalue = spec.def?.mark ?? `Mark01-${ref}`
         Content(`
-        $${markdefvar}_name = "${fieldname}";
+        $${markdefvar}_name = ${lit(fieldname)};
         $${markdefvar}_value = "${fieldvalue}_" . $setup["now"];
         $${datavar}_up[$${markdefvar}_name] = $${markdefvar}_value;
 `)
@@ -860,7 +868,7 @@ ${parentMatch(step, matchvar)}        $${entvar}->remove($${matchvar}, null);
 
 // The record field the entity's identity is read from, as a PHP string.
 function rid(entity: any): string {
-  return JSON.stringify(entityRecordIdField(entity))
+  return lit(entityRecordIdField(entity))
 }
 
 
@@ -886,11 +894,11 @@ function sameId(compares: boolean, result: string, expected: string): string {
 // in another field reads the key from there too.
 function fixtureIdentity(entity: any): string {
   const field = entityRecordIdField(entity)
-  const name = JSON.stringify(entity.name)
+  const name = lit(entity.name)
   return 'id' === field ? '' : `
     foreach (($entity_data["existing"][${name}] ?? []) as $rec_key => $rec) {
         if (is_array($rec) && isset($rec["id"])) {
-            $entity_data["existing"][${name}][$rec_key][${JSON.stringify(field)}] = $rec["id"];
+            $entity_data["existing"][${name}][$rec_key][${lit(field)}] = $rec["id"];
         }
     }
 `
@@ -905,7 +913,7 @@ function liveFill(entity: any, step: any, matchvar: string, flow: any): string {
   const fills = liveStepExamples(entity, step, flow)
   const omit = liveUnrouted(entity, step, flow)
   return 0 === fills.length + omit.length ? '' : `        if (!empty($setup["live"])) {
-${fills.map(([k, ex]) => `            $${matchvar}[${JSON.stringify(k)}] = ${formatPhpValue(ex)};\n`).join('')}${liveOmit(omit, matchvar, '            ')}        }
+${fills.map(([k, ex]) => `            $${matchvar}[${lit(k)}] = ${formatPhpValue(ex)};\n`).join('')}${liveOmit(omit, matchvar, '            ')}        }
 `
 }
 
@@ -913,8 +921,8 @@ ${fills.map(([k, ex]) => `            $${matchvar}[${JSON.stringify(k)}] = ${for
 // A binding the live route does not take is sent only as *_ENTID gives it.
 function liveOmit(omit: [string, string][], matchvar: string, indent: string): string {
   return omit.map(([name, key]) =>
-    `${indent}if (!empty($setup["synthetic_only"]) || null === ($setup["idmap"][${JSON.stringify(key)}] ?? null)) {
-${indent}    unset($${matchvar}[${JSON.stringify(name)}]);
+    `${indent}if (!empty($setup["synthetic_only"]) || null === ($setup["idmap"][${lit(key)}] ?? null)) {
+${indent}    unset($${matchvar}[${lit(name)}]);
 ${indent}}
 `).join('')
 }
@@ -923,7 +931,7 @@ ${indent}}
 function parentMatch(step: any, matchvar: string): string {
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `        $${matchvar}["${key}"] = $setup["idmap"]["${key}"] ?? $setup["idmap"]["${val}"] ?? null;
+    .map(([key, val]: any) => `        $${matchvar}[${lit(key)}] = $setup["idmap"][${lit(key)}] ?? $setup["idmap"][${lit(val)}] ?? null;
 `).join('')
 }
 
@@ -938,16 +946,16 @@ function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string)
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)
     return parentMatch(step, matchvar) + (0 === own.length ? '' : `        if (empty($setup["live"])) {
-${own.map((arg) => `            if (is_scalar($${srcdatavar}["${arg.field}"] ?? null)) {
-                $${matchvar}["${arg.name}"] = $${srcdatavar}["${arg.field}"];
+${own.map((arg) => `            if (is_scalar($${srcdatavar}[${lit(arg.field)}] ?? null)) {
+                $${matchvar}[${lit(arg.name)}] = $${srcdatavar}[${lit(arg.field)}];
             }
 `).join('')}        }
 `)
   }
   return route.args.map((arg) => {
-    const bound = arg.idmap.map((key) => `$setup["idmap"]["${key}"]`).join(' ?? ') + ' ?? null'
-    const own = `$${srcdatavar}["${arg.field}"]`
-    return `        $${matchvar}["${arg.name}"] = ${null == arg.field ? bound :
+    const bound = arg.idmap.map((key) => `$setup["idmap"][${lit(key)}]`).join(' ?? ') + ' ?? null'
+    const own = `$${srcdatavar}[${lit(arg.field)}]`
+    return `        $${matchvar}[${lit(arg.name)}] = ${null == arg.field ? bound :
       `is_scalar(${own} ?? null) ? ${own} : (${bound})`};
 `
   }).join('')
@@ -1098,15 +1106,35 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
   if (0 === params.length) {
     return ''
   }
-  const given = '[' + params.map((p) => JSON.stringify(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+  const given = '[' + params.map((p) => lit(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
   return `
     public function test_create_route(): void
     {
-        $client = ${model.const.Name}SDK::test(null, null);
-        $dflt = ${model.const.Name}SDK::test(null, ["params" => ${given}]);
+        // explain is copied into the call, so the record is read off its context.
+        $watcher = new class () extends ${model.const.Name}BaseFeature {
+            public ?${model.const.Name}Context $last = null;
+
+            public function __construct()
+            {
+                parent::__construct();
+                $this->name = 'watcher';
+            }
+
+            public function PrePoint(${model.const.Name}Context $ctx): void
+            {
+                $this->last = $ctx;
+            }
+        };
+        $opts = ["feature" => ["test" => ["active" => true]], "extend" => [$watcher]];
+        $client = new ${model.const.Name}SDK($opts);
+        $dflt = new ${model.const.Name}SDK(array_merge($opts, ["params" => ${given}]));
         foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
             [$dflt->${accessor}(null), []]] as [$ent, $data]) {
-            $this->assertSame($ent, $ent->create($data, null));
+            $this->assertSame($ent, $ent->create($data, ["explain" => ["on" => true]]));
+            $url = (string) ($watcher->last?->ctrl->explain["fetchdef"]["url"] ?? "");
+            foreach (${given} as $val) {
+                $this->assertStringContainsString((string) $val, $url);
+            }
         }
     }
 ${directRouteTest(model, entity)}`
@@ -1121,7 +1149,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
     return ''
   }
   const given = '[' + routeParams((entity.op as any)?.create)
-    .map((p) => JSON.stringify(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+    .map((p) => lit(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
   return `
     public function test_direct_route(): void
     {
@@ -1144,7 +1172,7 @@ function validateTest(model: Model, entity: ModelEntity, accessor: string): stri
   }
   const Name = model.const.Name
   const args = Object.entries(bad.args)
-    .map(([k, v]) => JSON.stringify(k) + ' => ' + formatPhpValue(v)).join(', ')
+    .map(([k, v]) => lit(k) + ' => ' + formatPhpValue(v)).join(', ')
   return `
     public function test_validate(): void
     {
