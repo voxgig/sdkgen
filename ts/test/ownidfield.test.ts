@@ -10,6 +10,8 @@ import Path from 'node:path'
 
 import { transform } from 'sucrase'
 
+import { optionUtility } from './featureharness'
+
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
@@ -37,7 +39,8 @@ function loadTemplate(rel: string, shims: Record<string, any> = {}): any {
 }
 
 
-const paramUtility = loadTemplate('ts/src/utility/ParamUtility.ts', { '../types': {} })
+const paramUtility = loadTemplate('ts/src/utility/ParamUtility.ts',
+  { '../types': {}, './OptionUtility': optionUtility('ts') })
 
 const { ownIdField, ownIdFields } = loadTemplate('ts/src/feature/test/TestFeature.ts', {
   '../../types': {},

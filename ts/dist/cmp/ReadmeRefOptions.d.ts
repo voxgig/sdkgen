@@ -1,5 +1,7 @@
 type OptionDoc = {
     name: string;
+    id: string;
+    group: string;
     type: string;
     typeCell: string;
     value: string;

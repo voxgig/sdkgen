@@ -1,6 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { OPTION, option } = require('../../utility/OptionUtility')
 
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -156,7 +157,7 @@ class PagingFeature extends BaseFeature {
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
-    const base = null == ctx.spec ? ctx.options?.base : ctx.spec.base
+    const base = null == ctx.spec ? option(ctx, OPTION.base) : ctx.spec.base
     if (null != paging.next) {
       paging.next = this._resolve(paging.next, ctx.spec?.url)
     }

@@ -290,6 +290,13 @@ func cancelBody(res map[string]any) {
 	}
 }
 
+// CancelBody lets go of an answer a feature does not keep.
+func CancelBody(res any) {
+	if answer, ok := res.(map[string]any); ok {
+		cancelBody(answer)
+	}
+}
+
 // Followed here, whatever fetch sends the request, for a transfer or a
 // request carrying a file: each hop passes the transfer's rule and the
 // GET-only guard; a redirect the fetch followed itself is refused, and one

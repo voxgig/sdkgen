@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
+import { jsSchema } from './featureharness'
+
+jsSchema()
 const { fetcher } = require('../project/.sdk/tm/js/src/utility/FetcherUtility')
 const { runLiveSteps, createLiveTransport } = require('../project/.sdk/tm/js/test/live-runner')
 

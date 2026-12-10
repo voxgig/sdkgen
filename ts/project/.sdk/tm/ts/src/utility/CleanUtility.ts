@@ -1,8 +1,9 @@
 
 import { Context } from '../types'
-import { OPTSPEC } from '../Schema'
+import { OPTION, OPTSPEC } from '../Schema'
 
 import { RAW_BODY, headerValue, isBinaryResponse, isStream } from './MediaUtility'
+import { getpath } from './StructUtility'
 
 
 // Everything that leaves the pipeline passes through clean; inside it data
@@ -65,13 +66,14 @@ function count(val: any, dflt: number): number {
 
 
 // A context without options (makeError accepts a bare one) still masks by
-// the schema defaults.
+// the schema defaults, read where the option records put them.
 function cleanConfig(ctx?: Partial<Context>): CleanConfig {
   const derived = ctx?.cleancfg
   if (null != derived) {
     return derived
   }
-  return makeCleanConfig((OPTSPEC as any)?.clean)
+  return makeCleanConfig(Object.fromEntries(['active', 'keys', 'mask', 'hint', 'min']
+    .map((key) => [key, getpath(OPTSPEC, OPTION['clean.' + key]?.path ?? 'clean.' + key)])))
 }
 
 

@@ -1,5 +1,7 @@
 
-import { cmp, Content, File, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
+import {
+  cmp, Content, File, fact, featureDocs, entitySession, jsObject, optionPairs, optionPath,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -51,7 +53,11 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => e.Name).sort()
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    '{ feature: { binary: { active: true } } }' : 'undefined'
+    jsObject(optionPairs(model, [['feature.binary.active', 'true']])) : 'undefined'
+  const auth = optionPath(model, 'auth')
+  const credhint = null == auth ? '\'Pass the credential it names.\'' :
+    '\'Pass the credential it names, or ' + auth + ': null for a client that calls only \' +\n' +
+    '      \'operations needing none.\''
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -469,8 +475,7 @@ function refusal(err: any): string {
   const said = err.code + ': ' + String(err.message)
   return 'builds a client the SDK refuses outside test mode, as a reader running it would ' +
     'see:\\n    ' + said + '\\n  ' + ('auth_required' === err?.code
-    ? 'Pass the credential it names, or auth: null for a client that calls only ' +
-      'operations needing none.'
+    ? ${credhint}
     : 'Change the options as the error says.')
 }
 

@@ -1,7 +1,7 @@
 
 const { Spec } = require('../Spec')
 const { chosenMedia, declaredMedia } = require('./MediaUtility')
-const { allowed } = require('./PrepareMethodUtility')
+const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
@@ -23,7 +23,6 @@ function makeSpec(ctx) {
   }
 
   const point = ctx.point
-  const options = ctx.options
   const utility = ctx.utility
 
   const prepareMethod = utility.prepareMethod
@@ -35,18 +34,19 @@ function makeSpec(ctx) {
   const prepareAuth = utility.prepareAuth
 
   ctx.spec = new Spec({
-    base: options.base,
-    prefix: options.prefix,
+    base: option(ctx, OPTION.base),
+    prefix: option(ctx, OPTION['path.prefix']),
     parts: point.parts,
-    suffix: options.suffix,
+    suffix: option(ctx, OPTION['path.suffix']),
     step: 'start',
   })
 
   ctx.spec.method = prepareMethod(ctx)
 
-  if (!allowed(options.allow.method, ctx.spec.method)) {
+  if (!allows(option(ctx, DERIVED.allowmethod), ctx.spec.method)) {
     return ctx.error('spec_method_allow', 'Method "' + ctx.spec.method +
-      '" not allowed by SDK option allow.method value: "' + options.allow.method + '"')
+      '" not allowed by SDK option ' + OPTION['allow.method'].path + ' value: "' +
+      option(ctx, OPTION['allow.method']) + '"')
   }
 
   ctx.spec.params = prepareParams(ctx)

@@ -454,8 +454,13 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
 
         try do
           case ProjectName.Utility.fetcher(ctx, S.getprop(def, "url"), def) do
-            {res, nil} -> res
-            {_, err} -> err
+            {res, nil} ->
+              res
+
+            # A transport may return an answer beside its error.
+            {res, err} ->
+              s.env.cancel.(res)
+              err
           end
         rescue
           e -> e

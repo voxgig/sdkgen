@@ -1841,7 +1841,7 @@ def _resume_hardening_cases():
         assert ["a.bin", "b.bin"] == sorted(os.listdir(directory))
 
     # The sink's file calls are faulted where it makes them: its positioned
-    # write and read, and the platform's ftruncate.
+    # write and read, and the platform's ftruncate, fsync and close.
     fsmod = sys.modules[type(_client("http://api.test")._binary._plugins["fs"]).__module__]
 
     def oserror(code):
@@ -1862,6 +1862,18 @@ def _resume_hardening_cases():
 
     def stuck():
         return mock.patch.object(os, "ftruncate", side_effect=oserror(errno.EIO))
+
+    def failed_sync():
+        return mock.patch.object(os, "fsync", side_effect=oserror(errno.EIO))
+
+    # A close that fails has still let its descriptor go.
+    def failed_close():
+        real = os.close
+
+        def close(fd):
+            real(fd)
+            raise oserror(errno.EIO)
+        return mock.patch.object(os, "close", close)
 
     # The whole file, with a strong validator, a quarter at a time.
     def quarters():
@@ -1938,6 +1950,25 @@ def _resume_hardening_cases():
                     k["file"], {"resume": k["token"]}))
             assert os.strerror(errno.EIO) in str(err), str(err)
             assert 1 == continued.released, "the continuation was let go %d time(s)" % continued.released
+
+    @add("H45: a save whose final sync or close fails places nothing")
+    def _():
+        for call, fault in (("sync", failed_sync), ("close", failed_close)):
+            directory = _tmpdir()
+            file = os.path.join(directory, "c.bin")
+            _ent, h = _handle(_via(scripted(lambda u, d, n: _answer(200, typed(), full))), read)
+            with fault():
+                err = _refused(lambda: h.save(file))
+            assert "binary_path_refused" == getattr(err, "code", None), (call, getattr(err, "code", None), str(err))
+            assert not os.path.exists(file), call + ": the destination was written"
+            assert [] == _partials(directory), call + ": a partial is left beside the destination"
+        k = kept()
+        _ent, h = _handle(_via(scripted(lambda u, d, n: rest(5000))), read)
+        with failed_close():
+            err = _refused(lambda: h.save(k["file"], {"resume": k["token"]}))
+        assert "binary_path_refused" == getattr(err, "code", None), ("resumed", getattr(err, "code", None), str(err))
+        assert not os.path.exists(k["file"]), "resumed: the destination was written"
+        assert [] == _partials(k["dir"]), "resumed: a partial is left beside the destination"
 
     # Every answer the loop leaves behind is let go once: a cut one before
     # the rest is asked for, a refused continuation as it fails, an aborted

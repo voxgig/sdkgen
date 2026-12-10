@@ -4,6 +4,7 @@ const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const { isStream, readStreamWithin } = require('./MediaUtility')
 const { numericOption, registerLocation } = require('./TransferUtility')
+const { OPTION, option } = require('./OptionUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -50,8 +51,9 @@ async function makeRequest(ctx) {
       const bytes = await readStreamWithin(fetchdef.body, max)
       if (null == bytes) {
         throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
-          'before it is sent, and this one is longer than maxBuffer (' + max + ' bytes): ' +
-          'send it as client.binary.stream(...), which the binary feature streams.')
+          'before it is sent, and this one is longer than ' + OPTION['limit.buffer'].path +
+          ' (' + max + ' bytes): send it as client.binary.stream(...), which the binary ' +
+          'feature streams.')
       }
       fetchdef.body = bytes
       delete fetchdef.duplex
@@ -109,7 +111,7 @@ async function makeRequest(ctx) {
  * @returns {number}
  */
 function maxBuffer(ctx) {
-  return numericOption(ctx.options?.maxBuffer, 16777216)
+  return numericOption(option(ctx, OPTION['limit.buffer']), 16777216)
 }
 
 

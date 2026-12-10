@@ -42,6 +42,9 @@ class Context {
   entopts
   options
 
+  // The option table make-options builds; read it through utility/OptionUtility.
+  optable
+
   // The clean registry, which holds every registered credential in plain form.
   cleancfg
 
@@ -85,6 +88,7 @@ class Context {
     this.config = getprop(ctxmap, 'config', getprop(basectx, 'config'))
     this.entopts = getprop(ctxmap, 'entopts', getprop(basectx, 'entopts'))
     this.options = getprop(ctxmap, 'options', getprop(basectx, 'options'))
+    this.optable = getprop(ctxmap, 'optable', getprop(basectx, 'optable'))
     this.cleancfg = getprop(ctxmap, 'cleancfg', getprop(basectx, 'cleancfg'))
 
     this.entity = getprop(ctxmap, 'entity', getprop(basectx, 'entity'))

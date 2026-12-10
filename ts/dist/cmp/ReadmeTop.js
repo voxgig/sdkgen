@@ -16,6 +16,7 @@ const canonType_1 = require("../helpers/canonType");
 const naming_1 = require("../helpers/naming");
 const text_1 = require("../helpers/text");
 const facts_1 = require("../helpers/facts");
+const optionkey_1 = require("../helpers/optionkey");
 const surface_1 = require("../helpers/surface");
 const copymerge_1 = require("../helpers/copymerge");
 const packageMeta_1 = require("../helpers/packageMeta");
@@ -51,18 +52,18 @@ function exampleLang(model, sdkTargets) {
     const langs = sdkTargets.map((t) => (0, packageMeta_1.originName)(model, t.name));
     return opExample_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
 }
-// What the constructor needs, as name and value pairs: the credential where
-// the quick start shows one, and each server variable the URL has no default for.
+// What the constructor needs, at the options' paths: the credential where the
+// quick start shows one, and each server variable the URL has no default for.
 function clientNeeds(model) {
     const auth = (0, facts_1.fact)(model.main[types_1.KIT], 'auth');
     const key = (0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.key;
     const svars = (0, facts_1.fact)(model.main[types_1.KIT], 'server').filter((v) => v.required);
-    return [
+    return (0, optionkey_1.optionPairs)(model, [
         ...(key ? [['apikey', '...']] : []),
-        ...(key && auth.secret ? [['secret', '...']] : []),
+        ...(key && auth.secret ? [['password', '...']] : []),
         ...(0 === svars.length ? [] :
-            [['server', svars.map((v) => [v.name, '...'])]]),
-    ];
+            [[(0, optionkey_1.serverVariableOption)(model), svars.map((v) => [v.name, '...'])]]),
+    ]);
 }
 // A map literal of those needs in an example language, or '' for none.
 function clientArgs(lang, model) {
@@ -562,9 +563,12 @@ forking the SDK.
         (0, jostraca_1.Content)(`
 `);
     }
-    (0, jostraca_1.Content)(`Pass custom features via the \`extend\` option at construction time.
+    const extend = (0, optionkey_1.optionPath)(model, 'extend');
+    if (null != extend) {
+        (0, jostraca_1.Content)(`Pass custom features via the \`${extend}\` option at construction time.
 
 `);
+    }
 });
 const ReadmeTopCustomizing = (0, component_1.cmp)(function ReadmeTopCustomizing(props) {
     const { model, sdkTargets, docTargets, definition } = props.s;

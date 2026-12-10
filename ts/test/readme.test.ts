@@ -669,9 +669,10 @@ describe('server variables', () => {
       }
       deepStrictEqual(passed(text, 'region'), [], doc)
     }
-    const row = '**Required.** Values for the server-URL variables: `tenant`, `region` (default `eu`).'
+    const row = (text: string): boolean => text.split('\n').some((l: string) =>
+      l.includes('**Required.**') && l.includes("The base URL's variables: `tenant`, `region` (default `eu`)."))
     deepStrictEqual(SDK_TARGETS.filter((t) => !all.some(([doc, text]) =>
-      t + '/README.md' === doc && text.includes(row))), [])
+      t + '/README.md' === doc && row(text))), [])
   })
 
   test('with every variable defaulted, none is required and no example passes one', async () => {

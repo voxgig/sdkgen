@@ -2,7 +2,8 @@
 
 Status: **ruled** on Q1 to Q9 (2026-12-09), which are R29 to R37 of
 `docs/design/sdk-options-plan.md`, and on when `hmac_inactive` moves
-(C8.4), which is R38. Proposed on
+(C8.4), which is R38, and amended on 2026-12-10 by R39, which puts first
+the set that holds the scheme apidef 8 names primary (C2.2). Proposed on
 2026-12-04, for the maintainer before P7 writes any target, as that
 plan's D33 requires, and put in two parts (section 4). Nothing here is
 implemented. It works under the plan's D23 to D32 and rulings R8, R9,
@@ -168,10 +169,18 @@ main: kit: info: {
 }
 ```
 
-- **C2.2 Order.** As `otherSchemeSets` reads the sets: each operation's
-  list, paths sorted, a set's first appearance deciding its place, else
-  the definition's list. A guide scheme marked `primary` comes first, and
-  the rest follow as `withGuideSecurity` places them. Names within a set
+- **C2.2 Order.** *Amended 2026-12-10 by R39.* The set that holds the
+  primary scheme, as `primaryScheme` names it, the one scheme apidef 8
+  describes, comes first, and a set that holds it alone comes before one
+  that pairs it with another, so that a consumer that falls back to the
+  first set sends what it sent before. The rest keep their place as
+  `otherSchemeSets` reads the sets: each operation's list, paths sorted, a
+  set's first appearance deciding its place, else the definition's list.
+  A guide scheme marked `primary` comes first, and the rest follow as
+  `withGuideSecurity` places them. As proposed, the item began "As
+  `otherSchemeSets` reads the sets", with no place kept for the primary.
+  Building the major found that this order put another set first in some
+  definitions, a Cloudflare-like one among them. Names within a set
   stay sorted (`schemeSet`). An empty set, which makes security optional
   for an operation, stays out of the requirement: since 8.39.0 apidef
   records it on the operation instead, as `cr: optional`, which sdkgen
@@ -474,6 +483,10 @@ with its question, its options as put, and the label of the answer
 verbatim. They are R29 to R36 of the plan. Q9 was written after them, on
 what D28 leaves to this note, and put in a third dialog beside a question
 on when `hmac_inactive` moves (C8.4); those two answers are R37 and R38.
+C2.2's order was put in a fourteenth dialog, once building apidef's next
+major had found that it moves the first set, beside the question of that
+major's release; the first answer is R39, and the second, R40, is the
+plan's.
 
 | Question | Dialog | Put | Answered | Answer | Ruling |
 | --- | --- | --- | --- | --- | --- |
@@ -487,6 +500,7 @@ on when `hmac_inactive` moves (C8.4); those two answers are R37 and R38.
 | Q8 | 12 | 2026-12-09T15:24:25Z | 2026-12-09T16:27:26Z | "Every set (Recommended)" | R36 |
 | Q9 | 13 | 2026-12-09T17:14:19Z | 2026-12-09T17:40:13Z | "Keep the one switch (Recommended)" | R37 |
 | C8.4 | 13 | 2026-12-09T17:14:19Z | 2026-12-09T17:40:13Z | "Move it in P7 (Recommended)" | R38 |
+| C2.2 | 14 | 2026-12-09T20:06:14Z | 2026-12-10T14:40:44Z | "Today's primary first (Recommended)" | R39 |
 
 **Q1. How does apidef publish every requirement set in declared order, and
 an exchange for each scheme?** Today it publishes one primary scheme, the

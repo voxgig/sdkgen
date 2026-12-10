@@ -2301,6 +2301,46 @@ local function hardening_cases(listener)
         end)
       end
 
+      -- Lua has no sync: a partial is committed by its flush and its close.
+      add("H45: a save whose final sync or close fails places nothing", function()
+        local function failing(call, save)
+          local written = {}
+          return faulted(methods, {
+            write = function(real)
+              return function(f, ...)
+                written[f] = true
+                return real(f, ...)
+              end
+            end,
+            [call] = function(real)
+              return function(f, ...)
+                if not written[f] then return real(f, ...) end
+                -- A close that fails has still let its handle go.
+                if call == "close" then real(f, ...) end
+                return nil, "Input/output error", 5
+              end
+            end,
+          }, function() return refused(save) end)
+        end
+        for _, call in ipairs({ "flush", "close" }) do
+          local dir = tmpdir()
+          local file = dir .. "/c.bin"
+          local _, fetch = scripted(function() return quarters() end)
+          local _, h = handle(via(fetch), read)
+          local err = failing(call, function() return h:save(file) end)
+          assert.are.equal("binary_path_refused", code_of(err), call .. ": " .. text_of(err))
+          assert.is_false(exists(file), call .. ": the destination was written")
+          assert.are.same({}, partials(dir), call .. ": a partial is left beside the destination")
+        end
+        local k = kept()
+        local _, fetch = scripted(function() return rest(5000) end)
+        local _, h = handle(via(fetch), read)
+        local err = failing("close", function() return h:save(k.file, { resume = k.token }) end)
+        assert.are.equal("binary_path_refused", code_of(err), "resumed: " .. text_of(err))
+        assert.is_false(exists(k.file), "resumed: the destination was written")
+        assert.are.same({}, partials(k.dir), "resumed: a partial is left beside the destination")
+      end)
+
       -- Every answer the loop leaves behind is let go once: a cut one before
       -- the rest is asked for, a refused continuation as it fails, an aborted
       -- one where the signal stopped it.
@@ -2407,6 +2447,36 @@ local function hardening_cases(listener)
         assert.are.same({}, problems, table.concat(problems, "; "))
       end)
     end
+  end
+
+  if read ~= nil and has("stream") then
+    -- A file handle is committed by its flush. A table cannot stand in for
+    -- one, so a real handle's own write or flush fails.
+    add("H45: a stream sink whose final flush fails fails the transfer", function()
+      local methods = getmetatable(io.stdout).__index
+      local function piped(call)
+        local f = io.tmpfile()
+        local real = methods[call]
+        methods[call] = function(g, ...)
+          if g == f then return nil, "No space left on device", 28 end
+          return real(g, ...)
+        end
+        local _, fetch = scripted(function() return reply(200, typed(), FILE) end)
+        local _, h = handle(via(fetch), read)
+        local ok, err = pcall(refused, function() return h:pipe(f) end)
+        methods[call] = real
+        local size = f:seek("end")
+        f:close()
+        if not ok then error(err, 0) end
+        return err, size
+      end
+      local wrote = piped("write")
+      local flushed, size = piped("flush")
+      assert.are.equal(#FILE, size, "the flush came before the last write")
+      -- Each assert names its own line.
+      local function unplaced(err) return (msg_of(err):gsub("%S+%.lua:%d+: ", "", 1)) end
+      assert.are.same({ code_of(wrote), unplaced(wrote) }, { code_of(flushed), unplaced(flushed) })
+    end)
   end
 
   if write ~= nil then

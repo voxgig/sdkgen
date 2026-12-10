@@ -102,6 +102,7 @@ const TAGS = [
 
   'binary',
   'sign',
+  'option',
 ]
 
 

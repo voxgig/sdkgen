@@ -2,6 +2,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, jsKey,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  jsObject, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -47,8 +48,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
-  const opened = feature ?
-    'const client = new ' + model.Name + 'SDK({ feature: { binary: { active: true } } })\n' : ''
+  const opened = feature ? 'const client = new ' + model.Name + 'SDK(' +
+    jsObject(optionPairs(model, [['feature.binary.active', 'true']])) + ')\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
@@ -104,9 +107,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts?: object, ctrl?: object)',
         returns: 'Promise<Uint8Array>',
         desc: feature ?
-          'The content, whole or one `range` (`{ start, length }` or `{ last }`), within ' +
-          '`maxBuffer`. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `range` (`{ start, length }` or `{ last }`)' + within +
+          '. Options: `range`, `acceptWhole`, `ifMatch`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

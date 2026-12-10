@@ -62,11 +62,14 @@ defmodule ProjectName.Feature.Retry do
         if raised != nil, do: raise(raised), else: {res, err}
 
       streamed and not is_function(reopen, 0) ->
+        if err != nil, do: ProjectName.Transfer.cancel_body(res)
         {nil, spent(ctx, res, err || raised)}
 
       true ->
         wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
         track(f, ctx, attempt + 1, res, err, raised, wait)
+        # A transport may return an answer beside its error.
+        if err != nil, do: ProjectName.Transfer.cancel_body(res)
 
         if F.wait(f, wait, fetchdef) do
           F.aborted(ctx)

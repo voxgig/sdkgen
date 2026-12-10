@@ -399,7 +399,7 @@ function basicSetup(extra?: any) {
 ${fixtureIdentity(entity)}
   options.entity = entityData.existing
 
-  let client = ${model.Name}SDK.test(options, extra)
+  let client = ${model.Name}SDK.test(options, atPath(extra))
   const struct = client.utility().struct
   const merge = struct.merge
   const transform = struct.transform
@@ -430,7 +430,7 @@ ${fixtureIdentity(entity)}
     if (!idmap || Array.isArray(idmap) || typeof idmap !== 'object') {
       throw new Error('Live ENTID must be a JSON object')
     }
-    client = new ${model.Name}SDK(merge([
+    client = new ${model.Name}SDK(atPath(merge([
       // FIRST, so the generated fields below win: sdk-test-control.json's
       // test.client.options adds to the live client, it does not redirect it.
       liveClientOptions(),
@@ -443,7 +443,7 @@ ${fixtureIdentity(entity)}
       // while there was nothing in that object; not harmless now.
       extra || {},
       { system: { fetch: transport.fetch } }
-    ]))
+    ])))
   }
 
   const setup = {
@@ -862,7 +862,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
       .stream('list', undefined, { ctrl: { throw: false } })) { }
 
     if (null != (config as any).feature?.rbac) {
-      const denied = ${SDK}.test(undefined, { feature: { rbac: { active: true, deny: true } } })
+      const denied = ${SDK}.test(undefined, atPath({ feature: { rbac: { active: true, deny: true } } }))
       await assert.rejects(async () => {
         for await (const _item of denied.${Entity}().stream('list')) { }
       }, (err: any) => 'rbac_denied' === err.code)
@@ -879,7 +879,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
   test('unexpected', async () => {
     const hook = new FailHook()
-    const client = new ${SDK}({ feature: { test: { active: true } }, extend: [hook] })
+    const client = extendedClient({ feature: { test: { active: true } }, extend: [hook] })
     await assert.rejects(client.${Entity}().list(), /hook failed/)
     assert(0 < hook.unexpected)
 
@@ -904,7 +904,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
       t.skip('feature not present in this SDK: validate')
       return
     }
-    const client = ${SDK}.test(undefined, { feature: { validate: { active: true } } })
+    const client = ${SDK}.test(undefined, atPath({ feature: { validate: { active: true } } }))
     await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('ts', JSON.stringify(bad.args))} as any),
       (err: any) => 'validate_failed' === err.code)
   })
@@ -926,7 +926,7 @@ function routeTest(model: Model, entity: ModelEntity): string {
   test('create-route', async () => {
     const client = ${SDK}.test()
     const given: any = ${args}
-    const dflt = ${SDK}.test(undefined, { params: given })
+    const dflt = ${SDK}.test(undefined, atPath({ params: given }))
     for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given], [dflt.${E}(), {}]] as any[]) {
       const explain: any = {}
       await ent.create({ ...data }, { explain })
@@ -951,7 +951,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
   return `
   test('direct-route', async () => {
     const given = ${given}
-    const fetchdef: any = await ${model.Name}SDK.test(undefined, { params: given })
+    const fetchdef: any = await ${model.Name}SDK.test(undefined, atPath({ params: given }))
       .prepare({ path: ${JSON.stringify(path)}, method: 'GET' })
     for (const val of Object.values(given)) {
       assert(String(fetchdef?.url).includes(String(val)), String(fetchdef?.url ?? fetchdef))

@@ -1205,7 +1205,41 @@
                 (handle-save (h (via f)) out)
                 (expect (same? (read-bytes out) RFULL) "short: the file is not whole")
                 (expect (and (= [1] @seen) (= [1 1] [@s1 @s2])) (str "short: at ask " @seen ", released " @s1 ", " @s2)))
-              (t/is-true (empty? @problems) (str/join "; " @problems))))]])
+              (t/is-true (empty? @problems) (str/join "; " @problems))))]
+         ;; A transport of the caller's may return an answer and an error at once.
+         ["H46: an answer returned beside an error is let go"
+          (fn []
+            (let [saved (fn [res]
+                          (let [calls (atom 0)
+                                fetch (fn [_ _] (if (= 1 (swap! calls inc))
+                                                  [(cut 5000) nil]
+                                                  [res (java.io.IOException. "read: connection reset by peer")]))]
+                            [(refused #(handle-save (h (via fetch [["attempts" 2]])) (str (htmp) "/e.bin"))) @calls]))
+                  [alone _] (saved nil)
+                  released (atom 0)
+                  ^java.util.Map beside (rest* 5000)
+                  _ (.put beside "cancel" (fn [] (swap! released inc)))
+                  [e asked] (saved beside)]
+              (t/is-eq (:code e) "binary_truncated" "code")
+              (when-not (= 2 asked) (t/fail! (str asked " request(s)")))
+              (when-not (= [(:code alone) (:msg alone)] [(:code e) (:msg e)])
+                (t/fail! (str "the save failed with " (:code e) " (" (:msg e) "), the error alone with "
+                              (:code alone) " (" (:msg alone) ")")))
+              (when-not (= 1 @released) (t/fail! (str "the answer returned beside the error was let go " @released " time(s)")))))]
+         ["H46: an answer returned beside an error to a save's first request is let go"
+          (fn []
+            (let [saved (fn [res]
+                          (refused #(handle-save (h (via (fn [_ _] [res (java.io.IOException. "read: connection reset by peer")])))
+                                                 (str (htmp) "/e.bin"))))
+                  alone (saved nil)
+                  released (atom 0)
+                  ^java.util.Map beside (whole "\"k1\"" (quarters))
+                  _ (.put beside "cancel" (fn [] (swap! released inc)))
+                  e (saved beside)]
+              (when-not (= [(:code alone) (:msg alone)] [(:code e) (:msg e)])
+                (t/fail! (str "the save failed with " (:code e) " (" (:msg e) "), the error alone with "
+                              (:code alone) " (" (:msg alone) ")")))
+              (when-not (= 1 @released) (t/fail! (str "the answer returned beside the error was let go " @released " time(s)")))))]])
       (when (and r (has "fs") (has "resume") (has "digest"))
         [["H41: a digest on a resumed download is verified, or it does not count"
           (fn []

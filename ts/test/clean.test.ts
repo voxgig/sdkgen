@@ -7,7 +7,7 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import * as struct from '@voxgig/struct'
 
-import { CLEAN_DEFAULTS, sandboxLoad } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, schema } from './featureharness'
 import { applyFacts, fact } from '../dist/helpers/facts'
 
 
@@ -20,18 +20,18 @@ const MODEL = Path.resolve(__dirname, '..', 'model', 'sdkgen.aontu')
 const MASK = '[redacted]'
 
 
-function loadClean(): any {
+function loadClean(mod: any = schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } })): any {
   return sandboxLoad(Path.join(TM, 'ts', 'src', 'utility', 'CleanUtility.ts'), {
     '../types': {},
-    '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+    '../Schema': mod,
     './MediaUtility': sandboxLoad(Path.join(TM, 'ts', 'src', 'utility', 'MediaUtility.ts'), {}),
   })
 }
 
 
-function loadCleanJs(): any {
+function loadCleanJs(mod: any = schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } })): any {
   return sandboxLoad(Path.join(TM, 'js', 'src', 'utility', 'CleanUtility.js'), {
-    '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+    '../Schema': mod,
     './MediaUtility': sandboxLoad(Path.join(TM, 'js', 'src', 'utility', 'MediaUtility.js'), {}),
   })
 }
@@ -246,6 +246,16 @@ describe('clean: the shipped ts utility', () => {
   })
 
 
+  test('a context without options reads each default where its option record puts it', () => {
+    const { mask, ...rest } = CLEAN_DEFAULTS
+    const moved = schema({ OPTSPEC: { clean: rest, redact: { mask: '#' + mask } } })
+    moved.OPTION = { ...moved.OPTION, 'clean.mask': { ...moved.OPTION['clean.mask'], path: 'redact.mask' } }
+    for (const load of [loadClean, loadCleanJs]) {
+      deepStrictEqual(load(moved).clean({}, { apikey: 'k1', name: 'n' }), { apikey: '#' + MASK, name: 'n' })
+    }
+  })
+
+
   test('cleanKey answers the key rule and values register once', () => {
     const mod = loadClean()
     const ctx = ctxWith(mod)
@@ -353,7 +363,7 @@ describe('clean: the registry makeOptions builds', () => {
     const { makeOptions } = sandboxLoad(
       Path.join(TM, 'ts', 'src', 'utility', 'MakeOptionsUtility.ts'), {
         '../types': {},
-        '../Schema': { OPTSPEC },
+        '../Schema': schema({ OPTSPEC }),
         './CleanUtility': cleanmod,
       })
     return { cleanmod, makeOptions }
@@ -464,6 +474,68 @@ describe('clean: the registry makeOptions builds', () => {
     deepStrictEqual(cleanmod.clean(ctx, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
     strictEqual(config.options.clean.values, 'CONFIG-SEEDED-1')
   })
+})
+
+
+// A project may move a credential to a path no word of clean.keys names: its
+// record's secret flag registers it there, before validation and after merge.
+describe('clean: a credential registers at the path its record names', () => {
+
+  const MOVED: Record<string, string> = { apikey: 'login.value', password: 'login.pass' }
+
+  function movedOptions(lang: 'ts' | 'js'): { cleanmod: any, makeOptions: any } {
+    const errs: any[] = []
+    const base: any = new Aontu().generate(readFileSync(MODEL, 'utf8'), { path: MODEL, errs })
+    strictEqual(errs.length, 0, 'model errors: ' + errs.map((e: any) => e.msg).join(' | '))
+    const option = base.main.kit.option
+    const shipped = schema().OPTION
+    const OPTION = { ...shipped }
+    for (const [id, path] of Object.entries(MOVED)) {
+      option[id].path = path
+      OPTION[id] = { ...shipped[id], path }
+    }
+    const model = applyFacts({ name: 'demo', main: { kit: { option } } })
+    const { feature, ...OPTSPEC } = fact(model.main.kit, 'optspec')
+    const cleanmod = 'ts' === lang ? loadClean() : loadCleanJs()
+    const { makeOptions } = sandboxLoad(
+      Path.join(TM, lang, 'src', 'utility', 'MakeOptionsUtility.' + lang), {
+        '../types': {},
+        '../Schema': schema({ OPTSPEC, OPTION }),
+        './CleanUtility': cleanmod,
+      })
+    return { cleanmod, makeOptions }
+  }
+
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': the caller\'s credentials are masked', () => {
+      const { cleanmod, makeOptions } = movedOptions(lang)
+      const ctx: any = { utility: { struct }, config: {}, options: {
+        login: { value: 'MOVED-KEY-12345', pass: 'MOVED-PASS-67890' } } }
+      ctx.options = makeOptions(ctx)
+      strictEqual(ctx.options.login.value, 'MOVED-KEY-12345')
+      strictEqual(cleanmod.clean(ctx, 'a MOVED-KEY-12345 b MOVED-PASS-67890'),
+        'a ' + MASK + ' b ' + MASK)
+    })
+
+    test(lang + ': a credential the config sets there is masked', () => {
+      const { cleanmod, makeOptions } = movedOptions(lang)
+      const ctx: any = { utility: { struct },
+        config: { options: { login: { value: 'CONFIG-KEY-12345' } } }, options: {} }
+      ctx.options = makeOptions(ctx)
+      strictEqual(cleanmod.clean(ctx, 'a CONFIG-KEY-12345'), 'a ' + MASK)
+    })
+
+    test(lang + ': the validation that rejects a mistyped credential cannot quote it', () => {
+      const { makeOptions } = movedOptions(lang)
+      throws(() => makeOptions({ utility: { struct }, config: {},
+        options: { login: { value: { held: 'TYPED-KEY-12345' } } } }),
+      (err: any) => {
+        ok(!String(err.message).includes('TYPED-KEY-12345'), err.message)
+        ok(String(err.message).includes(MASK), err.message)
+        return true
+      })
+    })
+  }
 })
 
 

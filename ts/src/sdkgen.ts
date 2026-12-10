@@ -19,7 +19,7 @@ import type {
 
 import { SdkGenError, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, credentialPlacement, isAuthSuppressed, isHttpBasicAuth,
   CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr,
-  configReprSetting, configDefinition, configOptions, clean, rawStringLiteral } from './utility'
+  configReprSetting, configDefinition, configOptions, configPlaced, clean, rawStringLiteral } from './utility'
 
 import { Main } from './cmp/Main'
 import { featureApplies, targetFeatures, featureTags, unknownTags, TAGS } from './helpers/applicability'
@@ -78,7 +78,10 @@ import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { sourceString, stringLiteral, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
-import { applyFacts, fact, refuseRootPlan, unsignedDigests, warnUnsignedDigests } from './helpers/facts'
+import {
+  applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames,
+  warnUnsignedDigests,
+} from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
 import { generateByTarget } from './helpers/targetrun'
 import { claimedFiles, pruneGenerated } from './helpers/generated'
@@ -86,13 +89,15 @@ import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
 import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
-import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
+import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
+import { jsObject, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
@@ -350,6 +355,8 @@ function SdkGen(opts: SdkGenOptions) {
     warnUngeneratedOps(model, log, targetOrigins(model))
     warnUnsignedDigests(model, log)
     warnAdoptedOptions(model, log)
+    warnUnreadRenames(model, log)
+    warnRequiredCredentials(model, log)
 
     let Root = spec.root
 
@@ -1063,6 +1070,7 @@ export type {
   ManifestRead,
   FeatureDoc,
   OptionDoc,
+  OptionPairs,
 }
 
 export type {
@@ -1192,6 +1200,7 @@ export {
   configReprSetting,
   configDefinition,
   configOptions,
+  configPlaced,
   clean,
   rawStringLiteral,
 
@@ -1224,6 +1233,7 @@ export {
   entitySpecs,
   validateSeeds,
   optionSpec,
+  optionTable,
   featureOptionSpec,
   entitySpecMap,
   canonToDtype,
@@ -1375,6 +1385,10 @@ export {
   targetFeatures,
   featureDocs,
   optionDocs,
+  optionPath,
+  optionPairs,
+  serverVariableOption,
+  jsObject,
   featureTags,
   unknownTags,
   TAGS,

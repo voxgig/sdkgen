@@ -6,6 +6,7 @@ import {
   BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
 } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
+import { OPTION, option } from '../../utility/OptionUtility'
 import {
   answeredFile, bodyFailure, contentCoding, contentRange, lengthFailure, numericOption,
   rangeAnswered,
@@ -765,10 +766,10 @@ class BinaryFeature extends BaseFeature {
     transfer.total = length
 
     const memory = 'memory' === mode
-    const max = numericOption(ctx.options?.maxBuffer, MAX_BUFFER)
+    const max = numericOption(option(ctx, OPTION['limit.buffer']), MAX_BUFFER)
     if (memory && null != length && length > max) {
       throw ctx.error('binary_too_large', 'response: body of ' + length +
-        ' bytes exceeds maxBuffer (' + max + ' bytes)')
+        ' bytes exceeds ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
     }
 
     const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
@@ -803,7 +804,7 @@ class BinaryFeature extends BaseFeature {
     return {
       length,
       cap: memory ? max : null == length ? numericOption(this._options.maxBytes, MAX_BYTES) : undefined,
-      capName: memory ? 'maxBuffer' : 'maxBytes',
+      capName: memory ? OPTION['limit.buffer'].path : 'maxBytes',
       digest: null == this._plugins.digest ? undefined : digest,
       coded: encoded,
     }

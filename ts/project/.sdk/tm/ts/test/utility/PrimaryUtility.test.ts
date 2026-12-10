@@ -11,6 +11,8 @@ import {
 import {
   SDK,
   TEST_JSON_FILE,
+  atHome,
+  atPath,
   keyed,
   UNKEYED,
 } from './index'
@@ -103,7 +105,7 @@ describe('PrimaryUtility', async () => {
   function credential(name?: string) {
     const ctx: any = {
       utility,
-      client: { options: () => ({ apikey: 'PROBE', auth: { prefix: '', name } }) },
+      client: { options: () => atPath({ apikey: 'PROBE', auth: { prefix: '', name } }) },
       spec: { headers: {}, query: {} },
       error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
     }
@@ -139,7 +141,7 @@ describe('PrimaryUtility', async () => {
   // Read from the config, never from a probe: a probe that finds no
   // credential is the regression this section exists to catch.
   test('auth-basic', async (t) => {
-    if (null == (config as any).options?.auth) {
+    if (null == atHome((config as any).options)?.auth) {
       return t.skip("this SDK's config declares no auth, so it places no credential")
     }
 
@@ -147,9 +149,9 @@ describe('PrimaryUtility', async () => {
     if (null == sdkopts) {
       return t.skip(UNKEYED)
     }
-    const authClient = SDK.test({}, sdkopts)
+    const authClient = SDK.test({}, atPath(sdkopts))
 
-    const cred = credential(authClient.options().auth?.name)
+    const cred = credential(atHome(authClient.options()).auth?.name)
     ok(null != cred, 'prepareAuth placed no credential in headers or query')
 
     const section = spec.prepareAuth
@@ -215,17 +217,19 @@ describe('PrimaryUtility', async () => {
 
   test('options-basic', async () => {
     await runsection('makeOptions', (vin: any) => {
-      const ctx = utility.makeContext({ options: vin.options, config: vin.config })
+      const cfg = null == vin.config?.options ? vin.config :
+        { ...vin.config, options: atPath(vin.config.options) }
+      const ctx = utility.makeContext({ options: atPath(vin.options), config: cfg })
       ctx.client = client
       ctx.utility = utility
-      return utility.makeOptions(ctx)
+      return atHome(utility.makeOptions(ctx))
     })
   })
 
 
   test('spec-basic', async () => {
     const sdkopts = spec.makeSpec?.DEF?.setup?.a || {}
-    const specClient = SDK.test({}, sdkopts)
+    const specClient = SDK.test({}, atPath(sdkopts))
     await runsection('makeSpec', (ctx: any) => {
       ctx.client = specClient
       ctx.options = specClient.options()
@@ -340,6 +344,7 @@ describe('PrimaryUtility', async () => {
 
   test('resbody-raw', async (t) => {
     await runcodec(t, 'resultBody', 'raw', 'raw', async (ctx: any) => {
+      ctx.options = atPath(ctx.options)
       ctx.response.body = sourced(ctx.response.body)
       await utility.resultBody(ctx)
       const transfer = ctx.ctrl?.transfer
@@ -370,11 +375,11 @@ describe('PrimaryUtility', async () => {
   // An accepted delete answers 202 with an empty body, which is no body.
   test('resbody-empty', async () => {
     const read = async (res: any) => {
-      const reqClient = new (SDK as any)({
+      const reqClient = new (SDK as any)(atPath({
         auth: null,
         base: 'http://localhost:8080',
         system: { fetch: async () => res },
-      })
+      }))
       const reqUtility = reqClient.utility()
       const ctx = reqUtility.makeContext({
         opname: 'remove',
@@ -401,11 +406,11 @@ describe('PrimaryUtility', async () => {
       json: async () => ({ id: 'res01' }),
       body: 'present',
     })
-    const reqClient = new (SDK as any)({
+    const reqClient = new (SDK as any)(atPath({
       auth: null,
       base: 'http://localhost:8080',
       system: { fetch: mockFetch }
-    })
+    }))
     const reqUtility = reqClient.utility()
     await runsection('makeRequest', async (ctx: any) => {
       ctx.client = reqClient
@@ -453,7 +458,10 @@ describe('PrimaryUtility', async () => {
 
 
   test('makePoint-basic', async () => {
-    await runsection('makePoint', utility.makePoint)
+    await runsection('makePoint', (ctx: any) => {
+      ctx.options = atPath(ctx.options)
+      return utility.makePoint(ctx)
+    })
   })
 
 
@@ -570,7 +578,7 @@ describe('PrimaryUtility', async () => {
 
   test('fetcher-live', async () => {
     const calls: any[] = []
-    const liveClient = new (SDK as any)({
+    const liveClient = new (SDK as any)(atPath({
       auth: null,
       base: 'http://localhost:8080',
       system: {
@@ -579,7 +587,7 @@ describe('PrimaryUtility', async () => {
           return { status: 200, statusText: 'OK' }
         }
       }
-    })
+    }))
     const liveUtility = liveClient.utility()
     const ctx = liveUtility.makeContext({ opname: 'load' }, liveClient._rootctx)
     ctx.client = liveClient
@@ -593,11 +601,11 @@ describe('PrimaryUtility', async () => {
 
 
   test('fetcher-blocked-test-mode', async () => {
-    const blockedClient = new (SDK as any)({
+    const blockedClient = new (SDK as any)(atPath({
       auth: null,
       base: 'http://localhost:8080',
       system: { fetch: async () => ({}) }
-    })
+    }))
     blockedClient._mode = 'test'
 
     const blockedUtility = blockedClient.utility()
@@ -613,7 +621,7 @@ describe('PrimaryUtility', async () => {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   test('fetcher-getonly-guard', async () => {
-    const liveClient = new (SDK as any)({ base: 'http://127.0.0.1:9', auth: null })
+    const liveClient = new (SDK as any)(atPath({ base: 'http://127.0.0.1:9', auth: null }))
     const liveUtility = liveClient.utility()
     const ctx = liveUtility.makeContext({ opname: 'create' }, liveClient._rootctx)
     ctx.client = liveClient
@@ -655,7 +663,7 @@ describe('PrimaryUtility', async () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
     const base = 'http://127.0.0.1:' + (server.address() as any).port
     try {
-      const liveClient = new (SDK as any)({ base, auth: null })
+      const liveClient = new (SDK as any)(atPath({ base, auth: null }))
       const liveUtility = liveClient.utility()
       const ctx = liveUtility.makeContext({ opname: 'load' }, liveClient._rootctx)
       ctx.client = liveClient

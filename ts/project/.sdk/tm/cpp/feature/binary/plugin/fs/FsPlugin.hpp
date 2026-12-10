@@ -307,6 +307,16 @@ inline void move(const CtxPtr& ctx, const std::string& part, const std::string& 
   }
 }
 
+inline int syncFd(int fd) {
+  if (binaryFileSync) return binaryFileSync(fd);
+  return fsync(fd);
+}
+
+inline int closeFd(int fd) {
+  if (binaryFileClose) return binaryFileClose(fd);
+  return ::close(fd);
+}
+
 // An open partial: its descriptor (-1 once closed), its identity, and a
 // running SHA-256 of what it holds.
 struct Partial {
@@ -319,9 +329,12 @@ struct Partial {
 
   ~Partial() { close(); }
 
-  void close() {
-    if (0 <= fd) ::close(fd);
+  // The errno of a close that failed, else 0: the descriptor is gone either
+  // way.
+  int close() {
+    int e = 0 <= fd && 0 != closeFd(fd) ? errno : 0;
     fd = -1;
+    return e;
   }
 };
 
@@ -486,10 +499,11 @@ inline BinarySink sink(const CtxPtr& ctx, const std::string& file, bool overwrit
     p->close();
   };
   s.commit = [ctx, p, part, file, overwrite, ours, replaced, writing]() {
-    int synced = 0 == fsync(p->fd) ? 0 : errno;
-    p->close();
+    int synced = 0 == syncFd(p->fd) ? 0 : errno;
+    int closed = p->close();
     try {
       if (0 != synced) throw writing(synced);
+      if (0 != closed) throw writing(closed);
       if (!ours(part)) throw replaced();
       move(ctx, part, file, overwrite);
       if (!ours(file)) {

@@ -7,6 +7,8 @@ import Path from 'node:path'
 
 import { transform } from 'sucrase'
 
+import { optionUtility } from './featureharness'
+
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
@@ -37,20 +39,23 @@ function loadTemplate(rel: string, shims: Record<string, any> = {}): any {
 const IMPL: [string, any][] = [
   ['ts', loadTemplate('ts/src/utility/MakePointUtility.ts', {
     '../types': {},
+    './OptionUtility': optionUtility('ts'),
     './BinaryUtility': loadTemplate('ts/src/utility/BinaryUtility.ts', {
       '../types': {},
       './MediaUtility': loadTemplate('ts/src/utility/MediaUtility.ts'),
     }),
     './OpKeyUtility': loadTemplate('ts/src/utility/OpKeyUtility.ts'),
-    './ParamUtility': loadTemplate('ts/src/utility/ParamUtility.ts', { '../types': {} }),
+    './ParamUtility': loadTemplate('ts/src/utility/ParamUtility.ts',
+      { '../types': {}, './OptionUtility': optionUtility('ts') }),
     './PrepareMethodUtility': loadTemplate('ts/src/utility/PrepareMethodUtility.ts', { '../types': {} }),
   }).makePoint],
   ['js', loadTemplate('js/src/utility/MakePointUtility.js', {
+    './OptionUtility': optionUtility('js'),
     './BinaryUtility': loadTemplate('js/src/utility/BinaryUtility.js', {
       './MediaUtility': loadTemplate('js/src/utility/MediaUtility.js'),
     }),
     './OpKeyUtility': loadTemplate('js/src/utility/OpKeyUtility.js'),
-    './ParamUtility': loadTemplate('js/src/utility/ParamUtility.js'),
+    './ParamUtility': loadTemplate('js/src/utility/ParamUtility.js', { './OptionUtility': optionUtility('js') }),
     './PrepareMethodUtility': loadTemplate('js/src/utility/PrepareMethodUtility.js'),
   }).makePoint],
 ]

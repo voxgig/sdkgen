@@ -66,6 +66,11 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		}
 	}
 
+	// A transport may return an answer beside its error.
+	if fetchErr != nil {
+		CancelBody(fetched)
+	}
+
 	if fetchErr != nil && aborted(ctx) {
 		response.Err = ctx.MakeError("request_aborted", "request aborted")
 	} else if fetchErr != nil {

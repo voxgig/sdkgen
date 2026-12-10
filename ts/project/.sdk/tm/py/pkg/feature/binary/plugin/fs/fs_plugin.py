@@ -290,11 +290,11 @@ class _FileSink:
     def commit(self):
         try:
             os.fsync(self._fd)
+            self._close()
         except (OSError, ValueError) as err:
             self.abort()
             raise _failed(self._ctx, "binary_path_refused", "The download cannot be written",
                           err) from err
-        self._close()
         try:
             self._place()
         except (OSError, ValueError) as err:

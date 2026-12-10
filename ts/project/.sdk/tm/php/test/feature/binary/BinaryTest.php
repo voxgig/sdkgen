@@ -1812,7 +1812,7 @@ class BinaryTest extends TestCase
                 'H6 digest', 'H7 error body', 'H13 explain', 'H16 release', 'H17 weak', 'H20 supplied fetch',
                 'H22 read', 'H29 coded', 'A11 slots', 'A11 unread body');
             if (self::has('stream')) {
-                array_push($names, 'H42 cancel unread', 'H19 slow reader');
+                array_push($names, 'H42 cancel unread', 'H19 slow reader', self::H45_FLUSH);
                 if (self::has('digest')) {
                     $names[] = 'A6 stream prefix';
                 }
@@ -1823,7 +1823,7 @@ class BinaryTest extends TestCase
                 if (self::has('resume')) {
                     array_push($names, 'H24 continuation', 'H24 final', 'H40 continuation checked',
                         'H25 kept partial', 'H25 swapped partial', 'H26 token on error', self::H44_PARTWAY,
-                        self::H44_UNCUT, self::H44_RESTART, self::LETGO);
+                        self::H44_UNCUT, self::H44_RESTART, self::H45_COMMIT, self::LETGO);
                     if (self::has('digest')) {
                         $names[] = 'H41 resumed digest';
                     }
@@ -1940,6 +1940,9 @@ class BinaryTest extends TestCase
     private const H44_PARTWAY = 'H44: a write that fails partway through a chunk keeps the partial its token resumes';
     private const H44_UNCUT = 'H44: a partial that cannot be rolled back is not kept';
     private const H44_RESTART = 'H44: a restart whose truncation fails lets its answer go';
+
+    private const H45_FLUSH = 'H45: a stream sink whose final flush fails fails the transfer';
+    private const H45_COMMIT = 'H45: a save whose final sync or close fails places nothing';
 
     private static function kfull(): string
     {
@@ -2327,6 +2330,27 @@ class BinaryTest extends TestCase
                 $this->assertSame([], self::partials($dir), 'a partial is left beside the destination');
                 $this->assertNull($h->token(), 'the client holds a token for the slot');
                 return;
+            case self::H45_COMMIT:
+                // A close that fails has still let its handle go.
+                $faults = ['fflush' => fn ($handle): bool => false, 'fsync' => fn ($handle): bool => false,
+                    'fclose' => fn ($handle): bool => fclose($handle) && false];
+                foreach ($faults as $call => $fault) {
+                    $dir = self::tmpdir();
+                    $file = $dir . '/c.bin';
+                    $h = self::h(self::via(self::scripted(fn () => self::kwhole(self::quarters()), $calls)), $read);
+                    $err = self::faulted([$call => $fault], fn () => self::refused(fn () => $h->save($file)));
+                    $this->assertSame('binary_path_refused', $err->sdk_code, $call . ': ' . $err->getMessage());
+                    $this->assertFalse(file_exists($file), $call . ': the destination was written');
+                    $this->assertSame([], self::partials($dir), $call . ': a partial is left beside the destination');
+                }
+                $k = self::kept();
+                $h = self::h(self::via(self::scripted(fn () => self::krest(5000), $calls)), $read);
+                $err = self::faulted(['fclose' => $faults['fclose']],
+                    fn () => self::refused(fn () => $h->save($k['file'], ['resume' => $k['token']])));
+                $this->assertSame('binary_path_refused', $err->sdk_code, 'resumed: ' . $err->getMessage());
+                $this->assertFalse(file_exists($k['file']), 'resumed: the destination was written');
+                $this->assertSame([], self::partials($k['dir']), 'resumed: a partial is left beside the destination');
+                return;
         }
         $this->fail('no such case: ' . $name);
     }
@@ -2337,7 +2361,7 @@ class BinaryTest extends TestCase
         $write = self::writeSlot();
         $file = self::hfile();
         $calls = [];
-        if (1 === preg_match('/^H(24|25|26|40|41|44)\b/', $name)) {
+        if (1 === preg_match('/^H(24|25|26|40|41|44)\b/', $name) || self::H45_COMMIT === $name) {
             $this->resumeHardening($name);
             return;
         }
@@ -2666,6 +2690,31 @@ class BinaryTest extends TestCase
                     }
                 }
                 $this->assertLessThanOrEqual($taken + 3, $body->pulls, 'pulled ' . $body->pulls . ' for ' . $taken . ' read');
+                return;
+            case self::H45_FLUSH:
+                // A stream is committed by its flush.
+                $piped = function (bool $flushes) use ($read, $file, &$calls): \Throwable {
+                    FullStream::$writes = $flushes;
+                    $sink = fopen(FullStream::SCHEME . '://sink', 'wb');
+                    try {
+                        self::h(self::via(self::scripted(fn () => self::answer(200, self::typed(), $file), $calls)),
+                            $read)->pipe($sink);
+                    } catch (\Throwable $err) {
+                        return $err;
+                    } finally {
+                        fclose($sink);
+                    }
+                    $this->fail('the pipe was not refused');
+                };
+                stream_wrapper_register(FullStream::SCHEME, FullStream::class);
+                try {
+                    $wrote = $piped(false);
+                    $flushed = $piped(true);
+                } finally {
+                    stream_wrapper_unregister(FullStream::SCHEME);
+                }
+                $this->assertSame(strlen($file), FullStream::$took, 'the flush came before the last write');
+                $this->assertSame([get_class($wrote), $wrote->getMessage()], [get_class($flushed), $flushed->getMessage()]);
                 return;
             case 'A6 stream prefix':
                 $fetch = self::scripted(fn () => self::answer(200, self::typed(['repr-digest' => self::sha('sha-256', 'other')]),
@@ -4132,5 +4181,37 @@ class BinaryTest extends TestCase
                 return;
         }
         $this->fail('no session case is named ' . $name);
+    }
+}
+
+// A stream that takes its writes and fails its flush, or refuses its writes,
+// as a full disk does.
+class FullStream
+{
+    public const SCHEME = 'binarysuite-full';
+
+    public static bool $writes = false;
+    public static int $took = 0;
+
+    public $context;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
+    {
+        self::$took = 0;
+        return true;
+    }
+
+    public function stream_write(string $data): int
+    {
+        if (!self::$writes) {
+            return 0;
+        }
+        self::$took += strlen($data);
+        return strlen($data);
+    }
+
+    public function stream_flush(): bool
+    {
+        return false;
     }
 }

@@ -45,7 +45,7 @@ function render(spec: {
 import { Context, Spec } from '../types'
 ` + ('cookie' === spec.where && !spec.suppressed ? `import { cookieKeep } from './PrepareHeadersUtility'
 ` : '') + ('header' === spec.where && !spec.suppressed ? `import { callArgs } from './ParamUtility'
-` : '') + (!spec.suppressed ? `import { secretsActive } from './MakeOptionsUtility'
+` : '') + (!spec.suppressed ? `import { DERIVED, OPTION, option, optionAt, secretsActive } from './OptionUtility'
 ` : '') + `
 `
 
@@ -77,12 +77,6 @@ const CRED_name = '${jsstr(spec.name)}'
 ${'cookie' === spec.where ? `
 const COOKIE_header = 'cookie'
 ` : ''}
-const OPTION_apikey = 'apikey'
-const OPTION_secret = 'secret'
-
-const NOTFOUND = '__NOTFOUND__'
-
-
 // The client's \`auth.name\` option, when set, replaces the name the API declares.
 function credName(name: any): string {
   return 'string' === typeof name && '' !== name ? ${caseFold(spec.where, 'name')} : CRED_name
@@ -93,15 +87,15 @@ ${ownSpelled(spec.where)}
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
-function credentialMark(ctx: Context, options: any, sent: boolean): void {
-  if (null == ctx.out || secretsActive(options)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx.spec?.headers, options))' : ''}) {
+function credentialMark(ctx: Context, sent: boolean): void {
+  if (null == ctx.out || secretsActive(ctx)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx, ctx.spec?.headers))' : ''}) {
     return
   }
-  const listed = options.__derived__?.scheme?.needs ?? ctx.config?.needs
+  const listed = option(ctx, DERIVED.scheme)?.needs ?? ctx.config?.needs
   const needs: string[] = Array.isArray(listed) ? [...listed] : []
   ctx.out.credential = sent ? { sent } : {
-    sent, off: null == options.auth, needs,
-    unset: needs.filter((need) => 'string' !== typeof options[need] || '' === options[need]),
+    sent, off: null == option(ctx, OPTION.auth), needs,
+    unset: needs.filter((need) => 'string' !== typeof optionAt(ctx, need) || '' === optionAt(ctx, need)),
   }
 }
 
@@ -122,18 +116,16 @@ function prepareAuth(ctx: Context): Spec | Error {
   }
 
   const ${target(spec.where)} = spec.${target(spec.where)}
-${cookieHelper(spec.where)}
-  const options = client.options()
-${ownHeader(spec.where)}
+${cookieHelper(spec.where)}${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
-  if (null == options.auth) {
+  if (null == option(ctx, OPTION.auth)) {
     ${clear(spec.where, 'CRED_name')}
-    credentialMark(ctx, options, false)
+    credentialMark(ctx, false)
     return spec
   }
 ${signedBlock(spec.signed, spec.where)}
-  const prefix = options.auth.prefix
-  const name = credName(options.auth.name)
+  const prefix = option(ctx, OPTION['auth.prefix'])
+  const name = credName(option(ctx, OPTION['auth.name']))
 
   // A credential left under the declared name would travel beside the renamed one.
   if (CRED_name !== name) {
@@ -151,10 +143,10 @@ ${credential(spec.secrets)}`
   // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
   // The password may be empty (RFC 7617): Lob, for one, documents the key as
   // the user with a blank password (\`curl -u key:\`).
-  if (true === options.auth.basic) {
-    const secret = getprop(options, OPTION_secret, NOTFOUND)
-    const noApikey = NOTFOUND === apikey || null == apikey || '' === apikey
-    const pass = NOTFOUND === secret || null == secret ? '' : secret
+  if (true === option(ctx, OPTION['auth.basic'])) {
+    const secret = option(ctx, OPTION.password)
+    const noApikey = null == apikey || '' === apikey
+    const pass = null == secret ? '' : secret
 
     if (noApikey) {
       delprop(headers, name)
@@ -167,13 +159,13 @@ ${credential(spec.secrets)}`
       setprop(headers, name, prefix ? prefix + ' ' + b64 : b64)
     }
 
-    credentialMark(ctx, options, !noApikey)
+    credentialMark(ctx, !noApikey)
     return spec
   }
 ` : ''
 
   return head + preamble + basicBlock + `
-  const sent = !(NOTFOUND === apikey || null == apikey || '' === apikey)
+  const sent = !(null == apikey || '' === apikey)
   if (sent) {
 ${place(spec.where, 'name')}
   }
@@ -181,7 +173,7 @@ ${place(spec.where, 'name')}
     ${clear(spec.where, 'name')}
   }
 
-  credentialMark(ctx, options, sent)
+  credentialMark(ctx, sent)
   return spec
 }
 
@@ -197,7 +189,7 @@ export {
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
-  if ('hmac' === options.__derived__?.scheme?.kind) {
+  if ('hmac' === option(ctx, DERIVED.scheme)?.kind) {
     ${clear(where, 'CRED_name')}
     return spec
   }
@@ -209,9 +201,9 @@ function credential(secrets: boolean): string {
   return secrets ? `
   // The secrets feature holds what it resolved or bought; the options hold what the caller set.
   const held = client._secrets?.credential()
-  const apikey = null == held || '' === held ? getprop(options, OPTION_apikey, NOTFOUND) : held
+  const apikey = null == held || '' === held ? option(ctx, OPTION.apikey) : held
 ` : `
-  const apikey = getprop(options, OPTION_apikey, NOTFOUND)
+  const apikey = option(ctx, OPTION.apikey)
 `
 }
 
@@ -222,13 +214,19 @@ function ownHeader(where: string): string {
   }
 
   return `
-  const named = [CRED_name, credName(options.auth?.name)]
+  const named = [CRED_name, credName(option(ctx, OPTION['auth.name']))]
   const own = callArgs(ctx, 'header')
     .filter((arg) => null != arg.val && named.includes(arg.wire.toLowerCase()))
+    .map((arg) => arg.val)
+  // A call's own header of that name is the caller's credential too.
+  const call = ctx.ctrl?.headers
+  for (const key of Object.keys(call ?? {})) {
+    if (null != call[key] && named.includes(key.toLowerCase())) own.push(call[key])
+  }
   if (0 < own.length) {
     // A redirect to another origin drops what the registry knows.
-    for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
-    credentialMark(ctx, options, true)
+    for (const val of own) utility.cleanAdd(ctx, struct.stringify(val))
+    credentialMark(ctx, true)
     return spec
   }
 `
@@ -239,8 +237,8 @@ function ownSpelled(where: string): string {
   return 'header' !== where ? '' : `
 // A header the caller set under the scheme's name in another case is not
 // cleared, and goes out.
-function ownSpelled(headers: any, options: any): boolean {
-  const named = [CRED_name, credName(options.auth?.name)]
+function ownSpelled(ctx: Context, headers: any): boolean {
+  const named = [CRED_name, credName(option(ctx, OPTION['auth.name']))]
   return Object.keys(headers ?? {}).some((key) => named.includes(key.toLowerCase()))
 }
 `

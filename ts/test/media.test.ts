@@ -13,7 +13,7 @@ import * as struct from '@voxgig/struct'
 import { SdkGen, configDefinition, bodyNote, opRawBody } from '../dist/sdkgen'
 
 import { STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot } from './generateharness'
-import { loadBase, loadFeature, sandboxLoad, transformRequest } from './featureharness'
+import { jsSchema, loadBase, loadFeature, sandboxLoad, schema, transformRequest } from './featureharness'
 import { MEDIA_MODEL } from './mediaprobes'
 
 
@@ -27,7 +27,8 @@ function loadTs(rel: string, shims: Record<string, any> = {}): any {
     filePath: file,
   }).code
 
-  const req = (p: string) => p in shims ? shims[p] : '../types' === p ? {} : p.startsWith('.') ?
+  const req = (p: string) => p in shims ? shims[p] : '../types' === p ? {} :
+    /(^|\/)Schema$/.test(p) ? schema() : p.startsWith('.') ?
     loadTs(Path.relative(TM, Path.resolve(Path.dirname(file), p)) + '.ts', shims) : require(p)
 
   const mod: any = { exports: {} }
@@ -40,6 +41,7 @@ function loadTs(rel: string, shims: Record<string, any> = {}): any {
 const STEPS = ['Param', 'PrepareHeaders', 'PrepareBody', 'PrepareQuery', 'TransformRequest',
   'MakeFetchDef']
 
+jsSchema()
 const PIPES: Record<string, any> = {
   ts: Object.assign({}, ...STEPS.map((s) => loadTs('ts/src/utility/' + s + 'Utility.ts'))),
   js: Object.assign({}, ...STEPS.map((s) =>

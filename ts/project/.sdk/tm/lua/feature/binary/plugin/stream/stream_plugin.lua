@@ -155,7 +155,7 @@ local function sink(ctx, target)
   if io.type(target) == "file" then
     return {
       write = function(chunk) assert(target:write(chunk)) end,
-      commit = function() target:flush() end,
+      commit = function() assert(target:flush()) end,
       abort = function() end,
     }
   end

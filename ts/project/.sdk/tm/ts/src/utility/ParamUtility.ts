@@ -1,5 +1,7 @@
 import { Context, ParamDef, Point } from '../types'
 
+import { OPTION, option } from './OptionUtility'
+
 
 function param(ctx: Context, paramdef: ParamDef): any {
   const point = ctx.point
@@ -67,7 +69,7 @@ function paramValue(ctx: Context, point: Point | undefined, key: string): any {
 // else the API's.
 function paramDefault(ctx: Context, name: string, orig?: string): any {
   const getprop = ctx.utility.struct.getprop
-  const params = getprop(ctx.options, 'params')
+  const params = option(ctx, OPTION.params)
 
   let val = getprop(params, name)
 

@@ -7,6 +7,7 @@ const { inspect, isDeepStrictEqual } = require('node:util')
 
 const { SDK, config } = require('../../..')
 const { hmac } = require('../../../src/feature/hmac/HmacFeature')
+const { atPath } = require('../../utility/index')
 
 
 // The vendor's published example request, and the same request as a POST.
@@ -79,7 +80,7 @@ function client(over = {}) {
     const status = statuses[Math.min(sent.length, statuses.length) - 1]
     return new Response('{"id":"i1"}', { status, headers: { 'content-type': 'application/json' } })
   }
-  const sdk = new SDK({
+  const sdk = new SDK(atPath({
     test: { active: false !== over.test },
     apikey: over.apikey ?? VENDOR.apikey,
     secret: over.secret ?? VENDOR.secret,
@@ -87,7 +88,7 @@ function client(over = {}) {
     auth: { scheme: SCHEME?.name },
     system: { fetch, ...(over.seam ?? { now: VENDOR.now, nonce: VENDOR.nonce }) },
     feature: over.feature ?? { hmac: { active: true } },
-  })
+  }))
   return { sdk, sent }
 }
 
@@ -236,13 +237,13 @@ describe('feature:hmac', () => {
       })
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
       try {
-        const sdk = signingAs(new SDK({
+        const sdk = signingAs(new SDK(atPath({
           test: { active: false },
           apikey: VENDOR.apikey, secret: VENDOR.secret,
           base: 'http://127.0.0.1:' + server.address().port, prefix: '', suffix: '',
           auth: { scheme: SCHEME.name },
           feature: { hmac: { active: true } },
-        }), VENDOR_FORMAT)
+        })), VENDOR_FORMAT)
         const res = await sdk.direct({ method: 'GET', path: '/first' })
         assert.ok(res.ok, String(res.err))
         assert.deepEqual(seen.map((req) => new URL(req.url).pathname), ['/first', '/second'])
@@ -281,13 +282,13 @@ describe('feature:hmac', () => {
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
       }
       try {
-        const sdk = signingAs(new SDK({
+        const sdk = signingAs(new SDK(atPath({
           test: { active: false },
           apikey: VENDOR.apikey, secret: VENDOR.secret,
           base: origin(home), prefix: '', suffix: '',
           auth: { scheme: SCHEME.name },
           feature: { hmac: { active: true } },
-        }), VENDOR_FORMAT)
+        })), VENDOR_FORMAT)
         const res = await sdk.direct({ method: 'GET', path: '/first' })
         assert.ok(res.ok, String(res.err))
         const route = (req) => req.name + ' ' + new URL(req.url).pathname

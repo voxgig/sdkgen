@@ -5,7 +5,7 @@ import { JostracaResult, each } from 'jostraca'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { targetFeatures } from './helpers/applicability'
+import { providedBy, targetFeatures } from './helpers/applicability'
 
 import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
@@ -14,6 +14,7 @@ import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
 import { fact } from './helpers/facts'
+import { placeDefaults } from './helpers/option'
 
 
 function resolvePath(ctx$: any, path: string): any {
@@ -222,7 +223,9 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configOff,
   configOptions,
+  configPlaced,
   clean,
   rawStringLiteral,
 }
@@ -437,8 +440,6 @@ function configScheme(scheme: any, primary: any): any {
 function configDefinition(model: any, targetname?: string): { def: any, json: string } {
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const feature = targetFeatures(model, targetname)
-
   const entityDefs: any = {}
   each(entity, (e: any) => {
     const fields = each(e.fields || {}).filter((f: any) => false !== f.a)
@@ -455,25 +456,7 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
     }, true)
   })
 
-  const featureDefs: any = {}
-  each(feature, (f: any) => {
-    const fdef: any = { ...(f.config || {}) }
-    if (null != f.transport && '' !== f.transport) {
-      fdef.transport = String(f.transport)
-    }
-
-    for (const factname of Object.keys(f.spec || {}).sort()) {
-      const optkey = f.spec[factname]
-      const fact = SPEC_FACTS[factname]?.(model)
-      if (null == fact || null == optkey || '' === optkey) {
-        continue
-      }
-      fdef.options = { ...(fdef.options || {}) }
-      fdef.options[optkey] = { ...(fdef.options[optkey] || {}), ...fact }
-    }
-
-    featureDefs[f.name] = fdef
-  })
+  const featureDefs = configFeatures(model, targetname)
 
   const options = configOptions(model)
 
@@ -513,7 +496,83 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
     if (!auth.suppressed && schemes.some((s: any) => '' !== s.scheme)) {
       def.schemes = schemes.map((s: any) => configScheme(s, options.auth))
     }
+    placedDefaults(model, targetname, options, featureDefs)
   }
 
   return { def, json: JSON.stringify(def) }
+}
+
+
+// What each feature's config holds: its model's `config`, its transport role,
+// and the facts its `spec` names, among its options.
+function configFeatures(model: any, targetname?: string): any {
+  const feature = targetFeatures(model, targetname)
+
+  const featureDefs: any = {}
+  each(feature, (f: any) => {
+    const fdef: any = { ...(f.config || {}) }
+    if (null != f.transport && '' !== f.transport) {
+      fdef.transport = String(f.transport)
+    }
+
+    for (const factname of Object.keys(f.spec || {}).sort()) {
+      const optkey = f.spec[factname]
+      const fact = SPEC_FACTS[factname]?.(model)
+      if (null == fact || null == optkey || '' === optkey) {
+        continue
+      }
+      fdef.options = { ...(fdef.options || {}) }
+      fdef.options[optkey] = { ...(fdef.options[optkey] || {}), ...fact }
+    }
+
+    featureDefs[f.name] = fdef
+  })
+
+  return featureDefs
+}
+
+
+// In a target that reads its options through the table, each default sits
+// where the project sets its option, and the default of an option the project
+// switched off is returned by id, for the table to hold in its place.
+function placedDefaults(
+  model: any, targetname: string | undefined, options: any, feature: any,
+): Map<string, any> {
+  const kit = model.main?.[KIT]
+  const target = null == targetname ? undefined : kit?.target?.[targetname]
+  if (null == target || null == kit?.fact || !providedBy(target).includes('option')) {
+    return new Map()
+  }
+  // Moved in copies: the maps hold the model's own nodes.
+  for (const key of Object.keys(options)) {
+    options[key] = copyJson(options[key])
+  }
+  for (const name of Object.keys(feature)) {
+    if (null != feature[name]?.options) {
+      feature[name] = { ...feature[name], options: copyJson(feature[name].options) }
+    }
+  }
+  return placeDefaults(Object.values(fact(kit, 'option')), options, feature, targetname as string)
+}
+
+
+function copyJson(val: any): any {
+  return undefined === val ? val : JSON.parse(JSON.stringify(val))
+}
+
+
+// The defaults a target's config leaves out, by option id.
+function configOff(model: any, targetname: string): Map<string, any> {
+  return placedDefaults(model, targetname, configOptions(model), configFeatures(model, targetname))
+}
+
+
+// Whether the records move a default the config holds, or switch one off: the
+// literal config writes each at its id, so only the data config can hold it.
+function configPlaced(model: any, targetname: string): boolean {
+  const options = configOptions(model)
+  const feature = configFeatures(model, targetname)
+  const before = JSON.stringify([options, feature])
+  return 0 < placedDefaults(model, targetname, options, feature).size ||
+    before !== JSON.stringify([options, feature])
 }

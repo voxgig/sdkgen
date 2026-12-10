@@ -21,7 +21,7 @@ const UTILITIES = [
   'Binary', 'Clean', 'Done', 'FeatureAdd', 'FeatureHook', 'FeatureInit', 'Fetcher',
   'Graphql', 'MakeContext', 'MakeError', 'MakeFetchDef', 'MakeOptions', 'MakePoint',
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
-  'OpKey', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
+  'OpKey', 'Option', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
   'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
   'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
@@ -72,6 +72,9 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     'OpKey', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
+  ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'go', 'java', 'kotlin', 'lua', 'ocaml',
+    'perl', 'php', 'py', 'rb', 'rust'].map((target) => [target, { missing: ['Option'],
+    reason: 'the option table and its accessor are in ts and js only until P4' }])),
 }
 
 

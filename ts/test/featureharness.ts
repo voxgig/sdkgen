@@ -4,6 +4,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import Path from 'node:path'
 
 import { transform } from 'sucrase'
+import { Aontu } from 'aontu'
+
+import { optionRecords, tableEntries } from '../dist/helpers/option'
+import { schemaFile } from '../dist/helpers/shipped'
 
 
 const FEATURE_DIR = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', 'ts', 'src', 'feature')
@@ -20,6 +24,53 @@ const CLEAN_DEFAULTS = {
   mask: '[redacted]',
   hint: '0',
   min: '4',
+}
+
+
+let baseOption: any = null
+
+// The OPTION table of a ts SDK generated from the base model alone: the
+// generated Schema module a sandboxed template reads it from does not exist.
+function schema(extra: Record<string, any> = {}): Record<string, any> {
+  if (null == baseOption) {
+    const path = schemaFile()
+    const model = new Aontu().generate(readFileSync(path, 'utf8'), { path, errs: [] })
+    baseOption = Object.fromEntries(tableEntries(optionRecords(model), [], 'ts')
+      .map(({ id, ...entry }) => [id, entry]))
+  }
+  return { OPTION: baseOption, ...extra }
+}
+
+
+function optionUtility(lang: 'ts' | 'js' = 'ts'): any {
+  return sandboxLoad(Path.join('ts' === lang ? UTILITY_DIR : Path.join(JS_SRC, 'utility'),
+    'OptionUtility.' + lang), { '../types': {}, '../Schema': schema(), './StructUtility': struct })
+}
+
+
+const JS_SRC = Path.resolve(JS_FEATURE_DIR, '..')
+const JS_SCHEMA = Path.join(JS_SRC, 'Schema.js')
+let jsHooked = false
+
+// A js template required directly resolves its Schema module to the base
+// model's; a stand-in a test puts in the require cache stays until it deletes it.
+function jsSchema(): void {
+  if (jsHooked) {
+    return
+  }
+  jsHooked = true
+  const Module: any = require('node:module')
+  const resolve = Module._resolveFilename
+  Module._resolveFilename = function (req: string, parent: any, ...rest: any[]) {
+    if (/^(\.\.\/)+Schema$/.test(req) && String(parent?.filename).startsWith(JS_SRC + Path.sep)) {
+      if (null == require.cache[JS_SCHEMA]) {
+        require.cache[JS_SCHEMA] = { id: JS_SCHEMA, filename: JS_SCHEMA, loaded: true,
+          exports: schema({ OPTSPEC: {}, ENTITYSPEC: {} }) } as any
+      }
+      return JS_SCHEMA
+    }
+    return resolve.call(this, req, parent, ...rest)
+  }
 }
 
 
@@ -52,6 +103,10 @@ function sandboxLoad(file: string, shims: Record<string, any>): any {
     const sibling = Path.resolve(Path.dirname(file), p + Path.extname(file))
     if (p.startsWith('.') && existsSync(sibling)) {
       return sandboxLoad(sibling, shims)
+    }
+    // The generated Schema module is in no tree: unnamed, it is the base model's.
+    if (p.endsWith('/Schema')) {
+      return schema()
     }
     return require(p)
   }
@@ -118,7 +173,9 @@ function loadFeatureModule(name: string, lang = 'ts'): any {
     // validate feature reads its per-entity specs from it. Stubbed EMPTY so
     // the structural checks construct the class, and overridden per case by
     // the behavioural tests, which supply the specs they are about.
-    '../../Schema': { OPTSPEC: {}, ENTITYSPEC: {} },
+    '../../Schema': schema({ OPTSPEC: {}, ENTITYSPEC: {} }),
+    '../Schema': schema({ OPTSPEC: {}, ENTITYSPEC: {} }),
+    './StructUtility': struct,
 
     './sekreto': {
       Sekreto: class {
@@ -208,6 +265,7 @@ function makeClient(spec: {
   base?: string
   headers?: Record<string, any>
   options?: Record<string, any>
+  derived?: { testmode?: boolean, scheme?: any }
   lang?: 'ts' | 'js'
 }) {
   const base = spec.base || 'http://api.test'
@@ -216,7 +274,7 @@ function makeClient(spec: {
   // The real clean utility: every feature emits through it.
   const cleanmod = sandboxLoad(Path.join(UTILITY_DIR, 'CleanUtility.ts'), {
     '../types': {},
-    '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+    '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }),
     './MediaUtility': sandboxLoad(Path.join(UTILITY_DIR, 'MediaUtility.ts'), {}),
   })
 
@@ -246,6 +304,16 @@ function makeClient(spec: {
     cleanmod.cleanAdd({ cleancfg }, raw)
   }
 
+  // The table make-options builds, from these options and what the test says
+  // make-options derived: a context reads its options through it.
+  const optmod = optionUtility()
+  const derived = spec.derived || {}
+  const optable = optmod.makeOptionTable(client._options, {
+    featureorder: [], testmode: true === derived.testmode, scheme: derived.scheme,
+    allowmethod: optmod.allowSet(client._options.allow?.method),
+    allowop: optmod.allowSet(client._options.allow?.op),
+  })
+
   function makeErr(code: string, msg: string): any {
     const e: any = new Error(msg)
     e.code = code
@@ -261,6 +329,7 @@ function makeClient(spec: {
       client,
       utility,
       options: client._options,
+      optable,
       cleancfg,
       out: {},
       ctrl: over.ctrl || {},
@@ -473,6 +542,9 @@ function makeClient(spec: {
 export {
   CLEAN_DEFAULTS,
   UTILITY_DIR,
+  jsSchema,
+  optionUtility,
+  schema,
   struct,
   sandboxLoad,
   transformRequest,

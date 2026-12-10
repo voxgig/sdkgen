@@ -13,6 +13,7 @@ const naming_1 = require("../helpers/naming");
 const exampleCall_1 = require("../helpers/exampleCall");
 const packageMeta_1 = require("../helpers/packageMeta");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
+const optionkey_1 = require("../helpers/optionkey");
 function cap(s) {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -30,14 +31,19 @@ shows exactly what \`direct\` would send.
 `,
 };
 const TS_EXPLAIN = (fence) => ({
-    featureKind: `Features are the extension mechanism. A feature is an object with a
+    featureKind: (model) => {
+        const extend = (0, optionkey_1.optionPath)(model, 'extend');
+        const fmap = (0, optionkey_1.optionPath)(model, 'feature');
+        return `Features are the extension mechanism. A feature is an object with a
 \`name\`, an \`init\` method, and a method named after each pipeline stage
-it hooks; each method receives the context. A feature passed in \`extend\`
+it hooks; each method receives the context. A feature${null == extend ? '' :
+            ` passed in \`${extend}\``}
 is installed, and its hooks fire, only while it is active:
-\`feature.<name>.active\` decides, and where the options do not set it, the
+${null == fmap ? 'its options decide' : `\`${fmap}.<name>.active\` decides`}, and where the options do not set it, the
 feature's own \`active\` flag does.
 
-`,
+`;
+    },
     entityState: ({ eName, eLower, op, arg, matchIdF, idLit }) => `Entity instances are stateful. After a successful \`${op}\`, the entity
 stores the returned data and match criteria internally. Subsequent
 calls on the same instance can rely on this state.
@@ -485,7 +491,7 @@ in this language.
     (0, jostraca_1.Content)(`### Features and hooks
 
 `);
-    (0, jostraca_1.Content)(lang.featureKind);
+    (0, jostraca_1.Content)('string' === typeof lang.featureKind ? lang.featureKind : lang.featureKind(model));
     // This section describes a TARGET's features.
     const features = (0, FeatureDocs_1.featureDocs)(model, target);
     if (0 < features.length) {

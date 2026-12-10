@@ -10,6 +10,7 @@ import {
   cmp,
   configDefinition,
   configReprSetting,
+  configPlaced,
   each,
   indent,
   isConfigData,
@@ -44,7 +45,8 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json: configJson } = configDefinition(model, target.name)
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const asData = isConfigData(configJson, configReprSetting(model)) ||
+    configPlaced(model, target.name)
 
   const auth = configDef.options.auth
   const authBlock = null == auth ? '' : `auth: {

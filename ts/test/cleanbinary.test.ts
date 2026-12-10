@@ -7,7 +7,7 @@ import { inspect } from 'node:util'
 
 import * as struct from '@voxgig/struct'
 
-import { CLEAN_DEFAULTS, sandboxLoad } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, schema } from './featureharness'
 
 
 // ADR-006: a body of bytes never reaches a diagnostic. The shipped ts and js
@@ -111,7 +111,7 @@ function carried(val: any, mark = MARK): string[] {
 function loadClean(lang: string): any {
   return sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'CleanUtility.' + lang), {
     '../types': {},
-    '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+    '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }),
     './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
   })
 }

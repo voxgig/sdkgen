@@ -498,6 +498,16 @@ static int truncate_to(int fd, int64_t len) {
   return ftruncate(fd, (off_t)len);
 }
 
+static int sync_fd(int fd) {
+  if (NULL != binary_file_sync) return binary_file_sync(fd);
+  return fsync(fd);
+}
+
+static int close_fd(int fd) {
+  if (NULL != binary_file_close) return binary_file_close(fd);
+  return close(fd);
+}
+
 // Positioned writes: the partial is written where the sink says, whatever a
 // handle's offset.
 static PNError* sink_write(void* state, const uint8_t* chunk, size_t len) {
@@ -571,12 +581,17 @@ static PNError* place(FileSink* s) {
   return NULL;
 }
 
+// A close that fails has still let the descriptor go.
 static PNError* sink_commit(void* state) {
   FileSink* s = (FileSink*)state;
-  PNError* err = 0 == fsync(s->fd) ? NULL
+  PNError* err = 0 == sync_fd(s->fd) ? NULL
     : failed(s->ctx, "binary_path_refused", "The download cannot be written", errno);
-  close(s->fd);
+  int closed = close_fd(s->fd);
+  int reason = errno;
   s->fd = -1;
+  if (NULL == err && 0 != closed) {
+    err = failed(s->ctx, "binary_path_refused", "The download cannot be written", reason);
+  }
   if (NULL == err) err = place(s);
   if (NULL != err && ours(s, s->part)) unlink(s->part);
   sink_free(s);

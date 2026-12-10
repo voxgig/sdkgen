@@ -1,4 +1,5 @@
 const { OPTSPEC } = require('../../Schema')
+const { OPTION, option } = require('../OptionUtility')
 
 const { isBytes, toBytes } = require('../BinaryUtility')
 const { RAW_BODY, headerInteger, isStream } = require('../MediaUtility')
@@ -12,7 +13,8 @@ const { answeredFile, bodyFailure, lengthFailure, numericOption } = require('../
  * @returns {number}
  */
 function maxBuffer(ctx) {
-  return numericOption(ctx.options?.maxBuffer, numericOption(OPTSPEC?.maxBuffer, 16777216))
+  return numericOption(option(ctx, OPTION['limit.buffer']),
+    numericOption(OPTSPEC?.maxBuffer, 16777216))
 }
 
 
@@ -37,7 +39,7 @@ async function cancel(body) {
  */
 function tooLarge(ctx, code, max, declared) {
   return ctx.error(code, 'response: body ' + (null == declared ? 'is longer than' :
-    'of ' + declared + ' bytes exceeds') + ' maxBuffer (' + max + ' bytes)')
+    'of ' + declared + ' bytes exceeds') + ' ' + OPTION['limit.buffer'].path + ' (' + max + ' bytes)')
 }
 
 

@@ -7,7 +7,7 @@ import Path from 'node:path'
 
 import { transform } from 'sucrase'
 
-import { CLEAN_DEFAULTS, loadFeature, sandboxLoad } from './featureharness'
+import { CLEAN_DEFAULTS, jsSchema, loadFeature, sandboxLoad, schema } from './featureharness'
 
 
 // Every SDK target's own transport follows 301, 302, 303, 307 and 308 for a
@@ -18,6 +18,8 @@ import { CLEAN_DEFAULTS, loadFeature, sandboxLoad } from './featureharness'
 
 const SDK = Path.resolve(__dirname, '..', 'project', '.sdk')
 const TM = Path.join(SDK, 'tm')
+
+jsSchema()
 
 const CONSUMER_TARGETS = ['go-cli', 'go-mcp', 'py-data']
 
@@ -93,7 +95,7 @@ function loadTemplate(rel: string): any {
   const js = transform(read(rel), { transforms: ['typescript', 'imports'], filePath: file }).code
   const mod: any = { exports: {} }
   new Function('exports', 'require', 'module', js)(mod.exports,
-    (p: string) => '../types' === p ? {} :
+    (p: string) => '../types' === p ? {} : /(^|\/)Schema$/.test(p) ? schema() :
       p.startsWith('./') ? loadTemplate(Path.posix.join(Path.posix.dirname(rel), p + '.ts')) :
         require(p), mod)
   return mod.exports
@@ -110,6 +112,7 @@ const MOVED: Record<string, [number, string]> = {
 function liveCtx() {
   return {
     client: { _mode: 'live', options: () => ({ system: { fetch: globalThis.fetch } }) },
+    options: { system: { fetch: globalThis.fetch } },
     utility: { struct: { getpath: (o: any, p: string) => p.split('.').reduce((a, k) => a?.[k], o) } },
     error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
   }
@@ -263,7 +266,7 @@ describe('redirects', () => {
     function credentialCtx(lang: string, over?: any) {
       const cleanmod = sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'CleanUtility.' + lang), {
         '../types': {},
-        '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+        '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }),
         './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
       })
       const ctx: any = liveCtx()
@@ -366,6 +369,7 @@ describe('redirects', () => {
           return { status: 302, headers: { get: () => '/elsewhere' } }
         }
         ctx.client.options = () => ({ system: { fetch: supplied } })
+        ctx.options = { ...ctx.options, system: { fetch: supplied } }
         const res = await load()(ctx, apibase + '/in', { method: 'GET', headers: {} })
         assert.equal(res.status, 302)
         assert.deepEqual(calls, [apibase + '/in'])
@@ -385,6 +389,7 @@ describe('redirects', () => {
         try {
           ;(globalThis as any).fetch = platform
           ;(globalThis as any).process = { env: kept.process.env, versions: {} }
+          ctx.options = { ...ctx.options, system: { fetch: platform } }
           await fetcher(ctx, apibase + '/upload', upload)
           await fetcher(ctx, apibase + '/upload', { ...upload, method: 'POST', redirect: 'follow' })
           await fetcher(ctx, apibase + '/record', { method: 'GET', headers: headers() })
@@ -405,6 +410,7 @@ describe('redirects', () => {
         // A transport the caller supplied decides for itself.
         seen.length = 0
         ctx.client.options = () => ({ system: { fetch: platform } })
+        ctx.options = { ...ctx.options, system: { fetch: platform } }
         await fetcher(ctx, apibase + '/upload', upload)
         assert.deepEqual(seen, [{ method: 'PUT', redirect: undefined }])
       })
@@ -470,11 +476,11 @@ describe('the ts and js transports: a file transfer and other origins', () => {
   function transferCtx(lang: string, binary: any = {}) {
     const cleanmod = sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'CleanUtility.' + lang), {
       '../types': {},
-      '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+      '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }),
       './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
     })
     const ctx: any = liveCtx()
-    ctx.options = { feature: { binary } }
+    ctx.options = { ...ctx.options, feature: { binary } }
     ctx.cleancfg = cleanmod.makeCleanConfig(CLEAN_DEFAULTS)
     Object.assign(ctx.utility, cleanmod)
     cleanmod.cleanAdd(ctx, SECRET)
@@ -673,7 +679,7 @@ describe('the ts and js transports: a file transfer is bounded by connect and id
 
   function limitCtx(binary: any) {
     const ctx: any = liveCtx()
-    ctx.options = { feature: { binary } }
+    ctx.options = { ...ctx.options, feature: { binary } }
     return ctx
   }
 

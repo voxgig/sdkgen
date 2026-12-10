@@ -10,6 +10,7 @@ import Os from 'node:os'
 import Path from 'node:path'
 
 import { ProjectNameSDK } from '../../..'
+import { atPath } from '../../utility/index'
 
 
 // Every binary slot this SDK has, moved through the binary feature against a
@@ -33,12 +34,12 @@ type Slot = { entity: string, accessor: string, slot: string, op: string, point:
 type BinaryCase = { name: string, run: (net: Net) => Promise<void> }
 
 
-const PROBE: any = new (ProjectNameSDK as any)({ base: 'http://127.0.0.1:1', auth: null })
+const PROBE: any = new (ProjectNameSDK as any)(atPath({ base: 'http://127.0.0.1:1', auth: null }))
 const CONFIG: any = PROBE._rootctx.config
 // The plugins this SDK was generated with, as the active feature holds them.
-const PLUGINS: string[] = Object.keys(new (ProjectNameSDK as any)({
+const PLUGINS: string[] = Object.keys(new (ProjectNameSDK as any)(atPath({
   base: 'http://127.0.0.1:1', auth: null, feature: { binary: { active: true } },
-})._binary._plugins).sort()
+}))._binary._plugins).sort()
 const has = (plugin: string) => PLUGINS.includes(plugin)
 
 const ETAG = '"v1"'
@@ -133,9 +134,9 @@ function lacking(block: string, why: string | false): string | false {
 
 
 function client(base: string, opts: Record<string, any> = {}, sdkopts: Record<string, any> = {}): any {
-  return new (ProjectNameSDK as any)({
+  return new (ProjectNameSDK as any)(atPath({
     base, auth: null, ...sdkopts, feature: { binary: { active: true, ...opts } },
-  })
+  }))
 }
 
 
@@ -870,7 +871,7 @@ describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
       entity: { [slot.entity]: { p1: needs(slot.point).match } },
       binary: { [slot.entity]: { p1: { [slot.slot || '$body']: {
         data: new Uint8Array(seeded(slot)), type: media, ...extra } } } },
-    }, { feature: { binary: { active: true } } })
+    }, atPath({ feature: { binary: { active: true } } }))
   }
 
   const cases: BinaryCase[] = []
@@ -1265,7 +1266,7 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
       binary: { [read.entity]: { p1: { [read.slot || '$body']: {
         data: new Uint8Array(seed), type: read.point.response.media } } } },
       net,
-    }, { feature: { binary: { active: true, ...opts } } })
+    }, atPath({ feature: { binary: { active: true, ...opts } } }))
 
     add('offline: a cut in the store\'s answer is resumed to the whole file', async () => {
       const { h } = handle(offline({ body: { cut: { after: 12345, times: 2 } } }), read)
@@ -3184,6 +3185,71 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
           strictEqual(released, 1, 'the continuation was let go ' + released + ' time(s)')
         })
       }
+
+      add('H45: a save whose final sync or close fails places nothing', async () => {
+        const proto = await fileHandle()
+        // A handle's close is its own, not its prototype's, so each handle the
+        // save opens is faulted as it is opened. A close that fails has still
+        // let its descriptor go.
+        const faults: Record<string, () => any> = {
+          sync: () => mock.method(proto, 'sync', async () => {
+            throw errno('EIO', 'i/o error', 'fsync')
+          }),
+          close: () => {
+            const open: any = Fs.promises.open
+            return mock.method(Fs.promises, 'open', async (...args: any[]) => {
+              const opened = await open(...args)
+              const close = opened.close
+              opened.close = async () => {
+                await close()
+                throw errno('EIO', 'i/o error', 'close')
+              }
+              return opened
+            })
+          },
+        }
+        const failing = async (call: string, save: () => Promise<any>) => {
+          const fault = faults[call]()
+          try {
+            return await refused(save())
+          }
+          finally {
+            fault.mock.restore()
+          }
+        }
+        for (const call of ['sync', 'close']) {
+          const dir = tmpdir()
+          const file = Path.join(dir, 'c.bin')
+          const err = await failing(call, () =>
+            handle(via(scripted(() => answer(200, typed(), FILE)).fetch), read).h.save(file))
+          strictEqual(err.code, 'binary_path_refused', call + ': ' + err.message)
+          ok(!Fs.existsSync(file), call + ': the destination was written')
+          deepStrictEqual(partials(dir), [], call + ': a partial is left beside the destination')
+        }
+        const k = await kept()
+        const err = await failing('close', () =>
+          handle(via(scripted(() => rest(5000)).fetch), read).h.save(k.file, { resume: k.token }))
+        strictEqual(err.code, 'binary_path_refused', 'resumed: ' + err.message)
+        ok(!Fs.existsSync(k.file), 'resumed: the destination was written')
+        deepStrictEqual(partials(k.dir), [], 'resumed: a partial is left beside the destination')
+      })
+    }
+
+    if (null != read && has('stream')) {
+      // A WritableStream is committed by its close.
+      add('H45: a stream sink whose final flush fails fails the transfer', async () => {
+        const fault = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        const piped = (sink: WritableStream) =>
+          refused(handle(via(scripted(() => answer(200, typed(), FILE)).fetch), read).h.pipe(sink))
+        const wrote = await piped(new WritableStream({ write() { throw fault() } }))
+        let written = 0
+        const closed = await piped(new WritableStream({
+          write(chunk: Uint8Array) { written += chunk.byteLength },
+          close() { throw fault() },
+        }))
+        strictEqual(written, FILE.length, 'the close came before the last write')
+        deepStrictEqual([closed.code, closed.message], [wrote.code, wrote.message])
+      })
     }
 
     if (null != write) {
@@ -3275,10 +3341,10 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
   if (null != read && has('stream') && featured('metrics') && featured('audit')) {
     add('A6: a stream() is recorded as handed over, with no byte count', async () => {
       const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
-      const sdk = new (ProjectNameSDK as any)({
+      const sdk = new (ProjectNameSDK as any)(atPath({
         base: 'http://api.test', auth: null, system: { fetch: s.fetch },
         feature: { binary: { active: true }, metrics: { active: true }, audit: { active: true } },
-      })
+      }))
       const { h } = handle(sdk, read)
       let size = 0
       for await (const chunk of await h.stream()) size += chunk.byteLength
@@ -3509,9 +3575,9 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       add('H38: a simulated body fault touches a transfer and nothing else', async () => {
         const s = scripted((url) => url.includes('/plain') ?
           json('{"id":"p1","pad":"' + 'z'.repeat(40) + '"}') : answer(200, typed(), FILE))
-        const sdk = new (ProjectNameSDK as any)({ base: 'http://api.test', auth: null, system: { fetch: s.fetch },
-          feature: { binary: { active: true },
-            netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } })
+        const sdk = new (ProjectNameSDK as any)(atPath({ base: 'http://api.test', auth: null,
+          system: { fetch: s.fetch }, feature: { binary: { active: true },
+            netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } }))
         const plain: any = await sdk.direct({ path: '/plain' })
         strictEqual(plain.ok, true)
         deepStrictEqual(plain.data, { id: 'p1', pad: 'z'.repeat(40) })

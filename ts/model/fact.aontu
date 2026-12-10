@@ -227,7 +227,8 @@ quick: &: {
 # or as the variables a consumer reads them from.
 quickname: {
   option: match(maybe($.main.kit.fact.auth.secret), true,
-    "the `apikey` and `secret` options", "the `apikey` option")
+    "the `" + $.main.kit.optname.apikey + "` and `" + $.main.kit.optname.password + "` options",
+    "the `" + $.main.kit.optname.apikey + "` option")
   env: match(maybe($.main.kit.fact.auth.secret), true,
     "the `" + $.main.kit.fact.env.apikey + "` and `" + $.main.kit.fact.env.secret +
       "` environment variables",

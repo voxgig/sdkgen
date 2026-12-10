@@ -1378,7 +1378,76 @@ by the three-way merge `package update` makes.
 
 ## Upgrade to 4.67.0
 
-4.67.0 times the `ocaml` SDK by the wall clock, and so changes how a program
+4.67.0 changes how a `ts` or `js` client reads its options. Construction
+builds a table of them, and the client reads each option once, from the
+table, at the path the project's model gives it. A client of any other
+target does what it did, and of its files only the README and REFERENCE
+change. Most projects need do nothing beyond [the safe path](#the-safe-path);
+a test of a `ts` or `js` SDK that matches the words below needs the new
+ones.
+
+### Read a refused option by its code
+
+A `ts` or `js` client given an option at a path the model has moved it from
+is refused with `option_moved`, naming the path the option is set at now. One
+given a retired option is refused with `option_retired`, giving the reason
+the model records. 4.66.0 refused both as keys the spec does not hold, with
+`Unexpected keys at field <root>`.
+
+### Set an option the project marks required
+
+Where the project's model marks an option `required`, a `ts` or `js` client
+made without it is refused with `option_required`, naming its path, unless
+the client is in test mode. 4.66.0 read the mark nowhere. The mark is not
+read on an option a declared security scheme authenticates with, such as
+`apikey` or `secret`: a project requires its credential with
+[`main.kit.config.auth.required`](../reference/model.md#mainkitconfig-from-apidef),
+which keeps the exemptions for test mode, an active `secrets` feature and
+`auth: null`. Generation warns of the mark there, as
+`option-required-credential`.
+
+### Read what the caller set from `options()`
+
+`options()` on a `ts` or `js` client returns what the caller set. It no
+longer carries `__derived__`, which held the values construction derives,
+and a test client made without seed data no longer shows the `test`
+feature's store under `feature.test.entity`. Read the records through the
+entity's operations.
+
+### Give one call its own headers
+
+An entity operation of a `ts` or `js` client takes `headers` in its control,
+for that call alone, as [the API reference](../reference/api.md#a-calls-headers)
+describes. A header given as `null` is removed from that call.
+
+### Print an options table from `optionDocs`
+
+The options table of each target's README lists the options the project's
+option records hold, as the `## Client options` section of its REFERENCE
+does. Each row names the path a caller sets the option at and gives its
+type in the words of the option schema, and the rows run by group, then by
+name. 4.66.0 listed a fixed set of options there and in the constructor's
+entry of the REFERENCE, with their types in the target's own words, and
+that entry now points to the `## Client options` section. A component that prints such a table reads
+its rows from
+[`optionDocs`](../reference/api.md#optiondocsmodel-omit--optiondoc).
+[`clientOptions`](../reference/api.md#clientoptionsmodel--clientoption)
+still gives the rows 4.66.0 printed, so a component written against them,
+such as a copy the project has not refreshed, keeps working; the next major
+release drops them.
+
+### Move an option only for `ts` and `js`
+
+A project's model can move an option to another `path`, and a `ts` or `js`
+client reads it there. Every other target still reads the option at the
+generator's path, where construction no longer accepts it, as in 4.66.0.
+Generation now warns of such a move, as `option-unread`, naming each active
+target that does not read options through the table. Generate those targets
+without the move: the next major release refuses it.
+
+## Upgrade to 4.68.0
+
+4.68.0 times the `ocaml` SDK by the wall clock, and so changes how a program
 that uses that SDK links. Every other target generates as before. Read
 [Link the `ocaml` SDK with the `unix` library](#link-the-ocaml-sdk-with-the-unix-library)
 before regenerating an `ocaml` SDK. For the rest of a project,
@@ -1386,7 +1455,7 @@ before regenerating an `ocaml` SDK. For the rest of a project,
 
 ### Link the `ocaml` SDK with the `unix` library
 
-Until 4.67.0 the `ocaml` SDK's default clock was `Sys.time`, which counts
+Until 4.68.0 the `ocaml` SDK's default clock was `Sys.time`, which counts
 the processor time of the process. A call blocked on the network spends
 almost none, so a stall never reached the `timeout` feature's limit or a
 file transfer's connect and idle limits, and the durations that `metrics`,
@@ -1413,7 +1482,7 @@ Two more readings follow the clock. The `binary` feature paces its
 `progress` calls by elapsed time, at most one in each 100 milliseconds
 before the final call, where it counted processor time. The `retry`
 feature's delay follows a `Retry-After` header that gives an HTTP date, up
-to `maxDelay`, as in every other target. Before 4.67.0 the `ocaml` target
+to `maxDelay`, as in every other target. Before 4.68.0 the `ocaml` target
 ignored a date and applied its backoff.
 
 Two cases pin the clock, and `ts/test/generatedcompile.test.ts` runs both:
@@ -1421,7 +1490,7 @@ the binary suite's `H47`, a transfer that stalls past the idle limit
 without spending processor time, and the feature suite's
 `timeout.blocked_call_times_out_without_now`.
 
-### Know which generated files change in 4.67.0
+### Know which generated files change in 4.68.0
 
 Regenerating an `ocaml` SDK changes these files, and no other:
 

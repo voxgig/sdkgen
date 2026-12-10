@@ -9,7 +9,7 @@ import { configDefinition, fact } from '../dist/sdkgen'
 import { optionSpec } from '../dist/helpers/optspec'
 
 import { API_MODEL, generateLoadable, makeModel } from './generateharness'
-import { CLEAN_DEFAULTS, sandboxLoad, struct } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, struct, schema } from './featureharness'
 
 
 const KIT = 'kit'
@@ -134,10 +134,10 @@ function shipped(lang: 'ts' | 'js'): any {
   const OPTSPEC = optionSpec(makeModel(['ts'], undefined, '', ['test']))
   const media = sandboxLoad(Path.join(dir, 'MediaUtility' + ext), {})
   const clean = sandboxLoad(Path.join(dir, 'CleanUtility' + ext), {
-    '../types': {}, '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } }, './MediaUtility': media,
+    '../types': {}, '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }), './MediaUtility': media,
   })
   return sandboxLoad(Path.join(dir, 'MakeOptionsUtility' + ext), {
-    '../types': {}, '../Schema': { OPTSPEC }, './CleanUtility': clean,
+    '../types': {}, '../Schema': schema({ OPTSPEC }), './CleanUtility': clean,
   }).makeOptions
 }
 

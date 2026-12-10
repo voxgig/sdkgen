@@ -87,6 +87,7 @@ const TAGS = [
     'schema',
     'binary',
     'sign',
+    'option',
 ];
 exports.TAGS = TAGS;
 // The tags named by `needs`/`provides` that are not in the vocabulary.

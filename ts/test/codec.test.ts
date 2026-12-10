@@ -9,7 +9,7 @@ import { transform } from 'sucrase'
 
 import * as struct from '@voxgig/struct'
 
-import { CLEAN_DEFAULTS } from './featureharness'
+import { CLEAN_DEFAULTS, schema } from './featureharness'
 import { CODEC_CASES, CodecCase } from './codeccases'
 
 
@@ -40,7 +40,7 @@ function loader(lang: string): (rel: string) => any {
     }).code
     const req = (p: string) => {
       if (/(^|\/)types$/.test(p)) return {}
-      if (/(^|\/)Schema$/.test(p)) return { OPTSPEC }
+      if (/(^|\/)Schema$/.test(p)) return schema({ OPTSPEC })
       if (!p.startsWith('.')) return require(p)
       const base = Path.resolve(Path.dirname(file), p)
       const found = [base + '.' + lang, Path.join(base, 'index.' + lang)].find(existsSync)

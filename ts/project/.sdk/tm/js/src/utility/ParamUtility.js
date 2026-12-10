@@ -1,3 +1,5 @@
+const { OPTION, option } = require('./OptionUtility')
+
 /** @typedef {{ name: string, wire: string, val: any }} CallArg */
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {import('../types').ParamDef} ParamDef */
@@ -86,7 +88,7 @@ function paramValue(ctx, point, key) {
  */
 function paramDefault(ctx, name, orig) {
   const getprop = ctx.utility.struct.getprop
-  const params = getprop(ctx.options, 'params')
+  const params = option(ctx, OPTION.params)
 
   let val = getprop(params, name)
 

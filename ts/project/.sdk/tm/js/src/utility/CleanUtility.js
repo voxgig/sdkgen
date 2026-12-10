@@ -1,7 +1,8 @@
 
-const { OPTSPEC } = require('../Schema')
+const { OPTION, OPTSPEC } = require('../Schema')
 
 const { RAW_BODY, headerValue, isBinaryResponse, isStream } = require('./MediaUtility')
+const { getpath } = require('./StructUtility')
 
 /** @typedef {{ live: any[], type?: string, sized: boolean }} BinaryBody */
 /** @typedef {{ active: boolean, keys: string[], values: string[], mask: string, hint: number, min: number }} CleanConfig */
@@ -72,8 +73,8 @@ function count(val, dflt) {
 
 
 // The derived block makeOptions builds; a context without options (makeError
-// is reached with a bare one) falls back to the schema defaults, so nothing
-// leaves raw for want of a constructor.
+// is reached with a bare one) falls back to the schema defaults, read where
+// the option records put them, so nothing leaves raw for want of a constructor.
 /**
  * @param {Partial<Context>} [ctx]
  * @returns {CleanConfig}
@@ -83,7 +84,8 @@ function cleanConfig(ctx) {
   if (null != derived) {
     return derived
   }
-  return makeCleanConfig(OPTSPEC?.clean)
+  return makeCleanConfig(Object.fromEntries(['active', 'keys', 'mask', 'hint', 'min']
+    .map((key) => [key, getpath(OPTSPEC, OPTION['clean.' + key]?.path ?? 'clean.' + key)])))
 }
 
 

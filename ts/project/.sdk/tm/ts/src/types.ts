@@ -21,6 +21,25 @@ interface ParamDef {
 }
 
 
+// An option as the generated table holds it (Schema's OPTION): its slot, the
+// path a caller sets it at, the generator's path where the model moved it, the
+// earlier paths a caller is refused at, its flags, and for an option that is
+// off, its default and whether it is retired.
+interface OptionEntry {
+  slot: number
+  path: string
+  home?: string
+  was: string[]
+  active: boolean
+  required: boolean
+  secret: boolean
+  retired?: string
+  default?: any
+  feature?: string
+  key?: string
+}
+
+
 type FeatureOptions = Record<string, any> | {
   active: boolean
 }
@@ -65,5 +84,6 @@ export {
 export type {
   Feature,
   FeatureOptions,
+  OptionEntry,
   ParamDef,
 }

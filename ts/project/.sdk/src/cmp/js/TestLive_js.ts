@@ -31,10 +31,11 @@ const TestLive = cmp(function TestLive(props: any) {
 const { SDK } = require('..')
 const { runLiveScenarios } = require('./live-scenarios')
 const { loadEnvLocal } = require('./utility')
+const { atPath } = require('./utility/index')
 loadEnvLocal(__dirname + '/../${props.ctx$.stdrep.SDKREL}/.env.local')
 ${liveStrictNote(liveStrict(model, props.target.name), '//')}
 test('live operation coverage', { skip: process.env.${ENVVAR.live} !== 'TRUE' }, async (t) => {
-  await runLiveScenarios(SDK, ${JSON.stringify(plan, null, 2)}, '${ENVVAR.prefix}', { server: { ${server} }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t })
+  await runLiveScenarios(SDK, ${JSON.stringify(plan, null, 2)}, '${ENVVAR.prefix}', { server: { ${server} }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t }, atPath)
 })
 `))
 })

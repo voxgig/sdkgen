@@ -386,10 +386,13 @@ extension BinaryPlugin {
       },
       sha256: { hash.copy().finish() },
       commit: {
-        if let open = held.current, fsync(open) != 0 {
+        if let open = held.current, fileSync(open) != 0 {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
         }
-        held.release()
+        let closed = held.release()
+        if 0 != closed {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", closed)
+        }
         try place()
       },
       abort: {

@@ -1,6 +1,6 @@
 {
   "name": "@voxgig/sdkgen",
-  "version": "4.66.1",
+  "version": "4.67.0",
   "main": "dist/sdkgen.js",
   "type": "commonjs",
   "engines": {

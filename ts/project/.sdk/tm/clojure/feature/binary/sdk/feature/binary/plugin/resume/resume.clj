@@ -207,7 +207,8 @@
                       (.put ^java.util.Map def "headers" headers)
                       (try
                         (let [[r e] (core/ucall ctx :fetcher (vs/getprop def "url") def)]
-                          (cond (some? e) e
+                          ;; A transport may return an answer beside its error.
+                          (cond (some? e) (do ((:cancel env) r) e)
                                 (vs/ismap r) (core/make-response r)
                                 :else (core/ctx-error ctx "request_no_response" "response: undefined")))
                         (catch Throwable e e))))))

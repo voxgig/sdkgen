@@ -7,8 +7,12 @@ import Path from 'node:path'
 
 import { transform } from 'sucrase'
 
+import { jsSchema, schema } from './featureharness'
+
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
+
+jsSchema()
 
 
 // A ts template, with its sibling imports loaded from the templates beside it.
@@ -19,7 +23,7 @@ function loadTemplate(rel: string): any {
     filePath: file,
   }).code
 
-  const req = (p: string) => '../types' === p ? {} : p.startsWith('.') ?
+  const req = (p: string) => '../types' === p ? {} : p.endsWith('/Schema') ? schema() : p.startsWith('.') ?
     loadTemplate(Path.relative(TM, Path.resolve(Path.dirname(file), p)) + '.ts') : require(p)
 
   const mod: any = { exports: {} }

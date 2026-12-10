@@ -40,7 +40,7 @@ const { inspect } = require('node:util')
 
 const { SDK, BaseFeature } = require('..')
 const { hasFeature } = require('./feature/harness')
-const { keyed, UNKEYED } = require('./utility/index')
+const { atHome, atPath, extendedClient, keyed, UNKEYED } = require('./utility/index')
 
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
@@ -213,7 +213,7 @@ function offline(opts) {
 // A client the sweep cannot build leaves nothing swept: a harness error, not a leak.
 function construct(opts) {
   try {
-    return new SDK(offline(opts))
+    return extendedClient(offline(opts))
   }
   catch (err) {
     throw new Error('clean harness: the client could not be constructed, so nothing was swept: ' +
@@ -226,7 +226,7 @@ function construct(opts) {
 // written on the transport's own copy, which no diagnostic reads.
 const SIGNS = (() => {
   const sdk = construct({ apikey: CANARY.apikey, secret: CANARY.secret })
-  const name = sdk.options().auth?.scheme
+  const name = atHome(sdk.options()).auth?.scheme
   return 'hmac' === (sdk._rootctx.config.schemes || []).find((s) => name === s.name)?.kind
 })()
 
@@ -521,7 +521,7 @@ function capabilitySdk(sinks, listed, cleanopts) {
     extend: [new CaptureFeature(sinks)],
     clean: { values: CANARY.value, ...(cleanopts || {}) },
   }
-  return new SDK(opts)
+  return extendedClient(opts)
 }
 
 
@@ -589,7 +589,7 @@ describe('clean', () => {
     for (const cleanblock of [{ clean: { values: CANARY.value } }, {}]) {
       let rejected = undefined
       try {
-        new SDK(offline({ apikey: { value: CANARY.apikey }, ...cleanblock }))
+        new SDK(atPath(offline({ apikey: { value: CANARY.apikey }, ...cleanblock })))
       }
       catch (e) {
         rejected = e
@@ -634,8 +634,8 @@ describe('clean', () => {
     // and is not changed by it.
     const util = makeSdk(SCENARIOS[0], sinks).utility()
     const cfgclean = { keys: 'zzsens', values: CANARY.config }
-    const built = { utility: util, config: { options: { clean: cfgclean } },
-      options: { clean: { values: CANARY.value } } }
+    const built = { utility: util, config: { options: atPath({ clean: cfgclean }) },
+      options: atPath({ clean: { values: CANARY.value } }) }
     built.options = util.makeOptions(built)
     const seeded = util.clean(built, 'config ' + CANARY.config + ' caller ' + CANARY.value)
     sinks.push({ name: 'config-clean', text: seeded })
@@ -663,7 +663,7 @@ describe('clean', () => {
     sinks.push(...forms('direct', raw.err))
 
     // The clean registry holds every credential in plain form, and is no option.
-    const held = construct({ apikey: CANARY.apikey }).options()
+    const held = atHome(construct({ apikey: CANARY.apikey }).options())
     const optsjson = JSON.stringify(held)
     equal(held.apikey, CANARY.apikey)
     deepStrictEqual(leaks(optsjson.replace(JSON.stringify(CANARY.apikey), '')), [],

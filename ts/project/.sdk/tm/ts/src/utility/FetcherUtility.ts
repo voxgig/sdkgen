@@ -5,6 +5,7 @@ import { headerValue, isStream, defineHeader } from './MediaUtility'
 import {
   hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
+import { OPTION, featureOption, option } from './OptionUtility'
 
 
 // Outside a browser a request without an agent carries the project's
@@ -206,15 +207,15 @@ async function followRedirects(
 
 // The `tls` option: a SHA-256 pin, bare or colon-paired, and a PEM trusted
 // as the authority. Empty is unset; a pin that is not one is an error.
-function tlsTrust(options: Record<string, any>): { pin: string, ca: string } | string | undefined {
-  const fingerprint = 'string' === typeof options.tls?.fingerprint ? options.tls.fingerprint.trim() : ''
-  const ca = 'string' === typeof options.tls?.ca ? options.tls.ca.trim() : ''
+function tlsTrust(fingerprintopt: any, caopt: any): { pin: string, ca: string } | string | undefined {
+  const fingerprint = 'string' === typeof fingerprintopt ? fingerprintopt.trim() : ''
+  const ca = 'string' === typeof caopt ? caopt.trim() : ''
   if ('' === fingerprint && '' === ca) {
     return
   }
   const pin = fingerprint.replace(/^sha256:/i, '').replace(/:/g, '').toLowerCase()
   if ('' !== fingerprint && !/^[0-9a-f]{64}$/.test(pin)) {
-    return 'tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits'
+    return OPTION['tls.fingerprint'].path + ' is not a SHA-256 fingerprint of 64 hex digits'
   }
   return { pin: '' === fingerprint ? '' : pin, ca }
 }
@@ -240,7 +241,8 @@ function nodeFetch(trust?: { pin: string, ca: string }, plain = false) {
       return new Error('the server presented no certificate')
     }
     if ('' !== trust!.pin && trust!.pin !== cert.fingerprint256.replace(/:/g, '').toLowerCase()) {
-      return new Error('the server\'s certificate is not the one tls.fingerprint names')
+      return new Error('the server\'s certificate is not the one ' +
+        OPTION['tls.fingerprint'].path + ' names')
     }
     if ('' !== trust!.ca) {
       return
@@ -396,16 +398,13 @@ async function fetcher(
       '" (URL was: "' + fullurl + '")')
   }
 
-  const options = ctx.client.options()
-
-  const getpath = ctx.utility.struct.getpath
-
-  if (true === getpath(options, 'feature.test.active')) {
+  if (true === featureOption(ctx, 'test', 'active')) {
     return ctx.error('fetch_test_block', 'Request blocked as test feature is active' +
       ' (URL was: "' + fullurl + '")')
   }
 
-  const own = options.system.fetch === globalThis.fetch
+  const sysfetch = option(ctx, OPTION['system.fetch'])
+  const own = sysfetch === globalThis.fetch
 
   // The platform's fetch is the SDK's own transport; a supplied one is the
   // caller's, and a mock sends nothing.
@@ -415,7 +414,8 @@ async function fetcher(
   }
 
   // A supplied fetch makes its own trust decision.
-  const trust = own ? tlsTrust(options) : undefined
+  const trust = own ? tlsTrust(option(ctx, OPTION['tls.fingerprint']), option(ctx, OPTION['tls.ca'])) :
+    undefined
   if ('string' === typeof trust) {
     return ctx.error('fetch_tls', trust)
   }
@@ -426,9 +426,8 @@ async function fetcher(
 
   // Node's fetch can throw from a socket handler, past every caller, when a
   // body is cut while its reader is behind; a transfer goes by node:http.
-  const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === options.system.fetch
-  const fetch = own && node && (null != trust || transfer) ? nodeFetch(trust, transfer) :
-    options.system.fetch
+  const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
+  const fetch = own && node && (null != trust || transfer) ? nodeFetch(trust, transfer) : sysfetch
 
   defaultUserAgent(fetchdef)
 

@@ -71,6 +71,8 @@ defmodule ProjectName.MakeRequest do
           response2 =
             cond do
               fetch_err != nil ->
+                # A transport may return an answer beside its error.
+                ProjectName.Transfer.cancel_body(fetched)
                 S.setprop(response, "err", fetch_err)
                 response
 
