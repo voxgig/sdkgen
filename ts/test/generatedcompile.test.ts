@@ -20319,6 +20319,47 @@ describe('a project\'s test files are where its generated tests read them', () =
 })
 
 
+// The lane's SDK in a FULL project, its model the secrets model and `extra`,
+// and the last run of its whole suite; undefined where the lane skipped.
+async function wholeSuite(
+  t: any, lane: WholeLane, tmp: string, extra = '',
+): Promise<Run | undefined> {
+  if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+  const corpus = projectCorpus()
+  if (null == corpus) {
+    return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+      '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+  }
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const project = Path.join(tmp, lane.target)
+  const sdkroot = Path.join(project, lane.target)
+  const model = SECRETS_MODEL + extra
+  try {
+    await generateTo(lane.target, sdkroot, model, EVERY_FEATURE, { top: true })
+    materialise(projectTestFiles(
+      makeModel([lane.target], undefined, model, EVERY_FEATURE), corpus), project)
+    const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+    ok(null == notready, lane.target + ': ' + notready)
+
+    let ran: Run | undefined
+    for (let pass = 1; pass <= (true === lane.twice ? 2 : 1); pass++) {
+      ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+      t.diagnostic(lane.target + ': run ' + pass + ':\n' + tail(ran.out, 8))
+      const skip = suiteVerdict(lane.target, 'suite' + (1 < pass ? ' (run ' + pass + ')' : ''), ran)
+      if (null != skip) return t.skip(skip)
+    }
+    return ran
+  }
+  finally {
+    removeTree(project)
+  }
+}
+
+
 describe('each generated SDK\'s whole suite passes in a full project', () => {
 
   let tmp = ''
@@ -20333,36 +20374,33 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
 
   for (const lane of WHOLE_SUITE_LANES) {
     test(lane.target + ': make test passes', async (t) => {
-      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
-      const corpus = projectCorpus()
-      if (null == corpus) {
-        return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
-          '.sdk/test/test.json, or check create-sdkgen out beside this repository')
-      }
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
+      await wholeSuite(t, lane, tmp)
+    })
+  }
+})
 
-      const project = Path.join(tmp, lane.target)
-      const sdkroot = Path.join(project, lane.target)
-      try {
-        await generateTo(lane.target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
-        materialise(projectTestFiles(
-          makeModel([lane.target], undefined, SECRETS_MODEL, EVERY_FEATURE), corpus), project)
-        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-        ok(null == notready, lane.target + ': ' + notready)
 
-        for (let pass = 1; pass <= (true === lane.twice ? 2 : 1); pass++) {
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
-          t.diagnostic(lane.target + ': run ' + pass + ':\n' + tail(ran.out, 8))
-          const skip = suiteVerdict(lane.target, 'suite' + (1 < pass ? ' (run ' + pass + ')' : ''), ran)
-          if (null != skip) return t.skip(skip)
-        }
-      }
-      finally {
-        removeTree(project)
-      }
+// D37: the whole suite, not the corpus alone, where the model moved the
+// options. The runner's own count shows that it ran.
+describe('each generated SDK\'s whole suite passes where its options moved', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholemoved-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of WHOLE_SUITE_LANES.filter((l) => OPTION_RUNNERS.includes(l.target))) {
+    test(lane.target + ': make test passes against a client whose options moved', async (t) => {
+      const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS)
+      if (null == ran) return
+      const passed = /^(?:ℹ|#) pass (\d+)$/m.exec(ran.out)
+      ok(null != passed && 0 < Number(passed[1]),
+        lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))
     })
   }
 })
