@@ -119,8 +119,10 @@ ${'' === link ? '' : `      arrayOf("root README", ${link.split('/').map((seg: s
       if (open != null) {
         if (open == "\\"" && ch == '\\\\') { i += 2; continue }
         if (block.startsWith(open, i)) {
+          var end = i + open.length
+          while (open.length == 3 && end < n && block[end] == '"') end++
           str = null
-          i += open.length
+          i = end
           continue
         }
         if (ch == '$' && next == '{') {

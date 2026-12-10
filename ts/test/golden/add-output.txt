@@ -1119,7 +1119,7 @@ src/cmp/kotlin/Main_kotlin.ts 4f524fd6e734
 src/cmp/kotlin/Package_kotlin.ts 028b99bc328c
 src/cmp/kotlin/PrepareAuth_kotlin.ts 522b407abff3
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 0aa569b7348b
-src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 4733ba7402e6
+src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 538d99af98da
 src/cmp/kotlin/ReadmeExplanation_kotlin.ts b5145b187904
 src/cmp/kotlin/ReadmeHowto_kotlin.ts 4c81746050c6
 src/cmp/kotlin/ReadmeInstall_kotlin.ts 31dbcf1c575f

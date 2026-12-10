@@ -21514,7 +21514,7 @@ const BRACKET_LANES: {
     target: 'kotlin',
     fence: 'kotlin',
     text: '// a ( comment\n/* a ] /* ( */ comment */\nval path = "/reports/2026)/summary"\nval c = \'(\'\n' +
-      'val s = "${fn("x)")} ("\nval r = """a ( ${fn(1)} ["""\n',
+      'val s = "${fn("x)")} ("\nval r = """a ( ${fn(1)} ["""\nval q = """a ( """"\n',
     run: (root) => {
       const cmd = gradleTest('*ReadmeExamplesTest')
       // The README is not an input Gradle tracks, so the second run would be up to date.
@@ -21527,7 +21527,7 @@ const BRACKET_LANES: {
     target: 'scala',
     fence: 'scala',
     text: '// a ( comment\n/* a ] /* ( */ comment */\nval path = "/reports/2026)/summary"\nval c = \'(\'\n' +
-      'val s = s"${fn("x)")} ("\nval r = """a ( ["""\n',
+      'val s = s"${fn("x)")} ("\nval r = """a ( ["""\nval q = """a ( """"\n',
     run: (root) => {
       const scalacli = toolchain('scala-cli')
       return null == scalacli ? null
