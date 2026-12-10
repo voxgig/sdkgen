@@ -1444,7 +1444,8 @@ value that a call's `headers` gives under a sensitive name is registered
 for cleaning, as the client's own `headers` option is (D21), and a header
 given as `null` is removed from the call. Outside ts and js, the generated
 output of 65 models, 20 of them the characterisation set, is byte-identical
-to 4.66.0's.
+to that of the main branch P2 was built on, 4.66.0 and the 31 commits after
+it.
 
 ### P3. The accessor, in ts and js
 
