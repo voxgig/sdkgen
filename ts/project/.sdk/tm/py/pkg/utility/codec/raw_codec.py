@@ -7,6 +7,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_bytes, to_bytes
 from projectname_sdk.utility.media import RAW_BODY
 from projectname_sdk.schema import OPTSPEC
+from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.transfer import (
     answered_file, body_failure, header_integer, length_failure, numeric_option)
 
@@ -21,8 +22,9 @@ _CHUNK = 65536
 
 
 def max_buffer(ctx: ProjectNameContext) -> int:
-    limit: int = numeric_option(vs.getprop(ctx.options, "maxBuffer"),
-                                numeric_option(vs.getprop(OPTSPEC, "maxBuffer"), DEFAULT_MAX_BUFFER))
+    path = OPTION["limit.buffer"]["path"]
+    limit: int = numeric_option(option(ctx, OPTION["limit.buffer"]),
+                                numeric_option(vs.getpath(OPTSPEC, path), DEFAULT_MAX_BUFFER))
     return limit
 
 
@@ -37,7 +39,8 @@ def _cancel(body: Any) -> None:
 
 def _too_large(ctx: ProjectNameContext, code: str, limit: int, declared: int | None = None) -> Exception:
     what = "is longer than" if declared is None else "of " + str(declared) + " bytes exceeds"
-    return ctx.make_error(code, "response: body " + what + " maxBuffer (" + str(limit) + " bytes)")
+    return ctx.make_error(code, "response: body " + what + " " + OPTION["limit.buffer"]["path"] +
+                          " (" + str(limit) + " bytes)")
 
 
 def _chunks(body: Any) -> Iterator[Any]:

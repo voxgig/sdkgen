@@ -27,10 +27,29 @@ const JS_FORMS: [string, RegExp][] = [
   ['a credential key constant', /\bOPTION_(apikey|secret)\b/],
 ]
 
+const PY_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /\b_?client\.options_map\(\)/],
+  ['the client\'s own options map', /\b_client\._options\b/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id', /\bconfig(\.get\(\s*["']options["']|\[\s*["']options["']\s*\])/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
+const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
 
-const READERS: Record<string, { forms: [string, RegExp][], boundary: RegExp, main: RegExp }> = {
+// A py target's templates comment with a hash, its components as ts does.
+const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
+
+type Reader = {
+  forms: [string, RegExp][], boundary: RegExp, main: RegExp,
+  tree?: string, comment?: RegExp, client?: RegExp,
+}
+
+const READERS: Record<string, Reader> = {
   ts: {
     forms: JS_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.ts$/,
@@ -40,6 +59,12 @@ const READERS: Record<string, { forms: [string, RegExp][], boundary: RegExp, mai
     forms: JS_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.js$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.js$/,
+  },
+  py: {
+    forms: PY_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.py$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.py$/,
+    tree: 'pkg', comment: PY_COMMENT, client: PY_CLIENT_MAP,
   },
 }
 
@@ -64,7 +89,8 @@ function targets(): string[] {
 
 
 function sources(target: string): string[] {
-  return [...files(Path.join(SDK, 'tm', target, 'src')), ...files(Path.join(SDK, 'src', 'cmp', target))]
+  const tree = READERS[target]?.tree ?? 'src'
+  return [...files(Path.join(SDK, 'tm', target, tree)), ...files(Path.join(SDK, 'src', 'cmp', target))]
     .filter((path) => !SKIP.test(Path.basename(path)) && !SKIP.test(path))
 }
 
@@ -79,7 +105,7 @@ function mapReads(target: string): string[] {
     }
     const lines = Fs.readFileSync(path, 'utf8').split('\n')
     lines.forEach((line, i) => {
-      if (/^\s*(\/\/|\*|\/\*)/.test(line)) {
+      if ((reader.comment ?? /^\s*(\/\/|\*|\/\*)/).test(line)) {
         return
       }
       const where = Path.relative(SDK, path) + ':' + (i + 1)
@@ -88,7 +114,7 @@ function mapReads(target: string): string[] {
           found.push(where + ': ' + what + ': ' + line.trim())
         }
       }
-      if (reader.main.test(path) && CLIENT_MAP.test(line)) {
+      if (reader.main.test(path) && (reader.client ?? CLIENT_MAP).test(line)) {
         found.push(where + ': the client\'s own options map: ' + line.trim())
       }
     })
@@ -121,6 +147,23 @@ describe('options are read through the table', () => {
       assert.ok(JS_FORMS.some(([, form]) => form.test(line)) || CLIENT_MAP.test(line), line)
     }
     assert.ok(!JS_FORMS.some(([, form]) => form.test('    this._rootctx.options = this._options')))
+  })
+
+
+  test('py: each form finds the read it names', () => {
+    const old = [
+      'testmode = vs.getpath(options, "__derived__.testmode") is True',
+      'limit = numeric_option((ctx.options or {}).get("maxBuffer"), 16777216)',
+      'options = ctx.client.options_map()',
+      'b = vs.getprop(options, "base")',
+      'co = config.get("options")',
+      'secret = vs.getprop(options, OPTION_SECRET, NOT_FOUND)',
+      'if vs.getpath(self.options, "feature.test.active") is True:',
+    ]
+    for (const line of old) {
+      assert.ok(PY_FORMS.some(([, form]) => form.test(line)) || PY_CLIENT_MAP.test(line), line)
+    }
+    assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
   })
 
 

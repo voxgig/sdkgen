@@ -13,6 +13,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.binary.BinarySession import BinarySessions, session_answer
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, to_bytes
 from projectname_sdk.utility.media import RAW_BODY, header_value
+from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, answered_file, body_failure, content_coding, content_range, cut_utf8,
     header_integer, length_failure, numeric_option, range_answered)
@@ -639,10 +640,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer["total"] = length
 
         memory = "memory" == mode
-        limit = numeric_option((ctx.options or {}).get("maxBuffer"), 16777216)
+        limit = numeric_option(option(ctx, OPTION["limit.buffer"]), 16777216)
         if memory and length is not None and length > limit:
             raise ctx.make_error("binary_too_large", "response: body of " + str(length) +
-                                 " bytes exceeds maxBuffer (" + str(limit) + " bytes)")
+                                 " bytes exceeds " + OPTION["limit.buffer"]["path"] + " (" +
+                                 str(limit) + " bytes)")
 
         offered = None if 206 == status else header_value(headers, "repr-digest")
         named = offered_digest(header_value(headers, "content-digest")) or \
@@ -675,7 +677,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             "length": length,
             "cap": limit if memory else
             numeric_option(self._options.get("maxBytes"), 1073741824) if length is None else None,
-            "capName": "maxBuffer" if memory else "maxBytes",
+            "capName": OPTION["limit.buffer"]["path"] if memory else "maxBytes",
             "digest": None if self._plugins.get("digest") is None else digest,
             "coded": encoded,
         }
