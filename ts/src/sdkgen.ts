@@ -89,7 +89,9 @@ import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
 import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
-import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
+import {
+  optionSpec, optionTable, optionPath, optionNodes, jsOptionText, featureOptionSpec, entitySpecMap,
+} from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
@@ -1086,6 +1088,11 @@ export type {
   FileMethodDoc,
 } from './cmp/ReadmeFiles'
 
+export type {
+  OptionField,
+  OptionNode,
+} from './helpers/optspec'
+
 
 
 type Component = (props: any, children?: any) => void
@@ -1231,6 +1238,9 @@ export {
   validateSeeds,
   optionSpec,
   optionTable,
+  optionPath,
+  optionNodes,
+  jsOptionText,
   featureOptionSpec,
   entitySpecMap,
   canonToDtype,

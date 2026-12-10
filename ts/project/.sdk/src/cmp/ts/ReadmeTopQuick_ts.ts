@@ -1,5 +1,6 @@
 
-import { cmp, Content, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase, jsOptionText, optionNodes } from '@voxgig/sdkgen'
+import type { OptionField } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -23,15 +24,13 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   // - makeOptions refuses rather than request a URL with a literal
   // {account_id} in it - so a quickstart that omits them is a quickstart
   // that throws on its first line.
-  const svarLines = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-    .map((v: any) => `\n    ${v.name}: '<${v.name}>',`).join('')
-  const serverField = '' === svarLines ? '' :
-    `\n  // Required: this API's server URL is templated on these.\n  server: {${svarLines}\n  },`
-
-  const ctorFields = (showKey
-    ? `\n  apikey: process.env.${envName(model)}_APIKEY,${
-      showSecret ? `\n  secret: process.env.${envName(model)}_SECRET,` : ''}`
-    : '') + serverField
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const ctorFields = jsOptionText(optionNodes(model, target.name, [
+    ...(showKey ? [['apikey', `process.env.${envName(model)}_APIKEY`] as OptionField] : []),
+    ...(showSecret ? [['secret', `process.env.${envName(model)}_SECRET`] as OptionField] : []),
+    ...(0 === svars.length ? [] : [['server', svars.map((v: any) => [v.name, `'<${v.name}>'`]),
+      'Required: this API\'s server URL is templated on these.'] as OptionField]),
+  ]), '  ')
 
   const ctor = '' === ctorFields
     ? `new ${model.const.Name}SDK()`

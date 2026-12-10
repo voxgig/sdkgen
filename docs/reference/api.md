@@ -486,6 +486,28 @@ the feature and the key its source reads. The
 [model reference](./model.md#targets-that-read-options-through-the-table)
 says what construction does with each.
 
+### `optionPath(model, targetName, home) → string | undefined`
+
+Where a caller of the target sets what the generator sets at `home`: the
+path of the option the model moves from there, with the rest of `home`
+below it. It is `home` itself for a target that does not read its options
+through the table, and `undefined` where the model retires the option.
+
+### `optionNodes(model, targetName, fields) → OptionNode[]`
+
+The client options an example passes, as a caller of the target writes
+them. Each field is `[home, value, note?]`: the generator's path, then the
+code of the value, or the entries of a map the caller keys, such as the
+server variables. Each node sits at the path `optionPath` gives, nested in
+the order given, and a field whose option the model retires is left out.
+
+### `jsOptionText(nodes, indent?) → string`
+
+The nodes as the fields of a TypeScript or JavaScript object literal. With
+`indent`, each field starts a line of its own at that indent and ends with a
+comma, below a comment holding its note; without it, the fields share one
+line and the notes are left out. No nodes give `''`.
+
 ### `consumedTarget(model, target, sdkrel) → Consumed`
 
 The installed target that a consumer such as `go-cli` builds on, which the

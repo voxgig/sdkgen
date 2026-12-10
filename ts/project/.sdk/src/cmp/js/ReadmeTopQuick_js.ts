@@ -1,5 +1,6 @@
 
-import { cmp, Content, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase, jsOptionText, optionNodes } from '@voxgig/sdkgen'
+import type { OptionField } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -19,13 +20,12 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const serverField = 0 === svars.length ? '' :
-    `\n  // Required: this API's server URL is templated on these.\n  server: {` +
-    svars.map((v: any) => `\n    ${v.name}: '<${v.name}>',`).join('') + `\n  },`
-  const ctorFields = (showKey
-    ? `\n  apikey: process.env.${envName(model)}_APIKEY,${
-      showSecret ? `\n  secret: process.env.${envName(model)}_SECRET,` : ''}`
-    : '') + serverField
+  const ctorFields = jsOptionText(optionNodes(model, target.name, [
+    ...(showKey ? [['apikey', `process.env.${envName(model)}_APIKEY`] as OptionField] : []),
+    ...(showSecret ? [['secret', `process.env.${envName(model)}_SECRET`] as OptionField] : []),
+    ...(0 === svars.length ? [] : [['server', svars.map((v: any) => [v.name, `'<${v.name}>'`]),
+      'Required: this API\'s server URL is templated on these.'] as OptionField]),
+  ]), '  ')
   const ctor = '' === ctorFields
     ? `new ${model.const.Name}SDK()`
     : `new ${model.const.Name}SDK({${ctorFields}\n})`

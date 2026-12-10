@@ -7,7 +7,9 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import { getModelPath } from '@voxgig/apidef'
 
-import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
+import {
+  optionSpec, optionTable, featureOptionSpec, optionPath, optionNodes, jsOptionText,
+} from '../dist/helpers/optspec'
 import { configDefinition, configPlaced } from '../dist/utility'
 import { applyFacts, fact, warnRequiredCredentials, warnUnreadRenames } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
@@ -611,5 +613,33 @@ describe('option records: the table a target reads them through', () => {
     deepStrictEqual(['apikey', 'feature.retry.count', 'base', 'path.suffix', 'headers']
       .map((id) => entry(table, id).home), ['apikey', 'feature.retry.retries', undefined, undefined, undefined])
     deepStrictEqual(optionTable(model(''), 'ts').filter((e: any) => 'home' in e), [])
+  })
+
+  test('an example writes each option where the model sets it, and leaves out one it retires', () => {
+    const moves = `main: kit: option: {
+  apikey: path: 'credential.key'
+  password: path: 'credential.secret'
+  'server.name': path: 'endpoint.server'
+  extend: { active: false, reason: 'not in this SDK' }
+}\n`
+    const moved = model(moves, ['ts', 'go'])
+    deepStrictEqual(['apikey', 'secret', 'server', 'extend', 'base', 'feature', 'feature.retry.retries']
+      .map((home) => optionPath(moved, 'ts', home)),
+    ['credential.key', 'credential.secret', 'endpoint.server', undefined, 'base', 'feature',
+      'feature.retry.retries'])
+    deepStrictEqual(['apikey', 'extend'].map((home) => optionPath(moved, 'go', home)), ['apikey', 'extend'])
+
+    const fields: any[] = [['apikey', "'k'"], ['secret', "'s'"],
+      ['server', [['tenant', "'t'"]], 'Required: templated.'], ['extend', '[x]']]
+    strictEqual(jsOptionText(optionNodes(model(''), 'ts', fields)),
+      "apikey: 'k', secret: 's', server: { tenant: 't' }, extend: [x]")
+    strictEqual(jsOptionText(optionNodes(model(''), 'ts', fields), '  '),
+      "\n  apikey: 'k',\n  secret: 's',\n  // Required: templated.\n  server: {\n    tenant: 't',\n  },\n  extend: [x],")
+    strictEqual(jsOptionText(optionNodes(moved, 'ts', fields)),
+      "credential: { key: 'k', secret: 's' }, endpoint: { server: { tenant: 't' } }")
+    strictEqual(jsOptionText(optionNodes(moved, 'ts', fields), '  '),
+      '\n  credential: {\n    key: \'k\',\n    secret: \'s\',\n  },\n  endpoint: {\n' +
+      '    // Required: templated.\n    server: {\n      tenant: \'t\',\n    },\n  },')
+    strictEqual(jsOptionText(optionNodes(model(''), 'ts', [])), '')
   })
 })

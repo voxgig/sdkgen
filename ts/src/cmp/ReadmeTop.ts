@@ -24,6 +24,8 @@ import { canonScalarKey } from '../helpers/canonType'
 import { safeVarName, exampleVarName, jsKey } from '../helpers/naming'
 import { definitionName, modelText } from '../helpers/text'
 import { fact } from '../helpers/facts'
+import { optionNodes } from '../helpers/optspec'
+import type { OptionField, OptionNode } from '../helpers/optspec'
 import { documentOrder, externalName, surfaceOf } from '../helpers/surface'
 import { copyMode, MERGE } from '../helpers/copymerge'
 
@@ -81,33 +83,35 @@ function exampleLang(model: any, sdkTargets: any[]): ExampleLang | undefined {
 }
 
 
-// What the constructor needs, as name and value pairs: the credential where
-// the quick start shows one, and each server variable the URL has no default for.
-function clientNeeds(model: any): [string, string | [string, string][]][] {
+// What the constructor needs, where the lead target's caller writes it: the
+// credential where the quick start shows one, and each server variable the
+// URL has no default for.
+function clientNeeds(model: any, targetname: string): OptionNode[] {
   const auth = fact(model.main[KIT], 'auth')
   const key = fact(model.main[KIT], 'quick').top.key
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  return [
-    ...(key ? [['apikey', '...'] as [string, string]] : []),
-    ...(key && auth.secret ? [['secret', '...'] as [string, string]] : []),
+  return optionNodes(model, targetname, [
+    ...(key ? [['apikey', '...'] as OptionField] : []),
+    ...(key && auth.secret ? [['secret', '...'] as OptionField] : []),
     ...(0 === svars.length ? [] :
-      [['server', svars.map((v: any) => [v.name, '...'] as [string, string])] as [string, [string, string][]]]),
-  ]
+      [['server', svars.map((v: any) => [v.name, '...'] as [string, string])] as OptionField]),
+  ])
 }
 
 
 // A map literal of those needs in an example language, or '' for none.
-function clientArgs(lang: ExampleLang, model: any): string {
-  const needs = clientNeeds(model)
+function clientArgs(lang: ExampleLang, model: any, targetname: string): string {
+  const needs = clientNeeds(model, targetname)
   if (0 === needs.length) {
     return ''
   }
   const js = 'ts' === lang || 'js' === lang
   const str = (v: string) => js ? "'" + v + "'" : JSON.stringify(v)
-  const map = (pairs: [string, string | [string, string][]][], open: string, close: string,
+  const map = (nodes: OptionNode[], open: string, close: string,
     key: (k: string) => string, sep: string): string =>
-    open + pairs.map(([k, v]) => key(k) + sep +
-      ('string' === typeof v ? str(v) : map(v, open, close, key, sep))).join(', ') + close
+    open + nodes.map((n) => key(n.key) + sep + (null != n.code ? str(n.code) :
+      map(n.fields ?? (n.entries ?? []).map(([k, v]) => ({ key: k, code: v })), open, close, key, sep)))
+      .join(', ') + close
   switch (lang) {
     case 'ts':
     case 'js': return map(needs, '{ ', ' }', jsKey, ': ')
@@ -304,15 +308,16 @@ const ReadmeTopEntityModel = cmp(function ReadmeTopEntityModel(props: any) {
     // In the SDK's own language: ts when it has one, else the first the
     // example helpers can write, else no example at all.
     const lang = exampleLang(model, sdkTargets)
+    const lead = sdkTargets.find((t: any) => lang === originName(model, t.name))
     let snippet = ''
     if ('ts' === lang) {
-      snippet = `const client = new ${model.Name}SDK(${clientArgs('ts', model)})${exCall ? '\n' + exCall : ''}`
+      snippet = `const client = new ${model.Name}SDK(${clientArgs('ts', model, lead.name)})${exCall ? '\n' + exCall : ''}`
     }
     else if (null != lang) {
       const call = ['list', 'load', 'create', 'update', 'patch'].includes(String(primaryOp))
         ? primaryOpCall(lang, ex, exampleVarName(ex.toLowerCase(), lang), primaryOp!, exIdField, exEnt)
         : null
-      snippet = entityExample(lang, model.Name, call, clientArgs(lang, model))
+      snippet = entityExample(lang, model.Name, call, clientArgs(lang, model, lead.name))
     }
     const exBlock = '' === snippet ? '.' :
       `:\n\n\`\`\`${EXAMPLE_FENCE[lang!]}\n${snippet}\n\`\`\``
