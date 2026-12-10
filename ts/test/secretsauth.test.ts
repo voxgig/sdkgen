@@ -97,7 +97,7 @@ const SUITES: Record<string, Suite> = {
   },
   java: {
     file: 'java/test/feature/secrets/SecretsFeatureTest.java',
-    gate: /@BeforeEach\s*public void \w+\(TestInfo test\) \{\s*if \(test\.getTestMethod\(\)\.map\(m -> m\.getName\(\)\.startsWith\("authOff_"\)\)\.orElse\(false\)\) \{\s*return;\s*\}\s*Map<String, Object> options = Helpers\.toMapAny\(Config\.sharedConfig\(\)\.get\("options"\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
+    gate: /@BeforeEach\s*public void \w+\(TestInfo test\) \{\s*if \(test\.getTestMethod\(\)\.map\(m -> m\.getName\(\)\.startsWith\("authOff_"\)\)\.orElse\(false\)\) \{\s*return;\s*\}\s*Map<String, Object> options =\s*RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\.get\("options"\)\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
     whole: (src) => 1 === count(src, /public void authOff_\w+\(\)/g) ? null : 'not one auth-off test',
   },
   kotlin: {

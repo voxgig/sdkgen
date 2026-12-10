@@ -27,10 +27,21 @@ const JS_FORMS: [string, RegExp][] = [
   ['a credential key constant', /\bOPTION_(apikey|secret)\b/],
 ]
 
+const JAVA_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy optionsMap() hands a caller', /\bclient\.optionsMap\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id', /\bconfig\.get\("options"\)/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 
-const READERS: Record<string, { forms: [string, RegExp][], boundary: RegExp, main: RegExp }> = {
+const READERS: Record<string, {
+  forms: [string, RegExp][], boundary: RegExp, main: RegExp, roots?: string[], client?: RegExp,
+}> = {
   ts: {
     forms: JS_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.ts$/,
@@ -40,6 +51,14 @@ const READERS: Record<string, { forms: [string, RegExp][], boundary: RegExp, mai
     forms: JS_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.js$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.js$/,
+  },
+  // A java template's runtime sits in its package folders, not under src.
+  java: {
+    forms: JAVA_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.java$/,
+    main: /[\\/]core[\\/]SdkClient\.java$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
   },
 }
 
@@ -64,7 +83,9 @@ function targets(): string[] {
 
 
 function sources(target: string): string[] {
-  return [...files(Path.join(SDK, 'tm', target, 'src')), ...files(Path.join(SDK, 'src', 'cmp', target))]
+  const roots = READERS[target]?.roots ?? ['src']
+  return [...roots.flatMap((root) => files(Path.join(SDK, 'tm', target, root))),
+    ...files(Path.join(SDK, 'src', 'cmp', target))]
     .filter((path) => !SKIP.test(Path.basename(path)) && !SKIP.test(path))
 }
 
@@ -88,7 +109,7 @@ function mapReads(target: string): string[] {
           found.push(where + ': ' + what + ': ' + line.trim())
         }
       }
-      if (reader.main.test(path) && CLIENT_MAP.test(line)) {
+      if (reader.main.test(path) && (reader.client ?? CLIENT_MAP).test(line)) {
         found.push(where + ': the client\'s own options map: ' + line.trim())
       }
     })
@@ -121,6 +142,18 @@ describe('options are read through the table', () => {
       assert.ok(JS_FORMS.some(([, form]) => form.test(line)) || CLIENT_MAP.test(line), line)
     }
     assert.ok(!JS_FORMS.some(([, form]) => form.test('    this._rootctx.options = this._options')))
+
+    const javaold = [
+      'Struct.getpath(this.options, List.of("__derived__", "featureorder"));',
+      'Object base = ctx.options == null ? null : ctx.options.get("base");',
+      'Map<String, Object> options = ctx.client.optionsMap();',
+      'Object secret = Struct.getprop(options, OPTION_SECRET, NOT_FOUND);',
+      'Object configopts = ctx.config == null ? null : ctx.config.get("options");',
+    ]
+    for (const line of javaold) {
+      assert.ok(JAVA_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(!JAVA_FORMS.some(([, form]) => form.test('    this.rootctx.options = this.options;')))
   })
 
 

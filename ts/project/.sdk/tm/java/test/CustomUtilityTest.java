@@ -45,9 +45,9 @@ public class CustomUtilityTest {
       customUtils.put(key, util(key.toUpperCase()));
     }
 
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, fhMap(
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(fhMap(
         "apikey", "APIKEY01",
-        "utility", customUtils));
+        "utility", customUtils)));
 
     Utility u = client.getUtility();
 
@@ -90,9 +90,9 @@ public class CustomUtilityTest {
     // not live", so a REQUIRED OpenAPI server variable resolves to a
     // deterministic test-<name> instead of failing construction. It installs
     // no transport, so the scripted fetcher still stands.
-    ProjectNameSDK client = new ProjectNameSDK(fhMap(
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "test", fhMap("active", true),
-        "utility", fhMap("fetcher", scripted)));
+        "utility", fhMap("fetcher", scripted))));
 
     Utility u = client.getUtility();
 
@@ -115,9 +115,9 @@ public class CustomUtilityTest {
     // not live", so a REQUIRED OpenAPI server variable resolves to a
     // deterministic test-<name> instead of failing construction. It installs
     // no transport, so the scripted fetcher still stands.
-    ProjectNameSDK client = new ProjectNameSDK(fhMap(
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "test", fhMap("active", true),
-        "utility", fhMap("notAUtilityMember", (Supplier<String>) () -> "EXTRA")));
+        "utility", fhMap("notAUtilityMember", (Supplier<String>) () -> "EXTRA"))));
     assertTrue(client.getUtility().custom.containsKey("notAUtilityMember"),
         "an unknown utility key was dropped instead of kept in custom");
   }

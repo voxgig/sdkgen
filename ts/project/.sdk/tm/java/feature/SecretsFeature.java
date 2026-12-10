@@ -17,6 +17,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
@@ -38,13 +39,10 @@ import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
 //
-// WHERE THE CREDENTIAL LIVES. In feature state, never in the options map.
-// utility/PrepareAuth.java reads `ctx.client.optionsMap()` - a fresh clone
-// of the shared `this.options` - on every request, and java operations run
-// on the CALLER's thread, so a feature that wrote the resolved value into
-// that shared map would race every concurrent operation. With the feature
-// as sole holder the options map stays frozen after construction, every
-// raw read is safe, and the header the wire sees is identical because the
+// WHERE THE CREDENTIAL LIVES. In feature state, never in the options: they
+// are fixed at construction, and java operations run on the CALLER's thread,
+// so a feature that wrote the resolved value into them would race every
+// concurrent operation. The header the wire sees is identical because the
 // transport wrapper rewrites it from this value the way prepareAuth builds
 // it.
 //
@@ -77,10 +75,6 @@ import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 public class SecretsFeature extends BaseFeature {
 
   private SdkClient client;
-
-  // The LIVE options map (the root context's options, which IS the map the
-  // client clones for optionsMap). READ ONLY: this feature never writes it.
-  private Map<String, Object> liveopts;
 
   // What prepareAuth was generated from: the config declares auth only
   // where it places a credential, and composes Basic where the primary or a
@@ -172,13 +166,11 @@ public class SecretsFeature extends BaseFeature {
   public void init(Context ctx, Map<String, Object> options) {
     this.client = ctx.client;
     this.rootctx = ctx;
-    this.liveopts = ctx.options == null ? new LinkedHashMap<>() : ctx.options;
     this.active = true;
 
-    Object configopts = ctx.config == null ? null : ctx.config.get("options");
-    Object authdecl = configopts instanceof Map ? ((Map<?, ?>) configopts).get("auth") : null;
-    this.declared = authdecl instanceof Map;
-    this.basic = this.declared && Boolean.TRUE.equals(((Map<?, ?>) authdecl).get("basic"));
+    this.declared = Option.configOption(ctx, Option.OPTION.get("auth")) instanceof Map;
+    this.basic = this.declared
+        && Boolean.TRUE.equals(Option.configOption(ctx, Option.OPTION.get("auth.basic")));
     Object schemes = ctx.config == null ? null : ctx.config.get("schemes");
     if (schemes instanceof List) {
       for (Object scheme : (List<?>) schemes) {
@@ -231,7 +223,7 @@ public class SecretsFeature extends BaseFeature {
     // The client grant seats its client id and secret there instead.
     Map<String, String> seated = new LinkedHashMap<>();
     if (this.exchange == null) {
-      Object raw = this.liveopts.get("apikey");
+      Object raw = Option.option(ctx, Option.OPTION.get("apikey"));
       seated.put(this.secretname, raw instanceof String ? (String) raw : "");
     }
     else if (GRANT_CLIENT.equals(this.exchange.grant)) {
@@ -442,7 +434,7 @@ public class SecretsFeature extends BaseFeature {
   // prepareAuth's decision: auth the config declares, not suppressed by
   // `auth: null`.
   private boolean authon() {
-    return this.declared && this.liveopts.get("auth") != null;
+    return this.declared && Option.option(this.rootctx, Option.OPTION.get("auth")) != null;
   }
 
   // resolveonce resolves once, reporting whether a credential came out of
@@ -495,9 +487,8 @@ public class SecretsFeature extends BaseFeature {
   private boolean hold() {
     String apikey = credential();
     if ("".equals(apikey)) {
-      // A starting access token supplied as the OPTION: read from the
-      // frozen options map (no feature ever writes it).
-      Object raw = this.liveopts.get("apikey");
+      // A starting access token supplied as the OPTION.
+      Object raw = Option.option(this.rootctx, Option.OPTION.get("apikey"));
       apikey = raw instanceof String ? (String) raw : "";
       synchronized (this.lock) {
         this.cred = apikey;
@@ -623,24 +614,21 @@ public class SecretsFeature extends BaseFeature {
     // Reached defensively - withrefresh does not retry at all when auth is
     // null - but this is the function that writes the credential, so it is
     // where the rule has to hold.
-    //
-    // The options map is FROZEN after construction (this feature never
-    // writes it), so the raw read is safe on any thread.
-    Object rawauth = this.liveopts.get("auth");
-    if (!authon() || !(rawauth instanceof Map)) {
+    if (!authon()) {
       headers.remove("authorization");
       return;
     }
 
     // The header prepareAuth wrote: auth.name, lower-cased.
-    Object nameRaw = ((Map<String, Object>) rawauth).get("name");
+    Object nameRaw = Option.option(this.rootctx, Option.OPTION.get("auth.name"));
     String name = nameRaw instanceof String && !"".equals(nameRaw)
         ? ((String) nameRaw).toLowerCase(java.util.Locale.ROOT) : "authorization";
 
-    String value = this.basic && Boolean.TRUE.equals(((Map<String, Object>) rawauth).get("basic"))
+    String value = this.basic
+        && Boolean.TRUE.equals(Option.option(this.rootctx, Option.OPTION.get("auth.basic")))
         ? pair(token) : token;
 
-    Object prefixRaw = ((Map<String, Object>) rawauth).get("prefix");
+    Object prefixRaw = Option.option(this.rootctx, Option.OPTION.get("auth.prefix"));
     String prefix = prefixRaw instanceof String ? (String) prefixRaw : "";
 
     if ("".equals(prefix)) {
@@ -653,7 +641,7 @@ public class SecretsFeature extends BaseFeature {
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   private String pair(String token) {
-    Object secret = this.liveopts.get("secret");
+    Object secret = Option.option(this.rootctx, Option.OPTION.get("password"));
     String pair = Base64.getEncoder().encodeToString(
         (token + ":" + (secret instanceof String ? (String) secret : ""))
             .getBytes(StandardCharsets.UTF_8));
@@ -752,21 +740,21 @@ public class SecretsFeature extends BaseFeature {
         if ("".equals(h[0])) {
           throw new Sekreto.SekretoError(
               "secrets: no client credentials: the provider chain has no '"
-              + h[1] + "', and feature.secrets.exchange." + h[2] + " is unset");
+              + h[1] + "', and " + Option.featurePath("secrets", "exchange") + "." + h[2]
+              + " is unset");
         }
       }
     }
     else if ("".equals(this.refresh)) {
       throw new Sekreto.SekretoError(
           "secrets: no refresh token: the provider chain has no '"
-          + this.secretname + "', and feature.secrets.exchange.refresh is unset");
+          + this.secretname + "', and " + Option.featurePath("secrets", "exchange")
+          + ".refresh is unset");
     }
-
-    Map<String, Object> opts = this.client.optionsMap();
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    Object baseRaw = opts.get("base");
+    Object baseRaw = Option.option(this.rootctx, Option.OPTION.get("base"));
     String base = baseRaw instanceof String ? (String) baseRaw : "";
     while (base.endsWith("/")) {
       base = base.substring(0, base.length() - 1);

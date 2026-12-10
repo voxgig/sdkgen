@@ -138,15 +138,16 @@ final class MakePoint {
     }
 
     Operation op = ctx.op;
-    Map<String, Object> options = ctx.options;
 
-    Object allowOpRaw = Struct.getpath(options, List.of("allow", "op"));
-    String allowOp = allowOpRaw instanceof String ? (String) allowOpRaw : "";
-    if (OpKey.opKeys(ctx).stream().noneMatch((key) -> Helpers.allowed(allowOpRaw, key))) {
+    Object allowop = Option.option(ctx, Option.DERIVED.allowop);
+    if (OpKey.opKeys(ctx).stream().noneMatch((key) -> Option.allows(allowop, key))) {
+      Object allowOpRaw = Option.option(ctx, Option.OPTION.get("allow.op"));
+      String allowOp = allowOpRaw instanceof String ? (String) allowOpRaw : "";
       String action = OpKey.opAction(ctx);
       throw ctx.makeError("point_op_allow",
           "Operation \"" + op.name + (action == null ? "" : ":" + action)
-              + "\" not allowed by SDK option allow.op value: \"" + allowOp + "\"");
+              + "\" not allowed by SDK option " + Option.path("allow.op") + " value: \""
+              + allowOp + "\"");
     }
 
     if (op.points.isEmpty()) {

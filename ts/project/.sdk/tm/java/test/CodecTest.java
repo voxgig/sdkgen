@@ -71,7 +71,8 @@ public class CodecTest {
   private static int ran = 0;
   private static int failed = 0;
 
-  private static final ProjectNameSDK PROBE = new ProjectNameSDK(offline("http://127.0.0.1:1"));
+  private static final ProjectNameSDK PROBE =
+      new ProjectNameSDK(RunnerSupport.atPath(offline("http://127.0.0.1:1")));
 
   // A client that sends no credential, as nothing here is the API's.
   private static Map<String, Object> offline(String base) {
@@ -393,7 +394,7 @@ public class CodecTest {
                   opts.put("base", base);
                   opts.put("auth", null);
                   opts.put("maxBuffer", 1024);
-                  ProjectNameSDK small = new ProjectNameSDK(opts);
+                  ProjectNameSDK small = new ProjectNameSDK(RunnerSupport.atPath(opts));
                   int[] pulled = {0};
                   InputStream stream = new InputStream() {
                     public int read() {
@@ -910,7 +911,8 @@ public class CodecTest {
                 opts.put("secret", SECRET);
                 opts.put("clean", Map.of("values", SECRET));
                 opts.put("headers", headers);
-                ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.signed(opts));
+                ProjectNameSDK client =
+                    new ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(opts)));
                 SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
                 ent.data(params(point));
                 ent.match(params(point));
@@ -1103,7 +1105,7 @@ public class CodecTest {
       }
       answer(200, "application/json", new byte[0]);
       try {
-        kase.run().run(new ProjectNameSDK(offline(base)));
+        kase.run().run(new ProjectNameSDK(RunnerSupport.atPath(offline(base))));
       }
       catch (Throwable err) {
         failed++;
@@ -1150,7 +1152,7 @@ public class CodecTest {
     opts.put("base", "http://api.test");
     opts.put("auth", null);
     opts.put("system", new LinkedHashMap<>(Map.of("fetch", fetch)));
-    ProjectNameSDK client = new ProjectNameSDK(opts);
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(opts));
     SdkEntity ent = (SdkEntity) accessors().get(accessor).invoke(client, new Object[] {null});
     ent.data(params(read));
     ent.match(params(read));

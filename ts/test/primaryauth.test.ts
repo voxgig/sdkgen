@@ -61,7 +61,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   java: {
     file: 'java/test/PrimaryUtilityTest.java',
-    reads: /Config\.sharedConfig\(\)\.get\("options"\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
+    reads: /RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\.get\("options"\)\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
     runs: /runsection\("prepareAuth"/,
   },
   lua: {

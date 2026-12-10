@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
+import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -23,12 +24,24 @@ final class MakeOptions {
   // {name} placeholders in a templated server URL (OpenAPI server variables).
   private static final Pattern SERVER_VAR = Pattern.compile("\\{([A-Za-z0-9_]+)\\}");
 
+  private static final List<String> CLEAN =
+      List.of("active", "keys", "values", "mask", "hint", "min");
+
+  // The auth options a scheme sets, by the key after `auth.` in each option's id.
+  private static final List<String> SCHEME_AUTH = List.of("prefix", "basic", "in", "name");
+
+  // A credential is one by its record, wherever the model moves it.
+  private static final List<OptionEntry> SECRETS = Option.ENTRIES.stream()
+      .filter((entry) -> entry.active() && entry.secret()).toList();
+
   private MakeOptions() {}
 
   // The secrets feature supplies the credential at the transport, after the
   // construction check and the auth step.
   static boolean secretsActive(Map<String, Object> options) {
-    return Boolean.TRUE.equals(Struct.getpath(options, List.of("feature", "secrets", "active")));
+    Map<String, Object> ctxmap = new LinkedHashMap<>();
+    ctxmap.put("options", options);
+    return Option.secretsActive(new Context(ctxmap, null));
   }
 
   private static List<Map<String, Object>> maps(Object list) {
@@ -58,27 +71,27 @@ final class MakeOptions {
   // The caller's scheme, else the named server's, else the default server's
   // where the caller gave no base, else the primary.
   private static Map<String, Object> authScheme(Context ctx, Map<String, Object> cleancfg,
-      Map<String, Object> config, Map<String, Object> given, boolean authSuppressed,
-      String sdkname) {
+      Map<String, Object> config, Map<String, Object> given, String sdkname) {
     List<Map<String, Object>> schemes = maps(config.get("schemes"));
-    if (authSuppressed || schemes.isEmpty()) {
+    if (suppressed(given, Option.path("auth")) || schemes.isEmpty()) {
       return null;
     }
 
     List<Map<String, Object>> servers = maps(config.get("servers"));
+    Object named = read(given, "server.name");
     Map<String, Object> server = null;
-    if (given.get("server") instanceof String) {
+    if (named instanceof String) {
       for (Map<String, Object> s : servers) {
-        if (given.get("server").equals(s.get("name"))) {
+        if (named.equals(s.get("name"))) {
           server = s;
           break;
         }
       }
     }
-    else if (!filled(given.get("base")) && !servers.isEmpty()) {
+    else if (!filled(read(given, "base")) && !servers.isEmpty()) {
       server = servers.get(0);
     }
-    Object asked = Struct.getpath(given, List.of("auth", "scheme"));
+    Object asked = read(given, "auth.scheme");
     Object name = filled(asked) ? asked : (server == null ? null : server.get("scheme"));
     if (!filled(name)) {
       return schemes.get(0);
@@ -117,11 +130,12 @@ final class MakeOptions {
           + (names.isEmpty() ? "none" : String.join(", ", names))));
     }
 
-    Object cfgauth = Struct.getpath(config, List.of("options", "auth"));
-    if (!"hmac".equals(found.get("kind")) && !where(found.get("auth")).equals(where(cfgauth))) {
+    Object primary = read(config.get("options"), "auth.in");
+    String placed = filled(primary) ? (String) primary : "header";
+    if (!"hmac".equals(found.get("kind")) && !where(found.get("auth")).equals(placed)) {
       throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("scheme_placement",
           sdkname + ": the auth scheme '" + name + "' sends its credential in the "
-          + where(found.get("auth")) + ", and this client places one in the " + where(cfgauth)));
+          + where(found.get("auth")) + ", and this client places one in the " + placed));
     }
 
     return found;
@@ -133,21 +147,7 @@ final class MakeOptions {
       options = new LinkedHashMap<>();
     }
 
-    // Merge utility overrides from options onto the utility object.
-    // Read from original options before clone for parity with the donors.
-    //
-    // A key naming a real utility member REPLACES it (Register.overrideUtil);
-    // anything else is attached as a custom extra. Shelving everything in
-    // `custom` - a map nothing reads - made `utility: {"fetcher": ...}`, the
-    // documented transport seam, a silent no-op here while ts honoured it.
-    Map<String, Object> customUtils = Helpers.toMapAny(options.get("utility"));
-    if (customUtils != null && ctx.utility != null) {
-      for (Map.Entry<String, Object> cu : customUtils.entrySet()) {
-        if (!Register.overrideUtil(ctx.utility, cu.getKey(), cu.getValue())) {
-          ctx.utility.custom.put(cu.getKey(), cu.getValue());
-        }
-      }
-    }
+    Map<String, Object> opts = (Map<String, Object>) Struct.clone(options);
 
     // `auth: null` is the documented way to disable auth outright, and
     // PrepareAuth honours it before it ever reads the apikey. It cannot
@@ -155,16 +155,9 @@ final class MakeOptions {
     // REPLACED by the optspec default - transmitting the credential the
     // caller withheld - or REJECTED outright. Withhold the key for validate,
     // then put the null back. Same fix as ts/js/go makeOptions.
-    //
-    // Suppliedness cannot be recovered after validate, hence here, and it
-    // must tell an ABSENT auth from a present null: containsKey rather than
-    // a get() null check, which cannot distinguish them.
-    boolean authSuppressed = options.containsKey("auth") && null == options.get("auth");
-
-    Map<String, Object> opts = (Map<String, Object>) Struct.clone(options);
-
+    boolean authSuppressed = suppressed(options, Option.path("auth"));
     if (authSuppressed) {
-      opts.remove("auth");
+      remove(opts, Option.path("auth"));
     }
 
     Map<String, Object> config = ctx.config;
@@ -176,25 +169,24 @@ final class MakeOptions {
       cfgopts = new LinkedHashMap<>();
     }
 
-    // The secret registry exists BEFORE validation, fed from the raw input, so
-    // the constructor's own rejection of a mistyped credential is clean too.
-    // Both clean blocks are cloned for the reason the options merge below is,
-    // and an absent one is left out: merge lets a null replace everything.
-    List<Map<String, Object>> cleanblocks = Arrays.asList(
-        Helpers.toMapAny(cfgopts.get("clean")), Helpers.toMapAny(options.get("clean")));
-    List<Object> cleanmerge = new ArrayList<>();
-    cleanmerge.add(new LinkedHashMap<String, Object>());
-    cleanmerge.add(Struct.clone(Schema.optspec().get("clean")));
-    for (Map<String, Object> block : cleanblocks) {
-      if (block != null) {
-        cleanmerge.add(Struct.clone(block));
-      }
+    String sdkname = "SDK";
+    Object mainName = Struct.getpath(config, List.of("main", "name"));
+    if (mainName instanceof String && !"".equals(mainName)) {
+      sdkname = (String) mainName;
     }
+
+    // The registry exists BEFORE validation, so rejecting a mistyped credential
+    // is clean too. An absent setting is left out, or merge would erase the defaults.
+    List<Object> layers = new ArrayList<>();
+    layers.add(new LinkedHashMap<String, Object>());
+    layers.add(layer(Schema.optspec()));
+    layers.add(Struct.clone(layer(cfgopts)));
+    layers.add(layer(opts));
     final Map<String, Object> cleancfg =
-        Clean.makeCleanConfig(Helpers.toMapAny(Struct.merge(cleanmerge)));
-    Clean.addSensitiveOptions(cleancfg, without(options, "clean"));
-    for (Map<String, Object> block : cleanblocks) {
-      for (String raw : Clean.splitvalues(block == null ? null : block.get("values"))) {
+        Clean.makeCleanConfig(Helpers.toMapAny(Struct.merge(layers)));
+    Clean.addSensitiveOptions(cleancfg, without(opts, "clean"));
+    for (Object values : Arrays.asList(read(cfgopts, "clean.values"), read(opts, "clean.values"))) {
+      for (String raw : Clean.splitvalues(values)) {
         Clean.add(cleancfg, raw);
       }
     }
@@ -205,7 +197,7 @@ final class MakeOptions {
     // list to a map (so merge/validate/init are unchanged) and remember the
     // explicit order; a map defaults to test-first so the `test` mock
     // transport is installed as the base of the transport wrapper chain.
-    List<Object> featureorder = new ArrayList<>();
+    List<String> featureorder = new ArrayList<>();
     Object frawInit = opts.get("feature");
     if (frawInit instanceof List) {
       Map<String, Object> fmap = new LinkedHashMap<>();
@@ -223,44 +215,50 @@ final class MakeOptions {
       }
       opts.put("feature", fmap);
     }
+    addSecrets(cleancfg, opts);
+
+    // Refused before validation: a moved or retired option, naming where it is set now.
+    Option.Refused refused = Option.refusedOption(opts);
+    if (refused != null) {
+      OptionEntry entry = refused.entry();
+      throw (SdkError) Clean.cleanWith(cleancfg, refused.moved()
+          ? ctx.makeError("option_moved", sdkname + ": the " + refused.at()
+              + " option has moved: set " + entry.path() + " instead")
+          : ctx.makeError("option_retired", sdkname + ": the " + refused.at()
+              + " option is retired" + ("".equals(entry.retired()) ? "" : ": " + entry.retired())));
+    }
 
     Map<String, Object> fdefaults = featureDefaults(config.get("feature"), opts.get("feature"));
     if (fdefaults != null) {
       opts.put("feature", fdefaults);
     }
 
-    String sdkname = "SDK";
-    Object mainName = Struct.getpath(config, List.of("main", "name"));
-    if (mainName instanceof String && !"".equals(mainName)) {
-      sdkname = (String) mainName;
-    }
-
     // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    Map<String, Object> scheme =
-        authScheme(ctx, cleancfg, config, options, authSuppressed, sdkname);
+    Map<String, Object> scheme = authScheme(ctx, cleancfg, config, options, sdkname);
     if (scheme != null && Helpers.toMapAny(scheme.get("auth")) != null) {
-      cfgopts = new LinkedHashMap<>(cfgopts);
-      cfgopts.put("auth", scheme.get("auth"));
+      cfgopts = schemeAuth(cfgopts, Helpers.toMapAny(scheme.get("auth")));
     }
 
-    // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-    //
-    // Built from the model: `main.kit.optspec` for the standard options,
-    // plus one entry per feature this target carries, from that feature's
-    // own `config.options` / `config.optspec`. Editing this file to add an
-    // option would put it back where it was — one of twenty hand-maintained
-    // copies of a schema nothing cross-checked — so add it to the model
-    // instead and every ported target validates it.
-    //
-    // Already parsed, and shared: MakeOptions validates AGAINST the spec and
-    // writes into the options, never into the spec.
+    // A key naming a real utility member REPLACES it (Register.overrideUtil);
+    // anything else is attached as a custom extra. Shelving everything in
+    // `custom` - a map nothing reads - made `utility: {"fetcher": ...}`, the
+    // documented transport seam, a silent no-op here while ts honoured it.
+    Map<String, Object> customUtils = Helpers.toMapAny(read(opts, "utility"));
+    if (customUtils != null && ctx.utility != null) {
+      for (Map.Entry<String, Object> cu : customUtils.entrySet()) {
+        if (!Register.overrideUtil(ctx.utility, cu.getKey(), cu.getValue())) {
+          ctx.utility.custom.put(cu.getKey(), cu.getValue());
+        }
+      }
+    }
+
+    // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE: add an option to the
+    // model, and every ported target validates it. Already parsed, and
+    // shared: MakeOptions validates AGAINST the spec, never writing into it.
     Map<String, Object> optspec = Schema.optspec();
 
     // Preserve system.fetch before merge/validate.
-    Object sysFetch = Struct.getpath(opts, List.of("system", "fetch"));
-    if (sysFetch == Struct.UNDEF) {
-      sysFetch = null;
-    }
+    Object sysFetch = read(opts, "system.fetch");
 
     List<Object> mergeList = new ArrayList<>();
     mergeList.add(new LinkedHashMap<String, Object>());
@@ -271,6 +269,9 @@ final class MakeOptions {
     mergeList.add(Struct.clone(cfgopts));
     mergeList.add(opts);
     Object merged = Struct.merge(mergeList);
+    if (merged instanceof Map) {
+      addSecrets(cleancfg, (Map<String, Object>) merged);
+    }
 
     Object validated;
     try {
@@ -284,77 +285,71 @@ final class MakeOptions {
     }
     opts = (Map<String, Object>) validated;
 
+    if (sysFetch != null) {
+      place(opts, Option.path("system.fetch"), sysFetch);
+    }
+
     // Restore the suppression the optspec default would otherwise erase.
     if (authSuppressed) {
-      opts.put("auth", null);
+      place(opts, Option.path("auth"), null);
     }
 
-    // Restore system.fetch.
-    if (sysFetch != null) {
-      Map<String, Object> sys = Helpers.toMapAny(opts.get("system"));
-      if (sys != null) {
-        sys.put("fetch", sysFetch);
-      }
-      else {
-        Map<String, Object> sm = new LinkedHashMap<>();
-        sm.put("fetch", sysFetch);
-        opts.put("system", sm);
+    boolean testmode = Boolean.TRUE.equals(read(opts, "test.active"))
+        || Boolean.TRUE.equals(read(opts, "feature.test.active"));
+
+    OptionEntry unset = null;
+    for (OptionEntry entry : testmode ? List.<OptionEntry>of() : Option.ENTRIES) {
+      Object val = Option.walk(opts, entry.path());
+      if (entry.required() && (null == val || "".equals(val))) {
+        unset = entry;
+        break;
       }
     }
-
-    // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    //
-    // Every placeholder must resolve to a non-empty value: from
-    // options["server"] (user), else the Config default. A placeholder that
-    // resolves to "" is a construction ERROR in live mode - the URL cannot
-    // work - but in test mode substitutes the deterministic value
-    // `test-<name>` so offline tests need no configuration.
-    boolean testmode =
-        Boolean.TRUE.equals(Struct.getpath(opts, List.of("test", "active")))
-        || Boolean.TRUE.equals(
-            Struct.getpath(opts, List.of("feature", "test", "active")));
+    if (unset != null) {
+      throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("option_required",
+          sdkname + ": the " + unset.path() + " option is required"));
+    }
 
     // A server named by the caller gives the base URL, unless the caller gave
     // one, and its own variables' defaults.
-    Map<String, Object> server = Helpers.toMapAny(opts.get("server"));
-    Object given = options.get("server");
-    if (given instanceof String) {
-      Map<String, Object> named = null;
+    Object server = read(opts, "server.name");
+    Object named = read(options, "server.name");
+    if (named instanceof String) {
+      Map<String, Object> found = null;
       List<String> names = new ArrayList<>();
-      Object servers = config.get("servers");
-      if (servers instanceof List) {
-        for (Object s : (List<Object>) servers) {
-          Map<String, Object> sm = Helpers.toMapAny(s);
-          if (sm != null && sm.get("name") instanceof String) {
-            names.add((String) sm.get("name"));
-            if (named == null && given.equals(sm.get("name"))) {
-              named = sm;
-            }
+      for (Map<String, Object> sm : maps(config.get("servers"))) {
+        if (sm.get("name") instanceof String) {
+          names.add((String) sm.get("name"));
+          if (found == null && named.equals(sm.get("name"))) {
+            found = sm;
           }
         }
       }
-      if (named == null) {
+      if (found == null) {
         throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("server_unknown",
-            sdkname + ": no server is named '" + given + "': the API declares "
+            sdkname + ": no server is named '" + named + "': the API declares "
             + (names.isEmpty() ? "none" : String.join(", ", names))));
       }
-      Object givenBase = options.get("base");
-      if (!(givenBase instanceof String) || "".equals(givenBase)) {
-        opts.put("base", named.get("url"));
+      if (!filled(read(options, "base"))) {
+        place(opts, Option.path("base"), found.get("url"));
       }
-      server = Helpers.toMapAny(named.get("variables"));
+      server = found.get("variables");
     }
 
-    Object baseObj = opts.get("base");
+    // Every placeholder of a templated base URL must resolve to a non-empty
+    // value, from the server option, else the config default. In test mode a
+    // missing one is `test-<name>`, so offline tests need no configuration.
+    Object baseObj = read(opts, "base");
     if (baseObj instanceof String && ((String) baseObj).indexOf('{') >= 0) {
       String base = (String) baseObj;
+      Map<String, Object> vars = Helpers.toMapAny(server);
 
       Matcher m = SERVER_VAR.matcher(base);
       StringBuilder resolved = new StringBuilder();
       int at = 0;
       while (m.find()) {
         String name = m.group(1);
-        Object raw = server == null ? null : server.get(name);
+        Object raw = vars == null ? null : vars.get(name);
         String val = raw instanceof String ? (String) raw : "";
 
         if ("".equals(val)) {
@@ -365,8 +360,8 @@ final class MakeOptions {
             throw new IllegalArgumentException(
                 sdkname + ": the server variable '" + name + "' is required: "
                 + "the API base URL is '" + base + "' - pass "
-                + "options.put(\"server\", Map.of(\"" + name + "\", \"...\")) "
-                + "in the SDK options");
+                + passed(Option.path("server.name"), "Map.of(\"" + name + "\", \"...\")")
+                + " in the SDK options");
           }
         }
 
@@ -375,7 +370,7 @@ final class MakeOptions {
       }
       resolved.append(base.substring(at));
 
-      opts.put("base", resolved.toString());
+      place(opts, Option.path("base"), resolved.toString());
     }
 
     // An active feature is one this SDK generates, or one an extend instance
@@ -385,11 +380,11 @@ final class MakeOptions {
     if (cfgFeature != null) {
       generated.addAll(cfgFeature.keySet());
     }
+    Collections.sort(generated);
     {
-      Collections.sort(generated);
       List<String> known = new ArrayList<>(generated);
-      if (opts.get("extend") instanceof List) {
-        for (Object f : (List<Object>) opts.get("extend")) {
+      if (read(opts, "extend") instanceof List) {
+        for (Object f : (List<Object>) read(opts, "extend")) {
           if (f instanceof Feature) {
             known.add(((Feature) f).getName());
           }
@@ -415,7 +410,7 @@ final class MakeOptions {
         ? scheme.get("credential") : config.get("credential");
     if (credential instanceof List) {
       for (Object n : (List<Object>) credential) {
-        Object val = opts.get(String.valueOf(n));
+        Object val = Option.walk(opts, String.valueOf(n));
         if (!(val instanceof String) || "".equals(val)) {
           missing.add(String.valueOf(n));
         }
@@ -425,40 +420,44 @@ final class MakeOptions {
       throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("auth_required",
           sdkname + ": the API requires a credential: set the " + String.join(" and ", missing)
           + " option" + (1 < missing.size() ? "s" : "") + ", or, for a client that calls only "
-          + "endpoints needing no credential, pass options.put(\"auth\", null)"));
+          + "endpoints needing no credential, pass " + passed(Option.path("auth"), "null")));
     }
 
-    if (scheme != null) {
-      Map<String, Object> auth = Helpers.toMapAny(opts.get("auth"));
-      if (auth != null) {
-        auth.put("scheme", scheme.get("name"));
-      }
+    if (scheme != null && !authSuppressed) {
+      place(opts, Option.path("auth.scheme"), scheme.get("name"));
       if ("hmac".equals(scheme.get("kind")) && !testmode
-          && !Boolean.TRUE.equals(Struct.getpath(opts, List.of("feature", "hmac", "active")))) {
+          && !Boolean.TRUE.equals(read(opts, "feature.hmac.active"))) {
         String which = generated.contains("hmac")
-            ? "is not active: set feature.hmac.active, or" : "is not in this SDK:";
+            ? "is not active: set " + Option.featurePath("hmac", "active") + ", or"
+            : "is not in this SDK:";
         throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("hmac_inactive",
             sdkname + ": the auth scheme '" + scheme.get("name") + "' signs every request, "
             + "and the hmac feature that signs " + which + " choose another scheme with "
-            + "auth.scheme"));
+            + Option.path("auth.scheme")));
       }
     }
 
     // Resolve the feature add-order: an explicit list order (above) wins, and
     // the names it leaves out follow it test-first, then sorted, so the outcome
-    // is deterministic and `test` is the base transport of a map.
+    // is deterministic and `test` is the base transport of a map. A feature
+    // this SDK generates is placed too where its switch sits outside the map.
     {
       Map<String, Object> fmap = Helpers.toMapAny(opts.get("feature"));
+      List<String> listed = new ArrayList<>(fmap == null ? List.of() : fmap.keySet());
       List<String> names = new ArrayList<>();
-      if (fmap != null) {
-        for (String n : fmap.keySet()) {
-          if (!featureorder.contains(n)) {
-            names.add(n);
-          }
+      for (String n : listed) {
+        if (!featureorder.contains(n)) {
+          names.add(n);
+        }
+      }
+      for (String n : generated) {
+        if (!listed.contains(n) && !featureorder.contains(n)
+            && Boolean.TRUE.equals(read(opts, "feature." + n + ".active"))) {
+          names.add(n);
         }
       }
       names.sort(null);
-      List<Object> rest = new ArrayList<>();
+      List<String> rest = new ArrayList<>();
       if (names.contains("test")) {
         rest.add("test");
         for (String n : names) {
@@ -470,12 +469,10 @@ final class MakeOptions {
       else {
         rest.addAll(names);
       }
-      // Station special case, mirroring test's: its transport wrap must
-      // sit immediately outside the base transport (inside every other
-      // transport wrap), so map-form activation hoists it to just after
-      // test - or first, when no test entry exists. Without this the
-      // sorted default would init station last and wrap OUTSIDE the
-      // recording features, turning its wire-truth events into fiction.
+      // Station's transport wrap must sit immediately outside the base
+      // transport, inside every other wrap, so map-form activation hoists it
+      // to just after test - or first, when no test entry exists - where the
+      // recording features see what goes on the wire.
       int si = rest.indexOf("station");
       if (0 <= si) {
         rest.remove(si);
@@ -484,19 +481,97 @@ final class MakeOptions {
       featureorder.addAll(rest);
     }
 
-    Map<String, Object> derived = new LinkedHashMap<>();
-    derived.put("featureorder", featureorder);
-    derived.put("testmode", testmode);
-    derived.put("scheme", scheme == null ? null : Struct.clone(scheme));
-    opts.put("__derived__", derived);
-
     // Beside the options, not in them: optionsMap hands them to callers.
     ctx.cleancfg = cleancfg;
 
     // Again over the merged result: the config's own defaults can carry one.
-    Clean.addSensitiveOptions(cleancfg, without(opts, "clean", "__derived__"));
+    Clean.addSensitiveOptions(cleancfg, without(opts, "clean"));
+
+    // Last, once the options are final: each is read here, once, by its path.
+    ctx.optable = Option.makeOptionTable(opts, featureorder, testmode,
+        scheme == null || authSuppressed ? null : (Map<String, Object>) Struct.clone(scheme),
+        Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")));
 
     return opts;
+  }
+
+  // A copy of the config's options with the primary's auth options replaced by
+  // the scheme's, each at its option's path.
+  private static Map<String, Object> schemeAuth(Map<String, Object> cfgopts,
+      Map<String, Object> auth) {
+    Map<String, Object> out = (Map<String, Object>) Struct.clone(cfgopts);
+    place(out, Option.path("auth"), new LinkedHashMap<String, Object>());
+    for (String key : SCHEME_AUTH) {
+      Object val = auth.get(key);
+      if (null == val) {
+        remove(out, Option.path("auth." + key));
+      }
+      else {
+        place(out, Option.path("auth." + key), val);
+      }
+    }
+    return out;
+  }
+
+  // An option's value at its path in a map, by its id.
+  private static Object read(Object map, String id) {
+    return Option.walk(map, Option.path(id));
+  }
+
+  // The clean settings a map sets, by key.
+  private static Map<String, Object> layer(Object map) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (String key : CLEAN) {
+      Object val = read(map, "clean." + key);
+      if (null != val) {
+        out.put(key, val);
+      }
+    }
+    return out;
+  }
+
+  private static void addSecrets(Map<String, Object> cleancfg, Map<String, Object> opts) {
+    for (OptionEntry entry : SECRETS) {
+      Clean.addSecret(cleancfg, Option.walk(opts, entry.path()));
+    }
+  }
+
+  private static boolean suppressed(Map<String, Object> map, String path) {
+    return Option.has(map, path) && null == Option.walk(map, path);
+  }
+
+  // A value as a caller passes it at a path: options.put("a", Map.of("b", value)).
+  private static String passed(String path, String value) {
+    String[] keys = path.split("\\.", -1);
+    String inner = value;
+    for (int i = keys.length - 1; 0 < i; i--) {
+      inner = ("null".equals(inner) ? "Collections.singletonMap(\"" : "Map.of(\"")
+          + keys[i] + "\", " + inner + ")";
+    }
+    return "options.put(\"" + keys[0] + "\", " + inner + ")";
+  }
+
+  // Sets a value at a path, making the maps on the way.
+  private static void place(Map<String, Object> map, String path, Object value) {
+    String[] keys = path.split("\\.", -1);
+    Map<String, Object> node = map;
+    for (int i = 0; i < keys.length - 1; i++) {
+      Object next = node.get(keys[i]);
+      if (!(next instanceof Map)) {
+        next = new LinkedHashMap<String, Object>();
+        node.put(keys[i], next);
+      }
+      node = (Map<String, Object>) next;
+    }
+    node.put(keys[keys.length - 1], value);
+  }
+
+  private static void remove(Map<String, Object> map, String path) {
+    int dot = path.lastIndexOf('.');
+    Object parent = dot < 0 ? map : Option.walk(map, path.substring(0, dot));
+    if (parent instanceof Map) {
+      ((Map<String, Object>) parent).remove(path.substring(dot + 1));
+    }
   }
 
   // The spec less the optional entries the options leave out, one per set:

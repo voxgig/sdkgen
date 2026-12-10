@@ -227,7 +227,7 @@ public final class OmniResolver {
       Map<String, Object> opts = Helpers.toMapAny(options);
       Runner.Provider sub =
           sdkProvider(ProjectNameSDK.testSDK(null,
-              null == opts ? new LinkedHashMap<>() : opts));
+              null == opts ? new LinkedHashMap<>() : RunnerSupport.atPath(opts)));
       markDefProvider(sub);
       return sub;
     };

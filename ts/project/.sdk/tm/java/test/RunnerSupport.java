@@ -13,17 +13,21 @@ package JAVAPACKAGE.sdktest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
+import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
+import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
@@ -31,6 +35,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Json;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -557,6 +562,206 @@ public final class RunnerSupport {
     return out;
   }
 
+  // Each option the model sets elsewhere than the generator: from where, to where.
+  private static final List<String[]> TO_PATH = moves(false);
+  private static final List<String[]> TO_HOME = moves(true);
+
+  private static List<String[]> moves(boolean back) {
+    List<OptionEntry> entries = new ArrayList<>(Option.OPTION.values());
+    entries.sort(Comparator.comparingInt(OptionEntry::slot));
+    List<String[]> out = new ArrayList<>();
+    for (OptionEntry entry : entries) {
+      if (null != entry.home()) {
+        out.add(back ? new String[] {entry.path(), entry.home()}
+            : new String[] {entry.home(), entry.path()});
+      }
+    }
+    out.sort((a, b) -> b[0].split("\\.").length - a[0].split("\\.").length);
+    return out;
+  }
+
+  // Options a test writes at the generator's paths, at this SDK's model paths.
+  public static Map<String, Object> atPath(Map<String, Object> opts) {
+    return moved(opts, TO_PATH);
+  }
+
+  // Options this SDK hands back, where the generator sets them.
+  public static Map<String, Object> atHome(Map<String, Object> opts) {
+    return moved(opts, TO_HOME);
+  }
+
+  // Where this SDK's model sets what the generator sets at a path, and back.
+  public static String pathOf(String home) {
+    return renamed(home, TO_PATH);
+  }
+
+  public static String homeOf(String path) {
+    return renamed(path, TO_HOME);
+  }
+
+  private static String renamed(String path, List<String[]> moves) {
+    String[] move = null;
+    for (String[] m : moves) {
+      if ((path.equals(m[0]) || path.startsWith(m[0] + "."))
+          && (null == move || move[0].length() < m[0].length())) {
+        move = m;
+      }
+    }
+    return null == move ? path : move[1] + path.substring(move[0].length());
+  }
+
+  private static final Object ABSENT = new Object();
+
+  // Deepest first, each value leaves the maps it emptied and merges into a map
+  // already at its new path. A feature list is moved as the map it names.
+  private static Map<String, Object> moved(Map<String, Object> opts, List<String[]> moves) {
+    if (moves.isEmpty() || null == opts) {
+      return opts;
+    }
+    Map<String, Object> out = (Map<String, Object>) copy(opts);
+    List<Object> list = out.get("feature") instanceof List ? (List<Object>) out.get("feature") : null;
+    if (null != list) {
+      Map<String, Object> fmap = new LinkedHashMap<>();
+      for (Object item : list) {
+        if (named(item)) {
+          Map<String, Object> rest = (Map<String, Object>) copy(item);
+          rest.remove("name");
+          fmap.put((String) ((Map<String, Object>) item).get("name"), rest);
+        }
+      }
+      out.put("feature", fmap);
+    }
+    for (String[] move : moves) {
+      Object val = take(out, move[0].split("\\.", -1));
+      if (ABSENT != val) {
+        put(out, move[1].split("\\.", -1), val);
+      }
+    }
+    if (null != list) {
+      Map<String, Object> fmap = out.get("feature") instanceof Map
+          ? (Map<String, Object>) out.get("feature") : new LinkedHashMap<>();
+      List<Object> rebuilt = new ArrayList<>();
+      List<String> listed = new ArrayList<>();
+      for (Object item : list) {
+        if (named(item)) {
+          String name = (String) ((Map<String, Object>) item).get("name");
+          listed.add(name);
+          rebuilt.add(entry(name, fmap.get(name)));
+        }
+        else {
+          rebuilt.add(item);
+        }
+      }
+      for (Map.Entry<String, Object> e : fmap.entrySet()) {
+        if (!listed.contains(e.getKey())) {
+          rebuilt.add(entry(e.getKey(), e.getValue()));
+        }
+      }
+      out.put("feature", rebuilt);
+    }
+    return out;
+  }
+
+  private static boolean named(Object item) {
+    return item instanceof Map && ((Map<String, Object>) item).get("name") instanceof String;
+  }
+
+  private static Map<String, Object> entry(String name, Object rest) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("name", name);
+    if (rest instanceof Map) {
+      out.putAll((Map<String, Object>) rest);
+    }
+    return out;
+  }
+
+  private static Object copy(Object val) {
+    if (!(val instanceof Map)) {
+      return val;
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (Map.Entry<String, Object> e : ((Map<String, Object>) val).entrySet()) {
+      out.put(e.getKey(), copy(e.getValue()));
+    }
+    return out;
+  }
+
+  private static Object take(Map<String, Object> node, String[] keys) {
+    List<Map<String, Object>> chain = new ArrayList<>();
+    chain.add(node);
+    Map<String, Object> at = node;
+    for (int i = 0; i < keys.length - 1; i++) {
+      if (!(at.get(keys[i]) instanceof Map)) {
+        return ABSENT;
+      }
+      at = (Map<String, Object>) at.get(keys[i]);
+      chain.add(at);
+    }
+    String last = keys[keys.length - 1];
+    if (!at.containsKey(last)) {
+      return ABSENT;
+    }
+    Object val = at.remove(last);
+    for (int i = chain.size() - 1; 0 < i && chain.get(i).isEmpty(); i--) {
+      chain.get(i - 1).remove(keys[i - 1]);
+    }
+    return val;
+  }
+
+  private static void put(Map<String, Object> node, String[] keys, Object val) {
+    Map<String, Object> at = node;
+    for (int i = 0; i < keys.length - 1; i++) {
+      if (!(at.get(keys[i]) instanceof Map)) {
+        at.put(keys[i], new LinkedHashMap<String, Object>());
+      }
+      at = (Map<String, Object>) at.get(keys[i]);
+    }
+    String last = keys[keys.length - 1];
+    if (at.get(last) instanceof Map && val instanceof Map) {
+      Map<String, Object> merged = new LinkedHashMap<>((Map<String, Object>) val);
+      merged.putAll((Map<String, Object>) at.get(last));
+      at.put(last, merged);
+    }
+    else {
+      at.put(last, val);
+    }
+  }
+
+  // A client with features of a test's own, given as extend. Where this SDK
+  // retires that option, each active one joins the client after construction,
+  // at the end of its features, as the constructor would have added it.
+  public static ProjectNameSDK extendedClient(Map<String, Object> opts) {
+    return extendedClient(opts, ProjectNameSDK::new);
+  }
+
+  public static ProjectNameSDK extendedClient(Map<String, Object> opts,
+      Function<Map<String, Object>, ProjectNameSDK> build) {
+    Map<String, Object> placed = atPath(opts);
+    OptionEntry extend = Option.OPTION.get("extend");
+    if (null == extend || null == extend.retired() || null == placed
+        || !(placed.get("extend") instanceof List)) {
+      return build.apply(placed);
+    }
+    Map<String, Object> rest = new LinkedHashMap<>(placed);
+    List<Object> features = (List<Object>) rest.remove("extend");
+    ProjectNameSDK client = build.apply(rest);
+    Context root = client.getRootCtx();
+    Utility utility = client.getUtility();
+    for (Object item : features) {
+      if (!(item instanceof Feature)) {
+        continue;
+      }
+      Feature f = (Feature) item;
+      Object active = Option.featureOption(root, f.getName(), "active");
+      if (active instanceof Boolean ? (Boolean) active : f.getActive()) {
+        utility.featureAdd.apply(root, f);
+        // A java feature does nothing until initialised, as the constructor does.
+        utility.featureInit.apply(root, f);
+      }
+    }
+    return client;
+  }
+
   // Whether a client of these options would sign: its scheme is one the hmac
   // feature signs with.
   public static boolean signs(Map<String, Object> opts) {
@@ -566,8 +771,16 @@ public final class RunnerSupport {
         scope.put(key, opts.get(key));
       }
     }
-    return "hmac".equals(Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(),
-        List.of("__derived__", "scheme", "kind")));
+    Object name = Option.walk(atHome(ProjectNameSDK.testSDK(null, atPath(scope)).optionsMap()),
+        "auth.scheme");
+    Object schemes = Config.sharedConfig().get("schemes");
+    for (Object s : schemes instanceof List ? (List<?>) schemes : List.of()) {
+      Map<String, Object> scheme = Helpers.toMapAny(s);
+      if (null != scheme && null != name && name.equals(scheme.get("name"))) {
+        return "hmac".equals(scheme.get("kind"));
+      }
+    }
+    return false;
   }
 
   public static final String UNKEYED = "a client of these options signs, and this SDK declares"
@@ -583,7 +796,7 @@ public final class RunnerSupport {
       return given;
     }
     Map<String, Object> config = Config.sharedConfig();
-    Object primary = placement(Struct.getpath(config, List.of("options", "auth")));
+    Object primary = placement(Option.walk(atHome(Helpers.toMapAny(config.get("options"))), "auth"));
     Object schemes = config.get("schemes");
     for (Object s : schemes instanceof List ? (List<?>) schemes : List.of()) {
       Map<String, Object> scheme = Helpers.toMapAny(s);

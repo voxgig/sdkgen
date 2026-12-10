@@ -376,7 +376,7 @@ ${fixtureIdentity(entity)}
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("entity", entityData.get("existing"));
 
-    ${SDK} client = ${SDK}.testSDK(options, extra);
+    ${SDK} client = ${SDK}.testSDK(options, RunnerSupport.atPath(extra));
 
     // Generate idmap via transform, matching TS pattern.
     List<Object> idnames = new ArrayList<>();
@@ -434,7 +434,7 @@ ${authActive ? `      liveOpts.put("apikey", env.get("${ENVVAR.apikey}"));\n` : 
       Map<String, Object> extraOpts =
           extra == null ? new LinkedHashMap<>() : extra;
       Object mergedOpts = Struct.merge(Struct.jt(liveOpts, extraOpts));
-      client = new ${SDK}(Helpers.toMapAny(mergedOpts));
+      client = new ${SDK}(RunnerSupport.atPath(Helpers.toMapAny(mergedOpts)));
     }
 
     RunnerSupport.EntityTestSetup setup = new RunnerSupport.EntityTestSetup();
@@ -1101,8 +1101,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
         .collect(Collectors.toList());
 
     if (hasFeature("rbac")) {
-      ${SDK} denied = ${SDK}.testSDK(null,
-          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true))));
+      ${SDK} denied = ${SDK}.testSDK(null, RunnerSupport.atPath(
+          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true)))));
       SdkError denyerr = assertThrows(SdkError.class, () ->
           denied.${accessor}(null).stream("list", null, null).collect(Collectors.toList()));
       assertEquals("rbac_denied", denyerr.code);
@@ -1123,7 +1123,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
   @Test
   public void unexpected() {
     FailHook hook = new FailHook();
-    ${SDK} client = new ${SDK}(Struct.jm(
+    ${SDK} client = RunnerSupport.extendedClient(Struct.jm(
         "feature", Struct.jm("test", Struct.jm("active", true)),
         "extend", Struct.jt(hook)));
 
@@ -1146,8 +1146,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
     out += `  @Test
   public void validate() {
     Assumptions.assumeTrue(hasFeature("validate"), "feature not present in this SDK: validate");
-    ${SDK} client = ${SDK}.testSDK(null,
-        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true))));
+    ${SDK} client = ${SDK}.testSDK(null, RunnerSupport.atPath(
+        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true)))));
     SdkError err = assertThrows(SdkError.class, () ->
         client.${accessor}(null).${bad.op}(Struct.jm(${args}), null));
     assertEquals("validate_failed", err.code);
@@ -1174,7 +1174,8 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     SdkEntity onEntity = client.${accessor}(${given});
     routeReached(onEntity, Struct.jm());
     routeReached(client.${accessor}(null), ${given});
-    routeReached(${SDK}.testSDK(null, Struct.jm("params", ${given})).${accessor}(null), Struct.jm());
+    routeReached(${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("params", ${given})))
+        .${accessor}(null), Struct.jm());
   }
 
   @SuppressWarnings("unchecked")
@@ -1205,7 +1206,7 @@ function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string
   return `  @Test
   public void directRoute() {
     Map<String, Object> given = ${given};
-    Map<String, Object> fetchdef = ${SDK}.testSDK(null, Struct.jm("params", given))
+    Map<String, Object> fetchdef = ${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("params", given)))
         .prepare(Struct.jm("path", ${JSON.stringify(path)}, "method", "GET"));
     String url = String.valueOf(fetchdef.get("url"));
     for (Object val : given.values()) {

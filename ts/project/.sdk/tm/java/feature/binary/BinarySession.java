@@ -23,6 +23,7 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
@@ -181,10 +182,7 @@ public final class BinarySession {
   }
 
   private static String apiOrigin(Context ctx) {
-    Object base = ctx.options == null ? null : ctx.options.get("base");
-    if (base == null && ctx.client != null) {
-      base = ctx.client.optionsMap().get("base");
-    }
+    Object base = Option.option(ctx, Option.OPTION.get("base"));
     try {
       URI uri = new URI(String.valueOf(base));
       return uri.getHost() == null ? null : Transfer.origin(uri);

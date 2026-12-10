@@ -128,9 +128,7 @@ public class CleanTest {
 
   // A signing scheme places no credential in the request: its signature is
   // written on the transport's own copy, which no diagnostic reads.
-  static final boolean SIGNS = "hmac".equals(Struct.getpath(new ${sdk}(jm(
-      "test", jm("active", true), "apikey", CANARY_APIKEY, "secret", CANARY_SECRET))
-      .getRootCtx().options, List.of("__derived__", "scheme", "kind")));
+  static final boolean SIGNS = RunnerSupport.signs(new LinkedHashMap<>());
 
   static final String NO_OP =
       "no operation of this SDK completes against a plain 200; nothing to sweep";
@@ -551,7 +549,7 @@ public class CleanTest {
   // not a leak.
   static ${sdk} construct(Map<String, Object> opts) {
     try {
-      return new ${sdk}(offline(opts));
+      return RunnerSupport.extendedClient(offline(opts));
     }
     catch (RuntimeException e) {
       throw new IllegalStateException(
@@ -1220,7 +1218,7 @@ public class CleanTest {
     }
     List<Object> extend = new ArrayList<>();
     extend.add(new CaptureFeature(sinks));
-    return new ${sdk}(jm(
+    return RunnerSupport.extendedClient(jm(
         "base", "https://api.example.test",
         "apikey", CANARY_APIKEY,
         "secret", CANARY_SECRET,
@@ -1339,8 +1337,8 @@ public class CleanTest {
       // is no rejection to sweep: sweep the client, and what clean makes of
       // the value should anything quote it.
       try {
-        ${sdk} mistyped = new ${sdk}(offline(jm(
-            "apikey", jm("value", CANARY_APIKEY), "clean", jm("values", CANARY_VALUE))));
+        ${sdk} mistyped = new ${sdk}(RunnerSupport.atPath(offline(jm(
+            "apikey", jm("value", CANARY_APIKEY), "clean", jm("values", CANARY_VALUE)))));
         forms(sinks, "mistyped", mistyped);
         forms(sinks, "mistyped:quoted", mistyped.getUtility().clean.apply(
             mistyped.getRootCtx(), "found map: " + CANARY_APIKEY));
@@ -1351,7 +1349,7 @@ public class CleanTest {
 
       // A number is registered as the text the refusal quotes it in.
       try {
-        new ${sdk}(offline(jm("apikey", 918273645)));
+        new ${sdk}(RunnerSupport.atPath(offline(jm("apikey", 918273645))));
       }
       catch (RuntimeException e) {
         numbered = String.valueOf(e.getMessage());
@@ -1408,7 +1406,8 @@ public class CleanTest {
     }
 
     // The clean registry holds every credential in plain form, and is no option.
-    Map<String, Object> held = construct(jm("apikey", CANARY_APIKEY)).optionsMap();
+    Map<String, Object> held =
+        RunnerSupport.atHome(construct(jm("apikey", CANARY_APIKEY)).optionsMap());
     String heldjson = Struct.jsonify(plain(held, 0, new IdentityHashMap<>()));
     assertEquals(CANARY_APIKEY, held.get("apikey"));
     assertEquals(List.of(), leaks(heldjson.replaceFirst(
@@ -1724,8 +1723,8 @@ public class CleanTest {
     Utility utility = new Utility();
     Context ctx = utility.makeContext.apply(jm(
         "utility", utility,
-        "config", jm("options", jm("clean", cfgclean)),
-        "options", jm("clean", jm("values", "CALLER-SEEDED-2"))), null);
+        "config", jm("options", RunnerSupport.atPath(jm("clean", cfgclean))),
+        "options", RunnerSupport.atPath(jm("clean", jm("values", "CALLER-SEEDED-2")))), null);
     ctx.options = utility.makeOptions.apply(ctx);
 
     assertEquals("a " + MASK + " b " + MASK,

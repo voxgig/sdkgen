@@ -15,9 +15,7 @@ import {
 
 
 import {
-  KIT,
   Model,
-  getModelPath,
 } from '@voxgig/apidef'
 
 
@@ -28,11 +26,10 @@ import {
 } from './utility_java'
 
 
-// Generates core/Config.java: the static SDK configuration (makeConfig)
-// and the by-name feature factory (makeFeature). The config itself is
-// emitted as JSON chunks parsed at runtime by utility/Json.java — chunked
-// appends keep every string constant far below the JVM 64KB limit no
-// matter how large the API model grows (N-feature/N-entity safe).
+// Generates core/Config.java: the static SDK configuration (makeConfig) and
+// the by-name feature factory (makeFeature). The config is emitted as JSON
+// chunks parsed at runtime by utility/Json.java, which keeps every string
+// constant below the JVM 64KB limit however large the model grows.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -40,10 +37,7 @@ const Config = cmp(async function Config(props: any) {
   const model: Model = ctx$.model
   const javapackage = javaPackage(model)
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
-
-  const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef } = configDefinition(model, target.name)
 
@@ -89,34 +83,13 @@ const Config = cmp(async function Config(props: any) {
 
 `
 
-  // Assemble the config shape (mirrors Config_go's emitted map). The
-  // feature block comes from configDefinition's def, not from f.config,
-  // so it carries each feature's `transport` role (station design §8.4)
+  // The config shape mirrors Config_go's. The feature block comes from
+  // configDefinition's def, so it carries each feature's `transport` role
   // beside its options and cannot drift from the shared emitter.
   const featureConfig: Record<string, any> = {}
   each(feature, (f: any) => {
     featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
-
-  const optionsEntity: Record<string, any> = {}
-  each(entity, (ent: any) => {
-    optionsEntity[ent.name] = {}
-  })
-
-  const options: Record<string, any> = {
-    base: configDef.options.base,
-  }
-
-  // The defaults MakeOptions substitutes for a templated base URL's {name}s.
-  if (null != configDef.options.server) {
-    options.server = configDef.options.server
-  }
-
-  if (null != configDef.options.auth) {
-    options.auth = configDef.options.auth
-  }
-  options.headers = headers
-  options.entity = optionsEntity
 
   const entityConfig = configDef.entity
 
@@ -126,7 +99,7 @@ const Config = cmp(async function Config(props: any) {
   const config = {
     main: configDef.main,
     feature: featureConfig,
-    options,
+    options: configDef.options,
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
