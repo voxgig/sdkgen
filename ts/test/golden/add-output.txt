@@ -996,10 +996,10 @@ src/cmp/js/ReadmeTopTest_js.ts 523343d49664
 src/cmp/js/Schema_js.ts 52476e326fbd
 src/cmp/js/SdkError_js.ts c3c526f2b624
 src/cmp/js/TestClean_js.ts 2efd2eb407f5
-src/cmp/js/TestDefinition_js.ts 9bd45df6b9d9
+src/cmp/js/TestDefinition_js.ts e27a679c14de
 src/cmp/js/TestDirect_js.ts a5393b1ce7f3
 src/cmp/js/TestEntity_js.ts f4396dd939ca
-src/cmp/js/TestLive_js.ts 24a5ecd8e756
+src/cmp/js/TestLive_js.ts ee10ee08dc1b
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
 src/cmp/js/fileexample_js.ts 19613d4599a7
@@ -1077,7 +1077,7 @@ tm/js/src/utility/codec/RawCodec.js b11695b0afce
 tm/js/test/README.md e621bcce9282
 tm/js/test/codec.test.js 7cd3e56ef52d
 tm/js/test/construction.test.js 4aa670e7be08
-tm/js/test/definition-runner.js 216502607e56
+tm/js/test/definition-runner.js c7cefb502916
 tm/js/test/exists.test.js ba7655664d5c
 tm/js/test/feature.test.js 7b6a04dd355a
 tm/js/test/feature/Corpus.test.js 33549c96de76
@@ -1086,7 +1086,7 @@ tm/js/test/filecontent.test.js 4180b10b4e15
 tm/js/test/live-contract.js 348bc8916e69
 tm/js/test/live-entity.js 65f42e90b65d
 tm/js/test/live-runner.js 815b06d9f0f0
-tm/js/test/live-scenarios.js a3c6c82c25d0
+tm/js/test/live-scenarios.js 6bfaf0555e06
 tm/js/test/netsim.test.js df5498a8752f
 tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
@@ -2435,10 +2435,10 @@ src/cmp/ts/ReadmeTopTest_ts.ts dd560e176240
 src/cmp/ts/Schema_ts.ts 4e98a0fe4d69
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
 src/cmp/ts/TestClean_ts.ts 9a4754bb416a
-src/cmp/ts/TestDefinition_ts.ts f75c97be6281
+src/cmp/ts/TestDefinition_ts.ts 73b99c06245b
 src/cmp/ts/TestDirect_ts.ts 993c22691d4a
 src/cmp/ts/TestEntity_ts.ts 6cd7df6f8baf
-src/cmp/ts/TestLive_ts.ts 5ca769523b5f
+src/cmp/ts/TestLive_ts.ts 69147a209b7f
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/fileexample_ts.ts dbf318adb0c3
@@ -2517,7 +2517,7 @@ tm/ts/src/utility/codec/RawCodec.ts a0494a8db39b
 tm/ts/test/README.md 087d364e7b4f
 tm/ts/test/codec.test.ts f53ae145c725
 tm/ts/test/construction.test.ts 4fc74bb42d60
-tm/ts/test/definition-runner.ts 1862bdae6efc
+tm/ts/test/definition-runner.ts a17d3fadd220
 tm/ts/test/exists.test.ts 0b0e94cf2d76
 tm/ts/test/feature.test.ts f88f44c5f5ec
 tm/ts/test/feature/Corpus.test.ts 8dccff5bdde3
@@ -2526,7 +2526,7 @@ tm/ts/test/filecontent.test.ts d764cb1c43b2
 tm/ts/test/live-contract.ts 54ee4d2e6fe6
 tm/ts/test/live-entity.ts 8746be16e63b
 tm/ts/test/live-runner.ts 4e9bd0e296d5
-tm/ts/test/live-scenarios.ts a379fadd96c9
+tm/ts/test/live-scenarios.ts 96b868efd2d5
 tm/ts/test/netsim.test.ts 8d253b2bc980
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b

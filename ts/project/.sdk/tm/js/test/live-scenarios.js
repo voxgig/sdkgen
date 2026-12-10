@@ -10,7 +10,6 @@ const strict_1 = __importDefault(require("node:assert/strict"));
 const live_runner_1 = require("./live-runner");
 const live_contract_1 = require("./live-contract");
 const utility_1 = require("./utility");
-const index_1 = require("./utility/index");
 const at = (value, path) => (path || '').split('.').filter(Boolean).reduce((v, k) => v?.[k], value);
 function resolveRecipe(recipe, values) {
     if (Array.isArray(recipe))
@@ -41,7 +40,7 @@ function recipeNeeds(value) {
         return [];
     return [...new Set([...(typeof value.from === 'string' ? [value.from] : []), ...Object.values(value).flatMap(recipeNeeds)])];
 }
-async function runLiveScenarios(SDK, plan, envPrefix, liveDefaults = {}, settle = {}) {
+async function runLiveScenarios(SDK, plan, envPrefix, liveDefaults = {}, settle = {}, place = (opts) => opts) {
     const transport = (0, live_runner_1.createLiveTransport)();
     const steps = plan.map(point => {
         const hint = point.facts.live || {};
@@ -85,7 +84,7 @@ async function runLiveScenarios(SDK, plan, envPrefix, liveDefaults = {}, settle 
                 let wire;
                 let wireSchema;
                 const options = (0, utility_1.liveClientOptions)();
-                const client = new SDK((0, index_1.atPath)({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
+                const client = new SDK(place({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
                     feature: { ...options.feature, test: { active: false }, retry: { active: false },
                         secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
                     system: { ...options.system, fetch: async (url, init) => {

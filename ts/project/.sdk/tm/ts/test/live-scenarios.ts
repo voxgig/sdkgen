@@ -3,7 +3,6 @@ import { LiveBlocked, runLiveSteps, settleLiveReport, createLiveTransport } from
 import type { LiveSettle } from './live-runner'
 import { requestContract, synthesizeInput, validateContract } from './live-contract'
 import { liveClientOptions, liveDelayMs, isControlSkipped } from './utility'
-import { atPath } from './utility/index'
 
 const at = (value: any, path?: string): any => (path || '').split('.').filter(Boolean).reduce((v, k) => v?.[k], value)
 export function resolveRecipe(recipe: any, values: Map<string, any>): any {
@@ -33,7 +32,8 @@ export function recipeNeeds(value: any): string[] {
   return [...new Set([...(typeof value.from === 'string' ? [value.from] : []), ...Object.values(value).flatMap(recipeNeeds)])]
 }
 
-export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string, liveDefaults: any = {}, settle: LiveSettle = {}) {
+export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string, liveDefaults: any = {}, settle: LiveSettle = {},
+  place: (opts: any) => any = (opts) => opts) {
   const transport = createLiveTransport()
   const steps = plan.map(point => {
     const hint = point.facts.live || {}
@@ -71,7 +71,7 @@ export async function runLiveScenarios(SDK: any, plan: any[], envPrefix: string,
         let wire: any
         let wireSchema: any
         const options = liveClientOptions()
-        const client = new SDK(atPath({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
+        const client = new SDK(place({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
           feature: { ...options.feature, test: { active: false }, retry: { active: false },
             secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
           system: { ...options.system, fetch: async (url: any, init: any) => {

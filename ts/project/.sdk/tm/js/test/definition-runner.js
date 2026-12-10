@@ -4,7 +4,7 @@
 
 const assert = require('node:assert/strict')
 
-const { atPath } = require('./utility/index')
+
 
 
 const KEY = 'definition-test-key'
@@ -15,12 +15,12 @@ const RAW_TEXT = 'definition-test-body'
 const RAW_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff])
 
 
-async function runDefinitionPoint(SDK, point) {
+async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
   const sent = []
   const body = null == point.sample ? null : JSON.stringify(point.sample)
   const reads = null != point.slot && 'load' === point.op
 
-  const client = new SDK(atPath({
+  const client = new SDK(place({
     apikey: KEY,
     secret: SECRET,
     base: BASE,
