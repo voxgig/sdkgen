@@ -17,6 +17,9 @@
 #define PROGRESS_INTERVAL 100
 #define CHUNK 65536
 
+int64_t (*binary_file_write)(int fd, const uint8_t* buf, size_t len, int64_t at) = NULL;
+int (*binary_file_truncate)(int fd, int64_t len) = NULL;
+
 typedef enum { MODE_MEMORY, MODE_SINK, MODE_DEFER } ReadMode;
 
 typedef struct {

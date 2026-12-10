@@ -85,7 +85,8 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
   let fail : 'a. exn -> 'a = fun failure ->
     let err = Sdk_binary.body_failure failure !offset !total in
     Sdk_binary.cancel_response !res;
-    let keep = getp tmap "keepPartial" = Bool true && 0 < !offset && strong !etag
+    (* A partial is kept only while it holds exactly the bytes its token binds. *)
+    let keep = getp tmap "keepPartial" = Bool true && 0 < !offset && !offset = p.pt_size () && strong !etag
                && (match !total with Some t -> !offset < t | None -> false)
                && err.err_code <> "binary_digest_mismatch" in
     if keep then begin
@@ -162,9 +163,12 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
   let hash = ref (hasher_of !digest) in
   (match !hash with
    | Some h when 0 < !offset ->
-     let next = p.pt_read () in
-     let rec feed () = match next () with Some c -> h.hs_update c; feed () | None -> () in
-     feed ()
+     (* Raised as it is, past fail(): the answer in hand is still let go. *)
+     (try
+        let next = p.pt_read () in
+        let rec feed () = match next () with Some c -> h.hs_update c; feed () | None -> () in
+        feed ()
+      with e -> Sdk_binary.cancel_response !res; raise e)
    | _ -> ());
   (match !total with Some t -> set "total" (vint_of t) | None -> ());
   set "count" (vint_of !offset);
@@ -269,7 +273,13 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
                     "The file changed during the download, and this SDK does not restart one (option restart: false).");
           let ex = (try env.rv_whole next with e -> fail e) in
           part := None;
-          whole next ex;
+          (try whole next ex with e ->
+             (* Raised as it is, past fail(): the answer in hand and the
+                partial are still let go. *)
+             Sdk_binary.cancel_response !res;
+             (try out.so_abort () with _ -> ());
+             env.rv_drop p.pt_part;
+             raise e);
           expect := ex;
           hash := hasher_of !digest;
           (match !total with Some t -> set "total" (vint_of t) | None -> ());

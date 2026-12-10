@@ -138,8 +138,10 @@ sub receive {
     my ($failure) = @_;
     my $err = ProjectNameUtilities::body_failure($ctx, $failure, $offset, $total);
     $let_go->($res);
-    my $keep = $transfer->{keepPartial} && 0 < $offset && strong($etag) && defined $total
-      && $offset < $total && 'binary_digest_mismatch' ne _code($err);
+    # A partial is kept only while it holds exactly the bytes its token binds.
+    my $keep = $transfer->{keepPartial} && 0 < $offset && $offset == $out->{size}->()
+      && strong($etag) && defined $total && $offset < $total
+      && 'binary_digest_mismatch' ne _code($err);
     if ($keep) {
       $out->{keep}->();
       my $token = {
@@ -334,7 +336,15 @@ sub receive {
         $res = $next;
         $fail->($err) unless $ex;
         $part = undef;
-        $whole->($next, $ex);
+        unless (eval { $whole->($next, $ex); 1 }) {
+          my $err = $@;
+          # Raised as it is, past fail(): the answer in hand and the partial
+          # are still let go, and a token naming the partial goes too.
+          $let_go->($res);
+          $out->{abort}->();
+          $feature->_drop_token($entity, $transfer->{slot}, $out->{part});
+          die $err;
+        }
         $expect = $ex;
         $hash = $hasher->($digest);
         $transfer->{total} = $total;

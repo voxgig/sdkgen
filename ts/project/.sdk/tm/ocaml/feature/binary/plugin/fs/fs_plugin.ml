@@ -168,6 +168,14 @@ let closer (fd : Unix.file_descr) : unit -> unit =
   let opened = ref true in
   fun () -> if !opened then (opened := false; Unix.close fd)
 
+let write_some (fd : Unix.file_descr) (chunk : string) (at : int) (len : int) : int =
+  let platform s at len = Unix.single_write_substring fd s at len in
+  match !Sdk_binary.file_write with Some call -> call platform chunk at len | None -> platform chunk at len
+
+let set_length (fd : Unix.file_descr) (len : int) : unit =
+  let platform len = Unix.ftruncate fd len in
+  match !Sdk_binary.file_truncate with Some call -> call platform len | None -> platform len
+
 (* A temporary file beside the destination, owner-only and created afresh,
  * or a kept partial already opened; written at its end, moved into place
  * whole, removed, or kept for a later resume. Only the file this sink wrote
@@ -225,7 +233,7 @@ let open_sink ?(kept : kept option) (file : string) (overwrite : bool) : sink_op
     pt_part = Filename.basename part;
     pt_size = (fun () -> !position);
     pt_truncate = (fun () ->
-        (try Unix.ftruncate fd 0 with e -> writing e);
+        (try set_length fd 0 with e -> writing e);
         position := 0;
         hash := Sdk_sha2.raw "sha-256");
     pt_read = (fun () ->
@@ -244,12 +252,18 @@ let open_sink ?(kept : kept option) (file : string) (overwrite : bool) : sink_op
   } in
   { so_write = (fun chunk ->
         (try ignore (Unix.lseek fd !position Unix.SEEK_SET) with e -> writing e);
+        let start = !position in
         let at = ref 0 in
         while !at < String.length chunk do
-          at := !at + (try Unix.write_substring fd chunk !at (String.length chunk - !at)
-                       with e -> writing e)
+          match write_some fd chunk !at (String.length chunk - !at) with
+          | n -> at := !at + n; position := !position + n
+          | exception e ->
+            (* A chunk is kept whole or not at all; a partial that cannot be
+             * cut back keeps the position of what it holds. *)
+            if start < !position then
+              (match set_length fd start with () -> position := start | exception _ -> ());
+            writing e
         done;
-        position := !position + String.length chunk;
         !hash.hs_update chunk);
     so_commit = (fun () ->
         (try

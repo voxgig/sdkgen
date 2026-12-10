@@ -1300,6 +1300,9 @@ defmodule ProjectName.BinaryHardeningTest do
                       ["H25: a kept partial that is a link, has another name, or other content is refused",
                        "H25: a partial swapped for a link while it is written is never moved into place",
                        "H26: a failed save's token is on its error, and a later save of the slot keeps it",
+                       "H44: a write that fails partway through a chunk keeps the partial its token resumes",
+                       "H44: a partial that cannot be rolled back is not kept",
+                       "H44: a restart whose truncation fails lets its answer go",
                        "every answer the loop leaves is let go once, a broken one before the rest is asked for"],
                     else: []),
                 else: []),
@@ -1505,6 +1508,55 @@ defmodule ProjectName.BinaryHardeningTest do
   end
 
   defp held(k), do: File.read!(k.part)
+
+  # A disk that fills, through the calls the sink writes with: the first
+  # write passes, the second writes half of what it is given before it
+  # fails, as the platform's own does, and every one after writes nothing.
+  defp filling do
+    calls = :counters.new(1, [])
+
+    fn io, at, data ->
+      :counters.add(calls, 1, 1)
+
+      case :counters.get(calls, 1) do
+        1 ->
+          :file.pwrite(io, at, data)
+
+        2 ->
+          :file.pwrite(io, at, binary_part(data, 0, div(byte_size(data), 2)))
+          {:error, :enospc}
+
+        _ ->
+          {:error, :enospc}
+      end
+    end
+  end
+
+  defp stuck do
+    calls = :counters.new(1, [])
+
+    cut = fn _io, _at ->
+      :counters.add(calls, 1, 1)
+      {:error, :eio}
+    end
+
+    {cut, fn -> :counters.get(calls, 1) end}
+  end
+
+  defp faulted(faults, fun) do
+    Enum.each(faults, fn {call, f} -> Process.put({ProjectName.Feature.Binary.Plugin.Fs, call}, f) end)
+
+    try do
+      fun.()
+    after
+      Enum.each(faults, fn {call, _} -> Process.delete({ProjectName.Feature.Binary.Plugin.Fs, call}) end)
+    end
+  end
+
+  # The whole file, with a strong validator, a quarter at a time.
+  defp quarters, do: for(i <- 0..3, do: binary_part(@full, i * div(@rsize, 4), div(@rsize, 4)))
+
+  defp whole(etag, body), do: answer(200, typed([{"etag", etag}, {"content-length", "#{@rsize}"}]), body)
 
   # ---- read cases -----------------------------------------------------------
 
@@ -2183,6 +2235,66 @@ defmodule ProjectName.BinaryHardeningTest do
     assert File.read!(Path.join(dir, "a.bin")) == @full
     assert BinaryHandle.token(hh) == nil
     assert Enum.sort(File.ls!(dir)) == ["a.bin", "b.bin"]
+  end
+
+  defp run("H44: a write that fails partway through a chunk keeps the partial its token resumes", _base) do
+    dir = tmpdir()
+    file = Path.join(dir, "w.bin")
+    {f, _} = scripted(fn _, _, _ -> whole("\"k1\"", quarters()) end)
+    hh = h(via(f))
+    err = faulted([write: filling()], fn -> refused(fn -> BinaryHandle.save(hh, file, keepPartial: true) end) end)
+    assert err.code == "binary_path_refused", inspect(err)
+    offset = (err.resume || %{})["offset"]
+    assert is_integer(offset) and offset > 0, "the error carries no token"
+    part = Path.join(dir, to_string(err.resume["part"]))
+    assert File.exists?(part), "the token's partial is gone"
+    held = File.stat!(part).size
+    assert held == offset, "the partial holds #{held} bytes, its token #{offset}"
+    {t, _} = scripted(fn _, _, _ -> rest(offset) end)
+    BinaryHandle.save(h(via(t)), file, resume: err.resume)
+    assert File.read!(file) == @full
+    assert partials(dir) == [], "left #{inspect(partials(dir))}"
+  end
+
+  defp run("H44: a partial that cannot be rolled back is not kept", _base) do
+    dir = tmpdir()
+    file = Path.join(dir, "w.bin")
+    {f, _} = scripted(fn _, _, _ -> whole("\"k1\"", quarters()) end)
+    hh = h(via(f))
+    {cut_fails, cuts} = stuck()
+
+    err =
+      faulted([write: filling(), truncate: cut_fails], fn ->
+        refused(fn -> BinaryHandle.save(hh, file, keepPartial: true) end)
+      end)
+
+    assert err.code == "binary_path_refused", inspect(err)
+    assert err.resume == nil, "the error carries a token from #{inspect(err.resume["offset"])}"
+    assert BinaryHandle.token(hh) == nil, "the client holds a token for the slot"
+    assert partials(dir) == [], "a partial is left beside the destination: #{inspect(partials(dir))}"
+    refute File.exists?(file)
+    assert cuts.() > 0, "the partial was never cut back"
+  end
+
+  defp run("H44: a restart whose truncation fails lets its answer go", _base) do
+    dir = tmpdir()
+    {:ok, n} = Agent.start_link(fn -> 0 end)
+    restarted = S.setprop(whole("\"k2\"", quarters()), "cancel", fn -> Agent.update(n, &(&1 + 1)) end)
+    {f, c} = scripted(fn _, _, i -> if i == 1, do: cut(5000), else: restarted end)
+    hh = h(via(f))
+    {cut_fails, _} = stuck()
+
+    err =
+      faulted([truncate: cut_fails], fn ->
+        refused(fn -> BinaryHandle.save(hh, Path.join(dir, "g.bin"), keepPartial: true) end)
+      end)
+
+    assert err.code == "binary_path_refused", inspect(err)
+    assert length(calls(c)) == 2, "#{length(calls(c))} request(s)"
+    released = Agent.get(n, & &1)
+    assert released == 1, "the restart's answer was let go #{released} time(s)"
+    assert partials(dir) == [], "a partial is left beside the destination: #{inspect(partials(dir))}"
+    assert BinaryHandle.token(hh) == nil, "the client holds a token for the slot"
   end
 
   # Each answer counts the times it is let go; the rest is asked for in the

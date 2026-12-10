@@ -282,6 +282,12 @@ let cut_utf8 (text : string) (max : int) : string =
 let cancel_response (response : response) : unit =
   match response.rs_cancel with Func _ as f -> (try ignore (call_vfn f Noval) with _ -> ()) | _ -> ()
 
+(* The calls the fs plugin's sink writes and cuts its partial through, each
+ * handed the platform's own: that call where None, replaced only by this
+ * SDK's suite. *)
+let file_write : ((string -> int -> int -> int) -> string -> int -> int -> int) option ref = ref None
+let file_truncate : ((int -> unit) -> int -> unit) option ref = ref None
+
 (* The data keys whose values are file content: a multipart or form body's
  * binary fields, and the whole of a raw body. *)
 let binary_names (point : value) : string list =

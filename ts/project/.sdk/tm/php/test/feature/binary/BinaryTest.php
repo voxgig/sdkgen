@@ -1822,7 +1822,8 @@ class BinaryTest extends TestCase
                     'H11 names', 'H12 partial', 'H14 cancel', 'H22 save', 'H27 server name', 'A11 format names');
                 if (self::has('resume')) {
                     array_push($names, 'H24 continuation', 'H24 final', 'H40 continuation checked',
-                        'H25 kept partial', 'H25 swapped partial', 'H26 token on error', self::LETGO);
+                        'H25 kept partial', 'H25 swapped partial', 'H26 token on error', self::H44_PARTWAY,
+                        self::H44_UNCUT, self::H44_RESTART, self::LETGO);
                     if (self::has('digest')) {
                         $names[] = 'H41 resumed digest';
                     }
@@ -1936,6 +1937,10 @@ class BinaryTest extends TestCase
 
     private const LETGO = 'every answer the loop leaves is let go once, a broken one before the rest is asked for';
 
+    private const H44_PARTWAY = 'H44: a write that fails partway through a chunk keeps the partial its token resumes';
+    private const H44_UNCUT = 'H44: a partial that cannot be rolled back is not kept';
+    private const H44_RESTART = 'H44: a restart whose truncation fails lets its answer go';
+
     private static function kfull(): string
     {
         $out = '';
@@ -1999,6 +2004,63 @@ class BinaryTest extends TestCase
             $err = $e;
         }
         return ['err' => $err, 'calls' => count($calls), 'h' => $h];
+    }
+
+    // The whole file, with a strong validator, a quarter at a time.
+    private static function quarters(): object
+    {
+        $full = self::kfull();
+        $size = intdiv(self::KSIZE, 4);
+        return self::let(...array_map(fn (int $i): string => substr($full, $i * $size, $size), range(0, 3)));
+    }
+
+    private static function kwhole(object $body, string $etag = '"k1"'): array
+    {
+        return self::answer(200, self::typed(['etag' => $etag, 'content-length' => (string)self::KSIZE]), $body);
+    }
+
+    // The sink's file calls, faulted through the fs plugin's own seam.
+    private static function faulted(array $calls, callable $run): mixed
+    {
+        $was = [];
+        foreach ($calls as $name => $call) {
+            $prop = new \ReflectionProperty(\ProjectNameBinaryFsPlugin::class, $name);
+            if (PHP_VERSION_ID < 80100) {
+                $prop->setAccessible(true);
+            }
+            $was[$name] = [$prop, $prop->getValue()];
+            $prop->setValue(null, $call);
+        }
+        try {
+            return $run();
+        } finally {
+            foreach ($was as [$prop, $value]) {
+                $prop->setValue(null, $value);
+            }
+        }
+    }
+
+    // A disk that fills: the first write passes, the second writes half of
+    // what it is given, and every one after fails.
+    private static function filling(): \Closure
+    {
+        $calls = 0;
+        return function ($handle, string $data) use (&$calls): int|false {
+            $calls++;
+            if (2 < $calls) {
+                return false;
+            }
+            return fwrite($handle, 2 === $calls ? substr($data, 0, intdiv(strlen($data), 2)) : $data);
+        };
+    }
+
+    // A truncation that fails as ftruncate() reports one, counting each tried.
+    private static function stuck(int &$tried): \Closure
+    {
+        return function () use (&$tried): bool {
+            $tried++;
+            return false;
+        };
     }
 
     private function resumeHardening(string $name): void
@@ -2217,6 +2279,54 @@ class BinaryTest extends TestCase
                 $this->assertNull($h->token());
                 $this->assertSame(['a.bin', 'b.bin'], self::entries($dir));
                 return;
+            case self::H44_PARTWAY:
+                $dir = self::tmpdir();
+                $file = $dir . '/w.bin';
+                $h = self::h(self::via(self::scripted(fn () => self::kwhole(self::quarters()), $calls)), $read);
+                $err = self::faulted(['fwrite' => self::filling()],
+                    fn () => self::refused(fn () => $h->save($file, ['keepPartial' => true])));
+                $this->assertSame('binary_path_refused', $err->sdk_code, $err->getMessage());
+                $token = $err->resume;
+                $this->assertTrue(0 < ($token['offset'] ?? 0), 'the error carries no token');
+                $part = $dir . '/' . $token['part'];
+                $this->assertTrue(file_exists($part), "the token's partial is gone");
+                clearstatcache(true, $part);
+                $held = filesize($part);
+                $this->assertSame($token['offset'], $held, "the partial holds {$held} bytes, its token {$token['offset']}");
+                $calls = [];
+                self::h(self::via(self::scripted(fn () => self::krest($token['offset']), $calls)), $read)
+                    ->save($file, ['resume' => $token]);
+                $this->assertSame($full, file_get_contents($file));
+                $this->assertSame([], self::partials($dir));
+                return;
+            case self::H44_UNCUT:
+                $dir = self::tmpdir();
+                $file = $dir . '/w.bin';
+                $h = self::h(self::via(self::scripted(fn () => self::kwhole(self::quarters()), $calls)), $read);
+                $tried = 0;
+                $err = self::faulted(['fwrite' => self::filling(), 'ftruncate' => self::stuck($tried)],
+                    fn () => self::refused(fn () => $h->save($file, ['keepPartial' => true])));
+                $this->assertSame('binary_path_refused', $err->sdk_code, $err->getMessage());
+                $this->assertNull($err->resume, 'the error carries a token from ' . ($err->resume['offset'] ?? ''));
+                $this->assertNull($h->token(), 'the client holds a token for the slot');
+                $this->assertSame([], self::partials($dir), 'a partial is left beside the destination');
+                $this->assertFalse(file_exists($file), 'the destination was written');
+                $this->assertTrue(0 < $tried, 'the partial was never cut back');
+                return;
+            case self::H44_RESTART:
+                $dir = self::tmpdir();
+                $restarted = self::quarters();
+                $h = self::h(self::via(self::scripted(fn ($_u, $_d, int $n): array => 1 === $n ? self::kcut(5000) :
+                    self::kwhole($restarted, '"k2"'), $calls)), $read);
+                $tried = 0;
+                $err = self::faulted(['ftruncate' => self::stuck($tried)],
+                    fn () => self::refused(fn () => $h->save($dir . '/g.bin', ['keepPartial' => true])));
+                $this->assertSame('binary_path_refused', $err->sdk_code, $err->getMessage());
+                $this->assertSame(2, count($calls));
+                $this->assertSame(1, $restarted->released, "the restart's answer was let go {$restarted->released} time(s)");
+                $this->assertSame([], self::partials($dir), 'a partial is left beside the destination');
+                $this->assertNull($h->token(), 'the client holds a token for the slot');
+                return;
         }
         $this->fail('no such case: ' . $name);
     }
@@ -2227,7 +2337,7 @@ class BinaryTest extends TestCase
         $write = self::writeSlot();
         $file = self::hfile();
         $calls = [];
-        if (1 === preg_match('/^H(24|25|26|40|41) /', $name)) {
+        if (1 === preg_match('/^H(24|25|26|40|41|44)\b/', $name)) {
             $this->resumeHardening($name);
             return;
         }

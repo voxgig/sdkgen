@@ -116,8 +116,10 @@
 
         fail (fn [failure]
                (let [err (failure-of ctx failure @offset @total)
-                     keep (and (true? (get transfer "keepPartial")) (pos? @offset) (strong? @etag) (some? @total)
-                               (< @offset @total) (not= "binary_digest_mismatch" (:code err)))]
+                     ;; A partial is kept only while it holds exactly the bytes its token binds.
+                     keep (and (true? (get transfer "keepPartial")) (pos? @offset) (= @offset ((:size out)))
+                               (strong? @etag) (some? @total) (< @offset @total)
+                               (not= "binary_digest_mismatch" (:code err)))]
                  ((:cancel env) @res)
                  (if keep
                    (let [token {"binary$" "resume" "entity" (:entity env) "match" (:match env) "slot" slot
@@ -244,7 +246,14 @@
                                      (catch Throwable e (fail e))
                                      (finally (when (some? asked) (.put transfer "range" asked))))]
                           (vreset! part nil)
-                          (whole next e)
+                          (try (whole next e)
+                               (catch Throwable err
+                                 ;; Thrown as it is, past fail: the answer in hand and the
+                                 ;; partial are still let go.
+                                 ((:cancel env) @res)
+                                 ((:abort out) @st)
+                                 ((:drop-token env) slot (:part out))
+                                 (throw err)))
                           (vreset! ex e)
                           (vreset! hash (hasher @digest))
                           (.put transfer "total" @total)

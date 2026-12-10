@@ -488,18 +488,32 @@ static void sink_free(FileSink* s) {
   free(s);
 }
 
+static ssize_t write_at(int fd, const uint8_t* buf, size_t len, int64_t at) {
+  if (NULL != binary_file_write) return (ssize_t)binary_file_write(fd, buf, len, at);
+  return pwrite(fd, buf, len, (off_t)at);
+}
+
+static int truncate_to(int fd, int64_t len) {
+  if (NULL != binary_file_truncate) return binary_file_truncate(fd, len);
+  return ftruncate(fd, (off_t)len);
+}
+
 // Positioned writes: the partial is written where the sink says, whatever a
 // handle's offset.
 static PNError* sink_write(void* state, const uint8_t* chunk, size_t len) {
   FileSink* s = (FileSink*)state;
   const uint8_t* at = chunk;
   size_t left = len;
+  int64_t start = s->position;
   while (0 < left) {
-    ssize_t n = pwrite(s->fd, at, left, (off_t)s->position);
+    ssize_t n = write_at(s->fd, at, left, s->position);
     if (n < 0 && EINTR == errno) continue;
     if (n <= 0) {
-      return failed(s->ctx, "binary_path_refused", "The download cannot be written",
-        n < 0 ? errno : EIO);
+      int e = n < 0 ? errno : EIO;
+      // A chunk is kept whole or not at all; a partial that cannot be cut
+      // back keeps the position of what it holds.
+      if (start < s->position && 0 == truncate_to(s->fd, start)) s->position = start;
+      return failed(s->ctx, "binary_path_refused", "The download cannot be written", e);
     }
     at += n;
     left -= (size_t)n;
@@ -587,9 +601,13 @@ static const char* sink_part(void* state) {
   return base_of(((FileSink*)state)->part);
 }
 
+static int64_t sink_size(void* state) {
+  return ((FileSink*)state)->position;
+}
+
 static PNError* sink_truncate(void* state) {
   FileSink* s = (FileSink*)state;
-  if (0 != ftruncate(s->fd, 0)) {
+  if (0 != truncate_to(s->fd, 0)) {
     return failed(s->ctx, "binary_path_refused", "The download cannot be written", errno);
   }
   s->position = 0;
@@ -673,6 +691,7 @@ static PNError* sink(Context* ctx, const char* file, bool overwrite, BinaryKept*
   out->abort = sink_abort;
   out->keep = sink_keep;
   out->part = sink_part;
+  out->size = sink_size;
   out->truncate = sink_truncate;
   out->read = sink_read;
   out->sha256 = sink_sha256;

@@ -60,6 +60,13 @@ class FsPlugin : BinaryFeature.Files {
 
   override val name: String = "fs"
 
+  // The platform's write and truncate a sink calls, replaced only by this
+  // SDK's own tests.
+  private var pwrite: (FileChannel, ByteBuffer, Long) -> Int =
+    { channel, data, at -> channel.write(data, at) }
+
+  private var ftruncate: (FileChannel, Long) -> Unit = { channel, size -> channel.truncate(size) }
+
   override fun source(ctx: Context, path: Any?, opts: Map<String, Any?>?): BinarySourceBase =
     BinaryPathSource(ctx, path, opts)
 
@@ -260,9 +267,21 @@ class FsPlugin : BinaryFeature.Files {
 
       override fun write(buf: ByteArray, off: Int, len: Int) {
         val data = ByteBuffer.wrap(buf, off, len)
+        val start = this.position
         try {
-          while (data.hasRemaining()) this.position += channel.write(data, this.position)
+          while (data.hasRemaining()) this.position += pwrite(channel, data, this.position)
         } catch (e: IOException) {
+          // A chunk is kept whole or not at all. A partial that cannot be cut back
+          // keeps the position and hash of what it holds: where the platform gives
+          // no file key, those are what abort() knows it by.
+          if (start < this.position) {
+            try {
+              ftruncate(channel, start)
+              this.position = start
+            } catch (_: IOException) {
+              this.hash.update(buf, off, (this.position - start).toInt())
+            }
+          }
           throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
         }
         this.hash.update(buf, off, len)
@@ -270,7 +289,7 @@ class FsPlugin : BinaryFeature.Files {
 
       override fun truncate() {
         try {
-          channel.truncate(0)
+          ftruncate(channel, 0)
         } catch (e: IOException) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
         }

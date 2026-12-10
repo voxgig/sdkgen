@@ -114,8 +114,9 @@ async function receive(feature: any, env: any, ctx: any, response: any,
   const fail = async (failure: any): Promise<never> => {
     const err = bodyFailure(ctx, failure, offset, total)
     await env.cancelBody(res)
-    const keep = true === transfer.keepPartial && 0 < offset && strong(etag) &&
-      null != total && offset < total && 'binary_digest_mismatch' !== err?.code
+    // A partial is kept only while it holds exactly the bytes its token binds.
+    const keep = true === transfer.keepPartial && 0 < offset && offset === out.size() &&
+      strong(etag) && null != total && offset < total && 'binary_digest_mismatch' !== err?.code
     if (keep) {
       await out.keep()
       const token = {
@@ -198,8 +199,15 @@ async function receive(feature: any, env: any, ctx: any, response: any,
 
   let hash = hasher(digest)
   if (null != hash && 0 < offset) {
-    for await (const chunk of out.read()) {
-      hash.update(chunk)
+    try {
+      for await (const chunk of out.read()) {
+        hash.update(chunk)
+      }
+    }
+    catch (err) {
+      // Raised as it is, past fail(): the answer in hand is still let go.
+      await env.cancelBody(res)
+      throw err
     }
   }
   transfer.total = total
@@ -324,7 +332,17 @@ async function receive(feature: any, env: any, ctx: any, response: any,
         }
         res = next
         part = undefined
-        await whole(next, ex)
+        try {
+          await whole(next, ex)
+        }
+        catch (err) {
+          // Raised as it is, past fail(): the answer in hand and the partial
+          // are still let go.
+          await env.cancelBody(res)
+          await out.abort()
+          feature._dropToken(ctx.entity, transfer.slot, out.part)
+          throw err
+        }
         expect = ex
         hash = hasher(digest)
         transfer.total = total

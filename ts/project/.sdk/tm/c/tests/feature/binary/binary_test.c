@@ -14,6 +14,7 @@
 
 #include "ctest.h"
 #include "../../../utility/codec/index.h"
+#include "../../../feature/binary/BinaryFeature.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -101,6 +102,7 @@ BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
 #include <pthread.h>
 #include <time.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -4742,6 +4744,158 @@ static bool let_go_once(void) {
   return true;
 }
 
+// H44: a kept partial holds exactly what its token binds. The fs plugin's
+// file calls are faulted through its seam.
+static int FILLED = 0;
+static int CUTBACKS = 0;
+
+// A disk that fills: the first write passes, the second writes half of what
+// it is given, and every one after fails.
+static int64_t filling(int fd, const uint8_t* buf, size_t len, int64_t at) {
+  if (2 < ++FILLED) {
+    errno = ENOSPC;
+    return -1;
+  }
+  return (int64_t)pwrite(fd, buf, 2 == FILLED ? len / 2 : len, (off_t)at);
+}
+
+static int stuck(int fd, int64_t len) {
+  (void)fd; (void)len;
+  CUTBACKS++;
+  errno = EIO;
+  return -1;
+}
+
+static size_t part_files(const char* dir) {
+  DIR* d = opendir(dir);
+  size_t n = 0;
+  for (struct dirent* e; NULL != d && NULL != (e = readdir(d));) {
+    size_t len = strlen(e->d_name);
+    if (5 <= len && 0 == strcmp(e->d_name + len - 5, ".part")) n++;
+  }
+  if (NULL != d) closedir(d);
+  return n;
+}
+
+// The whole file, with a strong validator, a quarter at a time.
+static voxgig_value* s_quarters(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  voxgig_value* h = typed_headers();
+  setp(h, "etag", v_str("\"k1\""));
+  setp(h, "content-length", v_str("20000"));
+  size_t was = BODY_STEP;
+  BODY_STEP = RSIZE / 4;
+  voxgig_value* out = answer(200, h, FULL, RSIZE);
+  BODY_STEP = was;
+  return out;
+}
+
+static voxgig_value* s_cut_then_restart(int call, const char* url, voxgig_value* def) {
+  if (0 == call) return s_cut(call, url, def);
+  return let_go(s_whole(call, url, def), 0, false);
+}
+
+static bool h44_rolled_back(void) {
+  script_reset();
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/w.bin", dir);
+  BinaryHandle h = read_handle(scripted(s_quarters, NULL, NULL));
+  FILLED = 0;
+  binary_file_write = filling;
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  binary_file_write = NULL;
+  int calls = CALLS;
+  BinaryResumeToken* token = NULL == err ? NULL : binary_resume_token_copy(err->resume);
+  long long offset = NULL == token ? 0 : (long long)token->offset;
+  char part[600] = "";
+  if (NULL != token && NULL != token->part) snprintf(part, sizeof(part), "%s/%s", dir, token->part);
+  struct stat st;
+  bool there = '\0' != part[0] && 0 == stat(part, &st);
+  long long held = there ? (long long)st.st_size : -1;
+  PNError* again = NULL;
+  bool whole = false;
+  size_t left = 1;
+  if (there && 0 < offset && held == offset) {
+    REST_FIRST = (size_t)offset;
+    again = resume_with(s_rest, NULL, file, token, NULL, NULL);
+    whole = file_is(file, FULL, RSIZE);
+    left = part_files(dir);
+  }
+  rmtree(dir);
+  binary_resume_token_free(token);
+  script_reset();
+  EXPECT_CODE(err, "binary_path_refused");
+  EXPECT(1 == calls, "a write that failed was asked again");
+  EXPECT(0 < offset, "the error carries no token");
+  EXPECT(there, "the token's partial is gone");
+  snprintf(WHYBUF, sizeof(WHYBUF), "the partial holds %lld bytes, its token %lld", held, offset);
+  EXPECT(held == offset, WHYBUF);
+  EXPECT(NULL == again, again->msg);
+  EXPECT(whole, "the file is not the source");
+  EXPECT(0 == left, "a partial is left beside the destination");
+  return true;
+}
+
+static bool h44_not_kept(void) {
+  script_reset();
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/w.bin", dir);
+  BinaryHandle h = read_handle(scripted(s_quarters, NULL, NULL));
+  FILLED = 0;
+  CUTBACKS = 0;
+  binary_file_write = filling;
+  binary_file_truncate = stuck;
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  binary_file_write = NULL;
+  binary_file_truncate = NULL;
+  long long from = NULL == err || NULL == err->resume ? -1 : (long long)err->resume->offset;
+  BinaryResumeToken* cell = binary_handle_token(&h, NULL);
+  bool held = NULL != cell;
+  binary_resume_token_free(cell);
+  size_t left = part_files(dir);
+  bool written = exists(file);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_path_refused");
+  snprintf(WHYBUF, sizeof(WHYBUF), "the error carries a token from %lld", from);
+  EXPECT(from < 0, WHYBUF);
+  EXPECT(!held, "the client holds a token for the slot");
+  EXPECT(0 == left, "a partial is left beside the destination");
+  EXPECT(!written, "the destination was written");
+  EXPECT(0 < CUTBACKS, "the partial was never cut back");
+  return true;
+}
+
+static bool h44_restart_released(void) {
+  script_reset();
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/g.bin", dir);
+  memset(LET, 0, sizeof(LET));
+  BinaryHandle h = read_handle(scripted(s_cut_then_restart, NULL, NULL));
+  binary_file_truncate = stuck;
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  binary_file_truncate = NULL;
+  int calls = CALLS;
+  int released = LET[0].cancels;
+  size_t left = part_files(dir);
+  BinaryResumeToken* cell = binary_handle_token(&h, NULL);
+  bool held = NULL != cell;
+  binary_resume_token_free(cell);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_path_refused");
+  EXPECT(2 == calls, "not two requests");
+  snprintf(WHYBUF, sizeof(WHYBUF), "the restart's answer was let go %d time(s)", released);
+  EXPECT(1 == released, WHYBUF);
+  EXPECT(0 == left, "a partial is left beside the destination");
+  EXPECT(!held, "the client holds a token for the slot");
+  return true;
+}
+
 // H38: a body fault touches a transfer and nothing else.
 static voxgig_value* s_json_then_file(int call, const char* url, voxgig_value* def) {
   (void)url; (void)def;
@@ -6633,6 +6787,10 @@ int main(void) {
       h25_swapped);
     hard("H26: a failed save's token is on its error, and a later save of the slot keeps it",
       h26_on_error);
+    hard("H44: a write that fails partway through a chunk keeps the partial its token resumes",
+      h44_rolled_back);
+    hard("H44: a partial that cannot be rolled back is not kept", h44_not_kept);
+    hard("H44: a restart whose truncation fails lets its answer go", h44_restart_released);
     hard("every answer the loop leaves is let go once, a broken one before the rest is asked for",
       let_go_once);
   }
