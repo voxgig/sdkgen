@@ -1564,9 +1564,15 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 	}
 }
 
+// The feature and option sections run under one test, as in ts, so skipping
+// TestFeatureCorpus skips both.
 func TestFeatureCorpus(t *testing.T) {
 	spec := loadTestSpec(t)
+	t.Run("feature", func(t *testing.T) { fcFeatureSections(t, spec) })
+	t.Run("option", func(t *testing.T) { fcOptionSections(t, spec) })
+}
 
+func fcFeatureSections(t *testing.T, spec map[string]any) {
 	featureSection := getSpec(spec, "feature")
 	if featureSection == nil {
 		t.Skip("this project's test.json has no `feature` section - recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
@@ -1764,9 +1770,7 @@ func fcOptionTokens() map[string]string {
 
 // A case needing an option this SDK does not have (#WAS, #RETIRED,
 // #REQUIRED) skips by name, and a section whose every case does is inert.
-func TestFeatureCorpusOption(t *testing.T) {
-	spec := loadTestSpec(t)
-
+func fcOptionSections(t *testing.T, spec map[string]any) {
 	optionSection := getSpec(spec, "option")
 	if optionSection == nil {
 		t.Skip("this project's test.json has no `option` section - recompile the corpus to run its cases")
