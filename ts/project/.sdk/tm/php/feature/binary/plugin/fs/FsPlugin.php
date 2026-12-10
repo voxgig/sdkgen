@@ -141,10 +141,13 @@ class ProjectNameBinaryFsPlugin
         'Disk quota exceeded' => 'EDQUOT', 'Input/output error' => 'EIO',
     ];
 
-    // The platform's write and truncate a sink calls, replaced only by this
-    // SDK's own tests.
+    // The platform's file calls a sink makes, replaced only by this SDK's own
+    // tests.
     private static \Closure|string $fwrite = 'fwrite';
     private static \Closure|string $ftruncate = 'ftruncate';
+    private static \Closure|string $fflush = 'fflush';
+    private static \Closure|string $fsync = 'fsync';
+    private static \Closure|string $fclose = 'fclose';
 
     private static function exists(ProjectNameContext $ctx): ProjectNameError
     {
@@ -273,11 +276,12 @@ class ProjectNameBinaryFsPlugin
             throw $refused('its partial file cannot be opened (' . self::errno() . ')');
         }
         $open = true;
-        $close = function () use (&$open, $handle): void {
-            if ($open) {
-                $open = false;
-                fclose($handle);
+        $close = function () use (&$open, $handle): bool {
+            if (!$open) {
+                return true;
             }
+            $open = false;
+            return (self::$fclose)($handle);
         };
         try {
             $stat = fstat($handle);
@@ -348,11 +352,12 @@ class ProjectNameBinaryFsPlugin
             }
             @chmod($part, 0600);
             $open = true;
-            $close = function () use (&$open, $handle): void {
-                if ($open) {
-                    $open = false;
-                    fclose($handle);
+            $close = function () use (&$open, $handle): bool {
+                if (!$open) {
+                    return true;
                 }
+                $open = false;
+                return (self::$fclose)($handle);
             };
             $id = self::idOf(fstat($handle));
             $hash = hash_init('sha256');
@@ -467,12 +472,12 @@ class ProjectNameBinaryFsPlugin
                 }
                 $close();
             },
-            'commit' => function () use ($handle, $close, $place): void {
-                fflush($handle);
-                if (function_exists('fsync')) {
-                    fsync($handle);
+            'commit' => function () use ($handle, $close, $place, $writing): void {
+                error_clear_last();
+                if (!@(self::$fflush)($handle) || (function_exists('fsync') && !@(self::$fsync)($handle)) ||
+                    !$close()) {
+                    throw $writing();
                 }
-                $close();
                 $place();
             },
             'abort' => function () use ($close, $part, $ours): void {
