@@ -79,6 +79,7 @@ defmodule ProjectName.Feature.Timeout do
         {res, err}
 
       _ ->
+        with {:ok, {:ok, {res, err}}} when err != nil <- outcome, do: ProjectName.Transfer.cancel_body(res)
         track(f, ms)
         {nil, Context.make_error(ctx, "timeout", "Request exceeded timeout of " <> to_string(ms) <> "ms")}
     end

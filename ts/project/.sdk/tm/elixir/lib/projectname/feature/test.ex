@@ -737,7 +737,12 @@ defmodule ProjectName.Feature.Test do
           end
       end
 
-      if ProjectName.Feature.aborted?(fetchdef), do: ProjectName.Feature.aborted(fctx), else: out
+      if ProjectName.Feature.aborted?(fetchdef) do
+        ProjectName.Transfer.cancel_body(elem(out, 0))
+        ProjectName.Feature.aborted(fctx)
+      else
+        out
+      end
     end
   end
 

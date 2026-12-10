@@ -1304,7 +1304,9 @@ defmodule ProjectName.BinaryHardeningTest do
                        "H44: a partial that cannot be rolled back is not kept",
                        "H44: a restart whose truncation fails lets its answer go",
                        "H45: a save whose final sync or close fails places nothing",
-                       "every answer the loop leaves is let go once, a broken one before the rest is asked for"],
+                       "every answer the loop leaves is let go once, a broken one before the rest is asked for",
+                       "H46: an answer returned beside an error is let go",
+                       "H46: an answer returned beside an error to a save's first request is let go"],
                     else: []),
                 else: []),
             else: []) ++
@@ -1558,6 +1560,14 @@ defmodule ProjectName.BinaryHardeningTest do
   defp quarters, do: for(i <- 0..3, do: binary_part(@full, i * div(@rsize, 4), div(@rsize, 4)))
 
   defp whole(etag, body), do: answer(200, typed([{"etag", etag}, {"content-length", "#{@rsize}"}]), body)
+
+  # A transport of the caller's may return an answer and an error at once.
+  defp reset, do: %RuntimeError{message: "read: connection reset by peer"}
+
+  defp beside(res) do
+    {:ok, n} = Agent.start_link(fn -> 0 end)
+    {S.setprop(res, "cancel", fn -> Agent.update(n, &(&1 + 1)) end), fn -> Agent.get(n, & &1) end}
+  end
 
   # ---- read cases -----------------------------------------------------------
 
@@ -2429,6 +2439,36 @@ defmodule ProjectName.BinaryHardeningTest do
       "short: at ask #{inspect(seen.(short_seen))}, released #{released.(s1)}, #{released.(s2)}")
 
     assert Agent.get(problems, & &1) == [], Enum.join(Agent.get(problems, & &1), "; ")
+  end
+
+  defp run("H46: an answer returned beside an error is let go", _base) do
+    saved = fn res ->
+      {:ok, c} = Agent.start_link(fn -> 0 end)
+
+      f = fn _, _ ->
+        if Agent.get_and_update(c, &{&1 + 1, &1 + 1}) == 1, do: {cut(5000), nil}, else: {res, reset()}
+      end
+
+      err = refused(fn -> BinaryHandle.save(h(via(f, [{"attempts", 2}])), Path.join(tmpdir(), "e.bin")) end)
+      {err, Agent.get(c, & &1)}
+    end
+
+    {alone, _} = saved.(nil)
+    {res, released} = beside(rest(5000))
+    {err, asked} = saved.(res)
+    assert err.code == "binary_truncated", inspect(err)
+    assert asked == 2, "#{asked} request(s)"
+    assert {err.code, err.msg} == {alone.code, alone.msg}, "the save failed with #{inspect(err)}, the error alone with #{inspect(alone)}"
+    assert released.() == 1, "the answer returned beside the error was let go #{released.()} time(s)"
+  end
+
+  defp run("H46: an answer returned beside an error to a save's first request is let go", _base) do
+    saved = fn res -> refused(fn -> BinaryHandle.save(h(via(fn _, _ -> {res, reset()} end)), Path.join(tmpdir(), "e.bin")) end) end
+    alone = saved.(nil)
+    {res, released} = beside(whole("\"k1\"", quarters()))
+    err = saved.(res)
+    assert {err.code, err.msg} == {alone.code, alone.msg}, "the save failed with #{inspect(err)}, the error alone with #{inspect(alone)}"
+    assert released.() == 1, "the answer returned beside the error was let go #{released.()} time(s)"
   end
 
   defp run("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent", _base) do
