@@ -3767,6 +3767,45 @@ final class BinaryTest: XCTestCase {
     }
   }
 
+  // A download paced so that a hold applied late is told from none, to a
+  // reader that takes one chunk and stops: the server's count then and every
+  // quarter second after, until a second in which it grows by less than
+  // `still`, the whole is sent, or time runs out. Held is such a second,
+  // below half of the whole.
+  static func heldBack(_ read: Slot) throws -> (held: Bool, told: String) {
+    let total = 64 * 1048576
+    let still = 1048576
+    let step = 0.25
+    let sent = Tally()
+    let listener = Plain { _, conn in
+      let head = "HTTP/1.1 200 OK\r\ncontent-type: \(media(read))\r\ncontent-length: \(total)\r\n" +
+        "connection: close\r\n\r\n"
+      guard sendAll(conn, Data(head.utf8)) else {
+        return
+      }
+      let chunk = Data(count: 65536)
+      while sent.value < total && sendAll(conn, chunk) {
+        sent.add(chunk.count)
+        Thread.sleep(forTimeInterval: 0.002)
+      }
+    }
+    defer { listener.stop() }
+    let reader = try handleOf(at(listener.base), read).h.stream(nil, nil)
+    let took = try reader.read()?.count ?? 0
+    let stopped = Date()
+    var counts = [sent.value]
+    var quiet = false
+    while !quiet && counts[counts.count - 1] < total && counts.count <= 20 {
+      Thread.sleep(until: stopped.addingTimeInterval(step * Double(counts.count)))
+      counts.append(sent.value)
+      quiet = 5 <= counts.count && counts[counts.count - 1] - counts[counts.count - 5] < still
+    }
+    reader.cancel()
+    let samples = counts.enumerated().map { String(format: "%.2f", step * Double($0.offset)) + "s: \($0.element)" }
+    return (quiet && counts[counts.count - 1] < total / 2, "the server sent [" + samples.joined(separator: ", ") +
+      "] of \(total) bytes to a reader that took one chunk of \(took)")
+  }
+
   // Swift has no exception that can escape a caller: a failure on
   // URLSession's own queue reaches the read waiting on it, or the process
   // ends and the suite with it. A completed case is the proof.
@@ -3952,28 +3991,14 @@ final class BinaryTest: XCTestCase {
 
         #if canImport(FoundationNetworking)
         print("binary: transport: URLSession here cannot hold a download back, its H19 case left out")
+        add("the H19 measure fails URLSession here, which holds nothing back") { _ in
+          let measured = try heldBack(read)
+          try check(!measured.held, "a transport that holds nothing back was held: " + measured.told)
+        }
         #else
         add("H19: the platform transport holds a download back for a slow reader") { _ in
-          let total = 64 * 1048576
-          let sent = Tally()
-          let listener = Plain { _, conn in
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: \(media(read))\r\ncontent-length: \(total)\r\n" +
-              "connection: close\r\n\r\n"
-            guard sendAll(conn, Data(head.utf8)) else {
-              return
-            }
-            let chunk = Data(count: 65536)
-            while sent.value < total && sendAll(conn, chunk) {
-              sent.add(chunk.count)
-            }
-          }
-          defer { listener.stop() }
-          let reader = try handleOf(at(listener.base), read).h.stream(nil, nil)
-          _ = try reader.read()
-          Thread.sleep(forTimeInterval: 1)
-          let moved = sent.value
-          reader.cancel()
-          try check(moved < total / 2, "the server sent \(moved) bytes to a reader that took one chunk")
+          let measured = try heldBack(read)
+          try check(measured.held, measured.told)
         }
         #endif
       }
