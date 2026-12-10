@@ -84,6 +84,10 @@ pub trait ChunkSink {
     fn part(&self) -> String {
         String::new()
     }
+    // The bytes the partial holds.
+    fn size(&self) -> u64 {
+        0
+    }
     fn truncate(&mut self) -> Res<()> {
         Ok(())
     }
@@ -95,6 +99,22 @@ pub trait ChunkSink {
     fn sha256(&self) -> String {
         String::new()
     }
+}
+
+#[doc(hidden)]
+pub type FileWrite = dyn Fn(&mut std::fs::File, &[u8]) -> std::io::Result<usize>;
+#[doc(hidden)]
+pub type FileTruncate = dyn Fn(&std::fs::File, u64) -> std::io::Result<()>;
+
+thread_local! {
+    // The calls the fs plugin's sink writes and cuts its partial through:
+    // the platform's own, replaced only by this SDK's suite.
+    #[doc(hidden)]
+    pub static FILE_WRITE: RefCell<Rc<FileWrite>> =
+        RefCell::new(Rc::new(|file: &mut std::fs::File, buf: &[u8]| std::io::Write::write(file, buf)));
+    #[doc(hidden)]
+    pub static FILE_TRUNCATE: RefCell<Rc<FileTruncate>> =
+        RefCell::new(Rc::new(|file: &std::fs::File, len: u64| file.set_len(len)));
 }
 
 // The loop that resumes a broken save(), and the check of a caller's token.

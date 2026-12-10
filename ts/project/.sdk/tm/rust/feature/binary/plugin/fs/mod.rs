@@ -3,7 +3,7 @@
 // is content.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use ring::digest::{Context as Hash, SHA256};
 use crate::core::context::Context;
 use crate::core::control::ResumeToken;
 use crate::core::error::ProjectNameError;
-use crate::feature::binary::{ChunkSink, FsPlugin};
+use crate::feature::binary::{ChunkSink, FsPlugin, FILE_TRUNCATE, FILE_WRITE};
 use crate::utility::binary::{io_error, io_name, BinarySource, SourceContent};
 use crate::utility::clean::base64_encode;
 
@@ -232,6 +232,16 @@ fn sha256_of(hash: &Hash) -> String {
 
 const CHUNK: usize = 65536;
 
+fn write_some(file: &mut File, buf: &[u8]) -> std::io::Result<usize> {
+    let call = FILE_WRITE.with(|c| c.borrow().clone());
+    call(file, buf)
+}
+
+fn set_len(file: &File, len: u64) -> std::io::Result<()> {
+    let call = FILE_TRUNCATE.with(|c| c.borrow().clone());
+    call(file, len)
+}
+
 // The partial a resume token names, opened before any request and checked
 // on the open file: this destination's own, never through a link, a regular
 // file with one name, holding exactly the bytes the token binds.
@@ -360,8 +370,29 @@ impl ChunkSink for PartSink {
             return Ok(());
         };
         file.seek(SeekFrom::Start(self.position)).map_err(PartSink::writing)?;
-        file.write_all(chunk).map_err(PartSink::writing)?;
-        self.position += chunk.len() as u64;
+        let start = self.position;
+        let mut at = 0;
+        while at < chunk.len() {
+            let wrote = match write_some(file, &chunk[at..]) {
+                Ok(0) => Err(ErrorKind::WriteZero.into()),
+                Err(e) if ErrorKind::Interrupted == e.kind() => continue,
+                wrote => wrote,
+            };
+            match wrote {
+                Ok(n) => {
+                    at += n;
+                    self.position += n as u64;
+                }
+                Err(e) => {
+                    // A chunk is kept whole or not at all; a partial that
+                    // cannot be cut back keeps the position of what it holds.
+                    if start < self.position && set_len(file, start).is_ok() {
+                        self.position = start;
+                    }
+                    return Err(PartSink::writing(e));
+                }
+            }
+        }
         self.hash.update(chunk);
         Ok(())
     }
@@ -394,9 +425,13 @@ impl ChunkSink for PartSink {
         self.part.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
     }
 
+    fn size(&self) -> u64 {
+        self.position
+    }
+
     fn truncate(&mut self) -> Res<()> {
         if let Some(file) = self.file.as_mut() {
-            file.set_len(0).map_err(PartSink::writing)?;
+            set_len(file, 0).map_err(PartSink::writing)?;
         }
         self.position = 0;
         self.hash = Hash::new(&SHA256);
