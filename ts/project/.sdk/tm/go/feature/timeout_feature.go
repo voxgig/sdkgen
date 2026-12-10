@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 // Per-request timeout. Wraps the active transport and races each attempt
@@ -111,6 +112,9 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 	}
 	expired := got.err != nil && bounded.Err() == context.DeadlineExceeded && parent.Err() == nil
 	if got.deadline || expired || int64(ms) < got.at-start {
+		if nil != got.err {
+			utility.CancelBody(got.res)
+		}
 		return nil, f.timeout(ctx, ms)
 	}
 	return got.res, got.err
