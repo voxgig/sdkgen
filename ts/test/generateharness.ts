@@ -2854,13 +2854,13 @@ const QUOTED_LIST_PATH = 'odata/' + QUOTED_SEGMENT
 const QUOTED_QUERY = '$filter'
 const QUOTED_EXAMPLE = `it's "x" \\ $y #@z`
 
-function quotedRoute(): string {
+function quotedRoute(segment = QUOTED_SEGMENT): string {
   const str = (s: string) => JSON.stringify(s)
   const point = (load: boolean) => `{
       g: { ${load ? 'params: [ { k: "param", n: "id", or: "id", r: true, t: "`$STRING`" } ]' :
     `query: [ { k: "query", n: ${str(QUOTED_QUERY)}, or: ${str(QUOTED_QUERY)}, r: true, t: "\`$STRING\`", ex: ${str(QUOTED_EXAMPLE)} } ]`} }
-      m: "GET", o: ${str('/' + QUOTED_LIST_PATH + (load ? '/{id}' : ''))}
-      s: [ { lit: "odata" }, { lit: ${str(QUOTED_SEGMENT)} }${load ? ', { var: "id" }' : ''} ]
+      m: "GET", o: ${str('/odata/' + segment + (load ? '/{id}' : ''))}
+      s: [ { lit: "odata" }, { lit: ${str(segment)} }${load ? ', { var: "id" }' : ''} ]
       t: { req: "\`reqdata\`", res: "\`body\`" } }`
   return entityOnly(`
 main: kit: entity: quirk: {

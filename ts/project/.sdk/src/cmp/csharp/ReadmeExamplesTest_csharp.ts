@@ -89,29 +89,91 @@ ${'' === link ? '' : `            ("root README", System.IO.Path.GetFullPath(
         return System.IO.File.ReadAllText(path);
     }
 
-    // True when every open/close delimiter balances (ignores the subtlety of
-    // delimiters inside string literals — a generated snippet never nests an
-    // unbalanced delimiter in a string, and this catches truncation).
+    // True when every open/close delimiter of the code balances. String and
+    // character literals and comments are text, as C# reads them; the holes of
+    // an interpolated string are code.
     private static bool Balanced(string block)
     {
         var stack = new Stack<char>();
-        var pairs = new Dictionary<char, char> { ['('] = ')', ['['] = ']', ['{'] = '}' };
-        var closers = new HashSet<char> { ')', ']', '}' };
-        foreach (var ch in block)
+        var holes = new Stack<string>();
+        string? str = null;
+        var n = block.Length;
+        var i = 0;
+        while (i < n)
         {
-            if (pairs.ContainsKey(ch))
+            var ch = block[i];
+            var next = i + 1 < n ? block[i + 1] : '\\0';
+            if (str != null)
             {
-                stack.Push(pairs[ch]);
-            }
-            else if (closers.Contains(ch))
-            {
-                if (stack.Count == 0 || stack.Pop() != ch)
+                var interp = str.Contains('$');
+                var verbatim = str.Contains('@');
+                if (!verbatim && ch == '\\\\') { i += 2; continue; }
+                if (ch == '"')
                 {
-                    return false;
+                    if (verbatim && next == '"') { i += 2; continue; }
+                    str = null;
+                    i++;
+                    continue;
                 }
+                if (interp && (ch == '{' || ch == '}') && next == ch) { i += 2; continue; }
+                if (interp && ch == '{')
+                {
+                    stack.Push('\\0');
+                    holes.Push(str);
+                    str = null;
+                }
+                i++;
+                continue;
             }
+            if (ch == '/' && next == '/')
+            {
+                while (i < n && block[i] != '\\n') i++;
+                continue;
+            }
+            if (ch == '/' && next == '*')
+            {
+                var end = block.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0) return false;
+                i = end + 2;
+                continue;
+            }
+            if (ch == '\\'')
+            {
+                var end = next == '\\\\' ? block.IndexOf('\\'', i + 3) : i + 2;
+                if (end > 0 && end < n && block[end] == '\\'') { i = end + 1; continue; }
+                i++;
+                continue;
+            }
+            var open = i;
+            while (open < n && (block[open] == '$' || block[open] == '@')) open++;
+            if (open < n && block[open] == '"')
+            {
+                var quotes = 0;
+                while (open + quotes < n && block[open + quotes] == '"') quotes++;
+                if (quotes >= 3 && block.IndexOf('@', i, open - i) < 0)
+                {
+                    var close = block.IndexOf(new string('"', quotes), open + quotes, StringComparison.Ordinal);
+                    if (close < 0) return false;
+                    i = close + quotes;
+                    continue;
+                }
+                str = block.Substring(i, open - i) + "\\"";
+                i = open + 1;
+                continue;
+            }
+            if (ch == '(') stack.Push(')');
+            else if (ch == '[') stack.Push(']');
+            else if (ch == '{') stack.Push('}');
+            else if (ch == ')' || ch == ']' || ch == '}')
+            {
+                if (stack.Count == 0) return false;
+                var want = stack.Pop();
+                if (want == '\\0' && ch == '}') str = holes.Pop();
+                else if (want != ch) return false;
+            }
+            i++;
         }
-        return stack.Count == 0;
+        return stack.Count == 0 && str == null;
     }
 
 ${'' === link ? '' : `    [Fact]

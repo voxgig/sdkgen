@@ -21469,3 +21469,173 @@ describe('a create whose routes each require a field the other does not send', (
       'java: an approval test failed:\n' + tail(res.out, 80))
   })
 })
+
+
+// A route that holds one bracket, and a block that holds one in each kind of
+// text its language has: the README test's delimiter check reads them as
+// text. A block cut short still fails it.
+const BRACKET_SEGMENT = '2026)'
+
+const BRACKET_LANES: {
+  target: string,
+  fence: string,
+  text: string,
+  run: (root: string) => Run | null,
+  passed: (root: string, out: string) => boolean,
+  refused: RegExp,
+}[] = [
+  {
+    target: 'csharp',
+    fence: 'csharp',
+    text: '// a ( comment\n/* a ] comment */\nvar path = "/reports/2026)/summary";\nvar c = \'(\';\n' +
+      'var v = @"C:\\x"")[";\nvar s = $"{Fn("x)")} and {{ (";\nvar r = """\n  a ( b\n  """;\n',
+    run: (root) => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : run(dotnet, ['test', '--nologo', '-v', 'quiet',
+        '--logger', 'console;verbosity=normal', '--filter', 'FullyQualifiedName~ReadmeExamplesTest', 'test'],
+      root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /Passed!|Passed:\s+[1-9]/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'java',
+    fence: 'java',
+    text: '// a ( comment\n/* a ] comment */\nString path = "/reports/2026)/summary";\nchar c = \'(\';\n' +
+      'String e = "a \\" ( b";\nString t = """\n    a ( b\n    """;\n',
+    run: (root) => {
+      const cmd = maven(['-Dtest=ReadmeExamplesTest'])
+      return null == cmd ? null : run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*ReadmeExamplesTest/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'kotlin',
+    fence: 'kotlin',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nval path = "/reports/2026)/summary"\nval c = \'(\'\n' +
+      'val s = "${fn("x)")} ("\nval r = """a ( ${fn(1)} ["""\n',
+    run: (root) => {
+      const cmd = gradleTest('*ReadmeExamplesTest')
+      // The README is not an input Gradle tracks, so the second run would be up to date.
+      return null == cmd ? null : run(cmd.bin, [...cmd.args, '--rerun'], root, undefined, 30 * 60 * 1000)
+    },
+    passed: (root) => /tests="[1-9]\d*"[^>]* failures="0" errors="0"/.test(junitReport(root, 'ReadmeExamplesTest')),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'scala',
+    fence: 'scala',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nval path = "/reports/2026)/summary"\nval c = \'(\'\n' +
+      'val s = s"${fn("x)")} ("\nval r = """a ( ["""\n',
+    run: (root) => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : run(scalacli, ['run', '.', '--main-class', 'SdkEntityTestMain'], root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /scala README\.md scala blocks: total=(\d+) balanced=\1\b/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'swift',
+    fence: 'swift',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nlet path = "/reports/2026)/summary"\n' +
+      'let s = "\\(fn("x)")) ("\nlet raw = #"a ( "q" "#\n',
+    run: (root) => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : run(swift, ['test', '-j', '2', '--filter', 'ReadmeExamplesTest'], root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /README\.md swift blocks: total=(\d+) balanced=\1\b/.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'rust',
+    fence: 'rust',
+    text: '// a ( comment\n/* a ] /* ( */ comment */\nlet path = "/reports/2026)/summary";\nlet c = \'(\';\n' +
+      'let r = r#"a ( "q" ]"#;\nfn f<\'a>(x: &\'a str) -> &\'a str { x }\n',
+    run: (root) => {
+      const cmd = cargoTest(['--test', 'readme_examples_test'])
+      return null == cmd ? null : run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /^test result: ok\. [1-9]\d* passed/m.test(out),
+    refused: /has unbalanced delimiters/,
+  },
+  {
+    target: 'c',
+    fence: 'c',
+    text: '// a ( comment\n/* a ] comment */\nconst char* path = "/reports/2026)/summary";\nchar c = \'(\';\n',
+    run: (root) => {
+      const make = toolchain('make')
+      const cc = cCompiler()
+      if (null == make || null == cc) return null
+      const built = run(make, ['CC=' + cc, 'tests/readme_examples_test.out'], root)
+      return built.ok ? run(Path.join(root, 'tests', 'readme_examples_test.out'), [], root) : built
+    },
+    passed: (_root, out) => /\b0 failed\b|\b0 failures\b/.test(out),
+    refused: /balanced/,
+  },
+  {
+    target: 'cpp',
+    fence: 'cpp',
+    text: '// a ( comment\n/* a ] comment */\nconst char* path = "/reports/2026)/summary";\nchar c = \'(\';\n' +
+      'auto r = R"x(a ( "q" ])x";\n',
+    run: (root) => {
+      const make = toolchain('make')
+      const cxx = cleanCxx()
+      if (null == make || null == cxx) return null
+      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/readme_examples_test.out'], root)
+      return built.ok ? run(Path.join(root, 'test', 'readme_examples_test.out'), [], root) : built
+    },
+    passed: (_root, out) => /\b0 failures\b|\b0 failed\b/.test(out),
+    refused: /balanced/,
+  },
+  {
+    target: 'ocaml',
+    fence: 'ocaml',
+    text: '(* a ( comment *)\nlet path = "/reports/2026)/summary"\nlet c = \'(\'\nlet q = {|a ( "b" ]|}\n',
+    run: (root) => {
+      const cmd = ocamlMake('test-sdk')
+      return null == cmd ? null : run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    },
+    passed: (_root, out) => /^SDK PASS [1-9]\d* {2}FAIL 0$/m.test(out),
+    refused: /balanced delimiters/,
+  },
+]
+
+
+describe('the README test reads a bracket in a string or a comment as text', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-brackets-'))
+    materialise(projectTestFiles(makeModel(['ts'], undefined, quotedRoute(BRACKET_SEGMENT)), null), tmp)
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of BRACKET_LANES) {
+    test(lane.target + ': the README test passes a bracket in text and refuses a block cut short',
+      async (t) => {
+        const root = Path.join(tmp, lane.target)
+        await generateTo(lane.target, root, quotedRoute(BRACKET_SEGMENT), undefined, { top: true })
+        const readme = Path.join(root, 'README.md')
+        Fs.appendFileSync(readme, '\n```' + lane.fence + '\n' + lane.text + '```\n')
+
+        const ran = lane.run(root)
+        if (null == ran) return t.skip('no usable ' + lane.target + ' toolchain here')
+        const skip = suiteVerdict(lane.target, 'README test', ran)
+        if (null != skip) return t.skip(skip)
+        ok(lane.passed(root, ran.out), lane.target + ': the README test did not run:\n' + tail(ran.out))
+
+        Fs.appendFileSync(readme, '\n```' + lane.fence + '\n' + lane.text + 'cut(1,\n```\n')
+        const cut = lane.run(root)!
+        ok(!cut.ok && lane.refused.test(cut.out + junitReport(root, 'ReadmeExamplesTest') +
+          surefireReport(root, 'ReadmeExamplesTest')),
+          lane.target + ': the README test passed a block cut short:\n' + tail(cut.out))
+      })
+  }
+})

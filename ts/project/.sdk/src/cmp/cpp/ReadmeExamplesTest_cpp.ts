@@ -48,21 +48,42 @@ static std::string trim(const std::string& s) {
   return s.substr(a, b - a + 1);
 }
 
-// Balanced (), [], {} outside of string literals, with each closer matching
-// the most-recent opener (so "([)]" is rejected, not just counted). A
-// backslash inside a string takes the next character with it.
+// Balanced (), [], {} in the code, with each closer matching the most-recent
+// opener (so "([)]" is rejected, not just counted). String, raw string and
+// character literals and comments are text, as C++ reads them.
 static bool is_balanced(const std::string& block) {
-  bool in_str = false;
-  bool escaped = false;
   std::vector<char> stack;
-  for (char c : block) {
-    if (in_str) {
-      if (escaped) escaped = false;
-      else if (c == '\\\\') escaped = true;
-      else if (c == '"') in_str = false;
+  const size_t n = block.size();
+  size_t i = 0;
+  while (i < n) {
+    const char c = block[i];
+    const char next = i + 1 < n ? block[i + 1] : 0;
+    if (c == '/' && next == '/') {
+      while (i < n && block[i] != '\\n') i++;
       continue;
     }
-    if (c == '"') { in_str = true; continue; }
+    if (c == '/' && next == '*') {
+      const size_t end = block.find("*/", i + 2);
+      if (end == std::string::npos) return false;
+      i = end + 2;
+      continue;
+    }
+    if (c == 'R' && next == '"') {
+      const size_t paren = block.find('(', i + 2);
+      if (paren == std::string::npos) return false;
+      const std::string close = ")" + block.substr(i + 2, paren - i - 2) + "\\"";
+      const size_t end = block.find(close, paren + 1);
+      if (end == std::string::npos) return false;
+      i = end + close.size();
+      continue;
+    }
+    if (c == '"' || (c == '\\'' && !(i > 0 && block[i - 1] >= '0' && block[i - 1] <= '9'))) {
+      size_t k = i + 1;
+      while (k < n && block[k] != c && block[k] != '\\n') k += block[k] == '\\\\' ? 2 : 1;
+      if (k >= n || block[k] != c) return false;
+      i = k + 1;
+      continue;
+    }
     if (c == '(') stack.push_back(')');
     else if (c == '[') stack.push_back(']');
     else if (c == '{') stack.push_back('}');
@@ -70,8 +91,9 @@ static bool is_balanced(const std::string& block) {
       if (stack.empty() || stack.back() != c) return false;
       stack.pop_back();
     }
+    i++;
   }
-  return stack.empty() && !in_str;
+  return stack.empty();
 }
 
 // Scan one doc: for every \`\`\`cpp ... \`\`\` block, check non-empty + balanced.

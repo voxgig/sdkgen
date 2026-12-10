@@ -19,7 +19,7 @@ src/cmp/c/Main_c.ts 103ac39ef3a9
 src/cmp/c/Package_c.ts e1fcd4b774ba
 src/cmp/c/PrepareAuth_c.ts 327fea17f9a3
 src/cmp/c/ReadmeEntity_c.ts b449dcfa0720
-src/cmp/c/ReadmeExamplesTest_c.ts 797a6aeaab5c
+src/cmp/c/ReadmeExamplesTest_c.ts 6243e4dfae2d
 src/cmp/c/ReadmeExplanation_c.ts 0f057bfd314d
 src/cmp/c/ReadmeHowto_c.ts 2d9934ca2dc6
 src/cmp/c/ReadmeInstall_c.ts 6a883fc7dd3d
@@ -299,7 +299,7 @@ src/cmp/cpp/Main_cpp.ts 961d39702327
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
 src/cmp/cpp/PrepareAuth_cpp.ts 6ad15ef75fc4
 src/cmp/cpp/ReadmeEntity_cpp.ts 1339ed367ea4
-src/cmp/cpp/ReadmeExamplesTest_cpp.ts 7ca0988fd746
+src/cmp/cpp/ReadmeExamplesTest_cpp.ts 76378502fb3c
 src/cmp/cpp/ReadmeExplanation_cpp.ts e3180957f5fd
 src/cmp/cpp/ReadmeHowto_cpp.ts f506f9277df9
 src/cmp/cpp/ReadmeInstall_cpp.ts b38e0b6a85c3
@@ -453,7 +453,7 @@ src/cmp/csharp/Main_csharp.ts 92c6b709e0bb
 src/cmp/csharp/Package_csharp.ts 7b9366f52cbe
 src/cmp/csharp/PrepareAuth_csharp.ts 9329ab956ec1
 src/cmp/csharp/ReadmeEntity_csharp.ts ae6420b23ee5
-src/cmp/csharp/ReadmeExamplesTest_csharp.ts 2cad40242b84
+src/cmp/csharp/ReadmeExamplesTest_csharp.ts e2beaa8aad0a
 src/cmp/csharp/ReadmeExplanation_csharp.ts abb62895ddb9
 src/cmp/csharp/ReadmeHowto_csharp.ts 912978954c62
 src/cmp/csharp/ReadmeInstall_csharp.ts a1a5bb46916b
@@ -846,7 +846,7 @@ src/cmp/java/Main_java.ts 104bae7f0e03
 src/cmp/java/Package_java.ts 109eb01eae15
 src/cmp/java/PrepareAuth_java.ts f7cccb83105e
 src/cmp/java/ReadmeEntity_java.ts 36263511708b
-src/cmp/java/ReadmeExamplesTest_java.ts 040c4f4c3d00
+src/cmp/java/ReadmeExamplesTest_java.ts 540d5d2b9e70
 src/cmp/java/ReadmeExplanation_java.ts 99418c944105
 src/cmp/java/ReadmeHowto_java.ts 2df7feb93b68
 src/cmp/java/ReadmeInstall_java.ts 32d67da3dcad
@@ -1119,7 +1119,7 @@ src/cmp/kotlin/Main_kotlin.ts 4f524fd6e734
 src/cmp/kotlin/Package_kotlin.ts 028b99bc328c
 src/cmp/kotlin/PrepareAuth_kotlin.ts 522b407abff3
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 0aa569b7348b
-src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 90f979d459ff
+src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 4733ba7402e6
 src/cmp/kotlin/ReadmeExplanation_kotlin.ts b5145b187904
 src/cmp/kotlin/ReadmeHowto_kotlin.ts 4c81746050c6
 src/cmp/kotlin/ReadmeInstall_kotlin.ts 31dbcf1c575f
@@ -1374,7 +1374,7 @@ src/cmp/ocaml/Main_ocaml.ts a23ec22b44fc
 src/cmp/ocaml/Package_ocaml.ts e81aafa466ed
 src/cmp/ocaml/PrepareAuth_ocaml.ts 5e05ee313b2b
 src/cmp/ocaml/ReadmeEntity_ocaml.ts 546b6edb6bd4
-src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts 3a936a93b90a
+src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts 8d23f89b3db1
 src/cmp/ocaml/ReadmeExplanation_ocaml.ts 576a600366a7
 src/cmp/ocaml/ReadmeHowto_ocaml.ts 9b9ea8c61858
 src/cmp/ocaml/ReadmeInstall_ocaml.ts 201a7204312f
@@ -1981,7 +1981,7 @@ src/cmp/rust/Main_rust.ts 5048f30cb006
 src/cmp/rust/Package_rust.ts 06e8d00089d7
 src/cmp/rust/PrepareAuth_rust.ts 50c33d733bd5
 src/cmp/rust/ReadmeEntity_rust.ts e0efa68a364e
-src/cmp/rust/ReadmeExamplesTest_rust.ts e9a1374fd7cf
+src/cmp/rust/ReadmeExamplesTest_rust.ts eb1cfb7f1225
 src/cmp/rust/ReadmeExplanation_rust.ts ae117bc8a6b6
 src/cmp/rust/ReadmeHowto_rust.ts 28705cf5c1fb
 src/cmp/rust/ReadmeInstall_rust.ts 562fe858e901
@@ -2113,7 +2113,7 @@ src/cmp/scala/Main_scala.ts 1abe7e94c070
 src/cmp/scala/Package_scala.ts 8ae04e6b348b
 src/cmp/scala/PrepareAuth_scala.ts 4788bfbbc4ba
 src/cmp/scala/ReadmeEntity_scala.ts fc91458cb716
-src/cmp/scala/ReadmeExamplesTest_scala.ts b579c49ae63a
+src/cmp/scala/ReadmeExamplesTest_scala.ts e7f4f9c4516e
 src/cmp/scala/ReadmeExplanation_scala.ts 30341f1a0f9f
 src/cmp/scala/ReadmeHowto_scala.ts 87b61d263024
 src/cmp/scala/ReadmeInstall_scala.ts 38f2b5e44f44
@@ -2305,7 +2305,7 @@ src/cmp/swift/Main_swift.ts 319b795b5a11
 src/cmp/swift/Package_swift.ts 3867408088b4
 src/cmp/swift/PrepareAuth_swift.ts 86c51052dac4
 src/cmp/swift/ReadmeEntity_swift.ts 9376d1438981
-src/cmp/swift/ReadmeExamplesTest_swift.ts 84369dd71fa8
+src/cmp/swift/ReadmeExamplesTest_swift.ts cc471fcab010
 src/cmp/swift/ReadmeExplanation_swift.ts a82c92acc625
 src/cmp/swift/ReadmeHowto_swift.ts e36659a5dd53
 src/cmp/swift/ReadmeInstall_swift.ts 223bf968b092

@@ -55,34 +55,46 @@ static void ltrim_eq_buf(const char* start, const char* end, char* out, size_t c
   out[len] = '\\0';
 }
 
-// Balanced (), [], {} outside of string literals, with each closer matching
-// the most-recent opener (so "([)]" is rejected, not just counted). A
-// backslash inside a string takes the next character with it.
+// Balanced (), [], {} in the code, with each closer matching the most-recent
+// opener (so "([)]" is rejected, not just counted). String and character
+// literals and comments are text, as C reads them.
 static int is_balanced(const char* block, size_t len) {
-  int in_str = 0;
-  int escaped = 0;
   // Depth can never exceed len; a per-call heap stack keeps this reentrant.
   char* stack = (char*)malloc(len + 1);
   if (!stack) return 0;
   size_t top = 0;
-  for (size_t i = 0; i < len; i++) {
+  int ok = 1;
+  size_t i = 0;
+  while (ok && i < len) {
     char c = block[i];
-    if (in_str) {
-      if (escaped) escaped = 0;
-      else if (c == '\\\\') escaped = 1;
-      else if (c == '"') in_str = 0;
-      continue;
+    char next = i + 1 < len ? block[i + 1] : 0;
+    if (c == '/' && next == '/') {
+      while (i < len && block[i] != '\\n') i++;
     }
-    if (c == '"') { in_str = 1; continue; }
-    if (c == '(') stack[top++] = ')';
-    else if (c == '[') stack[top++] = ']';
-    else if (c == '{') stack[top++] = '}';
-    else if (c == ')' || c == ']' || c == '}') {
-      if (top == 0 || stack[top - 1] != c) { free(stack); return 0; }
-      top--;
+    else if (c == '/' && next == '*') {
+      size_t k = i + 2;
+      while (k + 1 < len && !(block[k] == '*' && block[k + 1] == '/')) k++;
+      if (k + 1 >= len) ok = 0;
+      else i = k + 2;
+    }
+    else if (c == '"' || (c == '\\'' && !(i > 0 && block[i - 1] >= '0' && block[i - 1] <= '9'))) {
+      size_t k = i + 1;
+      while (k < len && block[k] != c && block[k] != '\\n') k += block[k] == '\\\\' ? 2 : 1;
+      if (k >= len || block[k] != c) ok = 0;
+      else i = k + 1;
+    }
+    else {
+      if (c == '(') stack[top++] = ')';
+      else if (c == '[') stack[top++] = ']';
+      else if (c == '{') stack[top++] = '}';
+      else if (c == ')' || c == ']' || c == '}') {
+        if (top == 0 || stack[top - 1] != c) ok = 0;
+        else top--;
+      }
+      i++;
     }
   }
-  int ok = (top == 0 && !in_str);
+  ok = ok && top == 0;
   free(stack);
   return ok;
 }
