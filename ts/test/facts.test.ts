@@ -11,8 +11,9 @@ import {
   isHttpBasicAuth, resolveAuthIn, resolveAuthName, resolveAuthPrefix, serverVarEnv, serverVariables,
   warnUnsignedDigests,
 } from '../dist/sdkgen.js'
+import { warnServerSets } from '../dist/helpers/facts'
 import { API_MODEL, BASIC_QUERY, BASIC_TEMPLATED, STAGE, makeModel } from './generateharness'
-import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_SCHEME } from './hmacvectors'
+import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_SCHEME } from './hmacvectors'
 import { SURFACES, surfaceOf } from '../dist/helpers/surface'
 
 
@@ -536,6 +537,48 @@ describe('security scheme facts', () => {
     edit(model.main[KIT].info)
     throws(() => applyFacts(model), why)
   }
+
+  function payconex9(extra = REQUIRED) {
+    const model = makeModel(['ts', 'go'], undefined, PAYCONEX_MODEL_9 + extra, ['test', 'log', 'hmac'],
+      undefined, API_AUTH)
+    model.const = { name: model.name, year: 2026 }
+    names(model.const, model.name)
+    return model
+  }
+
+  test('a model in apidef 9\'s shape gives the facts and config of its apidef 8 twin', () => {
+    for (const extra of [REQUIRED, '']) {
+      const eight = payconex(extra)
+      const nine = payconex9(extra)
+      for (const name of ['schemes', 'servers', 'auth', 'optdoc']) {
+        deepStrictEqual(fact(nine.main[KIT], name), fact(eight.main[KIT], name), name)
+      }
+      for (const target of ['ts', 'go']) {
+        deepStrictEqual(configDefinition(nine, target).def, configDefinition(eight, target).def, target)
+      }
+    }
+  })
+
+  test('a server naming a set of declared schemes takes none of its own, and is warned about', () => {
+    const model = payconex9()
+    model.main[KIT].info.servers[0].scheme = 'hmac+basicAuth'
+    applyFacts(model)
+    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme]),
+      [['prod', ''], ['cert', 'basicAuth']])
+    const warns: any[] = []
+    deepStrictEqual(warnServerSets(model, { warn: (e: any) => warns.push(e) }),
+      ['server "prod" names the set "hmac+basicAuth"'])
+    strictEqual(warns.length, 1)
+    strictEqual(warns[0].point, 'server-scheme-set')
+    ok(warns[0].note.includes('one scheme per server'), warns[0].note)
+    deepStrictEqual(warnServerSets(payconex9(), { warn: (e: any) => warns.push(e) }), [])
+    strictEqual(warns.length, 1)
+  })
+
+  test('a server naming a set that holds an undeclared scheme fails', () => {
+    refused((info) => { info.servers[0].scheme = 'hmac+oauth' },
+      /Server "prod" uses the security scheme "hmac\+oauth", which the API does not declare/)
+  })
 
   test('a server naming a scheme the API does not declare fails, naming both', () => {
     refused((info) => { info.servers[0].scheme = 'oauth' },

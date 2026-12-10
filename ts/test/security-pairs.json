@@ -1,0 +1,1251 @@
+{
+  "source": "main.kit.info as @voxgig/apidef 8.40.0 and 9.0.0 build it from each definition; guide cases are built with a guide",
+  "pairs": [
+    {
+      "name": "val: solar-1.0.0-openapi-3.0.0",
+      "v840": {
+        "auth": false
+      },
+      "v9": {
+        "auth": false
+      }
+    },
+    {
+      "name": "val: github-2026.08-graphql",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "apikey",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "apikey": {
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "apikey"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fleet: edgetier",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearer",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearer": {
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "bearer"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fleet: superlog",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearerAuth",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearerAuth": {
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "bearerAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "val: cloudsmith-v1-swagger-2.0",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Basic",
+                "scheme": "basic",
+                "type": "basic"
+              }
+            ]
+          ],
+          "in": "header",
+          "name": "X-Api-Key",
+          "prefix": "",
+          "scheme": "apikey",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "apikey": {
+            "in": "header",
+            "name": "X-Api-Key",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "basic": {
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Basic",
+            "type": "basic"
+          }
+        },
+        "requirement": [
+          [
+            "apikey"
+          ],
+          [
+            "basic"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "val: petstore-1.0.7-swagger-2.0",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Bearer",
+                "scheme": "petstore_auth",
+                "type": "oauth2"
+              }
+            ]
+          ],
+          "in": "header",
+          "name": "api_key",
+          "prefix": "",
+          "scheme": "api_key",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "api_key": {
+            "in": "header",
+            "name": "api_key",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "petstore_auth": {
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "oauth2"
+          }
+        },
+        "requirement": [
+          [
+            "api_key"
+          ],
+          [
+            "petstore_auth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "val: gitlab-v4-swagger-2.0",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "PRIVATE-TOKEN",
+          "prefix": "",
+          "scheme": "access_token_header",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "access_token_header": {
+            "in": "header",
+            "name": "PRIVATE-TOKEN",
+            "prefix": "",
+            "type": "apiKey"
+          }
+        },
+        "requirement": [
+          [
+            "access_token_header"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "val: statuspage-1.0.0-openapi-3.0.0",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "OAuth",
+          "scheme": "api_key",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "api_key": {
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "OAuth",
+            "type": "apiKey"
+          }
+        },
+        "requirement": [
+          [
+            "api_key"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "val: elementdemo-1.0.0-openapi-3.0.0",
+      "v840": {
+        "security": {
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearerAuth",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearerAuth": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "bearerAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "unit: auth-exchange-def",
+      "v840": {
+        "security": {
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearerAuth",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearerAuth": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "bearerAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "unit: leave-out-def",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "X-Service-Key",
+                "prefix": "",
+                "scheme": "service",
+                "type": "apiKey"
+              }
+            ],
+            [
+              {
+                "in": "header",
+                "name": "X-Service-Key",
+                "prefix": "",
+                "scheme": "service",
+                "type": "apiKey"
+              },
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Bearer",
+                "scheme": "token",
+                "type": "http"
+              }
+            ]
+          ],
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "token",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "service": {
+            "in": "header",
+            "name": "X-Service-Key",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "token": {
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "token"
+          ],
+          [
+            "service"
+          ],
+          [
+            "service",
+            "token"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "authshape: mixed.ip-intelligence",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "query",
+                "name": "api_key",
+                "prefix": "",
+                "scheme": "ApiKeyQuery",
+                "type": "apiKey"
+              }
+            ]
+          ],
+          "in": "header",
+          "name": "X-API-Key",
+          "prefix": "",
+          "scheme": "ApiKeyAuth",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "ApiKeyAuth": {
+            "in": "header",
+            "name": "X-API-Key",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "ApiKeyQuery": {
+            "in": "query",
+            "name": "api_key",
+            "prefix": "",
+            "type": "apiKey"
+          }
+        },
+        "requirement": [
+          [
+            "ApiKeyAuth"
+          ],
+          [
+            "ApiKeyQuery"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "authshape: all-required.hq-live-sports",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearerAuth",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearerAuth": {
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "bearerAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: payconex",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Basic",
+                "scheme": "basicAuth",
+                "type": "http"
+              }
+            ]
+          ],
+          "hmac": {
+            "body": {
+              "digest": "sha256",
+              "output": "hex"
+            },
+            "digest": "sha256",
+            "header": "authorization",
+            "key": "utf8",
+            "nonce": {
+              "bytes": 32,
+              "output": "hex"
+            },
+            "output": "hex",
+            "path": "path",
+            "sign": "{method} {path}\n{nonce}\n{timestamp}\n\n{bodyhash}",
+            "time": "unix",
+            "value": "Hmac id=\"{id}\", nonce=\"{nonce}\", timestamp=\"{timestamp}\", response=\"{signature}\""
+          },
+          "scheme": "hmac",
+          "type": "hmac"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "basicAuth": {
+            "http": "basic",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Basic",
+            "type": "http"
+          },
+          "hmac": {
+            "hmac": {
+              "body": {
+                "digest": "sha256",
+                "output": "hex"
+              },
+              "digest": "sha256",
+              "header": "authorization",
+              "key": "utf8",
+              "nonce": {
+                "bytes": 32,
+                "output": "hex"
+              },
+              "output": "hex",
+              "path": "path",
+              "sign": "{method} {path}\n{nonce}\n{timestamp}\n\n{bodyhash}",
+              "time": "unix",
+              "value": "Hmac id=\"{id}\", nonce=\"{nonce}\", timestamp=\"{timestamp}\", response=\"{signature}\""
+            },
+            "type": "hmac"
+          }
+        },
+        "requirement": [
+          [
+            "hmac"
+          ],
+          [
+            "basicAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "val: linear-2026.08-graphql",
+      "v840": {
+        "security": {
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "apikey",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "apikey": {
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "apikey"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "authshape: optional-key.agifyio",
+      "v840": {
+        "security": {
+          "in": "query",
+          "name": "apikey",
+          "prefix": "",
+          "scheme": "ApiKeyAuth",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "ApiKeyAuth": {
+            "in": "query",
+            "name": "apikey",
+            "prefix": "",
+            "type": "apiKey"
+          }
+        },
+        "requirement": [
+          [
+            "ApiKeyAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "authshape: no-scheme.random-fox",
+      "v840": {
+        "auth": false
+      },
+      "v9": {
+        "auth": false
+      }
+    },
+    {
+      "name": "guide: g-cc-plain",
+      "v840": {
+        "security": {
+          "exchange": {
+            "grant": "client_credentials",
+            "method": "POST",
+            "response": "access_token",
+            "scope": "widgets:read",
+            "url": "https://vault.example.com/oauth/token"
+          },
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "oauth",
+          "type": "oauth2"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "oauth": {
+            "exchange": {
+              "grant": "client_credentials",
+              "method": "POST",
+              "response": "access_token",
+              "scope": "widgets:read",
+              "url": "https://vault.example.com/oauth/token"
+            },
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "oauth2"
+          }
+        },
+        "requirement": [
+          [
+            "oauth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-hmac-alt",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "hmac": {
+                  "body": {
+                    "digest": "sha256",
+                    "output": "hex"
+                  },
+                  "digest": "sha256",
+                  "header": "authorization",
+                  "key": "utf8",
+                  "nonce": {
+                    "bytes": 32,
+                    "output": "hex"
+                  },
+                  "output": "hex",
+                  "path": "path",
+                  "sign": "{method} {path}",
+                  "time": "unix",
+                  "value": "Hmac id={id}, sig={signature}"
+                },
+                "scheme": "hmac",
+                "type": "hmac"
+              }
+            ]
+          ],
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearerAuth",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearerAuth": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          },
+          "hmac": {
+            "hmac": {
+              "body": {
+                "digest": "sha256",
+                "output": "hex"
+              },
+              "digest": "sha256",
+              "header": "authorization",
+              "key": "utf8",
+              "nonce": {
+                "bytes": 32,
+                "output": "hex"
+              },
+              "output": "hex",
+              "path": "path",
+              "sign": "{method} {path}",
+              "time": "unix",
+              "value": "Hmac id={id}, sig={signature}"
+            },
+            "type": "hmac"
+          }
+        },
+        "requirement": [
+          [
+            "bearerAuth"
+          ],
+          [
+            "hmac"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-pair-noguide",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "X-Auth-Email",
+                "prefix": "",
+                "scheme": "api_email",
+                "type": "apiKey"
+              },
+              {
+                "in": "header",
+                "name": "X-Auth-Key",
+                "prefix": "",
+                "scheme": "api_key",
+                "type": "apiKey"
+              }
+            ]
+          ],
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearer",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "api_email": {
+            "in": "header",
+            "name": "X-Auth-Email",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "api_key": {
+            "in": "header",
+            "name": "X-Auth-Key",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "bearer": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "bearer"
+          ],
+          [
+            "api_email",
+            "api_key"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-server-scheme",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Basic",
+                "scheme": "basicAuth",
+                "type": "http"
+              }
+            ]
+          ],
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "header",
+          "name": "X-Key",
+          "prefix": "",
+          "scheme": "apiKey",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "apiKey": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "in": "header",
+            "name": "X-Key",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "basicAuth": {
+            "http": "basic",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Basic",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "apiKey"
+          ],
+          [
+            "basicAuth"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-primary-paired",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "X-A",
+                "prefix": "",
+                "scheme": "a",
+                "type": "apiKey"
+              },
+              {
+                "in": "header",
+                "name": "X-B",
+                "prefix": "",
+                "scheme": "b",
+                "type": "apiKey"
+              }
+            ]
+          ],
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "header",
+          "name": "X-B",
+          "prefix": "",
+          "scheme": "b",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "a": {
+            "in": "header",
+            "name": "X-A",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "b": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "in": "header",
+            "name": "X-B",
+            "prefix": "",
+            "type": "apiKey"
+          }
+        },
+        "requirement": [
+          [
+            "a",
+            "b"
+          ]
+        ]
+      },
+      "differs": "the first set holds two schemes: the first by name is derived, where apidef 8 named its primary, b, with the exchange",
+      "expected": {
+        "scheme": "a",
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-A",
+        "prefix": "",
+        "alternatives": [
+          [
+            {
+              "scheme": "a",
+              "type": "apiKey",
+              "in": "header",
+              "name": "X-A",
+              "prefix": ""
+            },
+            {
+              "scheme": "b",
+              "type": "apiKey",
+              "in": "header",
+              "name": "X-B",
+              "prefix": ""
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-primary-unused",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "cookie",
+                "name": "sid",
+                "prefix": "",
+                "scheme": "b",
+                "type": "apiKey"
+              }
+            ],
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Basic",
+                "scheme": "c",
+                "type": "http"
+              }
+            ]
+          ],
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "in": "query",
+          "name": "key",
+          "prefix": "",
+          "scheme": "a",
+          "type": "apiKey"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "b": {
+            "in": "cookie",
+            "name": "sid",
+            "prefix": "",
+            "type": "apiKey"
+          },
+          "c": {
+            "http": "basic",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Basic",
+            "type": "http"
+          }
+        },
+        "requirement": [
+          [
+            "b"
+          ],
+          [
+            "c"
+          ]
+        ]
+      },
+      "differs": "apidef 8 named a primary no operation accepts, a; apidef 9 leaves it out",
+      "expected": {
+        "scheme": "b",
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sid",
+        "prefix": "",
+        "alternatives": [
+          [
+            {
+              "scheme": "c",
+              "type": "http",
+              "in": "header",
+              "name": "Authorization",
+              "prefix": "Basic"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-cc-displaced",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Bearer",
+                "scheme": "oauth",
+                "type": "oauth2"
+              }
+            ]
+          ],
+          "exchange": {
+            "grant": "client_credentials",
+            "method": "POST",
+            "response": "access_token",
+            "scope": "widgets:read",
+            "url": "https://vault.example.com/oauth/token"
+          },
+          "in": "header",
+          "name": "Authorization",
+          "prefix": "Bearer",
+          "scheme": "bearer",
+          "type": "http"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearer": {
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          },
+          "oauth": {
+            "exchange": {
+              "grant": "client_credentials",
+              "method": "POST",
+              "response": "access_token",
+              "scope": "widgets:read",
+              "url": "https://vault.example.com/oauth/token"
+            },
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "oauth2"
+          }
+        },
+        "requirement": [
+          [
+            "bearer"
+          ],
+          [
+            "oauth"
+          ]
+        ]
+      },
+      "differs": "a guide primary displaced oauth: its exchange stays with oauth, among the alternatives",
+      "expected": {
+        "scheme": "bearer",
+        "type": "http",
+        "in": "header",
+        "name": "Authorization",
+        "prefix": "Bearer",
+        "alternatives": [
+          [
+            {
+              "scheme": "oauth",
+              "type": "oauth2",
+              "in": "header",
+              "name": "Authorization",
+              "prefix": "Bearer"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "guide: g-hmac-primary",
+      "v840": {
+        "security": {
+          "alternatives": [
+            [
+              {
+                "in": "header",
+                "name": "Authorization",
+                "prefix": "Bearer",
+                "scheme": "bearerAuth",
+                "type": "http"
+              }
+            ]
+          ],
+          "exchange": {
+            "method": "POST",
+            "path": "auth/token",
+            "request": "refresh_token",
+            "response": "access_token"
+          },
+          "hmac": {
+            "body": {
+              "digest": "sha256",
+              "output": "hex"
+            },
+            "digest": "sha256",
+            "header": "authorization",
+            "key": "utf8",
+            "nonce": {
+              "bytes": 32,
+              "output": "hex"
+            },
+            "output": "hex",
+            "path": "path",
+            "sign": "{method} {path}",
+            "time": "unix",
+            "value": "Hmac id={id}, sig={signature}"
+          },
+          "scheme": "hmac",
+          "type": "hmac"
+        }
+      },
+      "v9": {
+        "scheme": {
+          "bearerAuth": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          },
+          "hmac": {
+            "hmac": {
+              "body": {
+                "digest": "sha256",
+                "output": "hex"
+              },
+              "digest": "sha256",
+              "header": "authorization",
+              "key": "utf8",
+              "nonce": {
+                "bytes": 32,
+                "output": "hex"
+              },
+              "output": "hex",
+              "path": "path",
+              "sign": "{method} {path}",
+              "time": "unix",
+              "value": "Hmac id={id}, sig={signature}"
+            },
+            "type": "hmac"
+          }
+        },
+        "requirement": [
+          [
+            "hmac"
+          ],
+          [
+            "bearerAuth"
+          ]
+        ]
+      },
+      "differs": "a guide primary displaced bearerAuth: its exchange stays with bearerAuth, among the alternatives",
+      "expected": {
+        "scheme": "hmac",
+        "type": "hmac",
+        "hmac": {
+          "body": {
+            "digest": "sha256",
+            "output": "hex"
+          },
+          "digest": "sha256",
+          "header": "authorization",
+          "key": "utf8",
+          "nonce": {
+            "bytes": 32,
+            "output": "hex"
+          },
+          "output": "hex",
+          "path": "path",
+          "sign": "{method} {path}",
+          "time": "unix",
+          "value": "Hmac id={id}, sig={signature}"
+        },
+        "alternatives": [
+          [
+            {
+              "scheme": "bearerAuth",
+              "type": "http",
+              "in": "header",
+              "name": "Authorization",
+              "prefix": "Bearer"
+            }
+          ]
+        ]
+      }
+    }
+  ]
+}
