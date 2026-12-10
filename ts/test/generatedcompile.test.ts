@@ -6840,11 +6840,12 @@ const OPTION_LANE: Record<string, number | string[]> = {
 // D37: every option a caller sets that a project can move, moved, each with
 // its earlier path as `was`, and one retired. The feature map, the utility
 // map, `extend`, `entity` and `test` hold what the SDK builds itself, and
-// stay. A read the accessor missed fails the corpus there.
+// stay. A read the accessor missed fails the corpus there. The credentials
+// move to names no word of clean.keys holds, so only their records mark them.
 const MOVED_OPTIONS = `
 main: kit: option: {
-  apikey: { path: 'credential.key', was: ['apikey'] }
-  password: { path: 'credential.secret', was: ['secret'] }
+  apikey: { path: 'login.value', was: ['apikey'] }
+  password: { path: 'login.pass', was: ['secret'] }
   headers: { path: 'request.headers', was: ['headers'] }
   params: { path: 'request.params', was: ['params'] }
   base: { path: 'endpoint.base', was: ['base'] }

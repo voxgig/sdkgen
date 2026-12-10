@@ -144,11 +144,14 @@ function featureOptions(ctx, name) {
   const own = FEATURE[name]
   if (null != own) {
     const prefix = OPTION.feature.path + '.' + name + '.'
+    // Every moved key goes before any is restored, since options may swap paths.
     for (const key of Object.keys(own)) {
       const path = own[key].path
       if (path.startsWith(prefix) && path !== prefix + key) {
         delete out[path.slice(prefix.length).split('.')[0]]
       }
+    }
+    for (const key of Object.keys(own)) {
       const val = option(ctx, own[key])
       if (undefined !== val) {
         out[key] = val

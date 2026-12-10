@@ -16,6 +16,7 @@ import { sentinel } from '../dist/helpers/canonSpec'
 
 import { KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED } from './generateharness'
 import { PAYCONEX_MODEL } from './hmacvectors'
+import { sandboxLoad } from './featureharness'
 
 
 const BT = String.fromCharCode(96)
@@ -641,4 +642,32 @@ describe('option records: the table a target reads them through', () => {
       "    // Required: templated.\n    server: {\n      tenant: 't',\n    },\n  },\n}")
     strictEqual(jsObject(optionPairs(plain, [])), '{}')
   })
+})
+
+
+describe('option records: a feature reads its options where the model moved them', () => {
+
+  // Options that swap paths: each holds the other's key in the caller's map.
+  const swapped = () => {
+    const out = makeModel(['ts'], undefined, `main: kit: option: {
+  'feature.retry.count': path: 'feature.retry.minDelay'
+  'feature.retry.delay.min': path: 'feature.retry.retries'
+}`, ['test', 'retry'])
+    out.const = { name: out.name, Name: 'Demo' }
+    return out
+  }
+
+  for (const lang of ['ts', 'js']) {
+    test(lang + ': each key is the value at its option\'s path, though the paths swap', () => {
+      const OPTION = Object.fromEntries(optionTable(swapped(), 'ts')
+        .map(({ id, ...entry }: any) => [id, entry]))
+      const { featureOptions, makeOptionTable } = sandboxLoad(
+        Path.join(SCAFFOLD, 'tm', lang, 'src', 'utility', 'OptionUtility.' + lang),
+        { '../types': {}, '../Schema': { OPTION } })
+      const opts = { feature: { retry: { active: true, minDelay: 1, retries: 0 } } }
+      const ctx: any = { optable: makeOptionTable(opts, { featureorder: [], testmode: false,
+        scheme: undefined, allowmethod: new Set(), allowop: new Set() }) }
+      deepStrictEqual(featureOptions(ctx, 'retry'), { active: true, retries: 1, minDelay: 0 })
+    })
+  }
 })

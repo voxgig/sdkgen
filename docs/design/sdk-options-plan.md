@@ -1455,6 +1455,15 @@ output of 65 models, 20 of them the characterisation set, is byte-identical
 to that of the main branch P2 was built on, 4.66.0 and the 31 commits after
 it.
 
+*Amended 2026-12-10 from review.* A credential is registered for cleaning
+by its record's `secret` flag, at its record's path, before validation and
+again over the merged options, so one a project moves to a path no word of
+`clean.keys` names is masked as before; the role records of P6 widen the
+same registration (R31). A feature's options map, rebuilt in the shape its
+own model declares, drops every moved key before it restores any, so two
+options that swap paths each keep their value. The moved-options lane moves
+the credentials to such a path.
+
 ### P3. The accessor, in ts and js
 
 Every option read in the ts and js templates and components goes through
@@ -1472,7 +1481,8 @@ rust, c, cpp, zig, perl, clojure, elixir and ocaml, one pull request per
 target, each with its moved-options lane and `provides: { option: true }`.
 The consumer targets, go-cli, go-mcp and py-data, pass options to the
 target they wrap and are checked with it. The defects of section 12 are
-fixed in the target's own pull request.
+fixed in the target's own pull request, and P2's amendments hold in each
+port.
 
 ### P5. Documents read the model
 

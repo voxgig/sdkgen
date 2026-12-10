@@ -15,6 +15,9 @@ const CLEAN = ['active', 'keys', 'values', 'mask', 'hint', 'min']
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
 const SCHEME_AUTH = ['prefix', 'basic', 'in', 'name']
 
+// A credential is one by its record, wherever the model moves it.
+const SECRETS = Object.values(OPTION).filter((entry) => entry.active && entry.secret)
+
 
 function makeOptions(ctx: Context): Record<string, any> {
   const utility = ctx.utility
@@ -59,6 +62,7 @@ function makeOptions(ctx: Context): Record<string, any> {
     }
     opts = { ...opts, feature: fmap }
   }
+  addSecrets(cleanctx, opts)
 
   // Refused before validation: a moved or retired option, naming where it is set now.
   const refused = refusedOption(opts)
@@ -93,6 +97,7 @@ function makeOptions(ctx: Context): Record<string, any> {
   // the module-level `config` singleton would carry one instance's options
   // into the next, and the caller's own maps would be swapped for merge's.
   opts = merge([{}, struct.clone(cfgopts), opts])
+  addSecrets(cleanctx, opts)
 
   try {
     opts = validate(opts, givenOptspec(struct, optspec, opts))
@@ -260,6 +265,13 @@ function walk(map: any, path: string): any {
     node = node[key]
   }
   return node
+}
+
+
+function addSecrets(cleanctx: Partial<Context>, opts: Record<string, any>): void {
+  for (const entry of SECRETS) {
+    cleanAddSensitive(cleanctx, walk(opts, entry.path), true)
+  }
 }
 
 
