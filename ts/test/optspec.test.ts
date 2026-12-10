@@ -581,7 +581,7 @@ describe('optionSpec: closed for a known feature, open for an extend name', () =
   function makeOptionsOver(spec: any): any {
     const media = sandboxLoad(Path.join(TM, 'MediaUtility.ts'), {})
     const clean = sandboxLoad(Path.join(TM, 'CleanUtility.ts'), {
-      '../types': {}, '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } }, './MediaUtility': media,
+      '../types': {}, '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }), './MediaUtility': media,
     })
     return sandboxLoad(Path.join(TM, 'MakeOptionsUtility.ts'), {
       '../types': {}, '../Schema': schema({ OPTSPEC: spec }), './CleanUtility': clean,

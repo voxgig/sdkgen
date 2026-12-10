@@ -266,7 +266,7 @@ describe('redirects', () => {
     function credentialCtx(lang: string, over?: any) {
       const cleanmod = sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'CleanUtility.' + lang), {
         '../types': {},
-        '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+        '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }),
         './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
       })
       const ctx: any = liveCtx()
@@ -476,7 +476,7 @@ describe('the ts and js transports: a file transfer and other origins', () => {
   function transferCtx(lang: string, binary: any = {}) {
     const cleanmod = sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'CleanUtility.' + lang), {
       '../types': {},
-      '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+      '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }),
       './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
     })
     const ctx: any = liveCtx()

@@ -134,7 +134,7 @@ function shipped(lang: 'ts' | 'js'): any {
   const OPTSPEC = optionSpec(makeModel(['ts'], undefined, '', ['test']))
   const media = sandboxLoad(Path.join(dir, 'MediaUtility' + ext), {})
   const clean = sandboxLoad(Path.join(dir, 'CleanUtility' + ext), {
-    '../types': {}, '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } }, './MediaUtility': media,
+    '../types': {}, '../Schema': schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } }), './MediaUtility': media,
   })
   return sandboxLoad(Path.join(dir, 'MakeOptionsUtility' + ext), {
     '../types': {}, '../Schema': schema({ OPTSPEC }), './CleanUtility': clean,

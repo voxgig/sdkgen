@@ -20,18 +20,18 @@ const MODEL = Path.resolve(__dirname, '..', 'model', 'sdkgen.aontu')
 const MASK = '[redacted]'
 
 
-function loadClean(): any {
+function loadClean(mod: any = schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } })): any {
   return sandboxLoad(Path.join(TM, 'ts', 'src', 'utility', 'CleanUtility.ts'), {
     '../types': {},
-    '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+    '../Schema': mod,
     './MediaUtility': sandboxLoad(Path.join(TM, 'ts', 'src', 'utility', 'MediaUtility.ts'), {}),
   })
 }
 
 
-function loadCleanJs(): any {
+function loadCleanJs(mod: any = schema({ OPTSPEC: { clean: CLEAN_DEFAULTS } })): any {
   return sandboxLoad(Path.join(TM, 'js', 'src', 'utility', 'CleanUtility.js'), {
-    '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } },
+    '../Schema': mod,
     './MediaUtility': sandboxLoad(Path.join(TM, 'js', 'src', 'utility', 'MediaUtility.js'), {}),
   })
 }
@@ -243,6 +243,16 @@ describe('clean: the shipped ts utility', () => {
   test('a context without options still masks by the schema defaults', () => {
     const mod = loadClean()
     deepStrictEqual(mod.clean({}, { apikey: 'k1', name: 'n' }), { apikey: MASK, name: 'n' })
+  })
+
+
+  test('a context without options reads each default where its option record puts it', () => {
+    const { mask, ...rest } = CLEAN_DEFAULTS
+    const moved = schema({ OPTSPEC: { clean: rest, redact: { mask: '#' + mask } } })
+    moved.OPTION = { ...moved.OPTION, 'clean.mask': { ...moved.OPTION['clean.mask'], path: 'redact.mask' } }
+    for (const load of [loadClean, loadCleanJs]) {
+      deepStrictEqual(load(moved).clean({}, { apikey: 'k1', name: 'n' }), { apikey: '#' + MASK, name: 'n' })
+    }
   })
 
 
