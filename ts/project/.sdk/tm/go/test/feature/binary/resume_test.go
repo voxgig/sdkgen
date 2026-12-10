@@ -15,10 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/internal/feature/binary/filecall"
 )
 
 // A Save() that survives a broken body, against a listener that cuts the
@@ -1012,6 +1014,132 @@ func resumeHardeningCases(reads []slot) []kase {
 		}
 		if "a.bin,b.bin" != strings.Join(entries(t, dir), ",") {
 			t.Fatalf("left %v", entries(t, dir))
+		}
+	})
+
+	// A disk that fills, through the calls the sink writes with: the first
+	// write passes, the second writes half of what it is given before it
+	// fails, as the platform's own does, and every one after writes nothing.
+	filling := func() func() {
+		real := filecall.WriteAt
+		calls := 0
+		filecall.WriteAt = func(f *os.File, b []byte, at int64) (int, error) {
+			calls++
+			if 1 == calls {
+				return real(f, b, at)
+			}
+			n := 0
+			if 2 == calls {
+				n, _ = real(f, b[:len(b)/2], at)
+			}
+			return n, &os.PathError{Op: "write", Path: f.Name(), Err: syscall.ENOSPC}
+		}
+		return func() { filecall.WriteAt = real }
+	}
+	stuck := func() (func(), func() int) {
+		real := filecall.Truncate
+		calls := 0
+		filecall.Truncate = func(f *os.File, _ int64) error {
+			calls++
+			return &os.PathError{Op: "truncate", Path: f.Name(), Err: syscall.EIO}
+		}
+		return func() { filecall.Truncate = real }, func() int { return calls }
+	}
+	// The whole file, with a strong validator, a quarter at a time.
+	quarters := func() *letGo {
+		q := rsize / 4
+		return letGoOf(full[:q], full[q:2*q], full[2*q:3*q], full[3*q:])
+	}
+	whole := func(etag string, body *letGo) map[string]any {
+		return answer(200, typed(map[string]string{"etag": etag, "content-length": strconv.Itoa(rsize)}), body)
+	}
+	filled := func(string, map[string]any, int) (map[string]any, error) {
+		return whole(`"k1"`, quarters()), nil
+	}
+
+	add("H44: a write that fails partway through a chunk keeps the partial its token resumes", func(t *testing.T) {
+		dir := tmpdir(t)
+		file := filepath.Join(dir, "w.bin")
+		_, h := handleOf(t, via(t, scripted(filled), nil, nil), read)
+		restore := filling()
+		defer restore()
+		_, err := h.Save(bg(), file, map[string]any{"keepPartial": true}, nil)
+		restore()
+		perr, _ := refused(t, err, "binary_path_refused").(*sdk.ProjectNameError)
+		offset, _ := perr.Resume["offset"].(float64)
+		if !(0 < offset) {
+			t.Fatal("the error carries no token")
+		}
+		stat, serr := os.Stat(filepath.Join(dir, fmt.Sprint(perr.Resume["part"])))
+		if nil != serr {
+			t.Fatal("the token's partial is gone")
+		}
+		if held := stat.Size(); float64(held) != offset {
+			t.Fatalf("the partial holds %d bytes, its token %d", held, int64(offset))
+		}
+		if _, err := resumeWith(t, scripted(reply(rest(int(offset), nil, nil))), nil, file, perr.Resume,
+			nil); nil != err {
+			t.Fatal(err)
+		}
+		mustEqualFile(t, file, full)
+		if 0 != len(partials(t, dir)) {
+			t.Fatalf("left %v", partials(t, dir))
+		}
+	})
+
+	add("H44: a partial that cannot be rolled back is not kept", func(t *testing.T) {
+		dir := tmpdir(t)
+		file := filepath.Join(dir, "w.bin")
+		_, h := handleOf(t, via(t, scripted(filled), nil, nil), read)
+		restoreWrite := filling()
+		defer restoreWrite()
+		restoreCut, cuts := stuck()
+		defer restoreCut()
+		_, err := h.Save(bg(), file, map[string]any{"keepPartial": true}, nil)
+		restoreWrite()
+		restoreCut()
+		perr, _ := refused(t, err, "binary_path_refused").(*sdk.ProjectNameError)
+		if nil != perr.Resume {
+			t.Fatalf("the error carries a token from %v", perr.Resume["offset"])
+		}
+		if nil != tokenOf(t, h) {
+			t.Fatal("the client holds a token for the slot")
+		}
+		if 0 != len(partials(t, dir)) {
+			t.Fatalf("a partial is left beside the destination: %v", partials(t, dir))
+		}
+		absent(t, file)
+		if 0 == cuts() {
+			t.Fatal("the partial was never cut back")
+		}
+	})
+
+	add("H44: a restart whose truncation fails lets its answer go", func(t *testing.T) {
+		dir := tmpdir(t)
+		restarted := quarters()
+		s := scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
+			if 1 == n {
+				return cut(5000, nil), nil
+			}
+			return whole(`"k2"`, restarted), nil
+		})
+		_, h := handleOf(t, via(t, s, nil, nil), read)
+		restore, _ := stuck()
+		defer restore()
+		_, err := h.Save(bg(), filepath.Join(dir, "g.bin"), map[string]any{"keepPartial": true}, nil)
+		restore()
+		refused(t, err, "binary_path_refused")
+		if 2 != s.count() {
+			t.Fatalf("%d request(s)", s.count())
+		}
+		if released := restarted.count(); 1 != released {
+			t.Fatalf("the restart's answer was let go %d time(s)", released)
+		}
+		if 0 != len(partials(t, dir)) {
+			t.Fatalf("a partial is left beside the destination: %v", partials(t, dir))
+		}
+		if nil != tokenOf(t, h) {
+			t.Fatal("the client holds a token for the slot")
 		}
 	})
 
