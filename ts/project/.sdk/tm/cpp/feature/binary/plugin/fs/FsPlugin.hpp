@@ -325,6 +325,16 @@ struct Partial {
   }
 };
 
+inline ssize_t writeAt(int fd, const char* buf, std::size_t len, int64_t at) {
+  if (binaryFileWrite) return static_cast<ssize_t>(binaryFileWrite(fd, buf, len, at));
+  return pwrite(fd, buf, len, static_cast<off_t>(at));
+}
+
+inline int truncateTo(int fd, int64_t len) {
+  if (binaryFileTruncate) return binaryFileTruncate(fd, len);
+  return ftruncate(fd, static_cast<off_t>(len));
+}
+
 inline sha2::Sha freshHash() { return *sha2::sha_new("sha-256"); }
 
 inline std::string digestOf(const sha2::Sha& hash) {
@@ -437,10 +447,17 @@ inline BinarySink sink(const CtxPtr& ctx, const std::string& file, bool overwrit
   s.write = [p, writing](const std::string& chunk) {
     const char* at = chunk.data();
     std::size_t n = chunk.size();
+    int64_t start = p->position;
     while (0 < n) {
-      ssize_t w = pwrite(p->fd, at, n, static_cast<off_t>(p->position));
+      ssize_t w = writeAt(p->fd, at, n, p->position);
       if (w < 0 && EINTR == errno) continue;
-      if (w <= 0) throw writing(w < 0 ? errno : EIO);
+      if (w <= 0) {
+        int e = w < 0 ? errno : EIO;
+        // A chunk is kept whole or not at all; a partial that cannot be cut
+        // back keeps the position of what it holds.
+        if (start < p->position && 0 == truncateTo(p->fd, start)) p->position = start;
+        throw writing(e);
+      }
       at += w;
       n -= static_cast<std::size_t>(w);
       p->position += w;
@@ -448,7 +465,7 @@ inline BinarySink sink(const CtxPtr& ctx, const std::string& file, bool overwrit
     sha2::sha_update(&p->hash, reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size());
   };
   s.truncate = [p, writing]() {
-    if (0 != ftruncate(p->fd, 0)) throw writing(errno);
+    if (0 != truncateTo(p->fd, 0)) throw writing(errno);
     p->position = 0;
     p->hash = freshHash();
   };
