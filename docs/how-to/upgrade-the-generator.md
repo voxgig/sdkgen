@@ -1096,12 +1096,18 @@ feature and codec test steps, as its other test steps already did, and the
 ## Upgrade to 4.66.1
 
 4.66.1 fixes seven defects that generated SDKs showed on real API
-definitions. One fix changes which endpoint a call reaches where an
-operation has several: read
-[Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
-before regenerating an SDK that has such operations. The other fixes change
-the test mock, the generated tests and the generated examples, and no
-request an SDK sends outside test mode.
+definitions, and one in how a client that signs its requests follows a
+redirect. Two of the fixes change what a client sends:
+
+- Which endpoint a call reaches where an operation has several. Read
+  [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
+  before regenerating an SDK that has such operations.
+- Which hops of a redirect chain carry a signature, where the API signs its
+  requests. Read
+  [A redirect chain that leaves its first origin is not signed again](#a-redirect-chain-that-leaves-its-first-origin-is-not-signed-again).
+
+The other fixes change no request an SDK sends outside test mode. They
+change the test mock, the generated tests, and the generated examples.
 
 ### Check which endpoint an operation with several endpoints reaches
 
@@ -1157,6 +1163,31 @@ client whose `params` option sets none of them.
 
 The `point_no_match` error is as it was. For a call that names an
 `$action`, the fields its message lists as missing follow the first rule.
+
+### A redirect chain that leaves its first origin is not signed again
+
+This concerns a client that signs its requests with the `hmac` feature,
+wherever the SDK follows a redirect itself. Such a client signs each hop of
+a redirect again and gives it a new nonce and timestamp.
+
+Before 4.66.1 every target but `go` signed a hop whenever the hop stayed on
+the origin of the request it came from. Take an API that answers with a
+redirect to another origin, where that origin then redirects to another of
+its own paths. The second hop went out with a valid signature of its own
+and the key's id, to an origin that the API chose and the caller did not.
+
+From 4.66.1 every target follows the rule `go` already kept. A hop is
+signed again only while every request of the chain is on the first
+request's origin. Once a hop has left that origin, no later hop is signed,
+not even one on the first origin after the chain has come back to it.
+Before 4.66.1 a chain that came back signed each further hop it made there.
+Nothing else about a hop changes: the headers it drops, the GET-only guard,
+the rule for a file transfer and the hop limit are as they were.
+
+A call whose redirects stay on one origin is signed as before, and a
+project has nothing to change.
+[The `hmac` reference](../reference/features.md#hmac) states the rule under
+Redirects.
 
 ### The test mock answers a file slot whose route has no path parameter
 
@@ -1230,6 +1261,8 @@ preceding shapes changes these files, and no other:
 | --- | --- | --- |
 | Each SDK target | its endpoint step | The two rules of [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches). Where the parameter step is a file of its own and changes too, it gains the lookup the two steps share. |
 | Each SDK target | its test mock | A file slot whose route has no path parameter belongs to the entity's one record. |
+| Each SDK target but `go` | its fetcher | The rule of [A redirect chain that leaves its first origin is not signed again](#a-redirect-chain-that-leaves-its-first-origin-is-not-signed-again). |
+| Each SDK target, in a project with the `hmac` feature | its `hmac` feature test | A case for a chain that leaves its first origin and comes back. |
 | `js`, `lua`, `php`, `swift`, `rust`, `c`, `zig`, `clojure`, `elixir`, `ocaml`, `scala` | its corpus runner | It runs the `makePoint` section. |
 | `go`, `py`, `rb` | its pipeline test | Tests of the two rules. In `rb`, `assert_nil` where the test expects nil. |
 | `rb` | `Gemfile`, `<Name>_sdk.gemspec` | The `minitest` range. |
@@ -1261,6 +1294,13 @@ project's:
 | `swift` | `Sources/<Name>Sdk/utility/Make.swift`, `Sources/<Name>Sdk/utility/Prepare.swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | `Tests/<Name>SdkTests/PrimaryUtilityTest.swift` |
 | `ts` | `src/utility/MakePointUtility.ts` | `src/feature/test/TestFeature.ts` | |
 | `zig` | `core/utility.zig` | `feature/test.zig` | `test/primary_utility_test.zig` |
+
+The fetcher is `src/utility/FetcherUtility.ts` in `ts` and
+`src/utility/FetcherUtility.js` in `js`, `sdk_fetcher.ml` in `ocaml`,
+`lib/<name>/fetcher.ex` in `elixir`, and the file the endpoint step is in
+for `clojure` and `zig`. In each other target it is the file named
+`fetcher` or `Fetcher` in the `utility` folder, and `py` has
+`requests_fetch.py` beside it.
 
 An API with one of the preceding shapes changes these as well:
 
