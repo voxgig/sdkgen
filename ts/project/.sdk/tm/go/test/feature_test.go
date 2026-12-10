@@ -120,11 +120,11 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 		ctx := utility.MakeContext(map[string]any{
 			"client": client, "utility": utility,
 		}, client.GetRootCtx())
-		ctx.Options = map[string]any{
+		ctx.Options = atPath(map[string]any{
 			"feature": map[string]any{
 				"retry": map[string]any{"active": true, "retries": jsonNum["retries"]},
 			},
-		}
+		})
 		ctx.Config = map[string]any{"options": map[string]any{},
 			"feature": map[string]any{"retry": map[string]any{}}}
 
@@ -132,7 +132,7 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := vsGetPath(opts, "feature", "retry", "retries")
+		got := vsGetPath(atHome(opts), "feature", "retry", "retries")
 		if n, ok := got.(int64); !ok || n != 4 {
 			t.Fatalf("MakeOptions did not canonicalise the option: %v (%T), want int64(4)", got, got)
 		}
@@ -2378,11 +2378,11 @@ func TestFeatureTimeoutTransfer(t *testing.T) {
 		server.Close()
 	}()
 
-	client, err := sdk.NewProjectNameSDK(map[string]any{"base": server.URL, "auth": nil, "feature": map[string]any{
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": nil, "feature": map[string]any{
 		"timeout": map[string]any{"active": true, "ms": 50},
 		// An idle limit well above the trickle's pace, so a loaded machine
 		// cannot read a slow tick as a stall.
-		"binary": map[string]any{"idle": 400}}})
+		"binary": map[string]any{"idle": 400}}}))
 	if err != nil {
 		t.Fatal(err)
 	}

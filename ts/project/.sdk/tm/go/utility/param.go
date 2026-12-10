@@ -80,7 +80,7 @@ func ParamValue(ctx *core.Context, point map[string]any, key string) any {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 func paramDefault(ctx *core.Context, name string, orig string) any {
-	params := vs.GetProp(ctx.Options, "params")
+	params := core.Option(ctx, core.OPTION["params"])
 
 	val := vs.GetProp(params, name)
 

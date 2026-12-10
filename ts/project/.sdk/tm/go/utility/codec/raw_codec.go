@@ -15,7 +15,7 @@ import (
 const defaultMaxBuffer = 16777216
 
 func maxBuffer(ctx *core.Context) int64 {
-	return core.NumericOption(vs.GetProp(ctx.Options, "maxBuffer"),
+	return core.NumericOption(core.Option(ctx, core.OPTION["limit.buffer"]),
 		core.NumericOption(core.OPTSPEC["maxBuffer"], defaultMaxBuffer, 0), 0)
 }
 
@@ -30,7 +30,8 @@ func tooLarge(ctx *core.Context, code string, max int64, declared int64) error {
 	if 0 <= declared {
 		what = "of " + strconv.FormatInt(declared, 10) + " bytes exceeds"
 	}
-	return ctx.MakeError(code, fmt.Sprintf("response: body %s maxBuffer (%d bytes)", what, max))
+	return ctx.MakeError(code, fmt.Sprintf("response: body %s %s (%d bytes)", what,
+		core.OptionPath("limit.buffer"), max))
 }
 
 // The whole body, refused past the bound: by its declared length before a

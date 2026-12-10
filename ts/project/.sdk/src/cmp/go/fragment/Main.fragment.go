@@ -55,7 +55,9 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 	}
 	sdk.options = opts
 
-	if vs.GetPath(sdk.options, []any{"feature", "test", "active"}) == true {
+	rootctx := sdk.rootctx
+
+	if true == FeatureOption(rootctx, "test", "active") {
 		sdk.Mode = "test"
 	}
 
@@ -66,23 +68,18 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 	// feature installs the base mock transport and the features whose model
 	// declares `transport: 'wrap'` wrap whatever is current, so `test`
 	// must be added before them to sit at the base of the chain.
-	featureOpts := ToMapAny(vs.GetProp(sdk.options, "feature"))
 	active := func(fname string) bool {
-		ab, _ := ToMapAny(featureOpts[fname])["active"].(bool)
-		return ab
+		return true == FeatureOption(rootctx, fname, "active")
 	}
 	// An extend feature is active by its option, else by its own flag.
 	extActive := func(feat Feature) bool {
-		if ab, ok := ToMapAny(featureOpts[feat.GetName()])["active"].(bool); ok {
+		if ab, ok := FeatureOption(rootctx, feat.GetName(), "active").(bool); ok {
 			return ab
 		}
 		return feat.GetActive()
 	}
 
-	var extList []any
-	if el, ok := vs.GetProp(sdk.options, "extend").([]any); ok {
-		extList = el
-	}
+	extList, _ := Option(rootctx, OPTION["extend"]).([]any)
 	carried := func(fname string) Feature {
 		for _, f := range extList {
 			if feat, ok := f.(Feature); ok && feat.GetName() == fname {
@@ -93,27 +90,23 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 	}
 
 	placed := map[Feature]bool{}
-	if featureOpts != nil {
-		if fo, ok := vs.GetPath(sdk.options, []any{"__derived__", "featureorder"}).([]any); ok {
-			for _, n := range fo {
-				fname, _ := n.(string)
-				if !active(fname) {
-					continue
-				}
-				gen := makeFeature(fname)
-				// An active name with no generated class is legal when an
-				// extend-supplied instance carries that name (station's adopt
-				// path): the instance takes the slot the order gives its name.
-				if gen == nil || gen.GetName() != fname {
-					if feat := carried(fname); feat != nil {
-						placed[feat] = true
-						sdk.utility.FeatureAdd(sdk.rootctx, feat)
-						continue
-					}
-				}
-				sdk.utility.FeatureAdd(sdk.rootctx, gen)
+	featureorder, _ := Option(rootctx, DERIVED.FeatureOrder).([]string)
+	for _, fname := range featureorder {
+		if !active(fname) {
+			continue
+		}
+		gen := makeFeature(fname)
+		// An active name with no generated class is legal when an
+		// extend-supplied instance carries that name (station's adopt
+		// path): the instance takes the slot the order gives its name.
+		if gen == nil || gen.GetName() != fname {
+			if feat := carried(fname); feat != nil {
+				placed[feat] = true
+				sdk.utility.FeatureAdd(sdk.rootctx, feat)
+				continue
 			}
 		}
+		sdk.utility.FeatureAdd(sdk.rootctx, gen)
 	}
 
 	for _, f := range extList {
@@ -205,8 +198,6 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		"ctrl":   ctrl,
 	}, sdk.rootctx)
 
-	options := sdk.options
-
 	path, _ := vs.GetProp(fetchargs, "path").(string)
 	method, _ := vs.GetProp(fetchargs, "method").(string)
 	if method == "" {
@@ -214,11 +205,10 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 	}
 	method = strings.ToUpper(method)
 
-	allowMethodVal := vs.GetPath(options, []any{"allow", "method"})
-	if !Allowed(allowMethodVal, method) {
-		allowMethod, _ := allowMethodVal.(string)
-		return nil, ctx.MakeError("spec_method_allow",
-			"Method \""+method+"\" not allowed by SDK option allow.method value: \""+allowMethod+"\"")
+	if !Allows(Option(ctx, DERIVED.AllowMethod), method) {
+		allowMethod, _ := Option(ctx, OPTION["allow.method"]).(string)
+		return nil, ctx.MakeError("spec_method_allow", "Method \""+method+
+			"\" not allowed by SDK option "+OptionPath("allow.method")+" value: \""+allowMethod+"\"")
 	}
 
 	params := utility.DirectParams(ctx, path, ToMapAny(vs.GetProp(fetchargs, "params")))
@@ -229,9 +219,9 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 
 	headers := utility.PrepareHeaders(ctx)
 
-	base, _ := vs.GetProp(options, "base").(string)
-	prefix, _ := vs.GetProp(options, "prefix").(string)
-	suffix, _ := vs.GetProp(options, "suffix").(string)
+	base, _ := Option(ctx, OPTION["base"]).(string)
+	prefix, _ := Option(ctx, OPTION["path.prefix"]).(string)
+	suffix, _ := Option(ctx, OPTION["path.suffix"]).(string)
 
 	ctx.Spec = NewSpec(map[string]any{
 		"base":    base,
@@ -290,15 +280,15 @@ func (sdk *ProjectNameSDK) Direct(fetchargs map[string]any) (map[string]any, err
 
 // Is this raw-access op permitted by the SDK's allow.op option?
 func (sdk *ProjectNameSDK) opAllowed(op string) bool {
-	return Allowed(vs.GetPath(sdk.options, []any{"allow", "op"}), op)
+	return Allows(Option(sdk.rootctx, DERIVED.AllowOp), op)
 }
 
 func (sdk *ProjectNameSDK) opDenied(op string) map[string]any {
-	allowOp, _ := vs.GetPath(sdk.options, []any{"allow", "op"}).(string)
+	allowOp, _ := Option(sdk.rootctx, OPTION["allow.op"]).(string)
 	return map[string]any{
 		"ok": false,
 		"err": fmt.Errorf("ProjectNameSDK: %s: operation not allowed by"+
-			" SDK option allow.op value: \"%s\"", op, allowOp),
+			" SDK option %s value: \"%s\"", op, OptionPath("allow.op"), allowOp),
 	}
 }
 
@@ -470,7 +460,10 @@ func TestSDK(testopts map[string]any, sdkopts map[string]any) *ProjectNameSDK {
 	testopts = vs.Clone(testopts).(map[string]any)
 	testopts["active"] = true
 
-	vs.SetPath(sdkopts, []any{"feature", "test"}, testopts)
+	vs.SetPath(sdkopts, OptionPath("feature")+".test", map[string]any{})
+	for key, val := range testopts {
+		vs.SetPath(sdkopts, FeaturePath("test", key), val)
+	}
 
 	sdk, err := NewProjectNameSDK(sdkopts)
 	if err != nil {

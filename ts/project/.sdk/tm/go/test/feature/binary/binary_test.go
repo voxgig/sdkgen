@@ -27,7 +27,10 @@ import (
 
 	sdk "GOMODULE"
 	"GOMODULE/core"
+	"GOMODULE/test/testsupport"
 )
+
+var atPath = testsupport.AtPath
 
 // Every binary slot this SDK has, moved through the binary feature against a
 // local listener that honours ranges and validators, serves digests and a
@@ -118,7 +121,7 @@ func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[strin
 	for k, v := range sdkopts {
 		options[k] = v
 	}
-	client, err := sdk.NewProjectNameSDK(options)
+	client, err := sdk.NewProjectNameSDK(atPath(options))
 	if nil != err {
 		t.Fatal(err)
 	}
@@ -126,8 +129,8 @@ func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[strin
 }
 
 func plugins() map[string]bool {
-	client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil,
-		"feature": map[string]any{"binary": map[string]any{"active": true}}})
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil,
+		"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 	if nil != err {
 		panic(err)
 	}
@@ -230,7 +233,7 @@ func action(point map[string]any) string {
 // An unnamed upload beside no unnamed load is no slot: it is a session's
 // append, or a plain operation's body.
 func slots() (reads []slot, writes []slot, multiparts []slot) {
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil})
+	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil}))
 	if nil != err {
 		panic(err)
 	}
@@ -1421,7 +1424,7 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 	return sdk.TestSDK(map[string]any{
 		"entity": map[string]any{s.entity: map[string]any{"p1": params(s.point)}},
 		"binary": map[string]any{s.entity: map[string]any{"p1": map[string]any{key: seed}}},
-	}, map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}})
+	}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 }
 
 // The same handle in test mode, against the test feature's byte store: no

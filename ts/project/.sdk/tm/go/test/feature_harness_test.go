@@ -119,7 +119,7 @@ func fhMake(server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
 
 // fhMakeWith is fhMake over a client built with the given SDK options.
 func fhMakeWith(sdkopts map[string]any, server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
-	client := sdk.TestSDK(nil, sdkopts)
+	client := sdk.TestSDK(nil, atPath(sdkopts))
 	client.Features = []sdk.Feature{}
 
 	utility := client.GetUtility()

@@ -23,12 +23,11 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 	}
 
 	point := ctx.Point
-	options := ctx.Options
 	utility := ctx.Utility
 
-	base, _ := vs.GetProp(options, "base").(string)
-	prefix, _ := vs.GetProp(options, "prefix").(string)
-	suffix, _ := vs.GetProp(options, "suffix").(string)
+	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
+	prefix, _ := core.Option(ctx, core.OPTION["path.prefix"]).(string)
+	suffix, _ := core.Option(ctx, core.OPTION["path.suffix"]).(string)
 
 	var parts []any
 	if p := vs.GetProp(point, "parts"); p != nil {
@@ -47,12 +46,11 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 
 	ctx.Spec.Method = utility.PrepareMethod(ctx)
 
-	allowMethodVal := vs.GetPath(options, []any{"allow", "method"})
-	allowMethod, _ := allowMethodVal.(string)
-	if !core.Allowed(allowMethodVal, ctx.Spec.Method) {
+	if !core.Allows(core.Option(ctx, core.DERIVED.AllowMethod), ctx.Spec.Method) {
+		allowMethod, _ := core.Option(ctx, core.OPTION["allow.method"]).(string)
 		return nil, ctx.MakeError("spec_method_allow",
 			"Method \""+ctx.Spec.Method+
-				"\" not allowed by SDK option allow.method value: \""+allowMethod+"\"")
+				"\" not allowed by SDK option "+core.OptionPath("allow.method")+" value: \""+allowMethod+"\"")
 	}
 
 	ctx.Spec.Params = utility.PrepareParams(ctx)

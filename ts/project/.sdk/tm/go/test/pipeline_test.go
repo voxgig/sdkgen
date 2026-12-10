@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 )
 
 // plClient builds a client + isolated utility + context factory for
 // pipeline utility tests.
 func plClient(t *testing.T, sdkopts map[string]any) (*sdk.ProjectNameSDK, *sdk.Utility) {
 	t.Helper()
-	client := sdk.TestSDK(nil, sdkopts)
+	client := sdk.TestSDK(nil, atPath(sdkopts))
 	return client, client.GetUtility()
 }
 
@@ -388,11 +389,13 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 		ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
 			"input": "match", "points": []any{plain, audio}})
 		options := map[string]any{}
-		for k, v := range ctx.Options {
+		for k, v := range atHome(ctx.Options) {
 			options[k] = v
 		}
 		options["allow"] = map[string]any{"op": allow}
-		ctx.Options = options
+		// A context built by hand reads its own options, not its client's table.
+		ctx.Options = atPath(options)
+		ctx.Optable = nil
 		ctx.Reqmatch = reqmatch
 		ctx.Match = map[string]any{}
 		got, err := utility.MakePoint(ctx)
@@ -436,7 +439,8 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
 		"input": "match", "points": []any{plain, audio}})
-	ctx.Options = map[string]any{"allow": map[string]any{"op": "list"}}
+	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": "list"}})
+	ctx.Optable = nil
 	ctx.Reqmatch = AUDIO()
 	if _, err := utility.MakePoint(ctx); err == nil ||
 		!regexp.MustCompile(`Operation "load:audio" not allowed`).MatchString(err.Error()) {
@@ -585,25 +589,15 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"client":  client,
 			"utility": utility,
 		}, client.GetRootCtx())
-		ctx.Options = map[string]any{"feature": feature}
+		ctx.Options = atPath(map[string]any{"feature": feature})
 		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
 			"cache": map[string]any{}, "metrics": map[string]any{},
 			"retry": map[string]any{}, "test": map[string]any{}}}
-		opts, err := utility.MakeOptions(ctx)
-		if err != nil {
+		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
-		derived, _ := opts["__derived__"].(map[string]any)
-		fo, _ := derived["featureorder"].([]any)
-		out := ""
-		for i, n := range fo {
-			if i > 0 {
-				out += ","
-			}
-			s, _ := n.(string)
-			out += s
-		}
-		return out
+		fo, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
+		return strings.Join(fo, ",")
 	}
 
 	t.Run("map-form-is-test-first", func(t *testing.T) {
@@ -828,7 +822,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	t.Run("missing-apikey-drops-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
 		client, _ := plClient(t, sdkopts)
-		options := client.OptionsMap()
+		options := atHome(client.OptionsMap())
 		if apikey, _ := options["apikey"].(string); apikey != "" {
 			t.Skip("SDK options carry a configured apikey; case not reproducible here")
 		}
@@ -840,7 +834,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	t.Run("public-api-no-auth-block-drops-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"apikey": "K"}
 		client, _ := plClient(t, sdkopts)
-		if client.OptionsMap()["auth"] != nil {
+		if atHome(client.OptionsMap())["auth"] != nil {
 			// Option validation supplies an auth shape for this SDK, so a
 			// truly auth-less client cannot be constructed here (the ts test
 			// fakes the client object; Go's prepareAuth reads the concrete
