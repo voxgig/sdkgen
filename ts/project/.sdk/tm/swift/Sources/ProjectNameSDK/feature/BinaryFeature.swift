@@ -96,6 +96,11 @@ public struct BinaryPlugin {
     let abort: () -> Void
   }
 
+  // The calls the fs plugin's sink writes and cuts its partial through: the
+  // platform's own, replaced only by this SDK's own tests.
+  static var fileWrite: (Int32, UnsafeRawPointer?, Int, off_t) -> Int = { pwrite($0, $1, $2, $3) }
+  static var fileTruncate: (Int32, off_t) -> Int32 = { ftruncate($0, $1) }
+
   // What an upload session sends and reads, by lowercase header name. A
   // dialect with no completeOf completes by the offset alone.
   struct Dialect {

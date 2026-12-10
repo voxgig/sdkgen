@@ -918,7 +918,27 @@
                      token (handle-token hh)
                      part (str d "/" (get token "part"))]
                  {:err e :dir d :file f :token token :part part :bytes #(read-bytes part)}))
-        range-of (fn [call] (vs/getprop (vs/getprop (:def call) "headers") "range"))]
+        range-of (fn [call] (vs/getprop (vs/getprop (:def call) "headers") "range"))
+        fs-call (fn [nm] (requiring-resolve (symbol "sdk.feature.binary.plugin.fs.fs" nm)))
+        ;; A disk that fills, through the calls the sink writes with: the first
+        ;; write passes, the second writes half of what it is given, as the
+        ;; platform's own may, and every one after fails for want of space.
+        filling (fn []
+                  (let [real @(fs-call "write-at") calls (atom 0)]
+                    (fn [ch ^java.nio.ByteBuffer buf at]
+                      (case (long (swap! calls inc))
+                        1 (real ch buf at)
+                        2 (let [half (.duplicate buf)]
+                            (.limit half (int (+ (.position half) (quot (.remaining half) 2))))
+                            (let [n (real ch half at)]
+                              (.position buf (int (+ (.position buf) n)))
+                              n))
+                        (throw (java.io.IOException. "No space left on device"))))))
+        stuck (fn [cuts] (fn [_ _] (swap! cuts inc) (throw (java.io.IOException. "Input/output error"))))
+        faulted (fn [faults f] (with-redefs-fn (into {} (map (fn [[nm v]] [(fs-call nm) v]) faults)) f))
+        ;; The whole file, with a strong validator, a quarter at a time.
+        quarters (fn [] (mapv #(slice RFULL (* % (quot RSIZE 4)) (quot RSIZE 4)) (range 4)))
+        whole (fn [etag body] (answer 200 (headers {"content-type" (:media r) "etag" etag "content-length" (str RSIZE)} {}) body))]
     (vec
      (concat
       (when (and r (has "fs") (has "resume"))
@@ -1071,7 +1091,121 @@
               (handle-save hh (str d "/a.bin") {:resume (:resume e)})
               (t/is-true (same? (read-bytes (str d "/a.bin")) RFULL) "the file")
               (t/is-nil (handle-token hh) "token")
-              (t/is-eq (ls d) ["a.bin" "b.bin"] "files")))]])
+              (t/is-eq (ls d) ["a.bin" "b.bin"] "files")))]
+         ["H44: a write that fails partway through a chunk keeps the partial its token resumes"
+          (fn []
+            (let [d (htmp) f (str d "/w.bin")
+                  [fetch _] (scripted (fn [_ _ _] (whole "\"k1\"" (quarters))))
+                  hh (h (via fetch))
+                  e (faulted {"write-at" (filling)} #(refused (fn [] (handle-save hh f {:keepPartial true}))))
+                  offset (get (:resume e) "offset")]
+              (t/is-eq (:code e) "binary_path_refused" "code")
+              (when-not (and (number? offset) (pos? offset)) (t/fail! "the error carries no token"))
+              (let [^java.io.File part (io/file d (str (get (:resume e) "part")))]
+                (when-not (.exists part) (t/fail! "the token's partial is gone"))
+                (when-not (= (.length part) (long offset))
+                  (t/fail! (str "the partial holds " (.length part) " bytes, its token " offset))))
+              (let [[g _] (scripted (fn [_ _ _] (rest* offset)))]
+                (handle-save (h (via g)) f {:resume (:resume e)}))
+              (t/is-true (same? (read-bytes f) RFULL) "the file")
+              (t/is-eq (partials d) [] "left")))]
+         ["H44: a partial that cannot be rolled back is not kept"
+          (fn []
+            (let [d (htmp) f (str d "/w.bin")
+                  [fetch _] (scripted (fn [_ _ _] (whole "\"k1\"" (quarters))))
+                  hh (h (via fetch))
+                  cuts (atom 0)
+                  e (faulted {"write-at" (filling) "truncate-to" (stuck cuts)}
+                             #(refused (fn [] (handle-save hh f {:keepPartial true}))))]
+              (t/is-eq (:code e) "binary_path_refused" "code")
+              (when (some? (:resume e)) (t/fail! (str "the error carries a token from " (get (:resume e) "offset"))))
+              (when (some? (handle-token hh)) (t/fail! "the client holds a token for the slot"))
+              (when (seq (partials d)) (t/fail! (str "a partial is left beside the destination: " (partials d))))
+              (t/is-false (exists? f) "the destination was written")
+              (when (zero? @cuts) (t/fail! "the partial was never cut back"))))]
+         ["H44: a restart whose truncation fails lets its answer go"
+          (fn []
+            (let [d (htmp)
+                  released (atom 0)
+                  ^java.util.Map restarted (whole "\"k2\"" (quarters))
+                  _ (.put restarted "cancel" (fn [] (swap! released inc)))
+                  [fetch calls] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000) restarted)))
+                  hh (h (via fetch))
+                  e (faulted {"truncate-to" (stuck (atom 0))}
+                             #(refused (fn [] (handle-save hh (str d "/g.bin") {:keepPartial true}))))]
+              (t/is-eq (:code e) "binary_path_refused" "code")
+              (when-not (= 2 (count @calls)) (t/fail! (str (count @calls) " request(s)")))
+              (when-not (= 1 @released) (t/fail! (str "the restart's answer was let go " @released " time(s)")))
+              (when (seq (partials d)) (t/fail! (str "a partial is left beside the destination: " (partials d))))
+              (when (some? (handle-token hh)) (t/fail! "the client holds a token for the slot"))))]
+         ["every answer the loop leaves is let go once, a broken one before the rest is asked for"
+          (fn []
+            (let [head 5000
+                  problems (atom [])
+                  expect (fn [good what] (when-not good (swap! problems conj what)))
+                  ;; Each answer counts the times it is let go; the script reads the
+                  ;; count of the answer before when the rest is asked for.
+                  held (fn [^java.util.Map res n] (.put res "cancel" (fn [] (swap! n inc))) res)
+                  saw (fn [seen n] (swap! seen conj @n))
+                  broken (fn [from to] (lazy-seq (cons (slice RFULL from (- to from)) (lazy-seq (throw (java.io.IOException. "cut"))))))
+                  continuing (fn [from body]
+                               (answer 206 (headers {"content-type" (:media r) "etag" "\"k1\"" "content-length" (str (- RSIZE from))
+                                                     "content-range" (str "bytes " from "-" (dec RSIZE) "/" RSIZE)} {})
+                                       body))
+                  opening (fn [body] (answer 200 (headers {"content-type" (:media r) "etag" "\"k1\"" "content-length" (str RSIZE)} {}) body))
+                  ;; A body of pieces, read a piece at a time; a function is waited on for its own.
+                  paced (fn [pieces]
+                          (let [left (atom pieces) pending (atom nil)]
+                            (proxy [java.io.InputStream] []
+                              (read
+                                ([] (throw (UnsupportedOperationException.)))
+                                ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+                                ([b off len]
+                                 (when (and (nil? @pending) (seq @left))
+                                   (let [p (first @left)]
+                                     (swap! left rest)
+                                     (reset! pending (if (fn? p) (p) p))))
+                                 (if-let [^bytes p @pending]
+                                   (let [n (min (int len) (alength p))]
+                                     (System/arraycopy p 0 b off n)
+                                     (reset! pending (when (< n (alength p)) (slice p n (- (alength p) n))))
+                                     n)
+                                   -1))))))
+                  file #(str (htmp) "/r.bin")]
+              (let [a (atom 0) b (atom 0) c (atom 0) seen (atom [])
+                    [f _] (scripted (fn [_ _ n] (case n
+                                                  1 (held (opening (broken 0 head)) a)
+                                                  2 (do (saw seen a) (held (continuing head (broken head (* 2 head))) b))
+                                                  (do (saw seen b) (held (rest* (* 2 head)) c)))))
+                    out (file)]
+                (handle-save (h (via f)) out)
+                (expect (same? (read-bytes out) RFULL) "cut: the file is not whole")
+                (expect (= [1 1] @seen) (str "cut: released before each ask " @seen))
+                (expect (= [1 1 1] [@a @b @c]) (str "cut: released " @a ", " @b ", " @c)))
+              (let [d (atom 0) e (atom 0)
+                    [f _] (scripted (fn [_ _ n] (if (= 1 n) (held (opening (broken 0 head)) d) (held (rest* (inc head)) e))))
+                    err (refused #(handle-save (h (via f)) (file)))]
+                (expect (= "binary_truncated" (:code err)) (str "refused: " (:code err)))
+                (expect (= [1 1] [@d @e]) (str "refused: released " @d ", " @e)))
+              (let [g (atom 0) flag (atom false)
+                    [f _] (scripted (fn [_ _ _] (held (opening [(slice RFULL 0 head) (slice RFULL head (- RSIZE head))]) g)))
+                    err (refused #(handle-save (h (via f)) (file) nil {"signal" (fn [] @flag) "progress" (fn [_] (reset! flag true))}))]
+                (expect (= "request_aborted" (:code err)) (str "aborted: " (:code err)))
+                (expect (= 1 @g) (str "aborted: released " @g)))
+              (let [g (atom 0) h2 (atom 0) seen (atom [])
+                    stalled (paced [(slice RFULL 0 head) (fn [] (Thread/sleep 800) (slice RFULL head (- RSIZE head)))])
+                    [f _] (scripted (fn [_ _ n] (if (= 1 n) (held (opening stalled) g) (do (saw seen g) (held (rest* head) h2)))))
+                    out (file)]
+                (handle-save (h (via f [["idle" 200]])) out)
+                (expect (same? (read-bytes out) RFULL) "stall: the file is not whole")
+                (expect (and (= [1] @seen) (= [1 1] [@g @h2])) (str "stall: at ask " @seen ", released " @g ", " @h2)))
+              (let [s1 (atom 0) s2 (atom 0) seen (atom [])
+                    [f _] (scripted (fn [_ _ n] (if (= 1 n) (held (opening [(slice RFULL 0 head)]) s1) (do (saw seen s1) (held (rest* head) s2)))))
+                    out (file)]
+                (handle-save (h (via f)) out)
+                (expect (same? (read-bytes out) RFULL) "short: the file is not whole")
+                (expect (and (= [1] @seen) (= [1 1] [@s1 @s2])) (str "short: at ask " @seen ", released " @s1 ", " @s2)))
+              (t/is-true (empty? @problems) (str/join "; " @problems))))]])
       (when (and r (has "fs") (has "resume") (has "digest"))
         [["H41: a digest on a resumed download is verified, or it does not count"
           (fn []

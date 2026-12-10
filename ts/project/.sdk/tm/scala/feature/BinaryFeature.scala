@@ -880,7 +880,8 @@ object BinaryFeature {
 
   // A body that is not read is let go.
   def cancel(response: Response): Unit = if (response != null) {
-    for (body <- Seq(response.stream, response.body)) body match {
+    val bodies = if (response.body eq response.stream) Seq(response.stream) else Seq(response.stream, response.body)
+    for (body <- bodies) body match {
       case in: InputStream => try in.close() catch { case _: Exception => }
       case _ =>
     }

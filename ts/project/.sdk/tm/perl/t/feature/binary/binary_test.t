@@ -24,6 +24,23 @@ use IO::Compress::Gzip ();
 use HTTP::Tiny ();
 use Time::HiRes ();
 
+# The binary plugins' file calls, faulted where a case arms them and the
+# platform's own until then. A call is bound as its plugin is compiled, so
+# they are in place before the SDK is loaded.
+our %FAULT;
+BEGIN {
+  my %real = (
+    syswrite => sub { CORE::syswrite($_[0], $_[1], $_[2] // length($_[1]), $_[3] // 0) },
+    sysread => sub { CORE::sysread($_[0], $_[1], $_[2], $_[3] // 0) },
+    truncate => sub { CORE::truncate($_[0], $_[1]) },
+  );
+  no strict 'refs';
+  for my $call (keys %real) {
+    my $real = $real{$call};
+    *{"ProjectNameFeaturePlugins::$call"} = sub { ($FAULT{$call} // $real)->(@_) };
+  }
+}
+
 use ProjectNameSDK;
 
 my $JTRUE = Voxgig::Struct::JTRUE();
@@ -1386,9 +1403,12 @@ sub hardening_cases {
       ok(!defined $record, 'the transfer record is freed with its call');
       my $info = $h->info;
       Scalar::Util::weaken($info);
+      my $entity = $ent;
+      Scalar::Util::weaken($entity);
       undef $h;
       undef $ent;
       ok(!defined $info, 'info is freed with the entity');
+      ok(!defined $entity, 'the feature keeps no entity alive');
     });
 
     if (has('stream')) {
@@ -1933,6 +1953,204 @@ sub hardening_cases {
       ok(slurp("$dir/a.bin") eq $FULL, 'resumed whole');
       ok(!defined $h->token, 'the token is gone');
       is_deeply(listing($dir), ['a.bin', 'b.bin'], 'nothing else');
+    });
+
+    my $faulted = sub {
+      my ($hooks, $run) = @_;
+      local @FAULT{ keys %$hooks } = values %$hooks;
+      return $run->();
+    };
+    # A disk that fills: the first write passes, the second writes half of
+    # what it is asked to, and every one after fails.
+    my $filling = sub {
+      my $calls = 0;
+      return sub {
+        my ($fh, $data, $len, $at) = @_;
+        $calls++;
+        if (2 < $calls) {
+          $! = POSIX::ENOSPC();
+          return undef;
+        }
+        return CORE::syswrite($fh, $data, 2 == $calls ? int($len / 2) : $len, $at);
+      };
+    };
+    # A truncation that fails, counting each one tried.
+    my $stuck = sub {
+      my ($tried) = @_;
+      return sub {
+        $$tried++;
+        $! = POSIX::EIO();
+        return undef;
+      };
+    };
+    # The whole file, with a strong validator, a quarter at a time.
+    my $quarters = sub {
+      my ($etag, $seen) = @_;
+      my @pieces = map { substr($FULL, $_ * $RSIZE / 4, $RSIZE / 4) } 0 .. 3;
+      return reply(200, $typed->(etag => $etag // '"k1"', 'content-length' => $RSIZE),
+        sub { shift @pieces }, $seen);
+    };
+
+    $add->('H44: a write that fails partway through a chunk keeps the partial its token resumes', sub {
+      my $dir = tmpdir();
+      my $file = "$dir/w.bin";
+      my (undef, $fetch) = scripted(sub { $quarters->() });
+      my (undef, $h) = handle(via($fetch), $read);
+      my $err = $faulted->({ syswrite => $filling->() },
+        sub { refused(sub { $h->save($file, { keepPartial => $JTRUE }) }) });
+      is(code_of($err), 'binary_path_refused', 'refused');
+      my $token = $err->{resume};
+      ok(ref $token && 0 < $token->{offset}, 'the error carries a token') or return;
+      my $part = "$dir/$token->{part}";
+      ok(-e $part, "the token's partial is there") or return;
+      my $held = -s $part;
+      is($held, $token->{offset}, "the partial holds $held bytes, its token $token->{offset}");
+      my (undef, $resumed) = scripted(sub { $rest->($token->{offset}) });
+      (handle(via($resumed), $read))[1]->save($file, { resume => $token });
+      ok(slurp($file) eq $FULL, 'resumed whole');
+      is_deeply(partials($dir), [], 'no partial left');
+    });
+
+    $add->('H44: a partial that cannot be rolled back is not kept', sub {
+      my $dir = tmpdir();
+      my $file = "$dir/w.bin";
+      my (undef, $fetch) = scripted(sub { $quarters->() });
+      my (undef, $h) = handle(via($fetch), $read);
+      my $tried = 0;
+      my $err = $faulted->({ syswrite => $filling->(), truncate => $stuck->(\$tried) },
+        sub { refused(sub { $h->save($file, { keepPartial => $JTRUE }) }) });
+      is(code_of($err), 'binary_path_refused', 'refused');
+      is(ref $err->{resume} ? $err->{resume}{offset} : undef, undef, 'the error carries no token');
+      ok(!defined $h->token, 'the client holds no token for the slot');
+      is_deeply(partials($dir), [], 'no partial is left beside the destination');
+      ok(!-e $file, 'no destination');
+      ok(0 < $tried, 'the partial was cut back');
+    });
+
+    $add->('H44: a restart whose truncation fails lets its answer go', sub {
+      my $dir = tmpdir();
+      my $seen = { cancelled => 0 };
+      my ($calls, $fetch) = scripted(sub { 1 == $_[2] ? $cut->(5000) : $quarters->('"k2"', $seen) });
+      my (undef, $h) = handle(via($fetch), $read);
+      my $tried = 0;
+      my $err = $faulted->({ truncate => $stuck->(\$tried) },
+        sub { refused(sub { $h->save("$dir/g.bin", { keepPartial => $JTRUE }) }) });
+      is(code_of($err), 'binary_path_refused', 'refused');
+      is(scalar @$calls, 2, 'two requests');
+      is($seen->{cancelled}, 1, "the restart's answer was let go $seen->{cancelled} time(s)");
+      is_deeply(partials($dir), [], 'no partial is left beside the destination');
+      ok(!defined $h->token, 'the client holds no token for the slot');
+    });
+
+    if (has('digest')) {
+      $add->('H44: a resume whose partial cannot be re-read lets its answer go', sub {
+        my $k = $kept->();
+        my $seen = { cancelled => 0 };
+        my $armed = 0;
+        my (undef, $fetch) = scripted(sub {
+          $armed = 1;
+          return { %{ $rest->(5000, { 'repr-digest' => sha('sha-256', $FULL) }) },
+            cancel => sub { $seen->{cancelled}++ } };
+        });
+        my $unreadable = sub {
+          return CORE::sysread($_[0], $_[1], $_[2], $_[3] // 0) unless $armed;
+          $! = POSIX::EIO();
+          return undef;
+        };
+        $faulted->({ sysread => $unreadable }, sub {
+          refused(sub { (handle(via($fetch), $read))[1]->save($k->{file}, { resume => $k->{token} }) }) });
+        is($seen->{cancelled}, 1, "the continuation was let go $seen->{cancelled} time(s)");
+      });
+    }
+
+    # Every answer the loop leaves behind is let go once: a cut one before
+    # the rest is asked for, a refused continuation as it fails, an aborted
+    # one where the signal stopped it.
+    $add->('every answer the loop leaves is let go once, a broken one before the rest is asked for', sub {
+      my $head = 5000;
+      my $dir = tmpdir();
+      my @problems;
+      my $expect = sub { push @problems, $_[1] unless $_[0] };
+      # A body that gives its pieces in turn, a code ref called for its piece,
+      # and its cancels counted.
+      my $let = sub {
+        my @pieces = @_;
+        return ({ cancelled => 0 }, sub {
+          return undef unless @pieces;
+          my $piece = shift @pieces;
+          return ref $piece eq 'CODE' ? $piece->() : $piece;
+        });
+      };
+      my $whole = sub {
+        my ($seen, $body) = @_;
+        return reply(200, $typed->(etag => '"k1"', 'content-length' => $RSIZE), $body, $seen);
+      };
+      my $from = sub {
+        my ($first, $seen, $body) = @_;
+        return { %{ $rest->($first, {}, $body) }, cancel => sub { $seen->{cancelled}++ } };
+      };
+      my $reset = sub { die "connection reset\n" };
+      my $asked = sub { '[' . join(', ', @_) . ']' };
+
+      my ($one, $onebody) = $let->(substr($FULL, 0, $head), $reset);
+      my ($two, $twobody) = $let->(substr($FULL, $head, $head), $reset);
+      my ($three, $threebody) = $let->(substr($FULL, 2 * $head));
+      my @seen;
+      my (undef, $twice) = scripted(sub {
+        my $n = $_[2];
+        return $whole->($one, $onebody) if 1 == $n;
+        push @seen, (2 == $n ? $one : $two)->{cancelled};
+        return 2 == $n ? $from->($head, $two, $twobody) : $from->(2 * $head, $three, $threebody);
+      });
+      (handle(via($twice), $read))[1]->save("$dir/cut.bin");
+      ok(slurp("$dir/cut.bin") eq $FULL, 'the cut file is whole');
+      $expect->("@seen" eq '1 1', 'cut: released before each ask ' . $asked->(@seen));
+      $expect->(1 == $one->{cancelled} && 1 == $two->{cancelled} && 1 == $three->{cancelled},
+        "cut: released $one->{cancelled}, $two->{cancelled}, $three->{cancelled}");
+
+      my ($four, $fourbody) = $let->(substr($FULL, 0, $head), $reset);
+      my ($five, $fivebody) = $let->(substr($FULL, $head + 1));
+      my (undef, $refusing) = scripted(sub {
+        1 == $_[2] ? $whole->($four, $fourbody) : $from->($head + 1, $five, $fivebody) });
+      is(code_of(refused(sub { (handle(via($refusing), $read))[1]->save("$dir/refused.bin") })),
+        'binary_truncated', 'the rest refused');
+      $expect->(1 == $four->{cancelled} && 1 == $five->{cancelled},
+        "refused: released $four->{cancelled}, $five->{cancelled}");
+
+      my ($six, $sixbody) = $let->(substr($FULL, 0, $head), substr($FULL, $head));
+      my $stopped = 0;
+      my (undef, $aborting) = scripted(sub { $whole->($six, $sixbody) });
+      is(code_of(refused(sub { (handle(via($aborting), $read))[1]->save("$dir/aborted.bin", undef,
+        { signal => sub { $stopped }, progress => sub { $stopped = 1 } }) })), 'request_aborted', 'aborted');
+      $expect->(1 == $six->{cancelled}, "aborted: released $six->{cancelled}");
+
+      my ($seven, $sevenbody) = $let->(substr($FULL, 0, $head),
+        sub { Time::HiRes::sleep(0.8); substr($FULL, $head) });
+      my ($eight, $eightbody) = $let->(substr($FULL, $head));
+      my @stall_seen;
+      my (undef, $stalling) = scripted(sub {
+        return $whole->($seven, $sevenbody) if 1 == $_[2];
+        push @stall_seen, $seven->{cancelled};
+        return $from->($head, $eight, $eightbody);
+      });
+      (handle(via($stalling, { idle => 200 }), $read))[1]->save("$dir/stall.bin");
+      ok(slurp("$dir/stall.bin") eq $FULL, 'the stalled file is whole');
+      $expect->("@stall_seen" eq '1' && 1 == $seven->{cancelled} && 1 == $eight->{cancelled},
+        'stall: at ask ' . $asked->(@stall_seen) . ", released $seven->{cancelled}, $eight->{cancelled}");
+
+      my ($nine, $ninebody) = $let->(substr($FULL, 0, $head));
+      my ($ten, $tenbody) = $let->(substr($FULL, $head));
+      my @short_seen;
+      my (undef, $ending) = scripted(sub {
+        return $whole->($nine, $ninebody) if 1 == $_[2];
+        push @short_seen, $nine->{cancelled};
+        return $from->($head, $ten, $tenbody);
+      });
+      (handle(via($ending), $read))[1]->save("$dir/short.bin");
+      ok(slurp("$dir/short.bin") eq $FULL, 'the short file is whole');
+      $expect->("@short_seen" eq '1' && 1 == $nine->{cancelled} && 1 == $ten->{cancelled},
+        'short: at ask ' . $asked->(@short_seen) . ", released $nine->{cancelled}, $ten->{cancelled}");
+      is_deeply(\@problems, [], join('; ', @problems) || 'each answer let go once');
     });
   }
 

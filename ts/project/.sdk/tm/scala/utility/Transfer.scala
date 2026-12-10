@@ -493,6 +493,7 @@ object Transfer {
   // A response body read under the idle limit: a read that waits past it
   // fails, closes the body, and no further read is attempted.
   private final class Idling(in: InputStream, clock: Clock, idle: Long) extends InputStream {
+    private val released = new java.util.concurrent.atomic.AtomicBoolean()
     override def read(): Int = {
       val one = new Array[Byte](1)
       if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
@@ -509,7 +510,7 @@ object Transfer {
           case _: TimeoutException =>
             val err = clock.expire()
             task.cancel(true)
-            try in.close() catch { case _: Exception => }
+            release()
             throw err
           case e: ExecutionException => e.getCause match {
             case r: RuntimeException => throw r
@@ -523,7 +524,9 @@ object Transfer {
       }
       n
     }
-    override def close(): Unit = in.close()
+    // The body is let go once, by the idle lapse or by this reader's close.
+    private def release(): Unit = if (released.compareAndSet(false, true)) try in.close() catch { case _: Exception => }
+    override def close(): Unit = release()
   }
 
   // Runs one exchange of a file transfer under its connect and idle limits.

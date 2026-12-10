@@ -19,7 +19,7 @@ src/cmp/c/Main_c.ts 103ac39ef3a9
 src/cmp/c/Package_c.ts e1fcd4b774ba
 src/cmp/c/PrepareAuth_c.ts 327fea17f9a3
 src/cmp/c/ReadmeEntity_c.ts b449dcfa0720
-src/cmp/c/ReadmeExamplesTest_c.ts 3dc42af9ca21
+src/cmp/c/ReadmeExamplesTest_c.ts 797a6aeaab5c
 src/cmp/c/ReadmeExplanation_c.ts 0f057bfd314d
 src/cmp/c/ReadmeHowto_c.ts 2d9934ca2dc6
 src/cmp/c/ReadmeInstall_c.ts 6a883fc7dd3d
@@ -134,7 +134,7 @@ tm/c/utility/struct/voxgig_struct.h ce7f96428bb3
 tm/c/utility/tls/none.c 154c716055d5
 tm/c/utility/tls/openssl.c b9ad3e5216e3
 tm/c/utility/tls/tls.h eebb712d8200
-tm/c/utility/transfer.c 2e02e553529d
+tm/c/utility/transfer.c 2d9821aeca4f
 tm/c/utility/transform_request.c af41a3210221
 tm/c/utility/transform_response.c 51ac106169eb
 
@@ -186,8 +186,8 @@ tm/clojure/feature/binary/sdk/feature/binary.clj 17e44e344f88
 tm/clojure/feature/binary/sdk/feature/binary/BinaryFeature.clj 2b20939eb856
 tm/clojure/feature/binary/sdk/feature/binary/BinarySession.clj b3063ff01d3d
 tm/clojure/feature/binary/sdk/feature/binary/plugin/digest/digest.clj b7bab3dda954
-tm/clojure/feature/binary/sdk/feature/binary/plugin/fs/fs.clj e4a687e295f1
-tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 9abc1f239f05
+tm/clojure/feature/binary/sdk/feature/binary/plugin/fs/fs.clj 0e235c4b61b8
+tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 3db00dfb31b8
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
@@ -266,7 +266,7 @@ tm/clojure/test/sdk/test/codec_test.clj a148f3da284c
 tm/clojure/test/sdk/test/concurrency.clj 77f7b0103d04
 tm/clojure/test/sdk/test/construction.clj 2332a93f0140
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
-tm/clojure/test/sdk/test/feature/binary/binary_test.clj ba4756a06b7c
+tm/clojure/test/sdk/test/feature/binary/binary_test.clj 691fd5855952
 tm/clojure/test/sdk/test/feature/hmac.clj 8f40ef7a503b
 tm/clojure/test/sdk/test/feature/secrets.clj 1601a7ef858f
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
@@ -299,7 +299,7 @@ src/cmp/cpp/Main_cpp.ts 961d39702327
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
 src/cmp/cpp/PrepareAuth_cpp.ts 6ad15ef75fc4
 src/cmp/cpp/ReadmeEntity_cpp.ts 1339ed367ea4
-src/cmp/cpp/ReadmeExamplesTest_cpp.ts 6a1e68aaa0e0
+src/cmp/cpp/ReadmeExamplesTest_cpp.ts 7ca0988fd746
 src/cmp/cpp/ReadmeExplanation_cpp.ts e3180957f5fd
 src/cmp/cpp/ReadmeHowto_cpp.ts f506f9277df9
 src/cmp/cpp/ReadmeInstall_cpp.ts b38e0b6a85c3
@@ -424,7 +424,7 @@ tm/cpp/utility/result_body.hpp 31c744900b3f
 tm/cpp/utility/result_headers.cpp 274897a69d17
 tm/cpp/utility/result_headers.hpp f6d0b4ce1d78
 tm/cpp/utility/sha2.hpp 7f429c22b365
-tm/cpp/utility/transfer.cpp 4b26218d1554
+tm/cpp/utility/transfer.cpp 9c1ac0434b05
 tm/cpp/utility/transfer.hpp 262d89f06c21
 tm/cpp/utility/transform_request.cpp c8f830fdcd45
 tm/cpp/utility/transform_request.hpp e6db97a09ee3
@@ -551,7 +551,7 @@ tm/csharp/utility/Register.cs 54cab115ac53
 tm/csharp/utility/ResultBasic.cs 493b975a757c
 tm/csharp/utility/ResultBody.cs 5c3c12c797bb
 tm/csharp/utility/ResultHeaders.cs e593a27709b5
-tm/csharp/utility/Transfer.cs 9be4f0947ff7
+tm/csharp/utility/Transfer.cs bed8fbd133e7
 tm/csharp/utility/TransformRequest.cs fab38896dd2b
 tm/csharp/utility/TransformResponse.cs 01583a33873e
 tm/csharp/utility/codec/FormCodec.cs 3ea2b42bf6c8
@@ -956,7 +956,7 @@ tm/java/utility/Register.java 8a3023fc6ce2
 tm/java/utility/ResultBasic.java 3e6faf185ac3
 tm/java/utility/ResultBody.java 1873e6dbbaa1
 tm/java/utility/ResultHeaders.java 9fab31e3503b
-tm/java/utility/Transfer.java 60416663e130
+tm/java/utility/Transfer.java 1d4c600baa1e
 tm/java/utility/TransformRequest.java 29d291437a7d
 tm/java/utility/TransformResponse.java 57d3cd8e82e1
 tm/java/utility/codec/FormCodec.java 36c51f6b780c
@@ -1225,7 +1225,7 @@ tm/kotlin/utility/Register.kt 3aa3c21e87b2
 tm/kotlin/utility/ResultBasic.kt 0011b319837d
 tm/kotlin/utility/ResultBody.kt a84c0b891d47
 tm/kotlin/utility/ResultHeaders.kt 5cc805973db8
-tm/kotlin/utility/Transfer.kt 6d9baf454c65
+tm/kotlin/utility/Transfer.kt 1d4bf67326ad
 tm/kotlin/utility/TransformRequest.kt 37d5efba5aac
 tm/kotlin/utility/TransformResponse.kt e2c3c5aff76d
 tm/kotlin/utility/codec/FormCodec.kt f7b0715d65ca
@@ -1373,7 +1373,7 @@ src/cmp/ocaml/Main_ocaml.ts a23ec22b44fc
 src/cmp/ocaml/Package_ocaml.ts e81aafa466ed
 src/cmp/ocaml/PrepareAuth_ocaml.ts 5e05ee313b2b
 src/cmp/ocaml/ReadmeEntity_ocaml.ts 546b6edb6bd4
-src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts dcdd847125a0
+src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts 3a936a93b90a
 src/cmp/ocaml/ReadmeExplanation_ocaml.ts 576a600366a7
 src/cmp/ocaml/ReadmeHowto_ocaml.ts 9b9ea8c61858
 src/cmp/ocaml/ReadmeInstall_ocaml.ts 201a7204312f
@@ -1399,7 +1399,7 @@ tm/ocaml/codec/form_codec.ml 2bee82b460e6
 tm/ocaml/codec/handle_codec.ml 66fcd79eb3ec
 tm/ocaml/codec/multipart_codec.ml bc633d8ece8b
 tm/ocaml/codec/raw_codec.ml 1dbbfb59348d
-tm/ocaml/sdk_binary.ml 187862689845
+tm/ocaml/sdk_binary.ml 245cf7f1875c
 tm/ocaml/sdk_clean.ml 524e3e610501
 tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
@@ -1434,7 +1434,7 @@ tm/ocaml/sdk_result_body.ml e5593b327d2b
 tm/ocaml/sdk_result_headers.ml aff245416793
 tm/ocaml/sdk_runtime.ml b3b25fed0425
 tm/ocaml/sdk_sha2.ml 3a850eb84a98
-tm/ocaml/sdk_transfer.ml 84e6baca53cb
+tm/ocaml/sdk_transfer.ml c9ea5f6df522
 tm/ocaml/sdk_transform_request.ml 950ea76cb431
 tm/ocaml/sdk_transform_response.ml 9dce7539054a
 tm/ocaml/sdk_types.ml 237f0212b91e
@@ -1491,10 +1491,10 @@ src/cmp/perl/ReadmeTopTest_perl.ts 621449ecb182
 src/cmp/perl/Schema_perl.ts 0591817e7773
 src/cmp/perl/TestClean_perl.ts f88a8c94f2ba
 src/cmp/perl/TestDirect_perl.ts 99be73c2bed1
-src/cmp/perl/TestEntity_perl.ts 90aacbee4be1
+src/cmp/perl/TestEntity_perl.ts e5a4a2191841
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/fileexample_perl.ts 52660aa9125d
-src/cmp/perl/fragment/Entity.fragment.pm a9e5a995cc7e
+src/cmp/perl/fragment/Entity.fragment.pm d3c058f04b2a
 src/cmp/perl/fragment/EntityCreateOp.fragment.pm 3248163ac139
 src/cmp/perl/fragment/EntityListOp.fragment.pm 4cf972ce75f3
 src/cmp/perl/fragment/EntityLoadOp.fragment.pm 5c45ec66af06
@@ -1574,7 +1574,7 @@ tm/perl/utility/register.pm d195619d2038
 tm/perl/utility/result_basic.pm b79efdf4b0e0
 tm/perl/utility/result_body.pm a1a3e04d343b
 tm/perl/utility/result_headers.pm fad419a340ae
-tm/perl/utility/transfer.pm 25f3bb138652
+tm/perl/utility/transfer.pm 52cedc685f96
 tm/perl/utility/transform_request.pm b39aae6eaabf
 tm/perl/utility/transform_response.pm 36ed197668d8
 
@@ -1793,7 +1793,7 @@ tm/py/pkg/utility/requests_fetch.py 5caf4b371998
 tm/py/pkg/utility/result_basic.py 42c7e9e19699
 tm/py/pkg/utility/result_body.py 2edc90fb1681
 tm/py/pkg/utility/result_headers.py 8b871706d4d7
-tm/py/pkg/utility/transfer.py 7fa361caa9ef
+tm/py/pkg/utility/transfer.py aa245727f260
 tm/py/pkg/utility/transform_request.py a1ff116f0a2f
 tm/py/pkg/utility/transform_response.py 600747737e74
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8
@@ -1980,7 +1980,7 @@ src/cmp/rust/Main_rust.ts 5048f30cb006
 src/cmp/rust/Package_rust.ts 06e8d00089d7
 src/cmp/rust/PrepareAuth_rust.ts 50c33d733bd5
 src/cmp/rust/ReadmeEntity_rust.ts e0efa68a364e
-src/cmp/rust/ReadmeExamplesTest_rust.ts 30491c3da12d
+src/cmp/rust/ReadmeExamplesTest_rust.ts e9a1374fd7cf
 src/cmp/rust/ReadmeExplanation_rust.ts ae117bc8a6b6
 src/cmp/rust/ReadmeHowto_rust.ts 28705cf5c1fb
 src/cmp/rust/ReadmeInstall_rust.ts 562fe858e901
@@ -1996,7 +1996,7 @@ src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 12b7a22582ba
 src/cmp/rust/TestCodec_rust.ts 3f53e449f9a8
 src/cmp/rust/TestDirect_rust.ts 2f4ff7e6b454
-src/cmp/rust/TestEntity_rust.ts 0d44c4b96850
+src/cmp/rust/TestEntity_rust.ts d6a3f3aadd6e
 src/cmp/rust/Test_rust.ts e939b448d72a
 src/cmp/rust/fileexample_rust.ts bca2629613be
 src/cmp/rust/fragment/Entity.fragment.rs d6440ebba9bd
@@ -2011,7 +2011,7 @@ src/cmp/rust/fragment/SdkError.fragment.rs 98e98a48188d
 src/cmp/rust/tsconfig.json 720a3f229019
 src/cmp/rust/utility_rust.ts c0b0a160d3fc
 tm/rust/Makefile e400efa0cd49
-tm/rust/core/context.rs 0f3235b0354b
+tm/rust/core/context.rs 150388a47c70
 tm/rust/core/control.rs 1090388ab3b2
 tm/rust/core/helpers.rs 8c09ee438168
 tm/rust/core/mod.rs 88b87556e1a9
@@ -2024,7 +2024,7 @@ tm/rust/core/types.rs 91e83464b89c
 tm/rust/core/utility_type.rs 27628dbdc01b
 tm/rust/feature/base.rs 8f5e41de2dc6
 tm/rust/feature/support.rs 713da9ca37bc
-tm/rust/feature/test.rs 5bdfd517ff0d
+tm/rust/feature/test.rs 9c72cc8e3745
 tm/rust/feature/test/store.rs 2eb2f4d95ac0
 tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
@@ -2037,7 +2037,7 @@ tm/rust/tests/filecontent_test.rs d752c753e45d
 tm/rust/tests/netsim_test.rs 576b22c19f45
 tm/rust/tests/omni_resolver/mod.rs c189080628fa
 tm/rust/tests/omni_smoke_test.rs f412dbc766e8
-tm/rust/tests/pipeline_test.rs 6abead12b46c
+tm/rust/tests/pipeline_test.rs 191b8ff1b426
 tm/rust/tests/primary_utility_test.rs 750fffb1623b
 tm/rust/tests/sdk-test-control.json 8e1530378d2f
 tm/rust/tests/server_variable_test.rs efddd5e94ca7
@@ -2067,12 +2067,12 @@ tm/rust/utility/make_options.rs 2f0d654e3dbe
 tm/rust/utility/make_point.rs 44f472e668a5
 tm/rust/utility/make_request.rs 0419f2145e0a
 tm/rust/utility/make_response.rs 87ae886eda3b
-tm/rust/utility/make_result.rs b11516a5edb6
+tm/rust/utility/make_result.rs 003c1e3d34fe
 tm/rust/utility/make_spec.rs a12c4e622815
 tm/rust/utility/make_url.rs 82da51f0b1b5
 tm/rust/utility/media.rs 9630fd6c16b9
 tm/rust/utility/mod.rs 1321b6a31cea
-tm/rust/utility/op_key.rs 0710f09d4b50
+tm/rust/utility/op_key.rs 044aed1a7805
 tm/rust/utility/param.rs bbbc93380f43
 tm/rust/utility/prepare_body.rs c8b6e8f82937
 tm/rust/utility/prepare_headers.rs f2db4725e000
@@ -2158,7 +2158,7 @@ tm/scala/core/Types.scala 65ff5298f074
 tm/scala/core/Utility.scala d2a90a6c3b80
 tm/scala/feature/AuditFeature.scala a7d20e678c23
 tm/scala/feature/BaseFeature.scala 0c6439fca620
-tm/scala/feature/BinaryFeature.scala 250f137c78fd
+tm/scala/feature/BinaryFeature.scala a914efb9d2e6
 tm/scala/feature/CacheFeature.scala 67691b3beb04
 tm/scala/feature/ClienttrackFeature.scala a25ea3610993
 tm/scala/feature/CostFeature.scala 07edb21c43ac
@@ -2182,8 +2182,8 @@ tm/scala/feature/TimeoutFeature.scala ba42dc182256
 tm/scala/feature/ValidateFeature.scala 1b77f7c537de
 tm/scala/feature/binary/BinarySession.scala 0f8c719c9303
 tm/scala/feature/binary/plugin/digest/DigestPlugin.scala a146903cd58f
-tm/scala/feature/binary/plugin/fs/FsPlugin.scala 1215f7b6080b
-tm/scala/feature/binary/plugin/resume/ResumePlugin.scala 032aa6a210ec
+tm/scala/feature/binary/plugin/fs/FsPlugin.scala 0f9e12f35375
+tm/scala/feature/binary/plugin/resume/ResumePlugin.scala a0a068b5dbdc
 tm/scala/feature/binary/plugin/session_rufh/RufhPlugin.scala fb045157d32a
 tm/scala/feature/binary/plugin/session_tus/TusPlugin.scala 031b053409df
 tm/scala/feature/binary/plugin/stream/StreamPlugin.scala 5fddefeaf804
@@ -2232,7 +2232,7 @@ tm/scala/sdktest/SdkTestMain.scala a5a2f8d9d200
 tm/scala/sdktest/SdkTestSupport.scala f13fcbe68b03
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
-tm/scala/sdktest/feature/binary/BinaryTest.scala bafbda89c084
+tm/scala/sdktest/feature/binary/BinaryTest.scala 547080079abe
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala e1744f892a99
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala e954f57a6935
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
@@ -2276,7 +2276,7 @@ tm/scala/utility/Prepare.scala 81c1d9c6aba5
 tm/scala/utility/Register.scala cffd56fe8bb2
 tm/scala/utility/Results.scala 2768ee19f5e0
 tm/scala/utility/StructUtility.scala 2dc27377f838
-tm/scala/utility/Transfer.scala f2a22bb49167
+tm/scala/utility/Transfer.scala ceaad4cb916b
 tm/scala/utility/Transform.scala df850fa40dc1
 tm/scala/utility/codec/FormCodec.scala 97fb0d1c1fa1
 tm/scala/utility/codec/HandleCodec.scala 603aea4da45d
@@ -2319,7 +2319,7 @@ src/cmp/swift/Schema_swift.ts de5a4a02dc8d
 src/cmp/swift/SdkError_swift.ts eb21c3a56459
 src/cmp/swift/TestClean_swift.ts f0dc8d9ea8b0
 src/cmp/swift/TestDirect_swift.ts 7c109e9c9f5d
-src/cmp/swift/TestEntity_swift.ts 19ff74409880
+src/cmp/swift/TestEntity_swift.ts 06005b0230f5
 src/cmp/swift/Test_swift.ts 4d8e9b8155ce
 src/cmp/swift/fileexample_swift.ts d476f50b496e
 src/cmp/swift/fragment/Entity.fragment.swift 61e310574072
@@ -2350,7 +2350,7 @@ tm/swift/Sources/ProjectNameSDK/Struct/Validate.swift fe367eb00660
 tm/swift/Sources/ProjectNameSDK/Struct/Value.swift 861769b2def7
 tm/swift/Sources/ProjectNameSDK/Struct/Walk.swift 7fd5bc11eaab
 tm/swift/Sources/ProjectNameSDK/core/BinarySource.swift 7e27df043b6f
-tm/swift/Sources/ProjectNameSDK/core/Context.swift b69dce841346
+tm/swift/Sources/ProjectNameSDK/core/Context.swift 823078df6a17
 tm/swift/Sources/ProjectNameSDK/core/Control.swift 9a3eaf405785
 tm/swift/Sources/ProjectNameSDK/core/Operation.swift a4a46f1b329e
 tm/swift/Sources/ProjectNameSDK/core/Point.swift 5a69d17fbc3d
@@ -2389,7 +2389,7 @@ tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift b003ca8c07eb
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift cbff4371e7c8
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 8b302da8ad35
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 8c71b23490e1
-tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift c06c546962ef
+tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 32c35e1144ac
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 09e91c428707
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift 1c26a6ed4037
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift 02d74c31935d
@@ -2604,10 +2604,10 @@ tm/zig/core/types.zig 1fcfc70b4645
 tm/zig/core/utility.zig c33392732004
 tm/zig/feature/audit.zig c038bb89f5ce
 tm/zig/feature/base.zig ca0fa806bb43
-tm/zig/feature/binary.zig fa6741bd61a6
+tm/zig/feature/binary.zig 3b5f283a44db
 tm/zig/feature/binary/plugin/digest/digest.zig 1b86335f1580
-tm/zig/feature/binary/plugin/fs/fs.zig 5a8ba4299831
-tm/zig/feature/binary/plugin/resume/resume.zig a0a177957173
+tm/zig/feature/binary/plugin/fs/fs.zig aebd3af353a2
+tm/zig/feature/binary/plugin/resume/resume.zig 2f627c1d98fc
 tm/zig/feature/binary/plugin/session-rufh/rufh.zig 8e46086ed7e3
 tm/zig/feature/binary/plugin/session-tus/tus.zig 27896c476dc4
 tm/zig/feature/binary/plugin/stream/stream.zig 299763b8f9fb
@@ -2692,7 +2692,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig d6e7c118f8c3
-tm/zig/test/feature/binary/test_binary.zig ba70c4a8714f
+tm/zig/test/feature/binary/test_binary.zig 11681eddbaa2
 tm/zig/test/feature/hmac/hmac_test.zig 87011664aff1
 tm/zig/test/feature/secrets/secrets_test.zig c7fbfa3b9c48
 tm/zig/test/feature_test.zig 8270c09948fa

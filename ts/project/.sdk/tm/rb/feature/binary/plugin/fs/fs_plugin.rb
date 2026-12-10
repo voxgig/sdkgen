@@ -342,11 +342,22 @@ module ProjectNameBinaryFs
       "part" => File.basename(part),
       "size" => -> { position },
       "write" => lambda do |chunk|
+        start = position
         at = 0
         while at < chunk.bytesize
           begin
             wrote = handle.pwrite(at.zero? ? chunk : chunk.byteslice(at..), position)
           rescue SystemCallError, IOError => e
+            # A chunk is kept whole or not at all; a partial that cannot be cut
+            # back keeps the position of what it holds.
+            if start < position
+              begin
+                handle.truncate(start)
+                position = start
+              rescue SystemCallError, IOError
+                nil
+              end
+            end
             raise writing.call(e)
           end
           at += wrote

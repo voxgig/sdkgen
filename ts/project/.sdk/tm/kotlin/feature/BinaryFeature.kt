@@ -830,7 +830,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
     private fun cancelBody(response: Response?) {
       closeQuietly(response?.stream)
-      closeQuietly(response?.body)
+      if (response?.body !== response?.stream) closeQuietly(response?.body)
     }
 
     // Every chunk of a response body: from its reader where it has one.

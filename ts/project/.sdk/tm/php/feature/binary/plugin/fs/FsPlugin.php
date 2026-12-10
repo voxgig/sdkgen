@@ -141,6 +141,11 @@ class ProjectNameBinaryFsPlugin
         'Disk quota exceeded' => 'EDQUOT', 'Input/output error' => 'EIO',
     ];
 
+    // The platform's write and truncate a sink calls, replaced only by this
+    // SDK's own tests.
+    private static \Closure|string $fwrite = 'fwrite';
+    private static \Closure|string $ftruncate = 'ftruncate';
+
     private static function exists(ProjectNameContext $ctx): ProjectNameError
     {
         return $ctx->make_error('binary_exists', 'The destination exists; pass overwrite: true to replace it.');
@@ -413,19 +418,29 @@ class ProjectNameBinaryFsPlugin
                 if (0 !== fseek($handle, $position)) {
                     throw $writing();
                 }
+                $start = $position;
                 for ($at = 0; $at < strlen($chunk);) {
                     error_clear_last();
-                    $wrote = @fwrite($handle, substr($chunk, $at));
+                    $wrote = @(self::$fwrite)($handle, substr($chunk, $at));
                     if (false === $wrote || 0 === $wrote) {
-                        throw $writing();
+                        $err = $writing();
+                        // A chunk is kept whole or not at all; a partial that cannot be cut
+                        // back keeps the position of what it holds.
+                        if ($start < $position && @(self::$ftruncate)($handle, $start)) {
+                            $position = $start;
+                        }
+                        throw $err;
                     }
                     $at += $wrote;
                     $position += $wrote;
                 }
                 hash_update($hash, $chunk);
             },
-            'truncate' => function () use ($handle, &$position, &$hash): void {
-                ftruncate($handle, 0);
+            'truncate' => function () use ($ctx, $handle, &$position, &$hash): void {
+                error_clear_last();
+                if (!@(self::$ftruncate)($handle, 0)) {
+                    throw self::failed($ctx, 'binary_path_refused', 'The partial file cannot be truncated');
+                }
                 $position = 0;
                 $hash = hash_init('sha256');
             },

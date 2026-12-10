@@ -708,7 +708,7 @@ pub(super) fn done(ctx: &Rc<Context>) {
     if "create" != ctx.op.borrow().name {
         return;
     }
-    let Some(cell) = ctx.entity.borrow().as_ref().and_then(|e| e.binary_session()) else {
+    let Some(cell) = ctx.entity().and_then(|e| e.binary_session()) else {
         return;
     };
     let Some(result) = ctx.result.borrow().clone() else {

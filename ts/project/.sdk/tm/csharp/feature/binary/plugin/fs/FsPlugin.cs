@@ -115,6 +115,13 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
 
     private const int Chunk = 65536;
 
+    // The platform's write and truncate a sink calls, replaced only by this
+    // SDK's own tests.
+    private static Action<FileStream, byte[], long> _pwrite =
+        (file, chunk, at) => RandomAccess.Write(file.SafeFileHandle, chunk, at);
+
+    private static Action<FileStream, long> _ftruncate = (file, size) => file.SetLength(size);
+
     // A kept partial opened for a resume: its handle, identity and the hash of
     // what it holds, shared with the sink that continues it.
     internal sealed class Kept : IDisposable
@@ -309,19 +316,47 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
         {
             try
             {
-                RandomAccess.Write(_out.SafeFileHandle, chunk, _position);
+                _pwrite(_out, chunk, _position);
             }
             catch (Exception err)
             {
+                // A chunk is kept whole or not at all. A partial that cannot be
+                // cut back keeps the size of what it holds.
+                var held = Held(chunk.Length);
+                if (_position < held)
+                {
+                    try
+                    {
+                        _ftruncate(_out, _position);
+                    }
+                    catch (Exception)
+                    {
+                        _position = held;
+                    }
+                }
                 throw FileStat.Failed(_ctx, "binary_path_refused", "The download cannot be written", err);
             }
             _position += chunk.Length;
             _hash.AppendData(chunk);
         }
 
+        // What the partial holds after a failed write, which reports none of
+        // what it wrote: read from the file, else the most it can have left.
+        private long Held(int length)
+        {
+            try
+            {
+                return RandomAccess.GetLength(_out.SafeFileHandle);
+            }
+            catch (Exception)
+            {
+                return _position + length;
+            }
+        }
+
         public void Truncate()
         {
-            _out.SetLength(0);
+            _ftruncate(_out, 0);
             _position = 0;
             _hash.Dispose();
             _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

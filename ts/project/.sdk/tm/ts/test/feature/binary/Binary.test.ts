@@ -2516,7 +2516,8 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         broken(FULL.subarray(0, at)))
     // A 206 for the rest of the file from `first`, each header overridable,
     // or left out when given as null.
-    const rest = (first: number, over: Record<string, string | null> = {}, body?: Uint8Array) => {
+    const rest = (first: number, over: Record<string, string | null> = {},
+      body?: Uint8Array | ReadableStream<Uint8Array>) => {
       const headers: Record<string, string> = typed({ etag: '"k1"',
         'content-range': 'bytes ' + first + '-' + (RSIZE - 1) + '/' + RSIZE,
         'content-length': String(RSIZE - first) })
@@ -2696,6 +2697,140 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
     }
 
     if (null != read && has('fs') && has('resume')) {
+      // Every answer the loop leaves behind is let go once: a cut one before
+      // the rest is asked for, a refused continuation as it fails, an aborted
+      // one where the signal stopped it.
+      add('every answer the loop leaves is let go once, a broken one before the rest is asked for', async () => {
+        const head = 5000
+        const problems: string[] = []
+        const expect = (good: boolean, what: string) => {
+          if (!good) problems.push(what)
+        }
+        type Tally = { n: number }
+        const tally = (): Tally => ({ n: 0 })
+        // A body read from a script that its request's signal stops, as fetch
+        // does. A stream is let go by its end, its failure or one cancel, and
+        // runs no cancel after either, so each of the three is a release.
+        const held = (released: Tally, signal: AbortSignal | undefined,
+          script: (n: number) => Uint8Array | undefined | Promise<Uint8Array | undefined>) => {
+          let open = true
+          let pulls = 0
+          const end = (how: () => void) => {
+            if (open) {
+              open = false
+              released.n++
+              how()
+            }
+          }
+          return new ReadableStream<Uint8Array>({
+            start(ctl) {
+              signal?.addEventListener('abort', () => end(() => ctl.error(signal?.reason)), { once: true })
+            },
+            async pull(ctl) {
+              let chunk: Uint8Array | undefined
+              try {
+                chunk = await script(++pulls)
+              }
+              catch (err) {
+                return end(() => ctl.error(err))
+              }
+              if (!open) return
+              if (null == chunk) end(() => ctl.close())
+              else ctl.enqueue(chunk)
+            },
+            cancel() {
+              open = false
+              released.n++
+            },
+          }, { highWaterMark: 0 })
+        }
+        const pieces = (...parts: Uint8Array[]) => (n: number) => parts[n - 1]
+        const breaking = (part: Uint8Array) => (n: number) => {
+          if (1 < n) throw new TypeError('cut')
+          return part
+        }
+        const opening = (released: Tally, def: any, script: (n: number) => any) =>
+          answer(200, typed({ etag: '"k1"', 'content-length': String(RSIZE) }),
+            held(released, def.signal, script))
+        const restOf = (first: number, released: Tally, def: any,
+          script: (n: number) => any = pieces(FULL.subarray(first))) =>
+          rest(first, {}, held(released, def.signal, script))
+
+        const a = tally()
+        const b = tally()
+        const c = tally()
+        const seenAtAsk: number[] = []
+        const twice = scripted((_u, def, n) => {
+          if (1 === n) return opening(a, def, breaking(FULL.subarray(0, head)))
+          if (2 === n) {
+            seenAtAsk.push(a.n)
+            return restOf(head, b, def, breaking(FULL.subarray(head, 2 * head)))
+          }
+          seenAtAsk.push(b.n)
+          return restOf(2 * head, c, def)
+        })
+        const file = Path.join(tmpdir(), 'r.bin')
+        await handle(via(twice.fetch), read).h.save(file)
+        ok(Fs.readFileSync(file).equals(FULL), 'the file is not the whole')
+        expect('1,1' === seenAtAsk.join(), 'cut: released before each ask [' + seenAtAsk.join(', ') + ']')
+        expect(1 === a.n && 1 === b.n && 1 === c.n, 'cut: released ' + a.n + ', ' + b.n + ', ' + c.n)
+
+        const d = tally()
+        const e = tally()
+        const refusedRest = scripted((_u, def, n) => 1 === n ?
+          opening(d, def, breaking(FULL.subarray(0, head))) : restOf(head + 1, e, def))
+        const err = await refused(handle(via(refusedRest.fetch), read).h.save(Path.join(tmpdir(), 'r.bin')))
+        strictEqual(err.code, 'binary_truncated', err.message)
+        expect(1 === d.n && 1 === e.n, 'refused: released ' + d.n + ', ' + e.n)
+
+        const f = tally()
+        const control = new AbortController()
+        const aborted = scripted((_u, def) =>
+          opening(f, def, pieces(FULL.subarray(0, head), FULL.subarray(head))))
+        const stop = await refused(handle(via(aborted.fetch), read).h.save(Path.join(tmpdir(), 'r.bin'),
+          undefined, { signal: control.signal, progress: () => control.abort() }))
+        strictEqual(stop.code, 'request_aborted', stop.message)
+        expect(1 === f.n, 'aborted: released ' + f.n)
+
+        const g = tally()
+        const h2 = tally()
+        const stallSeen: number[] = []
+        const stalled = scripted((_u, def, n) => {
+          if (1 === n) {
+            return opening(g, def, async (k: number) => {
+              if (1 === k) return FULL.subarray(0, head)
+              if (2 === k) {
+                await new Promise((r) => setTimeout(r, 800))
+                return FULL.subarray(head)
+              }
+              return undefined
+            })
+          }
+          stallSeen.push(g.n)
+          return restOf(head, h2, def)
+        })
+        const saved = Path.join(tmpdir(), 'r.bin')
+        await handle(via(stalled.fetch, { idle: 200 }), read).h.save(saved)
+        ok(Fs.readFileSync(saved).equals(FULL), 'the stalled file is not the whole')
+        expect('1' === stallSeen.join() && 1 === g.n && 1 === h2.n,
+          'stall: at ask [' + stallSeen.join(', ') + '], released ' + g.n + ', ' + h2.n)
+
+        const s1 = tally()
+        const s2 = tally()
+        const shortSeen: number[] = []
+        const short = scripted((_u, def, n) => {
+          if (1 === n) return opening(s1, def, pieces(FULL.subarray(0, head)))
+          shortSeen.push(s1.n)
+          return restOf(head, s2, def)
+        })
+        const ended = Path.join(tmpdir(), 'r.bin')
+        await handle(via(short.fetch), read).h.save(ended)
+        ok(Fs.readFileSync(ended).equals(FULL), 'the short file is not the whole')
+        expect('1' === shortSeen.join() && 1 === s1.n && 1 === s2.n,
+          'short: at ask [' + shortSeen.join(', ') + '], released ' + s1.n + ', ' + s2.n)
+        ok(0 === problems.length, problems.join('; '))
+      })
+
       add('H22: a progress callback that throws is not a broken body to the resume loop', async () => {
         const dir = tmpdir()
         const file = Path.join(dir, 'g.bin')
@@ -2914,6 +3049,141 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         strictEqual(h.token(), undefined)
         deepStrictEqual(Fs.readdirSync(dir).sort(), ['a.bin', 'b.bin'])
       })
+
+      // The sink's file calls are faulted on the platform's FileHandle,
+      // reached from a handle the case opens itself.
+      const fileHandle = async () => {
+        const dir = tmpdir()
+        Fs.writeFileSync(Path.join(dir, 'probe'), '')
+        const probe = await Fs.promises.open(Path.join(dir, 'probe'), 'r')
+        await probe.close()
+        return Object.getPrototypeOf(probe)
+      }
+      const errno = (code: string, text: string, call: string) =>
+        Object.assign(new Error(code + ': ' + text + ', ' + call), { code, syscall: call })
+      // A disk that fills: the first write passes, the second writes half of
+      // what it is given, and every one after fails.
+      const filling = (proto: any) => {
+        const real = proto.write
+        let calls = 0
+        return mock.method(proto, 'write', async function (this: any, buf: any, at: number,
+          length: number, position: number) {
+          if (2 < ++calls) throw errno('ENOSPC', 'no space left on device', 'write')
+          return real.call(this, buf, at, 2 === calls ? Math.floor(length / 2) : length, position)
+        })
+      }
+      const stuck = (proto: any) => mock.method(proto, 'truncate', async () => {
+        throw errno('EIO', 'i/o error', 'ftruncate')
+      })
+      // The whole file, with a strong validator, a quarter at a time.
+      const quarters = () => {
+        const size = RSIZE / 4
+        let i = 0
+        return answer(200, typed({ etag: '"k1"', 'content-length': String(RSIZE) }),
+          new ReadableStream({ pull(c) {
+            if (4 === i) return c.close()
+            const at = size * i++
+            c.enqueue(new Uint8Array(FULL.subarray(at, at + size)))
+          } }))
+      }
+
+      add('H44: a write that fails partway through a chunk keeps the partial its token resumes', async () => {
+        const proto = await fileHandle()
+        const dir = tmpdir()
+        const file = Path.join(dir, 'w.bin')
+        const disk = filling(proto)
+        let err: any
+        try {
+          err = await refused(handle(via(scripted(quarters).fetch), read).h.save(file, { keepPartial: true }))
+        }
+        finally {
+          disk.mock.restore()
+        }
+        strictEqual(err.code, 'binary_path_refused', err.message)
+        const token = err.resume
+        ok(0 < token?.offset, 'the error carries no token')
+        const part = Path.join(dir, String(token.part))
+        ok(Fs.existsSync(part), 'the token\'s partial is gone')
+        const held = Fs.statSync(part).size
+        strictEqual(held, token.offset, 'the partial holds ' + held + ' bytes, its token ' + token.offset)
+        await handle(via(scripted(() => rest(token.offset)).fetch), read).h.save(file, { resume: token })
+        deepStrictEqual(Fs.readFileSync(file), FULL)
+        deepStrictEqual(partials(dir), [])
+      })
+
+      add('H44: a partial that cannot be rolled back is not kept', async () => {
+        const proto = await fileHandle()
+        const dir = tmpdir()
+        const file = Path.join(dir, 'w.bin')
+        const { h } = handle(via(scripted(quarters).fetch), read)
+        const disk = filling(proto)
+        const cutback = stuck(proto)
+        let err: any
+        try {
+          err = await refused(h.save(file, { keepPartial: true }))
+        }
+        finally {
+          disk.mock.restore()
+          cutback.mock.restore()
+        }
+        strictEqual(err.code, 'binary_path_refused', err.message)
+        strictEqual(err.resume, undefined, 'the error carries a token from ' + err.resume?.offset)
+        strictEqual(h.token(), undefined, 'the client holds a token for the slot')
+        deepStrictEqual(partials(dir), [], 'a partial is left beside the destination')
+        ok(!Fs.existsSync(file), 'the destination was written')
+        ok(0 < cutback.mock.callCount(), 'the partial was never cut back')
+      })
+
+      add('H44: a restart whose truncation fails lets its answer go', async () => {
+        const proto = await fileHandle()
+        const dir = tmpdir()
+        let released = 0
+        const restarted = counted(4, RSIZE / 4, () => released++)
+        const s = scripted((_u, _d, n) => 1 === n ? cut(5000) :
+          answer(200, typed({ etag: '"k2"', 'content-length': String(RSIZE) }), restarted.stream))
+        const { h } = handle(via(s.fetch), read)
+        const cutback = stuck(proto)
+        let err: any
+        try {
+          err = await refused(h.save(Path.join(dir, 'g.bin'), { keepPartial: true }))
+        }
+        finally {
+          cutback.mock.restore()
+        }
+        strictEqual(err.code, 'EIO', err.message)
+        strictEqual(s.calls.length, 2)
+        strictEqual(released, 1, 'the restart\'s answer was let go ' + released + ' time(s)')
+        deepStrictEqual(partials(dir), [], 'a partial is left beside the destination')
+        strictEqual(h.token(), undefined, 'the client holds a token for the slot')
+      })
+
+      if (has('digest')) {
+        add('H44: a resume whose partial cannot be re-read lets its answer go', async () => {
+          const proto = await fileHandle()
+          const k = await kept()
+          let released = 0
+          const continued = counted(1, RSIZE - 5000, () => released++)
+          let armed = false
+          const s = scripted(() => {
+            armed = true
+            return rest(5000, { 'repr-digest': sha('sha-256', FULL) }, continued.stream)
+          })
+          const real = proto.read
+          const unreadable = mock.method(proto, 'read', async function (this: any, ...args: any[]) {
+            if (armed) throw errno('EIO', 'i/o error', 'read')
+            return real.apply(this, args)
+          })
+          let err: any
+          try {
+            err = await refused(handle(via(s.fetch), read).h.save(k.file, { resume: k.token }))
+          }
+          finally {
+            unreadable.mock.restore()
+          }
+          strictEqual(err.code, 'EIO', err.message)
+          strictEqual(released, 1, 'the continuation was let go ' + released + ' time(s)')
+        })
+      }
     }
 
     if (null != write) {

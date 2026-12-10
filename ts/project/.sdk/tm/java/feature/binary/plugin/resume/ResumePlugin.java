@@ -187,6 +187,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
     private final long attempts;
     private final Map<String, Object> from;
     private final Set<Object> shorts = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Response> released = Collections.newSetFromMap(new IdentityHashMap<>());
 
     private Response res;
     private BinaryFeature.Expect expect;
@@ -234,15 +235,31 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       }
     }
 
+    // A response's release runs once, whoever asks for it first.
+    private void release(Response answer) {
+      if (answer != null && this.released.add(answer)) {
+        this.env.cancelBody().accept(answer);
+      }
+    }
+
+    // An answer the loop leaves behind is let go as it is replaced.
+    private void answer(Response next) {
+      if (this.res != next) {
+        release(this.res);
+      }
+      this.res = next;
+    }
+
     // A final failure: the partial kept with its token where the caller asked
     // and a resume could continue it, else removed.
     private RuntimeException fail(Object failure) {
       RuntimeException err = Transfer.bodyFailure(this.ctx, failure instanceof Throwable
           ? (Throwable) failure : null, this.offset, this.total);
-      this.env.cancelBody().accept(this.res);
+      release(this.res);
+      // A partial is kept only while it holds exactly the bytes its token binds.
       boolean keep = Boolean.TRUE.equals(this.transfer.get("keepPartial")) && 0 < this.offset
-          && strong(this.etag) && this.total != null && this.offset < this.total
-          && !"binary_digest_mismatch".equals(code(err));
+          && this.offset == this.out.size() && strong(this.etag) && this.total != null
+          && this.offset < this.total && !"binary_digest_mismatch".equals(code(err));
       if (keep) {
         this.out.keep();
         Map<String, Object> token = new LinkedHashMap<>();
@@ -311,7 +328,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         }
         // Only a digest of the whole file can stand for it.
         if (this.digest == null && Boolean.TRUE.equals(this.opts.get("requireDigest"))) {
-          this.env.cancelBody().accept(this.res);
+          release(this.res);
           this.out.keep();
           throw this.ctx.makeError("binary_digest_required", "The server offered no digest of "
               + "the whole file with the rest of it, and this SDK requires one (option "
@@ -321,7 +338,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         this.transfer.put("restarted", false);
       }
       else if (206 == this.res.status || !this.restart) {
-        this.env.cancelBody().accept(this.res);
+        release(this.res);
         this.out.keep();
         throw 206 == this.res.status ? invalid(this.ctx, "the server answered a range other "
             + "than the rest of the file") : !this.etag.equals(fe)
@@ -339,9 +356,11 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       }
     }
 
-    // One answer's body appended to the partial: null when it is whole.
+    // One answer's body appended to the partial: null when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for.
     private Object drain() {
-      InputStream body = this.env.bodyOf().apply(this.res);
+      Response answer = this.res;
+      InputStream body = this.env.bodyOf().apply(answer);
       byte[] buf = new byte[CHUNK];
       try {
         for (int n = body.read(buf); 0 <= n; n = body.read(buf)) {
@@ -375,12 +394,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
         return err;
       }
       finally {
-        try {
-          body.close();
-        }
-        catch (IOException err) {
-          // Nothing more is read from it.
-        }
+        release(answer);
       }
       if (this.total != null && this.offset != this.total) {
         SdkError cut = this.ctx.makeError("binary_truncated", "The server sent " + this.offset
@@ -477,11 +491,11 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
           if (206 == next.status) {
             Long end = continues(next, this.offset, this.total, this.etag);
             if (end == null) {
-              this.res = next;
+              answer(next);
               throw fail(this.ctx.makeError("binary_truncated", "The server answered a resume "
                   + "with a range other than the rest of the file."));
             }
-            this.res = next;
+            answer(next);
             this.total = end;
             this.transfer.put("total", this.total);
             try {
@@ -499,7 +513,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
           if (200 == next.status) {
             String answered = header(next, "etag").trim();
             if (!this.restart && !answered.equals(this.etag)) {
-              this.res = next;
+              answer(next);
               throw fail(this.ctx.makeError("binary_changed", "The file changed during the "
                   + "download, and this SDK does not restart one (option restart: false)."));
             }
@@ -509,7 +523,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
               ex = this.env.expect().expect(this.ctx, next, this.transfer);
             }
             catch (RuntimeException err) {
-              this.res = next;
+              answer(next);
               throw fail(err);
             }
             finally {
@@ -517,10 +531,20 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
                 this.transfer.put("range", asked);
               }
             }
-            this.res = next;
+            answer(next);
             this.partDigest = null;
             this.partHash = null;
-            whole(next, ex);
+            try {
+              whole(next, ex);
+            }
+            catch (RuntimeException err) {
+              // Raised as it is, past fail(): the answer in hand and the partial
+              // are still let go.
+              release(this.res);
+              this.out.abort();
+              this.env.dropToken().accept(this.out.part());
+              throw err;
+            }
             this.expect = ex;
             this.hash = hasher(this.digest);
             this.transfer.put("total", this.total);
@@ -529,7 +553,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
             break;
           }
 
-          this.res = next;
+          answer(next);
           throw fail(this.ctx.makeError("binary_truncated", "The download broke at " + this.offset
               + (this.total == null ? "" : " of " + this.total)
               + " bytes, and a resume was answered with status " + next.status + "."));

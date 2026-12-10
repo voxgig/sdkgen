@@ -1,6 +1,7 @@
 // Package fs is the binary feature's fs plugin: path sources, and the files
 // a download is saved into. It is the only code in the SDK that opens a
-// file, and imports nothing of the SDK, since the generated config imports it.
+// file, and imports nothing of the SDK but the calls it writes through, since
+// the generated config imports it.
 package fs
 
 import (
@@ -20,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"unicode/utf8"
+
+	"GOMODULE/internal/feature/binary/filecall"
 )
 
 // A refusal with the SDK error code the feature raises it under. A file
@@ -400,7 +403,13 @@ func (s *fileSink) Size() int64 {
 }
 
 func (s *fileSink) Write(chunk []byte) error {
-	if _, err := s.handle.WriteAt(chunk, s.position); nil != err {
+	start := s.position
+	if n, err := filecall.WriteAt(s.handle, chunk, start); nil != err {
+		// A chunk is kept whole or not at all; a partial that cannot be cut
+		// back keeps the position of what it holds.
+		if 0 < n && nil != filecall.Truncate(s.handle, start) {
+			s.position = start + int64(n)
+		}
 		return failed("binary_path_refused", "The download cannot be written", err)
 	}
 	s.position += int64(len(chunk))
@@ -409,7 +418,7 @@ func (s *fileSink) Write(chunk []byte) error {
 }
 
 func (s *fileSink) Truncate() error {
-	if err := s.handle.Truncate(0); nil != err {
+	if err := filecall.Truncate(s.handle, 0); nil != err {
 		return failed("binary_path_refused", "The download cannot be written", err)
 	}
 	s.position = 0

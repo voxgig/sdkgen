@@ -256,6 +256,61 @@ public partial class BinaryTest
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    // A body read from a script, one piece at a time, that counts each time it
+    // is disposed; the script ends it with null.
+    private sealed class Held : Stream
+    {
+        private readonly Func<int, byte[]?> _script;
+        private byte[]? _piece = Array.Empty<byte>();
+        private int _n;
+        private int _at;
+        private int _released;
+
+        public Held(Func<int, byte[]?> script)
+        {
+            _script = script;
+        }
+
+        public int Released => Volatile.Read(ref _released);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_piece == null)
+            {
+                return 0;
+            }
+            if (_at == _piece.Length)
+            {
+                _piece = _script(++_n);
+                _at = 0;
+                if (_piece == null)
+                {
+                    return 0;
+                }
+            }
+            var k = Math.Min(count, _piece.Length - _at);
+            Array.Copy(_piece, _at, buffer, offset, k);
+            _at += k;
+            return k;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Interlocked.Increment(ref _released);
+            base.Dispose(disposing);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     // A caller's stream that yields forever and records being closed.
     private sealed class Endless : Stream
     {
@@ -985,7 +1040,7 @@ public partial class BinaryTest
                         .ToArray()), new Failing(full[..at]));
                 // A 206 for the rest of the file from `first`, each header
                 // overridable, or left out when given as null.
-                Dictionary<string, object?> Rest(int first, (string, string?)[]? over = null, byte[]? body = null)
+                Dictionary<string, object?> Rest(int first, (string, string?)[]? over = null, object? body = null)
                 {
                     var headers = T(("etag", "\"k1\""), ("content-range", "bytes " + first + "-" + (rsize - 1) + "/" + rsize),
                         ("content-length", (rsize - first).ToString()));
@@ -1017,6 +1072,109 @@ public partial class BinaryTest
                 ProjectNameError Resumed(Script s, string file, Dictionary<string, object?> token,
                     Dictionary<string, object?>? opts = null) =>
                     Refused(() => HandleOf(Via(s, opts), read).H.Save(file, Map(("resume", token))));
+
+                // Every answer the loop leaves behind is let go once: a cut one
+                // before the rest is asked for, a refused continuation as it
+                // fails, an aborted one where the signal stopped it.
+                Add("every answer the loop leaves is let go once, a broken one before the rest is asked for", () =>
+                {
+                    const int head = 5000;
+                    var problems = new List<string>();
+                    void Expect(bool good, string what)
+                    {
+                        if (!good)
+                        {
+                            problems.Add(what);
+                        }
+                    }
+                    Func<int, byte[]?> Pieces(params byte[][] parts) => n => n <= parts.Length ? parts[n - 1] : null;
+                    Func<int, byte[]?> Breaking(byte[] part) => n => 1 < n ? throw new IOException("cut") : part;
+                    Dictionary<string, object?> Opening(Held body) =>
+                        Answer(200, T(("etag", "\"k1\""), ("content-length", rsize.ToString())), body);
+
+                    var a = new Held(Breaking(full[..head]));
+                    var b = new Held(Breaking(full[head..(2 * head)]));
+                    var c = new Held(Pieces(full[(2 * head)..]));
+                    var seenAtAsk = new List<int>();
+                    var dest = Path.Combine(Tmpdir(), "r.bin");
+                    HandleOf(Via(new Script((_, _, n) =>
+                    {
+                        if (1 == n)
+                        {
+                            return Opening(a);
+                        }
+                        if (2 == n)
+                        {
+                            seenAtAsk.Add(a.Released);
+                            return Rest(head, null, b);
+                        }
+                        seenAtAsk.Add(b.Released);
+                        return Rest(2 * head, null, c);
+                    })), read).H.Save(dest);
+                    Check(File.ReadAllBytes(dest).SequenceEqual(full), "the file is not the whole");
+                    Expect(seenAtAsk.SequenceEqual(new[] { 1, 1 }),
+                        "cut: released before each ask [" + string.Join(", ", seenAtAsk) + "]");
+                    Expect(1 == a.Released && 1 == b.Released && 1 == c.Released,
+                        "cut: released " + a.Released + ", " + b.Released + ", " + c.Released);
+
+                    var d = new Held(Breaking(full[..head]));
+                    var e = new Held(Pieces(full[(head + 1)..]));
+                    var err = Refused(() => HandleOf(Via(new Script((_, _, n) => 1 == n ? Opening(d) :
+                        Rest(head + 1, null, e))), read).H.Save(Path.Combine(Tmpdir(), "r.bin")));
+                    Check("binary_truncated" == err.Code, err.Code + " " + err.Message);
+                    Expect(1 == d.Released && 1 == e.Released, "refused: released " + d.Released + ", " + e.Released);
+
+                    var f = new Held(Pieces(full[..head], full[head..]));
+                    using var cts = new CancellationTokenSource();
+                    var stop = Refused(() => HandleOf(Via(new Script((_, _, _) => Opening(f))), read).H.Save(
+                        Path.Combine(Tmpdir(), "r.bin"), null, Map(("signal", cts.Token),
+                            ("progress", (Action<Dictionary<string, object?>>)(_ => cts.Cancel())))));
+                    Check("request_aborted" == stop.Code, stop.Code + " " + stop.Message);
+                    Expect(1 == f.Released, "aborted: released " + f.Released);
+
+                    var g = new Held(k =>
+                    {
+                        if (2 == k)
+                        {
+                            Thread.Sleep(800);
+                            return full[head..];
+                        }
+                        return 1 == k ? full[..head] : null;
+                    });
+                    var h2 = new Held(Pieces(full[head..]));
+                    var stallSeen = new List<int>();
+                    var saved = Path.Combine(Tmpdir(), "r.bin");
+                    HandleOf(Via(new Script((_, _, n) =>
+                    {
+                        if (1 == n)
+                        {
+                            return Opening(g);
+                        }
+                        stallSeen.Add(g.Released);
+                        return Rest(head, null, h2);
+                    }), Map(("idle", 200))), read).H.Save(saved);
+                    Check(File.ReadAllBytes(saved).SequenceEqual(full), "the stalled file is not the whole");
+                    Expect(stallSeen.SequenceEqual(new[] { 1 }) && 1 == g.Released && 1 == h2.Released,
+                        "stall: at ask [" + string.Join(", ", stallSeen) + "], released " + g.Released + ", " + h2.Released);
+
+                    var s1 = new Held(Pieces(full[..head]));
+                    var s2 = new Held(Pieces(full[head..]));
+                    var shortSeen = new List<int>();
+                    var ended = Path.Combine(Tmpdir(), "r.bin");
+                    HandleOf(Via(new Script((_, _, n) =>
+                    {
+                        if (1 == n)
+                        {
+                            return Opening(s1);
+                        }
+                        shortSeen.Add(s1.Released);
+                        return Rest(head, null, s2);
+                    })), read).H.Save(ended);
+                    Check(File.ReadAllBytes(ended).SequenceEqual(full), "the short file is not the whole");
+                    Expect(shortSeen.SequenceEqual(new[] { 1 }) && 1 == s1.Released && 1 == s2.Released,
+                        "short: at ask [" + string.Join(", ", shortSeen) + "], released " + s1.Released + ", " + s2.Released);
+                    Check(0 == problems.Count, string.Join("; ", problems));
+                });
 
                 Add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was", () =>
                 {
@@ -1282,6 +1440,132 @@ public partial class BinaryTest
                     Check(File.ReadAllBytes(Path.Combine(dir, "a.bin")).SequenceEqual(full), "the file differs");
                     Check(h.Token() == null, Text(h.Token()));
                     Check(Entries(dir).SequenceEqual(new[] { "a.bin", "b.bin" }), string.Join(",", Entries(dir)));
+                });
+
+                // The sink's file calls are faulted through the fs plugin's
+                // own seam, reached from the plugin this SDK was made with and
+                // put back by the action returned.
+                Action Faulted(string seam, Delegate fault)
+                {
+                    var field = Plugins.OfType<IBinaryFsPlugin>().First().GetType().GetField(seam,
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                        ?? throw new Failed("the fs plugin has no " + seam);
+                    var was = field.GetValue(null);
+                    field.SetValue(null, fault);
+                    return () => field.SetValue(null, was);
+                }
+                // A disk that fills: the first write passes, the second writes
+                // half of what it is given before it fails, and every one after
+                // fails.
+                Action<FileStream, byte[], long> Filling()
+                {
+                    var calls = 0;
+                    return (file, chunk, at) =>
+                    {
+                        if (1 == ++calls)
+                        {
+                            RandomAccess.Write(file.SafeFileHandle, chunk, at);
+                            return;
+                        }
+                        if (2 == calls)
+                        {
+                            RandomAccess.Write(file.SafeFileHandle, chunk.AsSpan(0, chunk.Length / 2), at);
+                        }
+                        throw new IOException("No space left on device");
+                    };
+                }
+                Action<FileStream, long> Stuck(List<long> calls) => (_, size) =>
+                {
+                    calls.Add(size);
+                    throw new IOException("Input/output error");
+                };
+                // The whole file, with a strong validator, a quarter at a time.
+                Dictionary<string, object?> Quarters() =>
+                    Answer(200, T(("etag", "\"k1\""), ("content-length", rsize.ToString())),
+                        new Held(n => n <= 4 ? full[((n - 1) * rsize / 4)..(n * rsize / 4)] : null));
+
+                Add("H44: a write that fails partway through a chunk keeps the partial its token resumes", () =>
+                {
+                    var dir = Tmpdir();
+                    var file = Path.Combine(dir, "w.bin");
+                    var s = new Script((_, _, _) => Quarters());
+                    var restore = Faulted("_pwrite", Filling());
+                    ProjectNameError err;
+                    try
+                    {
+                        err = Refused(() => HandleOf(Via(s), read).H.Save(file, Map(("keepPartial", true))));
+                    }
+                    finally
+                    {
+                        restore();
+                    }
+                    Check("binary_path_refused" == err.Code, err.Code + " " + err.Message);
+                    Check(1 == s.Count, "a failed write was asked for again: " + s.Count + " request(s)");
+                    var token = err.Resume;
+                    var offset = Convert.ToInt64(token?.GetValueOrDefault("offset") ?? 0L);
+                    Check(0 < offset, "the error carries no token");
+                    var part = Path.Combine(dir, (string)token!["part"]!);
+                    Check(File.Exists(part), "the token's partial is gone");
+                    var held = new FileInfo(part).Length;
+                    Check(held == offset, "the partial holds " + held + " bytes, its token " + offset);
+                    HandleOf(Via(new Script((_, _, _) => Rest((int)offset))), read).H.Save(file,
+                        Map(("resume", token)));
+                    Check(File.ReadAllBytes(file).SequenceEqual(full), "the file differs");
+                    Check(0 == Partials(dir).Length, string.Join(",", Partials(dir)));
+                });
+
+                Add("H44: a partial that cannot be rolled back is not kept", () =>
+                {
+                    var dir = Tmpdir();
+                    var file = Path.Combine(dir, "w.bin");
+                    var (_, h) = HandleOf(Via(new Script((_, _, _) => Quarters())), read);
+                    var cutback = new List<long>();
+                    var restoreWrite = Faulted("_pwrite", Filling());
+                    var restoreTruncate = Faulted("_ftruncate", Stuck(cutback));
+                    ProjectNameError err;
+                    try
+                    {
+                        err = Refused(() => h.Save(file, Map(("keepPartial", true))));
+                    }
+                    finally
+                    {
+                        restoreWrite();
+                        restoreTruncate();
+                    }
+                    Check("binary_path_refused" == err.Code, err.Code + " " + err.Message);
+                    Check(err.Resume == null,
+                        "the error carries a token from " + err.Resume?.GetValueOrDefault("offset"));
+                    Check(h.Token() == null, "the client holds a token for the slot");
+                    Check(0 == Partials(dir).Length,
+                        "a partial is left beside the destination: " + string.Join(",", Partials(dir)));
+                    Check(!File.Exists(file), "the destination was written");
+                    Check(0 < cutback.Count, "the partial was never cut back");
+                });
+
+                Add("H44: a restart whose truncation fails lets its answer go", () =>
+                {
+                    var dir = Tmpdir();
+                    var restarted = new Held(n => 1 == n ? full : null);
+                    var s = new Script((_, _, n) => 1 == n ? Cut(5000) :
+                        Answer(200, T(("etag", "\"k2\""), ("content-length", rsize.ToString())), restarted));
+                    var (_, h) = HandleOf(Via(s), read);
+                    var restore = Faulted("_ftruncate", Stuck(new List<long>()));
+                    ProjectNameError err;
+                    try
+                    {
+                        err = Refused(() => h.Save(Path.Combine(dir, "g.bin"), Map(("keepPartial", true))));
+                    }
+                    finally
+                    {
+                        restore();
+                    }
+                    Check(err.Message.Contains("Input/output error"), err.Code + " " + err.Message);
+                    Check(2 == s.Count, s.Count + " request(s)");
+                    Check(1 == restarted.Released,
+                        "the restart's answer was let go " + restarted.Released + " time(s)");
+                    Check(0 == Partials(dir).Length,
+                        "a partial is left beside the destination: " + string.Join(",", Partials(dir)));
+                    Check(h.Token() == null, "the client holds a token for the slot");
                 });
             }
         }

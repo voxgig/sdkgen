@@ -32,6 +32,11 @@ struct BinarySink {
   std::function<std::string()> sha256;
 };
 
+// The calls the fs plugin's sink writes and cuts its partial through: the
+// platform's own where empty, replaced only by this SDK's suite.
+inline std::function<int64_t(int fd, const char* buf, std::size_t len, int64_t at)> binaryFileWrite;
+inline std::function<int(int fd, int64_t len)> binaryFileTruncate;
+
 // A kept partial the fs plugin opened and checked for a token, which its
 // sink takes; close is idempotent.
 struct BinaryKept {

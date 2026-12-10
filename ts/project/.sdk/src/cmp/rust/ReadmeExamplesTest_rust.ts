@@ -51,17 +51,25 @@ fn extract_rust_blocks(md: &str) -> (Vec<String>, bool) {
 }
 
 // Balanced (), [], {} outside of string literals, with each closer matching the
-// most-recent opener (so "([)]" is rejected, not just counted). Naive quote
-// toggle: the generated snippets never embed an escaped quote inside a string.
+// most-recent opener (so "([)]" is rejected, not just counted). A backslash
+// inside a string takes the next character with it.
 fn is_balanced(block: &str) -> bool {
     let mut in_str = false;
+    let mut escaped = false;
     let mut stack: Vec<char> = Vec::new();
     for c in block.chars() {
-        if c == '"' {
-            in_str = !in_str;
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if c == '\\\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
             continue;
         }
-        if in_str {
+        if c == '"' {
+            in_str = true;
             continue;
         }
         match c {

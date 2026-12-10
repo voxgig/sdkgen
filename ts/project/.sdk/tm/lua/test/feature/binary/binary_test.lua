@@ -2120,6 +2120,292 @@ local function hardening_cases(listener)
         assert.is_nil(h:token())
         assert.are.same({ "a.bin", "b.bin" }, listing(dir))
       end)
+
+      -- The methods every open file shares.
+      local methods = getmetatable(io.stdout).__index
+      -- Each hook, made from the function it replaces, stands in for it in
+      -- `where` while `run` runs.
+      local function faulted(where, hooks, run)
+        local was = {}
+        for name, hook in pairs(hooks) do
+          was[name] = where[name]
+          where[name] = hook(was[name])
+        end
+        local ok, out = pcall(run)
+        for name, real in pairs(was) do where[name] = real end
+        if not ok then error(out, 0) end
+        return out
+      end
+      -- A disk that fills: the first write passes, the second writes half of
+      -- what it is given and fails, and every one after fails.
+      local function filling(real)
+        local calls = 0
+        return function(f, chunk, ...)
+          calls = calls + 1
+          if calls == 1 then return real(f, chunk, ...) end
+          if calls == 2 then real(f, chunk:sub(1, #chunk // 2)) end
+          return nil, "No space left on device", 28
+        end
+      end
+      -- A truncation that fails: Lua cuts a partial short by opening it again
+      -- empty, and that open fails.
+      local function stuck(real)
+        return function(path, mode)
+          if mode == "w+b" then return nil, path .. ": Input/output error", 5 end
+          return real(path, mode)
+        end
+      end
+      -- A buffer whose flush fails, as stdio's does: the second write stays in
+      -- the buffer, and the next `by` of its file (a seek flushes too) fails
+      -- and loses it.
+      local function unflushed(by)
+        local writes, held = 0, nil
+        local hooks = {
+          write = function(real)
+            return function(f, ...)
+              writes = writes + 1
+              if writes ~= 2 then return real(f, ...) end
+              held = f
+              return f
+            end
+          end,
+        }
+        hooks[by] = function(real)
+          return function(f, ...)
+            if f ~= held then return real(f, ...) end
+            held = nil
+            return nil, "No space left on device", 28
+          end
+        end
+        return hooks
+      end
+      -- The whole file, with a strong validator, a quarter at a time; its body
+      -- breaks after `upto` bytes where given.
+      local function quarters(etag, seen, upto)
+        local at = 0
+        return reply(200, typed({ etag = etag or '"k1"', ["content-length"] = RSIZE }), function()
+          if upto ~= nil and upto <= at then return nil, "cut" end
+          if RSIZE <= at then return nil end
+          at = at + RSIZE // 4
+          return FULL:sub(at - RSIZE // 4 + 1, at)
+        end, seen)
+      end
+
+      -- Lua cannot cut a file short, so a partial that a write failed partway
+      -- through is never kept: no token resumes one.
+      add("H44: a partial that cannot be rolled back is not kept", function()
+        local dir = tmpdir()
+        local file = dir .. "/w.bin"
+        local _, fetch = scripted(function() return quarters() end)
+        local _, h = handle(via(fetch), read)
+        local err = faulted(methods, { write = filling }, function()
+          return refused(function() return h:save(file, { keepPartial = true }) end)
+        end)
+        assert.are.equal("binary_path_refused", code_of(err), text_of(err))
+        assert.is_nil(err.resume, "the error carries a token from " ..
+          tostring(err.resume and err.resume.offset))
+        assert.is_nil(h:token(), "the client holds a token for the slot")
+        assert.are.same({}, partials(dir), "a partial is left beside the destination")
+        assert.is_false(exists(file), "the destination was written")
+      end)
+
+      -- The next write would land short of its offset, and the file saved
+      -- would differ from the bytes its digest was taken over.
+      add("H44: a seek whose flush fails is a failed write", function()
+        local dir = tmpdir()
+        local file = dir .. "/s.bin"
+        local _, fetch = scripted(function()
+          local answer = quarters()
+          answer.headers["repr-digest"] = sha256_field(FULL)
+          return answer
+        end)
+        local _, h = handle(via(fetch), read)
+        local err = faulted(methods, unflushed("seek"), function()
+          local ok, out, failure = pcall(h.save, h, file, { keepPartial = true })
+          if ok then return failure end
+          return out
+        end)
+        local saved = exists(file)
+        local intact = saved and slurp(file) == FULL
+        local verified = ((h:info() or {}).digest or {}).verified == true
+        assert.is_false(saved, "the destination was saved" ..
+          (intact and "" or ", and it differs from what was sent") ..
+          (verified and ", its digest verified" or ""))
+        assert.are.equal("binary_path_refused", code_of(err), text_of(err))
+        assert.is_nil(err.resume, "the error carries a token from " ..
+          tostring(err.resume and err.resume.offset))
+        assert.is_nil(h:token(), "the client holds a token for the slot")
+        assert.are.same({}, partials(dir), "a partial is left beside the destination")
+      end)
+
+      add("H44: a partial whose flush fails is not kept", function()
+        local dir = tmpdir()
+        local file = dir .. "/f.bin"
+        local _, fetch = scripted(function() return quarters(nil, nil, RSIZE // 2) end)
+        local _, h = handle(via(fetch, { attempts = 1 }), read)
+        local err = faulted(methods, unflushed("flush"), function()
+          return refused(function() return h:save(file, { keepPartial = true }) end)
+        end)
+        assert.are.equal("binary_truncated", code_of(err), text_of(err))
+        local token = err.resume
+        assert.is_nil(token, token and "the error carries a token from " ..
+          tostring(token.offset) .. ", and its partial holds " ..
+          #slurp(dir .. "/" .. token.part) .. " bytes")
+        assert.is_nil(h:token(), "the client holds a token for the slot")
+        assert.are.same({}, partials(dir), "a partial is left beside the destination")
+        assert.is_false(exists(file), "the destination was written")
+      end)
+
+      add("H44: a restart whose truncation fails lets its answer go", function()
+        local dir = tmpdir()
+        local seen = {}
+        local calls, fetch = scripted(function(_, _, n)
+          if n == 1 then return cut(5000) end
+          return quarters('"k2"', seen)
+        end)
+        local _, h = handle(via(fetch), read)
+        local err = faulted(io, { open = stuck }, function()
+          return refused(function() return h:save(dir .. "/g.bin", { keepPartial = true }) end)
+        end)
+        assert.are.equal("binary_path_refused", code_of(err), text_of(err))
+        assert.are.equal(2, #calls)
+        local released = seen.cancelled or 0
+        assert.are.equal(1, released, "the restart's answer was let go " .. released .. " time(s)")
+        assert.are.same({}, partials(dir), "a partial is left beside the destination")
+        assert.is_nil(h:token(), "the client holds a token for the slot")
+      end)
+
+      if has("digest") then
+        add("H44: a resume whose partial cannot be re-read lets its answer go", function()
+          local k = kept()
+          local seen = {}
+          local armed = false
+          local _, fetch = scripted(function()
+            armed = true
+            local r = rest(5000, { ["repr-digest"] = sha("sha-256", FULL) })
+            r.cancel = function() seen.cancelled = (seen.cancelled or 0) + 1 end
+            return r
+          end)
+          local function unreadable(real)
+            return function(f, ...)
+              if armed then return nil, "Input/output error", 5 end
+              return real(f, ...)
+            end
+          end
+          local _, h = handle(via(fetch), read)
+          faulted(methods, { read = unreadable }, function()
+            return refused(function() return h:save(k.file, { resume = k.token }) end)
+          end)
+          local released = seen.cancelled or 0
+          assert.are.equal(1, released, "the continuation was let go " .. released .. " time(s)")
+        end)
+      end
+
+      -- Every answer the loop leaves behind is let go once: a cut one before
+      -- the rest is asked for, a refused continuation as it fails, an aborted
+      -- one where the signal stopped it.
+      add("every answer the loop leaves is let go once, a broken one before the rest is asked for", function()
+        local head = 5000
+        local dir = tmpdir()
+        local problems = {}
+        local function expect(good, what)
+          if not good then problems[#problems + 1] = what end
+        end
+        -- A body that gives its pieces in turn, a function called for its
+        -- piece, and its cancels counted.
+        local function let(...)
+          local pieces = { ... }
+          return { cancelled = 0 }, function()
+            local piece = table.remove(pieces, 1)
+            if type(piece) == "function" then return piece() end
+            return piece
+          end
+        end
+        local function whole(seen, body)
+          return reply(200, typed({ etag = '"k1"', ["content-length"] = RSIZE }), body, seen)
+        end
+        local function from(first, seen, body)
+          local answer = rest(first, nil, body)
+          answer.cancel = function() seen.cancelled = seen.cancelled + 1 end
+          return answer
+        end
+        local function reset() return nil, "connection reset" end
+        local function asked(seen) return "[" .. table.concat(seen, ", ") .. "]" end
+
+        local one, onebody = let(FULL:sub(1, head), reset)
+        local two, twobody = let(FULL:sub(head + 1, 2 * head), reset)
+        local three, threebody = let(FULL:sub(2 * head + 1))
+        local seen = {}
+        local _, twice = scripted(function(_, _, n)
+          if n == 1 then return whole(one, onebody) end
+          seen[#seen + 1] = (n == 2 and one or two).cancelled
+          if n == 2 then return from(head, two, twobody) end
+          return from(2 * head, three, threebody)
+        end)
+        local _, h = handle(via(twice), read)
+        assert(h:save(dir .. "/cut.bin"))
+        assert.are.equal(FULL, slurp(dir .. "/cut.bin"), "the cut file is not the whole")
+        expect(asked(seen) == "[1, 1]", "cut: released before each ask " .. asked(seen))
+        expect(one.cancelled == 1 and two.cancelled == 1 and three.cancelled == 1,
+          "cut: released " .. one.cancelled .. ", " .. two.cancelled .. ", " .. three.cancelled)
+
+        local four, fourbody = let(FULL:sub(1, head), reset)
+        local five, fivebody = let(FULL:sub(head + 2))
+        local _, refusing = scripted(function(_, _, n)
+          if n == 1 then return whole(four, fourbody) end
+          return from(head + 1, five, fivebody)
+        end)
+        local _, rh = handle(via(refusing), read)
+        assert.are.equal("binary_truncated", code_of(refused(function() return rh:save(dir .. "/refused.bin") end)))
+        expect(four.cancelled == 1 and five.cancelled == 1,
+          "refused: released " .. four.cancelled .. ", " .. five.cancelled)
+
+        local six, sixbody = let(FULL:sub(1, head), FULL:sub(head + 1))
+        local stopped = false
+        local _, aborting = scripted(function() return whole(six, sixbody) end)
+        local _, ah = handle(via(aborting), read)
+        assert.are.equal("request_aborted", code_of(refused(function()
+          return ah:save(dir .. "/aborted.bin", nil, {
+            signal = function() return stopped end,
+            progress = function() stopped = true end,
+          })
+        end)))
+        expect(six.cancelled == 1, "aborted: released " .. six.cancelled)
+
+        -- A supplied fetch cannot be interrupted, so the stalled body times
+        -- out as a socket's read does at the idle limit.
+        local seven, sevenbody = let(FULL:sub(1, head), function()
+          require("socket").sleep(0.2)
+          return nil, "timeout"
+        end)
+        local eight, eightbody = let(FULL:sub(head + 1))
+        local stall_seen = {}
+        local _, stalling = scripted(function(_, _, n)
+          if n == 1 then return whole(seven, sevenbody) end
+          stall_seen[#stall_seen + 1] = seven.cancelled
+          return from(head, eight, eightbody)
+        end)
+        local _, sh = handle(via(stalling, { idle = 200 }), read)
+        assert(sh:save(dir .. "/stall.bin"))
+        assert.are.equal(FULL, slurp(dir .. "/stall.bin"), "the stalled file is not the whole")
+        expect(asked(stall_seen) == "[1]" and seven.cancelled == 1 and eight.cancelled == 1,
+          "stall: at ask " .. asked(stall_seen) .. ", released " .. seven.cancelled .. ", " .. eight.cancelled)
+
+        local nine, ninebody = let(FULL:sub(1, head))
+        local ten, tenbody = let(FULL:sub(head + 1))
+        local short_seen = {}
+        local _, ending = scripted(function(_, _, n)
+          if n == 1 then return whole(nine, ninebody) end
+          short_seen[#short_seen + 1] = nine.cancelled
+          return from(head, ten, tenbody)
+        end)
+        local _, eh = handle(via(ending), read)
+        assert(eh:save(dir .. "/short.bin"))
+        assert.are.equal(FULL, slurp(dir .. "/short.bin"), "the short file is not the whole")
+        expect(asked(short_seen) == "[1]" and nine.cancelled == 1 and ten.cancelled == 1,
+          "short: at ask " .. asked(short_seen) .. ", released " .. nine.cancelled .. ", " .. ten.cancelled)
+        assert.are.same({}, problems, table.concat(problems, "; "))
+      end)
     end
   end
 

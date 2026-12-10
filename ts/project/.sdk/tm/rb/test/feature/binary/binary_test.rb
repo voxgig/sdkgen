@@ -1413,6 +1413,31 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
     end
   end
 
+  # A body that gives its pieces in turn and counts each time it is let go.
+  # A piece that is an exception is raised; a Proc is called.
+  class Let
+    attr_reader :released
+
+    def initialize(*pieces)
+      @pieces = pieces
+      @released = 0
+    end
+
+    def each
+      return enum_for(:each) unless block_given?
+      until @pieces.empty?
+        piece = @pieces.shift
+        piece = piece.call if piece.is_a?(Proc)
+        raise piece if piece.is_a?(Exception)
+        yield piece
+      end
+    end
+
+    def close
+      @released += 1
+    end
+  end
+
   # A system.fetch that answers each request from a script, and counts them.
   # A body it is sent is read whole first, as a transport would.
   def self.scripted(&reply)
@@ -2320,6 +2345,219 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       t.assert_equal FULL, File.binread(File.join(dir, "a.bin"))
       t.assert_nil h.token
       t.assert_equal ["a.bin", "b.bin"], Dir.children(dir).sort
+    end
+
+    # The sink's file calls are faulted on the class whose methods it calls:
+    # a module prepended to File, inert until a case arms it.
+    module Faulted
+      class << self
+        attr_accessor :pwrite, :truncate, :pread
+      end
+
+      def pwrite(data, offset)
+        hook = Faulted.pwrite
+        hook.nil? ? super : hook.call(data, offset) { |d, o| super(d, o) }
+      end
+
+      def truncate(size)
+        hook = Faulted.truncate
+        hook.nil? ? super : hook.call(size) { |s| super(s) }
+      end
+
+      def pread(*args)
+        hook = Faulted.pread
+        hook.nil? ? super : hook.call(*args) { |*a| super(*a) }
+      end
+    end
+    File.prepend(Faulted)
+
+    # A file-system error that reaches the caller as the platform raised it.
+    def self.raw
+      yield
+      raise "expected a refusal"
+    rescue SystemCallError => e
+      e
+    end
+
+    def self.faulted(hooks)
+      hooks.each { |name, hook| Faulted.public_send("#{name}=", hook) }
+      yield
+    ensure
+      hooks.each_key { |name| Faulted.public_send("#{name}=", nil) }
+    end
+
+    # A disk that fills: the first write passes, the second writes half of
+    # what it is given, and every one after fails.
+    def self.filling
+      calls = 0
+      lambda do |data, offset, &real|
+        calls += 1
+        raise Errno::ENOSPC if 2 < calls
+        real.call(calls == 2 ? data.byteslice(0, data.bytesize / 2) : data, offset)
+      end
+    end
+
+    # A truncation that fails, counting each one tried.
+    def self.stuck(tried)
+      lambda do |_size, &_real|
+        tried << true
+        raise Errno::EIO
+      end
+    end
+
+    # The whole file, with a strong validator, a quarter at a time.
+    def self.quarters
+      Let.new(*(0...4).map { |i| FULL.byteslice(i * RSIZE / 4, RSIZE / 4) })
+    end
+
+    def self.entire(body, etag = '"k1"')
+      answer(200, typed("etag" => etag, "content-length" => RSIZE.to_s), body)
+    end
+
+    add("H44: a write that fails partway through a chunk keeps the partial its token resumes") do |t|
+      dir = T.tmpdir
+      file = File.join(dir, "w.bin")
+      _, fetch = scripted { entire(quarters) }
+      err = faulted("pwrite" => filling) do
+        refused { handle(via(fetch), READ).save(file, { "keepPartial" => true }) }
+      end
+      t.assert_equal "binary_path_refused", err.code, err.message
+      token = err.resume
+      t.assert token.is_a?(Hash) && 0 < token["offset"].to_i, "the error carries no token"
+      part = File.join(dir, token["part"].to_s)
+      t.assert File.exist?(part), "the token's partial is gone"
+      held = File.size(part)
+      t.assert_equal token["offset"], held, "the partial holds #{held} bytes, its token #{token['offset']}"
+      _, resumed = scripted { rest(token["offset"]) }
+      handle(via(resumed), READ).save(file, { "resume" => token })
+      t.assert_equal FULL, File.binread(file)
+      t.assert_empty partials(dir)
+    end
+
+    add("H44: a partial that cannot be rolled back is not kept") do |t|
+      dir = T.tmpdir
+      file = File.join(dir, "w.bin")
+      _, fetch = scripted { entire(quarters) }
+      h = handle(via(fetch), READ)
+      tried = []
+      err = faulted("pwrite" => filling, "truncate" => stuck(tried)) do
+        refused { h.save(file, { "keepPartial" => true }) }
+      end
+      t.assert_equal "binary_path_refused", err.code, err.message
+      t.assert_nil err.resume, "the error carries a token from #{err.resume&.dig('offset')}"
+      t.assert_nil h.token, "the client holds a token for the slot"
+      t.assert_empty partials(dir), "a partial is left beside the destination"
+      t.refute File.exist?(file), "the destination was written"
+      t.refute_empty tried, "the partial was never cut back"
+    end
+
+    add("H44: a restart whose truncation fails lets its answer go") do |t|
+      dir = T.tmpdir
+      restarted = quarters
+      calls, fetch = scripted { |_u, _d, n| n == 1 ? cut(5000) : entire(restarted, '"k2"') }
+      h = handle(via(fetch), READ)
+      err = faulted("truncate" => stuck([])) do
+        raw { h.save(File.join(dir, "g.bin"), { "keepPartial" => true }) }
+      end
+      t.assert_kind_of Errno::EIO, err
+      t.assert_equal 2, calls.length
+      t.assert_equal 1, restarted.released, "the restart's answer was let go #{restarted.released} time(s)"
+      t.assert_empty partials(dir), "a partial is left beside the destination"
+      t.assert_nil h.token, "the client holds a token for the slot"
+    end
+
+    if T.has?("digest")
+      add("H44: a resume whose partial cannot be re-read lets its answer go") do |t|
+        k = kept
+        continued = Let.new(FULL.byteslice(5000..))
+        armed = false
+        _, fetch = scripted do
+          armed = true
+          rest(5000, { "repr-digest" => T::NET.sha("sha-256", FULL) }, continued)
+        end
+        unreadable = lambda do |*args, &real|
+          raise Errno::EIO if armed
+          real.call(*args)
+        end
+        err = faulted("pread" => unreadable) do
+          raw { handle(via(fetch), READ).save(k["file"], { "resume" => k["token"] }) }
+        end
+        t.assert_kind_of Errno::EIO, err
+        t.assert_equal 1, continued.released, "the continuation was let go #{continued.released} time(s)"
+      end
+    end
+
+    # Every answer the loop leaves behind is let go once: a cut one before
+    # the rest is asked for, a refused continuation as it fails, an aborted
+    # one where the signal stopped it.
+    add("every answer the loop leaves is let go once, a broken one before the rest is asked for") do |t|
+      head = 5000
+      problems = []
+      expect = ->(good, what) { problems << what unless good }
+      whole = ->(body) { answer(200, typed("etag" => '"k1"', "content-length" => RSIZE.to_s), body) }
+      reset = -> { IOError.new("connection reset") }
+
+      a = Let.new(FULL.byteslice(0, head), reset.call)
+      b = Let.new(FULL.byteslice(head, head), reset.call)
+      c = Let.new(FULL.byteslice(2 * head..))
+      seen = []
+      _, twice = scripted do |_u, _d, n|
+        next whole.call(a) if n == 1
+        seen << (n == 2 ? a : b).released
+        n == 2 ? rest(head, {}, b) : rest(2 * head, {}, c)
+      end
+      file = File.join(T.tmpdir, "r.bin")
+      handle(via(twice), READ).save(file)
+      t.assert_equal FULL, File.binread(file), "the file is not the whole"
+      expect.call(seen == [1, 1], "cut: released before each ask #{seen}")
+      expect.call([a, b, c].map(&:released) == [1, 1, 1],
+        "cut: released #{a.released}, #{b.released}, #{c.released}")
+
+      d = Let.new(FULL.byteslice(0, head), reset.call)
+      e = Let.new(FULL.byteslice(head + 1..))
+      _, refused_rest = scripted { |_u, _d, n| n == 1 ? whole.call(d) : rest(head + 1, {}, e) }
+      t.assert_equal "binary_truncated",
+        refused { handle(via(refused_rest), READ).save(File.join(T.tmpdir, "r.bin")) }.code
+      expect.call(d.released == 1 && e.released == 1, "refused: released #{d.released}, #{e.released}")
+
+      f = Let.new(FULL.byteslice(0, head), FULL.byteslice(head..))
+      stopped = false
+      _, aborted = scripted { whole.call(f) }
+      stop = refused do
+        handle(via(aborted), READ).save(File.join(T.tmpdir, "r.bin"), nil,
+          { "signal" => -> { stopped }, "progress" => ->(_p) { stopped = true } })
+      end
+      t.assert_equal "request_aborted", stop.code
+      expect.call(f.released == 1, "aborted: released #{f.released}")
+
+      g = Let.new(FULL.byteslice(0, head), -> { sleep 0.8; FULL.byteslice(head..) })
+      h2 = Let.new(FULL.byteslice(head..))
+      stall_seen = []
+      _, stalled = scripted do |_u, _d, n|
+        next whole.call(g) if n == 1
+        stall_seen << g.released
+        rest(head, {}, h2)
+      end
+      saved = File.join(T.tmpdir, "r.bin")
+      handle(via(stalled, { "idle" => 200 }), READ).save(saved)
+      t.assert_equal FULL, File.binread(saved), "the stalled file is not the whole"
+      expect.call(stall_seen == [1] && g.released == 1 && h2.released == 1,
+        "stall: at ask #{stall_seen}, released #{g.released}, #{h2.released}")
+
+      s1 = Let.new(FULL.byteslice(0, head))
+      s2 = Let.new(FULL.byteslice(head..))
+      short_seen = []
+      _, short = scripted do |_u, _d, n|
+        next whole.call(s1) if n == 1
+        short_seen << s1.released
+        rest(head, {}, s2)
+      end
+      ended = File.join(T.tmpdir, "r.bin")
+      handle(via(short), READ).save(ended)
+      t.assert_equal FULL, File.binread(ended), "the short file is not the whole"
+      expect.call(short_seen == [1] && s1.released == 1 && s2.released == 1,
+        "short: at ask #{short_seen}, released #{s1.released}, #{s2.released}")
+      t.assert_empty problems, problems.join("; ")
     end
   end
 

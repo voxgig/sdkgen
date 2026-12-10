@@ -1299,7 +1299,11 @@ defmodule ProjectName.BinaryHardeningTest do
                       if("digest" in @plugins, do: ["H41: a digest on a resumed download is verified, or it does not count"], else: []) ++
                       ["H25: a kept partial that is a link, has another name, or other content is refused",
                        "H25: a partial swapped for a link while it is written is never moved into place",
-                       "H26: a failed save's token is on its error, and a later save of the slot keeps it"],
+                       "H26: a failed save's token is on its error, and a later save of the slot keeps it",
+                       "H44: a write that fails partway through a chunk keeps the partial its token resumes",
+                       "H44: a partial that cannot be rolled back is not kept",
+                       "H44: a restart whose truncation fails lets its answer go",
+                       "every answer the loop leaves is let go once, a broken one before the rest is asked for"],
                     else: []),
                 else: []),
             else: []) ++
@@ -1504,6 +1508,55 @@ defmodule ProjectName.BinaryHardeningTest do
   end
 
   defp held(k), do: File.read!(k.part)
+
+  # A disk that fills, through the calls the sink writes with: the first
+  # write passes, the second writes half of what it is given before it
+  # fails, as the platform's own does, and every one after writes nothing.
+  defp filling do
+    calls = :counters.new(1, [])
+
+    fn io, at, data ->
+      :counters.add(calls, 1, 1)
+
+      case :counters.get(calls, 1) do
+        1 ->
+          :file.pwrite(io, at, data)
+
+        2 ->
+          :file.pwrite(io, at, binary_part(data, 0, div(byte_size(data), 2)))
+          {:error, :enospc}
+
+        _ ->
+          {:error, :enospc}
+      end
+    end
+  end
+
+  defp stuck do
+    calls = :counters.new(1, [])
+
+    cut = fn _io, _at ->
+      :counters.add(calls, 1, 1)
+      {:error, :eio}
+    end
+
+    {cut, fn -> :counters.get(calls, 1) end}
+  end
+
+  defp faulted(faults, fun) do
+    Enum.each(faults, fn {call, f} -> Process.put({ProjectName.Feature.Binary.Plugin.Fs, call}, f) end)
+
+    try do
+      fun.()
+    after
+      Enum.each(faults, fn {call, _} -> Process.delete({ProjectName.Feature.Binary.Plugin.Fs, call}) end)
+    end
+  end
+
+  # The whole file, with a strong validator, a quarter at a time.
+  defp quarters, do: for(i <- 0..3, do: binary_part(@full, i * div(@rsize, 4), div(@rsize, 4)))
+
+  defp whole(etag, body), do: answer(200, typed([{"etag", etag}, {"content-length", "#{@rsize}"}]), body)
 
   # ---- read cases -----------------------------------------------------------
 
@@ -2182,6 +2235,176 @@ defmodule ProjectName.BinaryHardeningTest do
     assert File.read!(Path.join(dir, "a.bin")) == @full
     assert BinaryHandle.token(hh) == nil
     assert Enum.sort(File.ls!(dir)) == ["a.bin", "b.bin"]
+  end
+
+  defp run("H44: a write that fails partway through a chunk keeps the partial its token resumes", _base) do
+    dir = tmpdir()
+    file = Path.join(dir, "w.bin")
+    {f, _} = scripted(fn _, _, _ -> whole("\"k1\"", quarters()) end)
+    hh = h(via(f))
+    err = faulted([write: filling()], fn -> refused(fn -> BinaryHandle.save(hh, file, keepPartial: true) end) end)
+    assert err.code == "binary_path_refused", inspect(err)
+    offset = (err.resume || %{})["offset"]
+    assert is_integer(offset) and offset > 0, "the error carries no token"
+    part = Path.join(dir, to_string(err.resume["part"]))
+    assert File.exists?(part), "the token's partial is gone"
+    held = File.stat!(part).size
+    assert held == offset, "the partial holds #{held} bytes, its token #{offset}"
+    {t, _} = scripted(fn _, _, _ -> rest(offset) end)
+    BinaryHandle.save(h(via(t)), file, resume: err.resume)
+    assert File.read!(file) == @full
+    assert partials(dir) == [], "left #{inspect(partials(dir))}"
+  end
+
+  defp run("H44: a partial that cannot be rolled back is not kept", _base) do
+    dir = tmpdir()
+    file = Path.join(dir, "w.bin")
+    {f, _} = scripted(fn _, _, _ -> whole("\"k1\"", quarters()) end)
+    hh = h(via(f))
+    {cut_fails, cuts} = stuck()
+
+    err =
+      faulted([write: filling(), truncate: cut_fails], fn ->
+        refused(fn -> BinaryHandle.save(hh, file, keepPartial: true) end)
+      end)
+
+    assert err.code == "binary_path_refused", inspect(err)
+    assert err.resume == nil, "the error carries a token from #{inspect(err.resume["offset"])}"
+    assert BinaryHandle.token(hh) == nil, "the client holds a token for the slot"
+    assert partials(dir) == [], "a partial is left beside the destination: #{inspect(partials(dir))}"
+    refute File.exists?(file)
+    assert cuts.() > 0, "the partial was never cut back"
+  end
+
+  defp run("H44: a restart whose truncation fails lets its answer go", _base) do
+    dir = tmpdir()
+    {:ok, n} = Agent.start_link(fn -> 0 end)
+    restarted = S.setprop(whole("\"k2\"", quarters()), "cancel", fn -> Agent.update(n, &(&1 + 1)) end)
+    {f, c} = scripted(fn _, _, i -> if i == 1, do: cut(5000), else: restarted end)
+    hh = h(via(f))
+    {cut_fails, _} = stuck()
+
+    err =
+      faulted([truncate: cut_fails], fn ->
+        refused(fn -> BinaryHandle.save(hh, Path.join(dir, "g.bin"), keepPartial: true) end)
+      end)
+
+    assert err.code == "binary_path_refused", inspect(err)
+    assert length(calls(c)) == 2, "#{length(calls(c))} request(s)"
+    released = Agent.get(n, & &1)
+    assert released == 1, "the restart's answer was let go #{released} time(s)"
+    assert partials(dir) == [], "a partial is left beside the destination: #{inspect(partials(dir))}"
+    assert BinaryHandle.token(hh) == nil, "the client holds a token for the slot"
+  end
+
+  # Each answer counts the times it is let go; the rest is asked for in the
+  # script, which reads the count of the answer before.
+  defp run("every answer the loop leaves is let go once, a broken one before the rest is asked for", _base) do
+    head = 5000
+    {:ok, problems} = Agent.start_link(fn -> [] end)
+    expect = fn good, what -> if !good, do: Agent.update(problems, &(&1 ++ [what])) end
+    counter = fn -> elem(Agent.start_link(fn -> 0 end), 1) end
+    released = fn n -> Agent.get(n, & &1) end
+    held = fn res, n -> S.setprop(res, "cancel", fn -> Agent.update(n, &(&1 + 1)) end) end
+    seen = fn agent -> Agent.get(agent, & &1) end
+    saw = fn agent, n -> Agent.update(agent, &(&1 ++ [released.(n)])) end
+
+    broken = fn from, to ->
+      lazy(Stream.concat([binary_part(@full, from, to - from)], Stream.map([1], fn _ -> raise "connection cut" end)))
+    end
+
+    opening = fn body -> answer(200, typed([{"etag", "\"k1\""}, {"content-length", "#{@rsize}"}]), body) end
+
+    {a, b, c} = {counter.(), counter.(), counter.()}
+    {:ok, at_ask} = Agent.start_link(fn -> [] end)
+
+    {f, _} =
+      scripted(fn _, _, n ->
+        case n do
+          1 ->
+            held.(opening.(broken.(0, head)), a)
+
+          2 ->
+            saw.(at_ask, a)
+            held.(rest(head, %{}, broken.(head, 2 * head)), b)
+
+          _ ->
+            saw.(at_ask, b)
+            held.(rest(2 * head), c)
+        end
+      end)
+
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(h(via(f)), file)
+    expect.(File.read!(file) == @full, "cut: the file is not whole")
+    expect.(seen.(at_ask) == [1, 1], "cut: released before each ask #{inspect(seen.(at_ask))}")
+    expect.(released.(a) == 1 and released.(b) == 1 and released.(c) == 1,
+      "cut: released #{released.(a)}, #{released.(b)}, #{released.(c)}")
+
+    {d, e} = {counter.(), counter.()}
+    {g, _} = scripted(fn _, _, n -> if n == 1, do: held.(opening.(broken.(0, head)), d), else: held.(rest(head + 1), e) end)
+    err = refused(fn -> BinaryHandle.save(h(via(g)), Path.join(tmpdir(), "r.bin")) end)
+    expect.(err.code == "binary_truncated", "refused: #{err.code}")
+    expect.(released.(d) == 1 and released.(e) == 1, "refused: released #{released.(d)}, #{released.(e)}")
+
+    f1 = counter.()
+    flagged = :atomics.new(1, [])
+    whole = [binary_part(@full, 0, head), binary_part(@full, head, @rsize - head)]
+    {fa, _} = scripted(fn _, _, _ -> held.(opening.(whole), f1) end)
+
+    err =
+      refused(fn ->
+        BinaryHandle.save(h(via(fa)), Path.join(tmpdir(), "r.bin"), nil,
+          signal: fn -> :atomics.get(flagged, 1) == 1 end,
+          progress: fn _ -> :atomics.put(flagged, 1, 1) end)
+      end)
+
+    expect.(err.code == "request_aborted", "aborted: #{err.code}")
+    expect.(released.(f1) == 1, "aborted: released #{released.(f1)}")
+
+    {g1, h2} = {counter.(), counter.()}
+    {:ok, stall_seen} = Agent.start_link(fn -> [] end)
+
+    stalled =
+      lazy(Stream.concat([binary_part(@full, 0, head)],
+        Stream.map([1], fn _ -> Process.sleep(800); binary_part(@full, head, @rsize - head) end)))
+
+    {fs, _} =
+      scripted(fn _, _, n ->
+        if n == 1 do
+          held.(opening.(stalled), g1)
+        else
+          saw.(stall_seen, g1)
+          held.(rest(head), h2)
+        end
+      end)
+
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(h(via(fs, [{"idle", 200}])), file)
+    expect.(File.read!(file) == @full, "stall: the file is not whole")
+    expect.(seen.(stall_seen) == [1] and released.(g1) == 1 and released.(h2) == 1,
+      "stall: at ask #{inspect(seen.(stall_seen))}, released #{released.(g1)}, #{released.(h2)}")
+
+    {s1, s2} = {counter.(), counter.()}
+    {:ok, short_seen} = Agent.start_link(fn -> [] end)
+
+    {fsh, _} =
+      scripted(fn _, _, n ->
+        if n == 1 do
+          held.(opening.([binary_part(@full, 0, head)]), s1)
+        else
+          saw.(short_seen, s1)
+          held.(rest(head), s2)
+        end
+      end)
+
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(h(via(fsh)), file)
+    expect.(File.read!(file) == @full, "short: the file is not whole")
+    expect.(seen.(short_seen) == [1] and released.(s1) == 1 and released.(s2) == 1,
+      "short: at ask #{inspect(seen.(short_seen))}, released #{released.(s1)}, #{released.(s2)}")
+
+    assert Agent.get(problems, & &1) == [], Enum.join(Agent.get(problems, & &1), "; ")
   end
 
   defp run("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent", _base) do

@@ -102,12 +102,21 @@ module ProjectNameBinaryResume
     entity = ctx.entity
     name = entity.respond_to?(:get_name) ? entity.get_name : nil
 
+    # An answer is let go once, whoever asks for it first.
+    gone = {}.compare_by_identity
+    let_go = lambda do |answer|
+      next if gone.key?(answer)
+      gone[answer] = true
+      env["cancel_body"].call(answer)
+    end
+
     fail = lambda do |failure|
       settled = true
       err = ProjectNameUtilities.body_failure(ctx, failure, offset, total)
-      env["cancel_body"].call(res)
-      keep = transfer["keepPartial"] == true && 0 < offset && strong?(etag) &&
-        !total.nil? && offset < total && err.code != "binary_digest_mismatch"
+      let_go.call(res)
+      # A partial is kept only while it holds exactly the bytes its token binds.
+      keep = transfer["keepPartial"] == true && 0 < offset && offset == out["size"].call &&
+        strong?(etag) && !total.nil? && offset < total && err.code != "binary_digest_mismatch"
       if keep
         out["keep"].call
         token = {
@@ -160,7 +169,7 @@ module ProjectNameBinaryResume
         # Only a digest of the whole file can stand for it.
         if digest.nil? && opts["requireDigest"] == true
           settled = true
-          env["cancel_body"].call(res)
+          let_go.call(res)
           out["keep"].call
           raise ctx.make_error("binary_digest_required", "The server offered no digest of the whole " \
             "file with the rest of it, and this SDK requires one (option requireDigest).")
@@ -169,7 +178,7 @@ module ProjectNameBinaryResume
         transfer["restarted"] = false
       elsif res.status == 206 || !restart
         settled = true
-        env["cancel_body"].call(res)
+        let_go.call(res)
         out["keep"].call
         raise invalid(ctx, "the server answered a range other than the rest of the file") if res.status == 206
         raise ctx.make_error("binary_changed", "The file changed since the partial was kept.") if etag != from["etag"]
@@ -189,10 +198,12 @@ module ProjectNameBinaryResume
     transfer["total"] = total
     transfer["count"] = offset
 
-    # One answer's body appended to the partial: nil when it is whole.
+    # One answer's body appended to the partial: nil when it is whole. The
+    # answer is let go however its body ends, before the rest is asked for.
     drain = lambda do
+      answer = res
       begin
-        env["body_chunks"].call(res).each do |chunk|
+        env["body_chunks"].call(answer).each do |chunk|
           if !total.nil? && total < offset + chunk.bytesize
             raise ctx.make_error("binary_truncated", "The server sent more than the #{total} bytes it declared.")
           end
@@ -210,6 +221,8 @@ module ProjectNameBinaryResume
         end
       rescue StandardError => e
         next e
+      ensure
+        let_go.call(answer)
       end
       if !total.nil? && offset != total
         short = ctx.make_error("binary_truncated", "The server sent #{offset} of the #{total} bytes it declared.")
@@ -298,7 +311,14 @@ module ProjectNameBinaryResume
           end
           res = nxt
           part = nil
-          whole.call(nxt, ex)
+          begin
+            whole.call(nxt, ex)
+          rescue StandardError
+            # Raised as it is: the unsettled exit lets the answer and the
+            # partial go, and a token naming the partial goes too.
+            feature._drop_token(entity, transfer["slot"], out["part"])
+            raise
+          end
           expect = ex
           hash = hasher.call(digest)
           transfer["total"] = total
@@ -345,7 +365,7 @@ module ProjectNameBinaryResume
       rescue StandardError
         nil
       end
-      env["cancel_body"].call(res)
+      let_go.call(res)
     end
   end
 end

@@ -127,11 +127,20 @@ class ResumePlugin : BinaryFeature.Resumes {
   private class Run(
     private val env: BinaryFeature.ResumeEnv,
     private val ctx: Context,
-    private var res: Response,
+    response: Response,
     private val transfer: MutableMap<String, Any?>,
     private var expect: BinaryFeature.Expect,
     private val out: BinaryFeature.PartSink,
   ) {
+    private val released: MutableSet<Response> = Collections.newSetFromMap(IdentityHashMap())
+
+    // An answer the loop leaves behind is let go as it is replaced.
+    private var res: Response = response
+      set(next) {
+        if (field !== next) release(field)
+        field = next
+      }
+
     private val opts: Map<String, Any?> = env.options
     private val from: Map<String, Any?>? = transfer["resumeFrom"] as? Map<String, Any?>
     private val restart = false != opts["restart"]
@@ -158,14 +167,20 @@ class ResumePlugin : BinaryFeature.Resumes {
       (transfer["tick"] as? (Boolean) -> Unit)?.invoke(false)
     }
 
+    // A response's release runs once, whoever asks for it first.
+    private fun release(answer: Response) {
+      if (released.add(answer)) env.cancelBody(answer)
+    }
+
     // A final failure: the partial kept with its token where the caller asked
     // and a resume could continue it, else removed.
     private fun fail(failure: Any?): Nothing {
       val err = Transfer.bodyFailure(ctx, failure as? Throwable ?: IOException("failed"), offset,
         total)
-      env.cancelBody(res)
-      val keep = true == transfer["keepPartial"] && 0 < offset && strong(etag) && total != null &&
-        offset < total!! && "binary_digest_mismatch" != code(err)
+      release(res)
+      // A partial is kept only while it holds exactly the bytes its token binds.
+      val keep = true == transfer["keepPartial"] && 0 < offset && offset == out.size() &&
+        strong(etag) && total != null && offset < total!! && "binary_digest_mismatch" != code(err)
       if (keep) {
         out.keep()
         val token = linkedMapOf<String, Any?>("binary$" to "resume", "entity" to env.entity,
@@ -215,7 +230,7 @@ class ResumePlugin : BinaryFeature.Resumes {
         if (!env.digests) digest = null
         // Only a digest of the whole file can stand for it.
         if (digest == null && true == opts["requireDigest"]) {
-          env.cancelBody(res)
+          release(res)
           out.keep()
           throw ctx.makeError("binary_digest_required", "The server offered no digest of the " +
             "whole file with the rest of it, and this SDK requires one (option requireDigest).")
@@ -223,7 +238,7 @@ class ResumePlugin : BinaryFeature.Resumes {
         partOf(res)
         transfer["restarted"] = false
       } else if (206 == res.status || !restart) {
-        env.cancelBody(res)
+        release(res)
         out.keep()
         throw if (206 == res.status) invalid(ctx, "the server answered a range other than the " +
           "rest of the file") else if (etag != fe)
@@ -239,9 +254,11 @@ class ResumePlugin : BinaryFeature.Resumes {
       }
     }
 
-    // One answer's body appended to the partial: null when it is whole.
+    // One answer's body appended to the partial: null when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for.
     private fun drain(): Any? {
-      val body = env.bodyOf(res)
+      val answer = res
+      val body = env.bodyOf(answer)
       val buf = ByteArray(CHUNK)
       try {
         var n = body.read(buf)
@@ -272,11 +289,7 @@ class ResumePlugin : BinaryFeature.Resumes {
       } catch (e: RuntimeException) {
         return e
       } finally {
-        try {
-          body.close()
-        } catch (e: IOException) {
-          // Nothing more is read from it.
-        }
+        release(answer)
       }
       val known = total
       if (known != null && offset != known) {
@@ -398,7 +411,16 @@ class ResumePlugin : BinaryFeature.Resumes {
             res = next
             partDigest = null
             partHash = null
-            whole(next, ex)
+            try {
+              whole(next, ex)
+            } catch (e: RuntimeException) {
+              // Raised as it is, past fail(): the answer in hand and the partial
+              // are still let go.
+              release(res)
+              out.abort()
+              env.dropToken(out.part)
+              throw e
+            }
             expect = ex
             hash = hasher(digest)
             transfer["total"] = total

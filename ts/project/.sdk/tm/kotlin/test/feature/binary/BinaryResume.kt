@@ -5,14 +5,20 @@ package KOTLINPACKAGE.sdktest
 // another version; and against the test feature's store and its simulated
 // body faults. Run by BinaryTest, which prints the block's counted line.
 
+import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.IntConsumer
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -25,6 +31,7 @@ import org.opentest4j.TestAbortedException
 
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.feature.BinaryFeature
 import KOTLINPACKAGE.utility.struct.Struct
 
 private const val SIZE = 70000
@@ -509,7 +516,7 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
   // A 206 for the rest of the file from `first`, each header overridable, or
   // left out when given as null.
   private fun rest(read: BinaryTest.Slot, first: Int, over: Map<String, Any?> = mapOf(),
-    body: ByteArray? = null): MutableMap<String, Any?> {
+    body: Any? = null): MutableMap<String, Any?> {
     val headers = harden.typed(read, "etag", "\"k1\"",
       "content-range", "bytes $first-" + (RSIZE - 1) + "/" + RSIZE,
       "content-length", (RSIZE - first).toString())
@@ -518,6 +525,54 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
     }
     return BinaryHardening.answer(206, headers, body ?: FULL.copyOfRange(first, RSIZE))
   }
+
+  private fun pieces(vararg parts: ByteArray): (Int) -> ByteArray? = { n -> parts.getOrNull(n - 1) }
+
+  private fun breaking(part: ByteArray): (Int) -> ByteArray? = { n ->
+    if (1 < n) throw IOException("cut")
+    part
+  }
+
+  // A body read from a script, one piece at a time, that counts its closes;
+  // the script ends it with null.
+  private fun held(released: AtomicInteger, script: (Int) -> ByteArray?): InputStream =
+    object : InputStream() {
+      private var n = 0
+      private var piece: ByteArray? = ByteArray(0)
+      private var at = 0
+
+      override fun read(): Int {
+        val one = ByteArray(1)
+        val got = read(one, 0, 1)
+        return if (got < 0) -1 else one[0].toInt() and 0xff
+      }
+
+      override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        var p = piece ?: return -1
+        if (at == p.size) {
+          piece = script(++n)
+          at = 0
+          p = piece ?: return -1
+        }
+        val k = minOf(len, p.size - at)
+        System.arraycopy(p, at, buf, off, k)
+        at += k
+        return k
+      }
+
+      override fun close() {
+        released.incrementAndGet()
+      }
+    }
+
+  private fun opening(read: BinaryTest.Slot, released: AtomicInteger,
+    script: (Int) -> ByteArray?): MutableMap<String, Any?> =
+    BinaryHardening.answer(200, harden.typed(read, "etag", "\"k1\"",
+      "content-length", RSIZE.toString()), held(released, script))
+
+  private fun restOf(read: BinaryTest.Slot, first: Int, released: AtomicInteger,
+    script: (Int) -> ByteArray?): MutableMap<String, Any?> =
+    rest(read, first, mapOf(), held(released, script))
 
   private class Kept(val dir: Path, val file: Path, val err: SdkError, val token: Map<String, Any?>,
     val part: Path) {
@@ -548,6 +603,107 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
     val out = mutableListOf<BinaryTest.Case>()
     val add = { name: String, run: () -> Unit -> out.add(BinaryTest.Case(name, run)) }
     val throwing: (Map<String, Any?>) -> Unit = { throw IllegalStateException("CALLER-CALLBACK") }
+
+    // Every answer the loop leaves behind is let go once: a cut one before
+    // the rest is asked for, a refused continuation as it fails, an aborted
+    // one where the signal stopped it.
+    add("every answer the loop leaves is let go once, a broken one before the rest is asked for") {
+      val head = 5000
+      val problems = mutableListOf<String>()
+      fun expect(good: Boolean, what: String) {
+        if (!good) problems.add(what)
+      }
+
+      val a = AtomicInteger()
+      val b = AtomicInteger()
+      val c = AtomicInteger()
+      val seenAtAsk = mutableListOf<Int>()
+      val file = t.tmpdir().resolve("r.bin")
+      via({ _, _, n ->
+        when (n) {
+          1 -> opening(read, a, breaking(FULL.copyOf(head)))
+          2 -> {
+            seenAtAsk.add(a.get())
+            restOf(read, head, b, breaking(FULL.copyOfRange(head, 2 * head)))
+          }
+          else -> {
+            seenAtAsk.add(b.get())
+            restOf(read, 2 * head, c, pieces(FULL.copyOfRange(2 * head, RSIZE)))
+          }
+        }
+      }, mapOf(), read).save(file)
+      assertArrayEquals(FULL, Files.readAllBytes(file), "the file is not the whole")
+      expect(listOf(1, 1) == seenAtAsk, "cut: released before each ask $seenAtAsk")
+      expect(1 == a.get() && 1 == b.get() && 1 == c.get(), "cut: released $a, $b, $c")
+
+      val d = AtomicInteger()
+      val e = AtomicInteger()
+      val err = t.refused {
+        via({ _, _, n ->
+          if (1 == n) opening(read, d, breaking(FULL.copyOf(head)))
+          else restOf(read, head + 1, e, pieces(FULL.copyOfRange(head + 1, RSIZE)))
+        }, mapOf(), read).save(t.tmpdir().resolve("r.bin"))
+      }
+      assertEquals("binary_truncated", err.code, err.message)
+      expect(1 == d.get() && 1 == e.get(), "refused: released $d, $e")
+
+      val f = AtomicInteger()
+      val signal = CompletableFuture<Any?>()
+      val progress: (Map<String, Any?>) -> Unit = { signal.cancel(true) }
+      val stop = t.refused {
+        via({ _, _, _ -> opening(read, f, pieces(FULL.copyOf(head), FULL.copyOfRange(head, RSIZE))) },
+          mapOf(), read).save(t.tmpdir().resolve("r.bin"), null,
+          map("signal", signal, "progress", progress))
+      }
+      assertEquals("request_aborted", stop.code, stop.message)
+      expect(1 == f.get(), "aborted: released $f")
+
+      val g = AtomicInteger()
+      val h2 = AtomicInteger()
+      val stallSeen = mutableListOf<Int>()
+      val saved = t.tmpdir().resolve("r.bin")
+      via({ _, _, n ->
+        if (1 == n) {
+          opening(read, g) { k ->
+            when (k) {
+              1 -> FULL.copyOf(head)
+              2 -> {
+                try {
+                  Thread.sleep(800)
+                } catch (stalled: InterruptedException) {
+                  throw InterruptedIOException("stalled")
+                }
+                FULL.copyOfRange(head, RSIZE)
+              }
+              else -> null
+            }
+          }
+        } else {
+          stallSeen.add(g.get())
+          restOf(read, head, h2, pieces(FULL.copyOfRange(head, RSIZE)))
+        }
+      }, map("idle", 200), read).save(saved)
+      assertArrayEquals(FULL, Files.readAllBytes(saved), "the stalled file is not the whole")
+      expect(listOf(1) == stallSeen && 1 == g.get() && 1 == h2.get(),
+        "stall: at ask $stallSeen, released $g, $h2")
+
+      val s1 = AtomicInteger()
+      val s2 = AtomicInteger()
+      val shortSeen = mutableListOf<Int>()
+      val ended = t.tmpdir().resolve("r.bin")
+      via({ _, _, n ->
+        if (1 == n) {
+          opening(read, s1, pieces(FULL.copyOf(head)))
+        } else {
+          shortSeen.add(s1.get())
+          restOf(read, head, s2, pieces(FULL.copyOfRange(head, RSIZE)))
+        }
+      }, mapOf(), read).save(ended)
+      assertArrayEquals(FULL, Files.readAllBytes(ended), "the short file is not the whole")
+      expect(listOf(1) == shortSeen && 1 == s1.get() && 1 == s2.get(),
+        "short: at ask $shortSeen, released $s1, $s2")
+      assertTrue(problems.isEmpty(), problems.joinToString("; "))
+    }
 
     add("H22: a progress callback that throws is not a broken body to the resume loop") {
       val file = t.tmpdir().resolve("g.bin")
@@ -832,6 +988,106 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       assertEquals(listOf("a.bin", "b.bin"), t.listing(dir))
     }
 
+    add("H44: a write that fails partway through a chunk keeps the partial its token resumes") {
+      val dir = t.tmpdir()
+      val file = dir.resolve("w.bin")
+      val s = arrayOfNulls<BinaryHardening.Scripted>(1)
+      val h = via({ _, _, _ -> quarters(read) }, mapOf(), read, s)
+      val err = faulted("pwrite", filling()).use {
+        t.refused { h.save(file, map("keepPartial", true)) }
+      }
+      assertEquals("binary_path_refused", err.code, err.message)
+      assertEquals(1, s[0]!!.calls(), "a failed write was asked for again")
+      val token = err.resume as Map<String, Any?>?
+      assertTrue(token != null && 0 < t.num(token["offset"]), "the error carries no token")
+      val offset = t.num(token!!["offset"])
+      val part = dir.resolve(token["part"].toString())
+      assertTrue(Files.exists(part), "the token's partial is gone")
+      val held = Files.size(part)
+      assertEquals(offset, held, "the partial holds $held bytes, its token $offset")
+      via({ _, _, _ -> rest(read, offset.toInt()) }, mapOf(), read).save(file, map("resume", token))
+      assertArrayEquals(FULL, Files.readAllBytes(file))
+      assertEquals(listOf<String>(), partials(dir))
+    }
+
+    add("H44: a partial that cannot be rolled back is not kept") {
+      val dir = t.tmpdir()
+      val file = dir.resolve("w.bin")
+      val h = via({ _, _, _ -> quarters(read) }, mapOf(), read)
+      val truncations = AtomicInteger()
+      val err = faulted("pwrite", filling()).use {
+        faulted("ftruncate", stuck(truncations)).use {
+          t.refused { h.save(file, map("keepPartial", true)) }
+        }
+      }
+      assertEquals("binary_path_refused", err.code, err.message)
+      val token = err.resume as Map<String, Any?>?
+      assertNull(token, "the error carries a token from " + token?.get("offset"))
+      assertNull(h.token(), "the client holds a token for the slot")
+      assertEquals(listOf<String>(), partials(dir), "a partial is left beside the destination")
+      assertFalse(Files.exists(file), "the destination was written")
+      assertTrue(0 < truncations.get(), "the partial was never cut back")
+    }
+
+    add("H44: a restart whose truncation fails lets its answer go") {
+      val dir = t.tmpdir()
+      val released = AtomicInteger()
+      val s = arrayOfNulls<BinaryHardening.Scripted>(1)
+      val h = via({ _, _, n ->
+        if (1 == n) cut(read, 5000)
+        else BinaryHardening.answer(200, harden.typed(read, "etag", "\"k2\"",
+          "content-length", RSIZE.toString()), held(released, pieces(FULL)))
+      }, mapOf(), read, s)
+      val err = faulted("ftruncate", stuck(AtomicInteger())).use {
+        t.refused { h.save(dir.resolve("g.bin"), map("keepPartial", true)) }
+      }
+      assertEquals("binary_path_refused", err.code, err.message)
+      assertEquals(2, s[0]!!.calls())
+      assertEquals(1, released.get(), "the restart's answer was let go " + released.get() + " time(s)")
+      assertEquals(listOf<String>(), partials(dir), "a partial is left beside the destination")
+      assertNull(h.token(), "the client holds a token for the slot")
+    }
+
     return out
+  }
+
+  // The fs plugin's write or truncate swapped for a fault until closed. The
+  // plugin is found through the feature, since this file compiles without it.
+  private fun faulted(seam: String, fault: Function<*>): Closeable {
+    val feature = t.client().binaryFeature as BinaryFeature
+    val plugins = BinaryFeature::class.java.getDeclaredField("plugins")
+      .also { it.isAccessible = true }.get(feature) as Map<String, Any?>
+    val fs = plugins.getValue("fs")!!
+    val field = fs.javaClass.getDeclaredField(seam).also { it.isAccessible = true }
+    val real = field.get(fs)
+    field.set(fs, fault)
+    return Closeable { field.set(fs, real) }
+  }
+
+  // A disk that fills: the first write passes, the second writes half of what
+  // it is given, and every one after fails.
+  private fun filling(): (FileChannel, ByteBuffer, Long) -> Int {
+    var calls = 0
+    return { channel, data, at ->
+      calls++
+      if (2 < calls) throw IOException("No space left on device")
+      val some = data.duplicate()
+      if (2 == calls) some.limit(some.position() + some.remaining() / 2)
+      val wrote = channel.write(some, at)
+      data.position(data.position() + wrote)
+      wrote
+    }
+  }
+
+  private fun stuck(calls: AtomicInteger): (FileChannel, Long) -> Unit = { _, _ ->
+    calls.incrementAndGet()
+    throw IOException("Input/output error")
+  }
+
+  // The whole file, with a strong validator, a quarter at a time.
+  private fun quarters(read: BinaryTest.Slot): MutableMap<String, Any?> {
+    val q = RSIZE / 4
+    return opening(read, AtomicInteger(), pieces(FULL.copyOfRange(0, q), FULL.copyOfRange(q, 2 * q),
+      FULL.copyOfRange(2 * q, 3 * q), FULL.copyOfRange(3 * q, RSIZE)))
   }
 }

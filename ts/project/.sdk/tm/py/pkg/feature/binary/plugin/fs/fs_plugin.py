@@ -243,12 +243,21 @@ class _FileSink:
 
     def write(self, chunk):
         view = memoryview(chunk)
+        start = self._position
         try:
             while view:
                 written = _write_at(self._fd, view, self._position)
                 view = view[written:]
                 self._position += written
         except (OSError, ValueError) as err:
+            # A chunk is kept whole or not at all; a partial that cannot be cut
+            # back keeps the position of what it holds.
+            if start < self._position:
+                try:
+                    os.ftruncate(self._fd, start)
+                    self._position = start
+                except (OSError, ValueError):
+                    pass
             raise _failed(self._ctx, "binary_path_refused", "The download cannot be written",
                           err) from err
         self._hash.update(chunk)

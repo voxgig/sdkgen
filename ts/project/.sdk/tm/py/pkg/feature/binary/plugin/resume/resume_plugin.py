@@ -113,6 +113,7 @@ class _Receive:
         self.part = None
         self.hash = None
         self.shorts = []
+        self.gone = []
 
     def _hasher(self, digest):
         plugin = self.feature._plugins.get("digest")
@@ -121,11 +122,19 @@ class _Receive:
     def _signalled(self):
         return signal_set(getattr(getattr(self.ctx, "ctrl", None), "signal", None))
 
+    # An answer is let go once, whoever asks for it first.
+    def let_go(self, answer):
+        if not any(answer is g for g in self.gone):
+            self.gone.append(answer)
+            self.env["cancel_body"](answer)
+
     def fail(self, failure):
         ctx, transfer, out = self.ctx, self.transfer, self.out
         err = body_failure(ctx, failure, self.offset, self.total)
-        self.env["cancel_body"](self.res)
-        keep = True is transfer.get("keepPartial") and 0 < self.offset and _strong(self.etag) and \
+        self.let_go(self.res)
+        # A partial is kept only while it holds exactly the bytes its token binds.
+        keep = True is transfer.get("keepPartial") and 0 < self.offset and \
+            self.offset == out.size() and _strong(self.etag) and \
             self.total is not None and self.offset < self.total and \
             "binary_digest_mismatch" != getattr(err, "code", None)
         if keep:
@@ -161,13 +170,15 @@ class _Receive:
         self.digest = ex["digest"]
         self.etag = self.env["header_value"](answer.headers, "etag").strip()
 
-    # One answer's body appended to the partial: None when it is whole.
+    # One answer's body appended to the partial: None when it is whole. The
+    # answer is let go however its body ends, before the rest is asked for.
     def drain(self):
         ctx, transfer, out = self.ctx, self.transfer, self.out
+        answer = self.res
 
         def aborted():
             return ctx.make_error("request_aborted", "request: aborted by the caller's signal")
-        body = self.env["body_chunks"](self.res)
+        body = self.env["body_chunks"](answer)
         try:
             while True:
                 if self._signalled():
@@ -200,6 +211,7 @@ class _Receive:
                 transfer["tick"]()
         finally:
             body.close()
+            self.let_go(answer)
         if self.total is not None and self.offset != self.total:
             short = ctx.make_error("binary_truncated", "The server sent " + str(self.offset) +
                                    " of the " + str(self.total) + " bytes it declared.")
@@ -258,7 +270,7 @@ class _Receive:
                     self.digest = None
                 # Only a digest of the whole file can stand for it.
                 if self.digest is None and True is opts.get("requireDigest"):
-                    env["cancel_body"](res)
+                    self.let_go(res)
                     out.keep()
                     raise ctx.make_error("binary_digest_required", "The server offered no digest of "
                                          "the whole file with the rest of it, and this SDK requires "
@@ -266,7 +278,7 @@ class _Receive:
                 self.part_of(res)
                 transfer["restarted"] = False
             elif 206 == res.status or not restart:
-                env["cancel_body"](res)
+                self.let_go(res)
                 out.keep()
                 if 206 == res.status:
                     raise _invalid(ctx, "the server answered a range other than the rest of the file")
@@ -282,8 +294,13 @@ class _Receive:
 
         self.hash = self._hasher(self.digest)
         if self.hash is not None and 0 < self.offset:
-            for chunk in out.read():
-                self.hash.update(chunk)
+            try:
+                for chunk in out.read():
+                    self.hash.update(chunk)
+            except BaseException:
+                # Raised as it is, past fail(): the answer in hand is still let go.
+                self.let_go(self.res)
+                raise
         transfer["total"] = self.total
         transfer["count"] = self.offset
 
@@ -338,7 +355,15 @@ class _Receive:
                         transfer["range"] = asked
                     self.res = nxt
                     self.part = None
-                    self.whole(nxt, ex)
+                    try:
+                        self.whole(nxt, ex)
+                    except BaseException:
+                        # Raised as it is, past fail(): the answer in hand and
+                        # the partial are still let go.
+                        self.let_go(self.res)
+                        out.abort()
+                        self.feature._drop_token(ctx.entity, transfer["slot"], out.part)
+                        raise
                     self.expect = ex
                     self.hash = self._hasher(self.digest)
                     transfer["total"] = self.total

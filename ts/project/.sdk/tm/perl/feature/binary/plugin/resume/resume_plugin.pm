@@ -124,12 +124,24 @@ sub receive {
   my $part;
   my $entity = $ctx->{entity};
 
+  # An answer is let go once, whoever asks for it first.
+  my @gone;
+  my $let_go = sub {
+    my ($answer) = @_;
+    my $at = Scalar::Util::refaddr($answer);
+    return if !defined $at || grep { $at == Scalar::Util::refaddr($_) } @gone;
+    push @gone, $answer;
+    $env->{cancel_body}->($answer);
+  };
+
   my $fail = sub {
     my ($failure) = @_;
     my $err = ProjectNameUtilities::body_failure($ctx, $failure, $offset, $total);
-    $env->{cancel_body}->($res);
-    my $keep = $transfer->{keepPartial} && 0 < $offset && strong($etag) && defined $total
-      && $offset < $total && 'binary_digest_mismatch' ne _code($err);
+    $let_go->($res);
+    # A partial is kept only while it holds exactly the bytes its token binds.
+    my $keep = $transfer->{keepPartial} && 0 < $offset && $offset == $out->{size}->()
+      && strong($etag) && defined $total && $offset < $total
+      && 'binary_digest_mismatch' ne _code($err);
     if ($keep) {
       $out->{keep}->();
       my $token = {
@@ -180,7 +192,7 @@ sub receive {
       $digest = undef unless $digests;
       # Only a digest of the whole file can stand for it.
       if (!$digest && ProjectNameHelpers::is_true($opts->{requireDigest})) {
-        $env->{cancel_body}->($res);
+        $let_go->($res);
         $out->{keep}->();
         die $ctx->make_error('binary_digest_required', 'The server offered no digest of the whole '
           . 'file with the rest of it, and this SDK requires one (option requireDigest).');
@@ -189,7 +201,7 @@ sub receive {
       $transfer->{restarted} = 0;
     }
     elsif (206 == $res->{status} || !$restart) {
-      $env->{cancel_body}->($res);
+      $let_go->($res);
       $out->{keep}->();
       die _invalid($ctx, 'the server answered a range other than the rest of the file')
         if 206 == $res->{status};
@@ -213,9 +225,11 @@ sub receive {
   $transfer->{total} = $total;
   $transfer->{count} = $offset;
 
-  # One answer's body appended to the partial: undef when it is whole.
+  # One answer's body appended to the partial: undef when it is whole. The
+  # answer is let go however its body ends, before the rest is asked for.
   my $drain = sub {
-    my $next = $env->{body_chunks}->($res);
+    my $answer = $res;
+    my $next = $env->{body_chunks}->($answer);
     my $ok = eval {
       while (1) {
         die $ctx->make_error('request_aborted', 'request aborted')
@@ -239,9 +253,11 @@ sub receive {
       }
       1;
     };
+    my $err = $@;
+    $let_go->($answer);
     # A read the signal interrupted fails as the cancel it was.
     return ProjectNameHelpers::cancelled($signal)
-      ? $ctx->make_error('request_aborted', 'request aborted') : $@ // 'body failed' unless $ok;
+      ? $ctx->make_error('request_aborted', 'request aborted') : $err // 'body failed' unless $ok;
     if (defined $total && $offset != $total) {
       my $short = $ctx->make_error('binary_truncated', "The server sent $offset of the $total bytes "
         . 'it declared.');
@@ -320,7 +336,15 @@ sub receive {
         $res = $next;
         $fail->($err) unless $ex;
         $part = undef;
-        $whole->($next, $ex);
+        unless (eval { $whole->($next, $ex); 1 }) {
+          my $err = $@;
+          # Raised as it is, past fail(): the answer in hand and the partial
+          # are still let go, and a token naming the partial goes too.
+          $let_go->($res);
+          $out->{abort}->();
+          $feature->_drop_token($entity, $transfer->{slot}, $out->{part});
+          die $err;
+        }
         $expect = $ex;
         $hash = $hasher->($digest);
         $transfer->{total} = $total;

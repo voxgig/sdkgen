@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -30,6 +31,7 @@
 #endif
 
 #include "../../../core/sdk.hpp"
+#include "../../../feature/binary/BinaryFeature.hpp"
 
 using namespace sdk;
 
@@ -1526,6 +1528,7 @@ struct ScriptBody {
   std::size_t failAt = std::string::npos;
   int pulls = 0;
   bool cancelled = false;
+  int cancels = 0;
   std::function<void()> onPull;
 };
 
@@ -1545,6 +1548,7 @@ Value answerOf(int status, const Value& headers, const std::string& data) {
                                         const Value&) -> Value {
     if (arg.is_string() && "cancel" == arg.as_string()) {
       b->cancelled = true;
+      b->cancels++;
       return Value::undef();
     }
     b->pulls++;
@@ -2866,6 +2870,234 @@ void h26Token() {
   expect((std::vector<std::string>{ "a.bin", "b.bin" }) == entries(s.dir), "the directory");
 }
 
+// Every answer the loop leaves behind is let go once: a cut one before the
+// rest is asked for, a refused continuation as it fails, an aborted one
+// where the signal stopped it.
+void letGoOnce() {
+  const std::size_t head = 5000;
+  std::vector<std::string> problems;
+  auto problem = [&problems](bool ok, const std::string& what) {
+    if (!ok) problems.push_back(what);
+  };
+  // Each answer a script gave, and the releases of the one before each
+  // request after the first.
+  auto given = std::make_shared<std::vector<std::shared_ptr<ScriptBody>>>();
+  auto seen = std::make_shared<std::vector<int>>();
+  auto take = [given](Value res) {
+    given->push_back(LAST_BODY);
+    return res;
+  };
+  auto atAsk = [given, seen]() { seen->push_back(given->back()->cancels); };
+  auto released = [given]() {
+    std::string out;
+    for (const auto& b : *given) out += (out.empty() ? "" : ", ") + std::to_string(b->cancels);
+    return out;
+  };
+  auto shown = [seen]() {
+    std::string out;
+    for (int n : *seen) out += (out.empty() ? "" : ", ") + std::to_string(n);
+    return "[" + out + "]";
+  };
+  auto each = [given](int n) {
+    if (given->size() != static_cast<std::size_t>(n)) return false;
+    for (const auto& b : *given) {
+      if (1 != b->cancels) return false;
+    }
+    return true;
+  };
+  auto wholeHeaders = []() {
+    return vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
+      { "content-length", Value(std::to_string(RSIZE)) } });
+  };
+  Scratch s;
+
+  auto cut = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    if (0 == call) return take(cutAt(head));
+    atAsk();
+    if (2 == call) return take(restFrom(2 * head));
+    BODY_FAIL_AT = head;
+    Value res = restFrom(head);
+    BODY_FAIL_AT = std::string::npos;
+    return take(res);
+  }));
+  cut.save(s.dir + "/r0.bin");
+  expect(readFile(s.dir + "/r0.bin") == rfull(), "the file is not the whole");
+  problem(*seen == std::vector<int>{ 1, 1 }, "cut: released before each ask " + shown());
+  problem(each(3), "cut: released " + released());
+
+  given->clear();
+  auto refusedRest = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    return take(0 == call ? cutAt(head) : restFrom(head + 1));
+  }));
+  expectCode(refused([&]() { refusedRest.save(s.dir + "/r1.bin"); }), "binary_truncated");
+  problem(each(2), "refused: released " + released());
+
+  given->clear();
+  auto flag = std::make_shared<std::atomic<bool>>(false);
+  Value stop = Value(vs::Injector([flag](vs::Injection&, const Value&, const std::string&,
+                                         const Value&) -> Value {
+    flag->store(true);
+    return Value::undef();
+  }));
+  auto aborted = readHandle(scripted([=](int, const std::string&, const Value&) {
+    Value res = answerOf(200, wholeHeaders(), rfull());
+    LAST_BODY->step = head;
+    return take(res);
+  }));
+  expectCode(refused([&]() {
+    aborted.save(s.dir + "/r2.bin", Value::undef(),
+      vmap({ { "signal", binarySignal(flag) }, { "progress", stop } }));
+  }), "request_aborted");
+  problem(each(1), "aborted: released " + released());
+
+  given->clear();
+  seen->clear();
+  auto stalled = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    if (0 < call) {
+      atAsk();
+      return take(restFrom(head));
+    }
+    Value res = answerOf(200, wholeHeaders(), rfull());
+    ScriptBody* b = LAST_BODY.get();
+    b->step = head;
+    b->onPull = [b]() {
+      if (2 == b->pulls) std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    };
+    return take(res);
+  }, vmap({ { "idle", Value(200) } })));
+  stalled.save(s.dir + "/r3.bin");
+  expect(readFile(s.dir + "/r3.bin") == rfull(), "the stalled file is not the whole");
+  problem(*seen == std::vector<int>{ 1 } && each(2), "stall: at ask " + shown() + ", released " + released());
+
+  given->clear();
+  seen->clear();
+  auto ended = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    if (0 < call) {
+      atAsk();
+      return take(restFrom(head));
+    }
+    return take(answerOf(200, wholeHeaders(), rfull().substr(0, head)));
+  }));
+  ended.save(s.dir + "/r4.bin");
+  expect(readFile(s.dir + "/r4.bin") == rfull(), "the short file is not the whole");
+  problem(*seen == std::vector<int>{ 1 } && each(2), "short: at ask " + shown() + ", released " + released());
+
+  std::string why;
+  for (const auto& p : problems) why += (why.empty() ? "" : "; ") + p;
+  expect(problems.empty(), why);
+}
+
+#if !defined(_WIN32)
+// H44: a kept partial holds exactly what its token binds. The fs plugin's
+// file calls are faulted through its seam, the platform's put back however
+// a case ends.
+struct Faulted {
+  Faulted(std::function<int64_t(int, const char*, std::size_t, int64_t)> write,
+          std::function<int(int, int64_t)> truncate) {
+    binaryFileWrite = std::move(write);
+    binaryFileTruncate = std::move(truncate);
+  }
+  ~Faulted() {
+    binaryFileWrite = nullptr;
+    binaryFileTruncate = nullptr;
+  }
+};
+
+// A disk that fills: the first write passes, the second writes half of what
+// it is given, and every one after fails.
+std::function<int64_t(int, const char*, std::size_t, int64_t)> filling() {
+  auto calls = std::make_shared<int>(0);
+  return [calls](int fd, const char* buf, std::size_t len, int64_t at) -> int64_t {
+    if (2 < ++*calls) {
+      errno = ENOSPC;
+      return -1;
+    }
+    return pwrite(fd, buf, 2 == *calls ? len / 2 : len, static_cast<off_t>(at));
+  };
+}
+
+std::function<int(int, int64_t)> stuck(const std::shared_ptr<int>& asked) {
+  return [asked](int, int64_t) {
+    ++*asked;
+    errno = EIO;
+    return -1;
+  };
+}
+
+// The whole file, with a strong validator, a quarter at a time.
+Value quarters() {
+  Value res = answerOf(200, vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
+    { "content-length", Value(std::to_string(RSIZE)) } }), rfull());
+  LAST_BODY->step = RSIZE / 4;
+  return res;
+}
+
+void h44RolledBack() {
+  Scratch s;
+  std::string file = s.dir + "/w.bin";
+  auto h = readHandle(scripted(answers(quarters)));
+  SdkErrorPtr err;
+  {
+    Faulted disk(filling(), nullptr);
+    err = refused([&]() { h.save(file, keepOpts()); });
+  }
+  expectCode(err, "binary_path_refused");
+  expect(1 == CALLS, "a write that failed was asked again");
+  expect(err->resume && 0 < err->resume->offset, "the error carries no token");
+  BinaryResumeToken token = *err->resume;
+  std::string part = s.dir + "/" + token.part;
+  expect(exists(part), "the token's partial is gone");
+  auto held = static_cast<int64_t>(std::filesystem::file_size(part));
+  expect(held == token.offset, "the partial holds " + std::to_string(held) + " bytes, its token " +
+    std::to_string(token.offset));
+  auto again = readHandle(scripted(answers([token]() { return restFrom(static_cast<std::size_t>(token.offset)); })));
+  again.saveResume(file, token);
+  expect(readFile(file) == rfull(), "the file is not the source");
+  expect(partials(s.dir).empty(), "a partial is left beside the destination");
+}
+
+void h44NotKept() {
+  Scratch s;
+  std::string file = s.dir + "/w.bin";
+  auto h = readHandle(scripted(answers(quarters)));
+  auto asked = std::make_shared<int>(0);
+  SdkErrorPtr err;
+  {
+    Faulted disk(filling(), stuck(asked));
+    err = refused([&]() { h.save(file, keepOpts()); });
+  }
+  expectCode(err, "binary_path_refused");
+  expect(!err->resume, "the error carries a token from " + std::to_string(err->resume ? err->resume->offset : 0));
+  expect(!h.token(), "the client holds a token for the slot");
+  expect(partials(s.dir).empty(), "a partial is left beside the destination");
+  expect(!exists(file), "the destination was written");
+  expect(0 < *asked, "the partial was never cut back");
+}
+
+void h44RestartReleased() {
+  Scratch s;
+  auto restarted = std::make_shared<std::shared_ptr<ScriptBody>>();
+  auto h = readHandle(scripted([restarted](int call, const std::string&, const Value&) {
+    if (0 == call) return cutAt(5000);
+    Value res = answerOf(200, vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k2\"") },
+      { "content-length", Value(std::to_string(RSIZE)) } }), rfull());
+    *restarted = LAST_BODY;
+    return res;
+  }));
+  SdkErrorPtr err;
+  {
+    Faulted disk(nullptr, stuck(std::make_shared<int>(0)));
+    err = refused([&]() { h.save(s.dir + "/g.bin", keepOpts()); });
+  }
+  expectCode(err, "binary_path_refused");
+  expect(2 == CALLS, "not two requests");
+  int released = *restarted ? (*restarted)->cancels : 0;
+  expect(1 == released, "the restart's answer was let go " + std::to_string(released) + " time(s)");
+  expect(partials(s.dir).empty(), "a partial is left beside the destination");
+  expect(!h.token(), "the client holds a token for the slot");
+}
+#endif
+
 // A declared megabyte, its first answer broken after CUT bytes, the rest
 // answered from where it was asked.
 void h23Resumed() {
@@ -4157,6 +4389,14 @@ void hardCases() {
         hard("H25: a kept partial that is a link, has another name, or other content is refused", h25Refused);
         hard("H25: a partial swapped for a link while it is written is never moved into place", h25Swapped);
         hard("H26: a failed save's token is on its error, and a later save of the slot keeps it", h26Token);
+#if !defined(_WIN32)
+        hard("H44: a write that fails partway through a chunk keeps the partial its token resumes",
+          h44RolledBack);
+        hard("H44: a partial that cannot be rolled back is not kept", h44NotKept);
+        hard("H44: a restart whose truncation fails lets its answer go", h44RestartReleased);
+#endif
+        hard("every answer the loop leaves is let go once, a broken one before the rest is asked for",
+          letGoOnce);
       }
     }
   }

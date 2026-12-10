@@ -124,9 +124,14 @@ let timed_transfer (options : value) (fetchdef : value) (send : value -> value *
         (match tick () with
          | exception Sdk_error_exc e -> (Noval, Some e)
          | () ->
-           let cancel () = match getp res "cancel" with
-             | Func _ as c -> (try ignore (call_vfn c Noval) with _ -> ())
+           (* The answer's body is let go once, whoever asks for it first. *)
+           let given = getp res "cancel" and released = ref false in
+           let cancel () = match given with
+             | Func _ as c when not !released ->
+               released := true;
+               (try ignore (call_vfn c Noval) with _ -> ())
              | _ -> () in
+           (match given with Func _ -> setp res "cancel" (Func (fun _ _ _ _ -> cancel (); Noval)) | _ -> ());
            (* Idle is the network's: timed from the start of each read to its
               return, never while the reader holds a chunk. *)
            let read_tick began =

@@ -166,8 +166,10 @@ static PNError* fail(Run* r, PNError* failure) {
   response_body_cancel(r->res);
   BinarySink* out = r->out;
   char* part = strdup(out->part(out->state));
-  bool keep = r->t->keep_partial && 0 < r->offset && strong(r->etag) && 0 <= r->total &&
-    r->offset < r->total && 0 != strcmp(err->code, "binary_digest_mismatch");
+  // A partial is kept only while it holds exactly the bytes its token binds.
+  bool keep = r->t->keep_partial && 0 < r->offset && r->offset == out->size(out->state) &&
+    strong(r->etag) && 0 <= r->total && r->offset < r->total &&
+    0 != strcmp(err->code, "binary_digest_mismatch");
   if (keep) {
     BinaryResumeToken* token = (BinaryResumeToken*)calloc(1, sizeof(BinaryResumeToken));
     token->entity = strdup(r->env->entity);
@@ -222,7 +224,7 @@ static PNError* part_of(Run* r, Response* answer) {
 // A whole answer (a 200) replaces whatever the partial held.
 static PNError* whole(Run* r, Response* answer, BinaryExpect* ex) {
   PNError* err = r->out->truncate(r->out->state);
-  if (NULL != err) return fail(r, err);
+  if (NULL != err) return err;
   r->offset = 0;
   r->total = ex->length;
   r->cap = ex->cap;
@@ -244,9 +246,7 @@ static void hash_each(void* user, const uint8_t* chunk, size_t len) {
   h->update(h->state, chunk, len);
 }
 
-// One answer's body appended to the partial: NULL when it is whole, else
-// the failure as it was raised, and whether another attempt can mend it.
-static PNError* drain(Run* r, bool* mendable) {
+static PNError* append(Run* r, bool* mendable) {
   *mendable = false;
   char msg[160];
   for (;;) {
@@ -284,6 +284,15 @@ static PNError* drain(Run* r, bool* mendable) {
     return context_make_error(r->ctx, "binary_truncated", msg);
   }
   return NULL;
+}
+
+// One answer's body appended to the partial: NULL when it is whole, else
+// the failure as it was raised, and whether another attempt can mend it.
+// The answer is let go however its body ends, before the rest is asked for.
+static PNError* drain(Run* r, bool* mendable) {
+  PNError* failure = append(r, mendable);
+  response_body_cancel(r->res);
+  return failure;
 }
 
 // The rest of the file asked again, from what is verified so far, through
@@ -383,7 +392,17 @@ static PNError* resume_from_here(Run* r, int* attempt, int64_t attempts, bool re
       drop_part(r);
       err = whole(r, next, &ex);
       free(ex.value);
-      if (NULL != err) return err;
+      if (NULL != err) {
+        // Raised as it is, past fail(): the answer in hand and the partial
+        // are still let go.
+        response_body_cancel(r->res);
+        char* part = strdup(r->out->part(r->out->state));
+        r->out->abort(r->out->state);
+        r->env->drop_token(r->env->call, part);
+        free(part);
+        run_free(r);
+        return err;
+      }
       start_hash(r);
       r->t->total = r->total;
       r->t->count = 0;
@@ -465,7 +484,7 @@ static PNError* receive(const BinaryResumeEnv* env, Context* ctx, Response* resp
         : invalid(ctx, "the server answered the whole file where the rest was asked for"));
     } else {
       err = whole(r, response, expect);
-      if (NULL != err) return err;
+      if (NULL != err) return fail(r, err);
       t->restarted = 1;
     }
   }

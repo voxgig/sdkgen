@@ -111,8 +111,10 @@ impl<'a> Run<'a> {
             let t = self.transfer.borrow();
             (t.keep_partial, t.slot.clone())
         };
+        // A partial is kept only while it holds exactly the bytes its token binds.
         let keep = keep_partial
             && 0 < self.offset
+            && self.offset == self.out.size()
             && strong(&self.etag)
             && self.total.map_or(false, |t| self.offset < t)
             && "binary_digest_mismatch" != e.code;
@@ -154,9 +156,7 @@ impl<'a> Run<'a> {
 
     // A whole answer (a 200) replaces whatever the partial held.
     fn whole(&mut self, headers: &Value, ex: &Expect) -> Res<Option<(String, String)>> {
-        if let Err(e) = self.out.truncate() {
-            return Err(self.fail(e));
-        }
+        self.out.truncate()?;
         self.offset = 0;
         self.total = ex.length;
         self.cap = ex.cap;
@@ -169,8 +169,15 @@ impl<'a> Run<'a> {
         !FINAL.contains(&code) && !self.cancelled()
     }
 
-    // One answer's body appended to the partial: None when it is whole.
+    // One answer's body appended to the partial: None when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for.
     fn drain(&mut self) -> Option<Failure> {
+        let failure = self.append();
+        self.body = None;
+        failure
+    }
+
+    fn append(&mut self) -> Option<Failure> {
         let mut buf = vec![0u8; 65536];
         loop {
             if self.cancelled() {
@@ -217,7 +224,6 @@ impl<'a> Run<'a> {
             self.transfer.borrow_mut().count = next;
             tick(self.transfer, false);
         }
-        self.body = None;
         match self.total {
             Some(total) if self.offset != total => Some(Failure {
                 err: err(
@@ -395,7 +401,10 @@ impl ResumePlugin for Plugin {
                     invalid("the server answered the whole file where the rest was asked for")
                 });
             } else {
-                digest = run.whole(&headers, &expect)?;
+                digest = match run.whole(&headers, &expect) {
+                    Ok(digest) => digest,
+                    Err(e) => return Err(run.fail(e)),
+                };
                 transfer.borrow_mut().restarted = Some(true);
             }
         }
@@ -470,7 +479,17 @@ impl ResumePlugin for Plugin {
                     };
                     run.body = Some((env.body)(&mut next));
                     run.part = None;
-                    digest = run.whole(&next.headers, &ex)?;
+                    digest = match run.whole(&next.headers, &ex) {
+                        Ok(digest) => digest,
+                        Err(e) => {
+                            // Raised as it is, past fail(): the answer in hand
+                            // and the partial are still let go.
+                            run.body = None;
+                            run.out.abort();
+                            env.drop_token(&transfer.borrow().slot, &run.out.part());
+                            return Err(e);
+                        }
+                    };
                     run.hash = digest.as_ref().and_then(|(alg, _)| run.hasher(alg));
                     let mut t = transfer.borrow_mut();
                     t.total = run.total;
