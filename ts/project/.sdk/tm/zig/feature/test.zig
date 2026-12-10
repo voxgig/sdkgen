@@ -343,17 +343,27 @@ fn testFetchCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value)
     return test_fetch(w.entity, w.store, ctx, url, fetchdef);
 }
 
-// The record a slot point names by its path parameters.
+// The record a slot point names by its path parameters. A point with none
+// names the entity's one record: the first by key, where more are held.
 fn slotRecord(ctx: *Context, entmap: Value) Value {
     const names = store.pathParams(ctx.point);
-    if (0 == names.len) return h.vnull();
-    const args = h.omap();
-    for (names) |name| h.setp(args, name, utilmod.param_value(ctx, ctx.point, name));
-    const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
-    const ent = h.get_elem(found, h.vnum(0), h.vnull());
+    const ent = if (0 == names.len) firstRecord(entmap) else blk: {
+        const args = h.omap();
+        for (names) |name| h.setp(args, name, utilmod.param_value(ctx, ctx.point, name));
+        const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
+        break :blk h.get_elem(found, h.vnum(0), h.vnull());
+    };
     if (ent != .object) return h.vnull();
     h.del_prop(ent, h.vstr("$KEY"));
     return ent;
+}
+
+fn firstRecord(entmap: Value) Value {
+    var first: ?[]const u8 = null;
+    for (h.keysof_vec(entmap)) |key| {
+        if (first == null or std.mem.lessThan(u8, key, first.?)) first = key;
+    }
+    return if (first) |key| h.getp(entmap, key) else h.vnull();
 }
 
 // A multipart write fills its slots after the record it names is written.

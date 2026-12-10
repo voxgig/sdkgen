@@ -192,6 +192,17 @@ func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[s
 	return
 }
 
+// The load a created record is read back by: no action, and a record
+// rather than bytes.
+func codecPlainLoad(entcfg any) map[string]any {
+	for _, point := range codecPoints(entcfg, "load") {
+		if "" == codecAction(point) && !codecRawBinary(point["response"]) {
+			return point
+		}
+	}
+	return nil
+}
+
 func codecAction(point map[string]any) string {
 	sel, _ := point["select"].(map[string]any)
 	action, _ := sel["$action"].(string)
@@ -839,19 +850,26 @@ func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities 
 							}
 						},
 					})
-					out = append(out, codecCase{
-						name: ename + ".create: a record created where nothing was seeded is kept",
-						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
-							ent := codecEntity(sdk.TestSDK(nil, nil), accessor)
-							if _, err := ent.Create(codecArgs(point, map[string]any{"title": "kept"}), nil); err != nil {
-								t.Fatal(err)
-							}
-							made, _ := ent.Data().(map[string]any)
-							if _, err := ent.Load(map[string]any{"id": made["id"]}, nil); err != nil {
-								t.Fatalf("the created record was lost: %v", err)
-							}
-						},
-					})
+					if load := codecPlainLoad(entcfg); nil != load {
+						out = append(out, codecCase{
+							name: ename + ".create: a record created where nothing was seeded is kept",
+							run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
+								ent := codecEntity(sdk.TestSDK(nil, nil), accessor)
+								carried := codecParams(load)
+								delete(carried, "id")
+								carried["title"] = "kept"
+								if _, err := ent.Create(codecArgs(point, carried), nil); err != nil {
+									t.Fatal(err)
+								}
+								made, _ := ent.Data().(map[string]any)
+								match := codecParams(load)
+								match["id"] = made["id"]
+								if _, err := ent.Load(match, nil); err != nil {
+									t.Fatalf("the created record was lost: %v", err)
+								}
+							},
+						})
+					}
 					fields, _ := rb["fields"].([]any)
 					for _, f := range fields {
 						field, _ := f.(map[string]any)
@@ -919,7 +937,9 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 		"binary": map[string]any{ename: map[string]any{"p1": map[string]any{key: map[string]any{
 			"data": "0123456789", "type": "text/plain"}}}},
 	}, nil)
-	utility := client.GetUtility()
+	// A route with no path parameter names the one record held, so a record
+	// not held is asked of a client that holds none.
+	bare := sdk.TestSDK(map[string]any{"entity": map[string]any{ename: map[string]any{}}}, nil)
 	ask := func(row codecMockRow) map[string]any {
 		opname, point := "load", readpoint
 		if "GET" != row.method {
@@ -933,11 +953,16 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 		for param := range codecParams(point) {
 			match[param] = id
 		}
+		held := client
+		if "p1" != id && 0 == len(match) {
+			held = bare
+		}
+		utility := held.GetUtility()
 		ctx := utility.MakeContext(map[string]any{"opname": opname, "ctrl": map[string]any{},
-			"reqmatch": match, "reqdata": match}, client.GetRootCtx())
+			"reqmatch": match, "reqdata": match}, held.GetRootCtx())
 		ctx.Op = sdk.NewOperation(map[string]any{"entity": ename, "name": opname, "input": "match"})
 		ctx.Point = point
-		ctx.Entity = codecEntity(client, accessor)
+		ctx.Entity = codecEntity(held, accessor)
 		headers := map[string]any{}
 		for k, v := range row.headers {
 			headers[k] = v

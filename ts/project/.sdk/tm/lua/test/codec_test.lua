@@ -449,11 +449,14 @@ local function mock_store_case(ename, accessor, read, write)
     end
     hook.add = {}
     if write ~= nil then
-      local gone = none[accessor](none)
+      -- A route with no path parameter names the one record held, so a
+      -- record not held is written through a client that holds none.
+      local owner = next(params(write)) == nil and mock({ entity = { [ename] = {} } }) or none
+      local gone = owner[accessor](owner)
       local gid = { id = "gone" }
       for k in pairs(params(read)) do gid[k] = "gone" end
       gone:match_set(gid)
-      gone:binary(slot ~= "" and slot or nil):put(none.binary.bytes("x"))
+      gone:binary(slot ~= "" and slot or nil):put(owner.binary.bytes("x"))
       assert.are.equal(404, hook.seen.status)
     end
     local described = {}

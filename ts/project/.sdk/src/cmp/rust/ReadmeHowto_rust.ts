@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { crateIdent, rustVarName, rustMethodName } from './utility_rust'
+
+const lit = (text: any): string => stringLiteral('rust', String(text))
+
 
 
 // A type-correct rust expression constructing a voxgig struct Value.
@@ -97,9 +100,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`rust
 let result = client.direct(jo(vec![
-    ("path", Value::str("${dx.path}")),
+    ("path", Value::str(${lit(dx.path)})),
     ("method", Value::str("${dx.method}")),
-    ("params", jo(vec![("${dx.param}", Value::str("example"))])),
+    ("params", jo(vec![(${lit(dx.param)}, Value::str("example"))])),
 ])).unwrap();
 
 if getp(&result, "ok") == Value::Bool(true) {
@@ -117,9 +120,9 @@ if getp(&result, "ok") == Value::Bool(true) {
 \`\`\`rust
 // prepare() returns the fetch definition on Ok and Err on failure.
 let fetchdef = client.prepare(jo(vec![
-    ("path", Value::str("${dx.path}")),
+    ("path", Value::str(${lit(dx.path)})),
     ("method", Value::str("${dx.method}")),
-    ("params", jo(vec![("${dx.param}", Value::str("example"))])),
+    ("params", jo(vec![(${lit(dx.param)}, Value::str("example"))])),
 ])).unwrap();
 
 println!("{:?}", getp(&fetchdef, "url"));

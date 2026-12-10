@@ -188,6 +188,48 @@ class PipelineTest < Minitest::Test
     assert_includes err.message, "Operation \"load:audio\""
   end
 
+  def test_make_point_a_create_reaches_the_route_its_match_or_a_default_fills
+    byid = { "method" => "POST", "parts" => ["pet", "{id}"],
+             "args" => { "params" => [{ "name" => "id", "orig" => "petId" }] },
+             "select" => { "exist" => ["id"] } }
+    plain = { "method" => "POST", "parts" => ["pet"], "args" => { "params" => [] }, "select" => {} }
+    create = ->(params, match, reqdata) {
+      ctx = make_ctx
+      ctx.op = ProjectNameOperation.new({
+        "name" => "create", "entity" => "pet", "input" => "data", "points" => [byid, plain] })
+      ctx.options = (ctx.options || {}).merge("params" => params)
+      ctx.match = match
+      ctx.reqmatch = {}
+      ctx.reqdata = reqdata
+      ctx.data = {}
+      out, err = @utility.make_point.call(ctx)
+      assert_nil err
+      out
+    }
+    assert_same byid, create.call({}, { "id" => 101 }, {})
+    assert_same byid, create.call({ "id" => 101 }, {}, {})
+    assert_same byid, create.call({ "petId" => 101 }, {}, {})
+    assert_same byid, create.call({}, {}, { "id" => 101 })
+    assert_same plain, create.call({}, {}, {})
+  end
+
+  def test_make_point_the_route_the_call_names_most_closely_wins
+    header = [{ "name" => "lw_client", "orig" => "Lw-Client" }]
+    users = { "method" => "GET", "parts" => ["v2", "users"],
+              "args" => { "header" => header, "params" => [] }, "select" => { "exist" => ["lw_client"] } }
+    seat = { "method" => "GET", "parts" => ["v2", "seats", "{seat_id}", "users"],
+             "args" => { "header" => header, "params" => [{ "name" => "seat_id", "orig" => "id" }] },
+             "select" => { "exist" => ["seat_id"] } }
+    ctx = make_ctx
+    ctx.op = ProjectNameOperation.new({
+      "name" => "list", "entity" => "user", "input" => "match", "points" => [users, seat] })
+    ctx.reqmatch = { "seat_id" => "p1", "lw_client" => "h1" }
+    ctx.match = {}
+    out, err = @utility.make_point.call(ctx)
+    assert_nil err
+    assert_same seat, out
+  end
+
 
   # === make_spec ===
 
@@ -706,8 +748,9 @@ class PipelineTest < Minitest::Test
 
   def test_prepare_auth_a_raw_apikey_goes_in_as_is
     cred = auth_credential
-    expected = cred.nil? ? nil : cred["pair"] + "K"
-    assert_equal expected, auth_placed({ "apikey" => "K", "auth" => auth_block("") })
+    placed = auth_placed({ "apikey" => "K", "auth" => auth_block("") })
+    return assert_nil placed if cred.nil?
+    assert_equal cred["pair"] + "K", placed
   end
 
   def test_prepare_auth_an_empty_apikey_drops_the_credential

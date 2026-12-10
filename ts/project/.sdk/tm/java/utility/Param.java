@@ -32,7 +32,7 @@ public final class Param {
   }
 
   // The name a point gives a parameter in the call, if it renames it.
-  private static String alias(Map<String, Object> point, String key) {
+  static String alias(Map<String, Object> point, String key) {
     if (point != null) {
       Map<String, Object> alias = Helpers.toMapAny(Struct.getprop(point, "alias"));
       if (alias != null) {

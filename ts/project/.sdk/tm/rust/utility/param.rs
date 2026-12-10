@@ -29,7 +29,7 @@ pub fn param_util(ctx: &Rc<Context>, paramdef: &ParamDef) -> Value {
 }
 
 // The name a point gives a parameter in the call, if it renames it.
-fn param_alias(point: &Value, key: &str) -> String {
+pub fn param_alias(point: &Value, key: &str) -> String {
     if point.is_noval() {
         return String::new();
     }

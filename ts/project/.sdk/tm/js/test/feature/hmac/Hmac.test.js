@@ -256,6 +256,57 @@ describe('feature:hmac', () => {
     })
 
 
+  test('a redirect chain that has left its first origin is never signed again', { skip: NO_SCHEME },
+    async () => {
+      const seen = []
+      const listener = (name) => createServer((req, res) => {
+        seen.push({ name, url: 'http://' + req.headers.host + req.url, method: req.method, headers: req.headers })
+        const hop = hops[name + ' ' + req.url]
+        if (null != hop) {
+          res.writeHead(307, { location: hop() }).end()
+        }
+        else {
+          res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"i1"}')
+        }
+      })
+      const home = listener('home')
+      const away = listener('away')
+      const origin = (server) => 'http://127.0.0.1:' + server.address().port
+      const hops = {
+        'home /first': () => origin(away) + '/second',
+        'away /second': () => '/third',
+        'away /third': () => origin(home) + '/fourth',
+      }
+      for (const server of [home, away]) {
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      }
+      try {
+        const sdk = signingAs(new SDK({
+          test: { active: false },
+          apikey: VENDOR.apikey, secret: VENDOR.secret,
+          base: origin(home), prefix: '', suffix: '',
+          auth: { scheme: SCHEME.name },
+          feature: { hmac: { active: true } },
+        }), VENDOR_FORMAT)
+        const res = await sdk.direct({ method: 'GET', path: '/first' })
+        assert.ok(res.ok, String(res.err))
+        const route = (req) => req.name + ' ' + new URL(req.url).pathname
+        assert.deepEqual(seen.map(route), ['home /first', 'away /second', 'away /third', 'home /fourth'])
+        verify(seen[0])
+        for (const req of seen.slice(1)) {
+          assert.equal(req.headers.authorization, undefined, 'signed: ' + route(req))
+        }
+        assert.deepEqual(sdk._hmac, { signed: 1, refused: 0 })
+      }
+      finally {
+        for (const server of [home, away]) {
+          server.close()
+          server.closeAllConnections()
+        }
+      }
+    })
+
+
   test('a retried write keeps its idempotency key and is signed afresh',
     { skip: NO_SCHEME || without('retry') || without('idempotency') }, async (t) => {
       const write = await usableOp(['create', 'update', 'remove'])

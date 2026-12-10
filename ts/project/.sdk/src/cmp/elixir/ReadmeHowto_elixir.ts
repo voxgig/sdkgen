@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { elixirLit, elixirString } from './utility_elixir'
+
+const lit = (text: any): string => stringLiteral('elixir', String(text))
+
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -69,9 +72,9 @@ alias Voxgig.Struct, as: S
 alias ${Name}.Helpers, as: H
 
 result = ${Name}.direct(sdk, H.deep(%{
-  "path" => "${dx.path}",
+  "path" => ${lit(dx.path)},
   "method" => "${dx.method}",
-  "params" => %{"${dx.param}" => "example"}
+  "params" => %{${lit(dx.param)} => "example"}
 }))
 
 if S.getprop(result, "ok") do
@@ -91,9 +94,9 @@ alias ${Name}.Helpers, as: H
 
 # prepare/2 returns the fetch definition and raises on error.
 fetchdef = ${Name}.prepare(sdk, H.deep(%{
-  "path" => "${dx.path}",
+  "path" => ${lit(dx.path)},
   "method" => "${dx.method}",
-  "params" => %{"${dx.param}" => "example"}
+  "params" => %{${lit(dx.param)} => "example"}
 }))
 
 IO.inspect(Voxgig.Struct.getprop(fetchdef, "url"))

@@ -400,6 +400,130 @@ main: kit: flow: FileArtworkFlow: {
 `
 
 
+// The kept-record case: a multipart create on an entity with no load, which
+// must not run; one whose load needs a parameter the create does not take,
+// beside a slot its part fills; and a create with no body, the same way.
+const KEPT_MODEL = `
+main: kit: entity: album: {
+  alias: field: {}
+  name: "album"
+  id: { field: "id", name: "id" }
+  field: {
+    id:       { name: "id",       kind: "field", type: "\`$STRING\`", required: true }
+    label_id: { name: "label_id", kind: "field", type: "\`$STRING\`" }
+    title:    { name: "title",    kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "label_id": { h: 'Label Id', n: "label_id", r: false, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "label_id", or: "label_id", r: true, t: "\`$STRING\`", ex: "lb01" }
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "al01" }
+        ] }
+        m: "GET", o: "/label/{label_id}/album/{id}"
+        s: [{ lit: "label" }, { var: "label_id" }, { lit: "album" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/album", s: [{ lit: "album" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: entity: clip: {
+  alias: field: {}
+  name: "clip"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/clip", s: [{ lit: "clip" }]
+        rb: { kind: "multipart", media: "multipart/form-data", fields: [
+          { name: "media", binary: true, media: "video/mp4" }
+          { name: "title" }
+        ] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: entity: track: {
+  alias: field: {}
+  name: "track"
+  id: { field: "id", name: "id" }
+  field: {
+    id:       { name: "id",       kind: "field", type: "\`$STRING\`", required: true }
+    album_id: { name: "album_id", kind: "field", type: "\`$STRING\`" }
+    title:    { name: "title",    kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "album_id": { h: 'Album Id', n: "album_id", r: false, t: "\`$STRING\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [
+          { k: "param", n: "album_id", or: "album_id", r: true, t: "\`$STRING\`", ex: "al01" }
+          { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" }
+        ] }
+        m: "GET", o: "/album/{album_id}/track/{id}"
+        s: [{ lit: "album" }, { var: "album_id" }, { lit: "track" }, { var: "id" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      }
+      {
+        g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "t01" } ] }
+        m: "GET", o: "/track/{id}/audio", s: [{ lit: "track" }, { var: "id" }, { lit: "audio" }]
+        q: { "$action": "audio", exist: ["id"] }
+        rs: { kind: "raw", media: "audio/wav", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/track", s: [{ lit: "track" }]
+        rb: { kind: "multipart", media: "multipart/form-data", fields: [
+          { name: "audio", binary: true, media: "audio/wav" }
+          { name: "title" }
+        ] }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicAlbumFlow: { entity: "album", kind: "basic", name: "BasicAlbumFlow", step: [] }
+
+main: kit: flow: BasicClipFlow: { entity: "clip", kind: "basic", name: "BasicClipFlow", step: [] }
+
+main: kit: flow: BasicTrackFlow: { entity: "track", kind: "basic", name: "BasicTrackFlow", step: [] }
+`
+
+
 // Upload sessions, in the shape apidef writes for an entity whose append
 // speaks a dialect (its `session` fact, apidef docs/reference/model.md,
 // ModelSession): JSON create, load and remove, and a PATCH append whose
@@ -521,5 +645,6 @@ export {
   APP_SESSION_MODEL,
   CODEC_CASES,
   CODEC_MODEL,
+  KEPT_MODEL,
   SESSION_MODEL,
 }

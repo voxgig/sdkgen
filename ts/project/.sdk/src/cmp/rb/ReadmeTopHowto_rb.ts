@@ -1,5 +1,8 @@
 
-import { cmp, Content, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
+
+const lit = (text: any): string => stringLiteral('rb', String(text))
+
 
 
 const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
@@ -9,9 +12,9 @@ const ReadmeTopHowto = cmp(function ReadmeTopHowto(props: any) {
   Content(`**Ruby:**
 \`\`\`ruby
 result = client.direct({
-  "path" => "${dx.path}",
+  "path" => ${lit(dx.path)},
   "method" => "${dx.method}",
-  "params" => { "${dx.param}" => "example" },
+  "params" => { ${lit(dx.param)} => "example" },
 })
 \`\`\`
 

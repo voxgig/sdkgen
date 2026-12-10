@@ -183,22 +183,30 @@ defmodule ProjectName.HmacTest do
   # request it reads is sent to the test process, and returned once run has
   # been handed the base URL.
   defp serving(requests, run) do
-    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
-    {:ok, port} = :inet.port(listen)
+    {listen, base} = listening()
     parent = self()
-    spawn(fn -> serve(listen, parent, requests) end)
+    spawn(fn -> serve(listen, parent, requests, %{"/first" => "/second"}) end)
 
     try do
-      run.("http://127.0.0.1:#{port}")
-      for _ <- 1..requests, do: (receive do {:seen, req} -> req after 5000 -> nil end)
+      run.(base)
+      seen(requests)
     after
       :gen_tcp.close(listen)
     end
   end
 
-  defp serve(_listen, _parent, 0), do: :ok
+  defp listening do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    {listen, "http://127.0.0.1:#{port}"}
+  end
 
-  defp serve(listen, parent, n) do
+  defp seen(requests), do: for(_ <- 1..requests, do: (receive do {:seen, req} -> req after 5000 -> nil end))
+
+  # A path the redirects name answers 307 to its location.
+  defp serve(_listen, _parent, 0, _redirects), do: :ok
+
+  defp serve(listen, parent, n, redirects) do
     with {:ok, sock} <- :gen_tcp.accept(listen) do
       [head, rest] = String.split(read_until(sock, "", &String.contains?(&1, "\r\n\r\n")), "\r\n\r\n", parts: 2)
       [line | lines] = String.split(head, "\r\n")
@@ -217,13 +225,14 @@ defmodule ProjectName.HmacTest do
       reply = ~s({"id":"i1"})
 
       :gen_tcp.send(sock,
-        if(path == "/first",
-          do: "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-          else: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(reply)}\r\n" <>
-            "Connection: close\r\n\r\n" <> reply))
+        case Map.get(redirects, path) do
+          nil -> "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(reply)}\r\n" <>
+            "Connection: close\r\n\r\n" <> reply
+          location -> "HTTP/1.1 307 X\r\nLocation: #{location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        end)
 
       :gen_tcp.close(sock)
-      serve(listen, parent, n - 1)
+      serve(listen, parent, n - 1, redirects)
     end
   end
 
@@ -382,6 +391,36 @@ defmodule ProjectName.HmacTest do
       assert Enum.map(seen, & &1.path) == ["/first", "/second"]
       assert verify(Enum.at(seen, 0)) != verify(Enum.at(seen, 1))
       assert_received {:counts, {2, 0}}
+    end
+
+    # A plain request and a transfer take the loop's two hop rules.
+    test "a redirect chain that has left its first origin is never signed again" do
+      parent = self()
+
+      for {how, ctrl} <- [{"sent plainly", S.jm([])}, {"as a read transfer", S.jm(["transfer", S.jm(["direction", "read"])])}] do
+        {home, homebase} = listening()
+        {away, awaybase} = listening()
+        spawn(fn -> serve(home, parent, 2, %{"/first" => awaybase <> "/second"}) end)
+        spawn(fn -> serve(away, parent, 2, %{"/second" => "/third", "/third" => homebase <> "/fourth"}) end)
+
+        try do
+          sdk = signing_as(live_client(homebase), @vendor_format)
+          res = ProjectName.direct(sdk, S.jm(["method", "GET", "path", "/first", "ctrl", ctrl]))
+          assert S.getprop(res, "ok") == true, "#{how}: #{inspect(S.getprop(res, "err"))}"
+          sent = seen(4)
+          urls = Enum.map(sent, &(&1 && &1.url))
+
+          assert urls == [homebase <> "/first", awaybase <> "/second", awaybase <> "/third", homebase <> "/fourth"],
+                 "#{how}: #{inspect(urls)}"
+
+          verify(hd(sent))
+          for req <- tl(sent), do: refute(Map.has_key?(req.headers, "authorization"), "#{how}: #{req.url} was signed")
+          assert counts(sdk) == {1, 0}, "#{how}: #{inspect(counts(sdk))}"
+        after
+          :gen_tcp.close(home)
+          :gen_tcp.close(away)
+        end
+      end
     end
 
     test "a retry is signed afresh, wherever hmac is activated" do

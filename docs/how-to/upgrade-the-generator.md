@@ -1057,6 +1057,226 @@ handling" section do not change. The files of each SDK target, where
 A project that changed its copy of one of these templates takes the change
 by the three-way merge `package update` makes.
 
+## Upgrade to 4.66.0
+
+4.66.0 changes nothing a generated client does. It changes where the
+generator keeps the client's options, the generated test suites of an SDK
+whose API signs its requests, and one build file in the `zig` and `ocaml`
+targets. [The safe path](#the-safe-path) is the whole upgrade.
+
+The client options are records under `main: kit: option` in the base model,
+and each bundled feature's model names and describes its options. The
+generator assembles the options' validation spec and each Client options
+table from those records, and the records change no generated file. A
+project that declares client options of its own under `main: kit: optspec`
+or `main: kit: optdoc` still generates as before. The generator reads each
+such declaration as a record and warns, naming the record to write in its
+place, since the next major release refuses those keys. A declaration that
+breaks a rule of option records still generates as before, with a warning
+that names the rule. [`main.kit.option.<id>`](../reference/model.md#mainkitoptionid)
+lists the fields a record takes.
+
+Where the API's primary scheme signs requests, the generated suites now
+build the client of a case whose subject is not signing as a caller of such
+an SDK would:
+
+- with the `hmac` signer on, where the case needs a client on the API's own
+  scheme;
+- on the first declared scheme that does not sign, where the case sends a
+  stream body, which the signer refuses, or tests where the auth step places
+  a credential. Where the API declares no such scheme, the case skips and
+  says why.
+
+Before 4.66.0 those cases failed in such an SDK, or passed without testing
+what they name. In any other SDK the suites run as they did. Two build files
+change with them. A generated `build.zig` passes `-Dtest-filter` to its
+feature and codec test steps, as its other test steps already did, and the
+`ocaml` `Makefile` builds the codec suite with the shared test helpers.
+
+## Upgrade to 4.66.1
+
+4.66.1 fixes seven defects that generated SDKs showed on real API
+definitions. One fix changes which endpoint a call reaches where an
+operation has several: read
+[Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
+before regenerating an SDK that has such operations. The other fixes change
+the test mock, the generated tests and the generated examples, and no
+request an SDK sends outside test mode.
+
+### Check which endpoint an operation with several endpoints reaches
+
+Where an operation of an entity has more than one endpoint, 4.66.1 changes
+how the client chooses between them. An operation with one endpoint is as
+it was, and so is the choice a call makes by naming an `$action`.
+
+An endpoint requires fields (`select.exist` in the model). Before 4.66.1 a
+required field counted as given only in the call's argument or in what the
+entity holds for that operation: its data for `create`, `update` and
+`patch`, and its match for the other operations. The client then took the
+first endpoint, in model order, whose required fields were all given.
+
+Two rules replace that:
+
+- A required field that is one of the endpoint's path parameters counts as
+  given wherever the path takes its value from: the call's argument, the
+  entity's match and data, and the client's `params` option, under each
+  name the path reads the parameter by. Any other required field is read
+  as before.
+- Of the endpoints a call satisfies, the client takes the one with the
+  most path parameters that the call's own argument names. Among equals
+  it takes the endpoint the model declares first, as before. What the
+  entity holds and the `params` option count towards satisfying an
+  endpoint, and never towards that count.
+
+Two kinds of call reach a different endpoint:
+
+- A call whose path parameter comes from the entity or from the `params`
+  option, where the model declares the endpoint that takes it before the
+  one the call reached. For an API that declares `POST /pet/{petId}` and
+  then `POST /pet`, each of these calls sends `POST /pet/101`, where it
+  sent `POST /pet`:
+
+  ```ts
+  await client.Pet({ id: 101 }).create({ name: 'Rex' })
+  await new PetstoreSDK({ params: { id: 101 } }).Pet().create({ name: 'Rex' })
+  ```
+
+  `client.Pet().create({ id: 101, name: 'Rex' })` sent `POST /pet/101`
+  before, and still does. The same holds for a `load`, `list` or `remove`
+  on an instance whose data holds the parameter: the data an earlier
+  operation left on the instance counts now, as its match did before.
+- A call that names a path parameter of an endpoint the model declares
+  after one the call also satisfies. Where `GET /users` requires a header
+  that every call sends and `GET /seats/{id}/users` requires `seat_id`,
+  `list({ seat_id: 'p1' })` sends `GET /seats/p1/users`, where it sent
+  `GET /users` and dropped the parameter.
+
+To reach the endpoint with fewer path parameters, call it on an instance
+that holds none of the others, from `client.Pet()` or `make()`, on a
+client whose `params` option sets none of them.
+
+The `point_no_match` error is as it was. For a call that names an
+`$action`, the fields its message lists as missing follow the first rule.
+
+### The test mock answers a file slot whose route has no path parameter
+
+In test mode, a file slot at a route with no path parameter, such as
+`GET /octocat`, named no record the mock held: a read answered `404`
+even where the test had seeded the bytes, and a write was lost. Such a slot
+now belongs to the entity's one record, which is the record with the first
+key in sorted order where several are seeded. Where none is seeded, a read
+or a write answers `404`. A slot whose route has a path parameter is as it
+was.
+
+The generated file-flow tests seed the record the mock chooses. The README
+examples tests of `ts`, `go`, `py`, `rb`, `lua`, `perl` and `php` seed it
+for the file examples they run.
+
+### Generated tests and examples quote model text for their language
+
+The generated direct tests, and the README examples that show a path or a
+value from the model, wrote that text between quotes as it stood. A path
+that holds a quote, a backslash or a `$` then gave a test that did not
+compile, or one that sent another path. Each bundled target's components
+now write such text through one function, `stringLiteral(lang, text)`,
+which escapes it by that language's rules. `@voxgig/sdkgen` exports it, so
+a component of a project or of a package can use it too.
+
+For text that needs no escape the generated files do not change, except
+that the `php` direct tests now quote a parameter's example with single
+quotes. No action is needed beyond regenerating.
+
+### The generated suites pass on more API shapes
+
+Three generated tests failed on APIs the SDK itself handled:
+
+- The definition suite of the `ts` and `js` targets called `load` on an
+  endpoint that answers bytes, which `load` refuses. It now reads such an
+  endpoint through its file slot, `entity.binary(slot).bytes()`, and checks
+  the route, the query, the credential and the bytes. The slot's calls
+  take no argument of the endpoint, so the test gives each query parameter
+  as a default in the client's `params` option.
+- The codec suite's case "a record created where nothing was seeded is
+  kept", which the `py`, `go`, `csharp`, `swift`, `scala`, `clojure` and
+  `elixir` targets carry, loaded the record by `id` alone, on every entity
+  with a multipart `create`. It now runs only where the entity has a `load`
+  that answers a record and names no action, and it passes the path
+  parameters of that `load`.
+- The `rb` target's `Gemfile` named `minitest` with no version, beside a
+  `.gemspec` file that said `~> 5.0`, so `bundle install` took release 6
+  of `minitest`, where `assert_equal nil` fails. Both files now say
+  `">= 5.0", "< 7"`, and the pipeline test uses `assert_nil`.
+
+### Every target runs the endpoint cases of the shared corpus
+
+The primary corpus runners of `js`, `lua`, `php`, `swift`, `rust`, `c`,
+`zig`, `clojure`, `elixir`, `ocaml` and `scala` did not run the corpus
+section that pins how the client chooses an endpoint, `makePoint`. They do
+now, as the other nine bundled targets did. A project's corpus already
+holds that section, so these suites run its cases with no change to the
+project.
+
+The cases that pin the two rules of 4.66.1 arrive with the create-sdkgen
+release that follows this one, in the corpus a re-scaffold refreshes. They
+fail on templates older than 4.66.1, so update the targets in the same
+change as the corpus.
+
+### Know which generated files change in 4.66.1
+
+For the bundled targets, regenerating an SDK whose API has none of the
+preceding shapes changes these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target | its endpoint step | The two rules of [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches). Where the parameter step is a file of its own and changes too, it gains the lookup the two steps share. |
+| Each SDK target | its test mock | A file slot whose route has no path parameter belongs to the entity's one record. |
+| `js`, `lua`, `php`, `swift`, `rust`, `c`, `zig`, `clojure`, `elixir`, `ocaml`, `scala` | its corpus runner | It runs the `makePoint` section. |
+| `go`, `py`, `rb` | its pipeline test | Tests of the two rules. In `rb`, `assert_nil` where the test expects nil. |
+| `rb` | `Gemfile`, `<Name>_sdk.gemspec` | The `minitest` range. |
+| `ts`, `js` | `test/definition-runner.ts`, `test/definition-runner.js` | A point that answers bytes is read or written through its slot. |
+| `php` | each `test/<Entity>DirectTest.php` | A parameter's example is quoted with single quotes. |
+
+The files of each SDK target, where `<name>` and `<Name>` are the
+project's:
+
+| Target | Endpoint step | Test mock | Corpus runner |
+| --- | --- | --- | --- |
+| `c` | `utility/make_point.c`, `utility/param.c`, `core/sdk.h` | `feature/test.c` | `tests/primary_corpus_test.c` |
+| `clojure` | `src/sdk/core.clj` | `src/sdk/features.clj` | `test/sdk/test/primary.clj` |
+| `cpp` | `utility/make_point.cpp`, `utility/param.cpp`, `utility/param.hpp` | `feature/test.hpp` | |
+| `csharp` | `utility/MakePoint.cs` | `feature/TestFeature.cs` | |
+| `elixir` | `lib/<name>/make_point.ex`, `lib/<name>/param.ex` | `lib/<name>/feature/test.ex` | `test/primary_utility_test.exs` |
+| `go` | `utility/make_point.go` | `feature/test_feature.go` | |
+| `java` | `utility/MakePoint.java`, `utility/Param.java` | `feature/TestFeature.java` | |
+| `js` | `src/utility/MakePointUtility.js` | `src/feature/test/TestFeature.js` | `test/utility/PrimaryUtility.test.js` |
+| `kotlin` | `utility/MakePoint.kt`, `utility/Param.kt` | `feature/TestFeature.kt` | |
+| `lua` | `utility/make_point.lua` | `feature/test_feature.lua` | `test/primary_utility_test.lua` |
+| `ocaml` | `sdk_make_point.ml` | `sdk_features.ml` | `test/primary_utility_test.ml` |
+| `perl` | `utility/make_point.pm` | `feature/test_feature.pm` | |
+| `php` | `utility/MakePoint.php`, `utility/Param.php` | `feature/TestFeature.php` | `test/PrimaryUtilityTest.php` |
+| `py` | `<name>_sdk/utility/make_point.py` | `<name>_sdk/feature/test_feature.py` | |
+| `rb` | `utility/make_point.rb` | `feature/test_feature.rb` | |
+| `rust` | `utility/make_point.rs`, `utility/param.rs` | `feature/test.rs` | `tests/primary_utility_test.rs` |
+| `scala` | `utility/Make.scala`, `utility/Misc.scala` | `feature/TestFeature.scala` | `sdktest/PrimaryCorpus.scala` |
+| `swift` | `Sources/<Name>Sdk/utility/Make.swift`, `Sources/<Name>Sdk/utility/Prepare.swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | `Tests/<Name>SdkTests/PrimaryUtilityTest.swift` |
+| `ts` | `src/utility/MakePointUtility.ts` | `src/feature/test/TestFeature.ts` | |
+| `zig` | `core/utility.zig` | `feature/test.zig` | `test/primary_utility_test.zig` |
+
+An API with one of the preceding shapes changes these as well:
+
+| Shape | Target | File | What changes |
+| --- | --- | --- | --- |
+| A `create` whose route has a path parameter | `c`, `cpp`, `java`, `kotlin`, `perl`, `php`, `py`, `rb`, `rust` | the entity's test | The create-route test reads the request's URL and requires each path parameter's value in it, as the `ts`, `js` and `go` tests did. |
+| A file slot | each SDK target but `c`, `cpp`, `swift` and `zig` | the entity's test, which in `clojure` is `test/sdk/gentest.clj` | The file-flow tests seed the record the mock chooses. |
+| A file slot whose route has no path parameter | `c`, `cpp` | the entity's test | The file-flow tests seed the entity's one record. |
+| A file slot whose route has no path parameter | `ts`, `go`, `py`, `rb`, `lua`, `perl`, `php` | its README examples test | It seeds the entity's one record. |
+| A form, multipart or raw body, or a file slot | `py`, `go`, `csharp`, `swift`, `scala`, `clojure`, `elixir`, `lua`, `perl` | its codec test | In `py`, `go`, `csharp`, `swift`, `scala`, `clojure` and `elixir`, the kept-record case, as the preceding section says. In `go`, `lua`, `perl` and `py`, the test asks for a record the mock does not hold, at a route with no path parameter, through a client that holds none. |
+| An endpoint that answers bytes | `ts`, `js` | `test/definition.test.ts`, `test/definition.test.js` | The plan names the point's slot. |
+| A path, a parameter name or an example that needs an escape | each SDK target | `README.md` and the root `README.md`; the entity's direct test, in each target but `clojure`, `elixir`, `ocaml`, `swift` and `zig`; the entity's test in `php` and `kotlin`; `test/generated_test.zig` in `zig` | The text is written as a literal of the language. |
+
+A project that changed its copy of one of these templates takes the change
+by the three-way merge `package update` makes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

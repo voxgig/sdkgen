@@ -409,6 +409,80 @@ fn a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path() {
 }
 
 #[test]
+fn a_redirect_chain_that_has_left_its_first_origin_is_never_signed_again() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    if skipped(no_scheme()) {
+        return;
+    }
+    let home = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let away = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let (home_port, away_port) = (home.local_addr().unwrap().port(), away.local_addr().unwrap().port());
+    let seen: Arc<Mutex<Vec<(&'static str, String, String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+    for (origin, listener) in [("home", home), ("away", away)] {
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.expect("a connection");
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if 0 == n {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let head = String::from_utf8_lossy(&raw).to_string();
+                let mut line = head.lines().next().unwrap_or("").split(' ');
+                let (method, path) = (line.next().unwrap_or("").to_string(), line.next().unwrap_or("").to_string());
+                let authorization = head.lines()
+                    .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("authorization")))
+                    .map(|(_, v)| v.trim().to_string());
+                let moved = |location: String| format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    location);
+                let reply = match path.as_str() {
+                    "/first" => moved(format!("http://127.0.0.1:{}/second", away_port)),
+                    "/second" => moved("/third".to_string()),
+                    "/third" => moved(format!("http://127.0.0.1:{}/fourth", home_port)),
+                    _ => "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"id\":\"i1\"}"
+                        .to_string(),
+                };
+                log.lock().unwrap().push((origin, method, path, authorization));
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+    }
+
+    let sdk = ProjectNameSDK::new(jo(vec![
+        ("test", jo(vec![("active", Value::Bool(false))])),
+        ("apikey", Value::str(APIKEY)),
+        ("secret", Value::str(SECRET)),
+        ("base", Value::str(format!("http://127.0.0.1:{}", home_port))),
+        ("prefix", Value::str("")),
+        ("suffix", Value::str("")),
+        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
+        ("feature", jo(vec![("hmac", active())])),
+    ])).map_err(|e| e.msg.clone()).unwrap();
+    signing_as(&sdk, &vendor_format());
+    let res = sdk.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/first"))]))
+        .expect("direct");
+    assert!(ok(&res), "{}", jsonify(&res, None));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().map(|s| (s.0, s.2.as_str())).collect::<Vec<_>>(),
+        vec![("home", "/first"), ("away", "/second"), ("away", "/third"), ("home", "/fourth")],
+    );
+    verify(&seen[0].1, &seen[0].2, seen[0].3.as_deref().expect("the first request is signed"), "", SECRET);
+    for (origin, _, path, authorization) in &seen[1..] {
+        assert_eq!(authorization.as_deref(), None, "{} {} carries a signature", origin, path);
+    }
+    assert_eq!(record(&sdk), (1, 0));
+}
+
+#[test]
 fn a_retry_is_signed_afresh_wherever_hmac_is_activated() {
     if skipped(no_scheme().or_else(|| without("retry"))) {
         return;

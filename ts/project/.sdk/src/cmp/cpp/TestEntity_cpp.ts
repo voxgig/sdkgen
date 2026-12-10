@@ -286,11 +286,15 @@ function fileFlowCase(ProjectName: string, livevar: string, evar: string, entity
   const q = (v: any) => JSON.stringify(String(v))
   const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
 
+  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
+  const lone = entity.name + '01'
+  const unbound = (step: any) => !created && 0 === binding(step).length
   const seeds: Record<string, Record<string, any>> = {}
   if (!created) {
     for (const step of steps) {
       const m = Object.fromEntries(binding(step))
       if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+      if (unbound(step)) seeds[lone] = { ...(seeds[lone] || {}), id: lone }
     }
   }
   const record = (m: Record<string, any>) =>
@@ -360,7 +364,8 @@ ${'' === (file.action ?? '') ? '' : `    map_put(data, "$action", Value(${q(file
         const sized = null != file.size
         lines.push(`  {
     Value m = ${match};
-${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, m, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
+${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, ${unbound(step) ?
+  `vmap({{"id", Value(${q(lone)})}})` : 'm'}, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
     std::string got(raw.begin(), raw.end());
 ${sized ? `    ASSERT_TRUE(got == ${content(file)}, "file: the content read is what the flow wrote");
     ASSERT_EQ(ff::fileSha256(got), std::string(${q(fileContentDigest(file.content, file.size, file.seed))}),
@@ -531,21 +536,30 @@ function routeTest(ProjectName: string, entity: ModelEntity, evar: string,
     return { code: '', tests: [] }
   }
   const given = 'vmap({' + params.map((p) => `{${JSON.stringify(p.name)}, Value(${JSON.stringify(p.value)})}`).join(', ') + '})'
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
   return {
     tests: [`${evar}_entity_create_route`],
     code: `
 static void ${evar}_entity_create_route() {
+  std::vector<Value> explains = { vmap(), vmap(), vmap() };
   auto rsdk = ${ProjectName}SDK::testSDK(Value::undef(), Value::undef());
   auto onent = rsdk->${method}(${given});
-  ASSERT_TRUE(onent.get() == onent->create(vmap(), Value::undef()).get(),
+  ASSERT_TRUE(onent.get() == onent->create(vmap(), vmap({{"explain", explains[0]}})).get(),
       "create takes its route parameters from the entity");
   auto indata = rsdk->${method}();
-  ASSERT_TRUE(indata.get() == indata->create(${given}, Value::undef()).get(),
+  ASSERT_TRUE(indata.get() == indata->create(${given}, vmap({{"explain", explains[1]}})).get(),
       "create takes its route parameters from the data");
   auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"params", ${given}}}));
   auto byopt = dsdk->${method}();
-  ASSERT_TRUE(byopt.get() == byopt->create(vmap(), Value::undef()).get(),
+  ASSERT_TRUE(byopt.get() == byopt->create(vmap(), vmap({{"explain", explains[2]}})).get(),
       "create takes its route parameters from the params option");
+  for (const auto& explain : explains) {
+    Value url = getp(getp(explain, "fetchdef"), "url");
+    for (const std::string val : { ${shown} }) {
+      ASSERT_TRUE(url.is_string() && std::string::npos != url.as_string().find(val),
+          "create reaches the route its parameters fill");
+    }
+  }
 }
 `,
   }

@@ -216,6 +216,7 @@ internal fun followRedirects(
   val manual = "manual" == fetchdef["redirect"]
   var url = fullurl
   var def = fetchdef
+  var left = false
 
   var hops = 0
   while (true) {
@@ -332,11 +333,12 @@ internal fun followRedirects(
 
     release(res)
 
-    // A signature covers one request, so a same-origin hop is signed afresh;
-    // a cross-origin hop has already lost the signature with the credentials.
+    // A signature covers one request, so a hop is signed afresh while the
+    // chain is on its first origin; once it has left, no hop is signed.
     // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+    left = left || cross
     val signer = ctx?.client?.signer
-    val signed = if (ctx == null || cross || signer == null ||
+    val signed = if (ctx == null || left || signer == null ||
       getOnlyRefusal(next.toString(), nextdef["method"].toString()) != null) nextdef
       else signer(ctx, next.toString(), nextdef)
 

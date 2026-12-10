@@ -12,7 +12,7 @@ import { memfs } from 'memfs'
 import { cmp, each, names, Project, Folder } from 'jostraca'
 import * as sucrase from 'sucrase'
 
-import { SdkGen, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
+import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
 import { aliasCmpText } from '../dist/action/target.js'
 
 // Fixture, miniature Root and memfs layering — shared with
@@ -23,7 +23,7 @@ import {
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
-  stageAlias, CREATE_ONLY_ENTITY,
+  stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
 import { CODEC_MODEL } from './codeccases'
 import { test } from './testpart'
@@ -470,6 +470,59 @@ describe('generate', () => {
       'generated files leak a ProjectName, PROJECTNAME, projectname, SDKREL or RELEASETAG placeholder:\n  ' +
       leaks.join('\n  '))
     deepStrictEqual(undef, [], 'direct tests that name undefined')
+  })
+
+
+  // A route's literal text, a query name and its example are written into each
+  // test as a string literal of the test's language: unescaped, a quote or a
+  // backslash ends the literal and the test tree does not compile.
+  test('every target writes a route that needs escaping as a string literal', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const routed = ['ts', 'js', 'go', 'py', 'php', 'rb', 'lua', 'perl', 'java', 'kotlin', 'scala',
+      'csharp', 'rust', 'c', 'cpp']
+    const gaps: string[] = []
+    for (const target of targets) {
+      const out = await generate([target], undefined, quotedRoute())
+      const named = testFiles(out, target).filter(([n]) => /quirk/i.test(n))
+      if (0 === named.length && routed.includes(target)) {
+        gaps.push(target + ': no quirk test')
+        continue
+      }
+      // clojure and zig keep every entity's tests in shared files.
+      const tests = 0 < named.length ? named : testFiles(out, target)
+      for (const [name, src] of tests) {
+        for (const raw of [QUOTED_SEGMENT, QUOTED_EXAMPLE]) {
+          if (src.includes(raw)) gaps.push(`${target}:${name} writes ${raw} unescaped`)
+        }
+        if (['php', 'perl', 'kotlin'].includes(target) && src.includes('"' + QUOTED_QUERY + '"')) {
+          gaps.push(`${target}:${name} interpolates ${QUOTED_QUERY}`)
+        }
+      }
+      const quotedRaw = new RegExp(`["']/?${QUOTED_LIST_PATH.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`)
+      for (const [name, src] of Object.entries(out)) {
+        if (name.endsWith('.md') && quotedRaw.test(src)) {
+          gaps.push(`${target}:${name} quotes the route unescaped`)
+        }
+      }
+      const direct = tests.filter(([n]) => /direct/i.test(n))
+      if (routed.includes(target) &&
+        !direct.some(([, src]) => src.includes(stringLiteral(target, QUOTED_LIST_PATH)))) {
+        gaps.push(`${target}: no direct test writes the route as ${stringLiteral(target, QUOTED_LIST_PATH)}`)
+      }
+      if ('ts' === target || 'js' === target) {
+        for (const [name, src] of direct) {
+          try {
+            const js = 'ts' === target
+              ? sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code : src
+            new Function('require', 'module', 'exports', js)
+          }
+          catch (err: any) {
+            gaps.push(`${target}:${name} does not parse: ${err.message}`)
+          }
+        }
+      }
+    }
+    deepStrictEqual(gaps, [])
   })
 
 
@@ -3663,6 +3716,28 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     deepStrictEqual(unloaded, [], 'runtime dependencies the SDK never requires')
 
     deepStrictEqual(deps, [{ name: 'json', requirement: null }])
+  })
+
+
+  test('the Ruby Gemfile and gemspec ask for one minitest range', async () => {
+    const out = await generate(['rb'])
+    const gemspec = findFile(out, 'rb/Demo_sdk.gemspec')
+    const gemfile = findFile(out, 'rb/Gemfile')
+    ok(null != gemspec, 'no Demo_sdk.gemspec generated')
+    ok(null != gemfile, 'no Gemfile generated')
+
+    const range = (text: string, decl: RegExp) => {
+      const m = decl.exec(text)
+      return null == m ? null : [...m[1].matchAll(/"([^"]+)"/g)].map((r) => r[1])
+    }
+    const inGemfile = range(gemfile!, /^\s*gem\s+"minitest"((?:,\s*"[^"]+")*)\s*$/m)
+    const inGemspec =
+      range(gemspec!, /^\s*spec\.add_development_dependency\s+"minitest"((?:,\s*"[^"]+")*)\s*$/m)
+
+    // Bundler resolves the Gemfile, so a range the gemspec alone carries
+    // does not reach a generated suite's run.
+    ok(null != inGemfile && 0 < inGemfile.length, 'the Gemfile leaves minitest unconstrained:\n' + gemfile)
+    deepStrictEqual(inGemfile, inGemspec)
   })
 
 

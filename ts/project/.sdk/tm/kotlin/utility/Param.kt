@@ -20,7 +20,7 @@ fun param(ctx: Context, paramdef: ParamDef): Any? {
 }
 
 // The name a point gives a parameter in the call, if it renames it.
-private fun paramAlias(point: Map<String, Any?>?, key: String): String {
+internal fun paramAlias(point: Map<String, Any?>?, key: String): String {
   if (point != null) {
     val alias = Helpers.toMapAny(Struct.getprop(point, "alias"))
     if (alias != null) {

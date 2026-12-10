@@ -2,6 +2,7 @@ package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.utility.struct.Struct
 
 // How many path segments a point has.
@@ -56,6 +57,33 @@ private fun unfilledParams(ctx: Context, point: Map<String, Any?>?): List<String
   }
   return missing
 }
+
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param finds it, any other key in the
+// call's argument or the entity's selector.
+private fun present(
+  ctx: Context,
+  reqselector: Map<String, Any?>?,
+  selector: Map<String, Any?>?,
+  point: Map<String, Any?>?,
+  key: String,
+): Boolean {
+  if (ParamDef.list(point).any { key == it.name }) {
+    return paramValue(ctx, point, key) != null
+  }
+  return Struct.getprop(reqselector, key, null) != null ||
+    Struct.getprop(selector, key, null) != null
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+private fun named(reqselector: Map<String, Any?>?, point: Map<String, Any?>?): Int =
+  ParamDef.list(point).count { pd ->
+    val name = pd.name ?: return@count false
+    val akey = paramAlias(point, name)
+    Struct.getprop(reqselector, name, null) != null ||
+      ("" != akey && Struct.getprop(reqselector, akey, null) != null)
+  }
 
 @Suppress("UNCHECKED_CAST")
 // Once the point is known, a body of bytes it answers is refused and the
@@ -122,8 +150,10 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
   ) {
     ctx.point = op.points[0]
   } else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     var point: MutableMap<String, Any?>? = null
-    var matched = false
+    var best = -1
     for (i in op.points.indices) {
       val cand = op.points[i]
       val selectDef = Helpers.toMapAny(Struct.getprop(cand, "select"))
@@ -134,9 +164,7 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
         if (exist is List<*>) {
           for (ek in exist) {
             val existkey = if (ek is String) ek else ""
-            val rv = Struct.getprop(reqselector, existkey, null)
-            val sv = Struct.getprop(selector, existkey, null)
-            if (rv == null && sv == null) {
+            if (!present(ctx, reqselector, selector, cand, existkey)) {
               found = false
               break
             }
@@ -153,11 +181,14 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
       }
 
       if (found) {
-        point = cand
-        matched = true
-        break
+        val score = named(reqselector, cand)
+        if (best < score) {
+          point = cand
+          best = score
+        }
       }
     }
+    val matched = -1 < best
 
     // select.exist can list more than the params needed to pick a point, so
     // nothing matches — fall back to the entity's own route rather than
@@ -178,8 +209,7 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
           val exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist")
           for (ek in (exist as? List<*>) ?: emptyList<Any?>()) {
             val key = ek.toString()
-            if (Struct.getprop(reqselector, key, null) == null &&
-              Struct.getprop(selector, key, null) == null && key !in missing) {
+            if (!present(ctx, reqselector, selector, cand, key) && key !in missing) {
               missing.add(key)
             }
           }

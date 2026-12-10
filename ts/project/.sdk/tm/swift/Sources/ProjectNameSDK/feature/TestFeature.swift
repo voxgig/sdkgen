@@ -643,17 +643,23 @@ public final class TestFeature: BaseFeature {
     }
   }
 
-  // The record a slot point names by its path parameters.
+  // The record a slot point names by its path parameters. A point with none
+  // names the entity's one record: the first by key, where more are held.
   private func slotRecord(_ ctx: Context, _ op: Operation, _ entmap: VMap) -> Value {
     let names = testPathParams(ctx.point)
+    let ent: Value
     if names.isEmpty {
-      return .noval
+      guard let first = keysof(.map(entmap)).first else {
+        return .noval
+      }
+      ent = entmap.entries[first] ?? .noval
+    } else {
+      let args = VMap()
+      for name in names {
+        args.entries[name] = paramValue(ctx, ctx.point, name)
+      }
+      ent = getelem(select(.map(entmap), testBuildArgs(ctx, op, args)), .int(0))
     }
-    let args = VMap()
-    for name in names {
-      args.entries[name] = paramValue(ctx, ctx.point, name)
-    }
-    let ent = getelem(select(.map(entmap), testBuildArgs(ctx, op, args)), .int(0))
     if !isNil(ent) {
       _ = try? delprop(ent, .string("$KEY"))
     }

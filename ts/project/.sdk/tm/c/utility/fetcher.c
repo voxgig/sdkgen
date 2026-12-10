@@ -286,10 +286,11 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
   char* url = (char*)malloc(strlen(fullurl) + 1);
   strcpy(url, fullurl);
   int resign = 0;
+  bool left = false;
   for (int hops = 0;; hops++) {
     *err = fetcher_getonly_refusal(ctx, url, get_str(fetchdef, "method"));
-    // A signature covers one request, so a same-origin hop is signed afresh;
-    // a cross-origin hop has already lost the signature with the credentials.
+    // A signature covers one request, so a hop is signed afresh while the
+    // chain is on its first origin; once it has left, no hop is signed.
     Fetcher* signer = ctx->client->signer;
     if (NULL == *err && resign && NULL != signer) {
       fetchdef = signer->fn(signer, ctx, url, fetchdef, err);
@@ -317,7 +318,8 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
       voxgig_new_undef());
     fetchdef = hop_def(ctx, fetchdef, NULL == method || '\0' == method[0] ? "GET" : method,
       h.toget, h.cross, body);
-    resign = !h.cross;
+    left = left || h.cross;
+    resign = !left;
     free(url);
     url = h.next;
   }

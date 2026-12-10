@@ -1035,6 +1035,39 @@ fn primary_make_point_basic() {
     );
 }
 
+// The context takes no entity from a map, so the op is resolved here as
+// Context would resolve it; a refusal is read as its code.
+#[test]
+fn primary_make_point_corpus() {
+    let (client, utility) = base_client();
+    let mut run = primary_run();
+    runsection(&mut run, "makePoint", move |args| {
+        let ctxmap = args[0].clone();
+        let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
+        let entname = get_str(&getp(&ctxmap, "entity"), "name").unwrap_or_default();
+        let opname = get_str(&ctxmap, "opname").unwrap_or_default();
+        let input = if "update" == opname || "create" == opname || "patch" == opname {
+            "data"
+        } else {
+            "match"
+        };
+        let points = getp(
+            &getp(&getp(&getp(&getp(&ctxmap, "config"), "entity"), &entname), "op"),
+            &opname,
+        );
+        *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
+            ("entity", Value::str(&entname)),
+            ("name", Value::str(&opname)),
+            ("input", Value::str(input)),
+            ("points", getp(&points, "points")),
+        ])));
+        match utility.make_point(&ctx) {
+            Ok(point) => Ok(point),
+            Err(err) => Ok(jo(vec![("code", Value::str(&err.code))])),
+        }
+    });
+}
+
 #[test]
 fn primary_make_url_basic() {
     let (client, utility) = base_client();

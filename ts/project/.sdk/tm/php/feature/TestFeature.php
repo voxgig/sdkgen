@@ -546,7 +546,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $ctx->ctrl->explain['test'] = $test;
     }
 
-    // The record a slot point names by its path parameters.
+    // The record a slot point names by its path parameters. A point with none
+    // names the entity's one record: the first by key, where more are held.
     private function slotRecord(ProjectNameContext $ctx, array $entmap, callable $findFirst,
         callable $queryMatch, mixed $alias): ?array
     {
@@ -557,9 +558,12 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             }
         }
         if (0 === count($args)) {
-            return null;
+            $keys = array_map('strval', array_keys($entmap));
+            sort($keys, SORT_STRING);
+            $ent = 0 < count($keys) ? $entmap[$keys[0]] : null;
+        } else {
+            $ent = $findFirst($entmap, $queryMatch($args), $alias);
         }
-        $ent = $findFirst($entmap, $queryMatch($args), $alias);
         if (is_array($ent)) {
             unset($ent['$KEY']);
         }

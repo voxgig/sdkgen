@@ -228,6 +228,21 @@
       (fn []
         (runset "done" sdk              (fn [c _ _2] ((u :done) c)))
         (runset "makeUrl" sdk           (fn [c _ _2] (first ((u :make-url) c))))
+        ;; corpus-ctx carries no match, options, config or entity, so the op is
+        ;; resolved here as resolve-op resolves it; a refusal is read as its code.
+        (runset "makePoint" sdk
+                (fn [c m _2]
+                  (doseq [[k kw] [["match" :match] ["options" :options] ["config" :config]]]
+                    (when-let [v (vs/getprop m k)] (core/oset! c kw v)))
+                  (let [entname (or (vs/getprop (vs/getprop m "entity") "name") "")
+                        opname (or (vs/getprop m "opname") "")
+                        input (if (#{"update" "create" "patch"} opname) "data" "match")
+                        opcfg (vs/getpath (core/oget c :config) (str "entity." entname ".op." opname))]
+                    (core/oset! c :op (core/make-operation
+                                        (vs/jm "entity" entname "name" opname "input" input
+                                               "points" (vs/getprop opcfg "points"))))
+                    (let [[point err] ((u :make-point) c)]
+                      (if err (vs/jm "code" (core/err-code err)) point)))))
         (runset "makeRequest" sdk       (fn [c _ _2] (first ((u :make-request) c))))
         (runset "makeResponse" sdk      (fn [c _ _2] (first ((u :make-response) c))))
         (runset "makeSpec" spec-sdk     (fn [c _ _2] (first ((u :make-spec) c))))

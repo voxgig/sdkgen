@@ -599,19 +599,23 @@ class TestFeature extends BaseFeature {
   }
 
 
-  // The record a slot point names by its path parameters.
+  // The record a slot point names by its path parameters. A point with none
+  // names the entity's one record: the first by key, where more are held.
   _slotRecord(ctx, op, entmap) {
     const struct = ctx.utility.struct
     const names = pathParams(ctx.point)
+    let ent
     if (0 === names.length) {
-      return undefined
+      const first = struct.keysof(entmap)[0]
+      ent = null == first ? undefined : struct.getprop(entmap, first)
     }
-    const args = {}
-    for (const name of names) {
-      args[name] = paramValue(ctx, ctx.point, name)
+    else {
+      const args = {}
+      for (const name of names) {
+        args[name] = paramValue(ctx, ctx.point, name)
+      }
+      ent = struct.getelem(struct.select(entmap, this.buildArgs(ctx, op, args)), 0)
     }
-    const found = struct.select(entmap, this.buildArgs(ctx, op, args))
-    const ent = struct.getelem(found, 0)
     if (null != ent) {
       struct.delprop(ent, '$KEY')
     }

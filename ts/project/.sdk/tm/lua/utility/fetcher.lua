@@ -556,6 +556,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
   local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
   local resign = false
+  local left = false
   local url = fullurl
   local hops = 0
   while true do
@@ -563,8 +564,8 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if refused then
       return nil, refused
     end
-    -- A signature covers one request, so a same-origin hop is signed afresh;
-    -- a cross-origin hop has already lost it with the credentials.
+    -- A signature covers one request, so a hop is signed afresh while the
+    -- chain is on its first origin; once it has left, no hop is signed.
     if resign then
       local signed, serr = signer(ctx, url, fetchdef)
       if serr ~= nil then
@@ -584,7 +585,8 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     end
     release(res)
     local crosses = origin(nexturl) ~= origin(url)
-    resign = not crosses and type(signer) == "function"
+    left = left or crosses
+    resign = not left and type(signer) == "function"
     if crosses then
       if fetchdef["body"] ~= nil then
         return res, err
@@ -625,6 +627,7 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
   end
   def["redirect"] = "manual"
   transfer.carry_limits(fetchdef, def)
+  local left = false
   local hops = 0
   while true do
     local res, err = fetch(url, def)
@@ -712,9 +715,10 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
       return nil, refused
     end
 
-    -- As in default_http_fetch: a same-origin hop is signed afresh.
+    -- As in default_http_fetch: a hop is signed afresh while the chain is on its first origin.
+    left = left or cross
     local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
-    if not cross and type(signer) == "function" then
+    if not left and type(signer) == "function" then
       local signed, serr = signer(ctx, nexturl, nextdef)
       if serr ~= nil then
         release(res)

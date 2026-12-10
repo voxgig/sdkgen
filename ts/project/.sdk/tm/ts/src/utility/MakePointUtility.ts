@@ -1,8 +1,6 @@
 
 import { Context, Point } from '../types'
 
-import type { StructUtility } from './StructUtility'
-
 import { bytesRefused, liftSources } from './BinaryUtility'
 import { paramValue } from './ParamUtility'
 import { allowed } from './PrepareMethodUtility'
@@ -54,14 +52,43 @@ function unfilled(ctx: Context, point: Point): string[] {
 }
 
 
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param() would find it, any other key
+// in the call's argument or the entity's selector.
+function present(ctx: Context, reqselector: any, selector: any, point: Point, key: string): boolean {
+  if ((point.args?.params || []).some((pd) => key === pd?.name)) {
+    return null != paramValue(ctx, point, key)
+  }
+  const getprop = ctx.utility.struct.getprop
+  return undefined !== getprop(reqselector, key) || undefined !== getprop(selector, key)
+}
+
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+function named(ctx: Context, reqselector: any, point: Point): number {
+  const getprop = ctx.utility.struct.getprop
+  let count = 0
+  for (const pd of (point.args?.params || [])) {
+    const name = pd?.name
+    if ('string' !== typeof name) continue
+    const akey = getprop(point.alias, name)
+    if (null != getprop(reqselector, name) ||
+      (null != akey && null != getprop(reqselector, akey))) {
+      count++
+    }
+  }
+  return count
+}
+
+
 // The fields the points' select.exist lists that neither the call nor the
 // entity holds, each named once.
-function absent(getprop: StructUtility['getprop'], reqselector: any, selector: any, points: Point[]): string[] {
+function absent(ctx: Context, reqselector: any, selector: any, points: Point[]): string[] {
   const missing: string[] = []
   for (const cand of points) {
     for (const key of (cand.select?.exist || [])) {
-      if (undefined === getprop(reqselector, key) && undefined === getprop(selector, key) &&
-        !missing.includes(key)) {
+      if (!present(ctx, reqselector, selector, cand, key) && !missing.includes(key)) {
         missing.push(key)
       }
     }
@@ -113,8 +140,10 @@ function selectPoint(ctx: Context): Point | Error {
     ctx.point = op.points[0]
   }
   else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     let point
-    let matched = false
+    let best = -1
     for (let i = 0; i < op.points.length; i++) {
       const cand = op.points[i]
       const select = cand.select
@@ -122,12 +151,7 @@ function selectPoint(ctx: Context): Point | Error {
 
       if (selector && select.exist) {
         for (let j = 0; j < select.exist.length; j++) {
-          const existkey = select.exist[j]
-
-          if (
-            undefined === getprop(reqselector, existkey)
-            && undefined === getprop(selector, existkey)
-          ) {
+          if (!present(ctx, reqselector, selector, cand, select.exist[j])) {
             found = false
             break
           }
@@ -140,11 +164,14 @@ function selectPoint(ctx: Context): Point | Error {
       }
 
       if (found) {
-        point = cand
-        matched = true
-        break
+        const score = named(ctx, reqselector, cand)
+        if (best < score) {
+          point = cand
+          best = score
+        }
       }
     }
+    const matched = -1 < best
 
     if (!matched) {
       if (null != reqselector.$action) {
@@ -155,7 +182,7 @@ function selectPoint(ctx: Context): Point | Error {
         }
         return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
           reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
-          absent(getprop, reqselector, selector, acting).join(', ') + ').')
+          absent(ctx, reqselector, selector, acting).join(', ') + ').')
       }
 
       // A call without an action falls back to a point without one, as

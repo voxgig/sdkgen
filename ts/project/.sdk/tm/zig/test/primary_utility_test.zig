@@ -767,6 +767,38 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
             return try vs.toStdJson(a, v);
         }
 
+        // corpusCtx carries no data, match, options, config or entity, so the
+        // op is resolved here as Context resolves it; a refusal is read as its code.
+        fn point(a: std.mem.Allocator, args: []const StdJson, po: *?StdJson, em: *?[]const u8) anyerror!StdJson {
+            _ = em;
+            const ctx = try ctxOf(a, args);
+            const m = entryarg(args, 0);
+            if (m == .object) {
+                if (m.object.get("data")) |v| ctx.data = try vs.fromStdJson(a, v);
+                if (m.object.get("match")) |v| ctx.mtch = try vs.fromStdJson(a, v);
+                if (m.object.get("options")) |v| ctx.options = try vs.fromStdJson(a, v);
+                if (m.object.get("config")) |v| ctx.config = try vs.fromStdJson(a, v);
+            }
+            const map = try vs.fromStdJson(a, m);
+            const entname = h.get_str(h.getp(map, "entity"), "name") orelse "";
+            const opname = h.get_str(map, "opname") orelse "";
+            const input = if (std.mem.eql(u8, opname, "update") or std.mem.eql(u8, opname, "create") or
+                std.mem.eql(u8, opname, "patch")) "data" else "match";
+            const opcfg = h.getp(h.getp(h.getp(h.getp(ctx.config, "entity"), entname), "op"), opname);
+            ctx.op = sdk.Operation.make(h.jo(&.{
+                .{ "entity", h.vstr(entname) },
+                .{ "name", h.vstr(opname) },
+                .{ "input", h.vstr(input) },
+                .{ "points", h.getp(opcfg, "points") },
+            }));
+            const v = util.make_point_util(ctx) catch |er| {
+                if (ctx.pending_err) |pe| return try vs.toStdJson(a, h.jo(&.{.{ "code", h.vstr(pe.code) }}));
+                return er;
+            };
+            po.* = try publishCtx(a, ctx);
+            return try vs.toStdJson(a, v);
+        }
+
         fn tres(a: std.mem.Allocator, args: []const StdJson, po: *?StdJson, em: *?[]const u8) anyerror!StdJson {
             _ = em;
             const ctx = try ctxOf(a, args);
@@ -785,6 +817,7 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
     try run.runsetctx(run.group("makeResponse", "basic"), .{ .name = "makeResponse" }, S.makeResponse);
     try run.runsetctx(run.group("makeSpec", "basic"), .{ .name = "makeSpec" }, S.makeSpec);
     try run.runsetctx(run.group("makeUrl", "basic"), .{ .name = "makeUrl" }, S.url);
+    try run.runsetctx(run.group("makePoint", "basic"), .{ .name = "makePoint" }, S.point);
     try run.runsetctx(run.group("operator", "basic"), .{ .name = "operator" }, S.operator);
     try run.runsetctx(run.group("param", "basic"), .{ .name = "param" }, S.param);
     try run.runsetctx(run.group("prepareBody", "basic"), .{ .name = "prepareBody" }, S.body);

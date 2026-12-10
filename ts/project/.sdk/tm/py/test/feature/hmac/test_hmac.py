@@ -118,6 +118,15 @@ def signing_as(sdk, fmt):
     return sdk
 
 
+def sending_as_transfer(sdk):
+    """The client marking each request a transfer, whose redirects the SDK
+    follows itself rather than its transport."""
+    fetcher = sdk._utility.fetcher
+    sdk._utility.fetcher = lambda ctx, url, fetchdef: fetcher(
+        ctx, url, dict(fetchdef, transfer={"slot": "", "direction": "read"}))
+    return sdk
+
+
 def signed_parts(req):
     return re.search(r'nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"',
                      req["headers"]["authorization"]).group(1, 2, 3)
@@ -136,10 +145,12 @@ def verify(req, secret=VENDOR["secret"]):
 
 
 @contextmanager
-def serving():
-    """A local server recording each request: /first answers 307 to /second,
+def serving(redirects=None, seen=None):
+    """A local server recording each request into seen: a path in redirects
+    answers 307 to its location (/first to /second unless told otherwise),
     anything else 200."""
-    seen = []
+    seen = [] if seen is None else seen
+    redirects = {"/first": "/second"} if redirects is None else redirects
 
     class Handler(BaseHTTPRequestHandler):
         def _answer(self):
@@ -148,9 +159,9 @@ def serving():
                          "method": self.command,
                          "headers": {k.lower(): v for k, v in self.headers.items()},
                          "body": self.rfile.read(length) if length else b""})
-            if "/first" == self.path:
+            if self.path in redirects:
                 self.send_response(307)
-                self.send_header("location", "/second")
+                self.send_header("location", redirects[self.path])
                 self.send_header("content-length", "0")
                 self.end_headers()
                 return
@@ -314,6 +325,26 @@ def test_a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path():
             assert [urlsplit(req["url"]).path for req in seen] == ["/first", "/second"]
             assert verify(seen[0]) != verify(seen[1])
             assert sdk._hmac == {"signed": 2, "refused": 0}
+
+
+@skip_unless(NO_SCHEME)
+def test_a_redirect_chain_that_has_left_its_first_origin_is_never_signed_again():
+    for system, transfer in [(s, False) for s in transports()] + [({}, True)]:
+        routes, seen = {}, []
+        with serving(routes, seen) as (home, _), serving(routes, seen) as (away, _):
+            routes.update({"/first": away + "/second", "/second": "/third",
+                           "/third": home + "/fourth"})
+            sdk = signing_as(live_client(home, **system), VENDOR_FORMAT)
+            if transfer:
+                sending_as_transfer(sdk)
+            res = sdk.direct({"method": "GET", "path": "/first"})
+            assert res["ok"] is True, str(res.get("err"))
+            assert [req["url"] for req in seen] == [
+                home + "/first", away + "/second", away + "/third", home + "/fourth"]
+            verify(seen[0])
+            for req in seen[1:]:
+                assert VENDOR_FORMAT["header"] not in req["headers"], "signed: " + req["url"]
+            assert sdk._hmac == {"signed": 1, "refused": 0}
 
 
 @skip_unless(NO_SCHEME or without("retry", "idempotency"))

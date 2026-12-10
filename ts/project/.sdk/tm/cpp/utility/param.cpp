@@ -10,8 +10,6 @@
 namespace sdk {
 namespace util {
 
-namespace {
-
 // The name a point gives a parameter in the call, if it renames it.
 std::string paramAlias(const Value& point, const std::string& key) {
   if (!point.is_map()) return "";
@@ -20,6 +18,8 @@ std::string paramAlias(const Value& point, const std::string& key) {
   Value ak = getp(alias, key);
   return ak.is_string() ? ak.as_string() : "";
 }
+
+namespace {
 
 using ModelNameTable = std::map<std::string, std::vector<std::string>>;
 
