@@ -2363,7 +2363,7 @@ tm/swift/Sources/ProjectNameSDK/core/Utility.swift eedea257edce
 tm/swift/Sources/ProjectNameSDK/feature/BaseFeature.swift 37dd198da054
 tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 8108c2a77d19
-tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d86c8839895e
+tm/swift/Sources/ProjectNameSDK/utility/Binary.swift 3e002c92058d
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift cd51fa259b26
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 96bf74b133e5
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
