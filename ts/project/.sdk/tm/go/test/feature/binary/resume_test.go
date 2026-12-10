@@ -1253,5 +1253,56 @@ func resumeHardeningCases(reads []slot) []kase {
 		}
 	})
 
+	// A transport of the caller's may return an answer and an error at once.
+	reset := func() error { return fmt.Errorf("read: connection reset by peer") }
+	add("H46: an answer returned beside an error is let go", func(t *testing.T) {
+		saved := func(given func() map[string]any) (int, error) {
+			s := scripted(func(_ string, _ map[string]any, n int) (map[string]any, error) {
+				if 1 == n {
+					return cut(5000, nil), nil
+				}
+				return given(), reset()
+			})
+			_, h := handleOf(t, via(t, s, map[string]any{"attempts": 2}, nil), read)
+			_, err := h.Save(bg(), filepath.Join(tmpdir(t), "e.bin"), nil, nil)
+			return s.count(), err
+		}
+		_, alone := saved(func() map[string]any { return nil })
+		beside := letGoOf(full[5000:])
+		asked, err := saved(func() map[string]any { return held(rest(5000, nil, nil), beside) })
+		refused(t, err, "binary_truncated")
+		if 2 != asked {
+			t.Fatalf("%d request(s)", asked)
+		}
+		if nil == alone || code(alone) != code(err) || alone.Error() != err.Error() {
+			t.Fatalf("the save failed with %q (%v), the error alone with %q (%v)", code(err), err, code(alone), alone)
+		}
+		if released := beside.count(); 1 != released {
+			t.Fatalf("the answer returned beside the error was let go %d time(s)", released)
+		}
+	})
+
+	add("H46: an answer returned beside an error to a save's first request is let go", func(t *testing.T) {
+		saved := func(given func() map[string]any) error {
+			_, h := handleOf(t, via(t, scripted(func(string, map[string]any, int) (map[string]any, error) {
+				return given(), reset()
+			}), nil, nil), read)
+			_, err := h.Save(bg(), filepath.Join(tmpdir(t), "e.bin"), nil, nil)
+			return err
+		}
+		alone := saved(func() map[string]any { return nil })
+		beside := letGoOf(full)
+		err := saved(func() map[string]any {
+			return held(answer(200, typed(map[string]string{"etag": `"k1"`, "content-length": strconv.Itoa(rsize)}),
+				nil), beside)
+		})
+		if nil == err || nil == alone || code(alone) != code(err) || alone.Error() != err.Error() {
+			t.Fatalf("the save failed with %q (%v), the error alone with %q (%v)", code(err), err, code(alone), alone)
+		}
+		if released := beside.count(); 1 != released {
+			t.Fatalf("the answer returned beside the error was let go %d time(s)", released)
+		}
+	})
+
 	return out
 }

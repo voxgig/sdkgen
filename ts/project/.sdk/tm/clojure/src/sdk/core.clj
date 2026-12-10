@@ -2083,7 +2083,7 @@
     (oset! ctx :releases nil)
     (doseq [f fs] (try (f) (catch Throwable _ nil)))))
 
-(declare transfer-register-location)
+(declare transfer-register-location cancel-body)
 
 (defn u-make-request
   "Sends the request through the fetcher. ctx: the context atom. Returns
@@ -2138,7 +2138,8 @@
                         fetch-err (if (cancelled? signal) (aborted) fetch-err)
                         _ (when (and (nil? fetch-err) (vs/ismap fetched)) (transfer-register-location ctx url fetched))
                         resp (cond
-                               fetch-err (do (oset! response :err fetch-err) response)
+                               ;; A transport may return an answer beside its error.
+                               fetch-err (do (cancel-body fetched) (oset! response :err fetch-err) response)
                                (nil? fetched) (make-response (vs/jm "err" (ctx-error ctx "request_no_response" "response: undefined")))
                                (vs/ismap fetched) (make-response fetched)
                                :else (do (oset! response :err (ctx-error ctx "request_invalid_response" "response: invalid type")) response))]

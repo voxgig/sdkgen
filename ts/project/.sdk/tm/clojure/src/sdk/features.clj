@@ -712,7 +712,8 @@
                   [res err]
 
                   (and streamed (not (fn? reopen)))
-                  [nil (retry-spent ctx res err)]
+                  (do (when (some? err) (core/cancel-body res))
+                      [nil (retry-spent ctx res err)])
 
                   :else
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
@@ -722,6 +723,8 @@
                             (vs/jm "attempt" (inc attempt)
                                    "status" (when (vs/ismap res) (vs/getprop res "status"))
                                    "error" (when (some? err) (core/err-msg err)) "wait" wait)))
+                    ;; A transport may return an answer beside its error.
+                    (when (some? err) (core/cancel-body res))
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
                       (recur (inc attempt)
@@ -767,6 +770,7 @@
                                (if (late?) ::timeout (throw (or (.getCause e) e)))))]
                   (if (or (= r ::timeout) (late?))
                     (do (future-cancel fut) (track! ms)
+                        (when (and (vector? r) (some? (second r))) (core/cancel-body (first r)))
                         [nil (core/ctx-error ctx "timeout" (str "Request exceeded timeout of " ms "ms"))])
                     r)))))]
     (swap! fa assoc
@@ -1987,7 +1991,9 @@
                           [(if (and (some? res) faults) (faults ctx res fetchdef) res) err]))))))))
         simulate (fn [ctx url fetchdef inner]
                    (let [out (simulate ctx url fetchdef inner)]
-                     (if (aborted? fetchdef) (aborted ctx) out)))]
+                     (if (aborted? fetchdef)
+                       (do (core/cancel-body (first out)) (aborted ctx))
+                       out)))]
     (swap! fa assoc :calls 0 :seed 1)
     (swap! fa assoc
            "init" (fn [ctx options]

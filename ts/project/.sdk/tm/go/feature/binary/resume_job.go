@@ -133,21 +133,31 @@ func (j *resumeJob) Again(rangeHeader string, ifRange string) (any, error) {
 	}
 	url, _ := def["url"].(string)
 	fetched, err := j.ctx.Utility.Fetcher(j.ctx, url, def)
+	answer, ok := fetched.(map[string]any)
 	if nil != err {
+		// A transport may return an answer beside its error.
+		if ok {
+			letGo(core.NewResponse(answer))
+		}
 		if nil != j.gctx.Err() {
 			return nil, aborted()
 		}
 		return nil, err
 	}
-	answer, ok := fetched.(map[string]any)
 	if !ok {
 		return nil, j.ctx.MakeError("request_invalid_response", "response: invalid type")
 	}
 	res := core.NewResponse(answer)
 	if nil != res.Err {
+		letGo(res)
 		return nil, res.Err
 	}
 	return res, nil
+}
+
+func letGo(res *core.Response) {
+	_, release := bodyChunks(res)
+	release()
 }
 
 func (j *resumeJob) BodyFailure(err error, count int64, total int64, hasTotal bool) error {

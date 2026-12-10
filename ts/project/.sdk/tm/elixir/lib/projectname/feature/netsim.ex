@@ -52,7 +52,13 @@ defmodule ProjectName.Feature.Netsim do
   # A cancel during a simulated wait ends the call as request_aborted.
   defp simulate(f, ctx, url, fetchdef, inner) do
     out = simulate_(f, ctx, url, fetchdef, inner)
-    if Feature.aborted?(fetchdef), do: Feature.aborted(ctx), else: out
+
+    if Feature.aborted?(fetchdef) do
+      ProjectName.Transfer.cancel_body(elem(out, 0))
+      Feature.aborted(ctx)
+    else
+      out
+    end
   end
 
   defp simulate_(f, ctx, url, fetchdef, inner) do
