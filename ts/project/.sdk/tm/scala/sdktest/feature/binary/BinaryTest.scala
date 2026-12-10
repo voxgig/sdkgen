@@ -13,6 +13,8 @@ import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream}
 import java.lang.reflect.InvocationTargetException
 import java.net.{InetSocketAddress, URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
@@ -2736,6 +2738,92 @@ object SdkBinaryTestMain {
       same("file", FULL, Files.readAllBytes(dir.resolve("a.bin")))
       same("dropped", null, token(h))
       same("listing", Seq("a.bin", "b.bin"), listing(dir))
+    }
+
+    // The fs plugin's write or truncate swapped for a fault for one block. The
+    // plugin is found through the feature, since this file compiles without it.
+    def faulted[T](seam: String, fault: AnyRef)(block: => T): T = {
+      val fs = Config.featurePlugins("binary").collectFirst { case p: BinaryPlugin if "fs" == p.name => p }.get
+      val field = fs.getClass.getDeclaredFields.find(f => f.getName == seam || f.getName.endsWith("$" + seam)).get
+      field.setAccessible(true)
+      val real = field.get(fs)
+      field.set(fs, fault)
+      try block finally field.set(fs, real)
+    }
+    // A disk that fills: the first write passes, the second writes half of
+    // what it is given, and every one after fails.
+    def filling(): (FileChannel, ByteBuffer, Long) => Int = {
+      var calls = 0
+      (channel, data, at) => {
+        calls += 1
+        if (2 < calls) throw new java.io.IOException("No space left on device")
+        val some = data.duplicate()
+        if (2 == calls) some.limit(some.position() + some.remaining() / 2)
+        val wrote = channel.write(some, at)
+        data.position(data.position() + wrote)
+        wrote
+      }
+    }
+    def stuck(calls: Tally): (FileChannel, Long) => Unit = (_, _) => {
+      calls.incrementAndGet()
+      throw new java.io.IOException("Input/output error")
+    }
+    // The whole file, with a strong validator, a quarter at a time.
+    def quarters(s: Script) = {
+      val q = RSIZE / 4
+      opening(s, tally(), pieces(FULL.slice(0, q), FULL.slice(q, 2 * q), FULL.slice(2 * q, 3 * q), FULL.drop(3 * q)))
+    }
+
+    add("H44: a write that fails partway through a chunk keeps the partial its token resumes") { _ =>
+      val dir = scratch()
+      val file = dir.resolve("w.bin")
+      val s1 = scripted((s, _, _) => quarters(s))
+      val h = via(s1)
+      val err = faulted("pwrite", filling()) { refused(save(h, file, om("keepPartial" -> B(true)))) }
+      same("code", "binary_path_refused", err.code)
+      same("a failed write was asked for again", I(1), I(s1.calls.get))
+      val token = Helpers.toMapAny(err.resume)
+      def offsetOf(t: JMap[String, Object]) = prop(t, "offset").asInstanceOf[java.lang.Number].longValue
+      check(token != null && 0 < offsetOf(token), "the error carries no token")
+      val offset = offsetOf(token)
+      val part = dir.resolve(String.valueOf(prop(token, "part")))
+      check(Files.exists(part), "the token's partial is gone")
+      val held = Files.size(part)
+      check(held == offset, "the partial holds " + held + " bytes, its token " + offset)
+      save(via(scripted((s, _, _) => rest(s, offset.toInt))), file, om("resume" -> token))
+      same("file", FULL, Files.readAllBytes(file))
+      same("partials", Seq(), partials(dir))
+    }
+
+    add("H44: a partial that cannot be rolled back is not kept") { _ =>
+      val dir = scratch()
+      val file = dir.resolve("w.bin")
+      val h = via(scripted((s, _, _) => quarters(s)))
+      val truncations = tally()
+      val err = faulted("pwrite", filling()) {
+        faulted("ftruncate", stuck(truncations)) { refused(save(h, file, om("keepPartial" -> B(true)))) }
+      }
+      same("code", "binary_path_refused", err.code)
+      check(err.resume == null, "the error carries a token from " + prop(err.resume, "offset"))
+      check(token(h) == null, "the client holds a token for the slot")
+      same("a partial is left beside the destination", Seq(), partials(dir))
+      check(!Files.exists(file), "the destination was written")
+      check(0 < truncations.get, "the partial was never cut back")
+    }
+
+    add("H44: a restart whose truncation fails lets its answer go") { _ =>
+      val dir = scratch()
+      val released = tally()
+      val s1 = scripted((s, n, _) => if (1 == n) cut(s, 5000)
+        else s.reply(null, Nil, headers = typed("etag" -> "\"k2\"", "content-length" -> String.valueOf(RSIZE)),
+          extra = Seq("stream" -> held(released, pieces(FULL)))))
+      val h = via(s1)
+      val err = faulted("ftruncate", stuck(tally())) { refused(save(h, dir.resolve("g.bin"), om("keepPartial" -> B(true)))) }
+      same("code", "binary_path_refused", err.code)
+      same("calls", I(2), I(s1.calls.get))
+      check(1 == released.get, "the restart's answer was let go " + released.get + " time(s)")
+      same("a partial is left beside the destination", Seq(), partials(dir))
+      check(token(h) == null, "the client holds a token for the slot")
     }
 
     out.toSeq

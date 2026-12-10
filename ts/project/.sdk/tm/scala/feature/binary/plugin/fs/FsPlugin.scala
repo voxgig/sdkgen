@@ -115,6 +115,12 @@ object FsPlugin extends BinaryFsPlugin {
 
   private lazy val random = new SecureRandom()
 
+  // The platform's write and truncate a sink calls, replaced only by this
+  // SDK's own tests.
+  private var pwrite: (FileChannel, ByteBuffer, Long) => Int = (channel, data, at) => channel.write(data, at)
+
+  private var ftruncate: (FileChannel, Long) => Unit = (channel, size) => { channel.truncate(size); () }
+
   def baseName(path: String): String = {
     val base = path.split("[\\\\/]", -1).last
     if (base.isEmpty) null else base
@@ -427,13 +433,27 @@ object FsPlugin extends BinaryFsPlugin {
 
       def write(chunk: Array[Byte]): Unit = {
         val buf = ByteBuffer.wrap(chunk)
-        try while (buf.hasRemaining) position += channel.write(buf, position)
-        catch { case e: java.io.IOException => throw writing(e) }
+        val start = position
+        try while (buf.hasRemaining) position += pwrite(channel, buf, position)
+        catch {
+          case e: java.io.IOException =>
+            // A chunk is kept whole or not at all. A partial that cannot be cut back
+            // keeps the position and hash of what it holds: where the platform gives
+            // no file key, those are what abort() knows it by.
+            if (start < position) {
+              try {
+                ftruncate(channel, start)
+                position = start
+              }
+              catch { case _: java.io.IOException => hash.update(chunk, 0, (position - start).toInt) }
+            }
+            throw writing(e)
+        }
         hash.update(chunk)
       }
 
       def truncate(): Unit = {
-        try channel.truncate(0)
+        try ftruncate(channel, 0L)
         catch { case e: java.io.IOException => throw writing(e) }
         position = 0L
         hash = newSha256()
