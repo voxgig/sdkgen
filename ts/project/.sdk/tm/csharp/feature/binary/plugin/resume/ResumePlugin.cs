@@ -229,8 +229,10 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
         {
             var err = SdkUtility.BodyFailure(_ctx, failure, _offset, _total);
             _env.CancelBody(_res);
-            var keep = Equals(_transfer.GetValueOrDefault("keepPartial"), true) && 0 < _offset && Strong(_etag) &&
-                _total != null && _offset < _total && "binary_digest_mismatch" != err.Code;
+            // A partial is kept only while it holds exactly the bytes its token binds.
+            var keep = Equals(_transfer.GetValueOrDefault("keepPartial"), true) && 0 < _offset &&
+                _offset == _out.Size && Strong(_etag) && _total != null && _offset < _total &&
+                "binary_digest_mismatch" != err.Code;
             if (keep)
             {
                 _out.Keep();
@@ -446,9 +448,18 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             _hash = Hasher(_algorithm);
             if (_hash != null && 0 < _offset)
             {
-                foreach (var chunk in _out.Read())
+                try
                 {
-                    _hash.Update(chunk);
+                    foreach (var chunk in _out.Read())
+                    {
+                        _hash.Update(chunk);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Raised as it is, past Fail(): the answer in hand is still let go.
+                    _env.CancelBody(_res);
+                    throw;
                 }
             }
             _transfer["total"] = _total;
@@ -532,7 +543,19 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                         }
                         _partDigest = null;
                         _partHash = null;
-                        Whole(next, ex);
+                        try
+                        {
+                            Whole(next, ex);
+                        }
+                        catch (Exception)
+                        {
+                            // Raised as it is, past Fail(): the answer in hand and the
+                            // partial are still let go.
+                            _env.CancelBody(_res);
+                            _out.Abort();
+                            _env.DropToken(_out.Part);
+                            throw;
+                        }
                         _expect = ex;
                         _hash = Hasher(_algorithm);
                         _transfer["total"] = _total;
