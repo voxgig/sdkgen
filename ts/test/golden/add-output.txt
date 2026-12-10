@@ -1034,7 +1034,7 @@ tm/js/src/feature/base/BaseFeature.js 264e0b98075b
 tm/js/src/feature/test/TestFeature.js 4f02e882882e
 tm/js/src/types.js 35d0a9fa8a59
 tm/js/src/utility/BinaryUtility.js f5d86c524592
-tm/js/src/utility/CleanUtility.js 8d29e3185e2d
+tm/js/src/utility/CleanUtility.js 21ee5000c714
 tm/js/src/utility/DoneUtility.js de0123754d74
 tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
@@ -2474,7 +2474,7 @@ tm/ts/src/feature/test/TestFeature.ts 1bc5b3305047
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 57bef9bcc040
 tm/ts/src/utility/BinaryUtility.ts d658d87b01f5
-tm/ts/src/utility/CleanUtility.ts 4fda1d004740
+tm/ts/src/utility/CleanUtility.ts 9c1036e21c03
 tm/ts/src/utility/DoneUtility.ts 40cf25c4ca9d
 tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
