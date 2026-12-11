@@ -58,8 +58,10 @@ use Data::Dumper ();
 use JSON::PP ();
 use File::Temp ();
 use IO::File ();
+use Cwd ();
 
 use ${Name}SDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 # Generated: the credential's wire placement is fixed when the SDK is built.
 my %AUTH = (
@@ -482,7 +484,7 @@ sub offline {
 # leak.
 sub construct {
   my ($opts) = @_;
-  my $client = eval { ${Name}SDK->new(offline($opts)) };
+  my $client = eval { ${Name}TestRunner::extended_client(offline($opts)) };
   die "clean harness: the client could not be constructed, so nothing was swept: $@"
     unless defined $client;
   return $client;
@@ -490,8 +492,13 @@ sub construct {
 
 # A signing scheme places no credential in the request: its signature is
 # written on the transport's own copy, which no diagnostic reads.
-my $SIGNS = 'hmac' eq (${Name}Helpers::gpath(construct({ 'apikey' => $CANARY{apikey},
-  'secret' => $CANARY{secret} })->options_map(), '__derived__.scheme.kind') // '');
+my $SIGNS = do {
+  my $sdk = construct({ 'apikey' => $CANARY{apikey}, 'secret' => $CANARY{secret} });
+  my $name = ${Name}Helpers::gpath(${Name}TestRunner::at_home($sdk->options_map()), 'auth.scheme');
+  my ($scheme) = grep { Voxgig::Struct::ismap($_) && defined $name && ($_->{name} // '') eq $name }
+    @{ $sdk->get_root_ctx()->{config}{schemes} // [] };
+  'hmac' eq ((defined $scheme ? $scheme->{kind} : undef) // '');
+};
 
 # Every diagnostic feature this SDK ships, each with a capturing sink.
 sub diagnostics {
@@ -744,7 +751,7 @@ sub capability_sdk {
   $feature->{binary} = { 'active' => 0, 'hosts' => ($listed ? [$CAP_HOST] : []) };
   # Live, a signing scheme is refused without its feature.
   $feature->{hmac} = { 'active' => 1 } if $SIGNS;
-  my $client = eval { ${Name}SDK->new({
+  my $client = eval { ${Name}TestRunner::extended_client({
     'base' => 'https://api.example.test',
     'apikey' => $CANARY{apikey},
     'secret' => $CANARY{secret},
@@ -818,10 +825,10 @@ SKIP: {
   # quotes the value it rejected.
   my $rejected;
   eval {
-    ${Name}SDK->new(offline({
+    ${Name}SDK->new(${Name}TestRunner::at_path(offline({
       'apikey' => { 'value' => $CANARY{apikey} },
       'clean' => { 'values' => $CANARY{value} },
-    }));
+    })));
     1;
   } or $rejected = $@;
   ok(defined $rejected, 'a credential mistyped as a map is rejected');
@@ -916,8 +923,8 @@ SKIP: {
   my $cfgclean = { 'keys' => 'zzsens', 'values' => $CANARY{config} };
   my $cfgctx = $util->{make_context}->({
     'utility' => $util,
-    'config' => { 'options' => { 'clean' => $cfgclean } },
-    'options' => { 'clean' => { 'values' => $CANARY{value} } },
+    'config' => { 'options' => ${Name}TestRunner::at_path({ 'clean' => $cfgclean }) },
+    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'values' => $CANARY{value} } }),
   }, undef);
   $cfgctx->{options} = $util->{make_options}->($cfgctx);
   my $seeded = $util->{clean}->($cfgctx, "config $CANARY{config} caller $CANARY{value}");
@@ -927,6 +934,18 @@ SKIP: {
     { 'my_zzsens' => $MASK, 'other' => 'y' }, "the config's clean keys apply");
   is_deeply($cfgclean, { 'keys' => 'zzsens', 'values' => $CANARY{config} },
     "the config's clean block is unchanged");
+
+  # A clean setting registers nothing, wherever the model places it.
+  my $keysctx = $util->{make_context}->({
+    'utility' => $util,
+    'config' => { 'options' => {} },
+    'options' => ${Name}TestRunner::at_path({ 'clean' => { 'keys' => 'key,pass' } }),
+  }, undef);
+  $keysctx->{options} = $util->{make_options}->($keysctx);
+  is($util->{clean}->($keysctx, 'a key,pass b'), 'a key,pass b',
+    'a clean keys list is not registered as a secret');
+  is_deeply($util->{clean}->($keysctx, { 'pass' => 'v' }), { 'pass' => $MASK },
+    'the clean keys list applies');
 
   # With no clean option at all, the schema defaults still apply.
   my $bare = construct({
@@ -964,7 +983,7 @@ SKIP: {
   my $frule = $fclean->($featured->get_root_ctx(), 'rule PLAINRULE-k7j5h3g1');
 
   # The clean registry holds every credential in plain form, and is no option.
-  my $held = construct({ 'apikey' => $CANARY{apikey} })->options_map();
+  my $held = ${Name}TestRunner::at_home(construct({ 'apikey' => $CANARY{apikey} })->options_map());
   my $heldjson = $JSON->encode($held);
   my $heldquoted = $JSON->encode([$CANARY{apikey}]) =~ s/^\\[|\\]$//gr;
   is($held->{apikey}, $CANARY{apikey}, 'options_map keeps the apikey the caller set');

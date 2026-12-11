@@ -15,8 +15,10 @@ use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
+use Cwd ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 # --- Harness ---------------------------------------------------------------
 
@@ -129,9 +131,9 @@ sub recording_server {
     $self->{utility} = ProjectNameUtility->new;
     $self->{utility}{fetcher} = $opt{server} || main::default_server();
 
-    $self->{client} = HarnessFakeClient->new({
+    $self->{client} = HarnessFakeClient->new(ProjectNameTestRunner::at_path({
       'base' => $self->{base}, 'headers' => $self->{headers}, 'feature' => {},
-    });
+    }));
 
     $self->{rootctx} = $self->{utility}{make_context}->({
       'client' => $self->{client},
@@ -183,7 +185,7 @@ sub recording_server {
   sub clean_config {
     my ($self) = @_;
     return $self->{rootctx}{cleancfg}
-      ||= ProjectNameCleanSupport::make_config(ProjectNameSchema::optspec()->{clean});
+      ||= ProjectNameCleanSupport::make_config(ProjectNameTestRunner::at_home(ProjectNameSchema::optspec())->{clean});
   }
 
   sub track {

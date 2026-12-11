@@ -13,6 +13,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -78,11 +79,12 @@ $REGISTRY{prepare_body} = sub {
       # A caller's bare stream can be read once; it is read now, within
       # maxBuffer, so that a retry sends the same bytes. A source's stream is
       # never buffered.
-      my $max = ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer');
+      my $max = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'limit.buffer'});
       $max = 16777216 unless defined $max && !ref $max && Scalar::Util::looks_like_number($max);
       my $raw = raw_body($ctx->{sources}, $max);
       return $ctx->make_error('binary_too_large', 'A stream given as the body is read into memory '
-        . "before it is sent, and this one is longer than maxBuffer ($max bytes): send it as "
+        . 'before it is sent, and this one is longer than '
+        . $ProjectNameOption::OPTION{'limit.buffer'}{path} . " ($max bytes): send it as "
         . '$client->binary->stream(...), which the binary feature streams.')
         if !defined $raw && defined ProjectNameHelpers::gp($ctx->{sources}, '$body');
       return in_memory($raw) ? $raw->data

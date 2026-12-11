@@ -351,9 +351,8 @@ runsection('makeError', sub {
   my $init_client = ProjectNameSDK->test(undef, undef);
   my $init_utility = $init_client->get_utility;
   my $ctx = make_test_ctx($init_client, $init_utility, undef);
-  $ctx->{options}{feature} = {
-    'initfeat' => { 'active' => Voxgig::Struct::JTRUE() },
-  };
+  ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{feature})->{initfeat} =
+    { 'active' => Voxgig::Struct::JTRUE() };
 
   my $init_called = 0;
   my $feature = TestInitFeature->new('initfeat', 1, sub { $init_called = 1 });
@@ -366,9 +365,8 @@ runsection('makeError', sub {
   my $init_client = ProjectNameSDK->test(undef, undef);
   my $init_utility = $init_client->get_utility;
   my $ctx = make_test_ctx($init_client, $init_utility, undef);
-  $ctx->{options}{feature} = {
-    'nofeat' => { 'active' => Voxgig::Struct::JFALSE() },
-  };
+  ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{feature})->{nofeat} =
+    { 'active' => Voxgig::Struct::JFALSE() };
 
   my $init_called = 0;
   my $feature = TestInitFeature->new('nofeat', 0, sub { $init_called = 1 });
@@ -382,7 +380,7 @@ runsection('makeError', sub {
 
 {
   my $calls = [];
-  my $live_client = ProjectNameSDK->new({
+  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
     'auth' => undef,
     # Concrete base: a live construction must satisfy any server variables
     # a templated base URL declares; a literal base sidesteps the
@@ -395,7 +393,7 @@ runsection('makeError', sub {
         return ({ 'status' => 200, 'statusText' => 'OK' }, undef);
       },
     },
-  });
+  }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'load',
@@ -411,13 +409,13 @@ runsection('makeError', sub {
 }
 
 {
-  my $blocked_client = ProjectNameSDK->new({
+  my $blocked_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
     'auth' => undef,
     'base' => 'http://localhost:8080',
     'system' => {
       'fetch' => sub { return ({}, undef) },
     },
-  });
+  }));
   $blocked_client->{mode} = 'test';
 
   my $blocked_utility = $blocked_client->get_utility;
@@ -465,7 +463,7 @@ SKIP: {
   my $base = 'http://127.0.0.1:' . $server->sockport;
   close $server;
 
-  my $live_client = ProjectNameSDK->new({ 'base' => $base, 'auth' => undef });
+  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base, 'auth' => undef }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'load',
@@ -558,8 +556,8 @@ sub redirect_fetch {
   close $_ for $seen_w, $api, $other;
 
   my $base = "http://127.0.0.1:$apiport";
-  my $live_client = ProjectNameSDK->new({ 'base' => $base, 'apikey' => $REDIRECT_SECRET, 'auth' => undef,
-    %$options });
+  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => $base,
+    'apikey' => $REDIRECT_SECRET, 'auth' => undef, %$options }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({ 'opname' => 'load' }, $live_client->get_root_ctx);
   my ($res, $err) = $live_utility->{fetcher}->($ctx, "$base$path", $fetchdef);
@@ -629,7 +627,8 @@ for my $method ('PUT', 'GET') {
 
 # Nothing listens on port 9: a request the guard let through fails there.
 {
-  my $live_client = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:9', 'auth' => undef });
+  my $live_client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
+    { 'base' => 'http://127.0.0.1:9', 'auth' => undef }));
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'create',
@@ -723,13 +722,16 @@ runsection('makeContext', sub {
 runsection('makeOptions', sub {
   my ($vin) = @_;
   $vin = {} unless ref($vin) eq 'HASH';
+  my $config = $vin->{config};
+  $config = { %$config, 'options' => ProjectNameTestRunner::at_path($config->{options}) }
+    if ref($config) eq 'HASH' && defined $config->{options};
   my $ctx = $utility->{make_context}->({
-    'options' => $vin->{options},
-    'config' => $vin->{config},
+    'options' => ProjectNameTestRunner::at_path($vin->{options}),
+    'config' => $config,
   }, undef);
   $ctx->{client} = $client;
   $ctx->{utility} = $utility;
-  return $utility->{make_options}->($ctx);
+  return ProjectNameTestRunner::at_home($utility->{make_options}->($ctx));
 });
 
 
@@ -801,7 +803,7 @@ runsection('makeResponse', sub {
 # === makeSpec ===
 
 {
-  my $spec_client = ProjectNameSDK->test(undef, _def_setup('makeSpec'));
+  my $spec_client = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(_def_setup('makeSpec')));
 
   runsection('makeSpec', sub {
     my ($view) = @_;
@@ -819,7 +821,9 @@ runsection('makeResponse', sub {
 # sanity case is kept below.
 runsection('makePoint', sub {
   my ($view) = @_;
-  my ($point, $err) = $utility->{make_point}->(ProjectNameOmni::livectx($view));
+  my $ctx = ProjectNameOmni::livectx($view);
+  $ctx->{options} = ProjectNameTestRunner::at_path($ctx->{options});
+  my ($point, $err) = $utility->{make_point}->($ctx);
   # The corpus asserts refusals by code (`match: {out: {code: ...}}`), so
   # an error is the RESULT here, flattened to the map the corpus reads.
   return ProjectNameOmni::errify($err) if defined $err;
@@ -885,11 +889,11 @@ SKIP: {
   # Read from the config, never from a probe: a probe that finds no
   # credential is the regression this section exists to catch.
   skip("this SDK's config declares no auth, so it places no credential", 2)
-    unless exists ProjectNameConfig::make_config()->{options}{auth};
+    unless exists ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{options} // {})->{auth};
 
   my $setup = ProjectNameTestRunner::keyed(_def_setup('prepareAuth'));
   skip(ProjectNameTestRunner::UNKEYED(), 2) unless defined $setup;
-  my $auth_client = ProjectNameSDK->test(undef, $setup);
+  my $auth_client = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path($setup));
 
   # The corpus writes the credential as `headers.authorization`: a
   # PLACEHOLDER each runner points at the container and name this API
@@ -908,6 +912,7 @@ SKIP: {
     my ($view) = @_;
     my $ctx = ProjectNameOmni::livectx($view);
     $ctx->{client} = $auth_client;
+    $ctx->{options} = $auth_client->options_map;
     return _unwrap($utility->{prepare_auth}->($ctx));
   });
 
@@ -986,6 +991,7 @@ for my $kind (qw(form multipart raw)) {
   runcodec('prepareBody', $kind, ('raw' eq $kind ? undef : $kind), sub {
     my ($view) = @_;
     my $ctx = ProjectNameOmni::livectx($view);
+    $ctx->{options} = ProjectNameTestRunner::at_path($ctx->{options});
     local $ctx->{utility}{multipart_boundary} = sub { 'BOUNDARY' };
     $ctx->{reqdata} = sourced($ctx->{reqdata});
     $ctx->{reqmatch} = sourced($ctx->{reqmatch});
@@ -999,6 +1005,7 @@ for my $kind (qw(form multipart raw)) {
 runcodec('resultBody', 'raw', 'raw', sub {
   my ($view) = @_;
   my $ctx = ProjectNameOmni::livectx($view);
+  $ctx->{options} = ProjectNameTestRunner::at_path($ctx->{options});
   $ctx->{response}{body} = sourced($ctx->{response}{body});
   my $result = $ctx->{utility}{result_body}->($ctx);
   _raise($result->{err});

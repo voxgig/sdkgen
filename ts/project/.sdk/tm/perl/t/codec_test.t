@@ -23,7 +23,8 @@ use MIME::Base64 ();
 use ProjectNameSDK;
 require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
-my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef });
+my $PROBE = ProjectNameSDK->new(
+  ProjectNameTestRunner::at_path({ 'base' => 'http://127.0.0.1:1', 'auth' => undef }));
 my $CONFIG = $PROBE->get_root_ctx->{config};
 
 sub accessors {
@@ -221,7 +222,8 @@ sub serve {
 
 sub client_for {
   my ($net) = @_;
-  return ProjectNameSDK->new({ 'base' => $net->{base}, 'auth' => undef });
+  return ProjectNameSDK->new(
+    ProjectNameTestRunner::at_path({ 'base' => $net->{base}, 'auth' => undef }));
 }
 
 sub same {
@@ -300,7 +302,8 @@ sub cases {
         if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')) {
           push @out, { name => "$label refuses a bare stream past maxBuffer, read no further",
             run => sub {
-            my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', auth => undef, maxBuffer => 1024 });
+            my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
+              { base => 'http://127.0.0.1:1', auth => undef, maxBuffer => 1024 }));
             my $pulled = 0;
             my $stream = sub { return undef if 64 <= $pulled; $pulled++; "\x00" x 512 };
             my $ent = $client->$accessor();
@@ -411,7 +414,8 @@ sub mock_store_case {
     # test() clones its options, which would unbless the hook.
     my $mock = sub {
       my ($opts) = @_;
-      my $sdk = ProjectNameSDK->new({ feature => { test => { active => 1, %$opts } }, extend => [$hook] });
+      my $sdk = ProjectNameTestRunner::extended_client(
+        { feature => { test => { active => 1, %$opts } }, extend => [$hook] });
       $sdk->{mode} = 'test';
       return $sdk;
     };
@@ -533,7 +537,8 @@ sub store_cases {
     if (%reads) {
       push @out, { name => "$ename: data_set() refuses a binary source, and keeps the record it had",
         run => sub {
-        my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', auth => undef });
+        my $client = ProjectNameSDK->new(
+          ProjectNameTestRunner::at_path({ base => 'http://127.0.0.1:1', auth => undef }));
         my $ent = $client->$accessor();
         $ent->data_set({ title => 'kept' });
         my $refused = eval { $ent->data_set({ title => 'lost',
@@ -879,12 +884,12 @@ sub drain {
     return ProjectNameTestRunner::signed({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
       clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET" }, %extra });
   };
-  my $client_with = sub { ProjectNameSDK->new($opts_with->(@_)) };
+  my $client_with = sub { ProjectNameSDK->new(ProjectNameTestRunner::at_path($opts_with->(@_))) };
   # A signer that hashes the body cannot read a stream, so a stream goes out on
   # the scheme keyed pins; undef where the API declares none.
   my $stream_with = sub {
     my $opts = ProjectNameTestRunner::keyed($opts_with->(@_));
-    return defined $opts ? ProjectNameSDK->new($opts) : undef;
+    return defined $opts ? ProjectNameSDK->new(ProjectNameTestRunner::at_path($opts)) : undef;
   };
   my $fetch = sub {
     my ($client, $path, $def) = @_;
@@ -925,9 +930,9 @@ sub drain {
       : 'an upload never follows to another origin') => sub {
       $clear->();
       my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
-      my $client = ProjectNameSDK->new(ProjectNameTestRunner::signed({ base => $api->{base}, apikey => $SECRET,
-        secret => $SECRET, clean => { values => $SECRET },
-        headers => { authorization => "Bearer $SECRET", 'x-want' => $want } }));
+      my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(ProjectNameTestRunner::signed({
+        base => $api->{base}, apikey => $SECRET, secret => $SECRET, clean => { values => $SECRET },
+        headers => { authorization => "Bearer $SECRET", 'x-want' => $want } })));
       my $ent = $client->$accessor();
       $ent->data_set(params($point));
       $ent->match_set(params($point));
@@ -1078,8 +1083,8 @@ sub drain {
   });
   my $fetch = sub {
     my ($binary, $path, $def, %extra) = @_;
-    my $client = ProjectNameSDK->new({ base => $net->{base}, auth => undef,
-      feature => { binary => $binary, %extra } });
+    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => $net->{base}, auth => undef,
+      feature => { binary => $binary, %extra } }));
     my $ctx = $client->get_root_ctx;
     return $ctx->{utility}{fetcher}->($ctx, $net->{base} . $path, { method => 'GET', %$def });
   };
@@ -1147,12 +1152,13 @@ subtest 'codec: core read: H31: the core read refuses a coded answer, another ty
   my $core = sub {
     my ($status, $headers, $body) = @_;
     my @sent;
-    my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => sub {
+    my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => 'http://api.test', auth => undef,
+      system => { fetch => sub {
       push @sent, $_[1]{headers};
       return ({ status => $status, statusText => 'X', headers => $headers, json => sub { undef },
         stream => ref $body eq 'CODE' ? $body : do { my $b = $body; sub { my $c = $b; $b = undef; $c } } },
         undef);
-    } } });
+    } } }));
     my $accessor = $read->{accessor};
     my $ent = $sdk->$accessor();
     $ent->data_set(params($read->{point}));
