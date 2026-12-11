@@ -80,7 +80,11 @@ sub config {
   my $cfg = (defined $ctx && ref $ctx && (Scalar::Util::reftype($ctx) // '') eq 'HASH')
     ? $ctx->{cleancfg} : undef;
   return $cfg if Voxgig::Struct::ismap($cfg) && Voxgig::Struct::islist($cfg->{values});
-  return make_config(ProjectNameSchema::optspec()->{clean});
+  my ($option, $optspec) = (ProjectNameSchema::option(), ProjectNameSchema::optspec());
+  return make_config({ map {
+    my $entry = $option->{"clean.$_"};
+    ($_ => ProjectNameHelpers::gpath($optspec, defined $entry ? $entry->{path} : "clean.$_"))
+  } qw(active keys mask hint min) });
 }
 
 # (HashRef|undef $cleanopts) -> HashRef

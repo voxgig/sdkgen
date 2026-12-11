@@ -424,9 +424,9 @@ sub ${entity.name}_direct_setup {
     # live_client_options() FIRST so the generated fields below win:
     # sdk-test-control.json's test.client.options adds to the live client,
     # it does not redirect it (a later key wins in a Perl hash literal).
-    my $client = ${N}SDK->new({
+    my $client = ${N}SDK->new(${N}TestRunner::at_path({
       %{ ${N}TestRunner::live_client_options() },${apikeyLiveField}${serverLiveField}
-    });
+    }));
     my $idmap = $env->{${lit(entidEnvVar)}};
 ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for an id *_ENTID does not give.
     $idmap = { ${exampleIds.map(([key, ex]) => `${lit(key)} => ${perlScalar(ex)}`).join(', ')},
@@ -454,13 +454,13 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
     }, undef);
   };
 
-  my $client = ${N}SDK->new({
+  my $client = ${N}SDK->new(${N}TestRunner::at_path({
     'auth' => undef,
     'base' => 'http://localhost:8080',
     'system' => {
       'fetch' => $mock_fetch,
     },
-  });
+  }));
 
   return {
     'client' => $client,

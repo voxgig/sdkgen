@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { perlListArgs, perlStringLiteral } from './utility_perl'
+import { perlListArgs, perlStringLiteral, quickClient } from './utility_perl'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -31,18 +31,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  // The constructor refuses a templated URL it has no value for, so the quick
-  // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`'apikey' => $ENV{'${envName(model)}_APIKEY'},`] : []),
-    ...(showSecret ? [`'secret' => $ENV{'${envName(model)}_SECRET'},`] : []),
-    ...(0 === svars.length ? [] : [`'server' => {` +
-      svars.map((v: any) => `\n        '${v.name}' => '<${v.name}>',`).join('') + `\n    },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${model.const.Name}SDK->new`
-    : `${model.const.Name}SDK->new({${ctorFields.map((f: string) => '\n    ' + f).join('')}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

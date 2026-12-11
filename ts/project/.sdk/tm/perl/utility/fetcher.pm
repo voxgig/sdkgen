@@ -15,6 +15,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/error.pm"));
 require(Cwd::abs_path("$__dir/transfer.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -103,9 +104,8 @@ sub _is_credential {
 # the authority. Empty is unset; undef for neither.
 sub _tls_trust {
   my ($ctx) = @_;
-  my $options = $ctx ? $ctx->{client}->options_map : {};
   my ($fp, $ca) = map {
-    my $v = ProjectNameHelpers::gpath($options, $_);
+    my $v = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{$_});
     $v = defined $v && !ref $v ? "$v" : '';
     $v =~ s/\A\s+|\s+\z//g;
     $v
@@ -114,7 +114,8 @@ sub _tls_trust {
   my $pin = lc $fp;
   $pin =~ s/\Asha256://;
   $pin =~ s/://g;
-  return (undef, 'tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits')
+  return (undef, $ProjectNameOption::OPTION{'tls.fingerprint'}{path}
+    . ' is not a SHA-256 fingerprint of 64 hex digits')
     if '' ne $fp && $pin !~ /\A[0-9a-f]{64}\z/;
   return ({ pin => ('' eq $fp ? undef : $pin), ca => $ca }, undef);
 }
@@ -587,14 +588,14 @@ $REGISTRY{fetcher} = sub {
       "Request blocked by mode: \"$mode\" (URL was: \"$fullurl\")"));
   }
 
-  my $options = $ctx->{client}->options_map;
-  if (ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($options, 'feature.test.active'))) {
+  if (ProjectNameHelpers::is_true(ProjectNameOption::feature_option($ctx, 'test', 'active'))) {
     return (undef, $ctx->make_error('fetch_test_block',
       "Request blocked as test feature is active (URL was: \"$fullurl\")"));
   }
 
-  my $sys_fetch = ProjectNameHelpers::gpath($options, 'system.fetch');
-  return (undef, $ctx->make_error('fetch_invalid', 'system.fetch is not a valid function'))
+  my $sys_fetch = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'system.fetch'});
+  return (undef, $ctx->make_error('fetch_invalid',
+    $ProjectNameOption::OPTION{'system.fetch'}{path} . ' is not a valid function'))
     if defined $sys_fetch && ref $sys_fetch ne 'CODE';
 
   my $base = sub {

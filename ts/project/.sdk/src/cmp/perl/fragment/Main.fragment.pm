@@ -22,6 +22,7 @@ require(Cwd::abs_path("$DIR/../core/error.pm"));
 
 # Load utility registration
 require(Cwd::abs_path("$DIR/../utility/register.pm"));
+require(Cwd::abs_path("$DIR/../utility/option.pm"));
 
 # Load config and features
 require(Cwd::abs_path("$DIR/../config.pm"));
@@ -53,31 +54,32 @@ sub new {
     'shared' => {},
   }, undef);
 
-  $self->{options} = $utility->{make_options}->($self->{_rootctx});
+  $self->{_options} = $utility->{make_options}->($self->{_rootctx});
 
-  if (ProjectNameHelpers::is_true(
-    ProjectNameHelpers::gpath($self->{options}, 'feature.test.active'))) {
+  # The caller's copy: the client reads _options, so a write here, or a new
+  # map assigned, changes no request and nothing options_map returns.
+  $self->{options} = Voxgig::Struct::clone($self->{_options});
+
+  my $rootctx = $self->{_rootctx};
+
+  if (ProjectNameHelpers::is_true(ProjectNameOption::feature_option($rootctx, 'test', 'active'))) {
     $self->{mode} = 'test';
   }
 
-  $self->{_rootctx}{options} = $self->{options};
+  $self->{_rootctx}{options} = $self->{_options};
 
   # Add features in the resolved order (make_options records an explicit
   # array order, else defaults to test-first). Ordering matters: the `test`
   # feature installs the base mock transport and the features whose model
   # declares `transport: 'wrap'` wrap whatever is current, so `test`
   # must be added before them to sit at the base of the wrapper chain.
-  my $feature_opts = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($self->{options}, 'feature')) || {};
-  my $featureorder = ProjectNameHelpers::gpath(
-    $self->{options}, '__derived__.featureorder');
+  my $featureorder = ProjectNameOption::option($rootctx, $ProjectNameOption::DERIVED{featureorder});
   $featureorder = [] unless Voxgig::Struct::islist($featureorder);
-  my $extend = ProjectNameHelpers::gp($self->{options}, 'extend');
+  my $extend = ProjectNameOption::option($rootctx, $ProjectNameOption::OPTION{extend});
   my @extend = grep { Scalar::Util::blessed($_) && $_->can('get_name') }
     (Voxgig::Struct::islist($extend) ? @$extend : ());
   my $active = sub {
-    my $fopts = ProjectNameHelpers::to_map($feature_opts->{ $_[0] });
-    return $fopts && ProjectNameHelpers::is_true($fopts->{active});
+    return ProjectNameHelpers::is_true(ProjectNameOption::feature_option($rootctx, $_[0], 'active'));
   };
   my %placed;
   for my $fname (@$featureorder) {
@@ -99,9 +101,8 @@ sub new {
   # An extend feature is active by its option, else by its own flag.
   my $ext_active = sub {
     my ($f) = @_;
-    my $fopts = ProjectNameHelpers::to_map($feature_opts->{ $f->get_name });
-    return ProjectNameHelpers::is_true($fopts->{active})
-      if $fopts && defined $fopts->{active};
+    my $fa = ProjectNameOption::feature_option($rootctx, $f->get_name, 'active');
+    return ProjectNameHelpers::is_true($fa) if defined $fa;
     return $f->can('get_active') && ProjectNameHelpers::is_true($f->get_active);
   };
   for my $f (@extend) {
@@ -131,7 +132,7 @@ sub new {
 
 sub options_map {
   my ($self) = @_;
-  my $out = Voxgig::Struct::clone($self->{options});
+  my $out = Voxgig::Struct::clone($self->{_options});
   return Voxgig::Struct::ismap($out) ? $out : {};
 }
 
@@ -180,17 +181,17 @@ sub prepare {
     'ctrl' => $ctrl,
   }, $self->{_rootctx});
 
-  my $opts = $self->{options};
   my $path = ProjectNameHelpers::gp($fetchargs, 'path');
   $path = '' unless defined $path && !ref $path;
   my $method_val = ProjectNameHelpers::gp($fetchargs, 'method');
   $method_val = 'GET' unless defined $method_val && !ref $method_val && '' ne $method_val;
   $method_val = uc $method_val;
-  my $allow_method = ProjectNameHelpers::gpath($opts, 'allow.method');
-  unless (ProjectNameUtilities::allowed($allow_method, $method_val)) {
+  unless (ProjectNameOption::allows(
+    ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $method_val)) {
+    my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
     $allow_method = '' unless defined $allow_method && !ref $allow_method;
-    die $ctx->make_error('spec_method_allow',
-      "Method \"$method_val\" not allowed by SDK option allow.method value: \"$allow_method\"");
+    die $ctx->make_error('spec_method_allow', "Method \"$method_val\" not allowed by SDK option "
+      . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\"");
   }
   my $params = ProjectNameUtilities::direct_params($ctx, $path,
     ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'params')));
@@ -198,11 +199,11 @@ sub prepare {
     ProjectNameHelpers::gp($fetchargs, 'query')) || {};
   my $headers = $utility->{prepare_headers}->($ctx);
 
-  my $base = ProjectNameHelpers::gp($opts, 'base');
+  my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
   $base = '' unless defined $base && !ref $base;
-  my $prefix = ProjectNameHelpers::gp($opts, 'prefix');
+  my $prefix = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'path.prefix'});
   $prefix = '' unless defined $prefix && !ref $prefix;
-  my $suffix = ProjectNameHelpers::gp($opts, 'suffix');
+  my $suffix = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'path.suffix'});
   $suffix = '' unless defined $suffix && !ref $suffix;
 
   $ctx->{spec} = ProjectNameSpec->new({
@@ -252,18 +253,18 @@ sub direct {
 # Is this raw-access op permitted by the SDK's allow.op option?
 sub _op_allowed {
   my ($self, $op) = @_;
-  return ProjectNameUtilities::allowed(
-    ProjectNameHelpers::gpath($self->{options}, 'allow.op'), $op);
+  return ProjectNameOption::allows(
+    ProjectNameOption::option($self->{_rootctx}, $ProjectNameOption::DERIVED{allowop}), $op);
 }
 
 sub _op_denied {
   my ($self, $op) = @_;
-  my $allow = ProjectNameHelpers::gpath($self->{options}, 'allow.op');
+  my $allow = ProjectNameOption::option($self->{_rootctx}, $ProjectNameOption::OPTION{'allow.op'});
   $allow = '' unless defined $allow && !ref $allow;
   return {
     'ok' => 0,
     'err' => "ProjectNameSDK: $op: operation not allowed by" .
-      " SDK option allow.op value: \"$allow\"",
+      ' SDK option ' . $ProjectNameOption::OPTION{'allow.op'}{path} . " value: \"$allow\"",
   };
 }
 
@@ -420,7 +421,10 @@ sub test {
   $testopts = {} unless Voxgig::Struct::ismap($testopts);
   $testopts->{active} = Voxgig::Struct::JTRUE();
 
-  Voxgig::Struct::setpath($sdkopts, 'feature.test', $testopts);
+  # Each test option goes where the model puts it.
+  Voxgig::Struct::setpath($sdkopts, $ProjectNameOption::OPTION{feature}{path} . '.test', {});
+  Voxgig::Struct::setpath($sdkopts, ProjectNameOption::feature_path('test', $_), $testopts->{$_})
+    for sort keys %$testopts;
 
   my $sdk = $class->new($sdkopts);
   $sdk->{mode} = 'test';

@@ -668,19 +668,20 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php` and `java` targets read their options
-through the table, so a template or component written for one of them, a
-package's included, reads an option the same way. It then reads the option
-wherever a project sets it. The names below are those of `ts` and `js`. A
-`go` template takes each from the generated `core` package, in Go's casing:
-`core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are in
-snake case, the `Schema` module is `schema.py` and the helpers are in
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java` targets read their
+options through the table, so a template or component written for one of
+them, a package's included, reads an option the same way. It then reads the
+option wherever a project sets it. The names below are those of `ts` and
+`js`. A `go` template takes each from the generated `core` package, in Go's
+casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
+in snake case, the `Schema` module is `schema.py` and the helpers are in
 `utility/option.py`. An `rb` template calls them in snake case on the
 `ProjectNameUtilities` module, which `utility/option.rb` extends, with
 `secrets_active?` for `secretsActive`:
 `ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
-`schema.rb` holds the entries. [A `java` template](#in-a-java-template) and
-[a `php` template](#in-a-php-template) have names of their own.
+`schema.rb` holds the entries. [A `java` template](#in-a-java-template),
+[a `php` template](#in-a-php-template) and
+[a `perl` template](#in-a-perl-template) have names of their own.
 
 ### `OPTION`
 
@@ -738,6 +739,19 @@ option's entry, and `derived($name)` a derived one:
 says whether the client is in test mode. `path($id)` gives the path a
 caller sets an option at, and `featurePath($name, $key)` the path of a
 feature's option, which a message that names the option prints.
+
+### In a `perl` template
+
+Every package of a `perl` SDK takes the SDK's name as a prefix, written
+`<Name>` here. The generated `schema.pm` returns the entries from
+`<Name>Schema::option()`, and `utility/option.pm` holds them as
+`%<Name>Option::OPTION`, keyed by id, beside the accessors as functions of
+the package `<Name>Option`, in snake case:
+`<Name>Option::option($ctx, $<Name>Option::OPTION{base})`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`, with
+the derived entries in `%<Name>Option::DERIVED`. An entry's `path` is where
+a caller sets the option, and `feature_path($name, $key)` gives the same for
+a feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 

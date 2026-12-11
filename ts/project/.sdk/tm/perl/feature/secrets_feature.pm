@@ -78,12 +78,15 @@ BEGIN {
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/option.pm"));
 
 use Voxgig::Sekreto ();
 
 package ProjectNameSecretsFeature;
 
 our @ISA = ('ProjectNameBaseFeature');
+
+my %OPTION = %ProjectNameOption::OPTION;
 
 my $REDIRECT_MAX = 5;
 
@@ -103,9 +106,6 @@ sub new {
   $self->{client} = undef;
   $self->{options} = {};
 
-  # The LIVE options map (root ctx options, which IS the client's options
-  # hash). Read for `auth` and the explicit apikey; never written.
-  $self->{liveopts} = {};
   $self->{declared} = 0;
   $self->{basic} = 0;
 
@@ -150,15 +150,15 @@ sub init {
   $self->{ctx} = $ctx;
   $self->{options} = Voxgig::Struct::ismap($options) ? $options : {};
   $self->{active} = ProjectNameHelpers::is_true($self->{options}{active});
-  $self->{liveopts} = Voxgig::Struct::ismap($ctx->{options}) ? $ctx->{options} : {};
 
   # What prepare_auth was generated from: the config declares auth only
   # where it places a credential, and composes Basic where the primary or a
   # scheme the caller may choose is Basic.
-  my $declared = ProjectNameHelpers::gpath($ctx->{config}, 'options.auth');
-  $self->{declared} = Voxgig::Struct::ismap($declared) ? 1 : 0;
+  $self->{declared} =
+    Voxgig::Struct::ismap(ProjectNameOption::config_option($ctx, $OPTION{auth})) ? 1 : 0;
   my $schemes = ProjectNameHelpers::gpath($ctx->{config}, 'schemes');
-  $self->{basic} = ($self->{declared} && ProjectNameHelpers::is_true($declared->{basic}))
+  $self->{basic} = ($self->{declared}
+    && ProjectNameHelpers::is_true(ProjectNameOption::config_option($ctx, $OPTION{'auth.basic'})))
     || (Voxgig::Struct::islist($schemes)
       && grep { Voxgig::Struct::ismap($_) && 'basic' eq ($_->{kind} // '') } @$schemes) ? 1 : 0;
 
@@ -249,7 +249,7 @@ sub _build {
   # to serve as the starting access token (see _resolve_once). The client
   # grant seats its client id and secret there instead.
   my @given = !defined $self->{exchange}
-    ? ([$self->{secretname}, ProjectNameHelpers::gp($self->{liveopts}, 'apikey')])
+    ? ([$self->{secretname}, ProjectNameOption::option($ctx, $OPTION{apikey})])
     : $GRANT_CLIENT eq $self->{exchange}{grant}
     ? ([$CLIENT_ID, $xopts->{clientid}], [$CLIENT_SECRET, $xopts->{clientsecret}])
     : ([$self->{secretname}, $xopts->{refresh}]);
@@ -341,7 +341,7 @@ sub sekreto {
 # `auth => undef`.
 sub _authon {
   my ($self) = @_;
-  return $self->{declared} && defined ProjectNameHelpers::gp($self->{liveopts}, 'auth');
+  return $self->{declared} && defined ProjectNameOption::option($self->{ctx}, $OPTION{auth});
 }
 
 
@@ -476,7 +476,7 @@ sub _hold {
 
   if ('' eq $self->{cred}) {
     # A starting access token supplied as the OPTION.
-    my $apikey = ProjectNameHelpers::gp($self->{liveopts}, 'apikey');
+    my $apikey = ProjectNameOption::option($self->{ctx}, $OPTION{apikey});
     $self->{cred} = (defined $apikey && !ref $apikey) ? "$apikey" : '';
   }
 
@@ -588,14 +588,14 @@ sub _reauth {
   }
 
   # The header prepare_auth wrote: auth.name, lower-cased.
-  my $name = ProjectNameHelpers::gpath($self->{liveopts}, 'auth.name');
+  my $name = ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'});
   $name = (defined $name && !ref $name && '' ne $name) ? lc($name) : 'authorization';
 
   my $value = ($self->{basic}
-    && ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($self->{liveopts}, 'auth.basic')))
+    && ProjectNameHelpers::is_true(ProjectNameOption::option($self->{ctx}, $OPTION{'auth.basic'})))
     ? $self->_pair($token) : "$token";
 
-  my $prefix = ProjectNameHelpers::gpath($self->{liveopts}, 'auth.prefix');
+  my $prefix = ProjectNameOption::option($self->{ctx}, $OPTION{'auth.prefix'});
   $prefix = '' unless defined $prefix && !ref $prefix;
 
   # Empty prefix (raw apiKey credential) must not add a leading space.
@@ -608,7 +608,7 @@ sub _reauth {
 # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
 sub _pair {
   my ($self, $token) = @_;
-  my $secret = ProjectNameHelpers::gp($self->{liveopts}, 'secret');
+  my $secret = ProjectNameOption::option($self->{ctx}, $OPTION{password});
   $secret = '' unless defined $secret && !ref $secret;
   my $pair = MIME::Base64::encode_base64("$token:$secret", '');
   $self->_register($pair);
@@ -659,7 +659,8 @@ sub _buy_once {
     for my $held ([$self->{clientid}, $CLIENT_ID, 'clientid'],
       [$self->{clientsecret}, $CLIENT_SECRET, 'clientsecret']) {
       return (undef, "secrets: no client credentials: the provider chain has no '"
-        . $held->[1] . "', and feature.secrets.exchange." . $held->[2] . ' is unset')
+        . $held->[1] . "', and " . ProjectNameOption::feature_path('secrets', 'exchange') . '.'
+        . $held->[2] . ' is unset')
         if '' eq $held->[0];
     }
   }
@@ -667,14 +668,12 @@ sub _buy_once {
     return (undef,
       "secrets: no refresh token: the provider chain has no '"
         . $self->{secretname}
-        . "', and feature.secrets.exchange.refresh is unset");
+        . "', and " . ProjectNameOption::feature_path('secrets', 'exchange') . '.refresh is unset');
   }
-
-  my $options = $self->{client}->options_map;
 
   # Without exchange.url the token endpoint is RELATIVE to the base, which
   # already carries whatever account or tenant segment the server URL declares.
-  my $base = ProjectNameHelpers::gp($options, 'base');
+  my $base = ProjectNameOption::option($self->{ctx}, $OPTION{base});
   $base = '' unless defined $base && !ref $base;
   $base =~ s{/+\z}{};
   my $path = $x->{path};

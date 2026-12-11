@@ -20275,6 +20275,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const prove = toolchain('prove')
       return null == prove ? null : { bin: prove, args: ['-r', '-Ilib', 't/'] }
     },
+    ran: /^Files=[1-9]\d*, Tests=[1-9]\d*,/m,
   },
   {
     target: 'lua',

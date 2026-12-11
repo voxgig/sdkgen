@@ -15,8 +15,11 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
+use Cwd ();
 
 use ProjectNameSDK;
+
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 my $client = ProjectNameSDK->test(undef, undef);
 my $utility = $client->get_utility;
@@ -118,7 +121,7 @@ sub is_sdk_error {
     my $ctx = make_ctx();
     $ctx->{op} = ProjectNameOperation->new({
       'name' => 'load', 'entity' => 'episode', 'input' => 'match', 'points' => [$plain, $audio] });
-    $ctx->{options} = { 'allow' => { 'op' => $allow } };
+    $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => $allow } });
     $ctx->{reqmatch} = $reqmatch;
     $ctx->{match} = {};
     my ($out, $err) = $utility->{make_point}->($ctx);
@@ -138,7 +141,7 @@ sub is_sdk_error {
   my $ctx = make_ctx();
   $ctx->{op} = ProjectNameOperation->new({
     'name' => 'load', 'entity' => 'episode', 'input' => 'match', 'points' => [{ 'parts' => ['a'] }] });
-  $ctx->{options} = { 'allow' => { 'op' => 'list' } };
+  $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => 'list' } });
   $ctx->{reqmatch} = { '$action' => 'audio' };
   my (undef, $err) = $utility->{make_point}->($ctx);
   like($err->{msg}, qr/Operation "load:audio"/, 'an allow-list refusal names the action');
@@ -571,8 +574,8 @@ sub named_feature {
 # === feature order ===
 
 {
-  # make_options resolves the feature add-order into
-  # __derived__.featureorder: a map defaults test-first (so the test mock is
+  # make_options resolves the feature add-order into the table's
+  # featureorder: a map defaults test-first (so the test mock is
   # the base transport), an explicit array preserves the developer order, and
   # a map without test is deterministic (names sorted). The config declares
   # each feature named here: make_options refuses any other.
@@ -581,35 +584,39 @@ sub named_feature {
     my $ctx = $utility->{make_context}->({
       'client' => $client, 'utility' => $utility,
     }, undef);
-    $ctx->{options} = { 'feature' => $feature };
+    $ctx->{options} = ProjectNameTestRunner::at_path({ 'feature' => $feature });
     $ctx->{config} = { 'options' => {},
       'feature' => { 'cache' => {}, 'metrics' => {}, 'retry' => {}, 'test' => {} } };
-    return $utility->{make_options}->($ctx);
+    $utility->{make_options}->($ctx);
+    return $ctx;
+  };
+  my $order = sub {
+    join(',', @{ ProjectNameOption::option($_[0], $ProjectNameOption::DERIVED{featureorder}) });
   };
 
   my $o1 = $resolve->({
     'metrics' => { 'active' => Voxgig::Struct::JTRUE() },
     'test' => { 'active' => Voxgig::Struct::JTRUE() },
   });
-  is(join(',', @{ $o1->{__derived__}{featureorder} }), 'test,metrics',
+  is($order->($o1), 'test,metrics',
     'feature order: map form is ordered test-first');
 
   my $o2 = $resolve->([
     { 'name' => 'metrics', 'active' => Voxgig::Struct::JTRUE() },
     { 'name' => 'test', 'active' => Voxgig::Struct::JTRUE() },
   ]);
-  is(join(',', @{ $o2->{__derived__}{featureorder} }), 'metrics,test',
+  is($order->($o2), 'metrics,test',
     'feature order: array form preserves the explicit developer order');
-  ok(ProjectNameHelpers::is_true($o2->{feature}{metrics}{active}),
+  ok(ProjectNameHelpers::is_true(ProjectNameOption::feature_option($o2, 'metrics', 'active')),
     'feature order: array normalized to a map (metrics opts preserved)');
-  ok(ProjectNameHelpers::is_true($o2->{feature}{test}{active}),
+  ok(ProjectNameHelpers::is_true(ProjectNameOption::feature_option($o2, 'test', 'active')),
     'feature order: array normalized to a map (test opts preserved)');
 
   my $o3 = $resolve->({
     'retry' => { 'active' => Voxgig::Struct::JTRUE() },
     'cache' => { 'active' => Voxgig::Struct::JTRUE() },
   });
-  is(join(',', @{ $o3->{__derived__}{featureorder} }), 'cache,retry',
+  is($order->($o3), 'cache,retry',
     'feature order: map form with no test orders names deterministically');
 }
 
@@ -626,7 +633,7 @@ sub _is_cookie_pair {
 sub auth_ctx {
   my ($options, $spec) = @_;
   my $ctx = ProjectNameContext->new({
-    'client' => PipelineOptClient->new($options),
+    'client' => PipelineOptClient->new(ProjectNameTestRunner::at_path($options)),
     'utility' => $utility,
     'opname' => 'load',
   }, undef);

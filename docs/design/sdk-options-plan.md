@@ -1874,6 +1874,25 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `<sdk>_option`. A guard re-derives the prefixed names from `tm/php` and
   suffixes a colliding type with `Type`, a shared-code change. *Filed
   2026-12-11 from P4.*
+- perl's make-options differs from ts's in two words beyond the
+  `server_var_required` code filed above, and each is what an SDK that
+  moves nothing prints, so each waits for the canonical release (R15).
+  *Filed 2026-12-11 from P4.* `auth_required` ends
+  `pass <auth path> => undef` where ts ends `pass auth: null`, which the
+  generated construction test pins; it is how a perl caller writes the
+  pair, so the close may be a ruling that each target spells it its own
+  way, as py's `None` and go's `nil` do. `server_var_required` writes
+  `- pass` where ts writes `— pass`, as java does. Of go's four, perl
+  shares none of the other three: it merges `clean.keys` by index, falls
+  back to the default on a fractional `limit.buffer`, and raises struct's
+  own error on an invalid option, as ts does.
+- perl's `$client->{options}` still takes an assignment (F16). Since D20
+  closed F16 in perl it holds a copy made at construction, so neither an
+  assignment there nor a write inside it reaches a request, as both did in
+  4.68.0, and `options_map()` copies the map the client reads. A
+  construction test pins all three writes. The canonical release can make
+  the slot read-only, as filed for py above, so the assignment fails where
+  it now does nothing. *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 
