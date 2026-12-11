@@ -429,9 +429,26 @@ feature applies to the target.
 ### `buildIdNames(entity, flow) → string[]`
 
 Build the placeholder id names a test populates into `setup.idmap`: the
-entity's own ids (`<entity>01..03`), every ancestor entity's ids, and
-every literal string referenced by `step.match` / `step.data` across the
-flow. `$`-suffixed sentinels are skipped and the result is de-duplicated.
+entity's own ids (`<entity>01..03`), the ids of every ancestor entity
+`paramAncestors` gives, and every literal string referenced by
+`step.match` / `step.data` across the flow. `$`-suffixed sentinels are
+skipped and the result is de-duplicated.
+
+### `paramAncestors(entity) → string[][]`
+
+The chains of `entity.relations.ancestors`, each reduced to its links by
+path parameter and given as the references the model holds. A string link
+counts, and so does a record of kind `param`, which gives its `entity`. A
+link of any other kind is left out, and a chain left with no link is
+dropped. An entity with no `relations` gives `[]`. The
+[model reference](./model.md#what-an-entity-belongs-to-relations) lists the
+kinds, and `ts/test/helpers.test.ts` pins the reading for both forms.
+
+### `hasParamAncestors(entity) → boolean`
+
+Whether `paramAncestors(entity)` gives a chain, which is when a route of the
+entity needs another entity's id. Each quick-start component picks its
+nested entity with it.
 
 ### `getMatchEntries(step) → [string, any][]`
 

@@ -1101,6 +1101,18 @@ emitted broken source reached the fleet unchallenged.
 - **An entity need not declare `op`.** Read it as `entity.op || {}` /
   `entity.op?.load`; an unguarded `Object.keys(entity.op)` aborts generation
   for every target. `ts/test/entityname.test.ts` fails if one is reintroduced.
+- **`relations.ancestors` is read through `helpers/ancestors`, never
+  directly.** A link in a chain is a string or a record `{ kind, via?,
+  entity }`, and to every reader here an ancestor is a link by PATH
+  PARAMETER alone: a string, or a record of kind `param`. `paramAncestors`
+  and `hasParamAncestors` give that reading to the test ids
+  (`buildIdNames`), the `quick` fact and each quick-start component. A
+  reader that tests the list's length counts a `field` link as a parent, and
+  one that takes a link for a string throws on a record. The name guards
+  alone read every kind (`mapAncestorEntities`), because a rename moves
+  every reference. `ts/test/helpers.test.ts` fails on a direct read in
+  `ts/src` or a bundled component; a pack's component reads the same way,
+  inline while its floor predates the two exports.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's
@@ -1360,6 +1372,8 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       action.ts        index maintenance
     cmp/               language-neutral components (delegate per-language)
     helpers/           collectDeps, buildIdNames, getMatchEntries
+      ancestors.ts     `relations.ancestors` as its readers mean it: the
+                       links by path parameter, from either form of a link
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate

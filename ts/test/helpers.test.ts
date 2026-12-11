@@ -10,6 +10,8 @@ import {
   collectDeps,
   optionalDeps,
   buildIdNames,
+  paramAncestors,
+  hasParamAncestors,
   getMatchEntries,
   safeVarName,
   isRbCoreConstant,
@@ -395,6 +397,136 @@ describe('helpers', () => {
 
     test('no relations and no steps yields just the entity ids', () => {
       deepStrictEqual(buildIdNames({ name: 'sun' }, {}), ['sun01', 'sun02', 'sun03'])
+    })
+
+    test('a typed `param` ancestor contributes its three ids, as its string form does', () => {
+      const typed = { name: 'moon', relations: { ancestors: [[{ kind: 'param', entity: '$.main.kit.entity.planet' }]] } }
+      const plain = { name: 'moon', relations: { ancestors: [['$.main.kit.entity.planet']] } }
+      deepStrictEqual(buildIdNames(typed, { step: {} }),
+        ['moon01', 'moon02', 'moon03', 'planet01', 'planet02', 'planet03'])
+      deepStrictEqual(buildIdNames(typed, { step: {} }), buildIdNames(plain, { step: {} }))
+    })
+
+    test('an ancestor of any other kind contributes no ids', () => {
+      for (const kind of ['segment', 'query', 'body', 'field']) {
+        const entity = {
+          name: 'moon',
+          relations: { ancestors: [[{ kind, via: 'planet_id', entity: '$.main.kit.entity.planet' }]] },
+        }
+        deepStrictEqual(buildIdNames(entity, { step: {} }), ['moon01', 'moon02', 'moon03'], kind)
+      }
+    })
+
+    test('a chain of mixed kinds contributes its `param` ancestors, in order', () => {
+      const entity = {
+        name: 'crater',
+        relations: {
+          ancestors: [[
+            { kind: 'segment', entity: '$.main.kit.entity.atlas' },
+            { kind: 'param', entity: '$.main.kit.entity.planet' },
+            { kind: 'query', via: 'survey_id', entity: '$.main.kit.entity.survey' },
+            { kind: 'param', entity: '$.main.kit.entity.moon' },
+          ]],
+        },
+      }
+      deepStrictEqual(buildIdNames(entity, { step: {} }), [
+        'crater01', 'crater02', 'crater03',
+        'planet01', 'planet02', 'planet03',
+        'moon01', 'moon02', 'moon03',
+      ])
+    })
+  })
+
+
+  describe('paramAncestors', () => {
+    const PLANET = '$.main.kit.entity.planet'
+    const MOON = '$.main.kit.entity.moon'
+    const param = (entity: string) => ({ kind: 'param', entity })
+    const OTHERS = [
+      { kind: 'segment', entity: PLANET },
+      { kind: 'query', via: 'planet_id', entity: PLANET },
+      { kind: 'body', via: 'planet_id', entity: PLANET },
+      { kind: 'field', via: 'planet_id', entity: PLANET },
+    ]
+    const chains = (ancestors: any) => paramAncestors({ name: 'crater', relations: { ancestors } })
+
+    test('a string link is kept as the model holds it, a path or a bare name', () => {
+      deepStrictEqual(chains([[PLANET, MOON], ['star']]), [[PLANET, MOON], ['star']])
+    })
+
+    test('a record of kind `param` gives its entity, and reads as the string does', () => {
+      deepStrictEqual(chains([[param(PLANET), param(MOON)]]), [[PLANET, MOON]])
+      deepStrictEqual(chains([[param(PLANET), MOON]]), chains([[PLANET, MOON]]))
+    })
+
+    test('a link of any other kind is left out', () => {
+      for (const link of OTHERS) {
+        deepStrictEqual(chains([[link]]), [], link.kind)
+      }
+    })
+
+    test('a chain of mixed kinds keeps its `param` links in order', () => {
+      deepStrictEqual(
+        chains([[OTHERS[0], param(PLANET), OTHERS[1], param(MOON), OTHERS[3]]]), [[PLANET, MOON]])
+    })
+
+    test('a chain the filter empties is dropped, and the others keep their order', () => {
+      deepStrictEqual(chains([[param(PLANET)], OTHERS, [OTHERS[2]], [param(MOON)]]), [[PLANET], [MOON]])
+    })
+
+    test('a chain with no link is dropped', () => {
+      deepStrictEqual(chains([[]]), [])
+    })
+
+    test('no relations, no ancestors and no chains each give none', () => {
+      for (const entity of [undefined, null, {}, { relations: {} }, { relations: { ancestors: null } },
+        { relations: { ancestors: [] } }, { relations: { area: '$.main.kit.area.core' } }]) {
+        deepStrictEqual(paramAncestors(entity), [], JSON.stringify(entity))
+        strictEqual(hasParamAncestors(entity), false, JSON.stringify(entity))
+      }
+    })
+
+    test('an entry that is not a list reads as a chain of one', () => {
+      deepStrictEqual(chains([[PLANET], 'star', param(MOON), OTHERS[0]]), [[PLANET], ['star'], [MOON]])
+    })
+
+    test('a record is a `param` link only when it says so and names its entity', () => {
+      deepStrictEqual(chains([[null, 7, {}, { kind: 'param' }, { entity: PLANET }, [MOON], PLANET]]), [[PLANET]])
+    })
+
+    test('hasParamAncestors asks for one `param` link in any chain', () => {
+      const has = (ancestors: any) => hasParamAncestors({ name: 'crater', relations: { ancestors } })
+      strictEqual(has([[PLANET]]), true)
+      strictEqual(has([[param(PLANET)]]), true)
+      strictEqual(has([OTHERS, [OTHERS[0], param(PLANET)]]), true)
+      strictEqual(has([OTHERS, [OTHERS[2]]]), false)
+    })
+
+    test('the model is left as it was', () => {
+      const entity = { name: 'crater', relations: { ancestors: [[param(PLANET), OTHERS[0]], 'star'] } }
+      const before = JSON.stringify(entity)
+      paramAncestors(entity)
+      strictEqual(JSON.stringify(entity), before)
+    })
+
+    // A reader of its own would count a link the others leave out.
+    test('no generator source or bundled component reads the chains itself', () => {
+      const root = Path.resolve(__dirname, '..')
+      const helper = Path.join('src', 'helpers', 'ancestors.ts')
+      const found: string[] = []
+      for (const top of ['src', Path.join('project', '.sdk', 'src', 'cmp')]) {
+        const files = (Fs.readdirSync(Path.join(root, top), { recursive: true }) as string[])
+          .map((rel) => Path.join(top, rel)).filter((file) => file.endsWith('.ts') && helper !== file)
+        ok(20 < files.length, 'too few sources under ' + top + ': ' + files.length)
+        for (const file of files) {
+          Fs.readFileSync(Path.join(root, file), 'utf8').split('\n').forEach((line, i) => {
+            if (/\.ancestors\b/.test(line) && !/^\s*(?:\/\/|\*)/.test(line)) {
+              found.push(file + ':' + (i + 1) + ': ' + line.trim())
+            }
+          })
+        }
+      }
+      deepStrictEqual(found, [], 'read the chains through paramAncestors or hasParamAncestors')
     })
   })
 

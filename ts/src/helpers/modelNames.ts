@@ -4,6 +4,7 @@
 import { each, names } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
+import { mapAncestorEntities } from './ancestors'
 import { entityRelationName } from './buildIdNames'
 
 import { prefixLeadingDigit } from './naming'
@@ -337,20 +338,13 @@ function renameReferences(model: any, renames: Rename[]): void {
     }
   }
 
+  const renamed = (ref: string) => {
+    const to = map.get(entityRelationName(ref))
+    return null == to ? ref : ref.startsWith('$.') ? '$.main.kit.entity.' + to : to
+  }
+
   const entity = model?.main?.[KIT]?.entity
-  each(entity).forEach((ent: any) => {
-    const ancestors = ent?.relations?.ancestors
-    if (!Array.isArray(ancestors)) {
-      return
-    }
-    ent.relations.ancestors = ancestors.map((a: any) =>
-      Array.isArray(a)
-        ? a.map((n: string) => {
-          const renamed = map.get(entityRelationName(n))
-          return renamed == null ? n : n.startsWith('$.') ? '$.main.kit.entity.' + renamed : renamed
-        })
-        : (map.get(a) ?? a))
-  })
+  each(entity).forEach((ent: any) => mapAncestorEntities(ent, renamed))
 }
 
 

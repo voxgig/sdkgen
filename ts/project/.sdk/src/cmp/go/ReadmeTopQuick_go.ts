@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -54,7 +54,7 @@ for _, ${eVar} := range ${entityListVar(eVar, 'go')}.([]any) {
 
     const nestedEntity = Object.values(entity).find((e: any) =>
       e.active !== false &&
-      e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+      hasParamAncestors(e) &&
       entityOps(e).includes('load') &&
       opRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
