@@ -20265,6 +20265,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
         'Dir.glob("./test/**/*_test.rb").each { |f| require f }'])
       return null == cmd ? null : { ...cmd, env: process.env }
     },
+    ran: /^[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors\b/m,
   },
   {
     target: 'perl',

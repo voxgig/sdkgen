@@ -49,6 +49,16 @@ const PY_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bOPTSPEC(\.get\(|\[)/],
 ]
 
+const RB_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)&?\.options\b(?!\s*=[^=])/],
+  ['the copy options_map hands a caller', /\bclient&?\.options_map\b/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx&?\.)?options\b/],
+  ['a config default by its id', /\bconfig\[\s*["']options["']\s*\]/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC\s*\[/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -73,8 +83,9 @@ const GO_CONSUMER_FORMS: [string, RegExp][] = [
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
 const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
+const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
 
-// A py target's templates comment with a hash, its components as ts does.
+// py's and rb's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
 
 // A target's runtime sits under `src` unless its reader names other roots.
@@ -107,6 +118,13 @@ const READERS: Record<string, Reader> = {
     boundary: /[\\/]pkg[\\/]options\.py$/,
     main: /[\\/]Main_py-data\.ts$/,
     roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
+  },
+  // An rb template's runtime sits in its own folders, beside its tests.
+  rb: {
+    forms: RB_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.rb$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.rb$/,
+    roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: RB_CLIENT_MAP,
   },
   // A java template's runtime sits in its package folders.
   java: {
@@ -301,6 +319,32 @@ describe('options are read through the table', () => {
     assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
     assert.ok(!PY_FORMS.some(([, form]) =>
       form.test('                vs.getpath(OPTSPEC, OPTION["limit.buffer"]["path"])):')))
+  })
+
+
+  test('rb: each form finds the read it names', () => {
+    const old = [
+      'featureorder = ProjectNameStruct.getpath(@options, "__derived__.featureorder")',
+      'max = Float(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"].to_s : "", exception: false)',
+      'options = ctx.client.options_map',
+      'base = ProjectNameStruct.getprop(options, "base") || ""',
+      'cfgopts = config["options"].is_a?(Hash) ? config["options"] : {}',
+      'secret = ${spec.Name}Struct.getprop(options, OPTION_SECRET, NOT_FOUND)',
+      'make_config(ProjectNameSchema::OPTSPEC["clean"])',
+      'allow_op = ProjectNameStruct.getpath(@options, "allow.op")',
+    ]
+    for (const line of old) {
+      assert.ok(RB_FORMS.some(([, form]) => form.test(line)) || RB_CLIENT_MAP.test(line), line)
+    }
+    const builds = [
+      '    @_rootctx.options = @options',
+      '    out = ProjectNameStruct.clone(@options)',
+      '      numeric_option(ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, entry["path"]), RAW_DEFAULT_MAX))',
+      '    @options = options.is_a?(Hash) ? options : {}',
+    ]
+    for (const line of builds) {
+      assert.ok(!RB_FORMS.some(([, form]) => form.test(line)) && !RB_CLIENT_MAP.test(line), line)
+    }
   })
 
 
