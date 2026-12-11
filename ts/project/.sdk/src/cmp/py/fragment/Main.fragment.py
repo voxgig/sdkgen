@@ -32,6 +32,7 @@ class ProjectNameSDK:
         self.binary = ClientBinary(self)
         self.features = []
         self._options = None
+        self._options_copy = None
 
         utility = ProjectNameUtility()
         self._utility = utility
@@ -48,6 +49,7 @@ class ProjectNameSDK:
         }, None)
 
         opts = utility.make_options(self._rootctx)
+        self._options = opts
 
         rootctx = self._rootctx
 
@@ -122,18 +124,18 @@ class ProjectNameSDK:
         reads each one once, at construction, from a map of its own: a change
         written into this one, or a new map assigned here, changes no request,
         so build another client for other options."""
-        return self._options
+        return self._options_copy
 
     @options.setter
     def options(self, value):
-        self._options = value
+        self._options_copy = value
 
     def __repr__(self):
         return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
     # What the client reads, not the copy a caller may have written into.
     def options_map(self):
-        out = vs.clone(self._rootctx.options)
+        out = vs.clone(self._options)
         if isinstance(out, dict):
             return out
         return {}

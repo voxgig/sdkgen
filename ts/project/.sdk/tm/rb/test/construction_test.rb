@@ -243,9 +243,10 @@ class ConstructionTest < Minitest::Test
   # there, changes no request.
   def test_construction_a_write_into_the_options_changes_no_request
     sent = []
-    fetcher = lambda do |_ctx, _fullurl, fetchdef|
+    fetcher = lambda do |_ctx, fullurl, fetchdef|
       given = (fetchdef || {})["headers"] || {}
-      sent << given.keys.map { |k| k.to_s.downcase }.select { |k| k.start_with?("x-probe-") }.sort
+      sent << [fullurl.to_s.start_with?(KEYLESS_BASE),
+        given.keys.map { |k| k.to_s.downcase }.select { |k| k.start_with?("x-probe-") }.sort]
       [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
     end
     client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => nil,
@@ -255,10 +256,15 @@ class ConstructionTest < Minitest::Test
     call.call
     ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))["x-probe-b"] = "2"
     call.call
-    client.options = RUNNER.at_path({ "headers" => { "x-probe-c" => "3" } })
+    written = "https://written.example.test"
+    *up, key = RUNNER.path_of("base").split(".")
+    (up.empty? ? client.options : ProjectNameStruct.getpath(client.options, up.join(".")))[key] = written
     call.call
-    assert_equal [["x-probe-a"]] * 3, sent
+    client.options = RUNNER.at_path({ "base" => written, "headers" => { "x-probe-c" => "3" } })
+    call.call
+    assert_equal [[true, ["x-probe-a"]]] * 4, sent
     held = ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("headers")) || {}
     assert_equal ["x-probe-a"], held.keys.select { |k| k.to_s.start_with?("x-probe-") }
+    assert_equal KEYLESS_BASE, ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("base"))
   end
 end

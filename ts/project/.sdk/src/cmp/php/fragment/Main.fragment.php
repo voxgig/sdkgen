@@ -40,6 +40,7 @@ class ProjectNameSDK implements \JsonSerializable
     public mixed $_binary = null;
     private ?ProjectNameBinaryMaker $_binaryMaker = null;
     private $_rootctx;
+    private array $_options = [];
 
     public function __construct(array $options = [])
     {
@@ -60,14 +61,15 @@ class ProjectNameSDK implements \JsonSerializable
             "shared" => [],
         ], null);
 
-        $this->options = ($utility->make_options)($this->_rootctx);
+        $this->_options = ($utility->make_options)($this->_rootctx);
+        $this->options = $this->_options;
         $rootctx = $this->_rootctx;
 
         if (true === ProjectNameOption::featureOption($rootctx, "test", "active")) {
             $this->mode = "test";
         }
 
-        $this->_rootctx->options = $this->options;
+        $this->_rootctx->options = $this->_options;
 
         // Add features in the resolved order (make_options puts an explicit
         // list order first, else defaults to test-first). Ordering matters: the
@@ -133,7 +135,7 @@ class ProjectNameSDK implements \JsonSerializable
     // What the client reads, not the copy a caller may have written into.
     public function options_map(): array
     {
-        $out = Struct::clone($this->_rootctx->options);
+        $out = Struct::clone($this->_options);
         return is_array($out) ? $out : [];
     }
 
