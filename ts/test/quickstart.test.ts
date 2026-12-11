@@ -229,7 +229,12 @@ describe('a quick start takes its nested entity from the links by path parameter
     run.unlinked = await make([])
   })
 
-  const moved = (a: Run, b: Run) => Object.keys(a.files).filter((file) => a.files[file] !== b.files[file])
+  // The root README's entity diagram is the one place that draws links of every kind.
+  const DIAGRAM = /```mermaid\n[\s\S]*?\n```\n\n(?:(?:Also: |\d+ of \d+ entities drawn|\d+ entities, grouped)[^\n]*\n\n)?/
+  const undrawn = (file: string, text: string) => 'README.md' === file ? text.replace(DIAGRAM, '') : text
+  const moved = (a: Run, b: Run) => Object.keys(a.files)
+    .filter((file) => undrawn(file, a.files[file]) !== undrawn(file, b.files[file]))
+  const arrows = (r: Run) => r.files['README.md'].match(/^ {2}e_\w+ -- \w+ --> e_\w+$/gm) ?? []
 
   // go and js show a nested load in the root quick start alone.
   const ROOT_ONLY = ['go', 'js']
@@ -246,17 +251,22 @@ describe('a quick start takes its nested entity from the links by path parameter
 
   for (const form of ['typed', 'mixed']) {
     test('a `param` record, ' + ('typed' === form ? 'alone' : 'among links of the other kinds') +
-      ', writes every document as the string form does', () => {
+      ', writes every document as the string form does, but for the arrow the diagram draws', () => {
       deepStrictEqual(run[form].calls, run.plain.calls)
       deepStrictEqual(Object.keys(run[form].files), Object.keys(run.plain.files))
       deepStrictEqual(moved(run[form], run.plain), [])
+      deepStrictEqual(arrows(run.plain), ['  e_planet -- param --> e_satellite'])
+      deepStrictEqual(arrows(run[form]), ['typed' === form ?
+        '  e_planet -- param --> e_satellite' : '  e_planet -- segment --> e_satellite'])
     })
   }
 
-  test('links of the other kinds alone write every document as no link does', () => {
+  test('links of the other kinds alone write every document as no link does, but for the diagram', () => {
     deepStrictEqual(run.others.calls, run.unlinked.calls)
     deepStrictEqual(Object.keys(run.others.files), Object.keys(run.unlinked.files))
     deepStrictEqual(moved(run.others, run.unlinked), [])
+    deepStrictEqual(arrows(run.unlinked), [])
+    deepStrictEqual(arrows(run.others), ['  e_planet -- segment --> e_satellite'])
   })
 })
 

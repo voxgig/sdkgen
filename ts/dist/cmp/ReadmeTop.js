@@ -147,6 +147,44 @@ ${tagline}
 `);
     }
 });
+const ReadmeTopEntityDiagram = (0, component_1.cmp)(function ReadmeTopEntityDiagram(props) {
+    const { model, activeEntities } = props.s;
+    const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
+    if ('none' === diagram.form) {
+        return;
+    }
+    const names = new Map(activeEntities.map((e) => [e.name, e.Name]));
+    const title = (name) => names.get(name) ?? name;
+    const id = (prefix, name) => prefix + name.replace(/\W/g, '_');
+    const label = (kind) => kind.replace(/\W/g, '') || 'link';
+    // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
+    const lines = ['flowchart LR'];
+    diagram.boxes.forEach((box) => lines.push(`  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`));
+    diagram.links.forEach((link) => lines.push(`  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`));
+    diagram.rows.forEach((row) => lines.push('  ' + row.map((name) => id('e_', name)).join(' ~~~ ')));
+    diagram.areas.forEach((area) => lines.push(`  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`));
+    diagram.arearows.forEach((row) => lines.push('  ' + row.map((name) => id('a_', name)).join(' ~~~ ')));
+    (0, jostraca_1.Content)(`\`\`\`mermaid
+${lines.join('\n')}
+\`\`\`
+
+`);
+    if (0 < diagram.also.length) {
+        (0, jostraca_1.Content)(`Also: ${diagram.also.map(title).join(', ')}.
+
+`);
+    }
+    else if (0 === diagram.drawn) {
+        (0, jostraca_1.Content)(`${diagram.total} entities, grouped where they share a path segment. All are listed under [Entities](#entities).
+
+`);
+    }
+    else if (diagram.drawn < diagram.total) {
+        (0, jostraca_1.Content)(`${diagram.drawn} of ${diagram.total} entities drawn. All are listed under [Entities](#entities).
+
+`);
+    }
+});
 const ReadmeTopSurfaceLine = (0, component_1.cmp)(function ReadmeTopSurfaceLine(props) {
     const { hasCli, hasMcp, sdkTargets, consumerTargets, external, langList, definition } = props.s;
     if (sdkTargets.length > 1) {
@@ -790,6 +828,7 @@ const ReadmeTop = (0, component_1.cmp)(function ReadmeTop(props) {
     };
     (0, jostraca_1.File)({ name: 'README.md' }, () => {
         ReadmeTopTitle({ s });
+        ReadmeTopEntityDiagram({ s });
         ReadmeTopSurfaceLine({ s });
         ReadmeTopFeatureLine({ s });
         ReadmeTopAbout({ s });

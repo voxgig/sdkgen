@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.ancestorLinks = ancestorLinks;
 exports.paramAncestors = paramAncestors;
 exports.hasParamAncestors = hasParamAncestors;
 exports.mapAncestorEntities = mapAncestorEntities;
@@ -10,16 +11,27 @@ function ancestorChains(entity) {
         ancestors.map((chain) => Array.isArray(chain) ? chain : [chain]) : [];
 }
 // A string is a link by path parameter, the only kind an older model holds.
-function paramLinkEntity(link) {
+function ancestorLink(link) {
     if ('string' === typeof link) {
-        return link;
+        return { kind: 'param', entity: link };
     }
-    return 'param' === link?.kind && 'string' === typeof link.entity ? link.entity : undefined;
+    if (null == link || 'string' !== typeof link.kind || 'string' !== typeof link.entity) {
+        return undefined;
+    }
+    return null == link.via ?
+        { kind: link.kind, entity: link.entity } :
+        { kind: link.kind, via: String(link.via), entity: link.entity };
+}
+function ancestorLinks(entity) {
+    return ancestorChains(entity)
+        .map((chain) => chain.map(ancestorLink)
+        .filter((link) => null != link))
+        .filter((chain) => 0 < chain.length);
 }
 function paramAncestors(entity) {
-    return ancestorChains(entity)
-        .map((chain) => chain.map(paramLinkEntity)
-        .filter((ref) => null != ref))
+    return ancestorLinks(entity)
+        .map((chain) => chain.filter((link) => 'param' === link.kind)
+        .map((link) => link.entity))
         .filter((chain) => 0 < chain.length);
 }
 function hasParamAncestors(entity) {

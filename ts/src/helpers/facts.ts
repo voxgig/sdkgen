@@ -20,6 +20,7 @@ import {
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity } from './security'
+import { entityDiagram } from './diagram'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -120,6 +121,7 @@ function applyFacts(model: any): any {
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
+  kit.fact.diagram = entityDiagram(kit.entity, false !== kit.diagram?.active)
   kit.fact.package = projectPackages(model)
   kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
   kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined), undefined,

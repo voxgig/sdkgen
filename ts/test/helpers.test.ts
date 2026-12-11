@@ -42,6 +42,7 @@ import {
   invalidRequest,
   applyFacts,
 } from '../dist/sdkgen.js'
+import { ancestorLinks } from '../dist/helpers/ancestors'
 
 
 describe('helpers', () => {
@@ -509,6 +510,14 @@ describe('helpers', () => {
       strictEqual(JSON.stringify(entity), before)
     })
 
+    test('ancestorLinks keeps every kind, with its `via`, and reads a string as `param`', () => {
+      deepStrictEqual(ancestorLinks({ relations: { ancestors: [[PLANET, ...OTHERS], 'star', [null, { kind: 'param' }]] } }),
+        [[param(PLANET), ...OTHERS], [param('star')]])
+      deepStrictEqual(ancestorLinks({ relations: { ancestors: [[{ kind: 'query', via: 7, entity: MOON }]] } }),
+        [[{ kind: 'query', via: '7', entity: MOON }]])
+      deepStrictEqual(ancestorLinks({ relations: {} }), [])
+    })
+
     // A reader of its own would count a link the others leave out.
     test('no generator source or bundled component reads the chains itself', () => {
       const root = Path.resolve(__dirname, '..')
@@ -526,7 +535,7 @@ describe('helpers', () => {
           })
         }
       }
-      deepStrictEqual(found, [], 'read the chains through paramAncestors or hasParamAncestors')
+      deepStrictEqual(found, [], 'read the chains through helpers/ancestors')
     })
   })
 

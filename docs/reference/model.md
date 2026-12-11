@@ -268,6 +268,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.author` / `main.kit.contributor.<key>` | Manifest attribution. Hand-edited credit in a `package.json` is DELETED by the next regeneration — which is what happened to a hand-written provider repo the first time it was regenerated. |
 | `main.kit.target.<t>.author` | Attribution for ONE target, overriding the model-wide value. A generated SDK is an artefact of the publisher; a Seneca provider is independently released by named people. One model produces both. |
 | `main.kit.text` | The README wording: tagline, summary, the About section, entity descriptions. Text edited into `README.md` is lost on the next `generate`, and text in `config.aontu` on the next re-scaffold. |
+| `main.kit.diagram.active` | Whether the root README draws the entities that link to one another. The drawing comes from the API definition, so a project that wants none says so here. |
 | `main.kit.publisher` | The copyright holder in every LICENSE, the default package author, and the security contact. An SDK published by anyone but Voxgig otherwise carried Voxgig's name in its licence and Voxgig's address in its security policy. |
 | `main.kit.test.live.strict` | Whether a live test that does not succeed fails or skips. |
 | `main.kit.http.useragent` | The User-Agent a request carries when the caller sets none. The default is browser-shaped, which several content delivery networks require; some APIs refuse it and others ask for an agent that names the client and a contact. |
@@ -403,6 +404,56 @@ producing.
 | --- | --- | --- | --- |
 | `phase.top.active` | boolean | `true` | The SDK repository's own files at the project root: the README, the agent guides, LICENSE, SECURITY.md, CHANGELOG.md, the release Makefile and the publish workflows. |
 | `phase.build.active` | boolean | `true` | The per-entity test data under `.sdk/test/entity/`, which only the SDK targets' own generated tests read. |
+
+## `main.kit.diagram`
+
+The root README draws the entities that link to one another, as a Mermaid
+flowchart between the introduction and the line that lists the SDKs.
+A project switches it off in `.sdk/model/project.aontu`.
+
+| Path | Type | Default | Description |
+| --- | --- | --- | --- |
+| `diagram.active` | boolean | `true` | Whether the root README carries the entity diagram and the line under it. |
+
+The diagram reads each active entity's `relations.ancestors`, which
+`@voxgig/apidef` writes, and its `relations.area` where the model has one.
+A link to an inactive entity, to an entity the model does not hold, or from
+an entity to itself is not drawn. Where no active entity links to another,
+the README has no diagram.
+
+Each arrow runs from a parent to its child and is labelled with the link's
+`kind`: `param`, `segment`, `query`, `body` or `field`. An ancestor entry
+that is a bare reference, as a model from apidef 9 or earlier holds, is a
+`param` link. One arrow joins a parent and a child whatever the number of
+links between them, labelled with the first of those kinds that any of
+them has.
+
+What is drawn depends on how many entities have a link:
+
+- **Up to 16 linked entities.** Every linked entity is a box and every
+  link an arrow. Up to 12 entities with no link are named in one line
+  under the diagram, as `Also: Model, Openapi.`
+- **More than 16.** One parent is chosen for each entity, and at most 14
+  boxes are drawn: the parents with the most entities beneath them, each
+  with its path to the root, no more than four levels deep and no more
+  than six children under one box. A box says how many entities beneath it
+  are not drawn, as `+12 more`.
+- **More unlinked entities than a line names.** Unlinked entities that
+  share an area are drawn as one box for the area, with their count. An
+  area is drawn when it holds two or more of them, up to eight areas, and
+  only when at least two areas qualify. A model with no link at all draws
+  its areas the same way when it has more than 12 entities.
+
+Where an entity is neither drawn nor named, the line under the diagram
+gives the number drawn and the total, and links to the README's Entities
+table, which lists every one.
+
+The fact `main.kit.fact.diagram` holds what is drawn: `form` (`none`,
+`all`, `parents` or `areas`), `boxes`, `links`, `rows`, `areas`,
+`arearows`, `also`, `drawn` and `total`. `entityDiagram`
+(`ts/src/helpers/diagram.ts`) computes it and `ReadmeTop` writes it.
+`ts/test/diagram.test.ts` pins each rule here, and
+`ts/test/readmediagram.test.ts` the README's text.
 
 ## Provenance: where a copied item came from
 
@@ -780,11 +831,14 @@ A string is a link of kind `param`, the one kind that form records.
 Generation reads a string and a `param` record that name the same entity
 alike.
 
-Generation reads the `param` links and no others. They give the ancestor
-ids a generated test declares, and they decide which entity a README quick
-start shows as nested. A link of any other kind is carried and not read: a
-chain of mixed kinds counts for its `param` links, in their order, and a
-chain with none counts as no chain. A component reads the chains through
+The root README's entity diagram reads a link of every kind, and labels
+each arrow with it (see [`main.kit.diagram`](#mainkitdiagram)). Everything
+else in generation reads the `param` links and no others. They give the
+ancestor ids a generated test declares, and they decide which entity a
+README quick start shows as nested. There a link of any other kind is
+carried and not read: a chain of mixed kinds counts for its `param` links,
+in their order, and a chain with none counts as no chain. A component reads
+the chains through
 [`paramAncestors` and `hasParamAncestors`](./api.md#paramancestorsentity--string),
 never from `relations.ancestors` itself, and `ts/test/helpers.test.ts` pins
 the reading for both forms.
@@ -794,7 +848,8 @@ form the model holds: every SDK target's configuration, and the per-entity
 tests of the ts and js targets, which hand the entity's model to the live
 test runner. The documents do not. `ts/test/quickstart.test.ts` pins that
 each is the same for a string as for the `param` record that names the same
-entity, with or without links of the other kinds beside it.
+entity, with or without links of the other kinds beside it, but for the
+arrows of the diagram.
 
 The name guards rename the entity a link names whatever the link's kind,
 and leave a record's `kind` and `via` as they were
@@ -802,7 +857,8 @@ and leave a record's `kind` and `via` as they were
 
 An entity may also hold `relations.area`, the address of an entry of
 `main.kit.area` (`$.main.kit.area.<name>`), where each entry holds a `name`
-and a `segment`. Generation carries both and reads neither.
+and a `segment`. The entity diagram reads an entity's area to draw the
+entities that link to none, and nothing else in generation reads either.
 
 ## `main.kit.feature.<name>`
 

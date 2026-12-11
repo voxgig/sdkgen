@@ -81,6 +81,10 @@ main: kit: phase: {
   build: active: *true | boolean
 }
 
+
+# The entity diagram of the root README.
+main: kit: diagram: active: *true | boolean
+
 main: kit: contributor: &: {
   name: string
   url: *'' | string
