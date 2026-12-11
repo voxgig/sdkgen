@@ -1791,6 +1791,16 @@ To be confirmed and filed, and fixed in P4 unless noted.
   imports `schema.OPTION` and `utility.option`, which an older SDK lacks.
   *Filed 2026-12-11 from P4.* Generated together, the two agree; a floor
   at the generating SDK's version would keep them so once published.
+- ts, js and java refuse an invalid option with the struct port's own
+  error (`IllegalArgumentException` in java), and a server variable they
+  cannot fill with a plain error, where go, c, cpp, csharp, kotlin, perl
+  and rust code the second as `server_var_required`. Coding both in every
+  target changes a type a caller may catch, so it waits for the canonical
+  release (R15). *Filed 2026-12-11 from P4.*
+- py's `client.options` still takes an assignment, which reaches no
+  request since D20 closed F16 in py. The canonical release makes it
+  read-only, so the assignment fails where it now does nothing. *Filed
+  2026-12-11 from P4.*
 
 ## 13. Risks
 
