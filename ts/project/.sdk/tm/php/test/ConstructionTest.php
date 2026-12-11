@@ -63,6 +63,15 @@ class ConstructionTest extends TestCase
         $this->fail('expected a ' . $code . ' error for ' . json_encode($options));
     }
 
+    private static function place(?array &$node, string $path, mixed $value): void
+    {
+        $at = &$node;
+        foreach (explode('.', $path) as $key) {
+            $at = &$at[$key];
+        }
+        $at = $value;
+    }
+
     public function test_construction_refuses_a_client_with_no_credential(): void
     {
         $both = Runner::pathOf('apikey') . ' and ' . Runner::pathOf('secret') . ' options';
@@ -312,5 +321,55 @@ class ConstructionTest extends TestCase
         }
         fwrite(STDERR, "keyless: 401 with the caller's own header: sent " . $sent . ', bare ' . $read
             . (0 < $removed ? ', removed ' . $removed : '') . "\n");
+    }
+
+    // The client reads its options once, at construction: a write into its
+    // options, at any depth, a replaced entry, or a new map assigned there,
+    // changes no request, whether sent directly or by an operation's steps.
+    public function test_construction_a_write_into_the_options_changes_no_request(): void
+    {
+        $sent = [];
+        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$sent) {
+            $probe = [];
+            foreach ((array)($fetchdef['headers'] ?? []) as $k => $v) {
+                if (str_starts_with(strtolower((string)$k), 'x-probe-')) {
+                    $probe[] = strtolower((string)$k);
+                }
+            }
+            sort($probe);
+            $sent[] = [(string)parse_url((string)$fullurl, PHP_URL_HOST), $probe];
+            return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
+                'json' => function () { return []; }, 'body' => '{}'], null];
+        };
+        $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => null,
+            'headers' => ['x-probe-a' => '1'], 'utility' => ['fetcher' => $fetcher]]));
+        $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
+
+        $call = function () use ($client, $point): void {
+            $res = $client->direct(['path' => '/probe', 'method' => 'GET']);
+            $this->assertTrue(true === ($res['ok'] ?? null), 'the request failed: '
+                . (($res['err'] ?? null) instanceof \Throwable ? $res['err']->getMessage() : ''));
+            $utility = $client->get_utility();
+            $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $client->get_root_ctx());
+            foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
+                [, $err] = $step($ctx);
+                if (null !== $err) {
+                    throw $err;
+                }
+            }
+            $this->assertNull($ctx->result?->err, (string)($ctx->result?->err?->getMessage() ?? ''));
+        };
+
+        $written = 'https://written.example.test';
+        $call();
+        self::place($client->options, Runner::pathOf('headers') . '.x-probe-b', '2');
+        $call();
+        self::place($client->options, Runner::pathOf('base'), $written);
+        $call();
+        $held = Runner::atHome($client->options);
+        $this->assertSame(['2', $written], [$held['headers']['x-probe-b'] ?? null, $held['base'] ?? null]);
+        $client->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
+        $call();
+        $this->assertSame(array_fill(0, 8, ['keyless.example.test', ['x-probe-a']]), $sent);
     }
 }
