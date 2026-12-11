@@ -83,25 +83,83 @@ ${[...('' === link ? [] : [`    Array("root README", ${link.split('/').map((seg:
     text.split(java.util.regex.Pattern.quote(fence), -1).length % 2 == 1
   }
 
-  // True when every open/close delimiter balances (ignores the subtlety of
-  // delimiters inside string literals — a generated snippet never nests an
-  // unbalanced delimiter in a string, and this catches truncation).
+  // True when every open/close delimiter of the code balances. String and
+  // character literals and comments are text, as Scala reads them; an
+  // interpolated string's \${...} hole is code.
   private def balanced(block: String): Boolean = {
     val stack = new java.util.ArrayDeque[Character]()
+    val holes = new java.util.ArrayDeque[String]()
+    var str: String = null
+    var interp = false
+    val n = block.length
     var i = 0
-    while (i < block.length) {
+    var ok = true
+    while (ok && i < n) {
       val ch = block.charAt(i)
-      ch match {
-        case '(' => stack.push(')')
-        case '[' => stack.push(']')
-        case '{' => stack.push('}')
-        case ')' | ']' | '}' =>
-          if (stack.isEmpty || stack.pop().charValue() != ch) return false
-        case _ =>
+      val next = if (i + 1 < n) block.charAt(i + 1) else '\\u0000'
+      if (str != null) {
+        if (interp && ch == '$') {
+          if (next == '{') {
+            stack.push('\\u0000')
+            holes.push(str)
+            str = null
+          }
+          i += 2
+        }
+        else if (str == "\\"" && ch == '\\\\') i += 2
+        else if (block.startsWith(str, i)) {
+          var end = i + str.length
+          while (str.length == 3 && end < n && block.charAt(end) == '"') end += 1
+          str = null
+          i = end
+        }
+        else i += 1
       }
-      i += 1
+      else if (ch == '/' && next == '/') {
+        while (i < n && block.charAt(i) != '\\n') i += 1
+      }
+      else if (ch == '/' && next == '*') {
+        var depth = 0
+        var open = true
+        while (open && i < n) {
+          if (block.startsWith("/*", i)) { depth += 1; i += 2 }
+          else if (block.startsWith("*/", i)) { depth -= 1; i += 2; open = depth != 0 }
+          else i += 1
+        }
+        ok = depth == 0
+      }
+      else if (ch == '\\'') {
+        val end = if (next == '\\\\') block.indexOf('\\'', i + 3) else i + 2
+        i = if (end > 0 && end < n && block.charAt(end) == '\\'') end + 1 else i + 1
+      }
+      else if (ch == '"') {
+        var id = i
+        while (id > 0 && Character.isJavaIdentifierPart(block.charAt(id - 1))) id -= 1
+        interp = id < i
+        str = if (block.startsWith("\\"\\"\\"", i)) "\\"\\"\\"" else "\\""
+        i += str.length
+      }
+      else {
+        ch match {
+          case '(' => stack.push(')')
+          case '[' => stack.push(']')
+          case '{' => stack.push('}')
+          case ')' | ']' | '}' =>
+            if (stack.isEmpty) ok = false
+            else {
+              val want = stack.pop().charValue()
+              if (want == '\\u0000' && ch == '}') {
+                str = holes.pop()
+                interp = true
+              }
+              else if (want != ch) ok = false
+            }
+          case _ =>
+        }
+        i += 1
+      }
     }
-    stack.isEmpty
+    ok && stack.isEmpty && str == null
   }
 
   def run(rep: SdkTestReport): Unit = {

@@ -4,7 +4,8 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  opTypeName, entityClassName, entityCollection, tsTypeName, entitySlots, entitySession,
+  opTypeName, entityClassName, entityCollection, tsTypeName, tsMatchTypeName, entitySlots,
+  entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -37,7 +38,9 @@ const Entity = cmp(function Entity(props: any) {
   // string stays entity.Name; only the TYPE reference is ever renamed.
   const dataType = tsTypeName(entity, entityColl)
 
-  const typeNames = [dataType]
+  const matchType = tsMatchTypeName(entity, entityColl)
+
+  const typeNames = [dataType, matchType]
   const opnamesAll = Object.keys(entity.op || {})
   ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
     if (opnamesAll.includes(opname)) {
@@ -85,6 +88,7 @@ const Entity = cmp(function Entity(props: any) {
           SdkName: model.const.Name,
           EntityName: entity.Name,
           EntityDataType: dataType,
+          EntityMatchType: matchType,
 
           EntyClass: cls,
 

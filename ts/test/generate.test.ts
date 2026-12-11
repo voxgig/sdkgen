@@ -3376,7 +3376,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 
     const entity = findFile(out, 'RecordEntity.ts')
     ok(null != entity, 'ts: no RecordEntity.ts generated')
-    ok(entity!.includes('extends DemoEntityBase<RecordType>'),
+    ok(entity!.includes('extends DemoEntityBase<RecordType, RecordMatch>'),
       'the entity class does not use the renamed data type')
     ok(entity!.includes(`this.Name = 'Record'`),
       'the runtime Name string was wrongly renamed along with the type')

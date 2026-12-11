@@ -56,34 +56,66 @@ let extract_ocaml_blocks (md : string) : string list * bool =
     (split_lines md);
   (List.rev !blocks, !in_block)
 
-(* Balanced (), [], {} outside of string literals, with each closer matching
- * the most-recent opener (so "([)]" is rejected, not just counted). A
- * backslash inside a string takes the next character with it. *)
+(* Balanced (), [], {} in the code, with each closer matching the most-recent
+ * opener (so "([)]" is rejected, not just counted). String, quoted string and
+ * character literals and comments are text, as OCaml reads them. *)
 let is_balanced (block : string) : bool =
-  let in_str = ref false in
-  let escaped = ref false in
+  let n = String.length block in
+  let at k = if k < n then block.[k] else '\\000' in
+  let starts k s =
+    k + String.length s <= n && String.sub block k (String.length s) = s in
+  let rec find k s = if k >= n then n else if starts k s then k else find (k + 1) s in
   let stack = ref [] in
   let ok = ref true in
-  String.iter (fun c ->
-      if !ok then
-        if !in_str then begin
-          if !escaped then escaped := false
-          else if c = '\\\\' then escaped := true
-          else if c = '"' then in_str := false
-        end
-        else if c = '"' then in_str := true
-        else
-          match c with
-          | '(' -> stack := ')' :: !stack
-          | '[' -> stack := ']' :: !stack
-          | '{' -> stack := '}' :: !stack
-          | ')' | ']' | '}' ->
-            (match !stack with
-             | top :: rest when top = c -> stack := rest
-             | _ -> ok := false)
-          | _ -> ())
-    block;
-  !ok && !stack = [] && not !in_str
+  let i = ref 0 in
+  while !ok && !i < n do
+    let c = block.[!i] in
+    let next = at (!i + 1) in
+    if c = '(' && next = '*' then begin
+      let depth = ref 0 in
+      let inside = ref true in
+      while !inside && !i < n do
+        if starts !i "(*" then (incr depth; i := !i + 2)
+        else if starts !i "*)" then (decr depth; i := !i + 2; inside := !depth > 0)
+        else incr i
+      done;
+      if !depth <> 0 then ok := false
+    end
+    else if c = '"' then begin
+      let k = ref (!i + 1) in
+      while !k < n && block.[!k] <> '"' do
+        k := !k + (if block.[!k] = '\\\\' then 2 else 1)
+      done;
+      if !k >= n then ok := false else i := !k + 1
+    end
+    else if c = '\\'' then begin
+      let close =
+        if next = '\\\\' then find (!i + 3) "'" else if at (!i + 2) = '\\'' then !i + 2 else n in
+      i := if close < n then close + 1 else !i + 1
+    end
+    else begin
+      let id = ref (!i + 1) in
+      while (match at !id with 'a' .. 'z' | '_' -> true | _ -> false) do incr id done;
+      if c = '{' && at !id = '|' then begin
+        let close = "|" ^ String.sub block (!i + 1) (!id - !i - 1) ^ "}" in
+        let end_ = find (!id + 1) close in
+        if end_ >= n then ok := false else i := end_ + String.length close
+      end
+      else begin
+        (match c with
+         | '(' -> stack := ')' :: !stack
+         | '[' -> stack := ']' :: !stack
+         | '{' -> stack := '}' :: !stack
+         | ')' | ']' | '}' ->
+           (match !stack with
+            | top :: rest when top = c -> stack := rest
+            | _ -> ok := false)
+         | _ -> ());
+        incr i
+      end
+    end
+  done;
+  !ok && !stack = []
 
 let docs = [
 ${'' === link ? '' : `  ("root README", "${link}");

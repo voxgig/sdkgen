@@ -290,6 +290,26 @@ that reads facts from a model `generate()` did not prepare, such as docgen
 running alone over `sdk.json`, applies both in that order. Applying it to a
 prepared model changes nothing.
 
+### `deriveSecurity(model) → model`
+
+Write `main.kit.info.security` on a model that apidef 9 built, from its
+`info.scheme` and `info.requirement`, in the shape apidef 8 writes, and
+return the model. A model with no `info.requirement` is left as it is, and
+a key already under `info.security` keeps its value.
+[The model reference](./model.md#mainkitinfo-from-apidef) gives the rule.
+
+`generate()` applies it before `guardModel`, and the fact pass applies it
+again, so a tool that calls `applyFacts(model)` needs no call of its own.
+
+### `infoSecurity(info) → object | undefined`
+
+The value `deriveSecurity` writes, computed from one `main.kit.info` and
+returned without changing it: the scheme a client sends alone, with its
+`alternatives` and its `exchange`. It returns `undefined` where `info` has
+no `scheme` map, or no set in `requirement` that names only schemes the map
+holds. A tool that reads the compiled `sdk.json` directly calls it, since
+that file holds what apidef wrote.
+
 ### `unsignedDigests(model) → UnsignedDigest[]`
 
 List each digest a declared signing scheme needs that an active target's
@@ -581,8 +601,17 @@ The typed-model subsystem (full picture:
   request-type name scheme (`<Name>LoadMatch`, `<Name>CreateData`, …).
 - **`opRequestShape(ent, op) → { items, fromParams }`** — an op's request
   members with the required/optional decision applied (the partiality
-  policy). **`opParams(op)`** is the underlying param merge (dedupe by
-  name; required = intersection across points; `$action` points excluded).
+  policy). A body member that only some of the op's endpoints send is
+  optional, and its `requiredBy` lists the endpoints that send and require
+  it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
+  merge (dedupe by name; required = intersection across points; `$action`
+  points excluded).
+- **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
+  holds: each active field of its record, then each path parameter of its
+  active points, with every type the name is given.
+  **`tsMatchTypeName(ent, entityColl) → string`** — the name of the `ts`
+  type for it, `<Name>Match`, numbered from 2 (`<Name>Match2`) where a
+  generated type or class already has the name.
 - **`entityClassName(ent, entityColl) → string`** — collision-free entity
   class name (`<Name>Entity`, disambiguated when it would clash with a
   generated type name).

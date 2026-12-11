@@ -16,7 +16,7 @@ import type {
 } from './types'
 
 
-class ProjectNameEntityBase<D = any> {
+class ProjectNameEntityBase<D = any, M = Partial<D>> {
   name = ''
   name_ = ''
   Name = ''
@@ -24,11 +24,11 @@ class ProjectNameEntityBase<D = any> {
   _client: ProjectNameSDK
   _utility: Utility
   _entopts: any
-  // `_data`/`_match` hold accreted partial state (they start `{}` and fill in
-  // as ops resolve), so they are `Partial<D>` — the full `D` is only asserted
-  // at the `data()` return boundary.
+  // `_data` holds accreted partial state (it starts `{}` and fills in as ops
+  // resolve), so it is `Partial<D>` — the full `D` is only asserted at the
+  // `data()` return boundary. `M` also takes each route's path parameters.
   _data: Partial<D>
-  _match: Partial<D>
+  _match: M
   _entctx: Context
 
   _deleted: boolean
@@ -112,7 +112,7 @@ class ProjectNameEntityBase<D = any> {
   }
 
 
-  match(this: any, match?: Partial<D>): Partial<D> {
+  match(this: any, match?: M): M {
     const struct = this._utility.struct
     const featureHook = this._utility.featureHook
 

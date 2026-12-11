@@ -174,6 +174,39 @@ describe('EntityTypes emitters — fixture model output', () => {
     ok(out.includes('  meta?: Record<string, any>'), 'object field')
   })
 
+  test('ts: the match type takes each field and each path parameter, a shared name either type', async () => {
+    const model = makeModel()
+    model.main[KIT].entity.project = {
+      active: true, name: 'project',
+      fields: {
+        id: { n: 'id', t: '`$INTEGER`' },
+        title: { n: 'title', t: '`$STRING`', r: false },
+        gone: { n: 'gone', t: '`$STRING`', a: false },
+      },
+      op: {
+        load: {
+          points: [
+            { g: { params: [{ n: 'id', t: '`$STRING`' }] } },
+            { q: { $action: 'snapshot' }, g: { params: [{ n: 'group_id', t: '`$STRING`' },
+              { n: 'id', t: '`$STRING`' }], query: [{ n: 'statistics', t: '`$BOOLEAN`' }] } },
+            { a: false, g: { params: [{ n: 'off', t: '`$STRING`' }] } },
+          ],
+        },
+        remove: { points: [{ g: { params: [{ n: 'page_number', t: '`$INTEGER`' }] } }] },
+      },
+    }
+    const { files } = await render('ts', { name: 'ts', ext: 'ts' }, model)
+    const out = findFile(files, /DemoTypes\.ts$/)
+    ok(out.includes(`export interface ProjectMatch {
+  id?: number | string
+  title?: string
+  group_id?: string
+  page_number?: number
+}`), 'ProjectMatch:\n' + out)
+    ok(out.includes('export interface MoonMatch {'), 'inactive Moon has a match type')
+    ok(out.includes('export interface PlutoMatch {\n}'), 'fieldless Pluto has an empty match type')
+  })
+
   test('js: JSDoc typedefs with bracketed optionals', async () => {
     const { files } = await render('js', { name: 'js', ext: 'js' })
     const out = findFile(files, /DemoTypes\.js$/)

@@ -112,7 +112,7 @@ module ProjectName
       end
     end
 
-    # @return [Hash] the current match filter (any subset of EntityName fields)
+    # @return [Hash] the current match filter (EntityName fields, and path parameters of its routes)
     def match_get
       @_utility.feature_hook.call(@_entctx, "GetMatch")
       ProjectNameStruct.clone(@_match)

@@ -1,5 +1,5 @@
 
-import { CANON_OP_ORDER, deriveEntityNames, opTypeName } from './opShape'
+import { CANON_OP_ORDER, deriveEntityNames, entityClassNames, opTypeName } from './opShape'
 
 
 const JS_RESERVED = new Set<string>([
@@ -370,6 +370,49 @@ function tsTypeName(ent: any, entityColl: any): string {
 }
 
 
+const _tsMatchTypeNames = new WeakMap<object, Record<string, string>>()
+
+// The type an entity's match() takes in ts, `<Name>Match`, numbered from 2
+// where a data, op or class name, or another match type, already holds it.
+function tsMatchTypeNames(entityColl: any): Record<string, string> {
+  const cached = _tsMatchTypeNames.get(entityColl)
+  if (null != cached) {
+    return cached
+  }
+
+  const ents = deriveEntityNames(entityColl)
+  const held = new Set<string>(Object.values(entityClassNames(entityColl)))
+  for (const e of ents) {
+    held.add(tsTypeName(e, entityColl))
+    for (const op of TYPE_OPS) {
+      if (e.op && e.op[op]) {
+        held.add(opTypeName(e.Name, op))
+      }
+    }
+  }
+
+  const out: Record<string, string> = {}
+  for (const e of ents) {
+    let name = e.Name + 'Match'
+    for (let n = 2; held.has(name); n++) {
+      name = e.Name + 'Match' + n
+    }
+    held.add(name)
+    out[e.name] = name
+  }
+
+  if (null != entityColl && 'object' === typeof entityColl) {
+    _tsMatchTypeNames.set(entityColl, out)
+  }
+  return out
+}
+
+
+function tsMatchTypeName(ent: any, entityColl: any): string {
+  return tsMatchTypeNames(entityColl)[ent?.name] ?? ent?.Name + 'Match'
+}
+
+
 function rbTypeName(ent: any, entityColl: any): string {
   return typeNames(entityColl, 'rb', (N) => isRbCoreConstant(N) || isRbSdkConstant(N))[ent?.Name] ??
     rbSafeTypeName(ent?.Name)
@@ -556,6 +599,7 @@ export {
   elixirAccessorNames,
   elixirAccessor,
   tsTypeName,
+  tsMatchTypeName,
   rbTypeName,
   phpTypeName,
   swiftTypeName,

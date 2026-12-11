@@ -10,6 +10,8 @@
 const Fs = require('node:fs')
 const Path = require('node:path')
 
+const { withSecurity } = require('../ts/dist/helpers/security')
+
 const SNAPSHOT = Path.join(__dirname, 'auth-shapes.json')
 const SOURCE = 'the public APIs the SDK fleet is built from'
 
@@ -796,7 +798,7 @@ function scanApi(slug, { defDir, defName, modelFiles, guideFiles }) {
     slug,
     def,
     unread,
-    info: null == model ? null : (dig(model, ['main', 'kit', 'info']) ?? {}),
+    info: null == model ? null : withSecurity(dig(model, ['main', 'kit', 'info']) ?? {}),
     config: null == model ? null : (dig(model, ['main', 'kit', 'config']) ?? {}),
     guide: null == guide ? null : (dig(guide, ['guide', 'security']) ?? null),
   })
