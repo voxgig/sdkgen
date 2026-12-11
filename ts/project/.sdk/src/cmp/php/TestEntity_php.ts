@@ -236,7 +236,7 @@ ${hasList ? `
         // Inbound: streaming active -> yields each item from the feature.
         $cfg = ${model.const.Name}Config::shared_config();
         if (isset($cfg["feature"]) && is_array($cfg["feature"]) && isset($cfg["feature"]["streaming"])) {
-            $sdk = ${model.const.Name}SDK::test($seed, ["feature" => ["streaming" => ["active" => true]]]);
+            $sdk = ${model.const.Name}SDK::test($seed, Runner::atPath(["feature" => ["streaming" => ["active" => true]]]));
             $got = [];
             foreach ($sdk->${accessor}(null)->stream("list", null, null) as $item) {
                 if (is_array($item) && array_is_list($item)) {
@@ -347,7 +347,7 @@ ${fixtureIdentity(entity)}
     $options = [];
     $options["entity"] = $entity_data["existing"];
 
-    $client = ${model.const.Name}SDK::test($options, $extra);
+    $client = ${model.const.Name}SDK::test($options, Runner::atPath($extra));
 
 `)
 
@@ -408,7 +408,7 @@ ${fixtureIdentity(entity)}
         // fallback every such SDK died on "must be of type array, null given"
         // the moment live mode was switched on. Offline mode never reaches this
         // branch, which is why the offline suite stayed green.
-        $client = new ${model.const.Name}SDK(Helpers::to_map($merged_opts) ?? []);
+        $client = new ${model.const.Name}SDK(Runner::atPath(Helpers::to_map($merged_opts) ?? []));
     }
 
     $live = $env[${lit(ENVVAR.live)}] === "TRUE";
@@ -1029,7 +1029,7 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
 
         $cfg = ${Name}Config::shared_config();
         if (isset($cfg["feature"]["rbac"])) {
-            $denied = ${Name}SDK::test(null, ["feature" => ["rbac" => ["active" => true, "deny" => true]]]);
+            $denied = ${Name}SDK::test(null, Runner::atPath(["feature" => ["rbac" => ["active" => true, "deny" => true]]]));
             $denyerr = null;
             try {
                 iterator_to_array($denied->${accessor}(null)->stream("list", null, null), false);
@@ -1051,7 +1051,7 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
     public function test_unexpected(): void
     {
         $hook = new ${entity.Name}EntityTestFailHook();
-        $client = new ${Name}SDK(["feature" => ["test" => ["active" => true]], "extend" => [$hook]]);
+        $client = Runner::extendedClient(["feature" => ["test" => ["active" => true]], "extend" => [$hook]]);
 
         $err = null;
         try {
@@ -1074,13 +1074,13 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
         if (!isset($cfg["feature"]["cost"])) {
             $this->markTestSkipped('feature not present in this SDK: cost');
         }
-        $client = new ${Name}SDK([
+        $client = new ${Name}SDK(Runner::atPath([
             "test" => ["active" => true],
             "feature" => ["cost" => ["active" => true, "unit" => 1]],
             "utility" => ["fetcher" => function ($ctx, $url, $fetchdef) {
                 throw new \\RuntimeException('${entity.name} transport failed');
             }],
-        ]);
+        ]));
 
         $err = null;
         try {
@@ -1126,8 +1126,8 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
             }
         };
         $opts = ["feature" => ["test" => ["active" => true]], "extend" => [$watcher]];
-        $client = new ${model.const.Name}SDK($opts);
-        $dflt = new ${model.const.Name}SDK(array_merge($opts, ["params" => ${given}]));
+        $client = Runner::extendedClient($opts);
+        $dflt = Runner::extendedClient(array_merge($opts, ["params" => ${given}]));
         foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
             [$dflt->${accessor}(null), []]] as [$ent, $data]) {
             $this->assertSame($ent, $ent->create($data, ["explain" => ["on" => true]]));
@@ -1154,7 +1154,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
     public function test_direct_route(): void
     {
         $given = ${given};
-        $fetchdef = ${model.const.Name}SDK::test(null, ["params" => $given])
+        $fetchdef = ${model.const.Name}SDK::test(null, Runner::atPath(["params" => $given]))
             ->prepare(["path" => ${formatPhpValue(path)}, "method" => "GET"]);
         foreach ($given as $val) {
             $this->assertStringContainsString((string) $val, $fetchdef["url"]);
@@ -1180,7 +1180,7 @@ function validateTest(model: Model, entity: ModelEntity, accessor: string): stri
         if (!isset($cfg["feature"]["validate"])) {
             $this->markTestSkipped('feature not present in this SDK: validate');
         }
-        $client = ${Name}SDK::test(null, ["feature" => ["validate" => ["active" => true]]]);
+        $client = ${Name}SDK::test(null, Runner::atPath(["feature" => ["validate" => ["active" => true]]]));
         $err = null;
         try {
             $client->${accessor}(null)->${bad.op}([${args}], null);
@@ -1212,7 +1212,7 @@ function validateBareListTest(model: Model, entity: ModelEntity, accessor: strin
         if (!isset($cfg["feature"]["validate"])) {
             $this->markTestSkipped('feature not present in this SDK: validate');
         }
-        $client = ${Name}SDK::test(null, ["feature" => ["validate" => ["active" => true]]]);
+        $client = ${Name}SDK::test(null, Runner::atPath(["feature" => ["validate" => ["active" => true]]]));
         $this->assertIsArray($client->${accessor}(null)->list(null, null));
     }
 `
@@ -1236,7 +1236,7 @@ function validateListTest(model: Model, entity: ModelEntity, accessor: string): 
         if (!isset($cfg["feature"]["validate"])) {
             $this->markTestSkipped('feature not present in this SDK: validate');
         }
-        $opts = ["feature" => ["validate" => ["active" => true, "request" => false, "response" => true]]];
+        $opts = Runner::atPath(["feature" => ["validate" => ["active" => true, "request" => false, "response" => true]]]);
         $listed = ${Name}SDK::test(${seed(seeds.valid)}, $opts)->${accessor}(null)->list(null, null);
         $this->assertSame(['v1'], array_map(fn($ent) => $ent->data_get()['id'] ?? null, $listed));
 ${null == seeds.invalid ? '' : `        $err = null;

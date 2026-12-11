@@ -8,34 +8,45 @@ declare(strict_types=1);
 // is chosen by name, and only a generated feature can be switched on.
 
 require_once __DIR__ . '/../projectname_sdk.php';
+require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\Framework\TestCase;
 
 class ConstructionTest extends TestCase
 {
-    private const CONFIG = [
-        'main' => ['name' => 'Probe'],
-        'feature' => ['secrets' => [], 'test' => []],
-        'options' => [
-            'base' => 'https://{region}.api.example.test',
-            'server' => ['region' => 'eu'],
-        ],
-        'servers' => [
-            ['name' => 'production', 'url' => 'https://{region}.api.example.test',
-                'variables' => ['region' => 'eu']],
-            ['name' => 'sandbox', 'url' => 'https://sandbox.example.test'],
-        ],
-        'credential' => ['apikey', 'secret'],
-    ];
+    private static function config(): array
+    {
+        return [
+            'main' => ['name' => 'Probe'],
+            'feature' => ['secrets' => [], 'test' => []],
+            'options' => Runner::atPath([
+                'base' => 'https://{region}.api.example.test',
+                'server' => ['region' => 'eu'],
+            ]),
+            'servers' => [
+                ['name' => 'production', 'url' => 'https://{region}.api.example.test',
+                    'variables' => ['region' => 'eu']],
+                ['name' => 'sandbox', 'url' => 'https://sandbox.example.test'],
+            ],
+            'credential' => [Runner::pathOf('apikey'), Runner::pathOf('secret')],
+        ];
+    }
+
+    // The config's options where the generator sets them.
+    private static function configured(): array
+    {
+        $options = Runner::atHome(ProjectNameConfig::shared_config()['options'] ?? []);
+        return is_array($options) ? $options : [];
+    }
 
     private static function construct(array $options): array
     {
         $client = ProjectNameSDK::test();
         $utility = $client->get_utility();
-        $ctx = ($utility->make_context)(['options' => $options, 'config' => self::CONFIG], null);
+        $ctx = ($utility->make_context)(['options' => Runner::atPath($options), 'config' => self::config()], null);
         $ctx->client = $client;
         $ctx->utility = $utility;
-        return ($utility->make_options)($ctx);
+        return Runner::atHome(($utility->make_options)($ctx));
     }
 
     private function refused(array $options, string $code, string ...$words): void
@@ -54,9 +65,11 @@ class ConstructionTest extends TestCase
 
     public function test_construction_refuses_a_client_with_no_credential(): void
     {
-        $this->refused([], 'auth_required', 'apikey and secret options', "'auth' => null");
-        $this->refused(['apikey' => 'k1'], 'auth_required', 'the secret option');
-        $this->refused(['apikey' => 'k1', 'secret' => ''], 'auth_required', 'the secret option');
+        $both = Runner::pathOf('apikey') . ' and ' . Runner::pathOf('secret') . ' options';
+        $this->refused([], 'auth_required', $both, "'" . Runner::pathOf('auth') . "' => null");
+        $this->refused(['apikey' => 'k1'], 'auth_required', 'the ' . Runner::pathOf('secret') . ' option');
+        $this->refused(['apikey' => 'k1', 'secret' => ''], 'auth_required',
+            'the ' . Runner::pathOf('secret') . ' option');
         $this->refused(['feature' => ['secrets' => ['active' => false]]], 'auth_required');
     }
 
@@ -109,8 +122,12 @@ class ConstructionTest extends TestCase
                 return 'nosuch';
             }
         };
-        $this->assertIsArray(self::construct(['auth' => null, 'feature' => ['nosuch' => $on],
-            'extend' => [$carrier]]));
+        $carried = ['auth' => null, 'feature' => ['nosuch' => $on], 'extend' => [$carrier]];
+        if (null === (ProjectNameSchema::option()['extend']['retired'] ?? null)) {
+            $this->assertIsArray(self::construct($carried));
+        } else {
+            $this->refused($carried, 'option_retired', 'the extend option is retired');
+        }
     }
 
     // A base of its own, so the client takes the first scheme, not a server's.
@@ -122,7 +139,7 @@ class ConstructionTest extends TestCase
     public function test_construction_keyless(): void
     {
         $config = ProjectNameConfig::shared_config();
-        $options = is_array($config['options'] ?? null) ? $config['options'] : [];
+        $options = self::configured();
         $schemes = is_array($config['schemes'] ?? null) ? $config['schemes'] : [];
         $scheme = is_array($schemes[0] ?? null) ? $schemes[0] : [];
         $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
@@ -152,11 +169,11 @@ class ConstructionTest extends TestCase
 
         if (0 < count($credential)) {
             try {
-                new ProjectNameSDK($opts);
+                new ProjectNameSDK(Runner::atPath($opts));
                 $this->fail('a client built without its credential was created');
             } catch (ProjectNameError $err) {
                 $this->assertSame('auth_required', $err->sdk_code, $err->getMessage());
-                foreach (array_merge($credential, ["'auth' => null"]) as $name) {
+                foreach (array_merge($credential, ["'" . Runner::pathOf('auth') . "' => null"]) as $name) {
                     $this->assertStringContainsString($name, $err->getMessage());
                 }
             }
@@ -165,7 +182,7 @@ class ConstructionTest extends TestCase
             return;
         }
 
-        $res = (new ProjectNameSDK($opts))->direct(['path' => '/keyless', 'method' => 'GET']);
+        $res = (new ProjectNameSDK(Runner::atPath($opts)))->direct(['path' => '/keyless', 'method' => 'GET']);
         $this->assertTrue(true === ($res['ok'] ?? null), 'the request failed: '
             . (($res['err'] ?? null) instanceof \Throwable ? $res['err']->getMessage() : ''));
         $this->assertCount(1, $sent, 'one request');
@@ -195,7 +212,7 @@ class ConstructionTest extends TestCase
     public function test_construction_keyless_401(): void
     {
         $config = ProjectNameConfig::shared_config();
-        $options = is_array($config['options'] ?? null) ? $config['options'] : [];
+        $options = self::configured();
         $schemes = is_array($config['schemes'] ?? null) ? $config['schemes'] : [];
         $scheme = is_array($schemes[0] ?? null) ? $schemes[0] : [];
         $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
@@ -225,8 +242,8 @@ class ConstructionTest extends TestCase
         $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
 
         $answer = function (array $set) use ($fetcher, $point): string {
-            $client = new ProjectNameSDK(array_merge(
-                ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $set));
+            $client = new ProjectNameSDK(Runner::atPath(array_merge(
+                ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $set)));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $client->get_root_ctx());
             foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
@@ -251,7 +268,8 @@ class ConstructionTest extends TestCase
             fwrite(STDERR, 'keyless: 401 names ' . (0 === count($needs) ? 'no option' : $named) . "\n");
             if (1 < count($needs)) {
                 $set = array_slice($needs, 1);
-                $this->assertSame($bare . $unset(array_slice($needs, 0, 1)), $answer(array_fill_keys($set, 'k1')));
+                $this->assertSame($bare . $unset(array_slice($needs, 0, 1)),
+                    $answer(array_fill_keys(array_map([Runner::class, 'homeOf'], $set), 'k1')));
                 fwrite(STDERR, 'keyless: 401 with ' . implode(' and ', $set) . ' set names ' . $needs[0] . "\n");
             }
         }
@@ -260,7 +278,8 @@ class ConstructionTest extends TestCase
                 $answer(['auth' => null]));
             fwrite(STDERR, "keyless: 401 with auth off says so\n");
         }
-        $keyed = $answer(array_fill_keys(0 < count($needs) ? $needs : ['apikey'], 'k1'));
+        $keyed = $answer(array_fill_keys(
+            array_map([Runner::class, 'homeOf'], 0 < count($needs) ? $needs : ['apikey']), 'k1'));
         $this->assertSame($bare, $keyed);
         fwrite(STDERR, 'keyless: 401 with a credential reads ' . $keyed . "\n");
         if (0 < count($credential)) {

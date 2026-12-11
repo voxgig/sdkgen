@@ -83,7 +83,7 @@ const SUITES: Record<string, Suite> = {
   },
   php: {
     file: 'php/test/feature/secrets/SecretsTest.php',
-    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth', ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\) \{\s*\$this->markTestSkipped\(/,
+    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth',\s*ProjectNameTestRunner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
     whole: (src) => 1 !== count(src, /extends TestCase$/gm) ? 'not one test class'
       : 1 === count(src, /public function testAuthOffPlacesNoCredentialAndBuysNoToken\(\): void/g)
         ? null : 'not one auth-off test',
