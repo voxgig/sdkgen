@@ -25,6 +25,7 @@ const optiondoc_1 = require("./optiondoc");
 const option_1 = require("./option");
 const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
+const diagram_1 = require("./diagram");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -106,6 +107,7 @@ function applyFacts(model) {
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
+    kit.fact.diagram = (0, diagram_1.entityDiagram)(kit.entity, false !== kit.diagram?.active);
     kit.fact.package = projectPackages(model);
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
     kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));

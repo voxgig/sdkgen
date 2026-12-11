@@ -111,6 +111,11 @@ read it; none of them computes it.
   - `main.kit.fact.sharedOps` (WP31): whether every active entity has the
     same operations, so that one entity interface describes them all; false
     when no entity is active.
+  - `main.kit.fact.diagram`: what the root README's entity diagram draws,
+    from the links and areas of the active entities: `form`, `boxes`,
+    `links`, `rows`, `areas`, `arearows`, `also`, `drawn` and `total`
+    (`helpers/diagram`). It is a graph reduction over the entity map, which
+    no rule reads, and `main.kit.diagram.active` switches it to `none`.
   - `main.kit.fact.package`: the JVM package of java, kotlin and scala, and the
     Python package py and py-data import, which is jostraca's `Name` for the
     project lower-cased.

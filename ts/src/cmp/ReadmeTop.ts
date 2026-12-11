@@ -28,6 +28,7 @@ import { optionPairs, optionPath, serverVariableOption } from '../helpers/option
 import type { OptionPairs } from '../helpers/optionkey'
 import { documentOrder, externalName, surfaceOf } from '../helpers/surface'
 import { copyMode, MERGE } from '../helpers/copymerge'
+import type { EntityDiagram } from '../helpers/diagram'
 
 import {
   installCommand as pkgInstall,
@@ -184,6 +185,54 @@ ${tagline}
   }
   if (metaSourceLine) {
     Content(`${metaSourceLine}
+
+`)
+  }
+})
+
+
+const ReadmeTopEntityDiagram = cmp(function ReadmeTopEntityDiagram(props: any) {
+  const { model, activeEntities } = props.s
+
+  const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
+  if ('none' === diagram.form) {
+    return
+  }
+
+  const names = new Map<string, string>(activeEntities.map((e: any) => [e.name, e.Name]))
+  const title = (name: string) => names.get(name) ?? name
+  const id = (prefix: string, name: string) => prefix + name.replace(/\W/g, '_')
+  const label = (kind: string) => kind.replace(/\W/g, '') || 'link'
+
+  // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
+  const lines = ['flowchart LR']
+  diagram.boxes.forEach((box) => lines.push(
+    `  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`))
+  diagram.links.forEach((link) => lines.push(
+    `  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`))
+  diagram.rows.forEach((row) => lines.push('  ' + row.map((name) => id('e_', name)).join(' ~~~ ')))
+  diagram.areas.forEach((area) => lines.push(
+    `  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`))
+  diagram.arearows.forEach((row) => lines.push('  ' + row.map((name) => id('a_', name)).join(' ~~~ ')))
+
+  Content(`\`\`\`mermaid
+${lines.join('\n')}
+\`\`\`
+
+`)
+
+  if (0 < diagram.also.length) {
+    Content(`Also: ${diagram.also.map(title).join(', ')}.
+
+`)
+  }
+  else if (0 === diagram.drawn) {
+    Content(`${diagram.total} entities, grouped where they share a path segment. All are listed under [Entities](#entities).
+
+`)
+  }
+  else if (diagram.drawn < diagram.total) {
+    Content(`${diagram.drawn} of ${diagram.total} entities drawn. All are listed under [Entities](#entities).
 
 `)
   }
@@ -915,6 +964,7 @@ const ReadmeTop = cmp(function ReadmeTop(props: any) {
 
   File({ name: 'README.md' }, () => {
     ReadmeTopTitle({ s })
+    ReadmeTopEntityDiagram({ s })
     ReadmeTopSurfaceLine({ s })
     ReadmeTopFeatureLine({ s })
     ReadmeTopAbout({ s })

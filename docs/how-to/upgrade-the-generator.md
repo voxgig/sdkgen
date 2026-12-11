@@ -1684,6 +1684,22 @@ generator's model. Where a project's model moved the option and gave it a
 default, the codec found nothing there and allowed 16 MiB. 4.69.0 reads the
 default at the option's path, so the codec allows what the model sets.
 
+## Upgrade to 4.70.0
+
+4.70.0 adds a diagram of the API's entities to the root README. Most
+projects need do nothing beyond [the safe path](#the-safe-path).
+
+### Expect an entity diagram in the root README
+
+Where one active entity links to another, the root README draws the linked
+entities as a Mermaid flowchart after its introduction, with a line under
+it that names or counts the rest. GitHub renders the block, and a viewer
+that does not shows it as a code block. A check of the project's own that
+compares the root README's opening lines needs the new ones. To leave the
+diagram out, set `main: kit: diagram: active: false` in
+`.sdk/model/project.aontu`, as
+[the model reference](../reference/model.md#mainkitdiagram) describes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
