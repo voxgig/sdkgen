@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 
+import Os from 'node:os'
 import Path from 'node:path'
 import Fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -44,10 +45,27 @@ describe('php live client options', () => {
 
   // getpath answers a missing path with the struct port's UNDEF sentinel, one
   // stdClass per process that setprop writes into, as the struct corpus does.
+  // The fetcher finds the option's path in the generated schema, so the probe
+  // runs on a copy of the runtime with a schema of one entry beside it.
   test('system.fetch is read past a struct sentinel that has been written into', (t) => {
-    const probe = spawnSync('php', ['-r', `
-require ${JSON.stringify(Path.join(TM_PHP, 'utility', 'struct', 'Struct.php'))};
-require ${JSON.stringify(Path.join(TM_PHP, 'utility', 'Fetcher.php'))};
+    const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-php-live-'))
+    try {
+      for (const sub of ['core', 'utility']) {
+        Fs.cpSync(Path.join(TM_PHP, sub), Path.join(dir, sub), { recursive: true })
+      }
+      Fs.writeFileSync(Path.join(dir, 'schema.php'), `<?php
+class ProjectNameSchema
+{
+    public static function option(): array
+    {
+        return ['system.fetch' => ['slot' => 0, 'path' => 'system.fetch', 'was' => [],
+            'active' => true, 'required' => false, 'secret' => false]];
+    }
+}
+`)
+      const probe = spawnSync('php', ['-r', `
+require ${JSON.stringify(Path.join(dir, 'utility', 'struct', 'Struct.php'))};
+require ${JSON.stringify(Path.join(dir, 'utility', 'Fetcher.php'))};
 use Voxgig\\Struct\\Struct;
 Struct::undef()->x = 1;
 $f = function () {};
@@ -58,19 +76,23 @@ echo json_encode([
 ]);
 `], { encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' })
 
-    if (null != probe.error) {
-      t.skip('php is not installed')
-      return
+      if (null != probe.error) {
+        t.skip('php is not installed')
+        return
+      }
+
+      strictEqual(probe.status, 0, probe.stderr)
+      deepStrictEqual(JSON.parse(probe.stdout),
+        { missing: null, nosystem: null, given: true })
+    }
+    finally {
+      Fs.rmSync(dir, { recursive: true, force: true })
     }
 
-    strictEqual(probe.status, 0, probe.stderr)
-    deepStrictEqual(JSON.parse(probe.stdout),
-      { missing: null, nosystem: null, given: true })
-
     const makeoptions = Fs.readFileSync(Path.join(TM_PHP, 'utility', 'MakeOptions.php'), 'utf8')
-    ok(/ProjectNameFetcher::systemFetch\(\$options\)/.test(makeoptions),
-      'make_options must preserve system.fetch through Fetcher::systemFetch')
-    ok(!/getpath\(\$options, 'system\.fetch'\)/.test(makeoptions),
+    ok(/self::read\(\$given, 'system\.fetch'\)/.test(makeoptions),
+      'make_options must read system.fetch at its path, by the plain walk')
+    ok(!/getpath\([^)]*system\.fetch/.test(makeoptions),
       'a raw getpath of system.fetch keeps the shared sentinel in every client')
   })
 

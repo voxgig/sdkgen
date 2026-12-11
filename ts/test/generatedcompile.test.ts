@@ -20256,6 +20256,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'php',
     needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     command: () => phpunitViaComposer(['test']),
+    ran: /^OK(?: \([1-9]\d* tests?,|, but [^\n]*\nTests: [1-9]\d*,)/m,
   },
   {
     target: 'rb',

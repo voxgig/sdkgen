@@ -353,6 +353,8 @@ class PrimaryUtilityTest extends TestCase
         $init_client = ProjectNameSDK::test(null, null);
         $init_utility = $init_client->get_utility();
         $ctx = self::make_test_ctx($init_client, $init_utility);
+        // The context reads the options it holds, not its client's table.
+        $ctx->optable = null;
         $ctx->options['feature'] = [
             'initfeat' => ['active' => true],
         ];
@@ -387,6 +389,7 @@ class PrimaryUtilityTest extends TestCase
         $init_client = ProjectNameSDK::test(null, null);
         $init_utility = $init_client->get_utility();
         $ctx = self::make_test_ctx($init_client, $init_utility);
+        $ctx->optable = null;
         $ctx->options['feature'] = [
             'nofeat' => ['active' => false],
         ];
@@ -419,7 +422,7 @@ class PrimaryUtilityTest extends TestCase
     public function test_fetcher_live(): void
     {
         $calls = [];
-        $live_client = new ProjectNameSDK([
+        $live_client = new ProjectNameSDK(Runner::atPath([
             'auth' => null,
             // Concrete base: a live construction must satisfy any server
             // variables a templated base URL declares; a literal base
@@ -431,7 +434,7 @@ class PrimaryUtilityTest extends TestCase
                     return [['status' => 200, 'statusText' => 'OK'], null];
                 },
             ],
-        ]);
+        ]));
         $live_utility = $live_client->get_utility();
         $ctx = ($live_utility->make_context)([
             'opname' => 'load',
@@ -451,7 +454,7 @@ class PrimaryUtilityTest extends TestCase
 
     public function test_fetcher_blocked_test_mode(): void
     {
-        $blocked_client = new ProjectNameSDK([
+        $blocked_client = new ProjectNameSDK(Runner::atPath([
             'auth' => null,
             'base' => 'http://localhost:8080',
             'system' => [
@@ -459,7 +462,7 @@ class PrimaryUtilityTest extends TestCase
                     return [[], null];
                 },
             ],
-        ]);
+        ]));
         $blocked_client->mode = 'test';
 
         $blocked_utility = $blocked_client->get_utility();
@@ -578,13 +581,17 @@ class PrimaryUtilityTest extends TestCase
             if (!is_array($vin)) {
                 $vin = [];
             }
+            $config = $vin['config'] ?? null;
+            if (is_array($config) && null !== ($config['options'] ?? null)) {
+                $config['options'] = Runner::atPath($config['options']);
+            }
             $ctx = ($utility->make_context)([
-                'options' => $vin['options'] ?? null,
-                'config' => $vin['config'] ?? null,
+                'options' => Runner::atPath($vin['options'] ?? null),
+                'config' => $config,
             ], null);
             $ctx->client = $client;
             $ctx->utility = $utility;
-            return ($utility->make_options)($ctx);
+            return Runner::atHome(($utility->make_options)($ctx));
         });
     }
 
@@ -706,7 +713,7 @@ class PrimaryUtilityTest extends TestCase
     {
         $R = self::runpack();
         $setup = $R['spec']['makeSpec']['DEF']['setup']['a'] ?? null;
-        $spec_client = ProjectNameSDK::test(null, is_array($setup) ? $setup : null);
+        $spec_client = ProjectNameSDK::test(null, is_array($setup) ? Runner::atPath($setup) : null);
         $spec_utility = $spec_client->get_utility();
         $utility = self::client()->get_utility();
 
@@ -759,6 +766,9 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runsection('makePoint', function (array $ctxmap) use ($client, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
+            if (isset($ctxmap['options'])) {
+                $ctx->options = Runner::atPath($ctx->options);
+            }
             // The case names its entity by a map, which the context cannot resolve an op from.
             $ent = (string) \Voxgig\Struct\Struct::getpath($ctxmap, 'entity.name');
             $opname = (string) ($ctxmap['opname'] ?? '');
@@ -837,7 +847,7 @@ class PrimaryUtilityTest extends TestCase
     {
         // Read from the config, never from a probe: a probe that finds no
         // credential is the regression this section exists to catch.
-        if (!array_key_exists('auth', ProjectNameConfig::shared_config()['options'] ?? [])) {
+        if (!array_key_exists('auth', Runner::atHome(ProjectNameConfig::shared_config()['options'] ?? []))) {
             $this->markTestSkipped("this SDK's config declares no auth, so it places no credential");
         }
 
@@ -847,7 +857,7 @@ class PrimaryUtilityTest extends TestCase
         if (null === $setup) {
             $this->markTestSkipped(ProjectNameTestRunner::UNKEYED);
         }
-        $auth_client = ProjectNameSDK::test(null, $setup);
+        $auth_client = ProjectNameSDK::test(null, Runner::atPath($setup));
         $auth_utility = $auth_client->get_utility();
         $utility = self::client()->get_utility();
 
@@ -1108,6 +1118,9 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runcodec('resultBody', 'raw', 'raw', function (array $ctxmap) use ($client, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
+            if (isset($ctxmap['options'])) {
+                $ctx->options = Runner::atPath($ctx->options);
+            }
             $ctx->response->body = self::sourced($ctx->response->body);
             ($utility->result_body)($ctx);
             if ($ctx->result->err instanceof \Throwable) {

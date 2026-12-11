@@ -1,5 +1,7 @@
 
-import { cmp, File, Content, fact, featureDocs, entitySession, phpEntityAccessor } from '@voxgig/sdkgen'
+import {
+  cmp, File, Content, fact, featureDocs, entitySession, phpEntityAccessor, optionPairs, optionPath,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +9,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_php'
-import { formatPhpArray } from './utility_php'
+import { formatPhpArray, phpOptionArray, phpPair } from './utility_php'
 
 
 // A PHP single-quoted literal: no interpolation, whatever the name holds.
@@ -53,8 +55,13 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => phpEntityAccessor(e.Name)).sort()
   const sessionCall = 0 === sessions.length ? 'null' :
     phpQuote('/\\$client->(?:' + sessions.join('|') + ')\\(\\)[\\s\\S]*->(?:send|resume)\\(/')
-  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    "['feature' => ['binary' => ['active' => true]]]" : 'null'
+  const switched = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const sdkopts = 0 === switched.length ? 'null' : phpOptionArray(switched)
+  const auth = optionPath(model, 'auth')
+  const credhint = JSON.stringify(null == auth ? 'Pass the credential it names.' :
+    'Pass the credential it names, or ' + phpPair(auth, 'null') +
+    ' for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -511,7 +518,7 @@ HELPER;
                 $tally['built']++;
                 $said = (string) json_decode(substr($line, strlen(self::REFUSED)));
                 $fix = str_starts_with($said, 'auth_required: ')
-                    ? "Pass the credential it names, or 'auth' => null for a client that calls only operations needing none."
+                    ? ${credhint}
                     : 'Change the options as the error says.';
                 $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' builds a client the SDK refuses outside test mode, ' .
                     "as a reader running it would see:\\n    " . $said . "\\n  " . $fix . "\\n\\n" . $blk['code'];
