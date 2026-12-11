@@ -323,9 +323,10 @@ class ConstructionTest extends TestCase
             . (0 < $removed ? ', removed ' . $removed : '') . "\n");
     }
 
-    // The client reads its options once, at construction: a write into its
-    // options, at any depth, a replaced entry, or a new map assigned there,
-    // changes no request, whether sent directly or by an operation's steps.
+    // The client reads its options once, at construction, from a map of its
+    // own that options_map() copies: a write into its options, at any depth,
+    // a replaced entry, or a new map assigned there, changes no request,
+    // whether sent directly or by an operation's steps.
     public function test_construction_a_write_into_the_options_changes_no_request(): void
     {
         $sent = [];
@@ -371,5 +372,8 @@ class ConstructionTest extends TestCase
         $client->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
         $call();
         $this->assertSame(array_fill(0, 8, ['keyless.example.test', ['x-probe-a']]), $sent);
+        $read = Runner::atHome($client->options_map());
+        $this->assertSame([self::KEYLESS_BASE, ['x-probe-a']], [$read['base'] ?? null, array_values(array_filter(
+            array_keys($read['headers'] ?? []), fn($k) => str_starts_with((string)$k, 'x-probe-')))]);
     }
 }
