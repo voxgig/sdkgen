@@ -909,8 +909,8 @@ new default, and added.
 ### Targets that read options through the table
 
 A target says that it reads its options through the table with
-`provides: { option: true }` in its model. The `ts`, `js`, `go`, `py` and
-`java` targets do. A target that wraps another declares it where each option
+`provides: { option: true }` in its model. The `ts`, `js`, `go`, `py`, `rb`
+and `java` targets do. A target that wraps another declares it where each option
 it sets for its client goes at the option's path, as `go-cli`, `go-mcp` and
 `py-data` do.
 
@@ -940,7 +940,7 @@ option is off. Where the records move or switch off a default the config
 holds, the config is written as data, whatever
 `main.kit.config.repr` says, since the literal form writes each default at
 its id. `options()` still returns the validated map, a copy, keyed by path,
-as `options_map()` does in `py`.
+as `options_map()` does in `py` and `options_map` in `rb`.
 
 ### Feature options are records too
 
