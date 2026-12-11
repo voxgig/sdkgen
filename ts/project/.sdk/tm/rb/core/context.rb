@@ -15,7 +15,7 @@ class ProjectNameContext
   OPMAP_LOCK = Mutex.new
 
   attr_accessor :id, :out, :client, :utility, :ctrl, :meta, :config,
-                :entopts, :options, :cleancfg, :entity, :shared, :opmap,
+                :entopts, :options, :optable, :cleancfg, :entity, :shared, :opmap,
                 :data, :reqdata, :match, :reqmatch, :point,
                 :spec, :result, :response, :op, :unexpected_fired, :sources,
                 :transfer
@@ -42,6 +42,7 @@ class ProjectNameContext
       @ctrl.progress = ctrl_raw["progress"] if ctrl_raw["progress"].respond_to?(:call)
       @ctrl.signal = ctrl_raw["signal"] if ctrl_raw.key?("signal")
       @ctrl.accept = ctrl_raw["accept"] if ctrl_raw["accept"].is_a?(String)
+      @ctrl.headers = ctrl_raw["headers"] if ctrl_raw["headers"].is_a?(Hash)
     elsif basectx&.ctrl && ProjectNameHelpers.get_ctx_prop(ctxmap, "opname").nil?
       @ctrl = basectx.ctrl
     end
@@ -57,6 +58,10 @@ class ProjectNameContext
 
     o = ProjectNameHelpers.get_ctx_prop(ctxmap, "options")
     @options = o.is_a?(Hash) ? o : basectx&.options
+
+    # The option table make_options builds; read it through utility/option.
+    ot = ProjectNameHelpers.get_ctx_prop(ctxmap, "optable")
+    @optable = ot.is_a?(Array) ? ot : basectx&.optable
 
     # The clean registry, beside the options rather than in them.
     @cleancfg = ProjectNameHelpers.get_ctx_prop(ctxmap, "cleancfg") || basectx&.cleancfg

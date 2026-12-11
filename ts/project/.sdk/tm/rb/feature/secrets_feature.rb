@@ -52,6 +52,7 @@ require 'uri'
 require_relative 'base_feature'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/fetcher'
+require_relative '../utility/option'
 require_relative 'secrets/voxgig_sekreto'
 
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
@@ -110,7 +111,6 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     @client = nil
     @options = {}
-    @liveopts = {}
     @declared = false
     @basic = false
 
@@ -150,16 +150,15 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @client = ctx.client
     @ctx = ctx
     @options = options.is_a?(Hash) ? options : {}
-    @liveopts = ctx.options.is_a?(Hash) ? ctx.options : {}
     @active = @options["active"] == true
 
     # What prepare_auth was generated from: the config declares auth only
     # where it places a credential, and composes Basic where the primary or
     # a scheme the caller may choose is Basic.
-    declared = ProjectNameStruct.getpath(ctx.config, "options.auth")
-    @declared = declared.is_a?(Hash)
+    @declared = ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth"]).is_a?(Hash)
     schemes = ProjectNameStruct.getpath(ctx.config, "schemes")
-    @basic = (@declared && declared["basic"] == true) ||
+    @basic = (@declared &&
+      ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth.basic"]) == true) ||
       (schemes.is_a?(Array) && schemes.any? { |s| s.is_a?(Hash) && "basic" == s["kind"] })
 
     return unless @active
@@ -200,7 +199,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # grant seats its client id and secret there instead.
     given =
       if @exchange.nil?
-        { @secretname => @liveopts["apikey"] }
+        { @secretname => _option("apikey") }
       elsif GRANT_CLIENT == @exchange["grant"]
         { CLIENT_ID => xopts["clientid"], CLIENT_SECRET => xopts["clientsecret"] }
       else
@@ -342,7 +341,12 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # prepare_auth's decision: auth the config declares, not suppressed by
   # `auth: nil`.
   def _authon
-    @declared && !@liveopts["auth"].nil?
+    @declared && !_option("auth").nil?
+  end
+
+  # A client option, read from the table on the client's root context.
+  def _option(id)
+    ProjectNameUtilities.option(@ctx, ProjectNameUtilities::OPTION[id])
   end
 
   # Every value this feature resolves or buys is a secret the SDK handles,
@@ -404,7 +408,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   def _hold
     apikey = credential
     if apikey.nil? || apikey.empty?
-      starting = @liveopts["apikey"]
+      starting = _option("apikey")
       apikey = starting.is_a?(String) ? starting : ""
       _setcred(apikey) unless apikey.empty?
     end
@@ -533,19 +537,18 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
           next unless value.nil? || value.empty?
           raise VoxgigSekreto::SekretoError,
             "secrets: no client credentials: the provider chain has no '#{name}'," \
-            " and feature.secrets.exchange.#{option} is unset"
+            " and #{ProjectNameUtilities.feature_path("secrets", "exchange")}.#{option} is unset"
         end
     elsif @refresh.nil? || @refresh.empty?
       raise VoxgigSekreto::SekretoError,
         "secrets: no refresh token: the provider chain has no '#{@secretname}'," \
-        " and feature.secrets.exchange.refresh is unset"
+        " and #{ProjectNameUtilities.feature_path("secrets", "exchange")}.refresh is unset"
     end
-
-    options = @client.options_map
 
     # Without exchange.url the token endpoint is RELATIVE to the base, which
     # already carries whatever account or tenant segment the server URL declares.
-    base = options["base"].is_a?(String) ? options["base"] : ""
+    base = _option("base")
+    base = "" unless base.is_a?(String)
     url = x["url"].empty? ? base.sub(%r{/+\z}, "") + "/" + x["path"].sub(%r{\A/+}, "") : x["url"]
 
     # The SDK's own transport, beneath every feature's wrapper: it holds the
@@ -649,7 +652,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     return unless headers.is_a?(Hash)
 
     # The header prepare_auth writes: auth.name, lower-cased.
-    name = ProjectNameStruct.getpath(@liveopts, "auth.name")
+    name = _option("auth.name")
     name = name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
 
     # Suppressed auth means NO header, the same answer prepare_auth gives.
@@ -658,9 +661,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       return
     end
 
-    value = @basic && ProjectNameStruct.getpath(@liveopts, "auth.basic") == true ? _pair(token) : token
+    value = @basic && _option("auth.basic") == true ? _pair(token) : token
 
-    prefix = ProjectNameStruct.getpath(@liveopts, "auth.prefix")
+    prefix = _option("auth.prefix")
     prefix = "" unless prefix.is_a?(String)
 
     # Empty prefix (raw apiKey credential) must not add a leading space.
@@ -669,7 +672,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
   def _pair(token)
-    secret = @liveopts["secret"]
+    secret = _option("password")
     pair = ["#{token}:#{secret.is_a?(String) ? secret : ""}"].pack("m0")
     _register(pair)
     pair

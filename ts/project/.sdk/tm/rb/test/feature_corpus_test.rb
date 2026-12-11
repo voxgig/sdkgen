@@ -92,6 +92,75 @@ class FeatureCorpusTest < Minitest::Test
     end
   end
 
+  # Each option by its id and by each path it was set at, and each feature's
+  # options by the key its source reads.
+  BYNAME = {}
+  BYKEY = {}
+  ProjectNameUtilities::OPTION.each do |id, entry|
+    BYNAME[id] = entry
+    (entry["was"] || []).each { |was| BYNAME[was] = entry }
+    BYKEY["#{entry['feature']}.#{entry['key']}"] = entry unless entry["feature"].nil?
+  end
+  NAMES = BYNAME.keys.freeze
+
+  # Where this SDK sets an option, by its id; a name no option has, beneath
+  # one that has, follows it.
+  def path_of(name)
+    head = NAMES.select { |n| name == n || name.start_with?(n + ".") }.max_by(&:length)
+    head.nil? ? name : BYNAME[head]["path"] + name[head.length..]
+  end
+
+  # A value at a dotted path, merged with a map already there unless it replaces it.
+  def place(node, path, value, replace = false)
+    keys = path.split(".")
+    keys[0...-1].each do |key|
+      node[key] = {} unless node[key].is_a?(Hash)
+      node = node[key]
+    end
+    here = node[keys[-1]]
+    node[keys[-1]] = !replace && here.is_a?(Hash) && value.is_a?(Hash) ? here.merge(value) : value
+  end
+
+  # A case names an option by its id, or a path it was set at: each is placed
+  # where this SDK sets it, before tokens are read, so a token stays as the
+  # case wrote it. A feature's own key is renamed within its entry while the
+  # option stays in the feature's block.
+  def translated(kase)
+    options = {}
+    visit = lambda do |node, prefix|
+      node.each do |key, value|
+        name = prefix.empty? ? key : "#{prefix}.#{key}"
+        if value.is_a?(Hash) && !value.empty? && NAMES.any? { |n| n.start_with?(name + ".") }
+          visit.call(value, name)
+        else
+          place(options, path_of(name), value)
+        end
+      end
+    end
+    visit.call(kase["options"] || {}, "")
+
+    block = path_of("feature") + "."
+    entry = lambda do |item|
+      next item unless item.is_a?(Hash) && item["name"].is_a?(String)
+      own = "#{block}#{item['name']}."
+      out = {}
+      item.each do |key, val|
+        opt = key == "name" ? nil : (BYNAME["feature.#{item['name']}.#{key}"] || BYKEY["#{item['name']}.#{key}"])
+        if opt.nil?
+          out[key] = val
+        elsif opt["path"].start_with?(own)
+          place(out, opt["path"][own.length..], val)
+        else
+          place(options, opt["path"], val)
+        end
+      end
+      out
+    end
+    feature = kase["feature"]
+    feature = feature.map { |item| entry.call(item) } if feature.is_a?(Array)
+    kase.merge("options" => options, "feature" => feature)
+  end
+
   # Build a client the way a caller would.
   #
   # ProjectNameSDK.new, not ProjectNameSDK.test: the `test` feature is
@@ -104,10 +173,15 @@ class FeatureCorpusTest < Minitest::Test
     # construction (see make_options). It installs no transport, so the
     # scripted fetcher still stands.
     # A case's `options` are client options beside its features: a
-    # credential, a seam, even `test` itself.
-    opts = { "test" => { "active" => true } }.merge(kase["options"] || {})
-    opts["utility"] = { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }
-    opts["feature"] = kase["feature"] unless kase["feature"].nil?
+    # credential, a seam, even `test` itself. A key a token became is a
+    # dotted path.
+    opts = {}
+    place(opts, path_of("test.active"), true)
+    given = {}
+    (kase["options"] || {}).each { |key, val| place(given, key, val) }
+    opts.merge!(given)
+    place(opts, path_of("feature"), kase["feature"], true) unless kase["feature"].nil?
+    place(opts, path_of("utility"), { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }, true)
     ProjectNameSDK.new(opts)
   end
 
@@ -357,6 +431,10 @@ class FeatureCorpusTest < Minitest::Test
   end
 
   def step_once(client, op, step, ctrl)
+    # A step's headers are its call's own, passed through the control.
+    unless step["headers"].nil?
+      ctrl = ctrl.merge("headers" => (ctrl["headers"] || {}).merge(step["headers"]))
+    end
     # A `direct` step is a raw request, which fails unless it answers 2xx.
     unless step["direct"].nil?
       res = client.direct(step["direct"].merge("ctrl" => ctrl))
@@ -368,20 +446,7 @@ class FeatureCorpusTest < Minitest::Test
       assert_equal step["items"], items, "#{op['key']}: items streamed" unless step["items"].nil?
       return items
     end
-    return invoke(client, op, ctrl, step["args"]) if step["headers"].nil?
-    options = client.options
-    had = options.key?("headers")
-    prior = options["headers"]
-    options["headers"] = (prior || {}).merge(step["headers"])
-    begin
-      invoke(client, op, ctrl, step["args"])
-    ensure
-      if had
-        options["headers"] = prior
-      else
-        options.delete("headers")
-      end
-    end
+    invoke(client, op, ctrl, step["args"])
   end
 
   # Runs a step once, or with `together: N` as N overlapping calls, and
@@ -416,6 +481,23 @@ class FeatureCorpusTest < Minitest::Test
     else
       node
     end
+  end
+
+  # #WAS and #NOW: an option's earlier path and the path it is set at now;
+  # #RETIRED: an option that is retired; #REQUIRED: one that is required.
+  def option_tokens
+    entries = ProjectNameUtilities::OPTION.keys.sort.map { |id| ProjectNameUtilities::OPTION[id] }
+    tokens = {}
+    moved = entries.find { |e| e["active"] == true && !(e["was"] || []).empty? }
+    unless moved.nil?
+      tokens["#WAS"] = moved["was"][0]
+      tokens["#NOW"] = moved["path"]
+    end
+    retired = entries.find { |e| !e["retired"].nil? }
+    tokens["#RETIRED"] = retired["path"] unless retired.nil?
+    required = entries.find { |e| e["active"] == true && e["required"] == true }
+    tokens["#REQUIRED"] = required["path"] unless required.nil?
+    tokens
   end
 
   # The highest #OPn a case mentions.
@@ -654,6 +736,57 @@ class FeatureCorpusTest < Minitest::Test
     failed << "every feature.binary case was skipped" if ran.zero?
   end
 
+  # One case: refused at construction, or its steps run against a client of
+  # its options, then what it expects of the requests, the sink and, for a
+  # feature section, the feature's own record.
+  def run_case(kase, by_key, feature = nil)
+    label = kase["name"].to_s
+    unless kase["refused"].nil?
+      refusal(kase, label)
+      return
+    end
+
+    sent = []
+    times = []
+    got = []
+    sunk = []
+    client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk)), sent, times, got)
+
+    # A case-level ctrl is one control object every step shares.
+    shared = kase["ctrl"]
+    (kase["op"] || []).each do |step|
+      op = step["direct"].nil? ? by_key[step["op"]] : DIRECT
+      refute_nil op, "#{label}: no operation #{step['op']}"
+      ctrl = step["ctrl"] || shared || {}
+      wanterr = step["err"]
+
+      calls(client, op, step, ctrl).each do |e|
+        if e.nil?
+          assert_nil wanterr, "#{label}: #{op['key']} was expected to fail, and did not"
+          next
+        end
+        refute_nil wanterr, "#{label}: #{op['key']} failed unexpectedly: #{e}"
+        next unless wanterr.is_a?(String)
+        # The CODE, not the message: make_error prefixes and humanises
+        # the text, so matching it would pass on any error that
+        # happened to mention the word.
+        code = e.respond_to?(:code) ? e.code : nil
+        assert_equal wanterr, code, "#{label}: wrong error code (#{e})"
+      end
+    end
+
+    pace = kase["pace"]
+    unless pace.nil?
+      most = busiest(times, pace["ms"])
+      assert most <= pace["max"],
+             "#{label}: #{most} requests within #{pace['ms']} ms, want at most #{pace['max']}"
+    end
+
+    check_sent(sent, got, kase["sent"], label) unless kase["sent"].nil?
+    subset(sunk, kase["sink"], "#{label}: sink") unless kase["sink"].nil?
+    subset(record(client, feature), kase["out"], "#{label}: _#{feature}") unless feature.nil?
+  end
+
   def test_corpus_carries_a_feature_section
     # A corpus with no `feature` section is a SKIP, not a failure. Each
     # project carries its OWN materialised copy of .sdk/test/test.json, so a
@@ -752,56 +885,13 @@ class FeatureCorpusTest < Minitest::Test
         tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1] unless alt.nil?
         signing = signing_scheme(probe, raw["format"])
         tokens["#HMAC"] = signing["name"] unless signing.nil?
-        kase = resolve(raw, tokens)
+        kase = resolve(translated(raw), tokens)
         label = kase["name"].to_s
         ran += 1
 
         # Every failing case is reported, not only the first.
         begin
-          unless kase["refused"].nil?
-            refusal(kase, label)
-            next
-          end
-
-          sent = []
-          times = []
-          got = []
-          sunk = []
-          client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk)), sent, times, got)
-
-          # A case-level ctrl is one control object every step shares.
-          shared = kase["ctrl"]
-          (kase["op"] || []).each do |step|
-            op = step["direct"].nil? ? by_key[step["op"]] : DIRECT
-            refute_nil op, "#{label}: no operation #{step['op']}"
-            ctrl = step["ctrl"] || shared || {}
-            wanterr = step["err"]
-
-            calls(client, op, step, ctrl).each do |e|
-              if e.nil?
-                assert_nil wanterr, "#{label}: #{op['key']} was expected to fail, and did not"
-                next
-              end
-              refute_nil wanterr, "#{label}: #{op['key']} failed unexpectedly: #{e}"
-              next unless wanterr.is_a?(String)
-              # The CODE, not the message: make_error prefixes and humanises
-              # the text, so matching it would pass on any error that
-              # happened to mention the word.
-              code = e.respond_to?(:code) ? e.code : nil
-              assert_equal wanterr, code, "#{label}: wrong error code (#{e})"
-            end
-          end
-
-          pace = kase["pace"]
-          unless pace.nil?
-            most = busiest(times, pace["ms"])
-            assert most <= pace["max"],
-                   "#{label}: #{most} requests within #{pace['ms']} ms, want at most #{pace['max']}"
-          end
-
-          check_sent(sent, got, kase["sent"], label) unless kase["sent"].nil?
-          subset(sunk, kase["sink"], "#{label}: sink") unless kase["sink"].nil?
-          subset(record(client, name), kase["out"], "#{label}: _#{name}")
+          run_case(kase, by_key, name)
         rescue Minitest::Assertion, StandardError => e
           failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
         end
@@ -826,5 +916,75 @@ class FeatureCorpusTest < Minitest::Test
 
     assert failed.empty?,
            "#{failed.length} feature corpus case(s) failed:\n  #{failed.join("\n  ")}"
+  end
+
+  def test_corpus_carries_an_option_section
+    if corpus["option"].nil?
+      skip("this project's test.json has no `option` section - recompile the " \
+           "corpus to run its cases")
+    end
+  end
+
+  # A case needing an option this SDK does not have (#WAS, #RETIRED,
+  # #REQUIRED) skips by name, and a section whose every case does is inert.
+  def test_option_corpus
+    sections = corpus["option"] || {}
+    return if sections.empty?
+
+    failed = []
+    options = option_tokens
+    ops = usable_ops(2)
+    by_key = ops.each_with_object({}) { |o, h| h[o["key"]] = o }
+    sections.keys.sort.each do |name|
+      section = sections[name] || {}
+      cases = ((section["basic"] || {})["set"]) || []
+      refute_empty cases, "corpus section option.#{name} ran ZERO cases"
+
+      ran = 0
+      lacking = []
+      have = {}
+      cases.each do |raw|
+        text = JSON.generate(raw)
+        need = tokens_used(raw)
+        absent = %w[#WAS #NOW #RETIRED #REQUIRED].find { |tok| !options.key?(tok) && text.match?(/#{tok}\b/) }
+        unless absent.nil?
+          puts "skip \"#{raw['name']}\": needs #{absent}, which this SDK does not have"
+          lacking << absent
+          next
+        end
+        if need > ops.length
+          puts "skip \"#{raw['name']}\": needs #{need} operations, this SDK offers #{ops.length}"
+          next
+        end
+        missing = missing_feature(raw, have)
+        unless missing.nil?
+          puts "skip \"#{raw['name']}\": needs the #{missing} feature, " \
+               "which this SDK does not generate"
+          next
+        end
+
+        tokens = options.dup
+        need.times { |i| tokens["#OP#{i + 1}"] = ops[i]["key"] }
+        kase = resolve(translated(raw), tokens)
+        label = kase["name"].to_s
+        ran += 1
+        begin
+          run_case(kase, by_key)
+        rescue Minitest::Assertion, StandardError => e
+          failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
+        end
+      end
+
+      if ran.zero? && lacking.length == cases.length
+        puts "option.#{name}: inert (every case needs an option this SDK does not have: " \
+             "#{lacking.uniq.sort.join(', ')})"
+        next
+      end
+      puts "option.#{name}: ran #{ran} of #{cases.length} case(s)"
+      failed << "every option.#{name} case was skipped" if ran.zero?
+    end
+
+    assert failed.empty?,
+           "#{failed.length} option corpus case(s) failed:\n  #{failed.join("\n  ")}"
   end
 end

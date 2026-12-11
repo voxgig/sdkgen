@@ -668,15 +668,19 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py` and `java` targets read their options through
-the table, so a template or component written for one of them, a package's
-included, reads an option the same way. It then reads the option wherever a
-project sets it. The names below are those of `ts` and `js`. A `go`
-template takes each from the generated `core` package, in Go's casing:
+The `ts`, `js`, `go`, `py`, `rb` and `java` targets read their options
+through the table, so a template or component written for one of them, a
+package's included, reads an option the same way. It then reads the option
+wherever a project sets it. The names below are those of `ts` and `js`. A
+`go` template takes each from the generated `core` package, in Go's casing:
 `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are in
 snake case, the `Schema` module is `schema.py` and the helpers are in
-`utility/option.py`, and [a `java` template](#in-a-java-template) has names
-of its own.
+`utility/option.py`. An `rb` template calls them in snake case on the
+`ProjectNameUtilities` module, which `utility/option.rb` extends, with
+`secrets_active?` for `secretsActive`:
+`ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
+`schema.rb` holds the entries. [A `java` template](#in-a-java-template) has
+names of its own.
 
 ### `OPTION`
 

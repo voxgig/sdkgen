@@ -8,6 +8,7 @@ require_relative 'core/helpers'
 # Load utility registration
 require_relative 'utility/register'
 require_relative 'utility/binary'
+require_relative 'utility/option'
 
 # Load config and features
 require_relative 'config'
@@ -19,7 +20,13 @@ require_relative 'ProjectName_types'
 
 
 class ProjectNameSDK
-  attr_accessor :mode, :features, :options
+  attr_accessor :mode, :features
+
+  # A copy of the options as construction validated them. The client reads
+  # each one once, at construction, from a map of its own: a change written
+  # into this one, or a new map assigned here, changes no request, so build
+  # another client for other options.
+  attr_accessor :options
 
   def initialize(options = {})
     @mode = "live"
@@ -39,51 +46,45 @@ class ProjectNameSDK
       "shared" => {},
     }, nil)
 
-    @options = utility.make_options.call(@_rootctx)
+    @_options = utility.make_options.call(@_rootctx)
+    @options = ProjectNameStruct.clone(@_options)
 
-    if ProjectNameStruct.getpath(@options, "feature.test.active") == true
+    rootctx = @_rootctx
+
+    if ProjectNameUtilities.feature_option(rootctx, "test", "active") == true
       @mode = "test"
     end
 
-    @_rootctx.options = @options
+    @_rootctx.options = @_options
 
     # Add features in the resolved order (make_options puts an explicit array
     # order first, else defaults to test-first). Ordering matters: the `test`
     # feature installs the base mock transport and the features whose model
     # declares `transport: 'wrap'` wrap whatever is current, so `test`
     # must be added before them to sit at the base of the chain.
-    feature_opts = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(@options, "feature"))
-    active = lambda do |fname|
-      fopts = feature_opts && ProjectNameHelpers.to_map(feature_opts[fname])
-      !fopts.nil? && fopts["active"] == true
-    end
-    extend_val = ProjectNameStruct.getprop(@options, "extend")
+    extend_val = ProjectNameUtilities.option(rootctx, ProjectNameUtilities::OPTION["extend"])
     extend_list = (extend_val.is_a?(Array) ? extend_val : []).select { |f| f.respond_to?(:get_name) }
     placed = []
-    if feature_opts
-      featureorder = ProjectNameStruct.getpath(@options, "__derived__.featureorder")
-      if featureorder.is_a?(Array)
-        featureorder.each do |fname|
-          next unless active.call(fname)
-          gen = ProjectNameFeatures.make_feature(fname)
-          # An active name with no generated class is legal when an
-          # extend-supplied instance carries that name (station's adopt
-          # path): the instance takes the slot the order gives its name.
-          carried = gen.get_name == fname ? nil : extend_list.find { |f| f.get_name == fname }
-          if carried
-            placed << carried
-            utility.feature_add.call(@_rootctx, carried)
-          else
-            utility.feature_add.call(@_rootctx, gen)
-          end
-        end
+    featureorder = ProjectNameUtilities.option(rootctx, ProjectNameUtilities::DERIVED["featureorder"])
+    (featureorder.is_a?(Array) ? featureorder : []).each do |fname|
+      next unless ProjectNameUtilities.feature_option(rootctx, fname, "active") == true
+      gen = ProjectNameFeatures.make_feature(fname)
+      # An active name with no generated class is legal when an
+      # extend-supplied instance carries that name (station's adopt
+      # path): the instance takes the slot the order gives its name.
+      carried = gen.get_name == fname ? nil : extend_list.find { |f| f.get_name == fname }
+      if carried
+        placed << carried
+        utility.feature_add.call(@_rootctx, carried)
+      else
+        utility.feature_add.call(@_rootctx, gen)
       end
     end
 
     # An extend feature is active by its option, else by its own flag.
     ext_active = lambda do |f|
-      fopts = feature_opts && ProjectNameHelpers.to_map(feature_opts[f.get_name])
-      next fopts["active"] == true if fopts && !fopts["active"].nil?
+      fa = ProjectNameUtilities.feature_option(rootctx, f.get_name, "active")
+      next fa == true unless fa.nil?
       f.respond_to?(:get_active) && f.get_active == true
     end
     extend_list.each do |f|
@@ -108,8 +109,9 @@ class ProjectNameSDK
     utility.feature_hook.call(@_rootctx, "PostConstruct")
   end
 
+  # What the client reads, not the copy a caller may have written into.
   def options_map
-    out = ProjectNameStruct.clone(@options)
+    out = ProjectNameStruct.clone(@_options)
     out.is_a?(Hash) ? out : {}
   end
 
@@ -151,27 +153,27 @@ class ProjectNameSDK
       "ctrl" => ctrl,
     }, @_rootctx)
 
-    opts = @options
     path = ProjectNameStruct.getprop(fetchargs, "path") || ""
     path = "" unless path.is_a?(String)
     method_val = ProjectNameStruct.getprop(fetchargs, "method") || "GET"
     method_val = "GET" unless method_val.is_a?(String) && "" != method_val
     method_val = method_val.upcase
-    allow_method = ProjectNameStruct.getpath(opts, "allow.method")
-    unless ProjectNameUtilities.allowed(allow_method, method_val)
+    unless ProjectNameUtilities.allows(ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["allowmethod"]), method_val)
+      allow_method = ProjectNameUtilities::OPTION["allow.method"]
       raise ctx.make_error("spec_method_allow",
-        "Method \"#{method_val}\" not allowed by SDK option allow.method value: \"#{allow_method}\"")
+        "Method \"#{method_val}\" not allowed by SDK option #{allow_method["path"]} value: " \
+        "\"#{ProjectNameUtilities.option(ctx, allow_method)}\"")
     end
     params = ProjectNameUtilities.direct_params(ctx, path,
       ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
     query = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}
     headers = utility.prepare_headers.call(ctx)
 
-    base = ProjectNameStruct.getprop(opts, "base") || ""
+    base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"]) || ""
     base = "" unless base.is_a?(String)
-    prefix = ProjectNameStruct.getprop(opts, "prefix") || ""
+    prefix = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["path.prefix"]) || ""
     prefix = "" unless prefix.is_a?(String)
-    suffix = ProjectNameStruct.getprop(opts, "suffix") || ""
+    suffix = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["path.suffix"]) || ""
     suffix = "" unless suffix.is_a?(String)
 
     ctx.spec = ProjectNameSpec.new({
@@ -219,16 +221,16 @@ class ProjectNameSDK
 
   # Is this raw-access op permitted by the SDK's allow.op option?
   def op_allowed?(op)
-    ProjectNameUtilities.allowed(ProjectNameStruct.getpath(@options, "allow.op"), op)
+    ProjectNameUtilities.allows(ProjectNameUtilities.option(@_rootctx, ProjectNameUtilities::DERIVED["allowop"]), op)
   end
 
   def op_denied(op)
-    allow_op = ProjectNameStruct.getpath(@options, "allow.op")
+    allow_op = ProjectNameUtilities::OPTION["allow.op"]
     {
       "ok" => false,
       "err" => ProjectNameError.new(
         "ProjectNameSDK: #{op}: operation not allowed by" \
-        " SDK option allow.op value: \"#{allow_op}\"",
+        " SDK option #{allow_op["path"]} value: \"#{ProjectNameUtilities.option(@_rootctx, allow_op)}\"",
         code: "#{op}_allow"),
     }
   end
@@ -373,7 +375,11 @@ class ProjectNameSDK
     testopts = {} unless testopts.is_a?(Hash)
     testopts["active"] = true
 
-    ProjectNameStruct.setpath(sdkopts, "feature.test", testopts)
+    # Each test option goes where the model puts it.
+    ProjectNameStruct.setpath(sdkopts, ProjectNameUtilities::OPTION["feature"]["path"] + ".test", {})
+    testopts.each do |key, val|
+      ProjectNameStruct.setpath(sdkopts, ProjectNameUtilities.feature_path("test", key), val)
+    end
 
     sdk = ProjectNameSDK.new(sdkopts)
     sdk.mode = "test"

@@ -13,6 +13,7 @@ require "json"
 require "digest"
 require "stringio"
 require_relative "../ProjectName_sdk"
+require_relative "runner"
 
 module ProjectNameFeatureHarness
   # True when this SDK was generated with the named feature.
@@ -128,7 +129,7 @@ module ProjectNameFeatureHarness
       @utility = ProjectNameUtility.new
       @utility.fetcher = server || ProjectNameFeatureHarness.default_server
 
-      @client = FakeClient.new({ "base" => base, "headers" => headers, "feature" => {} })
+      @client = FakeClient.new(ProjectNameTestRunner.at_path({ "base" => base, "headers" => headers, "feature" => {} }))
 
       @rootctx = @utility.make_context.call({
         "client" => @client,
@@ -166,7 +167,7 @@ module ProjectNameFeatureHarness
     # The SDK's own clean configuration, installed as make_options does.
     def clean_config
       @rootctx.cleancfg ||=
-        ProjectNameUtilities::CleanSupport.make_config(ProjectNameSchema::OPTSPEC["clean"])
+        ProjectNameUtilities::CleanSupport.make_config(ProjectNameTestRunner.at_home(ProjectNameSchema::OPTSPEC)["clean"])
     end
 
     def feature(name)
