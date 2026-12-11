@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.entityDiagram = entityDiagram;
+const ancestors_1 = require("./ancestors");
 const buildIdNames_1 = require("./buildIdNames");
 const AREA_REF = '$.main.kit.area.';
 // A link's kind, strongest first; a kind not listed ranks last.
@@ -21,24 +22,10 @@ function rank(kind) {
 function byName(a, b) {
     return a < b ? -1 : a > b ? 1 : 0;
 }
-// A string is a link by path parameter, the only kind an older model holds.
-function linkOf(entry) {
-    if ('string' === typeof entry) {
-        return { kind: 'param', entity: (0, buildIdNames_1.entityRelationName)(entry) };
-    }
-    if (null != entry && 'string' === typeof entry.entity && 'string' === typeof entry.kind) {
-        return { kind: entry.kind, entity: (0, buildIdNames_1.entityRelationName)(entry.entity) };
-    }
-    return undefined;
-}
 function chainsOf(entity, name, active) {
-    const ancestors = entity?.relations?.ancestors;
-    if (!Array.isArray(ancestors)) {
-        return [];
-    }
-    return ancestors
-        .map((chain) => (Array.isArray(chain) ? chain : [chain]).map(linkOf)
-        .filter((link) => null != link && link.entity !== name && active.has(link.entity)))
+    return (0, ancestors_1.ancestorLinks)(entity)
+        .map((chain) => chain.map((link) => ({ kind: link.kind, entity: (0, buildIdNames_1.entityRelationName)(link.entity) }))
+        .filter((link) => link.entity !== name && active.has(link.entity)))
         .filter((chain) => 0 < chain.length);
 }
 // One link per parent and child: the last of each chain, its strongest kind.

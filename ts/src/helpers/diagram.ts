@@ -1,4 +1,5 @@
 
+import { ancestorLinks } from './ancestors'
 import { entityRelationName } from './buildIdNames'
 
 
@@ -67,27 +68,10 @@ function byName(a: string, b: string): number {
 }
 
 
-// A string is a link by path parameter, the only kind an older model holds.
-function linkOf(entry: any): Link | undefined {
-  if ('string' === typeof entry) {
-    return { kind: 'param', entity: entityRelationName(entry) }
-  }
-  if (null != entry && 'string' === typeof entry.entity && 'string' === typeof entry.kind) {
-    return { kind: entry.kind, entity: entityRelationName(entry.entity) }
-  }
-  return undefined
-}
-
-
 function chainsOf(entity: any, name: string, active: Set<string>): Link[][] {
-  const ancestors = entity?.relations?.ancestors
-  if (!Array.isArray(ancestors)) {
-    return []
-  }
-  return ancestors
-    .map((chain: any) => (Array.isArray(chain) ? chain : [chain]).map(linkOf)
-      .filter((link: Link | undefined): link is Link =>
-        null != link && link.entity !== name && active.has(link.entity)))
+  return ancestorLinks(entity)
+    .map((chain) => chain.map((link): Link => ({ kind: link.kind, entity: entityRelationName(link.entity) }))
+      .filter((link: Link) => link.entity !== name && active.has(link.entity)))
     .filter((chain: Link[]) => 0 < chain.length)
 }
 

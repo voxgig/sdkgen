@@ -7,19 +7,35 @@ function ancestorChains(entity: any): any[][] {
 }
 
 
+type AncestorLink = { kind: string, via?: string, entity: string }
+
+
 // A string is a link by path parameter, the only kind an older model holds.
-function paramLinkEntity(link: any): string | undefined {
+function ancestorLink(link: any): AncestorLink | undefined {
   if ('string' === typeof link) {
-    return link
+    return { kind: 'param', entity: link }
   }
-  return 'param' === link?.kind && 'string' === typeof link.entity ? link.entity : undefined
+  if (null == link || 'string' !== typeof link.kind || 'string' !== typeof link.entity) {
+    return undefined
+  }
+  return null == link.via ?
+    { kind: link.kind, entity: link.entity } :
+    { kind: link.kind, via: String(link.via), entity: link.entity }
+}
+
+
+function ancestorLinks(entity: any): AncestorLink[][] {
+  return ancestorChains(entity)
+    .map((chain: any[]) => chain.map(ancestorLink)
+      .filter((link: AncestorLink | undefined): link is AncestorLink => null != link))
+    .filter((chain: AncestorLink[]) => 0 < chain.length)
 }
 
 
 function paramAncestors(entity: any): string[][] {
-  return ancestorChains(entity)
-    .map((chain: any[]) => chain.map(paramLinkEntity)
-      .filter((ref: string | undefined): ref is string => null != ref))
+  return ancestorLinks(entity)
+    .map((chain: AncestorLink[]) => chain.filter((link) => 'param' === link.kind)
+      .map((link) => link.entity))
     .filter((chain: string[]) => 0 < chain.length)
 }
 
@@ -52,7 +68,10 @@ function mapAncestorEntities(entity: any, rename: (ref: string) => string): void
 }
 
 
+export type { AncestorLink }
+
 export {
+  ancestorLinks,
   paramAncestors,
   hasParamAncestors,
   mapAncestorEntities,

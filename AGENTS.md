@@ -1103,16 +1103,18 @@ emitted broken source reached the fleet unchallenged.
   for every target. `ts/test/entityname.test.ts` fails if one is reintroduced.
 - **`relations.ancestors` is read through `helpers/ancestors`, never
   directly.** A link in a chain is a string or a record `{ kind, via?,
-  entity }`, and to every reader here an ancestor is a link by PATH
-  PARAMETER alone: a string, or a record of kind `param`. `paramAncestors`
-  and `hasParamAncestors` give that reading to the test ids
+  entity }`, and to every reader here but the two below an ancestor is a
+  link by PATH PARAMETER alone: a string, or a record of kind `param`.
+  `paramAncestors` and `hasParamAncestors` give that reading to the test ids
   (`buildIdNames`), the `quick` fact and each quick-start component. A
   reader that tests the list's length counts a `field` link as a parent, and
-  one that takes a link for a string throws on a record. The name guards
-  alone read every kind (`mapAncestorEntities`), because a rename moves
-  every reference. `ts/test/helpers.test.ts` fails on a direct read in
-  `ts/src` or a bundled component; a pack's component reads the same way,
-  inline while its floor predates the two exports.
+  one that takes a link for a string throws on a record. Two readers take
+  every kind: the name guards (`mapAncestorEntities`), because a rename
+  moves every reference, and the README's entity diagram (`ancestorLinks`,
+  through `entityDiagram`), because it labels each arrow with its kind.
+  `ts/test/helpers.test.ts` fails on a direct read in `ts/src` or a bundled
+  component; a pack's component reads the same way, inline while its floor
+  predates the two exports.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's
@@ -1373,7 +1375,8 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
     cmp/               language-neutral components (delegate per-language)
     helpers/           collectDeps, buildIdNames, getMatchEntries
       ancestors.ts     `relations.ancestors` as its readers mean it: the
-                       links by path parameter, from either form of a link
+                       links by path parameter or every link, from either
+                       form of a link
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate

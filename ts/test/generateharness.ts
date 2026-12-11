@@ -1470,7 +1470,7 @@ main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
   id: { field: "id", name: "id" }
-${null == nest ? '' : `  relations: ancestors: [[path($.main.kit.entity.${parent})]]\n`}  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+${null == nest ? '' : `  relations: ancestors: [[{ kind: "param", entity: path($.main.kit.entity.${parent}) }]]\n`}  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
   op: load: {
     name: "load"
     points: [${selectors.map((sel) => `
@@ -2214,7 +2214,7 @@ main: kit: entity: satellite: {
   alias: field: {}
   name: "satellite"
   id: { field: "id", name: "id" }
-  relations: ancestors: [[path($.main.kit.entity.planet)]]
+  relations: ancestors: [[{ kind: "param", entity: path($.main.kit.entity.planet) }]]
   fields: {
     "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
     "planet_id": { h: 'PlanetId', n: "planet_id", r: false, t: "\`$STRING\`" }

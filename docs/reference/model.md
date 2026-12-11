@@ -831,11 +831,14 @@ A string is a link of kind `param`, the one kind that form records.
 Generation reads a string and a `param` record that name the same entity
 alike.
 
-Generation reads the `param` links and no others. They give the ancestor
-ids a generated test declares, and they decide which entity a README quick
-start shows as nested. A link of any other kind is carried and not read: a
-chain of mixed kinds counts for its `param` links, in their order, and a
-chain with none counts as no chain. A component reads the chains through
+The root README's entity diagram reads a link of every kind, and labels
+each arrow with it (see [`main.kit.diagram`](#mainkitdiagram)). Everything
+else in generation reads the `param` links and no others. They give the
+ancestor ids a generated test declares, and they decide which entity a
+README quick start shows as nested. There a link of any other kind is
+carried and not read: a chain of mixed kinds counts for its `param` links,
+in their order, and a chain with none counts as no chain. A component reads
+the chains through
 [`paramAncestors` and `hasParamAncestors`](./api.md#paramancestorsentity--string),
 never from `relations.ancestors` itself, and `ts/test/helpers.test.ts` pins
 the reading for both forms.
@@ -845,7 +848,8 @@ form the model holds: every SDK target's configuration, and the per-entity
 tests of the ts and js targets, which hand the entity's model to the live
 test runner. The documents do not. `ts/test/quickstart.test.ts` pins that
 each is the same for a string as for the `param` record that names the same
-entity, with or without links of the other kinds beside it.
+entity, with or without links of the other kinds beside it, but for the
+arrows of the diagram.
 
 The name guards rename the entity a link names whatever the link's kind,
 and leave a record's `kind` and `via` as they were
@@ -853,7 +857,8 @@ and leave a record's `kind` and `via` as they were
 
 An entity may also hold `relations.area`, the address of an entry of
 `main.kit.area` (`$.main.kit.area.<name>`), where each entry holds a `name`
-and a `segment`. Generation carries both and reads neither.
+and a `segment`. The entity diagram reads an entity's area to draw the
+entities that link to none, and nothing else in generation reads either.
 
 ## `main.kit.feature.<name>`
 

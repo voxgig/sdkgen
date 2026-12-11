@@ -1686,8 +1686,44 @@ default at the option's path, so the codec allows what the model sets.
 
 ## Upgrade to 4.70.0
 
-4.70.0 adds a diagram of the API's entities to the root README. Most
-projects need do nothing beyond [the safe path](#the-safe-path).
+4.70.0 reads a model built by apidef 10 as well as one built by apidef 8
+or 9, and adds a diagram of the API's entities to the root README. Most
+projects need do nothing beyond [the safe path](#the-safe-path). A project
+that moves to apidef 10 reads the next section first.
+
+### Move apidef to 10 with this release, not before
+
+The generator accepts `@voxgig/apidef` from 8.25.0 up to 11.0.0, which it
+excludes. 4.68.0 and 4.69.0 accept versions below 10.0.0 alone, so a
+project that installs one of them beside apidef 10 fails at `npm install`
+with a peer conflict. Move the generator first, or both in one change. A
+release before 4.68.0 cannot read a model from apidef 10, for the reasons
+[the 4.68.0 section](#move-apidef-to-9-with-this-release-not-before) gives
+for apidef 9.
+
+apidef 10 writes each link of an entity's `relations.ancestors` as a
+record of `kind`, `entity` and, for three of the kinds, `via`, where apidef
+9 wrote the other entity's address alone. A link of kind `param` reads as
+the address did, and the generated tests and quick starts read only those.
+The other four kinds are new, and the root README's entity diagram is the
+one document that draws them, as
+[the model reference](../reference/model.md#what-an-entity-belongs-to-relations)
+describes.
+
+apidef 10 also reads a path only before the entity's own segment, so an
+entity can lose an ancestor it had under apidef 9: for
+`/orgs/{id}/members/{username}`, apidef 9 made `member` an ancestor of
+`org`. Where an entity loses one, its generated tests declare fewer
+ancestor ids, and a README quick start can stop showing it as nested.
+Regenerate and read the diff to tell.
+
+The configuration of every SDK target, and the per-entity tests of the
+`ts` and `js` targets, carry `relations` as data, so under apidef 10 they
+hold each link as a record. A component or tool of the project's own that
+reads `relations.ancestors` takes each link for an address. It reads the
+chains through
+[`paramAncestors` and `hasParamAncestors`](../reference/api.md#paramancestorsentity--string),
+which read both forms.
 
 ### Expect an entity diagram in the root README
 
