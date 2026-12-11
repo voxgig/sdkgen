@@ -1589,7 +1589,9 @@ targets, and to the `go-cli`, `go-mcp` and `py-data` targets, which build
 client reads each option once, from the table, at the path the project's
 model gives it. In `ts` and `js` the release changes only what
 [Keep a moved `clean.keys` list readable](#keep-a-moved-cleankeys-list-readable)
-describes, and the files of every other target do not change. Most
+and
+[Keep a moved `limit.buffer` default in the raw codec](#keep-a-moved-limitbuffer-default-in-the-raw-codec)
+describe, and the files of every other target do not change. Most
 projects need do nothing beyond [the safe path](#the-safe-path); a test of
 a `go`, `py` or `java` SDK that matches the words below needs the new ones.
 Generate `go-cli`, `go-mcp` and `py-data` with the SDK they wrap, since
@@ -1673,6 +1675,14 @@ In 4.67.0 and 4.68.0, a `ts` or `js` client whose model moves
 option's name holds the word `key`, and masked that list wherever it
 appeared. 4.69.0 takes no `clean` setting for a secret, wherever the model
 places it.
+
+### Keep a moved `limit.buffer` default in the raw codec
+
+In 4.67.0 and 4.68.0, the raw codec of a `ts` or `js` client looked for the
+default of `limit.buffer` at `maxBuffer`, the option's path in the
+generator's model. Where a project's model moved the option and gave it a
+default, the codec found nothing there and allowed 16 MiB. 4.69.0 reads the
+default at the option's path, so the codec allows what the model sets.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
