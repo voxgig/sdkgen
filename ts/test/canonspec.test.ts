@@ -240,6 +240,23 @@ describe('canonSpec: entity specs', () => {
     ok(!accepts({ label: 'a' }, create), 'a required field is still required')
   })
 
+  test('a create spec requires no field one of its routes does not send', () => {
+    const req = { op: { create: { req: true } } }
+    const route = (parent: string, bf: string[]) => ({
+      bf, g: { params: [{ k: 'param', n: parent + '_id', t: '`$STRING`', r: true }] },
+    })
+    const create = entityOpSpec({
+      name: 'approval',
+      fields: {
+        status: { n: 'status', t: '`$STRING`', ...req },
+        approvals_required: { n: 'approvals_required', t: '`$INTEGER`', ...req },
+      },
+      op: { create: { points: [route('deployment', ['status']), route('merge', ['approvals_required'])] } },
+    }, 'create')
+    ok(accepts({ deployment_id: 'd', status: 'approved' }, create), 'the deployment call is refused')
+    ok(accepts({ merge_id: 'm', approvals_required: 2 }, create), 'the merge call is refused')
+  })
+
   test('an op the entity does not declare yields no spec', () => {
     strictEqual(entityOpSpec(ENT, 'remove'), null)
   })

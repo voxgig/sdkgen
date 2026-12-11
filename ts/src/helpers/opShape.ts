@@ -59,6 +59,7 @@ type OpShapeItem = {
   name: string
   type: any     // canonical type sentinel (e.g. `$STRING`); render via canonToType
   optional: boolean
+  requiredBy?: string[]
 }
 
 
@@ -535,6 +536,27 @@ function bodyFieldNames(pt: any, fields: any[]): string[] {
 }
 
 
+// A body member is required only where every endpoint sends and requires it.
+function fieldItem(f: any, opname: string, op: any, points: any[], bodies: string[][] | null):
+  OpShapeItem {
+  const item: OpShapeItem = { name: f.n, type: f.t, optional: fieldOptional(f, opname, op) }
+  if (item.optional || null == bodies || bodies.every((names) => names.includes(f.n))) {
+    return item
+  }
+  item.optional = true
+  item.requiredBy = points.filter((_pt: any, i: number) => bodies[i].includes(f.n))
+    .map((pt: any) => pointRoute(pt))
+  return item
+}
+
+
+// Encoded as on the wire, so that no target's comment reads an escape in it.
+function pointRoute(pt: any): string {
+  return (null == pt?.m ? '' : String(pt.m).toUpperCase() + ' ') +
+    String(pt?.o ?? '').replace(/[\\#"]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+}
+
+
 // The ordered request-payload members for an entity op, with each member's
 // required/optional decision baked in. `fromParams` records whether the op's
 // declared params were used (true) or the entity-field fallback (false).
@@ -568,8 +590,9 @@ function opRequestShape(ent: any, opname: string):
   const allFields = ent.fields ? each(ent.fields) : []
 
   const points = selectablePoints(op)
-  const sent = isbodyop ? new Set((0 < points.length ? points : [{}])
-    .flatMap((pt: any) => bodyFieldNames(pt ?? {}, allFields))) : null
+  const bodies = isbodyop ? (0 < points.length ? points : [{}])
+    .map((pt: any) => bodyFieldNames(pt ?? {}, allFields)) : null
+  const sent = null == bodies ? null : new Set(bodies.flat())
 
   const fields = allFields
     .filter((f: any) => f.a !== false)
@@ -584,14 +607,40 @@ function opRequestShape(ent: any, opname: string):
   const items = paramItems.concat(
     fields
       .filter((f: any) => !paramNames.has(f.n))
-      .map((f: any) => ({
-        name: f.n,
-        type: f.t,
-        optional: fieldOptional(f, opname, op),
-      })),
+      .map((f: any) => fieldItem(f, opname, op, points, bodies)),
     undeclared)
 
   return { items, fromParams: false }
+}
+
+
+function pointRequestShape(ent: any, opname: string, pt: any):
+  { items: OpShapeItem[], fromParams: boolean } {
+  return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } },
+    opname)
+}
+
+
+// What an example must send to the endpoint it reaches, picked as selectPoint
+// picks it; where none is reached, the endpoint that needs fewest.
+function exampleRequired(ent: any, opname: string): OpShapeItem[] {
+  const items = opRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
+  const points = selectablePoints(ent?.op?.[opname])
+  if (points.length < 2) {
+    return items
+  }
+  const given = items.map((it: OpShapeItem) => it.name)
+  const reached = points.filter((pt: any) => pointRequires(pt).every((n) => given.includes(n)))
+  if (0 === reached.length) {
+    const fewest = points.reduce((a: any, b: any) =>
+      pointRequires(b).length < pointRequires(a).length ? b : a)
+    return pointRequestShape(ent, opname, fewest).items.filter((it: OpShapeItem) => !it.optional)
+  }
+  const named = (pt: any) => (activeArgs(pt?.g).params || [])
+    .filter((p: any) => given.includes(p?.n)).length
+  const pt = reached.reduce((a: any, b: any) => named(a) < named(b) ? b : a)
+  return items.concat(pointRequestShape(ent, opname, pt).items
+    .filter((it: OpShapeItem) => !it.optional && !given.includes(it.name)))
 }
 
 
@@ -618,6 +667,38 @@ function entityIdField(ent: any): string | null {
   // load, e.g. playstation-store's StoreLoadMatch { age, country, ... }) must
   // degrade to a no-arg load(); `.id` access is decided by entityDataIdField.
   return null
+}
+
+
+// What an entity's match holds: each field of its record, then each path
+// parameter of a point of its operations, with every type either is given.
+function entityMatchItems(ent: any): { name: string, types: any[] }[] {
+  const out: { name: string, types: any[] }[] = []
+  const byName: Record<string, { name: string, types: any[] }> = Object.create(null)
+  const add = (name: any, type: any) => {
+    if (null == name) {
+      return
+    }
+    const item = byName[name] ?? (byName[name] = { name: String(name), types: [] })
+    if (!out.includes(item)) {
+      out.push(item)
+    }
+    if (!item.types.some((t: any) => JSON.stringify(t) === JSON.stringify(type))) {
+      item.types.push(type)
+    }
+  }
+
+  ;(ent?.fields ? each(ent.fields) : [])
+    .filter((f: any) => false !== f?.a)
+    .forEach((f: any) => add(f.n, f.t))
+
+  each(ent?.op || {}).forEach((op: any) =>
+    each(op?.points || [])
+      .filter((pt: any) => false !== pt?.a)
+      .forEach((pt: any) => (activeArgs(pt?.g).params || [])
+        .forEach((p: any) => add(p?.n, p?.t))))
+
+  return out
 }
 
 
@@ -1085,6 +1166,8 @@ export {
   entityPath,
   directRoute,
   opRequestShape,
+  pointRequestShape,
+  exampleRequired,
   entityIdField,
   entityDataIdField,
   entityRecordIdField,
@@ -1095,7 +1178,9 @@ export {
   entityPrimaryOp,
   pickExampleEntity,
   entityClassName,
+  entityClassNames,
   entityConstructorName,
+  entityMatchItems,
   entityTypeCollisions,
   warnEntityTypeCollisions,
   ungeneratedOps,

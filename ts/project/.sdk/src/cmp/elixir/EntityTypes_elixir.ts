@@ -26,14 +26,15 @@ function elixirOpTypeName(ename: string, opname: string): string {
 function emitType(
   typeName: string,
   doc: string,
-  members: Array<{ name: string, type: unknown, optional: boolean }>,
+  members: Array<{ name: string, type: unknown, optional: boolean, requiredBy?: string[] }>,
 ): void {
   let block = `  @typedoc """\n  ${doc}\n`
 
   if (0 < members.length) {
     block += `\n  Members:\n`
     members.forEach((m) => {
-      const req = m.optional ? ' (optional)' : ' (required)'
+      const req = !m.optional ? ' (required)' : null == m.requiredBy ? ' (optional)' :
+        ' (optional; required by ' + m.requiredBy.join(', ') + ')'
       block += `    * \`"${m.name}"\` — ${elixirType(m.type)}${req}\n`
     })
   }

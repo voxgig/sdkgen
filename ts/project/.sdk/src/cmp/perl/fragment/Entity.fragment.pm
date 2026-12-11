@@ -132,7 +132,7 @@ sub match_set {
   return;
 }
 
-# Returns the current match filter (any subset of EntityName fields).
+# Returns the current match filter (EntityName fields, and path parameters of its routes).
 sub match_get {
   my ($self) = @_;
   $self->{_utility}{feature_hook}->($self->{_entctx}, 'GetMatch');

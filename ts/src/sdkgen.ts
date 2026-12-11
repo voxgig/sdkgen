@@ -74,12 +74,14 @@ import { buildIdNames, entityRelationName, flowSteps } from './helpers/buildIdNa
 import { getMatchEntries } from './helpers/getMatchEntries'
 import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
+import { deriveSecurity, infoSecurity } from './helpers/security'
 import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { sourceString, stringLiteral, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
   applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames,
+  warnServerSets,
   warnUnsignedDigests,
 } from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
@@ -92,8 +94,8 @@ import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds }
 import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
-import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
+import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, tsMatchTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import { jsObject, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
@@ -344,6 +346,8 @@ function SdkGen(opts: SdkGenOptions) {
     // names per target, so only a correction made to the model itself
     // survives. A flow step whose call the runtime would refuse is switched
     // off too. See helpers/modelNames and helpers/flowGuard.
+    deriveSecurity(model)
+
     guardModel(model, log)
 
     applyFacts(model)
@@ -354,6 +358,7 @@ function SdkGen(opts: SdkGenOptions) {
 
     warnUngeneratedOps(model, log, targetOrigins(model))
     warnUnsignedDigests(model, log)
+    warnServerSets(model, log)
     warnAdoptedOptions(model, log)
     warnUnreadRenames(model, log)
     warnRequiredCredentials(model, log)
@@ -1270,6 +1275,7 @@ export {
   entityPrimaryOp,
   pickExampleEntity,
   entityClassName,
+  entityMatchItems,
   entityConstructorName,
   entityTypeCollisions,
   warnEntityTypeCollisions,
@@ -1289,6 +1295,8 @@ export {
   readerDir,
   cdTarget,
   applyFacts,
+  deriveSecurity,
+  infoSecurity,
   fact,
   projectConst,
   isReservedName,
@@ -1317,6 +1325,7 @@ export {
   elixirAccessorNames,
   elixirAccessor,
   tsTypeName,
+  tsMatchTypeName,
   rbTypeName,
   phpTypeName,
   swiftTypeName,

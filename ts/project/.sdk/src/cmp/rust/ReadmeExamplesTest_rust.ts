@@ -50,26 +50,82 @@ fn extract_rust_blocks(md: &str) -> (Vec<String>, bool) {
     (blocks, in_block)
 }
 
-// Balanced (), [], {} outside of string literals, with each closer matching the
-// most-recent opener (so "([)]" is rejected, not just counted). A backslash
-// inside a string takes the next character with it.
+// Balanced (), [], {} in the code, with each closer matching the most-recent
+// opener (so "([)]" is rejected, not just counted). String, raw string and
+// character literals and comments are text, as Rust reads them.
 fn is_balanced(block: &str) -> bool {
-    let mut in_str = false;
-    let mut escaped = false;
+    let chars: Vec<char> = block.chars().collect();
+    let n = chars.len();
     let mut stack: Vec<char> = Vec::new();
-    for c in block.chars() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if c == '\\\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_str = false;
+    let mut i = 0;
+    while i < n {
+        let c = chars[i];
+        let next = if i + 1 < n { chars[i + 1] } else { '\\0' };
+        if c == '/' && next == '/' {
+            while i < n && chars[i] != '\\n' {
+                i += 1;
             }
             continue;
         }
+        if c == '/' && next == '*' {
+            let mut depth = 0;
+            while i < n {
+                if chars[i] == '/' && i + 1 < n && chars[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return false;
+            }
+            continue;
+        }
+        if c == 'r' && (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_')) {
+            let mut j = i + 1;
+            while j < n && chars[j] == '#' {
+                j += 1;
+            }
+            if j < n && chars[j] == '"' {
+                let hashes = j - i - 1;
+                let mut k = j + 1;
+                while k < n && !(chars[k] == '"' && chars[k + 1..].iter().take_while(|h| **h == '#').count() >= hashes) {
+                    k += 1;
+                }
+                if k >= n {
+                    return false;
+                }
+                i = k + 1 + hashes;
+                continue;
+            }
+        }
         if c == '"' {
-            in_str = true;
+            let mut k = i + 1;
+            while k < n && chars[k] != '"' {
+                k += if chars[k] == '\\\\' { 2 } else { 1 };
+            }
+            if k >= n {
+                return false;
+            }
+            i = k + 1;
+            continue;
+        }
+        if c == '\\'' {
+            let end = if next == '\\\\' {
+                chars[i + 2..].iter().skip(1).position(|x| *x == '\\'').map(|p| i + 3 + p)
+            } else if i + 2 < n && chars[i + 2] == '\\'' {
+                Some(i + 2)
+            } else {
+                None
+            };
+            i = end.map_or(i + 1, |e| e + 1);
             continue;
         }
         match c {
@@ -83,8 +139,9 @@ fn is_balanced(block: &str) -> bool {
             }
             _ => {}
         }
+        i += 1;
     }
-    stack.is_empty() && !in_str
+    stack.is_empty()
 }
 
 #[test]

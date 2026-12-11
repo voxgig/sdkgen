@@ -110,23 +110,61 @@ ${'' === link ? '' : `      { "root README", ${link.split('/').map((seg: string)
     }
   }
 
-  // True when every open/close delimiter balances (ignores the subtlety of
-  // delimiters inside string literals — a generated snippet never nests an
-  // unbalanced delimiter in a string, and this catches truncation).
+  // True when every open/close delimiter of the code balances. String and
+  // character literals, text blocks and comments are text, as Java reads them.
   private static boolean balanced(String block) {
     Deque<Character> stack = new ArrayDeque<>();
-    Map<Character, Character> pairs =
-        Map.of('(', ')', '[', ']', '{', '}');
-    for (int i = 0; i < block.length(); i++) {
+    int n = block.length();
+    int i = 0;
+    while (i < n) {
       char ch = block.charAt(i);
-      if (pairs.containsKey(ch)) {
-        stack.push(pairs.get(ch));
+      char next = i + 1 < n ? block.charAt(i + 1) : 0;
+      if (ch == '/' && next == '/') {
+        while (i < n && block.charAt(i) != '\\n') {
+          i++;
+        }
+        continue;
+      }
+      if (ch == '/' && next == '*') {
+        int end = block.indexOf("*/", i + 2);
+        if (end < 0) {
+          return false;
+        }
+        i = end + 2;
+        continue;
+      }
+      if (ch == '"' || ch == '\\'') {
+        String close = ch == '"' && block.startsWith("\\"\\"\\"", i) ? "\\"\\"\\"" : String.valueOf(ch);
+        int at = i + close.length();
+        while (at < n && !block.startsWith(close, at)) {
+          if (ch == '\\'' && block.charAt(at) == '\\n') {
+            break;
+          }
+          at += block.charAt(at) == '\\\\' ? 2 : 1;
+        }
+        if (at >= n) {
+          return false;
+        }
+        if (block.startsWith(close, at)) {
+          i = at + close.length();
+          continue;
+        }
+      }
+      if (ch == '(') {
+        stack.push(')');
+      }
+      else if (ch == '[') {
+        stack.push(']');
+      }
+      else if (ch == '{') {
+        stack.push('}');
       }
       else if (ch == ')' || ch == ']' || ch == '}') {
         if (stack.isEmpty() || stack.pop() != ch) {
           return false;
         }
       }
+      i++;
     }
     return stack.isEmpty();
   }

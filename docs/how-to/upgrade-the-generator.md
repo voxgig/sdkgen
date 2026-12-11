@@ -1447,7 +1447,143 @@ without the move: the next major release refuses it.
 
 ## Upgrade to 4.68.0
 
-4.68.0 times the `ocaml` SDK by the wall clock, and so changes how a program
+4.68.0 reads a model built by apidef 9 as well as one built by apidef 8.
+It also corrects two generated types: the request type of an operation
+that has several endpoints, and the type a `ts` entity's `match()` takes.
+Most projects need do nothing beyond [the safe path](#the-safe-path). A
+`go` or `rust` caller that sets a field the first correction makes optional
+writes it in the new form, and a project that moves to apidef 9 reads the
+next section first.
+
+### Move apidef to 9 with this release, not before
+
+The generator accepts `@voxgig/apidef` from 8.25.0 up to 10.0.0, which it
+excludes. Each release from 4.66.0 to 4.67.0 accepts 8.x alone, so a project
+that installs one of them beside apidef 9 fails at `npm install` with a peer
+conflict. Move the generator first, or both in one change. A release from
+4.63.0 to 4.65.0 declares no upper bound, so it installs beside apidef 9
+and then cannot read the model: generation stops at a server that names a
+scheme, and without one the SDK is generated with no credential.
+
+apidef 9 no longer writes `main.kit.info.security`. It writes
+`main.kit.info.scheme`, each scheme under the name the API declares, and
+`main.kit.info.requirement`, the sets of scheme names a call can send. The
+generator derives `info.security` from the two before it computes a fact,
+in the shape apidef 8 gave it, so each component, each generated document
+and each fact reads what it read before. A component of the project's own
+that reads `main.kit.info.security` during generation needs no change.
+
+Three shapes read differently from apidef 8, and
+[the model reference](../reference/model.md#mainkitinfo-from-apidef) gives
+each in full:
+
+- A requirement whose first set holds two schemes. The scheme the client
+  sends by default is the first of the two by name, where apidef 8 named
+  the one it chose as primary.
+- A primary scheme that no operation accepts. apidef 9 leaves it out, so
+  the default is the first scheme an operation does accept.
+- A guide scheme marked `primary` that displaces a scheme with a token
+  exchange. The exchange stays with its own scheme, and the client no
+  longer buys a token for the guide's primary.
+
+A model without one of these shapes generates the same SDK under either
+apidef. Regenerate and read the diff to tell.
+
+A guide server can name a set of schemes under apidef 9, joined by `+`. A
+client sends one scheme per server, so such a server has no scheme of its
+own: it uses the scheme the client is given, else the API's. Generation
+warns of each one, as `server-scheme-set`.
+
+The compiled model the build writes, `.sdk/model/sdk.json`, holds what
+apidef wrote, so under apidef 9 it carries `info.scheme` and
+`info.requirement` and no `info.security`. A tool of the project's own that
+reads that file calls
+[`infoSecurity`](../reference/api.md#infosecurityinfo--object--undefined)
+on its `main.kit.info` for the derived value.
+
+### Set an optional request field in its new form
+
+An operation that reaches several endpoints has one request type. 4.67.0
+marked a body field as required in it where any one endpoint requires the
+field, so the type refused a call to an endpoint that never sends it.
+GitLab's `approval` is such an entity: one `create` endpoint takes
+`approvals_required` and another takes `status`, and the type required
+both of every call.
+
+A body field is now required only where every endpoint of the operation
+sends it and requires it. A field that only some endpoints send is
+optional. In `c`, `cpp` and `elixir` the type's comment names the endpoints
+that require it. The `validate` feature follows the type, so it no longer
+refuses a call for lacking another endpoint's field. The server still
+refuses a call that lacks what its own endpoint requires.
+
+The change reaches only an operation with more than one endpoint, and only
+a field that some of them leave out. A caller that sets such a field
+changes in two targets:
+
+| Target | 4.67.0 | 4.68.0 |
+| --- | --- | --- |
+| `go` | `Status: "approved"` | `Status: &status`, a pointer, sent only when set |
+| `rust` | `status: "approved".into()` | `status: Some("approved".into())` |
+
+In each other target that types a request, the member becomes optional in
+the type or in its comment, and a call that sets it is written as before.
+`java`, `kotlin` and `scala` write an optional member as they write a
+required one, so their types do not change. The regenerated README sets the
+fields that the endpoint it shows requires.
+
+### Type a `ts` match with `<Name>Match`
+
+Each entity of a `ts` SDK now has a type `<Name>Match`, and the entity's
+`match()` takes and returns it. It holds each field of the record and each
+path parameter of the entity's endpoints, all optional. 4.67.0 typed the
+match as `Partial<Name>`, which refused a path parameter that is not a
+field of the record, such as a parent's id, and one the route types
+otherwise than the record does: GitLab's project record has a number `id`,
+and its routes take a string.
+
+Code that passes an object literal to `match()` compiles as before. Code
+that declares the result as `Partial<Name>` fails to compile only where a
+path parameter shares a field's name with another type. Declare it as
+`<Name>Match`, which the SDK's types module exports beside the data type.
+A name another generated type already holds takes a number, from 2, as
+[the typed-models reference](../reference/typed-models.md) describes.
+
+A class of the project's own that extends the entity base with one type
+argument still compiles: the match type is a second argument that
+defaults to `Partial<D>`.
+
+### Know which generated files change in 4.68.0
+
+For the bundled targets, regenerating an SDK from a model the same apidef
+built changes these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts` | `src/<Name>Types.ts` | Each entity gains its `<Name>Match` type. |
+| `ts` | `src/<Name>EntityBase.ts`, each file in `src/entity/` | `match()` takes and returns the match type. |
+| `ts`, `js` | `README.md` | The row for `match` in the table of an entity's methods. |
+| `php`, `rb`, `perl` | each entity's file | The comment on `match` names the path parameters beside the fields. |
+| `c`, `cpp`, `csharp`, `java`, `kotlin`, `ocaml`, `rust`, `scala`, `swift` | its README examples test | The check of each example's delimiters reads a string, a character literal and a comment as the language reads them. |
+
+An API with an operation whose endpoints send different body fields changes
+these as well:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts`, `js`, `go`, `py`, `rb`, `php`, `lua`, `rust`, `csharp`, `swift`, `c`, `cpp`, `elixir` | its types file | The operation's request type leaves optional each field that only some endpoints send. |
+| Each SDK target, in a project that has the `validate` feature | its generated `Schema` module | The operation's spec does the same. |
+| Each SDK target | `README.md`, `REFERENCE.md`, the root `README.md`, and the entity's generated test | Where another endpoint requires a field that the endpoint a call reaches does not send, the call no longer sends it. |
+| `py-data` | `README.md`, its agent guide, the package's `__init__.py`, `notebooks/quickstart.ipynb` | The same call, where one of them shows it. |
+
+A model that apidef 9 built in place of apidef 8 changes no file beyond
+these, unless it has one of the three shapes that
+[Move apidef to 9 with this release, not before](#move-apidef-to-9-with-this-release-not-before)
+lists.
+
+## Upgrade to 4.69.0
+
+4.69.0 times the `ocaml` SDK by the wall clock, and so changes how a program
 that uses that SDK links. Every other target generates as before. Read
 [Link the `ocaml` SDK with the `unix` library](#link-the-ocaml-sdk-with-the-unix-library)
 before regenerating an `ocaml` SDK. For the rest of a project,
@@ -1455,7 +1591,7 @@ before regenerating an `ocaml` SDK. For the rest of a project,
 
 ### Link the `ocaml` SDK with the `unix` library
 
-Until 4.68.0 the `ocaml` SDK's default clock was `Sys.time`, which counts
+Until 4.69.0 the `ocaml` SDK's default clock was `Sys.time`, which counts
 the processor time of the process. A call blocked on the network spends
 almost none, so a stall never reached the `timeout` feature's limit or a
 file transfer's connect and idle limits, and the durations that `metrics`,
@@ -1482,7 +1618,7 @@ Two more readings follow the clock. The `binary` feature paces its
 `progress` calls by elapsed time, at most one in each 100 milliseconds
 before the final call, where it counted processor time. The `retry`
 feature's delay follows a `Retry-After` header that gives an HTTP date, up
-to `maxDelay`, as in every other target. Before 4.68.0 the `ocaml` target
+to `maxDelay`, as in every other target. Before 4.69.0 the `ocaml` target
 ignored a date and applied its backoff.
 
 Two cases pin the clock, and `ts/test/generatedcompile.test.ts` runs both:
@@ -1490,7 +1626,7 @@ the binary suite's `H47`, a transfer that stalls past the idle limit
 without spending processor time, and the feature suite's
 `timeout.blocked_call_times_out_without_now`.
 
-### Know which generated files change in 4.68.0
+### Know which generated files change in 4.69.0
 
 Regenerating an `ocaml` SDK changes these files, and no other:
 

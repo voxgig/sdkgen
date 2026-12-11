@@ -61,7 +61,8 @@ function emitStruct(typeName: string, items: any[], log?: any): void {
   Content(`struct ${typeName} {
 `)
   usable.forEach((it: any) => {
-    const opt = it.optional ? '  // optional' : ''
+    const opt = !it.optional ? '' : '  // optional' +
+      (null == it.requiredBy ? '' : '; required by ' + it.requiredBy.join(', '))
     Content(`  ${canonToType(it.type, LANG)} ${cppMember(it.name)};${opt}
 `)
   })

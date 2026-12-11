@@ -430,6 +430,80 @@ describe('opRequestShape — multi-point param merging', () => {
     strictEqual(dataArg('ts', ent, 'create', null),
       '{ attachment_id: "example", conversation_id: "example" }')
   })
+
+
+  // GitLab's approval: each create route requires a body field the other omits.
+  function splitCreate(third?: any) {
+    const param = (n: string) => ({ k: 'param', n, t: '`$STRING`', r: true })
+    const point = (parent: string, bf: string[]) => ({
+      bf, m: 'post', o: '/projects/{project_id}/' + parent + '/{' + parent + '_id}/approval',
+      s: [{ lit: 'projects' }, { var: 'project_id' }, { lit: parent }, { var: parent + '_id' }],
+      g: { params: [param('project_id'), param(parent + '_id')] },
+    })
+    const req = { op: { create: { req: true } } }
+    return {
+      Name: 'Approval', name: 'approval',
+      fields: {
+        id: { n: 'id', t: '`$STRING`', r: false },
+        status: { n: 'status', t: '`$STRING`', ...req },
+        approvals_required: { n: 'approvals_required', t: '`$INTEGER`', ...req },
+        comment: { n: 'comment', t: '`$STRING`', r: false },
+        sha: { n: 'sha', t: '`$STRING`', ...req },
+      },
+      op: { create: { points: [
+        point('deployment', ['comment', 'status', 'sha']),
+        point('merge_request', ['approvals_required', 'sha']),
+        ...(null == third ? [] : [third]),
+      ] } },
+    }
+  }
+
+  test('a create requires a body field only where every route sends and requires it', () => {
+    const items = opRequestShape(splitCreate(), 'create').items
+    deepStrictEqual(optionalByName(items), {
+      project_id: false, deployment_id: true, merge_request_id: true,
+      approvals_required: true, comment: true, sha: false, status: true,
+    })
+    const by = Object.fromEntries(items.filter((it: any) => it.requiredBy)
+      .map((it: any) => [it.name, it.requiredBy]))
+    deepStrictEqual(by, {
+      approvals_required: ['POST /projects/{project_id}/merge_request/{merge_request_id}/approval'],
+      status: ['POST /projects/{project_id}/deployment/{deployment_id}/approval'],
+    })
+  })
+
+  test('a create example sends what the route it shows requires', () => {
+    const ent = splitCreate()
+    deepStrictEqual(requiredItems(ent, 'create').map((it: any) => it.name).sort(),
+      ['deployment_id', 'project_id', 'sha', 'status'])
+    strictEqual(dataArg('ts', ent, 'create', null),
+      '{ project_id: "example", deployment_id: "example", sha: "example", status: "example" }')
+  })
+
+  test('a route with no recorded body fields sends every field', () => {
+    const ent = splitCreate({
+      m: 'post', o: '/projects/{project_id}/approval',
+      s: [{ lit: 'projects' }, { var: 'project_id' }],
+      g: { params: [{ k: 'param', n: 'project_id', t: '`$STRING`', r: true }] },
+    })
+    const items = opRequestShape(ent, 'create').items
+    deepStrictEqual(optionalByName(items), {
+      project_id: false, deployment_id: true, merge_request_id: true,
+      approvals_required: true, comment: true, sha: false, status: true, id: true,
+    })
+    // The third route needs only the project, so the example reaches it, and
+    // it requires every field it sends.
+    deepStrictEqual(requiredItems(ent, 'create').map((it: any) => it.name).sort(),
+      ['approvals_required', 'project_id', 'sha', 'status'])
+  })
+
+  test('a lone route requires what it sends and requires, as before', () => {
+    const ent = splitCreate()
+    ent.op.create.points = [ent.op.create.points[0]]
+    deepStrictEqual(optionalByName(opRequestShape(ent, 'create').items), {
+      project_id: false, deployment_id: false, comment: true, sha: false, status: false,
+    })
+  })
 })
 
 

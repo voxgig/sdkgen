@@ -116,7 +116,7 @@ ${0 === entityList.length ? '' : (sameOps ? 'All entities share the same interfa
 | Method | Signature | Description |
 | --- | --- | --- |
 ${opRows}| \`data\` | \`data(data?: Partial<Entity>): Entity\` | Get or set entity data. |
-| \`match\` | \`match(match?: Partial<Entity>): Partial<Entity>\` | Get or set entity match criteria. |
+| \`match\` | \`match(match?: EntityMatch): EntityMatch\` | Get or set entity match criteria. Its type, \`<Name>Match\`, takes any field of the record and any path parameter of the entity's routes. |
 | \`make\` | \`make(): Entity\` | Create a new instance with the same options. |
 | \`client\` | \`client(): ${model.const.Name}SDK\` | Return the parent SDK client. |
 | \`entopts\` | \`entopts(): object\` | Return a copy of the entity options. |

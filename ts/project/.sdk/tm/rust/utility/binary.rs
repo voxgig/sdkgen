@@ -6,7 +6,7 @@ use crate::core::context::Context;
 use crate::core::control::{tick, BinaryCtrl, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo, setp};
-use crate::utility::media::RAW_BODY;
+use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -706,6 +706,15 @@ pub fn body_items(body: &Value, data: &Value, lifted: &[(String, Lifted)]) -> Ve
             .unwrap_or_else(|| jo(vec![("name", Value::str(name.clone()))]));
         let binary = getp(&field, "binary") == Value::Bool(true);
         let item = |value| BodyItem { name: name.clone(), field: field.clone(), value, binary };
+        // ts has a byte type, so an array there always repeats its field. Here
+        // bytes are a list of byte values, which a file field sends as one file.
+        let content = |v: Value| {
+            let bytes = if binary && matches!(v, Value::List(_)) { body_bytes(&v) } else { None };
+            match bytes {
+                Some(bytes) => ItemValue::Source(BinarySource::bytes(bytes, None, None)),
+                None => ItemValue::Data(v),
+            }
+        };
 
         let sources: Vec<&BinarySource> = lifted
             .iter()
@@ -729,19 +738,19 @@ pub fn body_items(body: &Value, data: &Value, lifted: &[(String, Lifted)]) -> Ve
             .or_else(|| plain.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()))
             .unwrap_or(Value::Noval);
 
-        match value {
-            Value::Noval | Value::Null => {}
-            Value::List(l) => {
+        match content(value) {
+            ItemValue::Data(Value::Noval | Value::Null) => {}
+            ItemValue::Data(Value::List(l)) => {
                 let present: Vec<Value> =
                     l.borrow().iter().filter(|v| !v.is_nullish()).cloned().collect();
                 match get_str(&field, "join") {
                     Some(join) if !binary => items.push(item(ItemValue::Data(Value::str(
                         present.iter().map(item_text).collect::<Vec<_>>().join(&join),
                     )))),
-                    _ => items.extend(present.into_iter().map(|v| item(ItemValue::Data(v)))),
+                    _ => items.extend(present.into_iter().map(|v| item(content(v)))),
                 }
             }
-            other => items.push(item(ItemValue::Data(other))),
+            one => items.push(item(one)),
         }
     }
     items
