@@ -10,6 +10,7 @@ require_once __DIR__ . '/core/Helpers.php';
 
 // Load utility registration
 require_once __DIR__ . '/utility/Register.php';
+require_once __DIR__ . '/utility/Option.php';
 require_once __DIR__ . '/utility/Binary.php';
 
 // Load config and features
@@ -56,49 +57,40 @@ class ProjectNameSDK implements \JsonSerializable
         ], null);
 
         $this->options = ($utility->make_options)($this->_rootctx);
+        $rootctx = $this->_rootctx;
 
-        if (Struct::getpath($this->options, "feature.test.active") === true) {
+        if (true === ProjectNameOption::featureOption($rootctx, "test", "active")) {
             $this->mode = "test";
         }
 
         $this->_rootctx->options = $this->options;
-
-        // Feature INSTANCES supplied at construction (the station adopt
-        // path) are read from the RAW construction options - extend is
-        // consumed exactly once, here; make_options strips it from the
-        // processed map so options_map() stays clean data.
-        $extend_val = is_array($options["extend"] ?? null) ? $options["extend"] : [];
 
         // Add features in the resolved order (make_options puts an explicit
         // list order first, else defaults to test-first). Ordering matters: the
         // `test` feature installs the base mock transport and the features
         // whose model declares `transport: 'wrap'` wrap whatever is
         // current, so `test` must be added before them to sit at the base.
-        $feature_opts = ProjectNameHelpers::to_map(Struct::getprop($this->options, "feature"));
+        $extend = ProjectNameOption::option($rootctx, ProjectNameOption::entry("extend"));
+        $extend_val = is_array($extend) ? $extend : [];
+
+        $featureorder = ProjectNameOption::option($rootctx, ProjectNameOption::derived("featureorder"));
         $placed = [];
-        if ($feature_opts) {
-            $featureorder = Struct::getpath($this->options, "__derived__.featureorder");
-            if (is_array($featureorder)) {
-                foreach ($featureorder as $fname) {
-                    $fopts = ProjectNameHelpers::to_map($feature_opts[$fname] ?? null);
-                    if ($fopts && isset($fopts["active"]) && $fopts["active"] === true) {
-                        // An active name with no generated feature class is
-                        // legal when an extend-supplied instance carries that
-                        // name (station's adopt path): the instance takes the
-                        // slot the order gives its name.
-                        if (!ProjectNameFeatures::has_feature($fname)) {
-                            foreach ($extend_val as $ef) {
-                                if (is_object($ef) && method_exists($ef, 'get_name')
-                                    && $fname === $ef->get_name()) {
-                                    $placed[] = $ef;
-                                    ($utility->feature_add)($this->_rootctx, $ef);
-                                    continue 2;
-                                }
-                            }
+        foreach (is_array($featureorder) ? $featureorder : [] as $fname) {
+            if (true === ProjectNameOption::featureOption($rootctx, (string)$fname, "active")) {
+                // An active name with no generated feature class is legal when
+                // an extend-supplied instance carries that name (station's
+                // adopt path): the instance takes the slot the order gives it.
+                if (!ProjectNameFeatures::has_feature($fname)) {
+                    foreach ($extend_val as $ef) {
+                        if (is_object($ef) && method_exists($ef, 'get_name')
+                            && $fname === $ef->get_name()) {
+                            $placed[] = $ef;
+                            ($utility->feature_add)($this->_rootctx, $ef);
+                            continue 2;
                         }
-                        ($utility->feature_add)($this->_rootctx, ProjectNameFeatures::make_feature($fname));
                     }
                 }
+                ($utility->feature_add)($this->_rootctx, ProjectNameFeatures::make_feature($fname));
             }
         }
 
@@ -107,8 +99,7 @@ class ProjectNameSDK implements \JsonSerializable
             if (!is_object($f) || !method_exists($f, 'get_name') || in_array($f, $placed, true)) {
                 continue;
             }
-            $fopts = ProjectNameHelpers::to_map($feature_opts[$f->get_name()] ?? null);
-            $fa = $fopts ? ($fopts["active"] ?? null) : null;
+            $fa = ProjectNameOption::featureOption($rootctx, $f->get_name(), "active");
             $own = method_exists($f, 'get_active') ? $f->get_active() : ($f->active ?? null);
             if (true === $fa || (null === $fa && true === $own)) {
                 ($utility->feature_add)($this->_rootctx, $f);
@@ -182,15 +173,16 @@ class ProjectNameSDK implements \JsonSerializable
             "ctrl" => $ctrl,
         ], $this->_rootctx);
 
-        $opts = $this->options;
         $path = Struct::getprop($fetchargs, "path") ?? "";
         $path = is_string($path) ? $path : "";
         $method_val = Struct::getprop($fetchargs, "method") ?? "GET";
         $method_val = strtoupper(is_string($method_val) && '' !== $method_val ? $method_val : "GET");
-        $allow_method = Struct::getpath($opts, "allow.method");
-        if (!ProjectNamePrepareMethod::allowed($allow_method, $method_val)) {
+        if (!ProjectNameOption::allows(
+            ProjectNameOption::option($ctx, ProjectNameOption::derived("allowmethod")), $method_val)) {
+            $allow_method = ProjectNameOption::option($ctx, ProjectNameOption::entry("allow.method"));
             return ($utility->make_error)($ctx, $ctx->make_error("spec_method_allow",
-                "Method \"" . $method_val . "\" not allowed by SDK option allow.method value: \"" .
+                "Method \"" . $method_val . "\" not allowed by SDK option " .
+                ProjectNameOption::path("allow.method") . " value: \"" .
                 (is_string($allow_method) ? $allow_method : "") . "\""));
         }
         $params = ProjectNameParam::directParams($ctx, $path,
@@ -198,11 +190,11 @@ class ProjectNameSDK implements \JsonSerializable
         $query = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "query")) ?? [];
         $headers = ($utility->prepare_headers)($ctx);
 
-        $base = Struct::getprop($opts, "base") ?? "";
+        $base = ProjectNameOption::option($ctx, ProjectNameOption::entry("base")) ?? "";
         $base = is_string($base) ? $base : "";
-        $prefix = Struct::getprop($opts, "prefix") ?? "";
+        $prefix = ProjectNameOption::option($ctx, ProjectNameOption::entry("path.prefix")) ?? "";
         $prefix = is_string($prefix) ? $prefix : "";
-        $suffix = Struct::getprop($opts, "suffix") ?? "";
+        $suffix = ProjectNameOption::option($ctx, ProjectNameOption::entry("path.suffix")) ?? "";
         $suffix = is_string($suffix) ? $suffix : "";
 
         $ctx->spec = new ProjectNameSpec([
@@ -262,17 +254,19 @@ class ProjectNameSDK implements \JsonSerializable
     // Is this raw-access op permitted by the SDK's allow.op option?
     private function op_allowed(string $op): bool
     {
-        return ProjectNamePrepareMethod::allowed(Struct::getpath($this->options, "allow.op"), $op);
+        return ProjectNameOption::allows(
+            ProjectNameOption::option($this->_rootctx, ProjectNameOption::derived("allowop")), $op);
     }
 
     private function op_denied(string $op): array
     {
-        $allow_op = Struct::getpath($this->options, "allow.op");
+        $allow_op = ProjectNameOption::option($this->_rootctx, ProjectNameOption::entry("allow.op"));
         return [
             "ok" => false,
             "err" => new ProjectNameError($op . "_allow",
                 "ProjectNameSDK: " . $op . ": operation not allowed by" .
-                " SDK option allow.op value: \"" . (string)$allow_op . "\""),
+                " SDK option " . ProjectNameOption::path("allow.op") . " value: \"" .
+                (is_string($allow_op) ? $allow_op : "") . "\""),
         ];
     }
 
@@ -438,13 +432,28 @@ class ProjectNameSDK implements \JsonSerializable
         $testopts = is_array($testopts) ? $testopts : [];
         $testopts["active"] = true;
 
-        if (!isset($sdkopts["feature"])) {
-            $sdkopts["feature"] = [];
+        self::place($sdkopts, ProjectNameOption::path("feature") . ".test", []);
+        foreach ($testopts as $key => $val) {
+            self::place($sdkopts, ProjectNameOption::featurePath("test", (string)$key), $val);
         }
-        $sdkopts["feature"]["test"] = $testopts;
 
         $sdk = new ProjectNameSDK($sdkopts);
         $sdk->mode = "test";
         return $sdk;
+    }
+
+    // Sets a value at a path, making the maps on the way.
+    private static function place(array &$node, string $path, mixed $value): void
+    {
+        $keys = explode(".", $path);
+        $last = array_pop($keys);
+        $at = &$node;
+        foreach ($keys as $key) {
+            if (!is_array($at[$key] ?? null)) {
+                $at[$key] = [];
+            }
+            $at = &$at[$key];
+        }
+        $at[$last] = $value;
     }
 }

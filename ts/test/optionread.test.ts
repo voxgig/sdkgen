@@ -49,6 +49,17 @@ const PY_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bOPTSPEC(\.get\(|\[)/],
 ]
 
+const PHP_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /(\$|->)_?(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /->options_map\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*\$(ctx->)?options\b/i],
+  ['a config default by its id',
+    /\bconfig(\(\))?\s*\[\s*['"]options['"]\s*\]|\bget(prop|path)\(\s*\$(ctx->)?config\s*,\s*['"]options\b/i],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /::optspec\(\)\s*\[/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -115,6 +126,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]core[\\/]SdkClient\.java$/,
     roots: ['core', 'utility', 'feature'],
     client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+  },
+  // php's runtime sits in its class folders; the vendored libraries are not read.
+  php: {
+    forms: PHP_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.php$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.php$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\$this->options\s*\[|\bget(prop|path)\(\s*\$this->options\b/i,
+    skip: /^tm[\\/]php[\\/](utility[\\/]struct|feature[\\/]secrets[\\/](plugin|sekreto))[\\/]/,
   },
   // go's sources sit at the top of its tree, beside its tests.
   go: {
@@ -301,6 +321,29 @@ describe('options are read through the table', () => {
     assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
     assert.ok(!PY_FORMS.some(([, form]) =>
       form.test('                vs.getpath(OPTSPEC, OPTION["limit.buffer"]["path"])):')))
+  })
+
+
+  test('php: each form finds the read it names', () => {
+    const old = [
+      "$testmode = true === Struct::getpath($options, ['__derived__', 'testmode']);",
+      "$max = ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null, self::MAX_BUFFER);",
+      '$options = $ctx->client->options_map();',
+      "$base = Struct::getprop($options, 'base');",
+      "$configopts = $ctx->config['options'] ?? [];",
+      "$co = \\Voxgig\\Struct\\Struct::getprop($config, 'options');",
+      '$apikey = Struct::getprop($options, self::OPTION_APIKEY, self::NOT_FOUND);',
+      "$dflt = ProjectNameSchema::optspec()['maxBuffer'] ?? null;",
+      '$opts = $this->_rootctx->options;',
+    ]
+    for (const line of old) {
+      assert.ok(PHP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(READERS.php.client?.test('return ProjectNamePrepareMethod::allowed(Struct::getpath($this->options, "allow.op"), $op);'))
+    assert.ok(!PHP_FORMS.some(([, form]) => form.test('        $this->_rootctx->options = $this->options;')))
+    assert.ok(!PHP_FORMS.some(([, form]) => form.test("        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 1000;")))
+    assert.ok(!PHP_FORMS.some(([, form]) =>
+      form.test("            ProjectNameOption::walk(ProjectNameSchema::optspec(), ProjectNameOption::path('limit.buffer')),")))
   })
 
 
