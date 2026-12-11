@@ -12,17 +12,23 @@ type DiagramArea = {
     title: string;
     count: number;
 };
+type DiagramCell = {
+    kind: 'entity' | 'area' | 'rest';
+    name: string;
+};
 type EntityDiagram = {
-    form: 'none' | 'all' | 'parents' | 'areas';
+    form: 'none' | 'all' | 'parents' | 'flat';
     boxes: DiagramBox[];
     links: DiagramLink[];
-    rows: string[][];
     areas: DiagramArea[];
-    arearows: string[][];
-    also: string[];
+    rest: number;
+    rows: DiagramCell[][];
+    kinds: string[];
+    href: string;
     drawn: number;
     total: number;
 };
-declare function entityDiagram(entity: any, draw?: boolean): EntityDiagram;
-export type { EntityDiagram, DiagramBox, DiagramLink, DiagramArea, };
-export { entityDiagram, };
+declare function diagramAnchor(name: string): string;
+declare function entityDiagram(entity: any, draw?: boolean, href?: string): EntityDiagram;
+export type { EntityDiagram, DiagramBox, DiagramLink, DiagramArea, DiagramCell, };
+export { entityDiagram, diagramAnchor, };

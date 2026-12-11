@@ -107,7 +107,7 @@ function applyFacts(model) {
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
-    kit.fact.diagram = (0, diagram_1.entityDiagram)(kit.entity, false !== kit.diagram?.active);
+    kit.fact.diagram = (0, diagram_1.entityDiagram)(kit.entity, false !== kit.diagram?.active, (0, packageMeta_1.diagramHref)(model));
     kit.fact.package = projectPackages(model);
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
     kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));

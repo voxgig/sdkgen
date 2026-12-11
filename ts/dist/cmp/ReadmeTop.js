@@ -19,6 +19,7 @@ const facts_1 = require("../helpers/facts");
 const optionkey_1 = require("../helpers/optionkey");
 const surface_1 = require("../helpers/surface");
 const copymerge_1 = require("../helpers/copymerge");
+const diagram_1 = require("../helpers/diagram");
 const packageMeta_1 = require("../helpers/packageMeta");
 const SDKGEN_REPO = 'https://github.com/voxgig/sdkgen';
 const VOXGIG_SDK = 'https://voxgig.com/sdk/';
@@ -147,8 +148,16 @@ ${tagline}
 `);
     }
 });
+// What an arrow's label means, as the sentence above the diagram says it.
+const DIAGRAM_KINDS = {
+    param: 'the entity\'s path takes the other\'s id',
+    segment: 'the entity\'s path sits under the other\'s',
+    query: 'a query parameter takes the other entity\'s id',
+    body: 'a request body carries the other entity\'s id',
+    field: 'a field holds the other entity\'s id',
+};
 const ReadmeTopEntityDiagram = (0, component_1.cmp)(function ReadmeTopEntityDiagram(props) {
-    const { model, activeEntities } = props.s;
+    const { model, activeEntities, productName } = props.s;
     const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
     if ('none' === diagram.form) {
         return;
@@ -157,33 +166,41 @@ const ReadmeTopEntityDiagram = (0, component_1.cmp)(function ReadmeTopEntityDiag
     const title = (name) => names.get(name) ?? name;
     const id = (prefix, name) => prefix + name.replace(/\W/g, '_');
     const label = (kind) => kind.replace(/\W/g, '') || 'link';
+    const node = (cell) => 'entity' === cell.kind ? id('e_', cell.name) :
+        'area' === cell.kind ? id('a_', cell.name) : 'm_rest';
+    const product = String(productName ?? '').trim() || model.Name + ' API';
+    const api = /API$/.test(product) ? product : product + ' API';
+    const legend = diagram.kinds.filter((kind) => null != DIAGRAM_KINDS[kind])
+        .map((kind) => `\`${label(kind)}\`, ${DIAGRAM_KINDS[kind]}`);
+    const intro = [
+        `The semantic entities of the ${api}${0 < diagram.links.length ? ', and the links between them' : ''}.`,
+        ...(0 < legend.length ? [`An arrow's label says where its link appears: ${legend.join('; ')}.`] : []),
+        ...(0 < diagram.areas.length ? ['Where entities share a path segment, one box counts them.'] : []),
+        ...('' !== diagram.href ? ['Select an entity to go to its row in [Entities](#entities).'] : []),
+    ];
+    (0, jostraca_1.Content)(`${intro.join(' ')}
+
+`);
     // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
     const lines = ['flowchart LR'];
     diagram.boxes.forEach((box) => lines.push(`  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`));
-    diagram.links.forEach((link) => lines.push(`  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`));
-    diagram.rows.forEach((row) => lines.push('  ' + row.map((name) => id('e_', name)).join(' ~~~ ')));
     diagram.areas.forEach((area) => lines.push(`  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`));
-    diagram.arearows.forEach((row) => lines.push('  ' + row.map((name) => id('a_', name)).join(' ~~~ ')));
+    if (0 < diagram.rest) {
+        lines.push(`  m_rest("${diagram.rest} more ${1 === diagram.rest ? 'entity' : 'entities'}")`);
+    }
+    diagram.links.forEach((link) => lines.push(`  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`));
+    diagram.rows.forEach((row) => lines.push('  ' + row.map(node).join(' ~~~ ')));
+    // A relative link would load GitHub's diagram frame in place of the page.
+    if ('' !== diagram.href) {
+        diagram.boxes.forEach((box) => lines.push(`  click ${id('e_', box.name)} href "${diagram.href}#${(0, diagram_1.diagramAnchor)(box.name)}"`));
+        const counted = [...diagram.areas.map((area) => id('a_', area.name)), ...(0 < diagram.rest ? ['m_rest'] : [])];
+        counted.forEach((name) => lines.push(`  click ${name} href "${diagram.href}#entities"`));
+    }
     (0, jostraca_1.Content)(`\`\`\`mermaid
 ${lines.join('\n')}
 \`\`\`
 
 `);
-    if (0 < diagram.also.length) {
-        (0, jostraca_1.Content)(`Also: ${diagram.also.map(title).join(', ')}.
-
-`);
-    }
-    else if (0 === diagram.drawn) {
-        (0, jostraca_1.Content)(`${diagram.total} entities, grouped where they share a path segment. All are listed under [Entities](#entities).
-
-`);
-    }
-    else if (diagram.drawn < diagram.total) {
-        (0, jostraca_1.Content)(`${diagram.drawn} of ${diagram.total} entities drawn. All are listed under [Entities](#entities).
-
-`);
-    }
 });
 const ReadmeTopSurfaceLine = (0, component_1.cmp)(function ReadmeTopSurfaceLine(props) {
     const { hasCli, hasMcp, sdkTargets, consumerTargets, external, langList, definition } = props.s;
@@ -485,6 +502,10 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 });
 const ReadmeTopEntities = (0, component_1.cmp)(function ReadmeTopEntities(props) {
     const { model, activeEntities } = props.s;
+    // Each box of the entity diagram leads to its entity's row.
+    const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
+    const anchor = (name) => 'none' !== diagram.form && '' !== diagram.href ?
+        `<a id="${(0, diagram_1.diagramAnchor)(name)}"></a>` : '';
     if (activeEntities.length > 0) {
         (0, jostraca_1.Content)(`## Entities
 
@@ -498,7 +519,7 @@ The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.le
             const entdesc = (0, facts_1.fact)(ent, 'desc').cell ||
                 `The ${ent.Name} entity${opNames.length ? ' (' + opNames.join(', ') + ')' : ''}.`;
             const path = (0, opShape_1.entityPath)(ent);
-            (0, jostraca_1.Content)(`| **${ent.Name}** | ${entdesc} | \`${path}\` |
+            (0, jostraca_1.Content)(`| ${anchor(ent.name)}**${ent.Name}** | ${entdesc} | \`${path}\` |
 `);
         });
         const opBold = (0, opShape_1.introOps)(model).map((o) => '**' + o + '**').join(', ');

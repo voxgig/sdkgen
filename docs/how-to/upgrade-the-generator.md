@@ -1736,6 +1736,27 @@ diagram out, set `main: kit: diagram: active: false` in
 `.sdk/model/project.aontu`, as
 [the model reference](../reference/model.md#mainkitdiagram) describes.
 
+## Upgrade to 4.71.0
+
+### Expect an entity diagram in every root README
+
+The root README's entity diagram now draws every active entity of a model
+that has two or more, as
+[the model reference](../reference/model.md#mainkitdiagram) describes. An
+API with no link between its entities gets a diagram too, of boxes without
+arrows, where 4.70.0 drew none. The entities that 4.70.0 named in an
+`Also:` line under the diagram are boxes in it, and the entities a large
+diagram leaves out are counted in one box, as `15 more entities`, where
+4.70.0 wrote a line under the diagram. A sentence before the diagram says
+what it shows and what each arrow's label means.
+
+On GitHub, each box leads to its entity's row in the README's Entities
+table, and each row of that table starts with an anchor,
+`<a id="entity-<name>"></a>`. A check of the project's own that reads the
+root README's opening lines, or the rows of its Entities table, needs the
+new text. To leave the diagram and the anchors out, set
+`main: kit: diagram: active: false` in `.sdk/model/project.aontu`.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

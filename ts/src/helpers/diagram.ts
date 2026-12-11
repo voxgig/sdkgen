@@ -20,14 +20,21 @@ type DiagramArea = {
   count: number
 }
 
+// A box set in a row: an entity's own, an area's, or the one counting the rest.
+type DiagramCell = {
+  kind: 'entity' | 'area' | 'rest'
+  name: string
+}
+
 type EntityDiagram = {
-  form: 'none' | 'all' | 'parents' | 'areas'
+  form: 'none' | 'all' | 'parents' | 'flat'
   boxes: DiagramBox[]
   links: DiagramLink[]
-  rows: string[][]
   areas: DiagramArea[]
-  arearows: string[][]
-  also: string[]
+  rest: number
+  rows: DiagramCell[][]
+  kinds: string[]
+  href: string
   drawn: number
   total: number
 }
@@ -51,9 +58,10 @@ const LIMIT = {
   boxes: 14,
   fan: 6,
   depth: 4,
-  also: 12,
+  lone: 12,
   areas: 8,
   row: 4,
+  flat: 3,
 }
 
 
@@ -150,15 +158,45 @@ function forestOf(names: string[], chains: Map<string, Link[][]>, links: Diagram
 }
 
 
-function rowsOf(names: string[]): string[][] {
-  const rows: string[][] = []
-  for (let i = 0; i < names.length; i += LIMIT.row) {
-    const row = names.slice(i, i + LIMIT.row)
+// A row of one box needs no chain to hold it in place.
+function rowsOf(cells: DiagramCell[], width: number): DiagramCell[][] {
+  const rows: DiagramCell[][] = []
+  for (let i = 0; i < cells.length; i += width) {
+    const row = cells.slice(i, i + width)
     if (1 < row.length) {
       rows.push(row)
     }
   }
   return rows
+}
+
+
+// The most boxes on one path along the arrows. An arrow that closes a loop adds none.
+function columnsOf(names: string[], links: DiagramLink[]): number {
+  const out = new Map<string, string[]>()
+  links.forEach((link) => out.set(link.from, [...(out.get(link.from) ?? []), link.to]))
+  const depth = new Map<string, number>()
+  const open = new Set<string>()
+  const walk = (name: string): number => {
+    if (depth.has(name) || open.has(name)) {
+      return depth.get(name) ?? 0
+    }
+    open.add(name)
+    const below = Math.max(0, ...(out.get(name) ?? []).map(walk))
+    open.delete(name)
+    depth.set(name, 1 + below)
+    return 1 + below
+  }
+  return Math.max(0, ...names.map(walk))
+}
+
+
+// A small drawing's rows are no wider than its arrows, which keeps it narrow
+// enough to leave GitHub's zoom buttons, over the bottom-right corner, clear of
+// its boxes. A reduced drawing fills the width anyway.
+function rowWidth(form: EntityDiagram['form'], columns: number): number {
+  return 'flat' === form ? LIMIT.flat : 'parents' === form ? LIMIT.row :
+    Math.min(LIMIT.row, Math.max(2, columns))
 }
 
 
@@ -191,7 +229,7 @@ function drawAll(names: string[], links: DiagramLink[]): { boxes: DiagramBox[], 
 
 
 function drawParents(names: string[], chains: Map<string, Link[][]>, links: DiagramLink[]):
-  { boxes: DiagramBox[], links: DiagramLink[], rows: string[][] } {
+  { boxes: DiagramBox[], links: DiagramLink[], singles: string[] } {
   const forest = forestOf(names, chains, links)
   const { parent, kids, size } = forest
   const bySize = (a: string, b: string) => size(b) - size(a) || byName(a, b)
@@ -249,7 +287,7 @@ function drawParents(names: string[], chains: Map<string, Link[][]>, links: Diag
       const from = parent.get(name) as string
       return { from, to: name, kind: kind.get(from + '>' + name) as string }
     }),
-    rows: rowsOf(singles),
+    singles,
   }
 }
 
@@ -269,19 +307,44 @@ function areaTitle(name: string): string {
 }
 
 
+// The areas that hold more than one of these entities, the largest first, and
+// none where only one qualifies: one area box alone says little.
+function areasOf(map: Record<string, any>, names: string[]): DiagramArea[] {
+  const count = new Map<string, number>()
+  for (const name of names) {
+    const area = areaName(map[name])
+    if (null != area) {
+      count.set(area, (count.get(area) ?? 0) + 1)
+    }
+  }
+  const areas = [...count].filter(([, n]) => 2 <= n)
+    .sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).slice(0, LIMIT.areas)
+    .map(([name, n]) => ({ name, title: areaTitle(name), count: n }))
+  return 2 <= areas.length ? areas : []
+}
+
+
+// The anchor of an entity's row in the README's Entities table, where its box leads.
+function diagramAnchor(name: string): string {
+  return 'entity-' + name
+}
+
+
 // What the entity diagram of a root README draws, from the links and areas of
-// the active entities. A project that switches the diagram off draws nothing.
-function entityDiagram(entity: any, draw = true): EntityDiagram {
+// the active entities: every one has a box of its own or is counted in one. A
+// project that switches the diagram off draws nothing, nor does a model of one
+// entity. `href` is the page the boxes lead to, where the host follows a link.
+function entityDiagram(entity: any, draw = true, href = ''): EntityDiagram {
   const map: Record<string, any> = null != entity && 'object' === typeof entity ? entity : {}
   const names = Object.keys(map)
     .filter((name) => null != map[name] && 'object' === typeof map[name] && false !== map[name].active)
     .sort(byName)
 
   const diagram: EntityDiagram = {
-    form: 'none', boxes: [], links: [], rows: [], areas: [], arearows: [], also: [], drawn: 0,
+    form: 'none', boxes: [], links: [], areas: [], rest: 0, rows: [], kinds: [], href: '', drawn: 0,
     total: names.length,
   }
-  if (!draw) {
+  if (!draw || names.length < 2) {
     return diagram
   }
 
@@ -291,42 +354,49 @@ function entityDiagram(entity: any, draw = true): EntityDiagram {
   const linked = new Set(links.flatMap((link) => [link.from, link.to]))
   const unlinked = names.filter((name) => !linked.has(name))
 
-  if (0 < linked.size && linked.size <= LIMIT.all) {
+  let singles: string[] = []
+  if (0 === linked.size) {
+    diagram.form = 'flat'
+  }
+  else if (linked.size <= LIMIT.all) {
     Object.assign(diagram, drawAll(names, links), { form: 'all' })
   }
-  else if (0 < linked.size) {
-    Object.assign(diagram, drawParents(names, chains, links), { form: 'parents' })
+  else {
+    const drawn = drawParents(names, chains, links)
+    diagram.boxes = drawn.boxes
+    diagram.links = drawn.links
+    singles = drawn.singles
+    diagram.form = 'parents'
   }
+  const columns = columnsOf(diagram.boxes.map((box) => box.name), diagram.links)
+
+  // A reduced drawing keeps its budget: what it leaves out is counted, not boxed.
+  let lone: string[] = []
+  if ('parents' !== diagram.form && unlinked.length <= LIMIT.lone) {
+    lone = unlinked
+  }
+  else {
+    diagram.areas = areasOf(map, unlinked)
+    if (0 === diagram.boxes.length && 0 === diagram.areas.length) {
+      lone = unlinked.slice(0, LIMIT.lone - 1)
+    }
+  }
+  diagram.boxes = [...diagram.boxes, ...lone.map((name) => ({ name, more: 0 }))]
   diagram.drawn = diagram.boxes.length
+  diagram.rest = diagram.total -
+    diagram.boxes.reduce((sum, box) => sum + 1 + box.more, 0) -
+    diagram.areas.reduce((sum, area) => sum + area.count, 0)
 
-  if ('all' === diagram.form && unlinked.length <= LIMIT.also) {
-    diagram.also = unlinked
-    return diagram
-  }
-
-  const count = new Map<string, number>()
-  for (const name of unlinked) {
-    const area = areaName(map[name])
-    if (null != area) {
-      count.set(area, (count.get(area) ?? 0) + 1)
-    }
-  }
-  const areas = [...count].filter(([, n]) => 2 <= n)
-    .sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).slice(0, LIMIT.areas)
-    .map(([name, n]) => ({ name, title: areaTitle(name), count: n }))
-
-  // One area box alone says little.
-  if (2 <= areas.length) {
-    diagram.areas = areas
-    diagram.arearows = rowsOf(areas.map((area) => area.name))
-    if ('none' === diagram.form && LIMIT.also < unlinked.length) {
-      diagram.form = 'areas'
-    }
-  }
-  if ('none' === diagram.form) {
-    diagram.areas = []
-    diagram.arearows = []
-  }
+  const width = rowWidth(diagram.form, columns)
+  const cell = (kind: DiagramCell['kind']) => (name: string): DiagramCell => ({ kind, name })
+  diagram.rows = [
+    ...rowsOf(singles.map(cell('entity')), width),
+    ...rowsOf(lone.map(cell('entity')), width),
+    ...rowsOf([...diagram.areas.map((area) => cell('area')(area.name)),
+      ...(0 < diagram.rest ? [cell('rest')('rest')] : [])], width),
+  ]
+  diagram.kinds = [...new Set(diagram.links.map((link) => link.kind))]
+  diagram.href = href
   return diagram
 }
 
@@ -336,8 +406,10 @@ export type {
   DiagramBox,
   DiagramLink,
   DiagramArea,
+  DiagramCell,
 }
 
 export {
   entityDiagram,
+  diagramAnchor,
 }

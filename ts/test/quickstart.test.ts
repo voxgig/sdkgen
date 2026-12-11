@@ -230,7 +230,7 @@ describe('a quick start takes its nested entity from the links by path parameter
   })
 
   // The root README's entity diagram is the one place that draws links of every kind.
-  const DIAGRAM = /```mermaid\n[\s\S]*?\n```\n\n(?:(?:Also: |\d+ of \d+ entities drawn|\d+ entities, grouped)[^\n]*\n\n)?/
+  const DIAGRAM = /The semantic entities [^\n]*\n\n```mermaid\n[\s\S]*?\n```\n\n/
   const undrawn = (file: string, text: string) => 'README.md' === file ? text.replace(DIAGRAM, '') : text
   const moved = (a: Run, b: Run) => Object.keys(a.files)
     .filter((file) => undrawn(file, a.files[file]) !== undrawn(file, b.files[file]))

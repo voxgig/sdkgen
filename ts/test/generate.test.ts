@@ -1456,10 +1456,12 @@ describe('generate', () => {
       ['doc-link-dangling README.md notes.md', 'doc-link-dangling SKILL.md notes.md'])
     const readme = out['README.md']
     deepStrictEqual(wellFormed(readme), [])
-    const row = readme.split('\n').find((line: string) => line.startsWith('| **Planet** |')) || ''
-    strictEqual(row, '| **Planet** | Planets \\| moons.<br><br>&#96;&#96;&#96;python<br>raise SystemExit(3)<br>' +
+    // Each row starts with the anchor the entity diagram's box leads to.
+    const row = readme.split('\n').find((line: string) => line.startsWith('| <a id="entity-planet"></a>**Planet** |')) || ''
+    strictEqual(row, '| <a id="entity-planet"></a>**Planet** | Planets \\| moons.<br><br>&#96;&#96;&#96;python<br>raise SystemExit(3)<br>' +
       '&#96;&#96;&#96;<br>See guide and $&#36;name$&#36;. | `/planet` |')
-    ok(readme.includes('| **Record** | Own [notes](notes.md) \\| here |'), 'the project\'s own link was unwrapped')
+    ok(readme.includes('| <a id="entity-record"></a>**Record** | Own [notes](notes.md) \\| here |'),
+      'the project\'s own link was unwrapped')
     ok(readme.includes('Summary with a page and [the site](https://example.com/a_(b))'), 'the spec summary')
     ok(readme.includes('at [example.com/a_(b) c](https://example.com/a_%28b%29%20c/).'), 'the website link')
     ok(!/^```python$/m.test(readme), 'a fence from the spec opened in the root README')

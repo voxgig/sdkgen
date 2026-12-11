@@ -407,50 +407,60 @@ producing.
 
 ## `main.kit.diagram`
 
-The root README draws the entities that link to one another, as a Mermaid
-flowchart between the introduction and the line that lists the SDKs.
-A project switches it off in `.sdk/model/project.aontu`.
+The root README draws the API's entities, and the links between them, as a
+Mermaid flowchart between the introduction and the line that lists the SDKs.
+A sentence before it says what it shows. A project switches it off in
+`.sdk/model/project.aontu`.
 
 | Path | Type | Default | Description |
 | --- | --- | --- | --- |
-| `diagram.active` | boolean | `true` | Whether the root README carries the entity diagram and the line under it. |
+| `diagram.active` | boolean | `true` | Whether the root README carries the entity diagram, the sentence before it and the anchors of its Entities table. |
 
 The diagram reads each active entity's `relations.ancestors`, which
 `@voxgig/apidef` writes, and its `relations.area` where the model has one.
 A link to an inactive entity, to an entity the model does not hold, or from
-an entity to itself is not drawn. Where no active entity links to another,
-the README has no diagram.
+an entity to itself is not drawn. A model with fewer than two active
+entities has no diagram.
 
 Each arrow runs from a parent to its child and is labelled with the link's
 `kind`: `param`, `segment`, `query`, `body` or `field`. An ancestor entry
 that is a bare reference, as a model from apidef 9 or earlier holds, is a
 `param` link. One arrow joins a parent and a child whatever the number of
 links between them, labelled with the first of those kinds that any of
-them has.
+them has. The sentence before the diagram says what each label it draws
+means.
 
-What is drawn depends on how many entities have a link:
+Every active entity has a box of its own or is counted in one. What is
+drawn depends on how many entities have a link:
 
 - **Up to 16 linked entities.** Every linked entity is a box and every
-  link an arrow. Up to 12 entities with no link are named in one line
-  under the diagram, as `Also: Model, Openapi.`
+  link an arrow.
 - **More than 16.** One parent is chosen for each entity, and at most 14
   boxes are drawn: the parents with the most entities beneath them, each
   with its path to the root, no more than four levels deep and no more
   than six children under one box. A box says how many entities beneath it
   are not drawn, as `+12 more`.
-- **More unlinked entities than a line names.** Unlinked entities that
-  share an area are drawn as one box for the area, with their count. An
-  area is drawn when it holds two or more of them, up to eight areas, and
-  only when at least two areas qualify. A model with no link at all draws
-  its areas the same way when it has more than 12 entities.
+- **Entities with no link.** Up to 12 are boxes of their own, set in rows
+  as wide as the longest chain of arrows, from two to four boxes, or three
+  where no entity has a link. Past 12, and beside a drawing of more than 16
+  linked entities, those that share an area are drawn as one box for the
+  area, with their count. An area is drawn when it holds two or more of
+  them, up to eight areas, and only when at least two areas qualify. A
+  model with no link and no such area draws 11 of them.
+- **The rest.** An entity neither drawn nor counted beneath a box or in an
+  area is counted in one box, as `15 more entities`.
 
-Where an entity is neither drawn nor named, the line under the diagram
-gives the number drawn and the total, and links to the README's Entities
-table, which lists every one.
+On GitHub, each box leads to its entity's row in the README's Entities
+table, whose rows each start with an anchor, `<a id="entity-<name>"></a>`.
+An area box and the box of the rest lead to the table itself. Each link
+is absolute, to the repository's front page, since GitHub draws the diagram
+in a frame of its own and follows only an absolute link out of it. A
+repository on another host has a diagram without links, and a table
+without anchors.
 
 The fact `main.kit.fact.diagram` holds what is drawn: `form` (`none`,
-`all`, `parents` or `areas`), `boxes`, `links`, `rows`, `areas`,
-`arearows`, `also`, `drawn` and `total`. `entityDiagram`
+`all`, `parents` or `flat`), `boxes`, `links`, `areas`, `rest`, `rows`,
+`kinds`, `href`, `drawn` and `total`. `entityDiagram`
 (`ts/src/helpers/diagram.ts`) computes it and `ReadmeTop` writes it.
 `ts/test/diagram.test.ts` pins each rule here, and
 `ts/test/readmediagram.test.ts` the README's text.

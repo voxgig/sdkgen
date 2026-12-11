@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.entityDiagram = entityDiagram;
+exports.diagramAnchor = diagramAnchor;
 const ancestors_1 = require("./ancestors");
 const buildIdNames_1 = require("./buildIdNames");
 const AREA_REF = '$.main.kit.area.';
@@ -11,9 +12,10 @@ const LIMIT = {
     boxes: 14,
     fan: 6,
     depth: 4,
-    also: 12,
+    lone: 12,
     areas: 8,
     row: 4,
+    flat: 3,
 };
 function rank(kind) {
     const at = KIND_ORDER.indexOf(kind);
@@ -95,15 +97,41 @@ function forestOf(names, chains, links) {
     };
     return { parent, kids, size };
 }
-function rowsOf(names) {
+// A row of one box needs no chain to hold it in place.
+function rowsOf(cells, width) {
     const rows = [];
-    for (let i = 0; i < names.length; i += LIMIT.row) {
-        const row = names.slice(i, i + LIMIT.row);
+    for (let i = 0; i < cells.length; i += width) {
+        const row = cells.slice(i, i + width);
         if (1 < row.length) {
             rows.push(row);
         }
     }
     return rows;
+}
+// The most boxes on one path along the arrows. An arrow that closes a loop adds none.
+function columnsOf(names, links) {
+    const out = new Map();
+    links.forEach((link) => out.set(link.from, [...(out.get(link.from) ?? []), link.to]));
+    const depth = new Map();
+    const open = new Set();
+    const walk = (name) => {
+        if (depth.has(name) || open.has(name)) {
+            return depth.get(name) ?? 0;
+        }
+        open.add(name);
+        const below = Math.max(0, ...(out.get(name) ?? []).map(walk));
+        open.delete(name);
+        depth.set(name, 1 + below);
+        return 1 + below;
+    };
+    return Math.max(0, ...names.map(walk));
+}
+// A small drawing's rows are no wider than its arrows, which keeps it narrow
+// enough to leave GitHub's zoom buttons, over the bottom-right corner, clear of
+// its boxes. A reduced drawing fills the width anyway.
+function rowWidth(form, columns) {
+    return 'flat' === form ? LIMIT.flat : 'parents' === form ? LIMIT.row :
+        Math.min(LIMIT.row, Math.max(2, columns));
 }
 function drawAll(names, links) {
     const linked = new Set(links.flatMap((link) => [link.from, link.to]));
@@ -181,7 +209,7 @@ function drawParents(names, chains, links) {
             const from = parent.get(name);
             return { from, to: name, kind: kind.get(from + '>' + name) };
         }),
-        rows: rowsOf(singles),
+        singles,
     };
 }
 function areaName(entity) {
@@ -195,38 +223,11 @@ function areaTitle(name) {
     const words = name.replace(/[^A-Za-z0-9]+/g, ' ').trim();
     return words.charAt(0).toUpperCase() + words.slice(1);
 }
-// What the entity diagram of a root README draws, from the links and areas of
-// the active entities. A project that switches the diagram off draws nothing.
-function entityDiagram(entity, draw = true) {
-    const map = null != entity && 'object' === typeof entity ? entity : {};
-    const names = Object.keys(map)
-        .filter((name) => null != map[name] && 'object' === typeof map[name] && false !== map[name].active)
-        .sort(byName);
-    const diagram = {
-        form: 'none', boxes: [], links: [], rows: [], areas: [], arearows: [], also: [], drawn: 0,
-        total: names.length,
-    };
-    if (!draw) {
-        return diagram;
-    }
-    const active = new Set(names);
-    const chains = new Map(names.map((name) => [name, chainsOf(map[name], name, active)]));
-    const links = directLinks(chains);
-    const linked = new Set(links.flatMap((link) => [link.from, link.to]));
-    const unlinked = names.filter((name) => !linked.has(name));
-    if (0 < linked.size && linked.size <= LIMIT.all) {
-        Object.assign(diagram, drawAll(names, links), { form: 'all' });
-    }
-    else if (0 < linked.size) {
-        Object.assign(diagram, drawParents(names, chains, links), { form: 'parents' });
-    }
-    diagram.drawn = diagram.boxes.length;
-    if ('all' === diagram.form && unlinked.length <= LIMIT.also) {
-        diagram.also = unlinked;
-        return diagram;
-    }
+// The areas that hold more than one of these entities, the largest first, and
+// none where only one qualifies: one area box alone says little.
+function areasOf(map, names) {
     const count = new Map();
-    for (const name of unlinked) {
+    for (const name of names) {
         const area = areaName(map[name]);
         if (null != area) {
             count.set(area, (count.get(area) ?? 0) + 1);
@@ -235,18 +236,74 @@ function entityDiagram(entity, draw = true) {
     const areas = [...count].filter(([, n]) => 2 <= n)
         .sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).slice(0, LIMIT.areas)
         .map(([name, n]) => ({ name, title: areaTitle(name), count: n }));
-    // One area box alone says little.
-    if (2 <= areas.length) {
-        diagram.areas = areas;
-        diagram.arearows = rowsOf(areas.map((area) => area.name));
-        if ('none' === diagram.form && LIMIT.also < unlinked.length) {
-            diagram.form = 'areas';
+    return 2 <= areas.length ? areas : [];
+}
+// The anchor of an entity's row in the README's Entities table, where its box leads.
+function diagramAnchor(name) {
+    return 'entity-' + name;
+}
+// What the entity diagram of a root README draws, from the links and areas of
+// the active entities: every one has a box of its own or is counted in one. A
+// project that switches the diagram off draws nothing, nor does a model of one
+// entity. `href` is the page the boxes lead to, where the host follows a link.
+function entityDiagram(entity, draw = true, href = '') {
+    const map = null != entity && 'object' === typeof entity ? entity : {};
+    const names = Object.keys(map)
+        .filter((name) => null != map[name] && 'object' === typeof map[name] && false !== map[name].active)
+        .sort(byName);
+    const diagram = {
+        form: 'none', boxes: [], links: [], areas: [], rest: 0, rows: [], kinds: [], href: '', drawn: 0,
+        total: names.length,
+    };
+    if (!draw || names.length < 2) {
+        return diagram;
+    }
+    const active = new Set(names);
+    const chains = new Map(names.map((name) => [name, chainsOf(map[name], name, active)]));
+    const links = directLinks(chains);
+    const linked = new Set(links.flatMap((link) => [link.from, link.to]));
+    const unlinked = names.filter((name) => !linked.has(name));
+    let singles = [];
+    if (0 === linked.size) {
+        diagram.form = 'flat';
+    }
+    else if (linked.size <= LIMIT.all) {
+        Object.assign(diagram, drawAll(names, links), { form: 'all' });
+    }
+    else {
+        const drawn = drawParents(names, chains, links);
+        diagram.boxes = drawn.boxes;
+        diagram.links = drawn.links;
+        singles = drawn.singles;
+        diagram.form = 'parents';
+    }
+    const columns = columnsOf(diagram.boxes.map((box) => box.name), diagram.links);
+    // A reduced drawing keeps its budget: what it leaves out is counted, not boxed.
+    let lone = [];
+    if ('parents' !== diagram.form && unlinked.length <= LIMIT.lone) {
+        lone = unlinked;
+    }
+    else {
+        diagram.areas = areasOf(map, unlinked);
+        if (0 === diagram.boxes.length && 0 === diagram.areas.length) {
+            lone = unlinked.slice(0, LIMIT.lone - 1);
         }
     }
-    if ('none' === diagram.form) {
-        diagram.areas = [];
-        diagram.arearows = [];
-    }
+    diagram.boxes = [...diagram.boxes, ...lone.map((name) => ({ name, more: 0 }))];
+    diagram.drawn = diagram.boxes.length;
+    diagram.rest = diagram.total -
+        diagram.boxes.reduce((sum, box) => sum + 1 + box.more, 0) -
+        diagram.areas.reduce((sum, area) => sum + area.count, 0);
+    const width = rowWidth(diagram.form, columns);
+    const cell = (kind) => (name) => ({ kind, name });
+    diagram.rows = [
+        ...rowsOf(singles.map(cell('entity')), width),
+        ...rowsOf(lone.map(cell('entity')), width),
+        ...rowsOf([...diagram.areas.map((area) => cell('area')(area.name)),
+            ...(0 < diagram.rest ? [cell('rest')('rest')] : [])], width),
+    ];
+    diagram.kinds = [...new Set(diagram.links.map((link) => link.kind))];
+    diagram.href = href;
     return diagram;
 }
 //# sourceMappingURL=diagram.js.map
