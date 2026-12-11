@@ -119,7 +119,7 @@ public class BinaryTest {
     options.putAll(sdkopts);
     options.put("base", "".equals(base) ? "http://127.0.0.1:1" : base);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
-    return new ProjectNameSDK(options);
+    return new ProjectNameSDK(RunnerSupport.atPath(options));
   }
 
   private static ProjectNameSDK client() {
@@ -1164,7 +1164,7 @@ public class BinaryTest {
         "binary", ctrl(slot.entity(), ctrl("p1",
             ctrl("".equals(slot.slot()) ? "$body" : slot.slot(), seed))));
     return ProjectNameSDK.testSDK(testopts,
-        ctrl("feature", ctrl("binary", ctrl("active", true))));
+        RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
   }
 
   private static List<Case> storeCases() {
@@ -1193,7 +1193,7 @@ public class BinaryTest {
                   "entity", ctrl(slot.entity(), ctrl("p1", params(slot.point()))),
                   "binary", ctrl(slot.entity(), ctrl("p1",
                       ctrl("".equals(slot.slot()) ? "$body" : slot.slot(), seeded(slot))))),
-                  ctrl("feature", ctrl("binary", ctrl("active", true))));
+                  RunnerSupport.atPath(ctrl("feature", ctrl("binary", ctrl("active", true)))));
               H h = new H(sdk, slot);
               assertArrayEquals(seeded(slot), h.bytes(null, null));
               assertEquals(declared, h.info().get("type"));

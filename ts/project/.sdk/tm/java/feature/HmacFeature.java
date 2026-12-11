@@ -23,6 +23,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -56,7 +57,7 @@ public class HmacFeature extends BaseFeature {
       return;
     }
 
-    this.format = signingFormat(ctx.options);
+    this.format = signingFormat(ctx);
     if (this.format == null) {
       return;
     }
@@ -77,9 +78,8 @@ public class HmacFeature extends BaseFeature {
 
   private Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef) {
     Map<String, Object> fmt = this.format;
-    Map<String, Object> options = ctx.options == null ? Map.of() : ctx.options;
-    boolean testmode = Boolean.TRUE.equals(
-        Struct.getpath(options, List.of("__derived__", "testmode")));
+    boolean testmode = Boolean.TRUE.equals(Option.option(ctx, Option.DERIVED.testmode));
+    Object secret = Option.option(ctx, Option.OPTION.get("password"));
 
     // Read by name: the secrets feature is trimmed from an SDK without it.
     Object held = null;
@@ -93,20 +93,21 @@ public class HmacFeature extends BaseFeature {
         }
       }
     }
-    Object ident = filled(held) ? held : options.get("apikey");
-    if (!filled(ident) || !filled(options.get("secret"))) {
+    Object ident = filled(held) ? held : Option.option(ctx, Option.OPTION.get("apikey"));
+    if (!filled(ident) || !filled(secret)) {
       if (testmode) {
         return fetchdef;
       }
       throw refuse(ctx, "hmac_credential",
-          "the hmac scheme signs with the apikey and secret options, and "
-          + (filled(ident) ? "secret" : "apikey") + " is not set");
+          "the hmac scheme signs with the " + Option.path("apikey") + " and "
+          + Option.path("password") + " options, and "
+          + Option.path(filled(ident) ? "password" : "apikey") + " is not set");
     }
 
     String decode = (String) fmt.get("decode");
-    byte[] key = keyBytes((String) options.get("secret"), decode);
+    byte[] key = keyBytes((String) secret, decode);
     if (key == null) {
-      throw refuse(ctx, "hmac_secret", "the secret option is not " + decode);
+      throw refuse(ctx, "hmac_secret", "the " + Option.path("password") + " option is not " + decode);
     }
 
     List<Object> signParts = (List<Object>) fmt.get("sign");
@@ -118,9 +119,10 @@ public class HmacFeature extends BaseFeature {
           + body + " body cannot be hashed without buffering it");
     }
 
-    Map<String, Object> seam = Map.of();
-    if (testmode && options.get("system") instanceof Map) {
-      seam = (Map<String, Object>) options.get("system");
+    Map<String, Object> seam = new LinkedHashMap<>();
+    if (testmode) {
+      seam.put("now", Option.option(ctx, Option.OPTION.get("system.now")));
+      seam.put("nonce", Option.option(ctx, Option.OPTION.get("system.nonce")));
     }
     // Without a base, as in a test, the URL is a path alone.
     URI at = URI.create(url);
@@ -172,9 +174,9 @@ public class HmacFeature extends BaseFeature {
   }
 
   // The chosen scheme's format; null where the client authenticates some other way.
-  private static Map<String, Object> signingFormat(Map<String, Object> options) {
-    Object scheme = Struct.getpath(options, List.of("__derived__", "scheme"));
-    if (options == null || options.get("auth") == null || !(scheme instanceof Map)
+  private static Map<String, Object> signingFormat(Context ctx) {
+    Object scheme = Option.option(ctx, Option.DERIVED.scheme);
+    if (null == Option.option(ctx, Option.OPTION.get("auth")) || !(scheme instanceof Map)
         || !"hmac".equals(((Map<String, Object>) scheme).get("kind"))) {
       return null;
     }

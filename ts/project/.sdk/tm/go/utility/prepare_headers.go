@@ -10,12 +10,24 @@ import (
 )
 
 func prepareHeadersUtil(ctx *core.Context) map[string]any {
-	options := ctx.Client.OptionsMap()
-
-	out := map[string]any{}
-	if headers := vs.GetProp(options, "headers"); headers != nil {
-		if om, ok := vs.Clone(headers).(map[string]any); ok {
-			out = om
+	// A call's own headers replace the client's of the same name, whatever its case.
+	out, _ := vs.Clone(core.Option(ctx, core.OPTION["headers"])).(map[string]any)
+	if nil == out {
+		out = map[string]any{}
+	}
+	if nil != ctx.Ctrl && nil != ctx.Ctrl.Headers {
+		call := ctx.Ctrl.Headers
+		cleanAddSensitive(ctx, map[string]any{"headers": call})
+		for _, name := range vs.KeysOf(call) {
+			lower := strings.ToLower(name)
+			for key := range out {
+				if lower == strings.ToLower(key) {
+					delete(out, key)
+				}
+			}
+			if nil != call[name] {
+				out[name] = call[name]
+			}
 		}
 	}
 	out = mediaHeaders(ctx.Point, out)

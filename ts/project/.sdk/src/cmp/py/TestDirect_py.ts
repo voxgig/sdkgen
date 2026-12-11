@@ -381,7 +381,7 @@ def _${entity.name}_direct_setup(mockres):
         merged_opts = dict(runner.live_client_options())
         merged_opts.update({${apikeyLiveField}${serverLiveField}
         })
-        client = ${model.const.Name}SDK(merged_opts)
+        client = ${model.const.Name}SDK(runner.at_path(merged_opts))
         idmap = env.get(${lit(entidEnvVar)})
 ${0 === exampleIds.length ? '' : `        # A path parameter's example stands in for an id *_ENTID does not give.
         idmap = {${exampleIds.map(([key, ex]) => `${JSON.stringify(key)}: ${pyLit(ex)}`).join(', ')},
@@ -407,13 +407,13 @@ ${0 === exampleIds.length ? '' : `        # A path parameter's example stands in
             "body": body,
         }, None
 
-    client = ${model.const.Name}SDK({
+    client = ${model.const.Name}SDK(runner.at_path({
         "auth": None,
         "base": "http://localhost:8080",
         "system": {
             "fetch": mock_fetch,
         },
-    })
+    }))
 
     return {
         "client": client,

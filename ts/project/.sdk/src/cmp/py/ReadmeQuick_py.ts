@@ -1,11 +1,13 @@
 
-import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { quickClient } from './utility_py'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -27,18 +29,8 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pyServerField = 0 === svars.length ? '' :
-    `\n    "server": {` +
-    svars.map((v: any) => `\n        "${v.name}": "<${v.name}>",`).join('') +
-    `\n    },`
-
   const apikeyImport = showKey ? `import os\n` : ''
-  const ctor = showKey
-    ? `${model.const.Name}SDK({\n    "apikey": os.environ.get("${envName(model)}_APIKEY"),${showSecret ? `\n    "secret": os.environ.get("${envName(model)}_SECRET"),` : ''}${pyServerField}\n})`
-    : ('' === pyServerField
-      ? `${model.const.Name}SDK()`
-      : `${model.const.Name}SDK({${pyServerField}\n})`)
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

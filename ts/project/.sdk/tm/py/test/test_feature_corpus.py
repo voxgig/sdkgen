@@ -26,6 +26,7 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.schema import OPTION
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -34,15 +35,16 @@ _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 # .sdk/test/feature/) runs without editing this file. Read eagerly:
 # parametrize needs the names at collection time. An SDK generated
 # without a listed feature still skips, not fails.
-def _corpus_feature_names():
+def _corpus_section_names(family):
     try:
         with open(os.path.join(_TEST_DIR, "../SDKREL/.sdk/test/test.json"), "r", encoding="utf-8") as f:
-            return sorted((json.loads(f.read()).get("feature") or {}).keys())
+            return sorted((json.loads(f.read()).get(family) or {}).keys())
     except OSError:
         return []
 
 
-FEATURE_CORPUS_NAMES = _corpus_feature_names()
+FEATURE_CORPUS_NAMES = _corpus_section_names("feature")
+OPTION_CORPUS_NAMES = _corpus_section_names("option")
 
 # The standard operation names, in the order the runner prefers them.
 FEATURE_CORPUS_OPS = ["load", "list", "create", "update", "patch", "remove"]
@@ -123,6 +125,80 @@ def _scripted_fetcher(res, sent=None, at=None, got=None):
     return fetcher
 
 
+# Each option by its id and by each path it was set at, and each feature's
+# options by the key its source reads.
+BYNAME = {}
+BYKEY = {}
+for _id, _entry in OPTION.items():
+    BYNAME[_id] = _entry
+    for _was in _entry.get("was") or []:
+        BYNAME[_was] = _entry
+    if _entry.get("feature") is not None:
+        BYKEY[_entry["feature"] + "." + str(_entry.get("key"))] = _entry
+NAMES = list(BYNAME.keys())
+
+
+def _path_of(name):
+    """Where this SDK sets an option, by its id; a name no option has, beneath
+    one that has, follows it."""
+    heads = sorted([n for n in NAMES if name == n or name.startswith(n + ".")], key=lambda n: -len(n))
+    return name if not heads else BYNAME[heads[0]]["path"] + name[len(heads[0]):]
+
+
+def _place(node, path, value, replace=False):
+    """A value at a dotted path, merged with a map already there unless it replaces it."""
+    keys = path.split(".")
+    for key in keys[:-1]:
+        if not isinstance(node.get(key), dict):
+            node[key] = {}
+        node = node[key]
+    here = node.get(keys[-1])
+    node[keys[-1]] = {**here, **value} \
+        if not replace and isinstance(here, dict) and isinstance(value, dict) else value
+
+
+def _translated(kase):
+    """A case names an option by its id, or a path it was set at (D36): each
+    is placed where this SDK sets it, before tokens are read, so a token stays
+    as the case wrote it. A feature's own key is renamed within its entry
+    while the option stays in the feature's block."""
+    options = {}
+
+    def visit(node, prefix):
+        for key, value in node.items():
+            name = key if "" == prefix else prefix + "." + key
+            if isinstance(value, dict) and 0 < len(value) and \
+                    any(n.startswith(name + ".") for n in NAMES):
+                visit(value, name)
+            else:
+                _place(options, _path_of(name), value)
+
+    visit(kase.get("options") or {}, "")
+
+    block = _path_of("feature") + "."
+
+    def entry(item):
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            return item
+        own = block + item["name"] + "."
+        out = {}
+        for key, val in item.items():
+            opt = None if "name" == key else (
+                BYNAME.get("feature." + item["name"] + "." + key) or BYKEY.get(item["name"] + "." + key))
+            if opt is None:
+                out[key] = val
+            elif opt["path"].startswith(own):
+                _place(out, opt["path"][len(own):], val)
+            else:
+                _place(options, opt["path"], val)
+        return out
+
+    feature = kase.get("feature")
+    if isinstance(feature, list):
+        feature = [entry(item) for item in feature]
+    return dict(kase, options=options, feature=feature)
+
+
 def _client(kase, sent=None, at=None, got=None):
     """Build a client the way a caller would.
 
@@ -137,11 +213,18 @@ def _client(kase, sent=None, at=None, got=None):
     # scripted fetcher still stands - the FEATURE is transport: 'base' and
     # would shadow it, which is why this cannot just turn the feature on.
     # A case's `options` are client options beside its features: a
-    # credential, a seam, even `test` itself.
-    opts = dict({"test": {"active": True}}, **(kase.get("options") or {}))
-    opts["utility"] = {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}
+    # credential, a seam, even `test` itself. A key a token became is a
+    # dotted path.
+    opts = {}
+    _place(opts, _path_of("test.active"), True)
+    given = {}
+    for key, val in (kase.get("options") or {}).items():
+        _place(given, key, val)
+    opts.update(given)
     if kase.get("feature") is not None:
-        opts["feature"] = kase["feature"]
+        _place(opts, _path_of("feature"), kase["feature"], True)
+    _place(opts, _path_of("utility"),
+           {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
     return ProjectNameSDK(opts)
 
 
@@ -397,30 +480,22 @@ def _step(client, op, step, ctrl):
 
 
 def _step_call(client, op, step, ctrl):
-    options = client._rootctx.options
-    prior = options.get("headers")
+    # A step's headers are its call's own, passed through the control.
     if step.get("headers") is not None:
-        options["headers"] = dict(prior or {}, **step["headers"])
-    try:
-        # A `direct` step is a raw request, which fails unless it answers 2xx.
-        if step.get("direct") is not None:
-            res = client.direct(dict(step["direct"], ctrl=ctrl))
-            if res.get("ok") is not True:
-                raise res.get("err") or RuntimeError("direct: {}".format(res.get("status")))
-            return res
-        if step.get("stream") is True:
-            items = _stream(client, op, ctrl, step.get("args"))
-            if step.get("items") is not None:
-                assert items == step["items"], \
-                    "{}: streamed {} item(s), want {}".format(op["key"], items, step["items"])
-            return items
-        return _invoke(client, op, ctrl, step.get("args"))
-    finally:
-        if step.get("headers") is not None:
-            if prior is None:
-                options.pop("headers", None)
-            else:
-                options["headers"] = prior
+        ctrl = dict(ctrl, headers={**(ctrl.get("headers") or {}), **step["headers"]})
+    # A `direct` step is a raw request, which fails unless it answers 2xx.
+    if step.get("direct") is not None:
+        res = client.direct(dict(step["direct"], ctrl=ctrl))
+        if res.get("ok") is not True:
+            raise res.get("err") or RuntimeError("direct: {}".format(res.get("status")))
+        return res
+    if step.get("stream") is True:
+        items = _stream(client, op, ctrl, step.get("args"))
+        if step.get("items") is not None:
+            assert items == step["items"], \
+                "{}: streamed {} item(s), want {}".format(op["key"], items, step["items"])
+        return items
+    return _invoke(client, op, ctrl, step.get("args"))
 
 
 def _calls(client, op, step, ctrl):
@@ -662,10 +737,13 @@ def _run_binary_case(kase, ref):
     """
     label = kase.get("name")
     sent = []
-    opts = dict(kase.get("options") or {})
-    opts["test"] = {"active": True}
-    opts["feature"] = kase.get("feature")
-    opts["utility"] = {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}
+    opts = {}
+    for key, val in (kase.get("options") or {}).items():
+        _place(opts, key, val)
+    _place(opts, _path_of("test.active"), True)
+    _place(opts, _path_of("feature"), kase.get("feature"), True)
+    _place(opts, _path_of("utility"),
+           {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}, True)
     client = ProjectNameSDK(opts)
 
     ent = getattr(client, ref["accessor"])()
@@ -720,7 +798,7 @@ def _run_binary(cases):
     ran = 0
     failed = []
     for raw in cases:
-        kase = _resolve(raw, {"#SLOT1": ref["slot"], "#MEDIA": ref["media"]})
+        kase = _resolve(_translated(raw), {"#SLOT1": ref["slot"], "#MEDIA": ref["media"]})
         label = kase.get("name")
         ran += 1
         try:
@@ -733,6 +811,78 @@ def _run_binary(cases):
     assert ran > 0, "every feature.binary case was skipped"
     assert not failed, "feature.binary: {} case(s) failed:\n  {}".format(
         len(failed), "\n  ".join(failed))
+
+
+def _run_case(kase, by_key, feature=None):
+    """One case: refused at construction, or its steps run against a client of
+    its options, then what it expects of the requests, the sink and, for a
+    feature section, the feature's own record."""
+    label = kase.get("name")
+    if kase.get("refused") is not None:
+        _refusal(kase, label)
+        return
+
+    sent = []
+    at = []
+    got = []
+    sunk = []
+    client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at, got)
+
+    # A case-level ctrl is one control object every step shares.
+    shared = kase.get("ctrl")
+    for step in (kase.get("op") or []):
+        op = DIRECT if step.get("direct") is not None else by_key.get(step.get("op"))
+        assert op is not None, "{}: no operation {}".format(label, step.get("op"))
+        ctrl = step.get("ctrl") or (shared if shared is not None else {})
+        wanterr = step.get("err")
+
+        for err in _calls(client, op, step, ctrl):
+            if err is None:
+                assert wanterr is None, \
+                    "{}: {} was expected to fail, and did not".format(label, op["key"])
+                continue
+            assert wanterr is not None, \
+                "{}: {} failed unexpectedly: {}".format(label, op["key"], err)
+            if isinstance(wanterr, str):
+                # The CODE, not the message: makeError prefixes and
+                # humanises the text, so matching it would pass on any
+                # error that happened to mention the word.
+                code = getattr(err, "code", None)
+                assert code == wanterr, \
+                    "{}: wrong error code: got {!r} ({}), want {!r}".format(
+                        label, code, err, wanterr)
+
+    pace = kase.get("pace")
+    if pace is not None:
+        most = _busiest(at, pace["ms"])
+        assert most <= pace["max"], \
+            "{}: {} requests within {} ms, want at most {}".format(
+                label, most, pace["ms"], pace["max"])
+
+    if kase.get("sent") is not None:
+        _check_sent(sent, got, kase["sent"], label)
+    if kase.get("sink") is not None:
+        _subset(sunk, kase["sink"], "{}: sink".format(label))
+    if feature is not None:
+        _subset(_record(client, feature), kase.get("out"), "{}: _{}".format(label, feature))
+
+
+def _option_tokens():
+    """#WAS and #NOW: an option's earlier path and the path it is set at now;
+    #RETIRED: an option that is retired; #REQUIRED: one that is required."""
+    entries = [OPTION[id] for id in sorted(OPTION)]
+    tokens = {}
+    moved = next((e for e in entries if e["active"] is True and 0 < len(e.get("was") or [])), None)
+    if moved is not None:
+        tokens["#WAS"] = moved["was"][0]
+        tokens["#NOW"] = moved["path"]
+    retired = next((e for e in entries if e.get("retired") is not None), None)
+    if retired is not None:
+        tokens["#RETIRED"] = retired["path"]
+    required = next((e for e in entries if e["active"] is True and e["required"] is True), None)
+    if required is not None:
+        tokens["#REQUIRED"] = required["path"]
+    return tokens
 
 
 class TestFeatureCorpus:
@@ -840,58 +990,13 @@ class TestFeatureCorpus:
             signing = _signing_scheme(probe, raw.get("format"))
             if signing is not None:
                 tokens["#HMAC"] = signing["name"]
-            kase = _resolve(raw, tokens)
+            kase = _resolve(_translated(raw), tokens)
             label = kase.get("name")
             ran += 1
 
             # Every failing case is reported, not only the first.
             try:
-                if kase.get("refused") is not None:
-                    _refusal(kase, label)
-                    continue
-
-                sent = []
-                at = []
-                got = []
-                sunk = []
-                client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at, got)
-
-                # A case-level ctrl is one control object every step shares.
-                shared = kase.get("ctrl")
-                for step in (kase.get("op") or []):
-                    op = DIRECT if step.get("direct") is not None else by_key.get(step.get("op"))
-                    assert op is not None, "{}: no operation {}".format(label, step.get("op"))
-                    ctrl = step.get("ctrl") or (shared if shared is not None else {})
-                    wanterr = step.get("err")
-
-                    for err in _calls(client, op, step, ctrl):
-                        if err is None:
-                            assert wanterr is None, \
-                                "{}: {} was expected to fail, and did not".format(label, op["key"])
-                            continue
-                        assert wanterr is not None, \
-                            "{}: {} failed unexpectedly: {}".format(label, op["key"], err)
-                        if isinstance(wanterr, str):
-                            # The CODE, not the message: makeError prefixes and
-                            # humanises the text, so matching it would pass on any
-                            # error that happened to mention the word.
-                            code = getattr(err, "code", None)
-                            assert code == wanterr, \
-                                "{}: wrong error code: got {!r} ({}), want {!r}".format(
-                                    label, code, err, wanterr)
-
-                pace = kase.get("pace")
-                if pace is not None:
-                    most = _busiest(at, pace["ms"])
-                    assert most <= pace["max"], \
-                        "{}: {} requests within {} ms, want at most {}".format(
-                            label, most, pace["ms"], pace["max"])
-
-                if kase.get("sent") is not None:
-                    _check_sent(sent, got, kase["sent"], label)
-                if kase.get("sink") is not None:
-                    _subset(sunk, kase["sink"], "{}: sink".format(label))
-                _subset(_record(client, name), kase.get("out"), "{}: _{}".format(label, name))
+                _run_case(kase, by_key, name)
             except Exception as err:
                 msg = str(err)
                 failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
@@ -911,4 +1016,65 @@ class TestFeatureCorpus:
             name, ran, len(cases), len(ops)))
         assert ran > 0, "every feature.{} case was skipped".format(name)
         assert not failed, "feature.{}: {} case(s) failed:\n  {}".format(
+            name, len(failed), "\n  ".join(failed))
+
+
+    def test_corpus_carries_an_option_section(self):
+        if _load_corpus().get("option") is None:
+            pytest.skip("this project's test.json has no `option` section - recompile the "
+                        "corpus to run its cases")
+
+    # A case needing an option this SDK does not have (#WAS, #RETIRED,
+    # #REQUIRED) skips by name, and a section whose every case does is inert.
+    @pytest.mark.parametrize("name", OPTION_CORPUS_NAMES)
+    def test_option(self, name):
+        section = (_load_corpus().get("option") or {}).get(name) or {}
+        cases = ((section.get("basic") or {}).get("set")) or []
+        assert len(cases) > 0, "corpus section option.{} ran ZERO cases".format(name)
+
+        options = _option_tokens()
+        ops = _usable_ops(2)
+        by_key = {o["key"]: o for o in ops}
+        ran = 0
+        lacking = []
+        failed = []
+        have = {}
+        for raw in cases:
+            text = json.dumps(raw)
+            need = _tokens_used(raw)
+            absent = next((tok for tok in ("#WAS", "#NOW", "#RETIRED", "#REQUIRED")
+                           if tok not in options and re.search(tok + r"\b", text)), None)
+            if absent is not None:
+                print('skip "{}": needs {}, which this SDK does not have'.format(raw.get("name"), absent))
+                lacking.append(absent)
+                continue
+            if need > len(ops):
+                print('skip "{}": needs {} operations, this SDK offers {}'.format(
+                    raw.get("name"), need, len(ops)))
+                continue
+            missing = _missing_feature(raw, have)
+            if missing is not None:
+                print('skip "{}": needs the {} feature, which this SDK does not generate'.format(
+                    raw.get("name"), missing))
+                continue
+
+            tokens = dict(options)
+            for i in range(need):
+                tokens["#OP{}".format(i + 1)] = ops[i]["key"]
+            kase = _resolve(_translated(raw), tokens)
+            label = kase.get("name")
+            ran += 1
+            try:
+                _run_case(kase, by_key)
+            except Exception as err:
+                msg = str(err)
+                failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
+
+        if 0 == ran and len(lacking) == len(cases):
+            print("option.{}: inert (every case needs an option this SDK does not have: {})".format(
+                name, ", ".join(sorted(set(lacking)))))
+            pytest.skip("every option.{} case needs an option this SDK does not have".format(name))
+        print("option.{}: ran {} of {} case(s)".format(name, ran, len(cases)))
+        assert ran > 0, "every option.{} case was skipped".format(name)
+        assert not failed, "option.{}: {} case(s) failed:\n  {}".format(
             name, len(failed), "\n  ".join(failed))

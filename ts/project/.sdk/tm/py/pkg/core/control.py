@@ -12,6 +12,7 @@ class ProjectNameControl:
     paging: Any
     transfer: Any
     accept: str | None
+    headers: dict[str, Any] | None
     signal: Any
 
     def __init__(self, opts: dict[str, Any] | None = None) -> None:
@@ -30,6 +31,8 @@ class ProjectNameControl:
         self.progress = opts.get("progress")
         # One of the point's declared response types, sent as Accept.
         self.accept = opts.get("accept")
+        # Headers for this call alone, over the client's headers option.
+        self.headers = opts.get("headers")
         # Cancels the request: a threading.Event, or any object with is_set().
         self.signal = opts.get("signal")
 

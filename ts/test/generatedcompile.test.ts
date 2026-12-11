@@ -6814,10 +6814,18 @@ const OPTION_CASES: Record<string, any> = {
   },
 }
 
-// The runners that read the option sections, and what the corpus lane's SDK,
-// which moves no option, makes of each: the cases it runs, or the tokens
-// every case lacks.
-const OPTION_RUNNERS = ['ts', 'js']
+// A target whose model says its SDK reads the option table (D39) runs its
+// whole suite where the options moved, and its corpus runner, where it has
+// one, reads the option sections. The benchmark needs node.
+const OPTION_TARGETS = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'target'))
+  .map((file) => file.replace(/\.aontu?$/, ''))
+  .filter((target) => shippedProvides(target).includes('option'))
+const OPTION_RUNNERS = CORPUS_LANES.map((lane) => lane.target)
+  .filter((target) => OPTION_TARGETS.includes(target))
+const OPTION_BENCH = ['ts', 'js']
+
+// What the corpus lane's SDK, which moves no option, makes of each option
+// section: the cases it runs, or the tokens every case lacks.
 const OPTION_LANE: Record<string, number | string[]> = {
   rename: 2, was: ['#RETIRED', '#WAS'], required: ['#REQUIRED'],
 }
@@ -6977,7 +6985,7 @@ describe('an option read through the accessor costs no more than a direct read',
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const target of OPTION_RUNNERS) {
+  for (const target of OPTION_BENCH) {
     test(target + ': the accessor reads an option as fast as the options map', async (t) => {
       const sdkroot = Path.join(tmp, target)
       await generateTo(target, sdkroot)
@@ -18796,7 +18804,10 @@ describe('the consumer targets move files through the SDK they wrap', () => {
 
   // A file API: a read answers the bytes of its URL under a name that leads
   // out of any directory, and every request is kept.
-  type FileApi = { base: string, seen: { method: string, url: string, body: string }[], close: () => void }
+  type FileApi = {
+    base: string, seen: { method: string, url: string, body: string, authorization?: string }[],
+    close: () => void,
+  }
 
   function fileApi(): Promise<FileApi> {
     const seen: FileApi['seen'] = []
@@ -18804,7 +18815,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       const chunks: Buffer[] = []
       req.on('data', (c) => chunks.push(c))
       req.on('end', () => {
-        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8') })
+        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8'),
+          authorization: req.headers.authorization })
         if ('GET' === req.method) {
           const data = 'FILE ' + req.url
           res.writeHead(200, {
@@ -19165,6 +19177,54 @@ print(df.to_json(orient="records"))
       api.close()
     }
   })
+
+  // Where the project moves the options the consumers set, each binary still
+  // reaches the base and sends the credential the environment gives.
+  for (const target of ['go-cli', 'go-mcp']) {
+    test(target + ': a file reaches the base, with the credential, where the options moved', async (t) => {
+      const go = toolchain('go')
+      if (null == go) {
+        return t.skip('no go toolchain here')
+      }
+
+      const root = Path.join(tmp, target + '-moved')
+      await generateFiles(['go', target], root, FILES_MODEL + BASIC_TEMPLATED + MOVED_OPTIONS)
+      const dir = Path.join(root, target)
+      const bin = Path.join(dir, target.replace('go-', 'demo-') + ('win32' === process.platform ? '.exe' : ''))
+      goWork(dir)
+      const built = run(go, ['build', '-o', bin, '.'], dir)
+      ok(built.ok, target + ' does not build where the options moved:\n' + tail(built.out))
+
+      const api = await fileApi()
+      const work = Path.join(tmp, target + '-moved-work')
+      Fs.mkdirSync(work, { recursive: true })
+      const env = { ...process.env, DEMO_BASE: api.base, DEMO_APIKEY: 'KEY02', DEMO_SECRET: 'SEC02',
+        DEMO_SERVER_TENANT: 't1' }
+      try {
+        if ('go-cli' === target) {
+          const res = await runAsync(bin, ['save', '{id:"a01","$to":"art.png"}', 'artwork'], work, env)
+          strictEqual(res.code, 0, res.out)
+        }
+        else {
+          const mcp = mcpClient(bin, ['-files-root', work], env)
+          try {
+            await mcp.start()
+            const res = await mcp.call('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' })
+            ok(!res.error, res.text)
+          }
+          finally {
+            mcp.stop()
+          }
+        }
+        strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        deepStrictEqual(api.seen.map((req) => [req.method, req.url, req.authorization]),
+          [['GET', '/artwork/a01', 'Basic ' + Buffer.from('KEY02:SEC02').toString('base64')]])
+      }
+      finally {
+        api.close()
+      }
+    })
+  }
 })
 
 
@@ -20168,17 +20228,20 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     needs: 'make and npm',
     prepare: (sdkroot) => { linkDeps(sdkroot); return null },
     command: () => null == toolchain('npm') ? null : makeTest([], nestedTestEnv()),
+    ran: /^(?:ℹ|#) pass [1-9]\d*$/m,
   },
   {
     target: 'js',
     needs: 'make and npm',
     prepare: (sdkroot) => { linkDeps(sdkroot); return null },
     command: () => null == toolchain('npm') ? null : makeTest([], nestedTestEnv()),
+    ran: /^(?:ℹ|#) pass [1-9]\d*$/m,
   },
   {
     target: 'go',
     needs: 'make and go',
     command: () => null == toolchain('go') ? null : makeTest(),
+    ran: /^--- PASS: Test/m,
   },
   {
     target: 'py',
@@ -20187,6 +20250,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cmd = pytest(['test/'])
       return null == cmd ? null : { ...cmd, env: process.env }
     },
+    ran: /\b[1-9]\d* passed\b/,
   },
   {
     target: 'php',
@@ -20228,6 +20292,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'java',
     needs: 'make, java and maven',
     command: () => null == toolchain('mvn') || null == toolchain('java') ? null : makeTest(),
+    ran: /^clean: swept [1-9]\d* surface\(s\), 0 leak\(s\)$/m,
   },
   {
     target: 'kotlin',
@@ -20395,7 +20460,7 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
 
 
 // D37: the whole suite, not the corpus alone, where the model moved the
-// options. The runner's own count shows that it ran.
+// options. The lane's `ran` line shows that tests ran.
 describe('each generated SDK\'s whole suite passes where its options moved', () => {
 
   let tmp = ''
@@ -20408,12 +20473,13 @@ describe('each generated SDK\'s whole suite passes where its options moved', () 
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const lane of WHOLE_SUITE_LANES.filter((l) => OPTION_RUNNERS.includes(l.target))) {
+  for (const lane of WHOLE_SUITE_LANES.filter((l) => OPTION_TARGETS.includes(l.target))) {
     test(lane.target + ': make test passes against a client whose options moved', async (t) => {
+      const shows = lane.ran
+      ok(null != shows, lane.target + ': its whole-suite lane has no `ran` line to read')
       const ran = await wholeSuite(t, lane, tmp, MOVED_OPTIONS)
       if (null == ran) return
-      const passed = /^(?:ℹ|#) pass (\d+)$/m.exec(ran.out)
-      ok(null != passed && 0 < Number(passed[1]),
+      ok(shows.test(ran.out),
         lane.target + ': the suite ran no test where the options moved:\n' + tail(ran.out))
     })
   }

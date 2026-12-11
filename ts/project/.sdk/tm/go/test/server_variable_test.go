@@ -15,7 +15,7 @@ const serverVarBase = "https://api.example.test/bot{zzvar}"
 
 func TestServerVariableMissingOrEmptyRefusesConstruction(t *testing.T) {
 	for _, server := range []map[string]any{{}, {"zzvar": ""}} {
-		client, err := sdk.NewProjectNameSDK(map[string]any{"base": serverVarBase, "server": server, "auth": nil})
+		client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": serverVarBase, "server": server, "auth": nil}))
 		if nil != client || nil == err {
 			t.Fatalf("construction should refuse without a value for zzvar: %v", server)
 		}
@@ -31,20 +31,20 @@ func TestServerVariableMissingOrEmptyRefusesConstruction(t *testing.T) {
 }
 
 func TestServerVariableFillsTheBase(t *testing.T) {
-	client := newClient(map[string]any{"base": serverVarBase, "server": map[string]any{"zzvar": "T1"}, "auth": nil})
-	if base := client.OptionsMap()["base"]; "https://api.example.test/botT1" != base {
+	client := newClient(atPath(map[string]any{"base": serverVarBase, "server": map[string]any{"zzvar": "T1"}, "auth": nil}))
+	if base := atHome(client.OptionsMap())["base"]; "https://api.example.test/botT1" != base {
 		t.Fatalf("a server value should fill the base: %v", base)
 	}
 }
 
 func TestServerVariableTestModeFillsTheBase(t *testing.T) {
-	client := newClient(map[string]any{"base": serverVarBase, "test": map[string]any{"active": true}})
-	if base := client.OptionsMap()["base"]; "https://api.example.test/bottest-zzvar" != base {
+	client := newClient(atPath(map[string]any{"base": serverVarBase, "test": map[string]any{"active": true}}))
+	if base := atHome(client.OptionsMap())["base"]; "https://api.example.test/bottest-zzvar" != base {
 		t.Fatalf("the test option should fill test-<name>: %v", base)
 	}
 
-	mock := sdk.TestSDK(nil, map[string]any{"base": serverVarBase})
-	if base := mock.OptionsMap()["base"]; "https://api.example.test/bottest-zzvar" != base {
+	mock := sdk.TestSDK(nil, atPath(map[string]any{"base": serverVarBase}))
+	if base := atHome(mock.OptionsMap())["base"]; "https://api.example.test/bottest-zzvar" != base {
 		t.Fatalf("the test feature should fill test-<name>: %v", base)
 	}
 }

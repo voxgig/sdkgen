@@ -390,7 +390,7 @@ public final class FeatureHarness {
   // test can reach the SDK's real clean with a registered secret.
   public static FhHarness fhMakeWith(Map<String, Object> sdkopts, Utility.FetcherFn server,
       FhFeature... features) {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, sdkopts);
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(sdkopts));
     client.features = new ArrayList<>();
 
     Utility utility = client.getUtility();

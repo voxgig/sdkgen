@@ -17,6 +17,7 @@ import (
 	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/test/testsupport"
 )
 
 // newClient builds a client, and stops the run where construction refuses one,
@@ -238,96 +239,19 @@ func loadTestSpec(t *testing.T) map[string]any {
 	return spec
 }
 
-// signs tells whether a client of these options would sign: its scheme is
-// one the hmac feature signs with.
-func signs(opts map[string]any) bool {
-	scope := map[string]any{}
-	for _, key := range []string{"auth", "server", "base"} {
-		if v, has := opts[key]; has {
-			scope[key] = v
-		}
-	}
-	derived, _ := sdk.TestSDK(nil, scope).OptionsMap()["__derived__"].(map[string]any)
-	scheme, _ := derived["scheme"].(map[string]any)
-	return "hmac" == scheme["kind"]
-}
+// The option placement and scheme helpers every test package shares.
+var (
+	atPath         = testsupport.AtPath
+	atHome         = testsupport.AtHome
+	pathOf         = testsupport.PathOf
+	homeOf         = testsupport.HomeOf
+	extendedClient = testsupport.ExtendedClient
+	signs          = testsupport.Signs
+	keyed          = testsupport.Keyed
+	signed         = testsupport.Signed
+)
 
-// keyed pins options whose client would sign to the first declared scheme
-// placing a key where the primary does: a test of where the credential goes
-// needs one. Nil where the API declares none.
-func keyed(opts map[string]any) map[string]any {
-	if nil == opts {
-		opts = map[string]any{}
-	}
-	if !signs(opts) {
-		return opts
-	}
-	config := sdk.MakeConfig()
-	prop := func(m any, key string) any {
-		mm, _ := m.(map[string]any)
-		return mm[key]
-	}
-	where := func(auth any) any {
-		if in, _ := prop(auth, "in").(string); "" != in {
-			return in
-		}
-		return "header"
-	}
-	schemes, _ := config["schemes"].([]any)
-	for _, s := range schemes {
-		scheme, _ := s.(map[string]any)
-		if "hmac" != scheme["kind"] &&
-			where(prop(config["options"], "auth")) == where(scheme["auth"]) {
-			auth := map[string]any{}
-			if given, _ := opts["auth"].(map[string]any); nil != given {
-				for k, v := range given {
-					auth[k] = v
-				}
-			}
-			auth["scheme"] = scheme["name"]
-			out := map[string]any{}
-			for k, v := range opts {
-				out[k] = v
-			}
-			out["auth"] = auth
-			return out
-		}
-	}
-	return nil
-}
-
-const unkeyed = "a client of these options signs, and this SDK declares no scheme " +
-	"placing a credential where its primary does"
-
-// signed switches the signer on in options whose client would sign, where
-// this SDK carries it, as a caller would: such a client is refused while the
-// signer is off.
-func signed(opts map[string]any) map[string]any {
-	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
-	if _, has := carried["hmac"]; !has || !signs(opts) {
-		return opts
-	}
-	feature := map[string]any{}
-	if given, _ := opts["feature"].(map[string]any); nil != given {
-		for k, v := range given {
-			feature[k] = v
-		}
-	}
-	hmac := map[string]any{}
-	if given, _ := feature["hmac"].(map[string]any); nil != given {
-		for k, v := range given {
-			hmac[k] = v
-		}
-	}
-	hmac["active"] = true
-	feature["hmac"] = hmac
-	out := map[string]any{}
-	for k, v := range opts {
-		out[k] = v
-	}
-	out["feature"] = feature
-	return out
-}
+const unkeyed = testsupport.Unkeyed
 
 func getSpec(spec map[string]any, keys ...string) map[string]any {
 	var cur any = spec

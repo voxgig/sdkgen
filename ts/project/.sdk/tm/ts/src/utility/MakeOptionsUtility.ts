@@ -423,7 +423,8 @@ function optionalEntry(struct: any, spec: any): boolean {
 }
 
 
-// Registration skips entity blocks, and rbac's rules, keyed by entity and op names.
+// Registration skips entity blocks, rbac's rules, keyed by entity and op names,
+// and the clean settings wherever the model places them.
 function settings(opts: Record<string, any>): Record<string, any> {
   const plain = (b: any, name?: string) => null != b && 'object' === typeof b && !Array.isArray(b)
     ? { ...b, entity: undefined, ...('rbac' === name ? { rules: undefined } : {}) } : b
@@ -431,7 +432,17 @@ function settings(opts: Record<string, any>): Record<string, any> {
     : null != opts.feature && 'object' === typeof opts.feature
       ? Object.fromEntries(Object.entries(opts.feature).map(([k, v]) => [k, plain(v, k)]))
       : opts.feature
-  return { ...opts, clean: undefined, entity: undefined, test: plain(opts.test), feature }
+  const skip = ['clean', ...CLEAN.map((key) => OPTION['clean.' + key]?.path ?? 'clean.' + key)]
+  return skip.reduce(without, { ...opts, entity: undefined, test: plain(opts.test), feature })
+}
+
+
+function without(map: any, path: string): any {
+  const [key, ...rest] = path.split('.')
+  if (null == map || 'object' !== typeof map || Array.isArray(map) || !(key in map)) {
+    return map
+  }
+  return { ...map, [key]: 0 === rest.length ? undefined : without(map[key], rest.join('.')) }
 }
 
 

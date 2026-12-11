@@ -1,12 +1,12 @@
 
-import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaLit } from './utility_java'
+import { javaVarName, javaLit, javaOptionPuts } from './utility_java'
 
 const lit = (text: any): string => stringLiteral('java', String(text))
 
@@ -16,10 +16,19 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // A required credential, read as the quick start reads it. Map.of refuses
+  // the null an unset variable reads as, so a block holding one is a map.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const fetchOptions = optionPairs(model, [
+    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+      .filter(([id]) => required.includes(optionPath(model, id) as string))
+      .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),
+    ['base', '"http://localhost:8080"'],
+    ['system.fetch', 'mockFetch'],
+  ])
+  const fetchPuts = javaOptionPuts(fetchOptions, 'options', ['options', 'client', 'mockFetch'],
+    (block) => !JSON.stringify(block).includes('System.getenv('))
 
   const SDK = model.const.Name + 'SDK'
 
@@ -148,10 +157,8 @@ java.util.function.BiFunction<String, Map<String, Object>, Object> mockFetch =
         return res;
     };
 
-Map<String, Object> options = new java.util.LinkedHashMap<>();${credential.map(([name, env]) => `\noptions.put("${name}", System.getenv("${env}"));`).join('')}
-options.put("base", "http://localhost:8080");
-options.put("system", Map.of("fetch", mockFetch));
-${SDK} client = new ${SDK}(options);
+Map<String, Object> options = new java.util.LinkedHashMap<>();
+${fetchPuts}${SDK} client = new ${SDK}(options);
 \`\`\`
 
 ### Run live tests

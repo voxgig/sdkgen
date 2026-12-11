@@ -330,7 +330,7 @@ public class PrimaryUtilityTest {
     ProjectNameSDK initClient = ProjectNameSDK.testSDK();
     Utility initUtility = initClient.getUtility();
     Context ctx = makeTestCtx(initClient, initUtility, null);
-    ctx.options.put("feature", fhMap("initfeat", fhMap("active", true)));
+    ((Map<String, Object>) ctx.options.get("feature")).put("initfeat", fhMap("active", true));
 
     final boolean[] initCalled = { false };
     TestInitFeature feature = new TestInitFeature();
@@ -347,7 +347,7 @@ public class PrimaryUtilityTest {
     ProjectNameSDK initClient = ProjectNameSDK.testSDK();
     Utility initUtility = initClient.getUtility();
     Context ctx = makeTestCtx(initClient, initUtility, null);
-    ctx.options.put("feature", fhMap("nofeat", fhMap("active", false)));
+    ((Map<String, Object>) ctx.options.get("feature")).put("nofeat", fhMap("active", false));
 
     final boolean[] initCalled = { false };
     TestInitFeature feature = new TestInitFeature();
@@ -364,7 +364,7 @@ public class PrimaryUtilityTest {
     final List<Map<String, Object>> calls = new ArrayList<>();
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
-    ProjectNameSDK liveClient = new ProjectNameSDK(fhMap(
+    ProjectNameSDK liveClient = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "auth", null,
         "base", "http://localhost:8080",
         "system", fhMap(
@@ -372,7 +372,7 @@ public class PrimaryUtilityTest {
                 (url, fetchdef) -> {
                   calls.add(fhMap("url", url, "init", fetchdef));
                   return fhMap("status", 200, "statusText", "OK");
-                })));
+                }))));
     Utility liveUtility = liveClient.getUtility();
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("opname", "load");
@@ -393,12 +393,12 @@ public class PrimaryUtilityTest {
     // installs the test feature).
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
-    ProjectNameSDK blockedClient = new ProjectNameSDK(fhMap(
+    ProjectNameSDK blockedClient = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "auth", null,
         "base", "http://localhost:8080",
         "system", fhMap(
             "fetch", (BiFunction<String, Map<String, Object>, Map<String, Object>>)
-                (url, fetchdef) -> new LinkedHashMap<>())));
+                (url, fetchdef) -> new LinkedHashMap<>()))));
     blockedClient.mode = "test";
 
     Utility blockedUtility = blockedClient.getUtility();
@@ -447,7 +447,8 @@ public class PrimaryUtilityTest {
     server.start();
     String base = "http://127.0.0.1:" + server.getAddress().getPort();
     try {
-      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", base, "auth", null));
+      ProjectNameSDK liveClient =
+          new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap(
           "opname", "load", "client", liveClient, "utility", liveUtility), null);
@@ -492,7 +493,8 @@ public class PrimaryUtilityTest {
     server.start();
     String base = "http://127.0.0.1:" + server.getAddress().getPort();
     try {
-      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", base, "auth", null));
+      ProjectNameSDK liveClient =
+          new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap(
           "opname", "load", "client", liveClient, "utility", liveUtility), null);
@@ -562,9 +564,9 @@ public class PrimaryUtilityTest {
     // Sent by a live client that holds the secret as its apikey, which is
     // how a caller's reaches the registry.
     Map<String, Object> send(boolean cleanactive, String method, String path, String body) {
-      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap(
+      ProjectNameSDK liveClient = new ProjectNameSDK(RunnerSupport.atPath(fhMap(
           "base", apibase, "apikey", SECRET, "auth", null,
-          "clean", fhMap("active", cleanactive)));
+          "clean", fhMap("active", cleanactive))));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap("opname", "load"), liveClient.getRootCtx());
       Map<String, Object> headers = fhMap(
@@ -711,7 +713,8 @@ public class PrimaryUtilityTest {
   }
 
   static String getOnlyProbe() {
-    ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", "http://127.0.0.1:9", "auth", null));
+    ProjectNameSDK liveClient =
+        new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://127.0.0.1:9", "auth", null)));
     Utility liveUtility = liveClient.getUtility();
     Context ctx = liveUtility.makeContext.apply(fhMap(
         "opname", "create", "client", liveClient, "utility", liveUtility), null);
@@ -802,19 +805,28 @@ public class PrimaryUtilityTest {
         "expected body to contain name");
   }
 
+  static Object placed(Object options) {
+    return options instanceof Map ? RunnerSupport.atPath((Map<String, Object>) options) : options;
+  }
+
   @Test
   public void makeOptionsBasic() {
     runsection("makeOptions", (args) -> {
       Map<String, Object> in = Helpers.toMapAny(args[0]);
       Map<String, Object> ctxmap = new LinkedHashMap<>();
       if (in != null) {
-        ctxmap.put("options", in.get("options"));
-        ctxmap.put("config", in.get("config"));
+        ctxmap.put("options", placed(in.get("options")));
+        Map<String, Object> config = Helpers.toMapAny(in.get("config"));
+        if (config != null && config.get("options") instanceof Map) {
+          config = new LinkedHashMap<>(config);
+          config.put("options", placed(config.get("options")));
+        }
+        ctxmap.put("config", null == config ? in.get("config") : config);
       }
       Context ctx = utility().makeContext.apply(ctxmap, null);
       ctx.client = client();
       ctx.utility = utility();
-      return utility().makeOptions.apply(ctx);
+      return RunnerSupport.atHome(utility().makeOptions.apply(ctx));
     });
   }
 
@@ -912,7 +924,7 @@ public class PrimaryUtilityTest {
   public void makeSpecBasic() {
     Map<String, Object> setupOpts =
         RunnerSupport.getSpec(run().spec, "makeSpec", "DEF", "setup", "a");
-    ProjectNameSDK specClient = ProjectNameSDK.testSDK(null, setupOpts);
+    ProjectNameSDK specClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts));
     Utility specUtility = specClient.getUtility();
 
     runsection("makeSpec", (args) -> {
@@ -981,6 +993,7 @@ public class PrimaryUtilityTest {
       }
 
       Context ctx = OmniResolver.omniCtx(ctxmap, client(), utility());
+      ctx.options = RunnerSupport.atPath(ctx.options);
       try {
         return utility().makePoint.apply(ctx);
       }
@@ -1038,14 +1051,15 @@ public class PrimaryUtilityTest {
   // credential is the regression this section exists to catch.
   @Test
   public void prepareAuthBasic() {
-    Map<String, Object> options = Helpers.toMapAny(Config.sharedConfig().get("options"));
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     Assumptions.assumeTrue(null != options && options.containsKey("auth"),
         "this SDK's config declares no auth, so it places no credential");
 
     Map<String, Object> setupOpts = RunnerSupport.keyed(
         RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"));
     Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED);
-    ProjectNameSDK authClient = ProjectNameSDK.testSDK(null, setupOpts);
+    ProjectNameSDK authClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts));
     Utility authUtility = authClient.getUtility();
 
     // The corpus writes the credential as `headers.authorization`: a
@@ -1263,6 +1277,7 @@ public class PrimaryUtilityTest {
   public void resbodyRaw() {
     runcodec("resultBody", "raw", "raw", (args) -> {
       Context ctx = OmniResolver.omniCtx(args[0], client(), utility());
+      ctx.options = RunnerSupport.atPath(ctx.options);
       ctx.response.body = sourced(ctx.response.body);
       utility().resultBody.apply(ctx);
       Map<String, Object> transfer = ctx.ctrl == null ? null : ctx.ctrl.transfer;

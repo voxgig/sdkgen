@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, cast
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.param import call_args
 from projectname_sdk.utility.media import media_headers
+from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.clean import clean_add_sensitive
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -25,14 +27,25 @@ def _cookie_pair(wire: str, val: Any) -> str:
 
 
 def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
-    options = ctx.client.options_map()
-    headers = vs.getprop(options, "headers")
+    headers = option(ctx, OPTION["headers"])
 
     out: dict[str, Any] = {}
     if headers is not None:
         cloned = vs.clone(headers)
         if isinstance(cloned, dict):
             out = cloned
+
+    # A call's own headers replace the client's of the same name, whatever its case.
+    call = getattr(getattr(ctx, "ctrl", None), "headers", None)
+    if isinstance(call, dict):
+        clean_add_sensitive(ctx, {"headers": call})
+        for name, val in call.items():
+            lower = str(name).lower()
+            for key in [k for k in out if isinstance(k, str) and k.lower() == lower]:
+                del out[key]
+            if val is not None:
+                out[name] = val
+
     out = media_headers(ctx.point, out)
 
     # A header argument replaces a default of the same name, whatever its case.

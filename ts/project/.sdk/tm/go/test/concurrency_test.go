@@ -18,7 +18,7 @@ const concurrencyOps = 32
 
 // concurrencyClient is a live client whose transport answers at once.
 func concurrencyClient() *sdk.ProjectNameSDK {
-	return newClient(map[string]any{
+	return newClient(atPath(map[string]any{
 		"auth":  nil,
 		"base":  "http://concurrency.test/api",
 		"allow": map[string]any{"op": "direct"},
@@ -32,7 +32,7 @@ func concurrencyClient() *sdk.ProjectNameSDK {
 				}, nil
 			},
 		},
-	})
+	}))
 }
 
 // atOnce runs body on concurrencyWidth goroutines released together.

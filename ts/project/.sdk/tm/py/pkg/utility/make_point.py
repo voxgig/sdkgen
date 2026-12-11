@@ -7,7 +7,7 @@ import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import _param_alias, param_value
-from projectname_sdk.utility.prepare_method import allowed
+from projectname_sdk.utility.option import DERIVED, OPTION, allows, option
 from projectname_sdk.utility.op_key import op_action, op_keys
 from projectname_sdk.utility.binary import bytes_refused, lift_sources
 
@@ -128,14 +128,14 @@ def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
         return ctx.point, None
 
     op = ctx.op
-    options = ctx.options
 
-    allow_op = vs.getpath(options, "allow.op")
-    if not any(allowed(allow_op, key) for key in op_keys(ctx)):
+    allow_op = option(ctx, DERIVED["allowop"])
+    if not any(allows(allow_op, key) for key in op_keys(ctx)):
         action = op_action(ctx)
         return None, ctx.make_error("point_op_allow",
             'Operation "' + op.name + ('' if action is None else ':' + action) +
-            '" not allowed by SDK option allow.op value: "' + str(allow_op) + '"')
+            '" not allowed by SDK option ' + OPTION["allow.op"]["path"] + ' value: "' +
+            str(option(ctx, OPTION["allow.op"])) + '"')
 
     if len(op.points) == 0:
         return None, ctx.make_error("point_no_points",

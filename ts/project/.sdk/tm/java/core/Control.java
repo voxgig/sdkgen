@@ -32,4 +32,7 @@ public class Control {
   }
   // One of the point's declared response types, sent as Accept.
   public String accept;
+
+  // Headers for this call alone, over the client's headers option.
+  public Map<String, Object> headers;
 }

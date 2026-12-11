@@ -202,7 +202,7 @@ final class BinaryHardening {
     }
     features.put("binary", binary);
     options.put("feature", features);
-    return new ProjectNameSDK(options);
+    return new ProjectNameSDK(RunnerSupport.atPath(options));
   }
 
   static ProjectNameSDK via(Scripted s, Map<String, Object> opts) {

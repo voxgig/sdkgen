@@ -25,22 +25,117 @@ const JS_FORMS: [string, RegExp][] = [
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id', /\bconfig\??\.options\??\.\w/],
   ['a credential key constant', /\bOPTION_(apikey|secret)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC(\s+as\s+any\))?\??\.\??(\w|\[)/],
+]
+
+const JAVA_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy optionsMap() hands a caller', /\bclient\.optionsMap\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id', /\bconfig\.get\("options"\)/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bSchema\.optspec\(\)\.get\(/],
+]
+
+const PY_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /\b_?client\.options_map\(\)/],
+  ['the client\'s own options map', /\b_client\._options\b/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id', /\bconfig(\.get\(\s*["']options["']|\[\s*["']options["']\s*\])/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC(\.get\(|\[)/],
+]
+
+// A nil check or an assignment builds the context; it reads no option.
+const GO_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.Options\b(?!\s*(=[^=]|[!=]=\s*nil\b))/],
+  ['the copy OptionsMap() hands a caller', /\.OptionsMap\(\)/],
+  ['an option by a literal key in a map', /\bGet(Prop|Path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id',
+    /\b[cC]onfig\s*\[\s*"options"\s*\]|\bGet(Prop|Path)\(\s*(ctx\.)?[cC]onfig\s*,\s*(\[\]any\{\s*)?"options\b/],
+  ['a credential key constant', /\boption(Apikey|Secret)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC\s*\[|\bGet(Prop|Path)\(\s*(core\.)?OPTSPEC\b/],
+]
+
+// A consumer reads no option. It sets those its client takes, from flags and
+// the environment, each at the path its record gives, never at a literal key.
+const GO_CONSUMER_FORMS: [string, RegExp][] = [
+  ...GO_FORMS,
+  ['an option set at its default path',
+    /\bf?opts\[\s*"(apikey|secret|server|base|feature)"\s*\]\s*=|map\[string\]any\{\s*"(apikey|secret|server|base)"\s*:/],
 ]
 
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
+const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
+const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
 
-const READERS: Record<string, { forms: [string, RegExp][], boundary: RegExp, main: RegExp }> = {
+// A py target's templates comment with a hash, its components as ts does.
+const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
+
+// A target's runtime sits under `src` unless its reader names other roots.
+type Reader = {
+  forms: [string, RegExp][], boundary: RegExp, main: RegExp,
+  roots?: string[], comment?: RegExp, client?: RegExp, skip?: RegExp,
+}
+
+const READERS: Record<string, Reader> = {
   ts: {
     forms: JS_FORMS,
+    client: CLIENT_MAP,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.ts$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.ts$/,
   },
   js: {
     forms: JS_FORMS,
+    client: CLIENT_MAP,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)Utility\.js$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.js$/,
   },
+  py: {
+    forms: PY_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.py$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.py$/,
+    roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
+  },
+  'py-data': {
+    forms: PY_FORMS,
+    boundary: /[\\/]pkg[\\/]options\.py$/,
+    main: /[\\/]Main_py-data\.ts$/,
+    roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
+  },
+  // A java template's runtime sits in its package folders.
+  java: {
+    forms: JAVA_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.java$/,
+    main: /[\\/]core[\\/]SdkClient\.java$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+  },
+  // go's sources sit at the top of its tree, beside its tests.
+  go: {
+    forms: GO_FORMS,
+    client: GO_CLIENT_MAP,
+    boundary: /[\\/](utility[\\/]make_options|core[\\/]option)\.go$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.go$/,
+    roots: [''],
+    skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
+  },
+}
+
+// A consumer builds no table, so none of its files is exempt.
+for (const consumer of ['go-cli', 'go-mcp']) {
+  READERS[consumer] = {
+    forms: GO_CONSUMER_FORMS,
+    client: GO_CLIENT_MAP,
+    boundary: /^$/,
+    main: /[\\/]fragment[\\/]main\.fragment\.go$/,
+    roots: [''],
+  }
 }
 
 
@@ -64,8 +159,12 @@ function targets(): string[] {
 
 
 function sources(target: string): string[] {
-  return [...files(Path.join(SDK, 'tm', target, 'src')), ...files(Path.join(SDK, 'src', 'cmp', target))]
-    .filter((path) => !SKIP.test(Path.basename(path)) && !SKIP.test(path))
+  const reader = READERS[target]
+  const roots = reader?.roots ?? ['src']
+  return [...roots.flatMap((root) => files(Path.join(SDK, 'tm', target, root))),
+    ...files(Path.join(SDK, 'src', 'cmp', target))]
+    .filter((path) => !SKIP.test(Path.basename(path)) && !SKIP.test(path) &&
+      !reader?.skip?.test(Path.relative(SDK, path)))
 }
 
 
@@ -79,7 +178,7 @@ function mapReads(target: string): string[] {
     }
     const lines = Fs.readFileSync(path, 'utf8').split('\n')
     lines.forEach((line, i) => {
-      if (/^\s*(\/\/|\*|\/\*)/.test(line)) {
+      if ((reader.comment ?? /^\s*(\/\/|\*|\/\*)/).test(line)) {
         return
       }
       const where = Path.relative(SDK, path) + ':' + (i + 1)
@@ -88,7 +187,7 @@ function mapReads(target: string): string[] {
           found.push(where + ': ' + what + ': ' + line.trim())
         }
       }
-      if (reader.main.test(path) && CLIENT_MAP.test(line)) {
+      if (reader.main.test(path) && (reader.client ?? CLIENT_MAP).test(line)) {
         found.push(where + ': the client\'s own options map: ' + line.trim())
       }
     })
@@ -116,11 +215,92 @@ describe('options are read through the table', () => {
       "const secret = getprop(options, OPTION_secret, NOTFOUND)",
       "const declared = ctx.config?.options?.auth",
       "if (!allowed(this._options.allow.op, 'direct')) {",
+      "    numericOption((OPTSPEC as any)?.maxBuffer, 16777216))",
+      "    numericOption(OPTSPEC?.maxBuffer, 16777216))",
     ]
     for (const line of old) {
       assert.ok(JS_FORMS.some(([, form]) => form.test(line)) || CLIENT_MAP.test(line), line)
     }
     assert.ok(!JS_FORMS.some(([, form]) => form.test('    this._rootctx.options = this._options')))
+    assert.ok(!JS_FORMS.some(([, form]) =>
+      form.test("    numericOption(getpath(OPTSPEC, OPTION['limit.buffer'].path), 16777216))")))
+
+    const javaold = [
+      'Struct.getpath(this.options, List.of("__derived__", "featureorder"));',
+      'Object base = ctx.options == null ? null : ctx.options.get("base");',
+      'Map<String, Object> options = ctx.client.optionsMap();',
+      'Object secret = Struct.getprop(options, OPTION_SECRET, NOT_FOUND);',
+      'Object configopts = ctx.config == null ? null : ctx.config.get("options");',
+      'Object dflt = Schema.optspec().get("maxBuffer");',
+    ]
+    for (const line of javaold) {
+      assert.ok(JAVA_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(!JAVA_FORMS.some(([, form]) => form.test('    this.rootctx.options = this.options;')))
+    assert.ok(!JAVA_FORMS.some(([, form]) =>
+      form.test('        Option.walk(Schema.optspec(), Option.path("limit.buffer")),')))
+
+    const goOld = [
+      'testmode := true == vs.GetPath(options, []any{"__derived__", "testmode"})',
+      'base, _ := ctx.Options["base"].(string)',
+      'options := ctx.Client.OptionsMap()',
+      'if name, ok := vs.GetPath(options, []any{"auth", "name"}).(string); ok && name != "" {',
+      'configopts, _ := ctx.Config["options"].(map[string]any)',
+      'apikey := vs.GetProp(options, optionApikey, notFound)',
+      'return Allowed(vs.GetPath(sdk.options, []any{"allow", "op"}), op)',
+      'options := sdk.options',
+      '\t\tcore.NumericOption(core.OPTSPEC["maxBuffer"], defaultMaxBuffer, 0), 0)',
+    ]
+    for (const line of goOld) {
+      assert.ok(GO_FORMS.some(([, form]) => form.test(line)) || GO_CLIENT_MAP.test(line), line)
+    }
+    const goBuilds = [
+      '\tsdk.rootctx.Options = sdk.options',
+      '\tif ctx.Options == nil && basectx != nil {',
+      '\tout := vs.Clone(sdk.options)',
+      '\tentity := core.ToMapAny(vs.GetProp(f.options, "entity"))',
+      '\t\tspec[key] = core.OptionWalk(core.OPTSPEC, core.OptionPath("clean."+key))',
+    ]
+    for (const line of goBuilds) {
+      assert.ok(!GO_FORMS.some(([, form]) => form.test(line)) && !GO_CLIENT_MAP.test(line), line)
+    }
+
+    const consumerOld = [
+      '    `\\t\\topts = map[string]any{"apikey": apikey}\\n\\t}\\n` :',
+      '\t\topts["base"] = base',
+      '\t\t\tfopts["feature"] = map[string]any{"binary": map[string]any{"active": true}}',
+    ]
+    for (const line of consumerOld) {
+      assert.ok(GO_CONSUMER_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    const consumerCalls = [
+      '\t\topts := map[string]any{"overwrite": overwrite}',
+      '\t\t\topts["name"] = given',
+      '\t\t\topts["ifMatch"] = match',
+    ]
+    for (const line of consumerCalls) {
+      assert.ok(!GO_CONSUMER_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('py: each form finds the read it names', () => {
+    const old = [
+      'testmode = vs.getpath(options, "__derived__.testmode") is True',
+      'limit = numeric_option((ctx.options or {}).get("maxBuffer"), 16777216)',
+      'options = ctx.client.options_map()',
+      'b = vs.getprop(options, "base")',
+      'co = config.get("options")',
+      'secret = vs.getprop(options, OPTION_SECRET, NOT_FOUND)',
+      'if vs.getpath(self.options, "feature.test.active") is True:',
+      'limit = OPTSPEC.get("maxBuffer")',
+    ]
+    for (const line of old) {
+      assert.ok(PY_FORMS.some(([, form]) => form.test(line)) || PY_CLIENT_MAP.test(line), line)
+    }
+    assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
+    assert.ok(!PY_FORMS.some(([, form]) =>
+      form.test('                vs.getpath(OPTSPEC, OPTION["limit.buffer"]["path"])):')))
   })
 
 

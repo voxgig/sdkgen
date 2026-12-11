@@ -97,9 +97,6 @@ final class PrepareAuth {
   const consts = [
     `  static final String CRED_NAME = "${javastr(credName(spec.where, spec.name))}";`,
     ...(cookie ? ['  static final String COOKIE_HEADER = "cookie";'] : []),
-    '  static final String OPTION_APIKEY = "apikey";',
-    ...(basicBranch ? ['  static final String OPTION_SECRET = "secret";'] : []),
-    '  static final String NOT_FOUND = "__NOTFOUND__";',
   ].join('\n')
 
   const basicBlock = basicBranch ? `
@@ -108,19 +105,17 @@ final class PrepareAuth {
     // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
     // The password may be empty (RFC 7617): Lob, for one, documents the key as
     // the user with a blank password (\`curl -u key:\`).
-    if (Boolean.TRUE.equals(Struct.getpath(options, List.of("auth", "basic")))) {
-      Object secret = Struct.getprop(options, OPTION_SECRET, NOT_FOUND);
-      boolean noApikey = !(apikey instanceof String)
-          || NOT_FOUND.equals(apikey) || "".equals(apikey);
-      boolean noSecret = !(secret instanceof String)
-          || NOT_FOUND.equals(secret) || "".equals(secret);
+    if (Boolean.TRUE.equals(Option.option(ctx, Option.OPTION.get("auth.basic")))) {
+      Object secret = Option.option(ctx, Option.OPTION.get("password"));
+      boolean noApikey = !(apikey instanceof String) || "".equals(apikey);
+      boolean noSecret = !(secret instanceof String) || "".equals(secret);
 
       if (noApikey) {
         headers.remove(name);
       }
       else {
         String basicPrefix = "";
-        Object bp = Struct.getpath(options, List.of("auth", "prefix"));
+        Object bp = Option.option(ctx, Option.OPTION.get("auth.prefix"));
         if (bp instanceof String) {
           basicPrefix = (String) bp;
         }
@@ -137,7 +132,7 @@ final class PrepareAuth {
         }
       }
 
-      credentialMark(ctx, options, !noApikey);
+      credentialMark(ctx, !noApikey);
       return spec;
     }
 ` : ''
@@ -148,8 +143,8 @@ ${imports}
 
 import ${jp}.core.Context;
 import ${jp}.core.Spec;
-import ${jp}.utility.struct.Struct;
-
+${header ? `import ${jp}.utility.struct.Struct;
+` : ''}
 final class PrepareAuth {
 
   private PrepareAuth() {}
@@ -157,16 +152,16 @@ final class PrepareAuth {
 ${consts}
 
   // The client's auth.name option, when set, replaces the name the API declares.
-  static String authName(Map<String, Object> options) {
-    Object name = Struct.getpath(options, List.of("auth", "name"));
+  static String authName(Context ctx) {
+    Object name = Option.option(ctx, Option.OPTION.get("auth.name"));
     return name instanceof String && !"".equals(name)
         ? ${header ? '((String) name).toLowerCase(java.util.Locale.ROOT)' : '(String) name'} : CRED_NAME;
   }
 
 ${!header ? '' : `  // A header the caller set under the scheme's name in another case is not
   // cleared, and goes out.
-  static boolean ownSpelled(Map<String, Object> headers, Map<String, Object> options) {
-    String declared = authName(options);
+  static boolean ownSpelled(Context ctx, Map<String, Object> headers) {
+    String declared = authName(ctx);
     if (null != headers) {
       for (String key : headers.keySet()) {
         String lower = String.valueOf(key).toLowerCase(java.util.Locale.ROOT);
@@ -181,29 +176,30 @@ ${!header ? '' : `  // A header the caller set under the scheme's name in anothe
 `}  // Whether a credential went onto this request under the scheme's name, kept on
   // the call's context for the error a 401 or 403 becomes. None where the secrets
   // feature places the credential, later and perhaps on another thread.
-  static void credentialMark(Context ctx, Map<String, Object> options, boolean sent) {
-    if (null == ctx.out || MakeOptions.secretsActive(options)) {
+  static void credentialMark(Context ctx, boolean sent) {
+    if (null == ctx.out || Option.secretsActive(ctx)) {
       return;
     }
-${!header ? '' : `    if (!sent && null != ctx.spec && ownSpelled(ctx.spec.headers, options)) {
+${!header ? '' : `    if (!sent && null != ctx.spec && ownSpelled(ctx, ctx.spec.headers)) {
       return;
     }
 `}    Map<String, Object> mark = new LinkedHashMap<>();
     mark.put("sent", sent);
     if (!sent) {
-      Object needs = Struct.getpath(options, List.of("__derived__", "scheme", "needs"));
+      Object scheme = Option.option(ctx, Option.DERIVED.scheme);
+      Object needs = scheme instanceof Map ? ((Map<?, ?>) scheme).get("needs") : null;
       if (!(needs instanceof List)) {
         needs = null == ctx.config ? null : ctx.config.get("needs");
       }
       List<Object> listed = needs instanceof List ? new ArrayList<Object>((List<?>) needs) : new ArrayList<Object>();
       List<Object> unset = new ArrayList<>();
       for (Object need : listed) {
-        Object value = options.get(String.valueOf(need));
+        Object value = Option.optionAt(ctx, String.valueOf(need));
         if (!(value instanceof String) || ((String) value).isEmpty()) {
           unset.add(need);
         }
       }
-      mark.put("off", options.get("auth") == null);
+      mark.put("off", null == Option.option(ctx, Option.OPTION.get("auth")));
       mark.put("needs", listed);
       mark.put("unset", unset);
     }
@@ -218,55 +214,60 @@ ${cookie ? COOKIE_HELPER : ''}
     }
 
     Map<String, Object> ${bag} = spec.${bag};
-    Map<String, Object> options = ctx.client.optionsMap();
 ${!header ? '' : `
     // A call passing the credential header as an argument its operation
     // declares sends that value, under the declared or the run-time name.
-    String declared = authName(options);
-    boolean own = false;
+    String declared = authName(ctx);
+    List<Object> own = new ArrayList<>();
     for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
       String wire = arg.wire().toLowerCase(java.util.Locale.ROOT);
       if (arg.val() != null && (wire.equals(CRED_NAME) || wire.equals(declared))) {
-        // A redirect to another origin drops what the registry knows.
-        ctx.utility.cleanAdd.apply(ctx, Struct.stringify(arg.val()));
-        own = true;
+        own.add(arg.val());
       }
     }
-    if (own) {
-      credentialMark(ctx, options, true);
+    // A call's own header of that name is the caller's credential too.
+    Map<String, Object> call = null == ctx.ctrl ? null : ctx.ctrl.headers;
+    if (null != call) {
+      for (Map.Entry<String, Object> e : call.entrySet()) {
+        String key = String.valueOf(e.getKey()).toLowerCase(java.util.Locale.ROOT);
+        if (e.getValue() != null && (key.equals(CRED_NAME) || key.equals(declared))) {
+          own.add(e.getValue());
+        }
+      }
+    }
+    if (!own.isEmpty()) {
+      // A redirect to another origin drops what the registry knows.
+      for (Object val : own) {
+        ctx.utility.cleanAdd.apply(ctx, Struct.stringify(val));
+      }
+      credentialMark(ctx, true);
       return spec;
     }
 `}
     // Public APIs that need no auth omit the options.auth block entirely.
-    if (options.get("auth") == null) {
+    if (null == Option.option(ctx, Option.OPTION.get("auth"))) {
       ${clear(spec.where, 'CRED_NAME')}
-      credentialMark(ctx, options, false);
+      credentialMark(ctx, false);
       return spec;
     }
 ${spec.signed ? `
     // The hmac feature writes a signing scheme's credential on each attempt.
-    if ("hmac".equals(Struct.getpath(options, List.of("__derived__", "scheme", "kind")))) {
+    Object scheme = Option.option(ctx, Option.DERIVED.scheme);
+    if (scheme instanceof Map && "hmac".equals(((Map<?, ?>) scheme).get("kind"))) {
       ${clear(spec.where, 'CRED_NAME')}
       return spec;
     }
 ` : ''}
-    String name = authName(options);
+    String name = authName(ctx);
 
     // A credential left under the declared name would travel beside the renamed one.
     if (!name.equals(CRED_NAME)) {
       ${clear(spec.where, 'CRED_NAME')}
     }
 
-    Object apikey = Struct.getprop(options, OPTION_APIKEY, NOT_FOUND);
+    Object apikey = Option.option(ctx, Option.OPTION.get("apikey"));
 ${basicBlock}
-    boolean skip = false;
-    if (apikey == null) {
-      skip = true;
-    }
-    else if (apikey instanceof String
-        && (NOT_FOUND.equals(apikey) || "".equals(apikey))) {
-      skip = true;
-    }
+    boolean skip = apikey == null || "".equals(apikey);
 
     if (skip) {
       ${clear(spec.where, 'name')}
@@ -275,7 +276,7 @@ ${basicBlock}
 ${place(spec.where, 'name')}
     }
 
-    credentialMark(ctx, options, !skip);
+    credentialMark(ctx, !skip);
     return spec;
   }
 }
@@ -337,7 +338,7 @@ function place(where: string, name: string): string {
   }
 
   return `      String authPrefix = "";
-      Object ap = Struct.getpath(options, List.of("auth", "prefix"));
+      Object ap = Option.option(ctx, Option.OPTION.get("auth.prefix"));
       if (ap instanceof String) {
         authPrefix = (String) ap;
       }

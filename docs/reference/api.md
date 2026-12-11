@@ -666,12 +666,17 @@ The typed-model subsystem (full picture:
 
 ---
 
-## Options in a ts or js template
+## Options in a template
 
-The `ts` and `js` targets read their options through the table, so a
-template or component written for either target, a package's included,
-reads an option the same way. It then reads the option wherever a project
-sets it.
+The `ts`, `js`, `go`, `py` and `java` targets read their options through
+the table, so a template or component written for one of them, a package's
+included, reads an option the same way. It then reads the option wherever a
+project sets it. The names below are those of `ts` and `js`. A `go`
+template takes each from the generated `core` package, in Go's casing:
+`core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are in
+snake case, the `Schema` module is `schema.py` and the helpers are in
+`utility/option.py`, and [a `java` template](#in-a-java-template) has names
+of its own.
 
 ### `OPTION`
 
@@ -700,6 +705,21 @@ of the context's client, or else that client's `options()`.
   holds it.
 - `secretsActive(ctx)`: whether the `secrets` feature places the
   credential.
+- `DERIVED`: the entries of the values construction derives, which the
+  accessor reads as it reads an option: `featureorder`, `testmode`,
+  `scheme`, `allowmethod` and `allowop`. `option(ctx, DERIVED.testmode)`
+  says whether the client is in test mode.
+
+### In a `java` template
+
+The generated `core/Schema.java` returns the entries from `Schema.option()`,
+and `utility/Option.java` holds them as `Option.OPTION`, keyed by id, beside
+the same accessors as static methods: `Option.option(ctx,
+Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`, with
+the derived entries in `Option.DERIVED`.
+`Option.path(id)` gives the path a caller sets an option at, which a message
+that names the option prints.
 
 ### A call's `headers`
 
@@ -714,6 +734,13 @@ of the client's scheme is sent in place of the client's credential.
 
 ```ts
 await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })
+```
+
+In `go` the control is the operation's last argument:
+
+```go
+planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
+	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
 
 ## Test kit

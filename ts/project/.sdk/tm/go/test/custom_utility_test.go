@@ -8,7 +8,7 @@ import (
 
 func TestCustomUtility(t *testing.T) {
 	t.Run("basic", func(t *testing.T) {
-		client := sdk.TestSDK(nil, map[string]any{
+		client := sdk.TestSDK(nil, atPath(map[string]any{
 			"apikey": "APIKEY01",
 			"utility": map[string]any{
 				"auth":       func() map[string]any { return map[string]any{"util": "AUTH"} },
@@ -33,7 +33,7 @@ func TestCustomUtility(t *testing.T) {
 				"result":     func() map[string]any { return map[string]any{"util": "RESULT"} },
 				"spec":       func() map[string]any { return map[string]any{"util": "SPEC"} },
 			},
-		})
+		}))
 
 		u := client.GetUtility()
 
@@ -90,10 +90,10 @@ func TestCustomUtility(t *testing.T) {
 			}, nil
 		}
 
-		client := newClient(map[string]any{
+		client := newClient(atPath(map[string]any{
 			"test":    map[string]any{"active": true},
 			"utility": map[string]any{"fetcher": scripted},
-		})
+		}))
 
 		u := client.GetUtility()
 
@@ -120,7 +120,7 @@ func TestCustomUtility(t *testing.T) {
 		// is not live", so a REQUIRED OpenAPI server variable resolves to a
 		// deterministic test-<name> instead of refusing construction. It
 		// installs no transport, so the override under test still stands.
-		client := newClient(map[string]any{
+		client := newClient(atPath(map[string]any{
 			"test": map[string]any{"active": true},
 			"utility": map[string]any{
 				"fetcher": sdk.FetcherFunc(func(
@@ -135,7 +135,7 @@ func TestCustomUtility(t *testing.T) {
 					}, nil
 				}),
 			},
-		})
+		}))
 
 		u := client.GetUtility()
 		if _, shelved := u.Custom["fetcher"]; shelved {
@@ -156,12 +156,12 @@ func TestCustomUtility(t *testing.T) {
 		// is not live", so a REQUIRED OpenAPI server variable resolves to a
 		// deterministic test-<name> instead of refusing construction. It
 		// installs no transport, so the override under test still stands.
-		client := newClient(map[string]any{
+		client := newClient(atPath(map[string]any{
 			"test": map[string]any{"active": true},
 			"utility": map[string]any{
 				"notAUtilityMember": func() string { return "EXTRA" },
 			},
-		})
+		}))
 		if _, ok := client.GetUtility().Custom["notAUtilityMember"]; !ok {
 			t.Error("an unknown utility key was dropped instead of kept in Custom")
 		}

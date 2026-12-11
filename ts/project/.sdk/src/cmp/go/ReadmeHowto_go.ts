@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { goVarName } from './utility_go'
+import { goObject, goVarName } from './utility_go'
 
 const lit = (text: any): string => stringLiteral('go', String(text))
 
@@ -32,10 +32,17 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const records = fact(model.main[KIT], 'option')
+  const credential = fact(model.main[KIT], 'auth').credential
+  const fetchPairs = optionPairs(model, [
+    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+      .filter(([id]) => credential.includes(records[id]?.path))
+      .map(([id, env]) => [id, `os.Getenv("${env}")`] as [string, any]),
+    ['base', '"http://localhost:8080"'],
+    ['system.fetch', '(func(string, map[string]any) (map[string]any, error))(mockFetch)'],
+  ])
 
   const gomodule = goModule(model, target.name)
 
@@ -154,7 +161,7 @@ client := sdk.Test()
 ${testModeExample}
 \`\`\`
 
-### Use a custom fetch function
+${null == optionPath(model, 'system.fetch') ? '' : `### Use a custom fetch function
 
 Replace the HTTP transport with your own function:
 
@@ -170,18 +177,13 @@ mockFetch := func(url string, init map[string]any) (map[string]any, error) {
     }, nil
 }
 
-client, err := sdk.New${model.const.Name}SDK(map[string]any{${credential.map(([name, env]) => `\n    "${name}": os.Getenv("${env}"),`).join('')}
-    "base": "http://localhost:8080",
-    "system": map[string]any{
-        "fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),
-    },
-})
+client, err := sdk.New${model.const.Name}SDK(${goObject(fetchPairs, '')})
 if err != nil {
     panic(err)
 }
 \`\`\`
 
-### Run live tests
+`}### Run live tests
 
 Create a \`.env.local\` file ${envLocalAt(props.ctx$, target)}:
 

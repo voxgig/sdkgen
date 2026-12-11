@@ -22,12 +22,6 @@ func main() {
 	// Unset -> nil config defaults.
 	var opts map[string]any
 	// #Options
-	if base := os.Getenv("BASEENVVAR"); base != "" {
-		if opts == nil {
-			opts = map[string]any{}
-		}
-		opts["base"] = base
-	}
 	client, err := sdk.NewProjectNameSDK(opts)
 	if err != nil {
 		log.Print(err)

@@ -5,6 +5,7 @@ import re
 from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.option import OPTION, option
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -267,7 +268,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
 
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = ctx.spec
-        base = spec.base if spec is not None else (ctx.options or {}).get("base")
+        base = spec.base if spec is not None else option(ctx, OPTION["base"])
         if paging["next"] is not None and spec is not None:
             paging["next"] = _resolve(paging["next"], getattr(spec, "url", None))
         if paging["next"] is not None and _foreign(paging["next"], base):

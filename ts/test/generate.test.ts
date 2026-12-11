@@ -7424,6 +7424,18 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // py-data imports the option table, which an older py SDK lacks.
+  test('py-data requires the py SDK at its own version or later', async () => {
+    const out = await generate(['py', 'py-data'])
+    const py = out['py/pyproject.toml']
+    const name = /^name = "([^"]+)"$/m.exec(py)?.[1]
+    const version = /^version = "([^"]+)"$/m.exec(py)?.[1]
+    ok(name && version, 'py: no name or version:\n' + py)
+    ok(out['py-data/pyproject.toml'].includes(`    "${name}>=${version}",\n`),
+      'py-data does not require the py SDK at its version:\n' + out['py-data/pyproject.toml'])
+  })
+
+
   // The fixture's features are test and log; paging is the feature that pages.
   test('py-data fetches every page only where the SDK pages, and turns paging on there', async () => {
     const one = await generate(['py', 'py-data'])
@@ -7435,8 +7447,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/^PAGING = False$/m.test(one['py-data/test/test_entity_frames.py']), 'the generated test expects paging')
 
     const all = await generate(['py', 'py-data'], undefined, '', undefined, ['test', 'log', 'paging'])
-    ok(/feature\.setdefault\("paging", \{"active": True\}\)/.test(all['py-data/demo_data/__init__.py']),
-      'data() does not switch paging on')
+    ok(/opts = with_default\(opts, feature_path\("paging", "active"\), True\)/
+      .test(all['py-data/demo_data/__init__.py']), 'data() does not switch paging on')
     ok(all['py-data/README.md'].includes('**Every page, eagerly.**'), 'py-data: the README with paging')
     ok(/^PAGING = True$/m.test(all['py-data/test/test_entity_frames.py']), 'the generated test expects no paging')
   })
@@ -7558,7 +7570,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'py-data documents a credential without auth')
     ok(!/APIKEY|Credentials/.test(off['py-data/notebooks/quickstart.ipynb']), 'the notebook asks for a key')
     const client = off['py-data/demo_data/__init__.py']
-    ok(!/missing_token_message|token/.test(client) && /opts: dict = \{\}/.test(client), client)
+    ok(!/missing_token_message|token/.test(client) && /opts: dict = dict\(options\)/.test(client), client)
 
     const basic = await generate(['go', 'go-cli', 'go-mcp', 'py', 'py-data'], undefined, BASIC_TEMPLATED)
     for (const target of ['go-cli', 'go-mcp']) {
@@ -7574,7 +7586,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         target + ': main.go does not read the server variable')
     }
     const found = basic['py-data/demo_data/__init__.py']
-    ok(/opts\["secret"\] = secret/.test(found), 'py-data data() drops the secret')
+    ok(/opts = with_default\(opts, OPTION\["password"\]\["path"\], secret\)/.test(found),
+      'py-data data() drops the secret')
     ok(!/if not (token|secret):/.test(found), 'py-data data() refuses a credential before the SDK does')
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(basic['py-data/' + file].includes('DEMO_SECRET'), 'py-data: ' + file + ' omits the secret')
@@ -7591,8 +7604,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       BASIC_TEMPLATED + '\nmain: kit: config: auth: required: true\n')
     const client = out['py-data/demo_data/__init__.py']
     ok(!/if not (token|secret):/.test(client), 'data() refuses before the SDK decides:\n' + client)
-    ok(client.includes('    opts: dict = {}\n    if token:\n        opts["apikey"] = token\n' +
-      '    if secret:\n        opts["secret"] = secret\n    if base_url:'), client)
+    ok(client.includes('    opts: dict = dict(options)\n    if token:\n' +
+      '        opts = with_default(opts, OPTION["apikey"]["path"], token)\n    if secret:\n' +
+      '        opts = with_default(opts, OPTION["password"]["path"], secret)\n    if base_url:'), client)
     ok(client.includes('    try:\n        sdk = DemoSDK(opts)\n    except Exception as err:\n' +
       '        if "auth_required" != getattr(err, "code", None):\n            raise\n' +
       '        if token:\n            raise ValueError(\n' +

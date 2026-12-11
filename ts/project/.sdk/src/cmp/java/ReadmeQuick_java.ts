@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, opRequestShape, entityIdField, entityOps , javaMapOf, matchExampleItems, requiredItems, javaMapItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps , javaMapOf, matchExampleItems, requiredItems, javaMapItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaPackage, javaListMatch, javaLit } from './utility_java'
+import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -34,20 +34,9 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // - the SDK throws rather than request a URL with a literal
-  // {account_id} in it - so a quickstart that omits them is a quickstart
-  // that fails on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const javaServerLines = 0 === svars.length ? '' :
-    'Map<String, Object> server = new java.util.LinkedHashMap<>();\n' +
-    svars.map((v: any) =>
-      `server.put("${v.name}", "<${v.name}>");\n`).join('') +
-    'options.put("server", server);\n'
+  const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
 
-
-  if (showKey) {
-    Content(`### ${++step}. Create a client
+  Content(`### ${++step}. Create a client
 
 \`\`\`java
 import java.util.List;
@@ -55,29 +44,9 @@ import java.util.Map;
 import ${javaPackage(model)}.core.${SDK};
 import ${javaPackage(model)}.core.SdkEntity;
 
-Map<String, Object> options = new java.util.LinkedHashMap<>();
-options.put("apikey", System.getenv("${envName(model)}_APIKEY"));
-${showSecret ? `options.put("secret", System.getenv("${envName(model)}_SECRET"));\n` : ''}${javaServerLines}${SDK} client = new ${SDK}(options);
-\`\`\`
+${ctor}\`\`\`
 
 `)
-  }
-  else {
-    Content(`### ${++step}. Create a client
-
-\`\`\`java
-import java.util.List;
-import java.util.Map;
-import ${javaPackage(model)}.core.${SDK};
-import ${javaPackage(model)}.core.SdkEntity;
-
-${'' === javaServerLines
-      ? `${SDK} client = new ${SDK}();`
-      : `Map<String, Object> options = new java.util.LinkedHashMap<>();\n${javaServerLines}${SDK} client = new ${SDK}(options);`}
-\`\`\`
-
-`)
-  }
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')

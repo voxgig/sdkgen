@@ -145,9 +145,10 @@ func rawBody(ctx *core.Context, sources map[string]any) any {
 // request. A source the binary feature streams is never read here.
 func readWithin(ctx *core.Context, r io.Reader) any {
 	max := int64(16777216)
-	if n, ok := vs.GetProp(ctx.Options, "maxBuffer").(int); ok && 0 <= n {
+	limit := core.Option(ctx, core.OPTION["limit.buffer"])
+	if n, ok := limit.(int); ok && 0 <= n {
 		max = int64(n)
-	} else if f, ok := vs.GetProp(ctx.Options, "maxBuffer").(float64); ok && 0 <= f {
+	} else if f, ok := limit.(float64); ok && 0 <= f {
 		max = int64(f)
 	}
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
@@ -156,8 +157,9 @@ func readWithin(ctx *core.Context, r io.Reader) any {
 			closer.Close()
 		}
 		return ctx.MakeError("binary_too_large", "A stream given as the body is read into memory "+
-			"before it is sent, and this one is longer than maxBuffer ("+strconv.FormatInt(max, 10)+
-			" bytes): send it as client.Binary.Stream(...), which the binary feature streams.")
+			"before it is sent, and this one is longer than "+core.OptionPath("limit.buffer")+" ("+
+			strconv.FormatInt(max, 10)+" bytes): send it as client.Binary.Stream(...), which the "+
+			"binary feature streams.")
 	}
 	if err != nil {
 		return err

@@ -1581,6 +1581,99 @@ these, unless it has one of the three shapes that
 [Move apidef to 9 with this release, not before](#move-apidef-to-9-with-this-release-not-before)
 lists.
 
+## Upgrade to 4.69.0
+
+4.69.0 brings the options table of 4.67.0 to the `go`, `py` and `java`
+targets, and to the `go-cli`, `go-mcp` and `py-data` targets, which build
+`go` and `py` clients. Construction builds a table of the options, and the
+client reads each option once, from the table, at the path the project's
+model gives it. In `ts` and `js` the release changes only what
+[Keep a moved `clean.keys` list readable](#keep-a-moved-cleankeys-list-readable)
+describes, and the files of every other target do not change. Most
+projects need do nothing beyond [the safe path](#the-safe-path); a test of
+a `go`, `py` or `java` SDK that matches the words below needs the new ones.
+Generate `go-cli`, `go-mcp` and `py-data` with the SDK they wrap, since
+they read its table. The `py-data` package now requires the `py` SDK at
+the version the model declares for `py`, or later, where 4.68.0 accepted
+any version.
+
+### Catch a refused option as the SDK's error
+
+A `go`, `py` or `java` client given an option at a path the model has moved
+it from is refused with `option_moved`, naming the path the option is set at
+now. One given a retired option is refused with `option_retired`, giving the
+reason the model records. 4.68.0 refused both as keys the spec does not
+hold, with `Unexpected keys at field <root>`: in `go` as an error coded
+`options_invalid`, in `py` as a `ValueError` and in `java` as an
+`IllegalArgumentException`. The new refusals are the SDK's own error in all
+three, so a `py` or `java` test that expects the old type for them expects
+the SDK's error class instead. Any other invalid option is refused as in
+4.68.0.
+
+### Expect a refusal where an option is required
+
+Where the project's model marks an option `required`, a `go`, `py` or
+`java` client made without it is refused with `option_required`, naming its
+path, unless the client is in test mode. 4.68.0 read the mark in `ts` and
+`js` alone. As there, the mark is not read on an option a declared security
+scheme authenticates with.
+
+### Read the caller's options without `__derived__`
+
+`OptionsMap()` on a `go` client, `options_map()` on a `py` one and
+`optionsMap()` on a `java` one no longer carry `__derived__`, which held the
+values construction derives. Nor does `client.options` in `py`. A hook or
+component reads those values through the accessor, by the entries of
+`DERIVED`, as [the API reference](../reference/api.md#options-in-a-template)
+describes. The generated `prepare_auth.py` no longer defines
+`OPTION_APIKEY`, `OPTION_SECRET` and `NOT_FOUND`.
+
+### Build another `py` client for other options
+
+A `py` client reads each option once, when it is built. 4.68.0 read the map
+that `client.options` holds again on every call, so a change written into
+that map reached later requests. Such a change now reaches no request, and
+nor does a new map assigned to `client.options`, an assignment that still
+succeeds. A feature's `init` receives a copy of its options, so a write
+into that map leaves the client's options as they were. Build another
+client for other options, or give one call its own headers, as the next
+section describes.
+
+### Give one `go`, `py` or `java` call its own headers
+
+An entity operation of a `go`, `py` or `java` client takes `headers` in its
+control, for that call alone, as
+[the API reference](../reference/api.md#a-calls-headers) describes. A header
+given as `nil` in `go`, `None` in `py` or `null` in `java` is removed from
+that call. 4.68.0 ignored a `headers` key in such a control, so a call that
+passed one now sends those headers.
+
+### Move an option for `go`, `py` and `java` as well
+
+A project's model can move an option to another `path`, and a `go`, `py` or
+`java` client reads it there, as do the `go-cli`, `go-mcp` and `py-data`
+targets. Generation warns of a move, as `option-unread`, only for the
+targets that still read each option at the generator's path. A feature,
+hook or component of the project's own reads a moved option at its new
+path where it reads the option through the accessor
+[the API reference](../reference/api.md#options-in-a-template) describes.
+
+### Run a `go` corpus case by its new name
+
+The feature corpus runner of a `go` SDK runs each feature case as
+`TestFeatureCorpus/feature/<name>`, beside the option cases, which run as
+`TestFeatureCorpus/option/<name>`. 4.68.0 ran a feature case as
+`TestFeatureCorpus/<name>`, so a `-run` pattern that names one needs `feature/`
+before the name.
+
+### Keep a moved `clean.keys` list readable
+
+In 4.67.0 and 4.68.0, a `ts` or `js` client whose model moves
+`clean.keys` took the list a caller set there for a secret, because the
+option's name holds the word `key`, and masked that list wherever it
+appeared. 4.69.0 takes no `clean` setting for a secret, wherever the model
+places it.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
