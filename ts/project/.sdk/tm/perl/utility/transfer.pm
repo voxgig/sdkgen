@@ -325,8 +325,8 @@ sub idempotent {
   my ($ctx, $fetchdef) = @_;
   my $method = uc($fetchdef->{method} // 'GET');
   return 1 if grep { $_ eq $method } @IDEMPOTENT;
-  my $name = ProjectNameOption::feature_option($ctx, 'idempotency', 'header');
-  $name = lc(defined $name && !ref $name && '' ne $name ? $name : 'idempotency-key');
+  my $name = lc(ProjectNameOption::feature_option($ctx, 'idempotency', 'header')
+    // 'idempotency-key');
   return (grep { $name eq lc $_ } keys %{ $fetchdef->{headers} || {} }) ? 1 : 0;
 }
 

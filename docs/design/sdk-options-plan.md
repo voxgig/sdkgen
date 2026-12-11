@@ -1893,6 +1893,14 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the slot read-only, as filed for py above, so the assignment fails where
   it now does nothing. *Filed 2026-12-11 from P4.*
+- perl reads an empty `feature.idempotency.header` as a header named `''`
+  in its idempotency feature and in its binary transfer alike, as php's
+  transfer and java do, where ts reads it as the default `Idempotency-Key`.
+  The port first made the transfer alone read it as the default, which left
+  the transfer looking for a header the feature does not send; integration
+  put the transfer back. Reading it as the default in both changes what an
+  SDK that moves nothing does, so it waits for the canonical release with
+  php's item above (R15). *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 
