@@ -71,6 +71,7 @@ import { CODECS, CODEC_DIR, CODEC_TIERS, atTier, codecExcludes, codecSuite, code
 import type { RegisterOptions } from './cmp/Registered'
 
 import { buildIdNames, entityRelationName, flowSteps } from './helpers/buildIdNames'
+import { paramAncestors, hasParamAncestors } from './helpers/ancestors'
 import { getMatchEntries } from './helpers/getMatchEntries'
 import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
@@ -1215,6 +1216,8 @@ export {
 
   buildIdNames,
   entityRelationName,
+  paramAncestors,
+  hasParamAncestors,
   flowSteps,
   getMatchEntries,
   collectDeps,

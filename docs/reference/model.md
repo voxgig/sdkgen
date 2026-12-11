@@ -57,7 +57,9 @@ and the TS and JS live suites still run it, resolving each route's inputs and
 naming an action themselves. A step on an operation the entity does not have
 is made inactive and marked `unreachable` too, and every live suite reports it
 `excluded`. Ancestor chains contain checked entity addresses
-such as `path($.main.kit.entity.planet)`.
+such as `path($.main.kit.entity.planet)`. Each address stands alone or
+inside a record that gives the link's kind, as
+[`relations`](#what-an-entity-belongs-to-relations) describes.
 
 Components read this compact model directly. `configDefinition` projects
 it into the descriptive attribute names used by runtime hooks. Live-test
@@ -754,6 +756,53 @@ operations onto an entity named as you want in the guide
 (`.sdk/model/guide/guide.aontu`), and switch the old one off there with
 `guide: entity: contactsfield: active: false`. An entity switched off in
 the guide never reaches the model, so the pair no longer collides.
+
+### What an entity belongs to (`relations`)
+
+`relations.ancestors` lists the entities an entity belongs to, as chains
+that each run from the outermost entity inwards. A model holds each link of
+a chain in one of two forms:
+
+- a string, the address of the other entity, as in
+  `path($.main.kit.entity.planet)`,
+- a record of `kind`, `entity` (the same address) and, for three of the
+  kinds, `via`.
+
+| `kind` | What makes the entity belong to the other | `via` |
+| --- | --- | --- |
+| `param` | A path parameter of its routes, as in `/planet/{planet_id}/moon`. | None. |
+| `segment` | A fixed path segment that is the other entity's collection. | None. |
+| `query` | A required query parameter. | The parameter's name. |
+| `body` | A required field of the request body. | The field's name. |
+| `field` | A field of its own record named for the other entity, `<entity>_id`. | The field's name. |
+
+A string is a link of kind `param`, the one kind that form records.
+Generation reads a string and a `param` record that name the same entity
+alike.
+
+Generation reads the `param` links and no others. They give the ancestor
+ids a generated test declares, and they decide which entity a README quick
+start shows as nested. A link of any other kind is carried and not read: a
+chain of mixed kinds counts for its `param` links, in their order, and a
+chain with none counts as no chain. A component reads the chains through
+[`paramAncestors` and `hasParamAncestors`](./api.md#paramancestorsentity--string),
+never from `relations.ancestors` itself, and `ts/test/helpers.test.ts` pins
+the reading for both forms.
+
+Two kinds of generated file carry `relations` as data, each link in the
+form the model holds: every SDK target's configuration, and the per-entity
+tests of the ts and js targets, which hand the entity's model to the live
+test runner. The documents do not. `ts/test/quickstart.test.ts` pins that
+each is the same for a string as for the `param` record that names the same
+entity, with or without links of the other kinds beside it.
+
+The name guards rename the entity a link names whatever the link's kind,
+and leave a record's `kind` and `via` as they were
+(`ts/test/modelnames.test.ts`).
+
+An entity may also hold `relations.area`, the address of an entry of
+`main.kit.area` (`$.main.kit.area.<name>`), where each entry holds a `name`
+and a `segment`. Generation carries both and reads neither.
 
 ## `main.kit.feature.<name>`
 

@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.buildIdNames = buildIdNames;
 exports.entityRelationName = entityRelationName;
 exports.flowSteps = flowSteps;
+const ancestors_1 = require("./ancestors");
 const COUNT = 3; // 3 ids per name: <name>01, <name>02, <name>03
 function buildIdNames(entity, flow) {
     const idnames = [];
@@ -15,8 +16,7 @@ function buildIdNames(entity, flow) {
     };
     for (let i = 1; i <= COUNT; i++)
         push(`${entity.name}0${i}`);
-    const ancestors = (entity.relations?.ancestors || []).flat();
-    for (const anc of ancestors) {
+    for (const anc of (0, ancestors_1.paramAncestors)(entity).flat()) {
         for (let i = 1; i <= COUNT; i++)
             push(`${entityRelationName(anc)}0${i}`);
     }

@@ -4,6 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.guardModelNames = guardModelNames;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
+const ancestors_1 = require("./ancestors");
 const buildIdNames_1 = require("./buildIdNames");
 const naming_1 = require("./naming");
 function guardModelNames(model, log) {
@@ -259,19 +260,12 @@ function renameReferences(model, renames) {
             }
         }
     }
+    const renamed = (ref) => {
+        const to = map.get((0, buildIdNames_1.entityRelationName)(ref));
+        return null == to ? ref : ref.startsWith('$.') ? '$.main.kit.entity.' + to : to;
+    };
     const entity = model?.main?.[apidef_1.KIT]?.entity;
-    (0, jostraca_1.each)(entity).forEach((ent) => {
-        const ancestors = ent?.relations?.ancestors;
-        if (!Array.isArray(ancestors)) {
-            return;
-        }
-        ent.relations.ancestors = ancestors.map((a) => Array.isArray(a)
-            ? a.map((n) => {
-                const renamed = map.get((0, buildIdNames_1.entityRelationName)(n));
-                return renamed == null ? n : n.startsWith('$.') ? '$.main.kit.entity.' + renamed : renamed;
-            })
-            : (map.get(a) ?? a));
-    });
+    (0, jostraca_1.each)(entity).forEach((ent) => (0, ancestors_1.mapAncestorEntities)(ent, renamed));
 }
 // The keys of an entity's basic and file flows, as the Test components rebuild
 // them (`Basic${nom(entity, 'Name')}Flow`, `File...Flow`), through jostraca's
