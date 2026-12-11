@@ -181,6 +181,8 @@ const Package = cmp(function Package(props: any) {
   const distName = packageName(model, target.name)
   // The Python SDK this package WRAPS, under its own installed name.
   const sdkDist = packageName(model, sdk.name)
+  // An older SDK lacks the option table this package imports.
+  const sdkFloor = packageVersion(model, sdk.name)
   const { repoUrl, issuesUrl } = repoInfo(model)
   const kw = keywords(model).concat(['pandas', 'dataframe', 'notebook', 'colab'])
     .map((k) => `"${k}"`).join(', ')
@@ -199,7 +201,7 @@ license = "MIT"
 requires-python = ">=3.10"
 keywords = [${kw}]
 dependencies = [
-    "${sdkDist}",
+    "${sdkDist}>=${sdkFloor}",
 `)
 
     // pandas (and anything a feature adds) from the target model. The sibling

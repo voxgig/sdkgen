@@ -1593,7 +1593,9 @@ describes, and the files of every other target do not change. Most
 projects need do nothing beyond [the safe path](#the-safe-path); a test of
 a `go`, `py` or `java` SDK that matches the words below needs the new ones.
 Generate `go-cli`, `go-mcp` and `py-data` with the SDK they wrap, since
-they read its table.
+they read its table. The `py-data` package now requires the `py` SDK at
+the version the model declares for `py`, or later, where 4.68.0 accepted
+any version.
 
 ### Catch a refused option as the SDK's error
 

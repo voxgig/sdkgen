@@ -1787,10 +1787,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `auth_required` ends `pass "<auth path>": nil` where ts ends
   `pass auth: null`, while `server_var_required` prints the server map in
   Go's syntax and does not clean it.
-- py-data names the `py` SDK it wraps with no version floor, and now
+- py-data named the `py` SDK it wraps with no version floor, and now
   imports `schema.OPTION` and `utility.option`, which an older SDK lacks.
-  *Filed 2026-12-11 from P4.* Generated together, the two agree; a floor
-  at the generating SDK's version would keep them so once published.
+  *Filed 2026-12-11 from P4, and fixed in P4:* its `pyproject.toml`
+  requires the SDK at the version the model declares for `py`, or later.
 - ts, js and java refuse an invalid option with the struct port's own
   error (`IllegalArgumentException` in java), and a server variable they
   cannot fill with a plain error, where go, c, cpp, csharp, kotlin, perl

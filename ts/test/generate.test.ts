@@ -7424,6 +7424,18 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // py-data imports the option table, which an older py SDK lacks.
+  test('py-data requires the py SDK at its own version or later', async () => {
+    const out = await generate(['py', 'py-data'])
+    const py = out['py/pyproject.toml']
+    const name = /^name = "([^"]+)"$/m.exec(py)?.[1]
+    const version = /^version = "([^"]+)"$/m.exec(py)?.[1]
+    ok(name && version, 'py: no name or version:\n' + py)
+    ok(out['py-data/pyproject.toml'].includes(`    "${name}>=${version}",\n`),
+      'py-data does not require the py SDK at its version:\n' + out['py-data/pyproject.toml'])
+  })
+
+
   // The fixture's features are test and log; paging is the feature that pages.
   test('py-data fetches every page only where the SDK pages, and turns paging on there', async () => {
     const one = await generate(['py', 'py-data'])
