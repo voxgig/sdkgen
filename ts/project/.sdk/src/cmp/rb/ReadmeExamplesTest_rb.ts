@@ -1,5 +1,7 @@
 
-import { cmp, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
+import {
+  cmp, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +9,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_rb'
-import { formatRubyHash } from './utility_rb'
+import { formatRubyHash, rbObject } from './utility_rb'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -48,7 +50,11 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => e.Name).sort()
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    ', { "feature" => { "binary" => { "active" => true } } }' : ''
+    ', ' + rbObject(optionPairs(model, [['feature.binary.active', 'true']])) : ''
+  const auth = optionPath(model, 'auth')
+  const credhint = null == auth ? '"Pass the credential it names."' :
+    '"Pass the credential it names, or \\"' + auth +
+    '\\" => nil for a client that calls only operations needing none."'
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -357,7 +363,7 @@ ${idFieldLines}
         tally[:built] += 1
         said = line[REFUSED.length..].undump
         fix = said.start_with?("auth_required: ") ?
-          "Pass the credential it names, or \\"auth\\" => nil for a client that calls only operations needing none." :
+          ${credhint} :
           "Change the options as the error says."
         failures << "#{blk[:doc]} ##{blk[:n]} builds a client the SDK refuses outside test mode, " \\
           "as a reader running it would see:\\n    #{said}\\n  #{fix}\\n\\n#{blk[:code]}"
