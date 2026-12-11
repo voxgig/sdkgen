@@ -77,7 +77,7 @@ const SUITES: Record<string, Suite> = {
   },
   rb: {
     file: 'rb/test/feature/secrets/secrets_feature_test.rb',
-    gate: /def setup\s*return if name\.start_with\?\("test_auth_off_"\)\s*unless ProjectNameConfig\.shared_config\["options"\]\.key\?\("auth"\)\s*skip\(/,
+    gate: /def setup\s*return if name\.start_with\?\("test_auth_off_"\)\s*unless ProjectNameTestRunner\.at_home\(ProjectNameConfig\.shared_config\["options"\] \|\| \{\}\)\.key\?\("auth"\)\s*skip\(/,
     whole: (src) => 1 !== count(src, /< Minitest::Test$/gm) ? 'not one test class'
       : 1 === count(src, /^ {2}def test_auth_off_\w+$/gm) ? null : 'not one auth-off test',
   },

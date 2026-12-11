@@ -12,6 +12,7 @@ require "json"
 require "socket"
 require "stringio"
 require_relative "../ProjectName_sdk"
+require_relative "runner"
 
 class PipelineTest < Minitest::Test
   def setup
@@ -42,6 +43,14 @@ class PipelineTest < Minitest::Test
     ctx
   end
 
+  # A context with options of its own, read as make_options would read them:
+  # at this SDK's paths, and without the client's table.
+  def own(ctx, options)
+    ctx.options = ProjectNameTestRunner.at_path(options)
+    ctx.optable = nil
+    ctx
+  end
+
   # Transport-shaped response with a re-readable body + lowercase headers.
   def resp(status, data = nil, headers = nil)
     h = {}
@@ -69,8 +78,8 @@ class PipelineTest < Minitest::Test
 
   # === feature order ===
   # options["feature"] accepts an ordered ARRAY (developer add-order) or a map
-  # (defaults test-first); make_options records the resolved order in
-  # __derived__.featureorder.
+  # (defaults test-first); make_options records the resolved order in the
+  # option table.
 
   # The config declares each feature named here: make_options refuses any other.
   def resolve_order(feature)
@@ -78,11 +87,11 @@ class PipelineTest < Minitest::Test
       "client" => @client,
       "utility" => @utility,
     }, nil)
-    ctx.options = { "feature" => feature }
+    ctx.options = ProjectNameTestRunner.at_path({ "feature" => feature })
     ctx.config = { "options" => {},
                    "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
-    opts = @utility.make_options.call(ctx)
-    (opts["__derived__"]["featureorder"] || []).join(",")
+    @utility.make_options.call(ctx)
+    (ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["featureorder"]) || []).join(",")
   end
 
   def test_feature_order_map_is_test_first
@@ -160,7 +169,7 @@ class PipelineTest < Minitest::Test
       ctx = make_ctx
       ctx.op = ProjectNameOperation.new({
         "name" => "load", "entity" => "episode", "input" => "match", "points" => [plain, audio] })
-      ctx.options = { "allow" => { "op" => allow } }
+      own(ctx, { "allow" => { "op" => allow } })
       ctx.reqmatch = reqmatch
       ctx.match = {}
       out, err = @utility.make_point.call(ctx)
@@ -182,7 +191,7 @@ class PipelineTest < Minitest::Test
     ctx = make_ctx
     ctx.op = ProjectNameOperation.new({ "name" => "load", "entity" => "episode", "input" => "match",
                                         "points" => [{ "parts" => ["a"] }] })
-    ctx.options = { "allow" => { "op" => "list" } }
+    own(ctx, { "allow" => { "op" => "list" } })
     ctx.reqmatch = { "$action" => "audio" }
     _, err = @utility.make_point.call(ctx)
     assert_includes err.message, "Operation \"load:audio\""
@@ -197,7 +206,7 @@ class PipelineTest < Minitest::Test
       ctx = make_ctx
       ctx.op = ProjectNameOperation.new({
         "name" => "create", "entity" => "pet", "input" => "data", "points" => [byid, plain] })
-      ctx.options = (ctx.options || {}).merge("params" => params)
+      own(ctx, ProjectNameTestRunner.at_home(ctx.options || {}).merge("params" => params))
       ctx.match = match
       ctx.reqmatch = {}
       ctx.reqdata = reqdata
@@ -644,7 +653,7 @@ class PipelineTest < Minitest::Test
 
   def auth_ctx(options, spec)
     ctx = ProjectNameContext.new({
-      "client" => OptClient.new(options),
+      "client" => OptClient.new(ProjectNameTestRunner.at_path(options)),
       "utility" => @utility,
       "opname" => "load",
     }, nil)
@@ -903,8 +912,8 @@ class ProjectNameTransferTest < Minitest::Test
   end
 
   def ctx_for(binary = {}, extra = {})
-    client = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "auth" => nil,
-      "clean" => { "values" => SECRET }, "feature" => { "binary" => binary } }.merge(extra))
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil,
+      "clean" => { "values" => SECRET }, "feature" => { "binary" => binary } }.merge(extra)))
     utility = client.get_utility
     ctx = utility.make_context.call({ "opname" => "load", "client" => client, "utility" => utility },
       client.get_root_ctx)

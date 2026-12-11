@@ -46,7 +46,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   rb: {
     file: 'rb/test/primary_utility_test.rb',
-    reads: /unless ProjectNameConfig\.shared_config\["options"\]\.key\?\("auth"\)\s*skip\(/,
+    reads: /unless ProjectNameTestRunner\.at_home\(ProjectNameConfig\.shared_config\["options"\] \|\| \{\}\)\.key\?\("auth"\)\s*skip\(/,
     runs: /runsection\("prepareAuth"/,
   },
   php: {
