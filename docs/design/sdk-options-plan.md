@@ -1801,6 +1801,44 @@ To be confirmed and filed, and fixed in P4 unless noted.
   request since D20 closed F16 in py. The canonical release makes it
   read-only, so the assignment fails where it now does nothing. *Filed
   2026-12-11 from P4.*
+- php's make-options differs from ts's in six places, none of them made
+  by its port. *Filed 2026-12-11 from P4.* Two change what an SDK that
+  moves nothing does, so they wait for the canonical release (R15). A
+  server variable it cannot fill is refused with
+  `\InvalidArgumentException`, cleaned since its trace holds the options,
+  where ts throws a plain `Error`: php is with ts, js and java in the item
+  on `server_var_required` above. And a caller's `clean.keys` list
+  replaces the config's, as in go, where ts merges the two by index. Four
+  stay, each for a reason of the language. `auth_required` ends
+  `pass 'auth' => null`, and the server-variable refusal names
+  `['server' => ['<name>' => '...']]`, each at the option's path, in the
+  syntax a php caller writes, where ts writes `auth: null` and
+  `{ server: { <name>: '...' } }`. A `utility` key replaces the member its
+  camelCase name spells in snake case, and any other is kept in `custom`,
+  since php's utility is a class with declared members. `extend` and the
+  `station` feature's live handles are held out of struct's `clone` and of
+  validation, which make a map of an object: `extend` goes to the table as
+  given, and the handles back into the options. And php has no global
+  `fetch`, so no `system.fetch` default is placed: the transport chooses
+  its own where the option is unset.
+- php's `test()` copies the SDK options with struct's `clone`, which makes
+  a map of an object that is not callable, so a feature instance given to
+  `test()` in `extend` is never added, and a client with one is built with
+  the constructor. *Filed 2026-12-11 from P4.* A fix changes what such a
+  client does, so the port leaves it (R15).
+- php's binary transfer, deciding whether a write is keyed, reads an empty
+  `feature.idempotency.header` as a header named `''`, where ts, and php's
+  own idempotency feature, read it as the default `Idempotency-Key`; java
+  reads it as php does. *Filed 2026-12-11 from P4.* Reading it as the
+  default changes what an SDK that moves nothing does, so it waits for the
+  canonical release (R15).
+- php's `$client->options` is a public property and still takes an
+  assignment, which reaches no request since the port reads the table
+  (D20). Before it, the reads that copied `options_map()` on every call
+  (the headers, the credential, the transport and the `secrets` exchange)
+  saw an assignment and the others did not (F16). *Filed 2026-12-11 from
+  P4.* The canonical release makes it read-only, so the assignment fails
+  where it now does nothing.
 
 ## 13. Risks
 

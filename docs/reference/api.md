@@ -668,15 +668,15 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py` and `java` targets read their options through
-the table, so a template or component written for one of them, a package's
-included, reads an option the same way. It then reads the option wherever a
-project sets it. The names below are those of `ts` and `js`. A `go`
-template takes each from the generated `core` package, in Go's casing:
+The `ts`, `js`, `go`, `py`, `java` and `php` targets read their options
+through the table, so a template or component written for one of them, a
+package's included, reads an option the same way. It then reads the option
+wherever a project sets it. The names below are those of `ts` and `js`. A
+`go` template takes each from the generated `core` package, in Go's casing:
 `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are in
 snake case, the `Schema` module is `schema.py` and the helpers are in
-`utility/option.py`, and [a `java` template](#in-a-java-template) has names
-of its own.
+`utility/option.py`. [A `java` template](#in-a-java-template) and
+[a `php` template](#in-a-php-template) have names of their own.
 
 ### `OPTION`
 
@@ -720,6 +720,20 @@ Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
 the derived entries in `Option.DERIVED`.
 `Option.path(id)` gives the path a caller sets an option at, which a message
 that names the option prints.
+
+### In a `php` template
+
+The generated `schema.php` returns the entries from
+`ProjectNameSchema::option()`, keyed by id, where `ProjectName` is the
+SDK's class prefix. `utility/Option.php` holds the accessors as static
+methods of `ProjectNameOption`: `ProjectNameOption::option($ctx,
+ProjectNameOption::entry('base'))`, `featureOption`, `featureOptions`,
+`optionAt`, `configOption` and `secretsActive`. `entry($id)` gives an
+option's entry, and `derived($name)` a derived one:
+`ProjectNameOption::option($ctx, ProjectNameOption::derived('testmode'))`
+says whether the client is in test mode. `path($id)` gives the path a
+caller sets an option at, and `featurePath($name, $key)` the path of a
+feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 
