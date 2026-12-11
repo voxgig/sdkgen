@@ -142,7 +142,7 @@ class EntyClass
     }
 
     /**
-     * @param array $args Match filter (any subset of EntityName fields).
+     * @param array $args Match filter (EntityName fields, and path parameters of its routes).
      */
     public function match_set($args): void
     {
@@ -153,7 +153,7 @@ class EntyClass
     }
 
     /**
-     * @return array The current match filter (any subset of EntityName fields).
+     * @return array The current match filter (EntityName fields, and path parameters of its routes).
      */
     public function match_get()
     {

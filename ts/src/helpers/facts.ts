@@ -19,11 +19,15 @@ import {
 } from './option'
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
+import { deriveSecurity } from './security'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact']
+
+// No rule reads these: `info.security` is derived from them.
+const DERIVED_FROM = ['scheme', 'requirement']
 
 
 function isMap(v: any): boolean {
@@ -48,6 +52,7 @@ function copyFacts(from: any, to: any): void {
 // Computes every fact once and writes it into the model beside what it
 // describes, as `fact`. Templates read facts with `fact`; none computes one.
 function applyFacts(model: any): any {
+  deriveSecurity(model)
   const kit = model?.main?.[KIT]
   if (!isMap(kit)) {
     return model
@@ -66,7 +71,8 @@ function applyFacts(model: any): any {
     input.feature = withoutFacts(kit.feature)
   }
   input.config = { ...(isMap(kit.config) ? kit.config : {}), auth: mapOr(kit.config?.auth) }
-  input.info = { ...(isMap(kit.info) ? kit.info : {}), security: mapOr(kit.info?.security) }
+  input.info = { ...Object.fromEntries(Object.entries(mapOr(kit.info))
+    .filter(([key]) => !DERIVED_FROM.includes(key))), security: mapOr(kit.info?.security) }
 
   const server = ruleServer(kit.info)
   const servers = declaredServers(kit.info)
@@ -108,7 +114,8 @@ function applyFacts(model: any): any {
   kit.fact.active = activeNames(kit.target)
   serverFacts(kit.fact, server, out.server.variables)
   kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes))
-  kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes)
+  kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes,
+    securityNames(kit.info))
   kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) =>
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
@@ -296,7 +303,8 @@ function declaredServers(info: any): DeclaredServer[] {
 // aontu cannot compare the members of a map, so a name servers share is made
 // unique here: the first keeps it, and each later one takes the lowest suffix
 // `_<n>` no server holds, so no server loses a name of its own.
-function serverNames(servers: DeclaredServer[], decided: any, schemes: SchemeFact[]):
+function serverNames(servers: DeclaredServer[], decided: any, schemes: SchemeFact[],
+  declared: string[]):
   { name: string, url: string, description: string, variables: Record<string, string>,
     scheme: string }[] {
   const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i))
@@ -307,13 +315,42 @@ function serverNames(servers: DeclaredServer[], decided: any, schemes: SchemeFac
       name = own[i] + '_' + n
     }
     taken.add(name)
-    if ('' !== server.scheme && !schemes.some((s) => server.scheme === s.scheme)) {
-      throw new SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
-        '", which the API does not declare: it declares ' + schemeList(schemes) + '.')
+    let scheme = server.scheme
+    if ('' !== scheme && !schemes.some((s) => scheme === s.scheme)) {
+      if (null == schemeSet(scheme, declared)) {
+        throw new SdkGenError('Server "' + name + '" uses the security scheme "' + scheme +
+          '", which the API does not declare: it declares ' + schemeList(schemes) + '.')
+      }
+      scheme = ''
     }
     return { name, url: server.rule.url, description: server.rule.description,
-      variables: server.variables, scheme: server.scheme }
+      variables: server.variables, scheme }
   })
+}
+
+
+const SET_JOIN = '+'
+
+
+// A server's scheme that names several declared schemes, joined, to send together.
+function schemeSet(scheme: string, declared: string[]): string[] | null {
+  if (declared.includes(scheme) || !scheme.includes(SET_JOIN)) {
+    return null
+  }
+  const names = scheme.split(SET_JOIN)
+  return names.every((n) => declared.includes(n)) ? names : null
+}
+
+
+// Every scheme name `info.security` holds, in a set of one or of several.
+function securityNames(info: any): string[] {
+  const security = info?.security
+  if (!isMap(security)) {
+    return []
+  }
+  const sets = Array.isArray(security.alternatives) ? security.alternatives : []
+  return [security, ...sets.flat()]
+    .map((s: any) => text(s?.scheme)).filter((n: string) => '' !== n)
 }
 
 
@@ -682,6 +719,27 @@ function warnUnsignedDigests(model: any, log: any): UnsignedDigest[] {
 }
 
 
+// A client sends one scheme per server, so a server that names a set has none
+// of its own.
+function warnServerSets(model: any, log: any): string[] {
+  const kit = model?.main?.[KIT]
+  const servers = Array.isArray(kit?.info?.servers) ? kit.info.servers : []
+  const decided = Array.isArray(kit?.fact?.servers) ? kit.fact.servers : []
+  const sets = servers.map((server: any, i: number) =>
+    '' !== text(server?.scheme) && '' === decided[i]?.scheme ?
+      `server "${decided[i].name}" names the set "${server.scheme}"` : '')
+    .filter((said: string) => '' !== said)
+  if (0 < sets.length) {
+    log?.warn?.({
+      point: 'server-scheme-set', sets,
+      note: sets.join('; ') + '. This release sends one scheme per server, so such a server' +
+        ' uses the scheme the client is given, else the API\'s own',
+    })
+  }
+  return sets
+}
+
+
 export {
   applyFacts,
   fact,
@@ -689,5 +747,6 @@ export {
   unsignedDigests,
   warnRequiredCredentials,
   warnUnreadRenames,
+  warnServerSets,
   warnUnsignedDigests,
 }

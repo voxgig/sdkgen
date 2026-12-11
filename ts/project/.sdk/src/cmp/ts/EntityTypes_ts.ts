@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, tsTypeName, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, tsTypeName, tsMatchTypeName, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,6 +59,16 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
       fields.forEach((f: any) => {
         const opt = false === f.r ? '?' : ''
         Content(`  ${propKey(f.n)}${opt}: ${canonToType(f.t, LANG)}
+`)
+      })
+      Content(`}
+
+// What match() holds: a field of the record or a path parameter of a route.
+export interface ${tsMatchTypeName(ent, entityCollection(model))} {
+`)
+      entityMatchItems(ent).forEach((it: any) => {
+        const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
+        Content(`  ${propKey(it.name)}?: ${types.join(' | ')}
 `)
       })
       Content(`}

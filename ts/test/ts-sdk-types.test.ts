@@ -5,7 +5,10 @@ import { deepStrictEqual, strictEqual } from 'node:assert'
 import Path from 'node:path'
 import Fs from 'node:fs'
 
-import { isTsSdkType, isTsReservedType, tsSafeTypeName } from '../dist/sdkgen.js'
+import {
+  isTsSdkType, isTsReservedType, tsSafeTypeName, tsMatchTypeName, tsTypeName, entityClassName,
+  opTypeName,
+} from '../dist/sdkgen.js'
 
 
 
@@ -78,5 +81,36 @@ describe('ts SDK type guard', () => {
     strictEqual(tsSafeTypeName('Control'), 'ControlType')
     strictEqual(tsSafeTypeName('Record'), 'RecordType')
     strictEqual(tsSafeTypeName('Branch'), 'Branch')
+  })
+})
+
+describe('ts match type names', () => {
+
+  test('a match type meets no data, op or class name, and no other match type', () => {
+    const ent = (name: string, ops: string[] = []) =>
+      ({ name, op: Object.fromEntries(ops.map((o) => [o, { points: [] }])) })
+    const coll: any = {
+      project: ent('project', ['load']),
+      project_match: ent('project_match'),
+      project_load: ent('project_load'),
+      record: ent('record'),
+      record_type_match: ent('record_type_match'),
+      plain: ent('plain'),
+    }
+    const match = (n: string) => tsMatchTypeName(coll[n], coll)
+    strictEqual(match('project'), 'ProjectMatch2')
+    strictEqual(match('project_load'), 'ProjectLoadMatch2')
+    strictEqual(match('plain'), 'PlainMatch')
+    strictEqual(tsTypeName(coll.record, coll), 'RecordType')
+
+    const held = new Set<string>()
+    for (const e of Object.values(coll) as any[]) {
+      held.add(tsTypeName(e, coll))
+      held.add(entityClassName(e, coll))
+      for (const op of Object.keys(e.op)) held.add(opTypeName(e.Name, op))
+    }
+    const names = Object.keys(coll).map(match)
+    deepStrictEqual(names.filter((n) => held.has(n) || isTsSdkType(n) || isTsReservedType(n)), [])
+    strictEqual(new Set(names).size, names.length)
   })
 })

@@ -1256,6 +1256,32 @@ name the API does not declare fails generation. A scheme of type `hmac`
 carries an `hmac` block that the generator compiles into the config once;
 see [the `hmac` feature](features.md#hmac).
 
+apidef 8 writes `info.security` itself. apidef 9 writes `info.scheme`
+instead, each scheme keyed by the name the API declares it under, and
+`info.requirement`, the sets of scheme names a call can send, the set that
+holds the API's primary scheme first. The generator reads `info.security`
+from a model built by either: before the fact pass, it derives the key from
+the other two, in the shape apidef 8 writes, and leaves a model that has no
+`info.requirement` as it is. The derived scheme is the first name of the
+first set, carrying the `exchange` that scheme declares, and each other set
+is an alternative, without an exchange. A key a project writes under
+`info.security` itself takes the place of the derived one. Three cases read
+differently from apidef 8:
+
+- where the first set holds two schemes, the derived scheme is the first of
+  them by name, and the set stays among the alternatives;
+- where apidef 8 named a primary scheme that no operation accepts, apidef 9
+  leaves that scheme out, so the derived scheme is the first set's;
+- where a guide scheme marked `primary` displaces a scheme that buys its
+  token, the exchange stays with that scheme, among the alternatives, so
+  the derived `info.security` carries none.
+
+A server's `scheme` may name a set, its names joined by `+`, under
+apidef 9. A client sends one scheme per server, so a server whose set
+names only schemes the API declares has no scheme of its own, and the
+generation warning names both the server and the set. A set that names any
+other scheme fails generation.
+
 ## `main.kit.config` (from apidef)
 
 Build/runtime configuration. The generator reads `config.auth.active`

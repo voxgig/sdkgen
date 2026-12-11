@@ -26,6 +26,31 @@ main: kit: info: servers: [
 `
 
 
+// The same API in the apidef 9 shape: each scheme by name, and the sets.
+const PAYCONEX_MODEL_9 = `
+main: kit: info: scheme: {
+  hmac: {
+    type: 'hmac'
+    hmac: {
+      header: 'authorization'
+      value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+      sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+      digest: 'sha256', key: 'utf8', output: 'hex'
+      body: { digest: 'sha256', output: 'hex' }
+      nonce: { bytes: 32, output: 'hex' }
+      time: 'unix', path: 'path'
+    }
+  }
+  basicAuth: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+}
+main: kit: info: requirement: [ [ 'hmac' ], [ 'basicAuth' ] ]
+main: kit: info: servers: [
+  { url: 'https://api.payconex.net/', name: 'prod', scheme: 'hmac' }
+  { url: 'https://api-cert.payconex.net', name: 'cert', scheme: 'basicAuth' }
+]
+`
+
+
 // The key decoding is renamed so the clean registry never reads it as a credential.
 const PAYCONEX_FORMAT = {
   header: 'authorization',
@@ -91,6 +116,7 @@ const RFC4231_2 = {
 export {
   PAYCONEX_SECURITY,
   PAYCONEX_MODEL,
+  PAYCONEX_MODEL_9,
   PAYCONEX_FORMAT,
   PAYCONEX_SCHEME,
   PAYCONEX_GET,
