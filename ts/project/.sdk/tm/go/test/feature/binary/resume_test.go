@@ -498,7 +498,7 @@ func TestBinaryResume(t *testing.T) {
 					// A string, which the options merge copies whole rather than byte by byte.
 					key: map[string]any{"data": string(seed), "type": mediaOf(read)}}}},
 				"net": faults,
-			}, map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}})
+			}, atPath(map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 			_, h := handleOf(t, client, read)
 			return h
 		}

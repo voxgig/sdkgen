@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue, goVarName, quickClient } from './utility_go'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -20,22 +20,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // - the SDK refuses rather than request a URL with a literal
-  // {account_id} in it - so a quickstart that omits them is a quickstart
-  // that fails on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const goServerField = 0 === svars.length ? '' :
-    `\n    "server": map[string]any{` +
-    svars.map((v: any) => `\n        "${v.name}": "<${v.name}>",`).join('') +
-    `\n    },`
-
-  const ctor = showKey
-    ? `sdk.New${model.const.Name}SDK(map[string]any{\n    "apikey": os.Getenv("${envName(model)}_APIKEY"),${showSecret ? `\n    "secret": os.Getenv("${envName(model)}_SECRET"),` : ''}${goServerField}\n})`
-    : ('' === goServerField
-      ? `sdk.New()`
-      : `sdk.New${model.const.Name}SDK(map[string]any{${goServerField}\n})`)
+  const ctor = quickClient(model, showKey, showSecret, '')
 
   Content(`\`\`\`go
 import sdk "${gomodule}"

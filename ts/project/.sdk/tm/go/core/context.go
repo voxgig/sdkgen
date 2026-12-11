@@ -23,7 +23,8 @@ type Context struct {
 	Config   map[string]any
 	Entopts  map[string]any
 	Options  map[string]any
-	CleanCfg any // the clean registry, beside the options rather than in them
+	Optable  []any // the option table make-options builds; read it through Option
+	CleanCfg any   // the clean registry, beside the options rather than in them
 	Opmap    map[string]*Operation
 	Opmu     *sync.Mutex
 	Response *Response
@@ -102,6 +103,7 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 			if s, ok := cm["signal"].(context.Context); ok {
 				ctx.Ctrl.Signal = s
 			}
+			ctx.Ctrl.Headers = headersOf(cm["headers"])
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
 		}
@@ -147,6 +149,11 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	}
 	if ctx.Options == nil && basectx != nil {
 		ctx.Options = basectx.Options
+	}
+	if t, ok := getCtxProp(ctxmap, "optable").([]any); ok {
+		ctx.Optable = t
+	} else if basectx != nil {
+		ctx.Optable = basectx.Optable
 	}
 	if cc := getCtxProp(ctxmap, "cleancfg"); cc != nil {
 		ctx.CleanCfg = cc
@@ -256,6 +263,20 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	ctx.Transfer = ctx.Ctrl.Transfer
 
 	return ctx
+}
+
+func headersOf(val any) map[string]any {
+	switch hs := val.(type) {
+	case map[string]any:
+		return hs
+	case map[string]string:
+		out := make(map[string]any, len(hs))
+		for name, value := range hs {
+			out[name] = value
+		}
+		return out
+	}
+	return nil
 }
 
 func transferOf(val any) *Transfer {

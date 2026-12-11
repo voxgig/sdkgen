@@ -610,7 +610,7 @@ func ${entity.name}DirectSetup(mockres any) *${entity.name}DirectSetupResult {
 		} {
 			mergedOpts[k] = v
 		}
-		client := newClient(mergedOpts)
+		client := newClient(atPath(mergedOpts))
 
 		idmap := map[string]any{}
 		if entidRaw, ok := env[${lit(entidEnvVar)}]; ok {
@@ -641,13 +641,13 @@ ${exampleIdBlock}
 		}, nil
 	}
 
-	client := newClient(map[string]any{
+	client := newClient(atPath(map[string]any{
 		"auth": nil,
 		"base": "http://localhost:8080",
 		"system": map[string]any{
 			"fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),
 		},
-	})
+	}))
 
 	return &${entity.name}DirectSetupResult{client: client, calls: calls, live: false, idmap: map[string]any{}, body: body}
 }

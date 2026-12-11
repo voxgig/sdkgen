@@ -182,7 +182,7 @@ func originOf(u *url.URL) string {
 }
 
 func apiOrigin(ctx *core.Context) string {
-	base, _ := ctx.Options["base"].(string)
+	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
 	u, err := url.Parse(base)
 	if nil != err || "" == u.Host {
 		return ""

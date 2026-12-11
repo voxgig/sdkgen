@@ -18797,7 +18797,10 @@ describe('the consumer targets move files through the SDK they wrap', () => {
 
   // A file API: a read answers the bytes of its URL under a name that leads
   // out of any directory, and every request is kept.
-  type FileApi = { base: string, seen: { method: string, url: string, body: string }[], close: () => void }
+  type FileApi = {
+    base: string, seen: { method: string, url: string, body: string, authorization?: string }[],
+    close: () => void,
+  }
 
   function fileApi(): Promise<FileApi> {
     const seen: FileApi['seen'] = []
@@ -18805,7 +18808,8 @@ describe('the consumer targets move files through the SDK they wrap', () => {
       const chunks: Buffer[] = []
       req.on('data', (c) => chunks.push(c))
       req.on('end', () => {
-        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8') })
+        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8'),
+          authorization: req.headers.authorization })
         if ('GET' === req.method) {
           const data = 'FILE ' + req.url
           res.writeHead(200, {
@@ -19166,6 +19170,54 @@ print(df.to_json(orient="records"))
       api.close()
     }
   })
+
+  // Where the project moves the options the consumers set, each binary still
+  // reaches the base and sends the credential the environment gives.
+  for (const target of ['go-cli', 'go-mcp']) {
+    test(target + ': a file reaches the base, with the credential, where the options moved', async (t) => {
+      const go = toolchain('go')
+      if (null == go) {
+        return t.skip('no go toolchain here')
+      }
+
+      const root = Path.join(tmp, target + '-moved')
+      await generateFiles(['go', target], root, FILES_MODEL + BASIC_TEMPLATED + MOVED_OPTIONS)
+      const dir = Path.join(root, target)
+      const bin = Path.join(dir, target.replace('go-', 'demo-') + ('win32' === process.platform ? '.exe' : ''))
+      goWork(dir)
+      const built = run(go, ['build', '-o', bin, '.'], dir)
+      ok(built.ok, target + ' does not build where the options moved:\n' + tail(built.out))
+
+      const api = await fileApi()
+      const work = Path.join(tmp, target + '-moved-work')
+      Fs.mkdirSync(work, { recursive: true })
+      const env = { ...process.env, DEMO_BASE: api.base, DEMO_APIKEY: 'KEY02', DEMO_SECRET: 'SEC02',
+        DEMO_SERVER_TENANT: 't1' }
+      try {
+        if ('go-cli' === target) {
+          const res = await runAsync(bin, ['save', '{id:"a01","$to":"art.png"}', 'artwork'], work, env)
+          strictEqual(res.code, 0, res.out)
+        }
+        else {
+          const mcp = mcpClient(bin, ['-files-root', work], env)
+          try {
+            await mcp.start()
+            const res = await mcp.call('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' })
+            ok(!res.error, res.text)
+          }
+          finally {
+            mcp.stop()
+          }
+        }
+        strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        deepStrictEqual(api.seen.map((req) => [req.method, req.url, req.authorization]),
+          [['GET', '/artwork/a01', 'Basic ' + Buffer.from('KEY02:SEC02').toString('base64')]])
+      }
+      finally {
+        api.close()
+      }
+    })
+  }
 })
 
 
@@ -20182,6 +20234,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'go',
     needs: 'make and go',
     command: () => null == toolchain('go') ? null : makeTest(),
+    ran: /^--- PASS: Test/m,
   },
   {
     target: 'py',

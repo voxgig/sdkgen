@@ -11,6 +11,7 @@ import {
   each,
   configDefinition,
   configReprSetting,
+  configPlaced,
   goModule,
   isConfigData,
   targetFeatures,
@@ -46,7 +47,8 @@ const Config = cmp(async function Config(props: any) {
 
   const { def: configDef, json } = configDefinition(model, target.name)
   const configJson = templateSafe('json', json)
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const asData = isConfigData(configJson, configReprSetting(model)) ||
+    configPlaced(model, target.name)
 
   const auth = configDef.options.auth
   const server = configDef.options.server

@@ -58,7 +58,7 @@ const SUITES: Record<string, Suite> = {
   },
   go: {
     file: 'go/test/feature/secrets/secrets_feature_test.go',
-    gate: /if options, _ := sdk\.MakeConfig\(\)\["options"\]\.\(map\[string\]any\); nil == options\["auth"\] \{\s*t\.Skip\(/,
+    gate: /if options, _ := sdk\.MakeConfig\(\)\["options"\]\.\(map\[string\]any\); nil == atHome\(options\)\["auth"\] \{\s*t\.Skip\(/,
     each: {
       test: /^func Test(?!AuthOff\b)\w+\(t \*testing\.T\) \{$/gm,
       guarded: /^func Test\w+\(t \*testing\.T\) \{\n\tskipWithoutAuth\(t\)\n/gm,

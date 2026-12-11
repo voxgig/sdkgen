@@ -197,9 +197,9 @@ ${hasList ? `
 			_, hasStreaming = fm["streaming"]
 		}
 		if hasStreaming {
-			streamSdk := sdk.TestSDK(seed, map[string]any{
+			streamSdk := sdk.TestSDK(seed, atPath(map[string]any{
 				"feature": map[string]any{"streaming": map[string]any{"active": true}},
-			})
+			}))
 			var got []any
 			for si := range streamSdk.${entity.Name}(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -333,7 +333,7 @@ ${fixtureIdentity(entity)}
 	options := map[string]any{}
 	options["entity"] = entityData["existing"]
 
-	client := sdk.TestSDK(options, extra)
+	client := sdk.TestSDK(options, atPath(extra))
 
 `)
 
@@ -394,7 +394,7 @@ ${fixtureIdentity(entity)}
 			},
 			extraOpts,
 		})
-		client = newClient(core.ToMapAny(mergedOpts))
+		client = newClient(atPath(core.ToMapAny(mergedOpts)))
 	}
 
 	live := env["${ENVVAR.live}"] == "TRUE"
@@ -1020,9 +1020,9 @@ function failureTests(model: Model, entity: ModelEntity): string {
 		}
 
 		if fhHasFeature("rbac") {
-			denied := sdk.TestSDK(nil, map[string]any{
+			denied := sdk.TestSDK(nil, atPath(map[string]any{
 				"feature": map[string]any{"rbac": map[string]any{"active": true, "deny": true}},
-			})
+			}))
 			var denyerr error
 			for si := range denied.${Name}(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -1051,9 +1051,15 @@ function failureTests(model: Model, entity: ModelEntity): string {
 	t.Run("unexpected", func(t *testing.T) {
 		hook := &${entity.name}FailHook{
 			BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "failhook", Active: true}}
-		client := sdk.TestSDK(nil, map[string]any{"extend": []any{hook}})
+		client, err := extendedClient(map[string]any{
+			"feature": map[string]any{"test": map[string]any{"active": true}},
+			"extend":  []any{hook},
+		})
+		if nil != err {
+			t.Fatal(err)
+		}
 
-		_, err := client.${Name}(nil).List(nil, nil)
+		_, err = client.${Name}(nil).List(nil, nil)
 		if nil == err || !strings.Contains(err.Error(), "hook failed") {
 			t.Fatalf("expected the hook's failure, got %v", err)
 		}
@@ -1090,9 +1096,9 @@ function validateTest(model: Model, entity: ModelEntity): string {
 		}
 		called := 0
 		onInvalid := func(map[string]any) { called++; panic("onInvalid failure") }
-		client := sdk.TestSDK(nil, map[string]any{
+		client := sdk.TestSDK(nil, atPath(map[string]any{
 			"feature": map[string]any{"validate": map[string]any{"active": true, "onInvalid": onInvalid}},
-		})
+		}))
 		_, err := client.${entity.Name}(nil).${bad.op[0].toUpperCase() + bad.op.slice(1)}(map[string]any{${args}}, nil)
 		if sdkerr, ok := err.(*${SdkError}); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
@@ -1340,7 +1346,7 @@ function routeTest(model: Model, entity: ModelEntity): string {
 	t.Run("create-route", func(t *testing.T) {
 		client := sdk.TestSDK(nil, nil)
 		given := func() map[string]any { return map[string]any{${given}} }
-		dflt := sdk.TestSDK(nil, map[string]any{"params": given()})
+		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": given()}))
 		for i, call := range []struct {
 			ent  core.${model.const.Name}EntityBase
 			data map[string]any
@@ -1375,7 +1381,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
   const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
   return `
 	t.Run("direct-route", func(t *testing.T) {
-		dflt := sdk.TestSDK(nil, map[string]any{"params": map[string]any{${given}}})
+		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": map[string]any{${given}}}))
 		fetchdef, err := dflt.Prepare(map[string]any{"path": ${JSON.stringify(path)}, "method": "GET"})
 		if err != nil {
 			t.Fatalf("prepare: %v", err)

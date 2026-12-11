@@ -65,7 +65,7 @@ func registerFileWords(r *eng.Registry, opts map[string]any) {
 			for k, v := range opts {
 				fopts[k] = v
 			}
-			fopts["feature"] = map[string]any{"binary": map[string]any{"active": true}}
+			// #BinaryOn
 			client, made = sdk.NewProjectNameSDK(fopts)
 		}
 		return client, made

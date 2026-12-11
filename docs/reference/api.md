@@ -639,11 +639,13 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `py` and `java` targets read their options through the
-table, so a template or component written for one of them, a package's
+The `ts`, `js`, `go`, `py` and `java` targets read their options through
+the table, so a template or component written for one of them, a package's
 included, reads an option the same way. It then reads the option wherever a
-project sets it. The names below are those of `ts` and `js`. In `py` they
-are in snake case, the `Schema` module is `schema.py` and the helpers are in
+project sets it. The names below are those of `ts` and `js`. A `go`
+template takes each from the generated `core` package, in Go's casing:
+`core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are in
+snake case, the `Schema` module is `schema.py` and the helpers are in
 `utility/option.py`, and [a `java` template](#in-a-java-template) has names
 of its own.
 
@@ -698,6 +700,13 @@ of the client's scheme is sent in place of the client's credential.
 
 ```ts
 await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })
+```
+
+In `go` the control is the operation's last argument:
+
+```go
+planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
+	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
 
 ## Test kit

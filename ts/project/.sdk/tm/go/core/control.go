@@ -16,4 +16,6 @@ type Control struct {
 	Signal context.Context
 	// One of the point's declared response types, sent as Accept.
 	Accept string
+	// Headers for this call alone, over the client's headers option.
+	Headers map[string]any
 }

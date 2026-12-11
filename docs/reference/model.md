@@ -909,9 +909,10 @@ new default, and added.
 ### Targets that read options through the table
 
 A target says that it reads its options through the table with
-`provides: { option: true }` in its model. The `ts`, `js`, `py` and `java`
-targets do, and so does the `py-data` target, which sets each option of the
-`py` clients it builds where their table puts it.
+`provides: { option: true }` in its model. The `ts`, `js`, `go`, `py` and
+`java` targets do. A target that wraps another declares it where each option
+it sets for its client goes at the option's path, as `go-cli`, `go-mcp` and
+`py-data` do.
 
 The generated `Schema` module of such a target carries `OPTION`, one entry
 for each record the target carries, active or not, keyed by id. An entry

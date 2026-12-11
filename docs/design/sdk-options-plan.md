@@ -1777,6 +1777,20 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - clojure copies the options on every operation in `op-allowed?`.
 - ocaml parses a dotted path on every `getpath_s` call.
 - F4's three options, in every target, retired in P6.
+- go's make-options differs from ts's in four places, each of which
+  changes what an SDK that moves nothing does, so each waits for the
+  canonical release (R15). *Filed 2026-12-11 from P4.* A caller's
+  `clean.keys` list replaces the config's, where ts merges the two by
+  index. `readWithin` (`tm/go/utility/media.go`) truncates a fractional
+  `limit.buffer`, where ts falls back to the default. An invalid option is
+  refused as `options_invalid`, where ts raises struct's error. And
+  `auth_required` ends `pass "<auth path>": nil` where ts ends
+  `pass auth: null`, while `server_var_required` prints the server map in
+  Go's syntax and does not clean it.
+- py-data names the `py` SDK it wraps with no version floor, and now
+  imports `schema.OPTION` and `utility.option`, which an older SDK lacks.
+  *Filed 2026-12-11 from P4.* Generated together, the two agree; a floor
+  at the generating SDK's version would keep them so once published.
 
 ## 13. Risks
 

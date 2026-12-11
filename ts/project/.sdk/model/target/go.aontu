@@ -14,7 +14,7 @@ main: kit: target: go: {
   # lives in this target's feature container (tm/go/feature/secrets/), so
   # a feature that resolves secrets through sekreto can apply here; `sign`:
   # it carries the hmac signer.
-  provides: { sekreto: true, schema: true, binary: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true, option: true }
   sign: digest: ['sha256', 'sha512']
 
   superseded: [

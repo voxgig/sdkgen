@@ -237,9 +237,7 @@ func TestPrimaryUtility(t *testing.T) {
 		initClient := sdk.TestSDK(nil, nil)
 		initUtility := initClient.GetUtility()
 		ctx := makeTestCtx(initClient, initUtility, nil)
-		ctx.Options["feature"] = map[string]any{
-			"initfeat": map[string]any{"active": true},
-		}
+		ctx.Options["feature"].(map[string]any)["initfeat"] = map[string]any{"active": true}
 
 		initCalled := false
 		feature := &testInitFeature{
@@ -259,9 +257,7 @@ func TestPrimaryUtility(t *testing.T) {
 		initClient := sdk.TestSDK(nil, nil)
 		initUtility := initClient.GetUtility()
 		ctx := makeTestCtx(initClient, initUtility, nil)
-		ctx.Options["feature"] = map[string]any{
-			"nofeat": map[string]any{"active": false},
-		}
+		ctx.Options["feature"].(map[string]any)["nofeat"] = map[string]any{"active": false}
 
 		initCalled := false
 		feature := &testInitFeature{
@@ -279,7 +275,7 @@ func TestPrimaryUtility(t *testing.T) {
 
 	t.Run("fetcher-live", func(t *testing.T) {
 		calls := []map[string]any{}
-		liveClient := newClient(map[string]any{
+		liveClient := newClient(atPath(map[string]any{
 			"auth": nil,
 			"base": "http://localhost:8080",
 			"system": map[string]any{
@@ -288,7 +284,7 @@ func TestPrimaryUtility(t *testing.T) {
 					return map[string]any{"status": 200, "statusText": "OK"}, nil
 				},
 			},
-		})
+		}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "load",
@@ -311,7 +307,7 @@ func TestPrimaryUtility(t *testing.T) {
 
 	t.Run("fetcher-blocked-test-mode", func(t *testing.T) {
 		// Create a live SDK then set mode to test (not using TestSDK, which installs test feature)
-		blockedClient := newClient(map[string]any{
+		blockedClient := newClient(atPath(map[string]any{
 			"auth": nil,
 			"base": "http://localhost:8080",
 			"system": map[string]any{
@@ -319,7 +315,7 @@ func TestPrimaryUtility(t *testing.T) {
 					return map[string]any{}, nil
 				},
 			},
-		})
+		}))
 		blockedClient.Mode = "test"
 
 		blockedUtility := blockedClient.GetUtility()
@@ -366,7 +362,7 @@ func TestPrimaryUtility(t *testing.T) {
 		}))
 		defer server.Close()
 
-		liveClient := newClient(map[string]any{"base": server.URL, "auth": nil})
+		liveClient := newClient(atPath(map[string]any{"base": server.URL, "auth": nil}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "load",
@@ -460,10 +456,10 @@ func TestPrimaryUtility(t *testing.T) {
 		// The secret is registered as a caller's is: it is the client's apikey.
 		fetch := func(cleanactive bool, path string, fetchdef map[string]any) (int, []arrival) {
 			t.Helper()
-			liveClient := newClient(map[string]any{
+			liveClient := newClient(atPath(map[string]any{
 				"base": apiURL, "apikey": secret, "auth": nil,
 				"clean": map[string]any{"active": cleanactive},
-			})
+			}))
 			liveUtility := liveClient.GetUtility()
 			ctx := liveUtility.MakeContext(map[string]any{"opname": "load"}, liveClient.GetRootCtx())
 			mu.Lock()
@@ -567,7 +563,7 @@ func TestPrimaryUtility(t *testing.T) {
 	})
 
 	t.Run("fetcher-getonly-guard", func(t *testing.T) {
-		liveClient := newClient(map[string]any{"base": "http://127.0.0.1:9", "auth": nil})
+		liveClient := newClient(atPath(map[string]any{"base": "http://127.0.0.1:9", "auth": nil}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "create",
@@ -684,13 +680,23 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("makeOptions-basic", func(t *testing.T) {
 		runsection(t, "makeOptions", func(args ...any) (any, error) {
 			in, _ := args[0].(map[string]any)
+			config := core.ToMapAny(in["config"])
+			if options := core.ToMapAny(config["options"]); nil != options {
+				placed := map[string]any{}
+				for k, v := range config {
+					placed[k] = v
+				}
+				placed["options"] = atPath(options)
+				config = placed
+			}
 			ctx := utility.MakeContext(map[string]any{
-				"options": in["options"],
-				"config":  in["config"],
+				"options": atPath(core.ToMapAny(in["options"])),
+				"config":  config,
 			}, nil)
 			ctx.Client = client
 			ctx.Utility = utility
-			return utility.MakeOptions(ctx)
+			out, err := utility.MakeOptions(ctx)
+			return atHome(out), err
 		})
 	})
 
@@ -786,7 +792,7 @@ func TestPrimaryUtility(t *testing.T) {
 
 	t.Run("makeSpec-basic", func(t *testing.T) {
 		setupOpts := getSpec(primary, "makeSpec", "DEF", "setup", "a")
-		specClient := sdk.TestSDK(nil, setupOpts)
+		specClient := sdk.TestSDK(nil, atPath(setupOpts))
 		specUtility := specClient.GetUtility()
 
 		runsection(t, "makeSpec", func(args ...any) (any, error) {
@@ -882,7 +888,7 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("prepareAuth-basic", func(t *testing.T) {
 		// Read from the config, never from a probe: a probe that finds no
 		// credential is the regression this section exists to catch.
-		if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == options["auth"] {
+		if nil == atHome(core.ToMapAny(sdk.MakeConfig()["options"]))["auth"] {
 			t.Skip("this SDK's config declares no auth, so it places no credential")
 		}
 
@@ -890,7 +896,7 @@ func TestPrimaryUtility(t *testing.T) {
 		if nil == setupOpts {
 			t.Skip(unkeyed)
 		}
-		authClient := sdk.TestSDK(nil, setupOpts)
+		authClient := sdk.TestSDK(nil, atPath(setupOpts))
 		authUtility := authClient.GetUtility()
 
 		// The corpus writes the credential as `headers.authorization`: a
@@ -1206,7 +1212,7 @@ func TestPrepareHeadersCookieTypedSlice(t *testing.T) {
 // A typed map is a map to a cookie argument as a typed slice is a list: its
 // keys go out as pairs, and replace the caller's cookies of those names.
 func TestPrepareHeadersCookieTypedMap(t *testing.T) {
-	client := sdk.TestSDK(nil, map[string]any{"headers": map[string]any{"Cookie": "lang=old; theme=dark"}})
+	client := sdk.TestSDK(nil, atPath(map[string]any{"headers": map[string]any{"Cookie": "lang=old; theme=dark"}}))
 	utility := client.GetUtility()
 	ctx := makeTestCtx(client, utility, nil)
 	ctx.Point = map[string]any{

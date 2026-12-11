@@ -23,6 +23,7 @@ import (
 	sdk "GOMODULE"
 	"GOMODULE/core"
 	feat "GOMODULE/feature"
+	"GOMODULE/test/testsupport"
 )
 
 // The vendor's published example request, and the same request as a POST.
@@ -201,14 +202,14 @@ func client(o over) (*sdk.ProjectNameSDK, *wire, error) {
 		secret = *o.secret
 	}
 	name, _ := scheme["name"].(string)
-	client, err := sdk.NewProjectNameSDK(map[string]any{
+	client, err := sdk.NewProjectNameSDK(testsupport.AtPath(map[string]any{
 		"test":   map[string]any{"active": !o.live},
 		"apikey": apikey, "secret": secret,
 		"base": vendor.base, "prefix": "", "suffix": "",
 		"auth":    map[string]any{"scheme": name},
 		"system":  system,
 		"feature": feature,
-	})
+	}))
 	return client, w, err
 }
 
@@ -316,13 +317,13 @@ func liveServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request
 	server := httptest.NewServer(recording(w, handle))
 	t.Cleanup(server.Close)
 	name, _ := scheme["name"].(string)
-	client, err := sdk.NewProjectNameSDK(map[string]any{
+	client, err := sdk.NewProjectNameSDK(testsupport.AtPath(map[string]any{
 		"test":   map[string]any{"active": false},
 		"apikey": vendor.apikey, "secret": vendor.secret,
 		"base": server.URL, "prefix": "", "suffix": "",
 		"auth":    map[string]any{"scheme": name},
 		"feature": map[string]any{"hmac": map[string]any{"active": true}},
-	})
+	}))
 	if err != nil {
 		t.Fatalf("the client could not be built: %v", err)
 	}

@@ -197,7 +197,7 @@ func registerFileTools(server *mcp.Server, opts map[string]any, dir string) erro
 			for k, v := range opts {
 				fopts[k] = v
 			}
-			fopts["feature"] = map[string]any{"binary": map[string]any{"active": true}}
+			// #BinaryOn
 			client, made = sdk.NewProjectNameSDK(fopts)
 		}
 		return client, made
