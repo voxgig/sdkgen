@@ -2521,6 +2521,74 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
             }), ty, f.clone())
         }));
     }
+
+    // The same rule holds a file given as data, bytes or a string.
+    let as_data = |send: Rc<dyn Fn(&Client, Value) -> Result<Value, ProjectNameError>>, f: Rc<Vec<u8>>| -> R {
+        let size = |def: &Value| RUSTCRATE::utility::media::body_bytes(&getp(def, "body")).map_or(0, |b| b.len());
+        let refusals = [
+            (Some("https://elsewhere.test/moved"), "an upload never follows a redirect to another origin"),
+            (None, "it names no location"),
+        ];
+        for bytes in [true, false] {
+            let file = || if bytes {
+                RUSTCRATE::utility::media::bytes_value(&f)
+            } else {
+                Value::str(String::from_utf8_lossy(&f).into_owned())
+            };
+            for status in [307u16, 308] {
+                for (location, why) in refusals {
+                    let (fetch, calls) = scripted(move |_, _, _| match location {
+                        Some(l) => answer(status, &[("location", l)], Some(b"")),
+                        None => answer(status, &[], Some(b"")),
+                    });
+                    let e = refused(send(&via(fetch, Value::Noval), file()))?;
+                    eq(e.code.as_str(), "binary_redirect_refused", &format!("{} {:?}: {}", status, location, e.msg))?;
+                    check(e.msg.contains(why), &e.msg)?;
+                    eq(calls.borrow().len(), 1, "requests")?;
+                }
+
+                let (fetch, calls) = scripted(move |url, _, _| if url.ends_with("/moved") {
+                    json_ok()
+                } else {
+                    answer(status, &[("location", "/moved")], Some(b""))
+                });
+                send(&via(fetch, Value::Noval), file()).map_err(|e| format!("{}: {}", status, e.msg))?;
+                let calls = calls.borrow();
+                eq(calls.len(), 2, &format!("{} requests", status))?;
+                eq(calls[1].0.as_str(), "http://api.test/moved", &status.to_string())?;
+                eq(size(&calls[1].1), size(&calls[0].1), &status.to_string())?;
+                check(f.len() <= size(&calls[1].1), &status.to_string())?;
+            }
+        }
+        Ok(())
+    };
+    let as_data = Rc::new(as_data);
+
+    if let Some(multi) = found.multipart.first().cloned() {
+        let (d, f) = (as_data.clone(), file.clone());
+        add("H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, or fails", Box::new(move || {
+            let (m, field) = (multi.clone(), multipart_field(&multi));
+            d(Rc::new(move |cl, file| {
+                let e = entity(cl, &m.entity).expect("the generated table names the entity");
+                let args = select_args(&m);
+                setp(&args, &field, file);
+                (e.op)(&m.op, args, Value::Noval, OpWith::default())
+            }), f.clone())
+        }));
+    }
+
+    if let Some(write) = found.write.first().cloned() {
+        let (d, f) = (as_data.clone(), file.clone());
+        add("H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails", Box::new(move || {
+            let w = write.clone();
+            d(Rc::new(move |cl, file| {
+                let e = entity(cl, &w.entity).expect("the generated table names the entity");
+                let args = select_args(&w);
+                setp(&args, "$body", file);
+                (e.op)(&w.op, args, Value::Noval, OpWith::default())
+            }), f.clone())
+        }));
+    }
     out
 }
 
