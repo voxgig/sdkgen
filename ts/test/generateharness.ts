@@ -2557,9 +2557,30 @@ async function apiKit(dir: string, shape: { file: string, slug: string }, guide 
 
 
 // The source makeModel takes as `api`, for an API's kit.
+// apidef's result names a linked entity or area alone, where its model files
+// write the address as a path, which JSON cannot hold: mark each, then
+// write it as apidef's own writer does.
 function kitSource(slug: string, kit: any): string {
+  const paths: string[] = []
+  const mark = (address: string) => '\u0001' + (paths.push(address) - 1)
+  const copy = JSON.parse(JSON.stringify(kit))
+  for (const entity of Object.values<any>(copy.entity ?? {})) {
+    const relations = entity?.relations
+    for (const chain of relations?.ancestors ?? []) {
+      for (const link of chain) {
+        if ('string' === typeof link?.entity) {
+          link.entity = mark('$.main.kit.entity.' + link.entity)
+        }
+      }
+    }
+    if ('string' === typeof relations?.area) {
+      relations.area = mark('$.main.kit.area.' + relations.area)
+    }
+  }
+  const text = JSON.stringify(copy)
+    .replace(/"\\u0001(\d+)"/g, (_all, at) => 'path(' + JSON.stringify(paths[Number(at)]) + ')')
   return `name: '${slug}'\n` +
-    `main: ${KIT}: ${JSON.stringify(kit)}\n` +
+    `main: ${KIT}: ${text}\n` +
     `main: ${KIT}: config: headers: { 'content-type': 'application/json' }\n`
 }
 
