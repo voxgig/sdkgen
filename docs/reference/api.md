@@ -705,6 +705,10 @@ of the context's client, or else that client's `options()`.
   holds it.
 - `secretsActive(ctx)`: whether the `secrets` feature places the
   credential.
+- `DERIVED`: the entries of the values construction derives, which the
+  accessor reads as it reads an option: `featureorder`, `testmode`,
+  `scheme`, `allowmethod` and `allowop`. `option(ctx, DERIVED.testmode)`
+  says whether the client is in test mode.
 
 ### In a `java` template
 
@@ -712,7 +716,8 @@ The generated `core/Schema.java` returns the entries from `Schema.option()`,
 and `utility/Option.java` holds them as `Option.OPTION`, keyed by id, beside
 the same accessors as static methods: `Option.option(ctx,
 Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
-`Option.optionAt`, `Option.configOption` and `Option.secretsActive`.
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`, with
+the derived entries in `Option.DERIVED`.
 `Option.path(id)` gives the path a caller sets an option at, which a message
 that names the option prints.
 
