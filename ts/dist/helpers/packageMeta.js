@@ -4,6 +4,7 @@ exports.langLabel = exports.LANG_LABEL = exports.GENERATOR_URL = exports.SECURIT
 exports.sdkName = sdkName;
 exports.originName = originName;
 exports.repoInfo = repoInfo;
+exports.diagramHref = diagramHref;
 exports.releaseBranch = releaseBranch;
 exports.apiName = apiName;
 exports.packageName = packageName;
@@ -129,6 +130,17 @@ function docsSiteUrl(model) {
     const org = seg[0];
     const repo = seg[seg.length - 1];
     return org && repo ? `https://${org}.github.io/${repo}/` : '';
+}
+// Where the root README's entity diagram leads: the repository's front page,
+// which shows the README. GitHub follows only an absolute link out of a diagram;
+// no other host is known to follow one. A model without a name, such as the one
+// `package check` builds for a target alone, names no repository.
+function diagramHref(model) {
+    if (null == model?.name) {
+        return '';
+    }
+    const { host, repoUrl } = repoInfo(model);
+    return 'github.com' === host ? repoUrl : '';
 }
 function goModule(model, target) {
     const declared = model?.main?.[apidef_1.KIT]?.target?.[target]?.module?.path;

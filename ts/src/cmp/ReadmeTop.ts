@@ -28,7 +28,8 @@ import { optionPairs, optionPath, serverVariableOption } from '../helpers/option
 import type { OptionPairs } from '../helpers/optionkey'
 import { documentOrder, externalName, surfaceOf } from '../helpers/surface'
 import { copyMode, MERGE } from '../helpers/copymerge'
-import type { EntityDiagram } from '../helpers/diagram'
+import { diagramAnchor } from '../helpers/diagram'
+import type { DiagramCell, EntityDiagram } from '../helpers/diagram'
 
 import {
   installCommand as pkgInstall,
@@ -191,8 +192,18 @@ ${tagline}
 })
 
 
+// What an arrow's label means, as the sentence above the diagram says it.
+const DIAGRAM_KINDS: Record<string, string> = {
+  param: 'the entity\'s path takes the other\'s id',
+  segment: 'the entity\'s path sits under the other\'s',
+  query: 'a query parameter takes the other entity\'s id',
+  body: 'a request body carries the other entity\'s id',
+  field: 'a field holds the other entity\'s id',
+}
+
+
 const ReadmeTopEntityDiagram = cmp(function ReadmeTopEntityDiagram(props: any) {
-  const { model, activeEntities } = props.s
+  const { model, activeEntities, productName } = props.s
 
   const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
   if ('none' === diagram.form) {
@@ -203,39 +214,49 @@ const ReadmeTopEntityDiagram = cmp(function ReadmeTopEntityDiagram(props: any) {
   const title = (name: string) => names.get(name) ?? name
   const id = (prefix: string, name: string) => prefix + name.replace(/\W/g, '_')
   const label = (kind: string) => kind.replace(/\W/g, '') || 'link'
+  const node = (cell: DiagramCell) => 'entity' === cell.kind ? id('e_', cell.name) :
+    'area' === cell.kind ? id('a_', cell.name) : 'm_rest'
+
+  const product = String(productName ?? '').trim() || model.Name + ' API'
+  const api = /API$/.test(product) ? product : product + ' API'
+  const legend = diagram.kinds.filter((kind) => null != DIAGRAM_KINDS[kind])
+    .map((kind) => `\`${label(kind)}\`, ${DIAGRAM_KINDS[kind]}`)
+  const intro = [
+    `The semantic entities of the ${api}${0 < diagram.links.length ? ', and the links between them' : ''}.`,
+    ...(0 < legend.length ? [`An arrow's label says where its link appears: ${legend.join('; ')}.`] : []),
+    ...(0 < diagram.areas.length ? ['Where entities share a path segment, one box counts them.'] : []),
+    ...('' !== diagram.href ? ['Select an entity to go to its row in [Entities](#entities).'] : []),
+  ]
+  Content(`${intro.join(' ')}
+
+`)
 
   // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
   const lines = ['flowchart LR']
   diagram.boxes.forEach((box) => lines.push(
     `  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`))
-  diagram.links.forEach((link) => lines.push(
-    `  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`))
-  diagram.rows.forEach((row) => lines.push('  ' + row.map((name) => id('e_', name)).join(' ~~~ ')))
   diagram.areas.forEach((area) => lines.push(
     `  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`))
-  diagram.arearows.forEach((row) => lines.push('  ' + row.map((name) => id('a_', name)).join(' ~~~ ')))
+  if (0 < diagram.rest) {
+    lines.push(`  m_rest("${diagram.rest} more ${1 === diagram.rest ? 'entity' : 'entities'}")`)
+  }
+  diagram.links.forEach((link) => lines.push(
+    `  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`))
+  diagram.rows.forEach((row) => lines.push('  ' + row.map(node).join(' ~~~ ')))
+
+  // A relative link would load GitHub's diagram frame in place of the page.
+  if ('' !== diagram.href) {
+    diagram.boxes.forEach((box) => lines.push(
+      `  click ${id('e_', box.name)} href "${diagram.href}#${diagramAnchor(box.name)}"`))
+    const counted = [...diagram.areas.map((area) => id('a_', area.name)), ...(0 < diagram.rest ? ['m_rest'] : [])]
+    counted.forEach((name) => lines.push(`  click ${name} href "${diagram.href}#entities"`))
+  }
 
   Content(`\`\`\`mermaid
 ${lines.join('\n')}
 \`\`\`
 
 `)
-
-  if (0 < diagram.also.length) {
-    Content(`Also: ${diagram.also.map(title).join(', ')}.
-
-`)
-  }
-  else if (0 === diagram.drawn) {
-    Content(`${diagram.total} entities, grouped where they share a path segment. All are listed under [Entities](#entities).
-
-`)
-  }
-  else if (diagram.drawn < diagram.total) {
-    Content(`${diagram.drawn} of ${diagram.total} entities drawn. All are listed under [Entities](#entities).
-
-`)
-  }
 })
 
 
@@ -567,6 +588,11 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 const ReadmeTopEntities = cmp(function ReadmeTopEntities(props: any) {
   const { model, activeEntities } = props.s
 
+  // Each box of the entity diagram leads to its entity's row.
+  const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
+  const anchor = (name: string) => 'none' !== diagram.form && '' !== diagram.href ?
+    `<a id="${diagramAnchor(name)}"></a>` : ''
+
   if (activeEntities.length > 0) {
     Content(`## Entities
 
@@ -581,7 +607,7 @@ The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.le
       const entdesc = fact(ent, 'desc').cell ||
         `The ${ent.Name} entity${opNames.length ? ' (' + opNames.join(', ') + ')' : ''}.`
       const path = entityPath(ent)
-      Content(`| **${ent.Name}** | ${entdesc} | \`${path}\` |
+      Content(`| ${anchor(ent.name)}**${ent.Name}** | ${entdesc} | \`${path}\` |
 `)
     })
 
