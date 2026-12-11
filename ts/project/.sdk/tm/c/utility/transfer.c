@@ -355,8 +355,10 @@ const char* transfer_hop_refusal(Context* ctx, bool upload, const char* from, co
   return NULL;
 }
 
+// A request that lifted a value under a binary name: a source, or data, null included.
 bool transfer_carries_file(Context* ctx) {
-  return NULL != ctx && 0 < ctx->ngiven;
+  return NULL != ctx && (0 < ctx->ngiven ||
+    (voxgig_is_map(ctx->lifted) && 0 < voxgig_as_map(ctx->lifted)->len));
 }
 
 bool transfer_governed(Context* ctx) {
