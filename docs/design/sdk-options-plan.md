@@ -1801,6 +1801,31 @@ To be confirmed and filed, and fixed in P4 unless noted.
   request since D20 closed F16 in py. The canonical release makes it
   read-only, so the assignment fails where it now does nothing. *Filed
   2026-12-11 from P4.*
+- rb's `client.options` still takes an assignment (`attr_accessor`),
+  which reaches no request since D20 closed F16 in rb, as the comment on
+  the accessor says. The canonical release makes it read-only, so the
+  assignment fails where it now does nothing. *Filed 2026-12-11 from P4.*
+- py's `client.options` is the map its table reads from, so a write inside
+  one of the maps it holds, such as a header added to its `headers`, still
+  reaches a request, against D20 and the property's docstring; a new map
+  assigned there, or a new value at one of its keys, does not. A generated
+  py SDK shows all three. rb's accessor holds a copy of that map, made at
+  construction, its `options_map` copies the map the client reads, as ts's
+  `options()` does, and a construction test pins all three writes. py
+  needs the same copy, a change of the kind D20 already made to the other
+  two writes; P4's rb change leaves py's tree as it is. *Filed 2026-12-11
+  from P4.*
+- rb's make-options follows ts's order and codes, and refuses an invalid
+  option with the struct port's own error, cleaned, as ts does. Two
+  messages are spelled in Ruby: `auth_required` ends
+  `pass "<auth path>" => nil` where ts ends `pass auth: null`, and a server
+  variable it cannot fill raises `ArgumentError`, uncleaned and uncoded as
+  ts's plain error is, showing the map to pass as a Ruby hash. Each tells a
+  Ruby caller what to write, so neither is a defect; coding the second, as
+  go does, changes a type a caller may rescue, so it waits with ts's for
+  the canonical release (R15). rb puts no default transport in the options
+  where ts puts the runtime's `fetch`, since its fetcher falls back to
+  `Net::HTTP` itself. *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 
