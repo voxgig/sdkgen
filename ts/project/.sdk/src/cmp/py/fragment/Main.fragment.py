@@ -47,14 +47,15 @@ class ProjectNameSDK:
             "shared": {},
         }, None)
 
-        self.options = utility.make_options(self._rootctx)
+        opts = utility.make_options(self._rootctx)
 
         rootctx = self._rootctx
 
         if feature_option(rootctx, "test", "active") is True:
             self.mode = "test"
 
-        self._rootctx.options = self.options
+        self._rootctx.options = opts
+        self.options = vs.clone(opts)
 
         # Add features in the resolved order (make_options puts an explicit
         # list order first, else defaults to test-first). Ordering matters: the
@@ -117,10 +118,10 @@ class ProjectNameSDK:
 
     @property
     def options(self):
-        """The options as construction validated them. The client reads each
-        one once, at construction: a change written into this map, or a new map
-        assigned here, changes no request, so build another client for other
-        options."""
+        """A copy of the options as construction validated them. The client
+        reads each one once, at construction, from a map of its own: a change
+        written into this one, or a new map assigned here, changes no request,
+        so build another client for other options."""
         return self._options
 
     @options.setter
@@ -130,8 +131,9 @@ class ProjectNameSDK:
     def __repr__(self):
         return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
+    # What the client reads, not the copy a caller may have written into.
     def options_map(self):
-        out = vs.clone(self.options)
+        out = vs.clone(self._rootctx.options)
         if isinstance(out, dict):
             return out
         return {}
