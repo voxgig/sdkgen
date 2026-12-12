@@ -47,9 +47,7 @@ const PAIR_ONLY = NESTED + off('record', 'utility')
 
 const REPO = 'https://github.com/voxgig-sdk/demo-sdk'
 
-const INTRO = 'The semantic entities of the Demo API, and the links between them. ' +
-  'An arrow\'s label says where its link appears: `param`, the entity\'s path takes the other\'s id. ' +
-  'Select an entity to go to its row in [Entities](#entities).'
+const INTRO = 'The semantic entities of the API are shown in this diagram:'
 
 const BLOCK = [
   '```mermaid',
@@ -96,8 +94,7 @@ describe('the entity diagram of the root README', () => {
       ok(drawn.includes('["' + name + '"]'), name + ' is not drawn:\n' + drawn)
     }
     ok(!drawn.includes('-->'))
-    strictEqual(intro(readme),
-      'The semantic entities of the Demo API. Select an entity to go to its row in [Entities](#entities).')
+    strictEqual(intro(readme), INTRO)
     ok(!/^Also: /m.test(readme))
   })
 
@@ -129,15 +126,34 @@ describe('the entity diagram of the root README', () => {
       .map((name) => name + '#entity-' + name.toLowerCase()))
   })
 
-  test('the legend names each kind the arrows use, in the order they first use them', async () => {
+  test('the line before the diagram is the same whatever it draws, the API is called or its host is', async () => {
     const PLANET = '$.main.kit.entity.planet'
-    const readme = await rootReadme(NESTED, (model: any) => {
+    const kinds = (model: any) => {
       model.main[KIT].entity.satellite.relations = { ancestors: [[{ kind: 'field', via: 'planet_id', entity: PLANET }]] }
       model.main[KIT].entity.record.relations = { ancestors: [[{ kind: 'segment', entity: PLANET }]] }
-    })
-    strictEqual(intro(readme), 'The semantic entities of the Demo API, and the links between them. ' +
-      'An arrow\'s label says where its link appears: `segment`, the entity\'s path sits under the other\'s; ' +
-      '`field`, a field holds the other entity\'s id. Select an entity to go to its row in [Entities](#entities).')
+    }
+    // Thirteen more beside record and utility, in the west and east areas: past the twelve drawn alone.
+    const areas = (model: any) => {
+      for (let i = 0; i < 13; i++) {
+        const name = 'extra' + String(i).padStart(2, '0')
+        model.main[KIT].entity[name] = {
+          ...model.main[KIT].entity.utility, name,
+          relations: { area: '$.main.kit.area.' + (0 === i % 2 ? 'west' : 'east') },
+        }
+      }
+    }
+    const readmes: Record<string, string> = {
+      flat: await rootReadme(),
+      kinds: await rootReadme(NESTED, kinds),
+      areas: await rootReadme(NESTED, areas),
+      title: await rootReadme(PAIR_ONLY + "\nmain: kit: text: title: 'SolarAPI'"),
+      host: await rootReadme(NESTED + "\nmain: kit: repo: host: 'gitlab.com'"),
+    }
+    ok(block(readmes.kinds).includes('  e_planet -- segment --> e_record\n'), block(readmes.kinds))
+    ok(block(readmes.areas).includes('  a_west(["West<br/>7 entities"])\n'), block(readmes.areas))
+    for (const [name, readme] of Object.entries(readmes)) {
+      strictEqual(intro(readme), INTRO, name)
+    }
   })
 
   test('entities past what the diagram draws are counted in one box that leads to the table', async () => {
@@ -152,14 +168,6 @@ describe('the entity diagram of the root README', () => {
     ok(drawn.includes('  m_rest("15 more entities")\n'), drawn)
     ok(drawn.includes(`  click m_rest href "${REPO}#entities"\n`), drawn)
     ok(!readme.includes('entities drawn'))
-  })
-
-  test('the introduction names the API as its title does', async () => {
-    const opening = async (title: string) =>
-      intro(await rootReadme(PAIR_ONLY + `\nmain: kit: text: title: '${title}'`)).split('.')[0]
-    strictEqual(await opening('SolarAPI'), 'The semantic entities of the SolarAPI, and the links between them')
-    strictEqual(await opening('Solar Planets'),
-      'The semantic entities of the Solar Planets API, and the links between them')
   })
 
   test('a model of one entity has no diagram, and its table no anchors', async () => {
@@ -180,7 +188,7 @@ describe('the entity diagram of the root README', () => {
     const readme = await rootReadme(NESTED + "\nmain: kit: repo: host: 'gitlab.com'")
     ok(block(readme).includes('e_planet -- param --> e_satellite'))
     deepStrictEqual([...block(readme).matchAll(LINK)], [])
-    ok(!intro(readme).includes('Select'), intro(readme))
+    strictEqual(intro(readme), INTRO)
     deepStrictEqual(listed(readme), ['Planet', 'Record', 'Satellite', 'Utility'])
   })
 

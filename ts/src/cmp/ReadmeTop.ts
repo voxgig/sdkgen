@@ -192,18 +192,8 @@ ${tagline}
 })
 
 
-// What an arrow's label means, as the sentence above the diagram says it.
-const DIAGRAM_KINDS: Record<string, string> = {
-  param: 'the entity\'s path takes the other\'s id',
-  segment: 'the entity\'s path sits under the other\'s',
-  query: 'a query parameter takes the other entity\'s id',
-  body: 'a request body carries the other entity\'s id',
-  field: 'a field holds the other entity\'s id',
-}
-
-
 const ReadmeTopEntityDiagram = cmp(function ReadmeTopEntityDiagram(props: any) {
-  const { model, activeEntities, productName } = props.s
+  const { model, activeEntities } = props.s
 
   const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
   if ('none' === diagram.form) {
@@ -217,17 +207,7 @@ const ReadmeTopEntityDiagram = cmp(function ReadmeTopEntityDiagram(props: any) {
   const node = (cell: DiagramCell) => 'entity' === cell.kind ? id('e_', cell.name) :
     'area' === cell.kind ? id('a_', cell.name) : 'm_rest'
 
-  const product = String(productName ?? '').trim() || model.Name + ' API'
-  const api = /API$/.test(product) ? product : product + ' API'
-  const legend = diagram.kinds.filter((kind) => null != DIAGRAM_KINDS[kind])
-    .map((kind) => `\`${label(kind)}\`, ${DIAGRAM_KINDS[kind]}`)
-  const intro = [
-    `The semantic entities of the ${api}${0 < diagram.links.length ? ', and the links between them' : ''}.`,
-    ...(0 < legend.length ? [`An arrow's label says where its link appears: ${legend.join('; ')}.`] : []),
-    ...(0 < diagram.areas.length ? ['Where entities share a path segment, one box counts them.'] : []),
-    ...('' !== diagram.href ? ['Select an entity to go to its row in [Entities](#entities).'] : []),
-  ]
-  Content(`${intro.join(' ')}
+  Content(`The semantic entities of the API are shown in this diagram:
 
 `)
 
