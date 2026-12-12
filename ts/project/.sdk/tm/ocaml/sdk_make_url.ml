@@ -5,6 +5,43 @@ open Sdk_types
 open Sdk_helpers
 open Sdk_param
 
+let query_delimiter = function
+  | "spaceDelimited" -> "%20"
+  | "pipeDelimited" -> "%7C"
+  | "tabDelimited" -> "%09"
+  | _ -> ","
+
+(* A query value as its parameter's style and explode send it, where OpenAPI's
+ * default is form and exploded. An empty list or map sends nothing. *)
+let query_pairs (point : value) (key : string) (v : value) : string list =
+  let esc x = escurl_s (vstring x) in
+  let entries = match v with
+    | List r -> Some (List.map (fun item -> (None, item)) !r)
+    | Map _ -> Some (List.map (fun k -> (Some k, getp v k)) (keysof v))
+    | _ -> None in
+  match entries with
+  | None -> [escurl_s key ^ "=" ^ esc v]
+  | Some entries ->
+    let args = match getp (getp point "args") "query" with List r -> !r | _ -> [] in
+    let declared field =
+      List.find_opt (fun qd -> match getp qd field with Str s -> s = key | _ -> false) args in
+    let arg = match declared "orig" with
+      | Some a -> a
+      | None -> (match declared "name" with Some a -> a | None -> Noval) in
+    let style = match getp arg "style" with Str s -> s | _ -> "form" in
+    let explode = match getp arg "explode" with Bool b -> b | _ -> style = "form" in
+    let is_map = match v with Map _ -> true | _ -> false in
+    let name k = match k with Some k -> k | None -> key in
+    if is_map && style = "deepObject" then
+      List.map (fun (k, x) -> escurl_s (key ^ "[" ^ name k ^ "]") ^ "=" ^ esc x) entries
+    else if explode then
+      List.map (fun (k, x) -> escurl_s (name k) ^ "=" ^ esc x) entries
+    else
+      match List.concat_map (fun (k, x) ->
+          match k with Some k -> [escurl_s k; esc x] | None -> [esc x]) entries with
+      | [] -> []
+      | parts -> [escurl_s key ^ "=" ^ String.concat (query_delimiter style) parts]
+
 let make_url_util (ctx : ctx) : (string * sdk_error option) =
   match ctx.c_spec, ctx.c_result with
   | None, _ -> ("", Some (ctx_make_error ctx "url_no_spec" "Expected context spec property to be defined."))
@@ -59,8 +96,9 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
       List.iter (fun key ->
           let v = getp spec.sp_query key in
           if not (is_noval v) then begin
-            url := !url ^ !qsep ^ escurl_s key ^ "=" ^ escurl_s (vstring v);
-            qsep := "&";
+            List.iter (fun pair ->
+                url := !url ^ !qsep ^ pair;
+                qsep := "&") (query_pairs ctx.c_point key v);
             (* Sent with the request, never recorded as the entity's match. *)
             if not (List.mem key spec.sp_authquery) then setp resmatch key v
           end) (keysof spec.sp_query);

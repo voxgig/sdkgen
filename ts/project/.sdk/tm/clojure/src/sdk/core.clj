@@ -1959,6 +1959,34 @@
             (when (and (string? k) (contains? #{"." ".."} s)) [k s])))
         (or (vs/items params) [])))
 
+(def ^:private query-delimiter
+  {"spaceDelimited" "%20" "pipeDelimited" "%7C" "tabDelimited" "%09"})
+
+;; A query value as its parameter's style and explode send it, where OpenAPI's
+;; default is form and exploded. An empty list or map sends nothing.
+(defn- query-pairs [point k v]
+  (let [esc (fn [x] (vs/escurl (if (string? x) x (vs/stringify x))))]
+    (if-not (or (vs/islist v) (vs/ismap v))
+      [(str (vs/escurl k) "=" (esc v))]
+      (let [args (when point (vs/getprop point "args"))
+            defs (when (vs/ismap args) (vs/getprop args "query"))
+            defs (if (vs/islist defs) (seq defs) [])
+            arg (or (first (filter #(= k (vs/getprop % "orig")) defs))
+                    (first (filter #(= k (vs/getprop % "name")) defs)))
+            style (let [s (vs/getprop arg "style")] (if (string? s) s "form"))
+            explode (let [e (vs/getprop arg "explode")] (if (boolean? e) e (= "form" style)))
+            entries (map (fn [item] [(vs/getprop item 0) (vs/getprop item 1)]) (or (vs/items v) []))]
+        (cond
+          (and (vs/ismap v) (= "deepObject" style))
+          (vec (for [[ik iv] entries] (str (vs/escurl (str k "[" ik "]")) "=" (esc iv))))
+          explode
+          (vec (for [[ik iv] entries] (str (vs/escurl (if (vs/islist v) k ik)) "=" (esc iv))))
+          :else
+          (let [parts (mapcat (fn [[ik iv]] (if (vs/islist v) [(esc iv)] [(vs/escurl ik) (esc iv)])) entries)]
+            (if (empty? parts)
+              []
+              [(str (vs/escurl k) "=" (str/join (get query-delimiter style ",") parts))])))))))
+
 (defn u-make-url
   "The full request URL. ctx: the context atom. Returns [url err], url a
   string."
@@ -2007,11 +2035,11 @@
                 (doseq [item (or (vs/items (oget spec :query)) [])]
                   (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                     (when (and (some? v) (string? k))
-                      (let [val-str (if (string? v) v (vs/stringify v))]
-                        (reset! url (str @url @qsep (vs/escurl k) "=" (vs/escurl val-str)))
-                        (reset! qsep "&")
-                        (when-not (contains? authquery k)
-                          (.put ^java.util.Map resmatch k v)))))))
+                      (doseq [pair (query-pairs point k v)]
+                        (reset! url (str @url @qsep pair))
+                        (reset! qsep "&"))
+                      (when-not (contains? authquery k)
+                        (.put ^java.util.Map resmatch k v))))))
               (oset! result :resmatch resmatch)
               [@url nil])))))))
 

@@ -1114,13 +1114,61 @@ object MakeUrl {
       val key = item.get(0) match { case s: String => s; case _ => "" }
       val v = item.get(1)
       if (v != null) {
-        url += qsep + Struct.escurl(key) + "=" + Struct.escurl(Struct.stringify(v))
-        qsep = "&"
+        for (pair <- queryPairs(ctx, key, v)) {
+          url += qsep + pair
+          qsep = "&"
+        }
         if (!authquery.contains(key)) resmatch.put(key, v)
       }
     }
 
     result.resmatch = resmatch
     url
+  }
+
+  private val QueryDelimiter =
+    Map("spaceDelimited" -> "%20", "pipeDelimited" -> "%7C", "tabDelimited" -> "%09")
+
+  private def escQuery(v: Object): String = Struct.escurl(Struct.stringify(v))
+
+  // A query value as its parameter's style and explode send it, where OpenAPI's
+  // default is form and exploded. An empty list or map sends nothing.
+  private def queryPairs(ctx: Context, key: String, v: Object): Seq[String] = {
+    val isList = Struct.islist(v)
+    val isMap = Struct.ismap(v)
+    if (!isList && !isMap) return Seq(escQuery(key) + "=" + escQuery(v))
+    val ql: Object =
+      if (ctx.point == null) null else Struct.getpath(ctx.point, java.util.List.of("args", "query"))
+    val args: Seq[Object] = ql match {
+      case l: JList[_] => l.toArray.toSeq
+      case _ => Seq.empty
+    }
+    val arg: Object = args.find(qd => key == Struct.getprop(qd, "orig"))
+      .orElse(args.find(qd => key == Struct.getprop(qd, "name"))).orNull
+    val style = Struct.getprop(arg, "style") match {
+      case s: String => s
+      case _ => "form"
+    }
+    val explode = Struct.getprop(arg, "explode") match {
+      case b: java.lang.Boolean => b.booleanValue
+      case _ => "form" == style
+    }
+    val pairs = scala.collection.mutable.ArrayBuffer[String]()
+    val parts = scala.collection.mutable.ArrayBuffer[String]()
+    val it = Struct.items(v).iterator()
+    while (it.hasNext) {
+      val item = it.next()
+      val k = item.get(0) match { case s: String => s; case _ => "" }
+      val iv = item.get(1)
+      if (isMap && "deepObject" == style) pairs += escQuery(key + "[" + k + "]") + "=" + escQuery(iv)
+      else if (explode) pairs += escQuery(if (isList) key else k) + "=" + escQuery(iv)
+      else if (isList) parts += escQuery(iv)
+      else {
+        parts += escQuery(k)
+        parts += escQuery(iv)
+      }
+    }
+    if (parts.nonEmpty) pairs += escQuery(key) + "=" + parts.mkString(QueryDelimiter.getOrElse(style, ","))
+    pairs.toSeq
   }
 }

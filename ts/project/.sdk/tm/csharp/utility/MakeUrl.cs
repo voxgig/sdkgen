@@ -78,9 +78,11 @@ public static partial class SdkUtility
             var val = item[1];
             if (val != null)
             {
-                url += qsep + StructUtils.EscUrl(key) + "=" +
-                    StructUtils.EscUrl(StructUtils.Stringify(val));
-                qsep = "&";
+                foreach (var pair in QueryPairs(ctx, key, val))
+                {
+                    url += qsep + pair;
+                    qsep = "&";
+                }
                 if (!authquery.Contains(key))
                 {
                     resmatch[key] = val;
@@ -91,5 +93,72 @@ public static partial class SdkUtility
         result.Resmatch = resmatch;
 
         return url;
+    }
+
+    private static readonly Dictionary<string, string> QueryDelimiter = new()
+    {
+        ["spaceDelimited"] = "%20", ["pipeDelimited"] = "%7C", ["tabDelimited"] = "%09",
+    };
+
+    private static string EscQuery(object? val) =>
+        StructUtils.EscUrl(StructUtils.Stringify(val));
+
+    // A query value as its parameter's style and explode send it, where
+    // OpenAPI's default is form and exploded. An empty list or map sends nothing.
+    private static List<string> QueryPairs(Context ctx, string key, object val)
+    {
+        var isList = StructUtils.IsList(val);
+        var isMap = StructUtils.IsMap(val);
+        if (!isList && !isMap)
+        {
+            return new List<string> { EscQuery(key) + "=" + EscQuery(val) };
+        }
+        object? arg = null;
+        if (ctx.Point != null &&
+            StructUtils.GetPath(ctx.Point, StructUtils.Jt("args", "query")) is List<object?> ql)
+        {
+            foreach (var field in new[] { "orig", "name" })
+            {
+                foreach (var qd in ql)
+                {
+                    if (arg == null && StructUtils.GetProp(qd, field) is string wire && wire == key)
+                    {
+                        arg = qd;
+                    }
+                }
+            }
+        }
+        var style = StructUtils.GetProp(arg, "style") as string ?? "form";
+        var explode = StructUtils.GetProp(arg, "explode") is bool flag ? flag : "form" == style;
+        var pairs = new List<string>();
+        var parts = new List<string>();
+        foreach (var item in StructUtils.Items(val))
+        {
+            var k = item[0] as string ?? "";
+            var v = item[1];
+            if (isMap && "deepObject" == style)
+            {
+                pairs.Add(EscQuery(key + "[" + k + "]") + "=" + EscQuery(v));
+            }
+            else if (explode)
+            {
+                pairs.Add(EscQuery(isList ? key : k) + "=" + EscQuery(v));
+            }
+            else if (isList)
+            {
+                parts.Add(EscQuery(v));
+            }
+            else
+            {
+                parts.Add(EscQuery(k));
+                parts.Add(EscQuery(v));
+            }
+        }
+        if (0 < parts.Count)
+        {
+            pairs.Add(EscQuery(key) + "=" +
+                string.Join(QueryDelimiter.TryGetValue(style, out var delim) ? delim : ",", parts));
+        }
+        return pairs;
     }
 }
