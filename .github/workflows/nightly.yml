@@ -45,7 +45,11 @@ jobs:
         exclude:
           - os: ${{ (github.event_name == 'schedule' || inputs.macos) && 'none' || 'macos-latest' }}
 
-    runs-on: ${{ matrix.os }}
+    # Linux uses the larger runner; Windows/macOS keep their native images.
+    runs-on: >-
+      ${{ matrix.os == 'ubuntu-latest'
+          && fromJSON('{"group":"sdk-ports","labels":"ubuntu-latest-m"}')
+          || matrix.os }}
 
     defaults:
       run:
