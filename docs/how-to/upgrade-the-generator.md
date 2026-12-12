@@ -1772,6 +1772,32 @@ box leads to the Entities table. The boxes still lead there. A check of the
 project's own that reads the root README's opening lines needs the new
 text.
 
+## Upgrade to 4.73.0
+
+### Expect a list or map query value to go out as its parameter declares
+
+A query parameter's value that is a list or a map now goes out as the
+parameter's `style` and `explode` say, in every target. A parameter that
+declares neither takes OpenAPI's default, form and exploded, so
+`include: ['a', 'b']` sends `include=a&include=b`, and a map sends its own
+keys: `{ team: 'research' }` sends `team=research`. `explode: false` sends
+one pair, comma-joined; `spaceDelimited`, `pipeDelimited` and Swagger's
+`tsv` join with an escaped space, pipe or tab; `deepObject` sends
+`name[key]` pairs. An empty list or map sends nothing.
+
+Until now each target sent its own string conversion of the value:
+`include=a,b` in TypeScript and JavaScript, `include=Array` in PHP, and in
+other targets a printed list or an address. A value that is already a
+string, such as a list the application joined itself, goes out as before.
+A test of the project's own that pins the URL a list or map value made
+needs the new URL.
+
+### Read the server URL in the README as code
+
+The root README's `Upstream API` line shows the API's server URL as code,
+as it already showed a templated one, because an API need not answer at its
+base URL. A contact URL or a home page is still linked.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
