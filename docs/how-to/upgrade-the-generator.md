@@ -1785,12 +1785,12 @@ one pair, comma-joined; `spaceDelimited`, `pipeDelimited` and Swagger's
 `tsv` join with an escaped space, pipe or tab; `deepObject` sends
 `name[key]` pairs. An empty list or map sends nothing.
 
-Until now each target sent its own string conversion of the value:
-`include=a,b` in TypeScript and JavaScript, `include=Array` in PHP, and in
-other targets a printed list or an address. A value that is already a
-string, such as a list the application joined itself, goes out as before.
-A test of the project's own that pins the URL a list or map value made
-needs the new URL.
+Until now each target sent its own string conversion of the value, which a
+server received as `include=a,b` from TypeScript and JavaScript (sent as
+`include=a%2Cb`), `include=Array` from PHP, and from other targets as a
+printed list or an address. A value that is already a string, such as a list
+the application joined itself, goes out as before. A test of the project's
+own that pins the URL a list or map value made needs the new URL.
 
 ### Read the server URL in the README as code
 
