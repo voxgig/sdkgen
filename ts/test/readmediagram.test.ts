@@ -1,41 +1,9 @@
 import { test, describe } from 'node:test'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 
-import Path from 'node:path'
-
-import { memfs } from 'memfs'
-import { Project, names } from 'jostraca'
-
 import { KIT } from '@voxgig/apidef'
 
-import { ReadmeTop, SdkGen, cmp } from '../dist/sdkgen.js'
-import { STAGE, DOC_MODELS, makeModel, makeLog, layeredFs } from './generateharness'
-
-
-// Only the root README, which needs no target's own components.
-const TopOnly = cmp(function TopOnly(props: any) {
-  const { model, ctx$ } = props
-  model.const = { name: model.name }
-  names(model.const, model.name)
-  names(model, model.name)
-  ctx$.model = model
-  ctx$.stdrep = {}
-  Project({}, () => ReadmeTop({}))
-})
-
-
-async function rootReadme(extra = '', change?: (model: any) => void): Promise<string> {
-  const { fs, vol } = memfs({})
-  const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog([]) })
-  const model = makeModel(['ts', 'go'], undefined, extra)
-  if (null != change) {
-    change(model)
-  }
-  await sdkgen.generate({ model, root: TopOnly })
-  const files = vol.toJSON() as Record<string, string>
-  const path = Object.keys(files).find((file) => 'README.md' === Path.relative(STAGE, file))
-  return files[path as string]
-}
+import { DOC_MODELS, rootReadme } from './generateharness'
 
 
 // A satellite nested under planet; record and utility stay active beside them.

@@ -718,13 +718,12 @@ The ${definition}(s) this SDK was generated from are kept in the
 
 `);
     if (upstream.raw) {
-        // A per-tenant server URL carries an OpenAPI server variable —
-        // `https://{instance}.dreamapply.com/api` — and is the right thing to
-        // SHOW, because it tells the reader the host is theirs to fill in. It is
-        // not a thing to LINK: the braces are not a resolvable address, so a
-        // markdown link renders as clickable and dead. Show it as code instead.
-        const templated = /[{}]/.test(upstream.raw);
-        (0, jostraca_1.Content)(templated
+        // A server URL is where a client sends its routes, not a page: many APIs
+        // answer 404 at it, and a templated one (`https://{instance}.example.com`)
+        // is not even an address. So it is shown as code, and only a contact URL
+        // or a home page is linked.
+        const server = upstream.raw === String((0, text_1.modelText)(model).servers?.[0]?.url ?? '');
+        (0, jostraca_1.Content)(server || /[{}]/.test(upstream.raw)
             ? `- Upstream API: ${upstream.code}
 `
             : `- Upstream API: [${upstream.inline}](${upstream.link})
