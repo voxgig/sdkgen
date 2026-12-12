@@ -26,9 +26,7 @@ permissions:
 jobs:
   prose:
     name: prose gate (vale + check_prose)
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:

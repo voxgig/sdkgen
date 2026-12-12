@@ -52,9 +52,7 @@ env:
 
 jobs:
   plan:
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     outputs:
@@ -81,9 +79,7 @@ jobs:
     if: needs.plan.outputs.count != '0'
 
     name: ${{ matrix.target }} ${{ matrix.part }}
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     strategy:

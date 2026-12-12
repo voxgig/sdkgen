@@ -79,9 +79,7 @@ env:
 jobs:
   guard:
     name: guard
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     permissions:
@@ -210,9 +208,7 @@ jobs:
   rest:
     name: rest
     needs: guard
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     permissions:
@@ -257,9 +253,7 @@ jobs:
   publish:
     name: npm publish
     needs: [guard, suite, rest, lanes]
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 20
 
     # Deliberately NOT contents: write — see the header. This job runs
@@ -373,9 +367,7 @@ jobs:
     name: tag
     needs: [guard, publish]
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
-    runs-on:
-      group: sdk-ports
-      labels: ubuntu-latest-m
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     permissions:
