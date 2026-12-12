@@ -78,9 +78,10 @@ class ProjectNameMakeUrl
                 $key = $item[0];
                 $val = $item[1];
                 if ($val !== null && is_string($key)) {
-                    $val_str = is_string($val) ? $val : (string)$val;
-                    $url .= $qsep . \Voxgig\Struct\Struct::escurl($key) . '=' . \Voxgig\Struct\Struct::escurl($val_str);
-                    $qsep = '&';
+                    foreach (self::query_pairs($ctx, $key, $val) as $pair) {
+                        $url .= $qsep . $pair;
+                        $qsep = '&';
+                    }
                     if (!in_array($key, $authquery, true)) {
                         $resmatch[$key] = $val;
                     }
@@ -90,5 +91,61 @@ class ProjectNameMakeUrl
 
         $result->resmatch = $resmatch;
         return [$url, null];
+    }
+
+    private const QUERY_DELIMITER = [
+        'spaceDelimited' => '%20', 'pipeDelimited' => '%7C', 'tabDelimited' => '%09',
+    ];
+
+    private static function esc(mixed $val): string
+    {
+        return \Voxgig\Struct\Struct::escurl(is_string($val) ? $val
+            : (is_scalar($val) ? (string)$val : \Voxgig\Struct\Struct::stringify($val)));
+    }
+
+    /**
+     * A query value as its parameter's style and explode send it, where
+     * OpenAPI's default is form and exploded. An empty list or map sends nothing.
+     *
+     * @return list<string>
+     */
+    private static function query_pairs(ProjectNameContext $ctx, string $key, mixed $val): array
+    {
+        $islist = \Voxgig\Struct\Struct::islist($val);
+        $ismap = \Voxgig\Struct\Struct::ismap($val);
+        if (!$islist && !$ismap) {
+            return [self::esc($key) . '=' . self::esc($val)];
+        }
+        $arg = null;
+        $ql = $ctx->point ? \Voxgig\Struct\Struct::getpath($ctx->point, 'args.query') : null;
+        foreach (['orig', 'name'] as $field) {
+            foreach (is_array($ql) ? $ql : [] as $qd) {
+                if (null === $arg && $key === \Voxgig\Struct\Struct::getprop($qd, $field)) {
+                    $arg = $qd;
+                }
+            }
+        }
+        $style = \Voxgig\Struct\Struct::getprop($arg, 'style');
+        $style = is_string($style) ? $style : 'form';
+        $explode = \Voxgig\Struct\Struct::getprop($arg, 'explode');
+        $explode = is_bool($explode) ? $explode : 'form' === $style;
+        $pairs = [];
+        $parts = [];
+        foreach (\Voxgig\Struct\Struct::items($val) as [$k, $v]) {
+            if ($ismap && 'deepObject' === $style) {
+                $pairs[] = self::esc($key . '[' . $k . ']') . '=' . self::esc($v);
+            } elseif ($explode) {
+                $pairs[] = self::esc($islist ? $key : $k) . '=' . self::esc($v);
+            } elseif ($islist) {
+                $parts[] = self::esc($v);
+            } else {
+                $parts[] = self::esc($k);
+                $parts[] = self::esc($v);
+            }
+        }
+        if ([] !== $parts) {
+            $pairs[] = self::esc($key) . '=' . implode(self::QUERY_DELIMITER[$style] ?? ',', $parts);
+        }
+        return $pairs;
     }
 }
