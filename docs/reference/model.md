@@ -268,7 +268,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.author` / `main.kit.contributor.<key>` | Manifest attribution. Hand-edited credit in a `package.json` is DELETED by the next regeneration — which is what happened to a hand-written provider repo the first time it was regenerated. |
 | `main.kit.target.<t>.author` | Attribution for ONE target, overriding the model-wide value. A generated SDK is an artefact of the publisher; a Seneca provider is independently released by named people. One model produces both. |
 | `main.kit.text` | The README wording: tagline, summary, the About section, entity descriptions. Text edited into `README.md` is lost on the next `generate`, and text in `config.aontu` on the next re-scaffold. |
-| `main.kit.diagram.active` | Whether the root README draws the entities that link to one another. The drawing comes from the API definition, so a project that wants none says so here. |
+| `main.kit.diagram.active` | Whether the root README draws the API's entities. The drawing comes from the API definition, so a project that wants none says so here. |
 | `main.kit.publisher` | The copyright holder in every LICENSE, the default package author, and the security contact. An SDK published by anyone but Voxgig otherwise carried Voxgig's name in its licence and Voxgig's address in its security policy. |
 | `main.kit.test.live.strict` | Whether a live test that does not succeed fails or skips. |
 | `main.kit.http.useragent` | The User-Agent a request carries when the caller sets none. The default is browser-shaped, which several content delivery networks require; some APIs refuse it and others ask for an agent that names the client and a contact. |
@@ -409,12 +409,15 @@ producing.
 
 The root README draws the API's entities, and the links between them, as a
 Mermaid flowchart between the introduction and the line that lists the SDKs.
-A sentence before it says what it shows. A project switches it off in
-`.sdk/model/project.aontu`.
+The line before it is the same in every README:
+
+> The semantic entities of the API are shown in this diagram:
+
+A project switches the diagram off in `.sdk/model/project.aontu`.
 
 | Path | Type | Default | Description |
 | --- | --- | --- | --- |
-| `diagram.active` | boolean | `true` | Whether the root README carries the entity diagram, the sentence before it and the anchors of its Entities table. |
+| `diagram.active` | boolean | `true` | Whether the root README carries the entity diagram, the line before it and the anchors of its Entities table. |
 
 The diagram reads each active entity's `relations.ancestors`, which
 `@voxgig/apidef` writes, and its `relations.area` where the model has one.
@@ -427,8 +430,7 @@ Each arrow runs from a parent to its child and is labelled with the link's
 that is a bare reference, as a model from apidef 9 or earlier holds, is a
 `param` link. One arrow joins a parent and a child whatever the number of
 links between them, labelled with the first of those kinds that any of
-them has. The sentence before the diagram says what each label it draws
-means.
+them has.
 
 Every active entity has a box of its own or is counted in one. What is
 drawn depends on how many entities have a link:

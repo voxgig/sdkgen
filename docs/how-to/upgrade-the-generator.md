@@ -1757,6 +1757,21 @@ root README's opening lines, or the rows of its Entities table, needs the
 new text. To leave the diagram and the anchors out, set
 `main: kit: diagram: active: false` in `.sdk/model/project.aontu`.
 
+## Upgrade to 4.72.0
+
+### Expect one fixed line before the entity diagram
+
+The line before the root README's entity diagram is now the same in every
+README, and names no API:
+
+> The semantic entities of the API are shown in this diagram:
+
+It replaces the sentences that 4.71.0 wrote there, which named the API,
+said what each arrow's label means, noted the area boxes, and said that a
+box leads to the Entities table. The boxes still lead there. A check of the
+project's own that reads the root README's opening lines needs the new
+text.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
