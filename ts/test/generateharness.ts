@@ -2717,6 +2717,32 @@ function docsRoot(holder: { nodes: any[] }, control?: () => void): any {
 }
 
 
+// Only the root README, which needs no target's own components.
+const TopOnly = cmp(function TopOnly(props: any) {
+  const { model, ctx$ } = props
+  model.const = { name: model.name }
+  names(model.const, model.name)
+  names(model, model.name)
+  ctx$.model = model
+  ctx$.stdrep = {}
+  Project({}, () => ReadmeTop({}))
+})
+
+
+async function rootReadme(extra = '', change?: (model: any) => void): Promise<string> {
+  const { fs, vol } = memfs({})
+  const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog([]) })
+  const model = makeModel(['ts', 'go'], undefined, extra)
+  if (null != change) {
+    change(model)
+  }
+  await sdkgen.generate({ model, root: TopOnly })
+  const files = vol.toJSON() as Record<string, string>
+  const path = Object.keys(files).find((file) => 'README.md' === Path.relative(STAGE, file))
+  return files[path as string]
+}
+
+
 // The files a Root writes for the model, by path under the project, in memory.
 async function generateFiles(model: any, root: any): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
@@ -2983,6 +3009,7 @@ export {
   kitSource,
   apiSource,
   generateFiles,
+  rootReadme,
   docsRoot,
   makeModel,
   makeStampedModel,
