@@ -110,6 +110,7 @@ function queryPairs(ctx, key, val) {
   const arg = args.find((a) => key === a?.orig) ?? args.find((a) => key === a?.name)
   const style = 'string' === typeof arg?.style ? arg.style : 'form'
   const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style
+  /** @type {[string, any][]} */
   const entries = items(val)
   if (ismap(val) && 'deepObject' === style) {
     return entries.map(([k, v]) => escurl(key + '[' + k + ']') + '=' + escurl(v))
