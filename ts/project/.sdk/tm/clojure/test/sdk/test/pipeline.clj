@@ -171,9 +171,12 @@
     (t/is-eq (mapv :path api-seen) (vec (repeat 6 "/loop")) "requests")))
 
 ;; A JVM cannot set its own environment, so the probe runs in a child JVM.
+;; It gets this JVM's heap ceiling, which a larger test heap raises.
 (defn- getonly-child []
   (let [pb (ProcessBuilder. ^java.util.List
             [(.orElse (.command (.info (java.lang.ProcessHandle/current))) "java")
+             (str "-Xmx" (quot (.maxMemory (Runtime/getRuntime)) 1048576) "m")
+             "-XX:+UseSerialGC" "-XX:TieredStopAtLevel=1"
              "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
              "(require 'sdk.test.pipeline) (print (sdk.test.pipeline/getonly-probe)) (flush) (System/exit 0)"])
         _ (.put (.environment pb) "VOXGIG_GETONLY_GUARD" "TRUE")

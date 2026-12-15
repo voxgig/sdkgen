@@ -372,9 +372,12 @@
     (str (core/err-msg (vs/getprop res "err")))))
 
 ;; A JVM cannot set its own environment, so the probe runs in a child JVM.
+;; It gets this JVM's heap ceiling, which a larger test heap raises.
 (defn- grant-getonly-child []
   (let [pb (ProcessBuilder. ^java.util.List
             [(.orElse (.command (.info (java.lang.ProcessHandle/current))) "java")
+             (str "-Xmx" (quot (.maxMemory (Runtime/getRuntime)) 1048576) "m")
+             "-XX:+UseSerialGC" "-XX:TieredStopAtLevel=1"
              "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
              (str "(require 'sdk.test.feature.secrets) "
                   "(print (sdk.test.feature.secrets/grant-getonly-probe)) (flush) (System/exit 0)")])

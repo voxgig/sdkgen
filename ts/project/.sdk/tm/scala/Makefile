@@ -1,11 +1,28 @@
 .PHONY: test build lint clean corpus smoke
 
 # Compile the whole SDK (runtime + test runners + the vendored omni corpus
-# engine under sdktest/vendor/omni) via scala-cli. scala-cli compiles every
-# .scala/.java file under the project directory, so the vendored tree needs
-# no build-file entry of its own.
+# engine under sdktest/vendor/omni) via scala-cli, which compiles every
+# .scala file under the project directory, so the vendored tree needs no
+# build-file entry of its own. No recipe starts scala-cli's compile server
+# (--server=false), so nothing stays running after one ends. Without its
+# server scala-cli compiles no .java file, so javac compiles the SDK's Java
+# sources first and scala-cli reads them as classes.
+JAVAC ?= javac
+JAVA_SOURCES = utility/Json.java utility/struct/Struct.java
+javac = $(JAVAC) -d out/java $(JAVA_SOURCES)
+scalac = scala-cli compile . --server=false $(addprefix --exclude ,$(JAVA_SOURCES)) -cp out/java
+
 build:
-	scala-cli compile .
+	$(javac)
+	$(scalac)
+
+# The recipes that run mains compile once, then run each main in a JVM of
+# its own, one at a time. SCALA_TEST_JVM holds that JVM's options (a larger
+# heap: make test SCALA_TEST_JVM=-Xmx2g), JAVA the java it runs.
+JAVA ?= java
+SCALA_TEST_JVM ?= -Xmx1g -XX:+UseSerialGC
+classpath = $(eval CP := $(shell $(javac) && $(scalac) --print-class-path || echo FAILED))$(if $(filter FAILED,$(CP)),$(error the SDK did not compile))
+main = $(JAVA) $(SCALA_TEST_JVM) -cp "$(CP)"
 
 # Run, in order: the omni SMOKE test (the vendored corpus engine must be able
 # to FAIL a bad entry, or every corpus run below is vacuously green), the
@@ -24,35 +41,39 @@ build:
 # only where the model has such a body. SdkBinaryTestMain moves every binary
 # slot through the binary feature, and ships only with that feature.
 test:
-	scala-cli run . --main-class OmniSmoke
-	scala-cli run . --main-class SdkTestMain
-	scala-cli run . --main-class SdkEntityTestMain
-	scala-cli run . --main-class SdkCleanTestMain
-	scala-cli run . --main-class SdkServerTestMain
-	scala-cli run . --main-class SdkConstructionTestMain
-	scala-cli run . --main-class SdkConcurrencyTestMain
-	scala-cli run . --main-class SecretsTestMain
-	scala-cli run . --main-class HmacTestMain
+	$(classpath)
+	$(main) OmniSmoke
+	$(main) SdkTestMain
+	$(main) SdkEntityTestMain
+	$(main) SdkCleanTestMain
+	$(main) SdkServerTestMain
+	$(main) SdkConstructionTestMain
+	$(main) SdkConcurrencyTestMain
+	$(main) SecretsTestMain
+	$(main) HmacTestMain
 ifneq ($(wildcard sdktest/CodecTest.scala),)
-	scala-cli run . --main-class SdkCodecTestMain
+	$(main) SdkCodecTestMain
 endif
 ifneq ($(wildcard sdktest/feature/binary/BinaryTest.scala),)
-	scala-cli run . --main-class SdkBinaryTestMain
+	$(main) SdkBinaryTestMain
 endif
-	scala-cli run . --main-class Runner -- SDKREL/.sdk/test/test.json
-	scala-cli run . --main-class PrimaryCorpusMain -- SDKREL/.sdk/test/test.json
+	$(main) Runner SDKREL/.sdk/test/test.json
+	$(main) PrimaryCorpusMain SDKREL/.sdk/test/test.json
 
 # The vendored omni engine alone: proves the corpus runner can still fail.
 smoke:
-	scala-cli run . --main-class OmniSmoke
+	$(classpath)
+	$(main) OmniSmoke
 
 corpus:
-	scala-cli run . --main-class Runner -- SDKREL/.sdk/test/test.json
-	scala-cli run . --main-class PrimaryCorpusMain -- SDKREL/.sdk/test/test.json
+	$(classpath)
+	$(main) Runner SDKREL/.sdk/test/test.json
+	$(main) PrimaryCorpusMain SDKREL/.sdk/test/test.json
 
 # "Lint": a clean compile means the code type-checks.
 lint:
-	scala-cli compile .
+	$(javac)
+	$(scalac)
 
 clean:
 	rm -rf .scala-build .bsp out

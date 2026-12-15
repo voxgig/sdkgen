@@ -1808,7 +1808,9 @@ flow test check its remove. Code that builds a corrected request type in
 `go`, `rust`, `java`, `kotlin` or `scala` needs an edit to compile. So
 does `swift` code that reads a member the correction makes optional, and
 `go` code that calls `MatchTyped`. A project with none of that code need
-do nothing beyond [the safe path](#the-safe-path).
+do nothing beyond [the safe path](#the-safe-path), except that a Scala
+build now needs `java` and `javac` on the `PATH`
+([build settings](#expect-build-settings-in-the-java-kotlin-scala-clojure-and-c-targets)).
 
 ### Build a request type with every endpoint's parameters
 
@@ -1927,6 +1929,34 @@ those keys when the mock seeds or creates it. A test of the project's own
 that compares a whole mock record of a `js` SDK needs the added key, where
 the entity has one.
 
+### Expect build settings in the Java, Kotlin, Scala, Clojure and C# targets
+
+Regenerating writes build settings into these five targets. They bound how
+many JVMs or build servers `make test` runs at once and how much heap each
+JVM may take, and they leave no build server running long after the command
+returns. An SDK's behaviour for its callers does not change. Each heap
+ceiling is at least twice what the JVM used to test an SDK of 307 entities.
+
+| Target | What changes | A larger heap |
+| --- | --- | --- |
+| `java` | A new `.mvn/jvm.config` gives Maven's own JVM, which runs `javac`, a 1 GB heap. `pom.xml` runs the tests in one JVM with a 1 GB heap, set as the `argLine` property. | `MAVEN_OPTS=-Xmx2g` for Maven, `mvn test -DargLine=-Xmx2g` for the tests |
+| `kotlin` | A new `gradle.properties` compiles Kotlin inside the Gradle daemon, with no Kotlin daemon beside it. The daemon has a 3 GB heap, runs two workers at most and stops after ten idle minutes. `build.gradle.kts` runs the tests in one JVM with a 512 MB heap. | `org.gradle.jvmargs` in `~/.gradle/gradle.properties` for the daemon, `gradle test -PtestMaxHeap=1g` for the tests |
+| `scala` | `make test`, `make smoke` and `make corpus` compile once and then run each main with `java`, one at a time, with a 1 GB heap. No recipe starts scala-cli's compile server. `project.scala` gives `scala-cli run` the same JVM options. | `make test SCALA_TEST_JVM=-Xmx2g` |
+| `clojure` | The `:test` and `:test-compile` aliases give the JVM a 1 GB heap. | `clojure -J-Xmx2g -M:test` |
+| `csharp` | `make test` and `make build` pass `--disable-build-servers`, and both project files set `UseSharedCompilation` to `false`, so no MSBuild node or compiler server outlives a build. | none needed |
+
+Without its server, scala-cli compiles no Java source, so the Scala
+Makefile compiles the SDK's two Java files with `javac` first. A Scala
+`make test`, `make build` or `make lint` therefore needs `java` and `javac`
+on the `PATH`, where it needed only `scala-cli`. `JAVA=<path>` and
+`JAVAC=<path>` name others. A repeated Scala `make test` compiles the whole
+SDK again, since no server keeps the last result. It compiles once per run,
+where it compiled before each of its eleven to thirteen mains.
+
+The tests that check the GET-only guard in a second JVM, in `java`,
+`kotlin`, `scala` and `clojure`, give that JVM the heap ceiling of the test
+JVM that starts it.
+
 ### Know which generated files change in 4.74.0
 
 For the bundled targets, regenerating an SDK changes these files, and no
@@ -1940,6 +1970,16 @@ other:
 | `py` | each entity's file | `match_get` and `match_set` are annotated with the match type. |
 | `js`, in a project that has the `test` feature | `src/feature/test/TestFeature.js` | The mock keys a record as the `ts` one does. |
 | `ts`, `js`, `go`, `py`, `rb`, `lua`, `perl`, `php`, `java`, `kotlin`, `scala`, `csharp`, `rust`, `cpp` | the generated test of each entity whose flow removes a record | The flow loads the record before the remove and after it. |
+| `java` | `.mvn/jvm.config`, new | Maven's heap ceiling. |
+| `java` | `pom.xml` | The test JVM's options and fork count. |
+| `java` | `test/PrimaryUtilityTest.java`, and `test/feature/secrets/SecretsFeatureTest.java` in a project that has the `secrets` feature | The probe JVM's heap ceiling. |
+| `kotlin` | `gradle.properties`, new | The Gradle daemon's settings. |
+| `kotlin` | `build.gradle.kts` | The test JVM's heap ceiling and fork count. |
+| `kotlin` | `test/PrimaryUtilityTest.kt`, and `test/feature/secrets/SecretsTest.kt` in a project that has the `secrets` feature | The probe JVM's heap ceiling. |
+| `scala` | `Makefile` and `project.scala` | How the recipes compile and run, and the JVM options. |
+| `scala` | `sdktest/SdkTestMain.scala` and `sdktest/feature/secrets/SecretsTestMain.scala` | The probe JVM's heap ceiling. |
+| `clojure` | `deps.edn`, `test/sdk/test/pipeline.clj` and `test/sdk/test/feature/secrets.clj` | The test JVM's and the probe JVM's heap ceilings. |
+| `csharp` | `Makefile` and both `.csproj` files | No build server outlives a build. |
 
 An API with an operation whose endpoints take different parameters changes
 these as well:

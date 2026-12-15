@@ -20769,10 +20769,11 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
   },
   {
     target: 'scala',
-    needs: 'make and a scala-cli that runs programs',
+    needs: 'make, a scala-cli that runs programs, java and javac',
     command: () => {
       const scalacli = toolchain('scala-cli')
-      return null == scalacli || !probeOk(scalacli, ['--version']) ? null : makeTest()
+      return null == scalacli || !probeOk(scalacli, ['--version']) ||
+        null == toolchain('java') || null == toolchain('javac') ? null : makeTest()
     },
   },
   {
