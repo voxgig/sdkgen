@@ -99,7 +99,7 @@ errors** so a broken template is never silently skipped. (See the
 
 Nothing of its own. A shared component holds the structure of a section and
 asks the target for the words. The target's language module,
-`Language_<lang>.ts`, says how a type, a string, a call and a package name
+`Language_<lang>.ts`, says how a type, a string, a call, and a package name
 are written; its wording module, `Wording_<lang>.ts`, gives the text of a
 section whose structure every target's document shares. The generator's own
 source holds no table and no branch keyed by a target's name, so a target

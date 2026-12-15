@@ -17,7 +17,7 @@ every other SDK implements.
 | --- | --- | --- |
 | Target definition | `ts/project/.sdk/model/target/<lang>.aontu` | name, ext, comment token, module name, deps |
 | Templates | `ts/project/.sdk/tm/<lang>/` | the language-neutral runtime, as real source |
-| Components | `ts/project/.sdk/src/cmp/<lang>/` | API-specific generators (entities, main, tests, readme), and the language module that tells the generator what it needs to know of the language |
+| Components | `ts/project/.sdk/src/cmp/<lang>/` | API-specific generators (entities, main, tests, readme), and the language module, which states the language as the generator reads it |
 
 Everything the generator knows of your language comes from these three
 places. Its own source names no target, so a new language changes nothing

@@ -2156,7 +2156,7 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 ## Upgrade to 4.76.0
 
 4.76.0 moves what the generator knew about each language into the target
-that owns it. The generator's own source, base model and command line now
+that owns it. The generator's own source, base model, and command line now
 name no target. A project on [the safe path](#the-safe-path) needs no edit.
 Read this section if the project has a target of its own, an alias of a
 bundled target, components that call the generator's helpers, or a package
@@ -2167,10 +2167,10 @@ that supplies a target.
 Each bundled target gains `src/cmp/<lang>/Language_<lang>.ts`, and each SDK
 target `src/cmp/<lang>/Wording_<lang>.ts` beside it. The first states the
 language as the generator needs it: its type names, string literals,
-reserved words, the spelling of an example call, how it names and installs
-a package, and its build and test commands. The second holds the
-per-language text of the README sections that every target shares. `target
-add` installs both, and the safe path runs it. The
+reserved words, the spelling of an example call,
+the name and install line of its package, and its build and test commands.
+The second holds the per-language text of the README sections that every
+target shares. `target add` installs both, and the safe path runs it. The
 [project layout reference](../reference/project-layout.md#the-language-module)
 lists each part and how it reads when a module leaves it out.
 
@@ -2246,16 +2246,16 @@ them. A project sets them as before, and a copy of one of those model files
 from an earlier release reads an unset slot as empty, which is what its
 default was.
 
-### Expect three changed lines in the root documents
+### Expect four changed lines in the root documents
 
 - The root `Makefile` gives an example of overriding a vault alias. It
   named `deploy-ts` and `NPM_ALIAS` in every project, and so named a recipe
   that a project with no `ts` target does not have. It now names the first
   target of the project and an alias that target's recipe reads.
 - The root guide for agents lists the placeholder `GOMODULE` only in a
-  project with a `go`, `go-cli` or `go-mcp` target. Its `add-target` line
-  gives the project's own targets as the example, where it gave seven fixed
-  names.
+  project with a `go`, `go-cli` or `go-mcp` target.
+- The `add-target` line of that guide gives the project's own targets as
+  the example, where it gave seven fixed names.
 - The model-language table in the same guide shows a reference with a
   neutral example.
 

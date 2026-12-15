@@ -1429,7 +1429,7 @@ main: kit: config: auth: required: true
 ```
 
 `config.docs_order` is the project's to set too: a list of target names, in
-the order the root README, the changelog and the security policy list the
+the order the root README, the changelog, and the security policy list the
 languages. A name is the one a target was installed from, so an alias is
 placed with its origin. Unset, the list is empty and each target's own rank
 decides: a target states its rank in its
