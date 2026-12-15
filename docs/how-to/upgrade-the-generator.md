@@ -2059,6 +2059,20 @@ The tests that check the GET-only guard in a second JVM, in `java`,
 `kotlin`, `scala` and `clojure`, give that JVM the heap ceiling of the test
 JVM that starts it.
 
+### Expect a `ts` SDK's `make test` to build once
+
+A `ts` SDK's `make test` and `make coverage` no longer run `make build`
+first. `npm test` and `npm run test-coverage`, which they run, build in
+their `pre` scripts from an empty `dist-test/`, so the SDK and its tests
+compiled twice. For a model of 38 entities, `make test` takes 60 seconds
+where it took 75. `npm test` alone still builds before it tests, and a
+compiled test whose source is gone still never runs.
+
+A project that keeps an edited copy of the `ts` `Makefile` in `.sdk/tm/ts/`
+takes this release's change to it, or `make test` still builds twice. A CI
+workflow that runs `npm run build` before `npm test` builds twice as well.
+`npm test` builds on its own, so the step can go.
+
 ### Know which generated files change in 4.75.0
 
 | Target | File | What changes |
@@ -2080,6 +2094,7 @@ JVM that starts it.
 | `scala` | `sdktest/SdkTestMain.scala` and `sdktest/feature/secrets/SecretsTestMain.scala` | The probe JVM's heap ceiling. |
 | `clojure` | `deps.edn`, `test/sdk/test/pipeline.clj` and `test/sdk/test/feature/secrets.clj` | The test JVM's and the probe JVM's heap ceilings. |
 | `csharp` | `Makefile` and both `.csproj` files | No build server outlives a build. |
+| `ts` | `Makefile` | `test` and `coverage` run the npm script alone, which builds first. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
