@@ -1824,13 +1824,14 @@ by tag did not compile.
 The type now holds each parameter of each endpoint. A parameter is
 required only where every endpoint declares it and requires it, and is
 optional otherwise, so `PetListMatch` holds `status` and `tag`, both
-optional. In `c`, `cpp` and `elixir` the member's comment names the
-endpoints that require it. Where two endpoints give one parameter
-different types, the member takes either: `string | number` in `ts`, and
-the open type of a target that has no union, such as `any` in `go`. The
-`validate` feature follows the type, so it no longer refuses a call to
-one endpoint for lacking another endpoint's parameter. The server still
-refuses a call that lacks what its own endpoint requires.
+optional. `PetCreateData` no longer requires `id`, which the endpoint
+that adds a pet does not take. In `c`, `cpp` and `elixir` the member's
+comment names the endpoints that require it. Where two endpoints give one
+parameter different types, the member takes either: `string | number` in
+`ts`, and the open type of a target that has no union, such as `any` in
+`go`. The `validate` feature follows the type, so it no longer refuses a
+call to one endpoint for lacking another endpoint's parameter. The server
+still refuses a call that lacks what its own endpoint requires.
 
 A member the type already held keeps its position, and the parameters
 that other endpoints add follow the last of them. The examples in each
@@ -1842,15 +1843,16 @@ the tag alone in `ts`, `go`, `rust`, `csharp`, `java`, `scala`, `swift`,
 `c` and `cpp`.
 
 Code that builds or reads a changed type needs an edit in seven targets.
-Each row shows that entity's `PetListMatch`:
+Each row shows a type `ItemListMatch` that held one required string,
+`status`, and gains a second member, `tag`:
 
 | Target | 4.73.0 | 4.74.0 |
 | --- | --- | --- |
-| `go` | `PetListMatch{Status: "available"}` | `PetListMatch{Status: &status}`, a pointer, sent only when set |
-| `rust` | `PetListMatch { status: "available".into() }` | `PetListMatch { status: Some("available".into()), tag: None }` |
-| `java` | `new PetListMatch("available")` | `new PetListMatch("available", null)` |
-| `kotlin` | `PetListMatch("available")` | `PetListMatch("available", null)` |
-| `scala` | `PetListMatch("available")` | `PetListMatch("available", null)` |
+| `go` | `ItemListMatch{Status: "open"}` | `ItemListMatch{Status: &status}`, a pointer, sent only when set |
+| `rust` | `ItemListMatch { status: "open".into() }` | `ItemListMatch { status: Some("open".into()), tag: None }` |
+| `java` | `new ItemListMatch("open")` | `new ItemListMatch("open", null)` |
+| `kotlin` | `ItemListMatch("open")` | `ItemListMatch("open", null)` |
+| `scala` | `ItemListMatch("open")` | `ItemListMatch("open", null)` |
 | `swift` | `let status: String = match.status` | `let status: String? = match.status` |
 | `csharp` | `string status = match.status` | `string? status = match.status`, or the compiler warns |
 
