@@ -1951,9 +1951,11 @@ these as well:
 
 ## Upgrade to 4.75.0
 
-4.75.0 makes a generated SDK's own builds and tests take less memory and
-less time, and changes nothing an application calls. Each part below names
-its target and says who needs more than [the safe path](#the-safe-path).
+4.75.0 makes a generated SDK's own builds and tests take less memory, and
+most of them less time, and changes nothing an application calls. One run
+takes longer: a `js` SDK's test files now run one at a time. Each part
+below names its target and says who needs more than
+[the safe path](#the-safe-path).
 
 ### Expect the C++ entity tests to run in group programs
 
@@ -2059,6 +2061,68 @@ The tests that check the GET-only guard in a second JVM, in `java`,
 `kotlin`, `scala` and `clojure`, give that JVM the heap ceiling of the test
 JVM that starts it.
 
+### Expect a `ts` SDK's `make test` to build once
+
+A `ts` SDK's `make test` and `make coverage` no longer run `make build`
+first. `npm test` and `npm run test-coverage`, which they run, build in
+their `pre` scripts from an empty `dist-test/`, so the SDK and its tests
+compiled twice. For a model of 38 entities, `make test` takes 60 seconds
+where it took 75. `npm test` alone still builds before it tests, and a
+compiled test whose source is gone still never runs.
+
+A project that keeps an edited copy of the `ts` `Makefile` in `.sdk/tm/ts/`
+takes this release's change to it, or `make test` still builds twice. A CI
+workflow that runs `npm run build` before `npm test` builds twice as well.
+`npm test` builds on its own, so the step can go.
+
+### Expect a `js` SDK's test files to run one at a time
+
+A `js` SDK's `npm test` and `npm run test-utility`, and a `ts` SDK's
+`npm run test-utility`, now run one test file at a time, as a `ts` SDK's
+`npm test` already did. Node ran as many files at once as the machine has
+cores, less one, each in a process that loads the whole SDK. For a model of
+38 entities on four cores, a `js` `npm test` now peaks at 116 MB where it
+peaked at 175 MB, and takes 33 seconds where it took 17. A run that wants
+the files in parallel calls Node itself, with the count it wants:
+
+```bash
+node --test-concurrency=3 --test "test/**/*.test.js"
+```
+
+### Expect an `rb` SDK's tests to share one frozen corpus
+
+An `rb` SDK's test run now parses the compiled corpus, `.sdk/test/test.json`,
+once, where it parsed it again before each corpus test method: 136 times in
+one run. Every test reads that one parse, and it is frozen, so a test of the
+project's own that changes a value it read from the corpus raises
+`FrozenError`. Such a test changes a clone, as the generated
+`struct_utility_test.rb` now does before it calls `walk`, in an SDK named
+Acme:
+
+```ruby
+input = AcmeStruct.clone(tc["in"])
+```
+
+The parses took less than two seconds of a 44-second `make test`, for a
+model of 38 entities, so the run takes about as long as before.
+
+A project that keeps an edited copy of `test/omni.rb`,
+`test/feature_corpus_test.rb` or `test/struct_utility_test.rb` in
+`.sdk/tm/rb/` takes this release's change to it.
+
+### Expect a `ts` or `js` entity test's live model as a JSON string
+
+Each generated `ts` and `js` entity test now passes `runLiveEntity` the
+entity's live model, its flow and the definition's facts as `JSON.parse` of
+a JSON string, where it passed three object literals. A live run receives
+the same values. `tsc` reads one string where it typed each literal key by
+key: for a model of 38 entities, it builds the tests with 27% fewer types
+and 46 MB less memory, in the same time. A script of the project's own that
+reads one of those values from a test's text parses the string first.
+
+A project that keeps an edited copy of `TestEntity_ts.ts` or
+`TestEntity_js.ts` in `.sdk/src/cmp/` takes this release's change to it.
+
 ### Know which generated files change in 4.75.0
 
 | Target | File | What changes |
@@ -2080,6 +2144,14 @@ JVM that starts it.
 | `scala` | `sdktest/SdkTestMain.scala` and `sdktest/feature/secrets/SecretsTestMain.scala` | The probe JVM's heap ceiling. |
 | `clojure` | `deps.edn`, `test/sdk/test/pipeline.clj` and `test/sdk/test/feature/secrets.clj` | The test JVM's and the probe JVM's heap ceilings. |
 | `csharp` | `Makefile` and both `.csproj` files | No build server outlives a build. |
+| `ts` | `Makefile` | `test` and `coverage` run the npm script alone, which builds first. |
+| `ts` | `package.json` | `test-utility` runs one test file at a time. |
+| `js` | `package.json` | `test` and `test-utility` run one test file at a time. |
+| `rb` | `test/omni.rb` | Parses each corpus file once in a run, and freezes it. |
+| `rb` | `test/feature_corpus_test.rb` | Reads the corpus through `test/omni.rb`. |
+| `rb` | `test/struct_utility_test.rb` | The `walk` test walks a clone of its input. |
+| `rb` | `test/primary_utility_test.rb` | The `prepareAuth` test puts its retargeted cases in its own copy of the section. |
+| `ts`, `js` | each entity's test in `test/entity/` | Passes `runLiveEntity` its live model, flow and facts as JSON strings. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

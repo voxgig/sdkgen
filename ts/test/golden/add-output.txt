@@ -984,7 +984,7 @@ src/cmp/js/Entity_js.ts ff4e6a986877
 src/cmp/js/Gitignore_js.ts 7e1f5ab06113
 src/cmp/js/MainEntity_js.ts f00696d7bf80
 src/cmp/js/Main_js.ts c612326be525
-src/cmp/js/Package_js.ts 9bc59b7dac74
+src/cmp/js/Package_js.ts e921fa4995c7
 src/cmp/js/PrepareAuth_js.ts ad5cfffd052f
 src/cmp/js/ReadmeEntity_js.ts f5cf8f2ab5fc
 src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
@@ -1002,7 +1002,7 @@ src/cmp/js/SdkError_js.ts c3c526f2b624
 src/cmp/js/TestClean_js.ts 2efd2eb407f5
 src/cmp/js/TestDefinition_js.ts e27a679c14de
 src/cmp/js/TestDirect_js.ts a5393b1ce7f3
-src/cmp/js/TestEntity_js.ts 1ad36c0c948a
+src/cmp/js/TestEntity_js.ts d7d7364ef2b2
 src/cmp/js/TestLive_js.ts ee10ee08dc1b
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
@@ -1915,17 +1915,17 @@ tm/rb/src/feature/test/.gitkeep e3b0c44298fc
 tm/rb/test/codec_test.rb 0e591a4a8c63
 tm/rb/test/concurrency_test.rb 485bb5a390b5
 tm/rb/test/construction_test.rb e58011d23425
-tm/rb/test/feature_corpus_test.rb 4b1e92e43f5d
+tm/rb/test/feature_corpus_test.rb 7b6012fe7a0a
 tm/rb/test/feature_test.rb 1fb6eacba079
 tm/rb/test/filecontent_test.rb 4e1044d07246
 tm/rb/test/netsim_test.rb c6b5a81faf50
-tm/rb/test/omni.rb 2309f4f8c24b
+tm/rb/test/omni.rb ab19630c7a45
 tm/rb/test/omni_smoke_test.rb b39afea20e26
 tm/rb/test/pipeline_test.rb 1b3b7b5dc4db
-tm/rb/test/primary_utility_test.rb 4a3d7d733cb7
+tm/rb/test/primary_utility_test.rb 4974cf449d1e
 tm/rb/test/runner.rb 81b213001de3
 tm/rb/test/sdk-test-control.json 9b96054952f6
-tm/rb/test/struct_utility_test.rb 93c9738493f7
+tm/rb/test/struct_utility_test.rb 0af82e7472ec
 tm/rb/test/vendor/omni/runner.rb 693583a3266c
 tm/rb/test/vendor/omni/util.rb 2f254abf690e
 tm/rb/test/vendor/omni/voxgig_omni.rb 09b527a85fea
@@ -2423,7 +2423,7 @@ src/cmp/ts/Entity_ts.ts df2093c2b168
 src/cmp/ts/Gitignore_ts.ts e445d077a3ac
 src/cmp/ts/MainEntity_ts.ts 98bad12cdf9e
 src/cmp/ts/Main_ts.ts 69bb60e6542f
-src/cmp/ts/Package_ts.ts 265bd5032514
+src/cmp/ts/Package_ts.ts a73d048b75ae
 src/cmp/ts/PrepareAuth_ts.ts 5fe27e5167f2
 src/cmp/ts/ReadmeEntity_ts.ts 1dc3d65a5bb5
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
@@ -2443,7 +2443,7 @@ src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
 src/cmp/ts/TestClean_ts.ts 9a4754bb416a
 src/cmp/ts/TestDefinition_ts.ts 73b99c06245b
 src/cmp/ts/TestDirect_ts.ts 993c22691d4a
-src/cmp/ts/TestEntity_ts.ts 3396335989eb
+src/cmp/ts/TestEntity_ts.ts 3d40e9c1b57e
 src/cmp/ts/TestLive_ts.ts 69147a209b7f
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
@@ -2465,7 +2465,7 @@ src/cmp/ts/fragment/MainStation.fragment.ts 87d629c6b32f
 src/cmp/ts/fragment/SdkError.fragment.ts cbfaeffafd6a
 src/cmp/ts/tsconfig.json 720a3f229019
 src/cmp/ts/utility_ts.ts 78e45ded6532
-tm/ts/Makefile f6f72ea47950
+tm/ts/Makefile 24256506e3b7
 tm/ts/src/Context.ts 9a6aa6338b9e
 tm/ts/src/Control.ts 2109de89d1e9
 tm/ts/src/Operation.ts ca7fe2dc17d6

@@ -70,6 +70,14 @@ function excludedArg(entity: any, flow: any): string {
 }
 
 
+// A JSON string, not an object literal: tsc would type every key of a value
+// that only a live run reads.
+function liveJson(value: any): string {
+  return undefined === value ? 'undefined' :
+    'JSON.parse(' + templateSafe('ts', JSON.stringify(JSON.stringify(value))) + ')'
+}
+
+
 type GenCtx = {
   model: Model
   entity: ModelEntity
@@ -192,7 +200,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ${hasLiveScenarios(model) ? `if (live) { t.skip('Covered by live operation scenarios'); return }` : ''}
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, ${templateSafe('ts', JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe('ts', JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe('ts', JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
+      return runLiveEntity(setup, ${liveJson(liveEntity(ctx$, entity))}, ${liveJson(liveFlowRoutes(entity, basicflow))}, '${nom(entity, 'Name')}', ${liveJson(liveFacts)}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
     }
     const client = setup.client
     const struct = setup.struct
