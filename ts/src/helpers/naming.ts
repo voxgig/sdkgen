@@ -374,7 +374,7 @@ const _matchTypeNames = new WeakMap<object, Record<string, Record<string, string
 
 // The type an entity's match takes, `<Name>Match`, numbered from 2 where a
 // data, op or class name, a go constructor, or another match type holds it.
-function matchTypeNames(entityColl: any, lang: 'ts' | 'go'): Record<string, string> {
+function matchTypeNames(entityColl: any, lang: 'ts' | 'go' | 'py'): Record<string, string> {
   const byLang = _matchTypeNames.get(entityColl) || {}
   if (null != byLang[lang]) {
     return byLang[lang]
@@ -419,6 +419,11 @@ function tsMatchTypeName(ent: any, entityColl: any): string {
 
 function goMatchTypeName(ent: any, entityColl: any): string {
   return matchTypeNames(entityColl, 'go')[ent?.name] ?? ent?.Name + 'Match'
+}
+
+
+function pyMatchTypeName(ent: any, entityColl: any): string {
+  return matchTypeNames(entityColl, 'py')[ent?.name] ?? ent?.Name + 'Match'
 }
 
 
@@ -610,6 +615,7 @@ export {
   tsTypeName,
   tsMatchTypeName,
   goMatchTypeName,
+  pyMatchTypeName,
   rbTypeName,
   phpTypeName,
   swiftTypeName,

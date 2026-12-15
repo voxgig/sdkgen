@@ -38,17 +38,19 @@ the result.
      `<Name>UpdateData`, `<Name>PatchData` (`OP_SUFFIX`). The entity data type is plain
      `<Name>`. Elixir renders the same scheme snake_cased
      (`<ename>_load_match`, …) derived from the shared `OP_SUFFIX`.
-   - **The match type** — ts and go also declare `<Name>Match`, the type
-     the match takes and returns: `match()` in ts and `MatchTyped` in go
-     (`entityMatchItems`). It holds every field of the record and every
-     path parameter of a point of the entity's operations, each optional.
-     A parameter that shares a field's name takes either type: GitLab's
-     project record has a number `id`, and its routes take a string, so
-     the member is `number | string` in ts and `any` in go. go writes
+   - **The match type** — ts, go and py also declare `<Name>Match`, the
+     type the match takes and returns: `match()` in ts, `MatchTyped` in
+     go, and `match_get` and `match_set` in py (`entityMatchItems`). It
+     holds every field of the record and every path parameter of a point
+     of the entity's operations, each optional. A parameter that shares a
+     field's name takes either type: GitLab's project record has a number
+     `id`, and its routes take a string, so the member is
+     `number | string` in ts, `any` in go and `Any` in py. go writes
      every other member as a pointer with `omitempty`, so a member left
-     unset stays out of the match. A name another generated type or
-     class, or in go a constructor, already holds takes the lowest free
-     number from 2 (`tsMatchTypeName`, `goMatchTypeName`).
+     unset stays out of the match; py declares a `TypedDict` with
+     `total=False`. A name another generated type or class, or in go a
+     constructor, already holds takes the lowest free number from 2
+     (`tsMatchTypeName`, `goMatchTypeName`, `pyMatchTypeName`).
    - **Partiality** — `opRequestShape(ent, op)` decides an op's request
      members and their optionality: op-declared params win (required =
      intersection across alternative points; `$action` points excluded);
@@ -129,7 +131,7 @@ per-language decision:
 
 | Tier | Targets | What you get |
 | --- | --- | --- |
-| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations). ts also binds the generic base `<Sdk>EntityBase<D>`. |
+| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`. |
 | Additive wrappers | go | Untyped `Load(map[string]any)` kept (go-cli/go-mcp dispatch through it); typed `LoadTyped`/`DataTyped`/`MatchTyped` wrappers convert at the boundary. |
 | Annotations | js (JSDoc + shipped `jsconfig.json`), php (PHPDoc), rb (YARD), lua (LuaLS; the types module is `require`d by the main module), elixir (`@spec` on ops referencing the Types aliases) | Tooling-visible types; permissive native signatures. |
 | Documentary | csharp, java, kotlin, scala, swift, dart, rust, c, cpp | Compilable reference records/structs mirroring the shapes; ops stay on the loose runtime type. dart additionally generates `fromMap`/`toMap`. |

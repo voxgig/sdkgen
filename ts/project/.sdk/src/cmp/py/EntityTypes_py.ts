@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityMatchItems, pyMatchTypeName } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -31,13 +31,18 @@ function pyIdent(name: string): boolean {
 }
 
 
+function pyType(it: any): string {
+  return it.pytype ?? canonToType(it.type, LANG)
+}
+
+
 function emitTypedDict(typeName: string, items: any[], log?: any): void {
   const named = items.filter((it: any) => it && null != it.name)
 
   const required = named.filter((it: any) => !it.optional)
   const optional = named.filter((it: any) => it.optional)
 
-  const field = (it: any) => `    ${it.name}: ${canonToType(it.type, LANG)}
+  const field = (it: any) => `    ${it.name}: ${pyType(it)}
 `
 
   if (0 === named.length) {
@@ -51,7 +56,7 @@ function emitTypedDict(typeName: string, items: any[], log?: any): void {
   // form. The functional form takes any string as a key, so the whole type
   // takes that form; a mixed one inherits a required and an optional half.
   if (named.some((it: any) => !pyIdent(it.name))) {
-    const entry = (it: any) => `    ${JSON.stringify(it.name)}: ${canonToType(it.type, LANG)},
+    const entry = (it: any) => `    ${JSON.stringify(it.name)}: ${pyType(it)},
 `
     const dict = (name: string, its: any[], total: boolean) =>
       `${name} = TypedDict('${name}', {
@@ -163,6 +168,16 @@ from typing import TypedDict, Any
 `)
         emitTypedDict(typeName, items, log)
       })
+
+      // What match_get returns: a field of the record or a path parameter of a
+      // route, each optional. A name given more than one type is Any.
+      Content(`
+
+`)
+      emitTypedDict(pyMatchTypeName(ent, entity), entityMatchItems(ent).map((it: any) => {
+        const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
+        return { name: it.name, optional: true, pytype: 1 === types.length ? types[0] : 'Any' }
+      }), log)
     })
   })
 })

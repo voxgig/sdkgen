@@ -292,6 +292,7 @@
     "primaryPoint",
     "projectConst",
     "publisherInfo",
+    "pyMatchTypeName",
     "rawStringLiteral",
     "rbSafeTypeName",
     "rbTypeName",

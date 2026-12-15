@@ -3393,6 +3393,34 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  test('py: match_get and match_set name a match type that holds every route parameter', async () => {
+    const out = await generate(['py'], undefined, matchSlotModel())
+
+    const types = findFile(out, 'demo_types.py') ?? ''
+    const dict = (name: string) =>
+      (new RegExp('class ' + name + '\\(TypedDict, total=False\\):\\n(    .*\\n)*').exec(types) ?? [''])[0]
+    strictEqual(dict('ProjectMatch'), 'class ProjectMatch(TypedDict, total=False):\n' +
+      '    id: Any\n' +
+      '    title: str\n', 'py: a parameter typed otherwise than its field is not Any')
+    strictEqual(dict('ItemPageMatch'), 'class ItemPageMatch(TypedDict, total=False):\n' +
+      '    id: str\n' +
+      '    title: str\n' +
+      '    box_id: str\n' +
+      '    item_id: str\n' +
+      '    page_number: int\n', 'py: the parent route parameters are not in the match type')
+
+    for (const [file, match] of [['project', 'ProjectMatch'], ['photo', 'PhotoMatch']]) {
+      const ent = findFile(out, 'entity/' + file + '_entity.py') ?? ''
+      ok(ent.includes('    def match_get(self) -> ' + match + ':'),
+        'py: ' + file + ' match_get does not return ' + match)
+      ok(ent.includes('    def match_set(self, args: Optional[' + match + '] = None):'),
+        'py: ' + file + ' match_set does not take ' + match)
+      ok(ent.includes('from typing import Optional\n') && ent.includes('    ' + match + ',\n)'),
+        'py: ' + file + ' does not import Optional and ' + match)
+    }
+  })
+
+
   test('ts: an entity named record does not shadow the builtin Record<K,V>', async () => {
     const out = await generate(['ts'])
 

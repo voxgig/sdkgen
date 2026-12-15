@@ -645,6 +645,8 @@ The typed-model subsystem (full picture:
   **`goMatchTypeName(ent, entityColl) → string`** — the same for the `go`
   struct `MatchTyped` takes, which also avoids each entity constructor
   name.
+  **`pyMatchTypeName(ent, entityColl) → string`** — the same for the `py`
+  `TypedDict` that `match_get` returns and `match_set` takes.
 - **`entityClassName(ent, entityColl) → string`** — collision-free entity
   class name (`<Name>Entity`, disambiguated when it would clash with a
   generated type name).
