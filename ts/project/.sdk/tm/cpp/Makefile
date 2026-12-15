@@ -1,9 +1,10 @@
 # ProjectName SDK (C++) — build & test.
 #
 # `make lib` compiles the pipeline utilities (utility/*.cpp, one source per
-# utility, declared by the headers beside them) and any gated feature payload
-# into libsdk.a. The rest of the runtime (core/, entity/, feature/) is inline
-# in its headers. Each test/*.cpp is an executable linking libsdk.a; `make
+# utility, declared by the headers beside them), the generated API
+# configuration (core/config.cpp) and any gated feature payload into
+# libsdk.a. The rest of the runtime (core/, entity/, feature/) is inline in
+# its headers. Each test/*.cpp is an executable linking libsdk.a; `make
 # test` builds and runs them all, failing if any test binary exits non-zero.
 
 CXX ?= g++
@@ -45,7 +46,7 @@ FEATURE_LIBS :=
 
 # A feature whose payload is one level down (feature/<name>/*.cpp) is built
 # whenever its source is present; `target add` trims it with the feature.
-LIB_SRCS := $(sort $(wildcard utility/*.cpp feature/*/*.cpp) $(FEATURE_SRCS))
+LIB_SRCS := $(sort $(wildcard core/*.cpp utility/*.cpp feature/*/*.cpp) $(FEATURE_SRCS))
 LIB_OBJS := $(LIB_SRCS:.cpp=.o)
 LDLIBS := $(FEATURE_LIBS)
 

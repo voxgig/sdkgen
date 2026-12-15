@@ -2008,7 +2008,7 @@ main: kit: feature: station: {
     ['swift', /Config\.swift$/],
     ['perl', /config\.pm$/],
     // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
-    ['cpp', /core\/config\.hpp$/],
+    ['cpp', /core\/config\.cpp$/],
   ]
 
   test('every SDK target\'s config is checked for the feature transport role', () => {
@@ -2384,8 +2384,10 @@ main: kit: feature: station: {
 
     const gaps: string[] = []
     for (const target of targets) {
+      // cpp's config.hpp declares what its config.cpp defines.
       const configs = filesFor(out, target).filter(([path]) =>
-        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path))
+        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path) &&
+        !/\.hpp$/.test(path))
       if (1 !== configs.length) {
         gaps.push(target + ': expected one config file, found ' +
           JSON.stringify(configs.map(([path]) => path)))
@@ -3171,6 +3173,35 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(null != current, 'cpp: no ambient entity test generated')
     ok(!current!.includes('entity_stream'),
       'cpp: ambient has no list op but a stream test was emitted')
+  })
+
+
+  // Every program that includes the SDK compiles config.hpp, so the config's
+  // JSON lives in a source of the library instead, compiled once.
+  test('cpp: the config JSON is defined in core/config.cpp, not in config.hpp', async () => {
+    const out = await generate(['cpp'])
+
+    const header = findFile(out, 'cpp/core/config.hpp')
+    const source = findFile(out, 'cpp/core/config.cpp')
+    ok(null != header, 'cpp: no core/config.hpp generated')
+    ok(null != source, 'cpp: no core/config.cpp generated')
+
+    ok(/^const char\* config_json\(\);$/m.test(header!),
+      'cpp: config.hpp does not declare config_json():\n' + header)
+    ok(!header!.includes('\\"'),
+      'cpp: config.hpp still holds a JSON literal:\n' + header)
+
+    const body = /const char\* config_json\(\) \{\n {2}return\n([\s\S]*?);\n\}/.exec(source!)
+    ok(null != body, 'cpp: config.cpp does not define config_json():\n' + source)
+    const json = body![1].split('\n')
+      .map((line: string) => line.trim().slice(1, -1))
+      .join('')
+      .replace(/\\(["\\])/g, '$1')
+    ok(null != JSON.parse(json).entity?.planet,
+      'cpp: the JSON in config.cpp is not the config: ' + json.slice(0, 200))
+
+    ok(/^LIB_SRCS := \$\(sort \$\(wildcard core\/\*\.cpp /m.test(findFile(out, 'cpp/Makefile')!),
+      'cpp: the Makefile does not compile core/*.cpp into libsdk.a')
   })
 
 
