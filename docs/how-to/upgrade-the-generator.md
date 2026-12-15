@@ -1949,6 +1949,51 @@ these as well:
 | `ts`, `js`, `go`, `py`, `rb`, `php`, `lua`, `rust`, `csharp`, `java`, `kotlin`, `scala`, `swift`, `c`, `cpp`, `elixir` | its types file | The operation's request type holds each endpoint's parameters. |
 | Each SDK target, in a project that has the `validate` feature | its generated `Schema` module | The operation's spec does the same. |
 
+## Upgrade to 4.75.0
+
+4.75.0 makes a C++ SDK's own test build cheaper and changes nothing an
+application calls. A program built as the SDK's README says needs no
+change, and [the safe path](#the-safe-path) is the whole upgrade.
+
+### Expect the C++ entity tests to run in group programs
+
+A C++ SDK's `make test` now builds its generated entity and direct tests
+into group programs, `test/entities_<k>_test.out`, each holding the tests of
+up to 16 entities, where it built one program per test file. Every program
+compiles the SDK's headers, every entity's among them, so one program per
+test made the work grow with the square of the entity count. For a model of
+20 entities, `make test` builds 18 programs where it built 56, and a cold
+`make -j2 test` on four cores takes 421 seconds where it took 852. Each test
+file still prints its own summary line, and one test still builds and runs
+alone:
+
+```bash
+make test/<entity>_entity_test.out && ./test/<entity>_entity_test.out
+```
+
+A script of the project's own that runs one test program by name from the
+`make test` output finds that test's lines under its group program now. A
+test that crashes stops the rest of its group, where it stopped only its own
+program.
+
+The generated `test/entities.mk` lists the tests that build in groups, and
+the Makefile reads it. A project that keeps an edited copy of the C++
+`Makefile` in `.sdk/tm/cpp/` takes this release's change to it, or `make
+test` builds each entity test twice: alone, and in its group. A project that
+keeps an edited copy of `TestEntity_cpp.ts` or `TestDirect_cpp.ts` in
+`.sdk/src/cmp/cpp/` takes this release's change to it as well: a group
+program calls each test file's `suite()` in a `namespace` named after the
+file, and a test file without them does not compile in its group.
+
+### Expect the C++ config in `libsdk.a`
+
+`core/config.hpp` now declares `config_json()`, and a generated
+`core/config.cpp` defines it, so `make lib` compiles the config's JSON once,
+into `libsdk.a`, and not into every program that includes the SDK. A
+program that links `libsdk.a`, as the README says, needs no change. A build
+of the project's own that compiles the SDK's sources without `make lib` adds
+`core/config.cpp` to them.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

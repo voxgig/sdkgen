@@ -36,7 +36,8 @@ ${target.name}/
 Include the umbrella header \`core/sdk.hpp\` to pull in the whole SDK: the
 runtime types, the pipeline utilities, the vendored struct, the generated
 config, the per-entity clients and the generated \`${model.const.Name}SDK\`
-client class, and link \`libsdk.a\`, which holds the pipeline utilities' code.
+client class, and link \`libsdk.a\`, which holds the pipeline utilities' code
+and the generated config's JSON.
 Everything lives in the \`sdk\` namespace.
 
 `)

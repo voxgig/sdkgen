@@ -288,7 +288,7 @@ model/sdk.aontu deb90c7d4659
 model/target/cpp.aontu 2bb976436872
 model/target/target-index.aontu cbd80772cfc1
 src/cmp/cpp/CodecIndex_cpp.ts 5758f47fb43c
-src/cmp/cpp/Config_cpp.ts 7a15ade168fa
+src/cmp/cpp/Config_cpp.ts 1396f1f7ec1c
 src/cmp/cpp/EntityBase_cpp.ts 8218701f0ef9
 src/cmp/cpp/EntityOperation_cpp.ts 805c7dfa4fdf
 src/cmp/cpp/EntityTypes_cpp.ts 680f2e72bb25
@@ -300,7 +300,7 @@ src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
 src/cmp/cpp/PrepareAuth_cpp.ts 6ad15ef75fc4
 src/cmp/cpp/ReadmeEntity_cpp.ts 1339ed367ea4
 src/cmp/cpp/ReadmeExamplesTest_cpp.ts 76378502fb3c
-src/cmp/cpp/ReadmeExplanation_cpp.ts e3180957f5fd
+src/cmp/cpp/ReadmeExplanation_cpp.ts 2be5cd038457
 src/cmp/cpp/ReadmeHowto_cpp.ts f506f9277df9
 src/cmp/cpp/ReadmeInstall_cpp.ts b38e0b6a85c3
 src/cmp/cpp/ReadmeIntro_cpp.ts 251227014275
@@ -312,9 +312,9 @@ src/cmp/cpp/ReadmeTopQuick_cpp.ts eaa70980a4c0
 src/cmp/cpp/ReadmeTopTest_cpp.ts 6634fb44d472
 src/cmp/cpp/Schema_cpp.ts 8148c50576cd
 src/cmp/cpp/TestClean_cpp.ts 7e12017e45b2
-src/cmp/cpp/TestDirect_cpp.ts 6424cb276c0f
-src/cmp/cpp/TestEntity_cpp.ts 42b8f62758b4
-src/cmp/cpp/Test_cpp.ts a9b085808534
+src/cmp/cpp/TestDirect_cpp.ts c443c9f11c3f
+src/cmp/cpp/TestEntity_cpp.ts e38e1918027c
+src/cmp/cpp/Test_cpp.ts 5cc9ed7dcac5
 src/cmp/cpp/fileexample_cpp.ts 6054c62c0c48
 src/cmp/cpp/fragment/Entity.fragment.cpp 843d09fee0e3
 src/cmp/cpp/fragment/EntityCreateOp.fragment.cpp 49b4c7102662
@@ -325,8 +325,8 @@ src/cmp/cpp/fragment/EntityRemoveOp.fragment.cpp fa20ea498a1e
 src/cmp/cpp/fragment/EntityUpdateOp.fragment.cpp 24d7280fb069
 src/cmp/cpp/fragment/Main.fragment.cpp 202d212074c2
 src/cmp/cpp/tsconfig.json 720a3f229019
-src/cmp/cpp/utility_cpp.ts f4d58bc2f642
-tm/cpp/Makefile c3a68141fc79
+src/cmp/cpp/utility_cpp.ts 40eeb7f71a7e
+tm/cpp/Makefile 23031b8939b1
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp 762e8182dab3
 tm/cpp/core/types.hpp e9ab3907c418
@@ -354,7 +354,7 @@ tm/cpp/test/runner_support.hpp 0888f434975d
 tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 05700b8a06d9
 tm/cpp/test/struct_corpus_test.cpp 63c1c1fe1123
-tm/cpp/test/testlib.hpp f5f70c8c25b7
+tm/cpp/test/testlib.hpp 64f029038467
 tm/cpp/test/vendor/omni/json.hpp 98bcdd0efbe9
 tm/cpp/test/vendor/omni/omni.hpp d241382b9f8f
 tm/cpp/test/vendor/omni/util.hpp fdaed89dd695

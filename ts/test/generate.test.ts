@@ -2008,7 +2008,7 @@ main: kit: feature: station: {
     ['swift', /Config\.swift$/],
     ['perl', /config\.pm$/],
     // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
-    ['cpp', /core\/config\.hpp$/],
+    ['cpp', /core\/config\.cpp$/],
   ]
 
   test('every SDK target\'s config is checked for the feature transport role', () => {
@@ -2384,8 +2384,10 @@ main: kit: feature: station: {
 
     const gaps: string[] = []
     for (const target of targets) {
+      // cpp's config.hpp declares what its config.cpp defines.
       const configs = filesFor(out, target).filter(([path]) =>
-        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path))
+        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path) &&
+        !/\.hpp$/.test(path))
       if (1 !== configs.length) {
         gaps.push(target + ': expected one config file, found ' +
           JSON.stringify(configs.map(([path]) => path)))
@@ -3171,6 +3173,81 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(null != current, 'cpp: no ambient entity test generated')
     ok(!current!.includes('entity_stream'),
       'cpp: ambient has no list op but a stream test was emitted')
+  })
+
+
+  // Every program that includes the SDK compiles config.hpp, so the config's
+  // JSON lives in a source of the library instead, compiled once.
+  test('cpp: the config JSON is defined in core/config.cpp, not in config.hpp', async () => {
+    const out = await generate(['cpp'])
+
+    const header = findFile(out, 'cpp/core/config.hpp')
+    const source = findFile(out, 'cpp/core/config.cpp')
+    ok(null != header, 'cpp: no core/config.hpp generated')
+    ok(null != source, 'cpp: no core/config.cpp generated')
+
+    ok(/^const char\* config_json\(\);$/m.test(header!),
+      'cpp: config.hpp does not declare config_json():\n' + header)
+    ok(!header!.includes('\\"'),
+      'cpp: config.hpp still holds a JSON literal:\n' + header)
+
+    const body = /const char\* config_json\(\) \{\n {2}return\n([\s\S]*?);\n\}/.exec(source!)
+    ok(null != body, 'cpp: config.cpp does not define config_json():\n' + source)
+    const json = body![1].split('\n')
+      .map((line: string) => line.trim().slice(1, -1))
+      .join('')
+      .replace(/\\(["\\])/g, '$1')
+    ok(null != JSON.parse(json).entity?.planet,
+      'cpp: the JSON in config.cpp is not the config: ' + json.slice(0, 200))
+
+    ok(/^LIB_SRCS := \$\(sort \$\(wildcard core\/\*\.cpp /m.test(findFile(out, 'cpp/Makefile')!),
+      'cpp: the Makefile does not compile core/*.cpp into libsdk.a')
+  })
+
+
+  // Every test program compiles the SDK's headers, each entity's among them,
+  // so the entity and direct tests build in groups, not one program each.
+  test('cpp: the test programs do not grow with the entity count', async () => {
+    const MORE = ['thing', 'box', 'item', 'widget', 'carton', 'parcel', 'tray', 'shelf', 'rack',
+      'pallet', 'bundle', 'crate']
+
+    const programs = (out: Record<string, string>) => {
+      const mk = findFile(out, 'cpp/test/entities.mk') || ''
+      const grouped: string[] = (mk.split('GROUPED_TEST_SRCS :=')[1] || '').match(/test\/\S+\.cpp/g) || []
+      const sources = Object.keys(out)
+        .filter((p: string) => /^cpp\/test\/[^/]+\.cpp$/.test(p))
+        .map((p: string) => p.slice('cpp/'.length))
+      for (const test of grouped) {
+        ok(sources.includes(test), 'cpp: entities.mk names a test that was not generated: ' + test)
+      }
+      const groups = sources.filter((p: string) => /^test\/entities_\d+_test\.cpp$/.test(p)).sort()
+      const members = groups.map((p: string) =>
+        [...out['cpp/' + p].matchAll(/^#include "([^"]+)"$/gm)].map((m) => 'test/' + m[1]))
+      deepStrictEqual(members.flat().sort(), [...grouped].sort(),
+        'cpp: the groups do not include exactly the tests entities.mk names')
+      for (const [i, group] of groups.entries()) {
+        const runs = out['cpp/' + group].match(/sdktest::grouped\(\w+::suite\)/g) || []
+        strictEqual(runs.length, members[i].length, 'cpp: ' + group + ' does not run each test it includes')
+      }
+      return {
+        programs: sources.filter((p: string) => !grouped.includes(p)),
+        sizes: members.map((m: string[]) => m.length),
+      }
+    }
+
+    const fixture = programs(await generate(['cpp']))
+    ok(0 < fixture.sizes.length, 'cpp: the fixture\'s entity tests are not grouped')
+
+    const sixteen = programs(await generate(['cpp'], undefined,
+      MORE.slice(0, 9).map(namedEntity).join('')))
+    deepStrictEqual(sixteen.programs, fixture.programs,
+      'cpp: nine more entities changed the programs make test compiles')
+    deepStrictEqual(sixteen.sizes, [32])
+
+    const nineteen = programs(await generate(['cpp'], undefined, MORE.map(namedEntity).join('')))
+    strictEqual(nineteen.programs.length, fixture.programs.length + 1,
+      'cpp: nineteen entities should take two group programs')
+    deepStrictEqual(nineteen.sizes, [18, 20])
   })
 
 
