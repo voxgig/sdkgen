@@ -1982,7 +1982,7 @@ the Makefile reads it. A project that keeps an edited copy of the C++
 test` builds each entity test twice: alone, and in its group. A project that
 keeps an edited copy of `TestEntity_cpp.ts` or `TestDirect_cpp.ts` in
 `.sdk/src/cmp/cpp/` takes this release's change to it as well: a group
-program calls each test file's `suite()` in a namespace named after the
+program calls each test file's `suite()` in a `namespace` named after the
 file, and a test file without them does not compile in its group.
 
 ### Expect the C++ config in `libsdk.a`
