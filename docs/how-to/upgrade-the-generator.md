@@ -2148,6 +2148,7 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 | `rb` | `test/omni.rb` | Parses each corpus file once in a run, and freezes it. |
 | `rb` | `test/feature_corpus_test.rb` | Reads the corpus through `test/omni.rb`. |
 | `rb` | `test/struct_utility_test.rb` | The `walk` test walks a clone of its input. |
+| `rb` | `test/primary_utility_test.rb` | The `prepareAuth` test puts its retargeted cases in its own copy of the section. |
 | `ts`, `js` | each entity's test in `test/entity/` | Passes `runLiveEntity` its live model, flow and facts as JSON strings. |
 
 ## Constructors in Go, Rust, Zig and C return an error

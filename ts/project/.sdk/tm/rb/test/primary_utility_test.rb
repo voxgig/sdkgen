@@ -741,16 +741,15 @@ class PrimaryUtilityTest < Minitest::Test
 
     # An absent section is runsection's report to make.
     section = @spec.is_a?(Hash) ? @spec["prepareAuth"] : nil
-    swap = section.is_a?(Hash) &&
-      !("headers" == cred["where"] && "authorization" == cred["name"])
-    original = swap ? section["basic"] : nil
-    section["basic"] = retarget_auth(original, cred) if swap
-
-    begin
-      runsection("prepareAuth", subject)
-    ensure
-      section["basic"] = original if swap
+    if section.is_a?(Hash) &&
+       !("headers" == cred["where"] && "authorization" == cred["name"])
+      # The corpus is shared by every test and frozen, so the retargeted
+      # cases go into this test's own copy of the spec.
+      @spec = @spec.merge(
+        "prepareAuth" => section.merge("basic" => retarget_auth(section["basic"], cred)))
     end
+
+    runsection("prepareAuth", subject)
   end
 
 
