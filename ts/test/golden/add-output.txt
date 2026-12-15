@@ -1984,7 +1984,7 @@ src/cmp/rust/Entity_rust.ts 21386cca5ace
 src/cmp/rust/Gitignore_rust.ts 285a6decc9dd
 src/cmp/rust/MainEntity_rust.ts cfab71599f0a
 src/cmp/rust/Main_rust.ts 5048f30cb006
-src/cmp/rust/Package_rust.ts 06e8d00089d7
+src/cmp/rust/Package_rust.ts 1a0e3430d99a
 src/cmp/rust/PrepareAuth_rust.ts 50c33d733bd5
 src/cmp/rust/ReadmeEntity_rust.ts e0efa68a364e
 src/cmp/rust/ReadmeExamplesTest_rust.ts eb1cfb7f1225
@@ -2002,9 +2002,9 @@ src/cmp/rust/Schema_rust.ts 62516d49914a
 src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 12b7a22582ba
 src/cmp/rust/TestCodec_rust.ts 3f53e449f9a8
-src/cmp/rust/TestDirect_rust.ts 2f4ff7e6b454
-src/cmp/rust/TestEntity_rust.ts 4de8671ee2d0
-src/cmp/rust/Test_rust.ts e939b448d72a
+src/cmp/rust/TestDirect_rust.ts deba319fb197
+src/cmp/rust/TestEntity_rust.ts da8e7dc62804
+src/cmp/rust/Test_rust.ts d8d63d5558e5
 src/cmp/rust/fileexample_rust.ts bca2629613be
 src/cmp/rust/fragment/Entity.fragment.rs d6440ebba9bd
 src/cmp/rust/fragment/EntityCreateOp.fragment.rs b26a25a2c7ce

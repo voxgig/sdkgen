@@ -3819,9 +3819,9 @@ echo get_class($client->ContactsField(null)), ' ',
     }
     const sdkroot = Path.join(tmp, 'rust-selfnamed')
     await generateTo('rust', sdkroot, namedEntity('demo'))
-    // The crate and the entity's own test: the fixture has no features, so
-    // the generated feature test cannot build here.
-    const built = run(cargo, ['test', '--no-run', '--test', 'demo_entity_test'], sdkroot,
+    // The crate and the entity tests: the fixture has no features, so the
+    // generated feature test cannot build here.
+    const built = run(cargo, ['test', '--no-run', '--test', 'entity'], sdkroot,
       { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') })
     ok(built.ok, 'rust: an entity named after the API does not compile:\n' + tail(built.out))
   })
@@ -12716,12 +12716,15 @@ describe('a basic flow calls patch where the entity has it', () => {
 
 
   test('rust: the planet flow patches its record', async (t) => {
-    const root = await generatePatching('rust', Path.join('tests', 'planet_entity_test.rs'))
-    const cmd = cargoTest(['--test', 'planet_entity_test'])
+    const root = await generatePatching('rust', Path.join('tests', 'entity', 'planet_entity_test.rs'))
+    const cmd = cargoTest(['--test', 'entity', 'planet_entity_test::'])
     if (null == cmd) return t.skip('needs cargo')
     const res = run(cmd.bin, cmd.args, root, cmd.env, LONG)
     if (res.timedOut) return t.skip('rust: ' + res.out)
-    ok(res.ok && /^test planet_entity_basic \.\.\. ok$/m.test(res.out), 'rust: the planet flow failed:\n' + tail(res.out))
+    ok(res.ok && /^test planet_entity_test::planet_entity_basic \.\.\. ok$/m.test(res.out),
+      'rust: the planet flow failed:\n' + tail(res.out))
+    ok(!/^test (?!planet_entity_test::)\S+ \.\.\. /m.test(res.out),
+      'rust: the filter ran another entity\'s tests:\n' + tail(res.out))
   })
 
 
@@ -13372,15 +13375,17 @@ describe('a create takes its route parameters from the entity, the data or the p
 
 
   test('rust: the create-route and direct-route tests pass', async (t) => {
-    const cmd = cargoTest(['--test', 'iframe_entity_test', '--',
+    const cmd = cargoTest(['--test', 'entity', '--',
       'iframe_entity_create_route', 'iframe_entity_direct_route'])
     if (null == cmd) return t.skip('needs cargo')
     const root = Path.join(tmp, 'rust')
     await generateTo('rust', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('rust: ' + res.out)
-    ok(res.ok && /^test iframe_entity_create_route \.\.\. ok$/m.test(res.out), 'rust: create-route failed:\n' + tail(res.out))
-    ok(/^test iframe_entity_direct_route \.\.\. ok$/m.test(res.out), 'rust: direct-route failed:\n' + tail(res.out))
+    ok(res.ok && /^test iframe_entity_test::iframe_entity_create_route \.\.\. ok$/m.test(res.out),
+      'rust: create-route failed:\n' + tail(res.out))
+    ok(/^test iframe_entity_test::iframe_entity_direct_route \.\.\. ok$/m.test(res.out),
+      'rust: direct-route failed:\n' + tail(res.out))
   })
 
 
@@ -13929,8 +13934,7 @@ describe('a flow over an identity its live record may lack compiles and passes o
 
 
   test('rust: the entity and direct tests pass', async (t) => {
-    const cmd = cargoTest(['--test', 'live_identity_probe',
-      ...names.flatMap((name) => ['--test', name + '_entity_test', '--test', name + '_direct_test'])])
+    const cmd = cargoTest(['--test', 'live_identity_probe', '--test', 'entity'])
     if (null == cmd) return t.skip('needs cargo')
     const root = Path.join(tmp, 'rust')
     await generateTo('rust', root, liveIdentities())
@@ -13939,7 +13943,7 @@ describe('a flow over an identity its live record may lack compiles and passes o
     if (res.timedOut) return t.skip('rust: ' + res.out)
     ok(res.ok && !/test result: FAILED/.test(res.out) && /^test live_identity_probe \.\.\. ok$/m.test(res.out),
       'rust: a generated test failed:\n' + tail(res.out))
-    strictEqual((res.out.match(/^test \w+_entity_basic \.\.\. ok$/gm) || []).length, names.length,
+    strictEqual((res.out.match(/^test \w+_entity_test::\w+_entity_basic \.\.\. ok$/gm) || []).length, names.length,
       'rust: not every flow passed:\n' + tail(res.out))
   })
 
@@ -17442,8 +17446,8 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     needs: 'cargo',
     prepare: () => null,
     // cargo hides a passing test's stdout; the file lines must reach the lane.
-    command: () => cargoTest(['--test', 'episode_entity_test', '--test', 'artwork_entity_test',
-      '--test', 'filecontent_test', '--', '--nocapture']),
+    command: () => cargoTest(['--test', 'entity', '--test', 'filecontent_test', '--', '--nocapture',
+      'episode_entity_test::', 'artwork_entity_test::', 'file_content_']),
   },
   {
     target: 'perl',
@@ -21791,8 +21795,7 @@ describe('a route that needs escaping compiles in every target\'s generated test
 
 
   test('rust: the quirk direct, entity and README tests pass', async (t) => {
-    const cmd = cargoTest(['--test', 'quirk_direct_test', '--test', 'quirk_entity_test',
-      '--test', 'readme_examples_test'])
+    const cmd = cargoTest(['--test', 'entity', '--test', 'readme_examples_test'])
     if (null == cmd) return t.skip('needs cargo')
     const root = Path.join(tmp, 'rust')
     await quirkDocs('rust')

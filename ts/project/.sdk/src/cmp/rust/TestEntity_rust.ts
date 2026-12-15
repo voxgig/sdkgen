@@ -202,18 +202,18 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const method = rustMethodName(entity.name)
   const evar = rustVarName(entity.name)
 
-  File({ name: entity.name + '_entity_test.' + target.ext }, () => {
+  const stem = entity.name + '_entity_test'
+
+  File({ name: stem + '.' + target.ext }, () => {
 
     Content(`// Generated basic-flow test for the ${entity.name} entity (model-driven;
 // mirrors the go TestEntity generator).
 
 #![allow(unused_variables, unused_mut, unused_imports)]
 
-mod common;
-
 use std::rc::Rc;
 
-use common::*;
+use crate::common::*;
 
 use ${rustcrate}::core::helpers::{getp, getpath, ja, jo, now_ms, setp, to_map};
 use ${rustcrate}::utility::voxgigstruct as vs;
@@ -471,6 +471,8 @@ ${fixtureIdentity(entity)}
 }
 `)
   })
+
+  props.stems?.push(stem)
 })
 
 
