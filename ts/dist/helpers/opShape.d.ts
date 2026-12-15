@@ -1,4 +1,5 @@
 import type { TargetOrigins } from '../action/resolve';
+import type { Language } from './language';
 declare function entityCollection(model: any): any;
 declare function deriveEntityNames(entityColl: any): any[];
 declare const OP_SUFFIX: Record<string, 'Match' | 'Data'>;
@@ -107,7 +108,7 @@ declare function entityClassName(ent: any, entityColl: any, fold?: boolean): str
 declare function entityConstructorNames(entityColl: any): Record<string, string>;
 declare function entityConstructorName(ent: any, entityColl: any): string;
 declare function entityTypeCollisions(entityColl: any, fold?: boolean): string[];
-declare function warnEntityTypeCollisions(entityColl: any, log: any, lang: string): string[];
+declare function warnEntityTypeCollisions(entityColl: any, log: any, language: Language): string[];
 declare function pickExampleEntity(entity: any): {
     entity: any;
     primaryOp: string | null;

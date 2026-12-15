@@ -32,6 +32,17 @@ const STAGE = Path.resolve(__dirname, '..', 'dist-test-scaffold')
 const SCAFFOLD = Path.resolve(__dirname, '..', 'project', '.sdk')
 
 
+// The language module a bundled target supplies, as staged for the suite.
+function bundledLanguage(target: string): any {
+  return require(Path.join(STAGE, '.sdk', 'dist', 'cmp', target, 'Language_' + target + '.js')).LANG
+}
+
+function bundledTargets(): string[] {
+  return Fs.readdirSync(Path.join(SCAFFOLD, 'src', 'cmp'), { withFileTypes: true })
+    .filter((d: any) => d.isDirectory()).map((d: any) => d.name).sort()
+}
+
+
 // Keep generator chatter out of the test output. SdkGen builds its logger with
 // prettyPino, which hands back `opts.pino` when one is supplied — so a silent
 // stub here replaces the whole log tree (sdkgen's own child and jostraca's).
@@ -3208,6 +3219,8 @@ export {
   CREATE_ONLY_ENTITY,
   PATCH_ONLY_ENTITY,
   REQUEST_SHAPED_ENTITY,
+  bundledLanguage,
+  bundledTargets,
   makeLog,
   layeredFs,
   generateLoadable,

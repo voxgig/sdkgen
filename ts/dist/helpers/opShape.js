@@ -929,8 +929,9 @@ function entityTypeCollisions(entityColl, fold = false) {
 }
 // Emitter convenience: warn (once per collection per target run) when the
 // generated typed model would contain duplicate top-level type names.
-function warnEntityTypeCollisions(entityColl, log, lang) {
-    const dups = entityTypeCollisions(entityColl, 'php' === lang);
+function warnEntityTypeCollisions(entityColl, log, language) {
+    const lang = language.name;
+    const dups = entityTypeCollisions(entityColl, true === language.type?.fold);
     if (0 < dups.length && log && log.warn) {
         log.warn({
             point: 'entity-types-name-collision', lang, names: dups,

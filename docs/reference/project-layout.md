@@ -60,6 +60,7 @@ holds the **two layers** described in
 | `model/target/<lang>.aontu` | model | the target definition (deps, ext, module) |
 | `model/feature/<name>.aontu` | model | the feature definition (hooks, deps) |
 | `src/cmp/<lang>/*.ts` | components | API-specific source (entities, README, tests) |
+| `src/cmp/<lang>/Language_<lang>.ts` | components | the target's language, which the generator's helpers are given |
 | `src/cmp/<lang>/fragment/*` | components | reusable source fragments |
 | `tm/<lang>/**` | templates | language-neutral runtime, copied with substitution |
 
@@ -76,6 +77,26 @@ features `retry`, `timeout`, `ratelimit`, `cache`, `cost`, `idempotency`,
 `paging`, `streaming`, `proxy`, `telemetry`, `metrics`, `debug`, `audit`,
 `clienttrack`, `rbac`, `secrets`, `hmac`, `validate`, and `netsim`, all
 inactive by default.
+
+### The language module
+
+The generator holds nothing about a language. A target states what the
+generator needs to know in `src/cmp/<lang>/Language_<lang>.ts`, which exports
+it as `LANG`. The target's components pass `LANG` to the helpers that write
+source, and a shared component loads it with `targetLanguage`. Every part
+but the name is optional, and a helper falls back to a neutral form for a
+part that is missing.
+
+| Part | Holds |
+| --- | --- |
+| `name` | the language's short name, as a message prints it |
+| `type.canon` | the type name for each canonical type: `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `NULL`, `ARRAY`, `OBJECT`, `ANY` |
+| `type.any` | the type of a value of unknown type |
+| `type.union` | the text that joins the members of a union type; a language without it renders a union as `type.any` |
+| `type.fold` | `true` where type names compare without regard to case |
+
+A consumer target writes the language of the target it wraps and carries its
+own module for it.
 
 ## An sdkgen package
 

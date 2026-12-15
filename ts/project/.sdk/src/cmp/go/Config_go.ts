@@ -16,6 +16,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -33,6 +34,8 @@ import {
   goFeatureName,
 } from './utility_go'
 
+import { LANG } from './Language_go'
+
 
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
@@ -46,7 +49,7 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
   const asData = isConfigData(configJson, configReprSetting(model)) ||
     configPlaced(model, target.name)
 
@@ -208,7 +211,7 @@ ${serverBlock}${authBlock}			"headers": ${formatGoMap(headers, 3)},
 
     Content(`			},
 		},
-		"entity": ${templateSafe('go', formatGoMap(
+		"entity": ${templateSafe(LANG, formatGoMap(
 configDef.entity, 2))},
 ${constructEntries(configDef)}	}
 }
@@ -276,13 +279,13 @@ func makeFeature(name string) Feature {
 // between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
-    `\t\t"servers": ${templateSafe('go', formatGoMap(configDef.servers, 2))},\n`) +
+    `\t\t"servers": ${templateSafe(LANG, formatGoMap(configDef.servers, 2))},\n`) +
     (null == configDef.credential ? '' :
       `\t\t"credential": ${formatGoMap(configDef.credential, 2)},\n`) +
     (null == configDef.needs ? '' :
       `\t\t"needs": ${formatGoMap(configDef.needs, 2)},\n`) +
     (null == configDef.schemes ? '' :
-      `\t\t"schemes": ${templateSafe('go', formatGoMap(configDef.schemes, 2))},\n`)
+      `\t\t"schemes": ${templateSafe(LANG, formatGoMap(configDef.schemes, 2))},\n`)
 }
 
 

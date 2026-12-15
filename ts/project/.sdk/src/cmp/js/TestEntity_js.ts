@@ -35,8 +35,6 @@ import {
   each,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  jsKey,
-  jsProp,
   hasLiveScenarios,
   liveStrict,
   liveStrictNote,
@@ -54,6 +52,8 @@ import type { LiveGate } from '@voxgig/sdkgen'
 import {
   projectPath
 } from './utility_js'
+
+import { LANG, jsKey, jsProp } from './Language_js'
 
 
 // See TestEntity_ts.ts for the GenCtx/OpGen contract — this file mirrors
@@ -104,7 +104,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe('js', JSON.stringify(v.dflt))},`).join('')
+    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
         server: {${svars
       .map((v: any) => `
@@ -177,7 +177,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ${hasLiveScenarios(model) ? `if (process.env.${ENVVAR.live} === 'TRUE') { t.skip('Covered by live operation scenarios'); return }` : ''}
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, ${templateSafe('js', JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe('js', JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe('js', JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
+      return runLiveEntity(setup, ${templateSafe(LANG, JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe(LANG, JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe(LANG, JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
     }
     const client = setup.client
     const struct = setup.struct
@@ -872,7 +872,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
       return
     }
     const client = ${SDK}.test(undefined, atPath({ feature: { validate: { active: true } } }))
-    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('js', JSON.stringify(bad.args))}),
+    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe(LANG, JSON.stringify(bad.args))}),
       (err) => 'validate_failed' === err.code)
   })
 `

@@ -325,6 +325,15 @@ Report what `unsignedDigests(model)` finds as one warning on `log`, naming
 each target and the digest it lacks, and return the list. `generate()` calls
 it once per run, after the fact pass.
 
+### `targetLanguage(ctx$, target) → Language`
+
+What a target says about the language it writes. A target supplies it as the
+`LANG` that `src/cmp/<target>/Language_<target>.ts` exports, and a helper
+that writes source in a language takes that value. A shared component loads
+the language of the target it renders for with `targetLanguage`. The parts a
+`Language` can hold are listed under
+[the language module](./project-layout.md#the-language-module).
+
 ### `sourceString(lang, text) → string`
 
 The inside of a double-quoted string literal in the language `lang` that

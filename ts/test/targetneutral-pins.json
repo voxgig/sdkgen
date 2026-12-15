@@ -1,0 +1,506 @@
+{
+  "pins": [
+    {
+      "file": "model/fact.aontu",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 2,
+        "go-cli": 1,
+        "go-mcp": 1,
+        "py": 1,
+        "py-data": 1
+      }
+    },
+    {
+      "file": "model/sdkgen.aontu",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 1,
+        "lua": 1,
+        "php": 1,
+        "py": 1,
+        "rb": 1,
+        "ts": 1
+      }
+    },
+    {
+      "file": "src/cmp/AgentGuide.ts",
+      "reason": "not a target: TypeScript is the language components are written in",
+      "names": {
+        "ts": 2
+      }
+    },
+    {
+      "file": "src/cmp/AgentGuideContent.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 4,
+        "go-cli": 1,
+        "go-mcp": 1,
+        "js": 1,
+        "lua": 2,
+        "php": 2,
+        "py": 3,
+        "py-data": 1,
+        "rb": 1,
+        "ts": 3
+      }
+    },
+    {
+      "file": "src/cmp/AgentGuideTop.ts",
+      "reason": "not a target: TypeScript is the language components are written in",
+      "names": {
+        "ts": 2
+      }
+    },
+    {
+      "file": "src/cmp/Deploy.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 3
+      }
+    },
+    {
+      "file": "src/cmp/FeatureDocs.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "lean": 1
+      }
+    },
+    {
+      "file": "src/cmp/ReadmeAgentSetup.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "clojure": 1,
+        "cpp": 1,
+        "csharp": 1,
+        "elixir": 1,
+        "go": 2,
+        "java": 1,
+        "js": 1,
+        "kotlin": 1,
+        "lean": 2,
+        "lua": 1,
+        "ocaml": 1,
+        "perl": 1,
+        "php": 1,
+        "py": 1,
+        "rb": 1,
+        "rust": 1,
+        "scala": 1,
+        "swift": 1,
+        "ts": 1,
+        "zig": 1
+      }
+    },
+    {
+      "file": "src/cmp/ReadmeErrors.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 4,
+        "clojure": 6,
+        "cpp": 7,
+        "csharp": 6,
+        "elixir": 7,
+        "go": 3,
+        "java": 11,
+        "js": 5,
+        "kotlin": 7,
+        "lua": 6,
+        "ocaml": 7,
+        "perl": 7,
+        "php": 5,
+        "py": 5,
+        "rb": 5,
+        "rust": 7,
+        "scala": 7,
+        "swift": 6,
+        "ts": 9,
+        "zig": 7
+      }
+    },
+    {
+      "file": "src/cmp/ReadmeExplanation.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 2,
+        "clojure": 3,
+        "cpp": 3,
+        "csharp": 3,
+        "elixir": 3,
+        "go": 1,
+        "java": 4,
+        "js": 2,
+        "kotlin": 4,
+        "lua": 3,
+        "ocaml": 3,
+        "perl": 4,
+        "php": 5,
+        "py": 4,
+        "rb": 4,
+        "rust": 3,
+        "scala": 4,
+        "swift": 3,
+        "ts": 5,
+        "zig": 3
+      }
+    },
+    {
+      "file": "src/cmp/ReadmeStation.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 3,
+        "clojure": 1,
+        "cpp": 2,
+        "csharp": 1,
+        "dart": 3,
+        "elixir": 5,
+        "go": 4,
+        "haskell": 1,
+        "js": 3,
+        "lean": 1,
+        "lua": 5,
+        "ocaml": 1,
+        "perl": 3,
+        "php": 6,
+        "py": 5,
+        "rb": 5,
+        "scala": 1,
+        "swift": 2,
+        "ts": 3,
+        "zig": 1
+      }
+    },
+    {
+      "file": "src/cmp/ReadmeTop.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 4,
+        "js": 8,
+        "lua": 4,
+        "php": 4,
+        "py": 4,
+        "rb": 4,
+        "ts": 11
+      }
+    },
+    {
+      "file": "src/cmp/Security.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 3
+      }
+    },
+    {
+      "file": "src/cmp/Test.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "js": 1,
+        "ts": 1
+      }
+    },
+    {
+      "file": "src/helpers/definitionPlan.ts",
+      "reason": "not a target: `rb` is a point's request body, and `c` begins a placeholder value",
+      "names": {
+        "c": 1,
+        "rb": 1
+      }
+    },
+    {
+      "file": "src/helpers/exampleCall.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 11,
+        "clojure": 7,
+        "cpp": 7,
+        "csharp": 9,
+        "elixir": 10,
+        "java": 13,
+        "kotlin": 7,
+        "ocaml": 12,
+        "perl": 7,
+        "rust": 11,
+        "scala": 7,
+        "swift": 11,
+        "zig": 7
+      }
+    },
+    {
+      "file": "src/helpers/facts.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "java": 2,
+        "py": 2
+      }
+    },
+    {
+      "file": "src/helpers/mcpTools.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go-mcp": 1
+      }
+    },
+    {
+      "file": "src/helpers/media.ts",
+      "reason": "not a target: `rb` is a point's request body",
+      "names": {
+        "rb": 5
+      }
+    },
+    {
+      "file": "src/helpers/modelNames.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "php": 1
+      }
+    },
+    {
+      "file": "src/helpers/naming.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 1,
+        "clojure": 1,
+        "cpp": 1,
+        "elixir": 32,
+        "go": 10,
+        "js": 18,
+        "lua": 13,
+        "ocaml": 1,
+        "perl": 1,
+        "php": 23,
+        "py": 9,
+        "rb": 23,
+        "rust": 1,
+        "swift": 12,
+        "ts": 26,
+        "zig": 1
+      }
+    },
+    {
+      "file": "src/helpers/npmScripts.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "js": 1
+      }
+    },
+    {
+      "file": "src/helpers/opExample.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "go": 12,
+        "java": 7,
+        "js": 6,
+        "lua": 10,
+        "php": 10,
+        "py": 6,
+        "rb": 7,
+        "ts": 5
+      }
+    },
+    {
+      "file": "src/helpers/opShape.ts",
+      "reason": "not a target: `rb` and `rs` are a point's request body and response",
+      "names": {
+        "rb": 5
+      }
+    },
+    {
+      "file": "src/helpers/option.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "js": 1
+      }
+    },
+    {
+      "file": "src/helpers/optionkey.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "js": 7
+      }
+    },
+    {
+      "file": "src/helpers/packageMeta.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 1,
+        "clojure": 1,
+        "csharp": 2,
+        "elixir": 1,
+        "go": 17,
+        "go-cli": 3,
+        "go-mcp": 3,
+        "java": 4,
+        "js": 2,
+        "kotlin": 2,
+        "lua": 3,
+        "ocaml": 2,
+        "perl": 2,
+        "php": 3,
+        "py": 3,
+        "py-data": 3,
+        "rb": 3,
+        "rust": 2,
+        "scala": 2,
+        "swift": 1,
+        "ts": 3,
+        "zig": 7
+      }
+    },
+    {
+      "file": "src/helpers/placement.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "seneca-provider": 2
+      }
+    },
+    {
+      "file": "src/helpers/sourcestring.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 4,
+        "clojure": 5,
+        "cpp": 2,
+        "csharp": 5,
+        "elixir": 5,
+        "go": 2,
+        "java": 2,
+        "js": 5,
+        "kotlin": 2,
+        "lua": 4,
+        "ocaml": 5,
+        "perl": 5,
+        "php": 4,
+        "py": 2,
+        "rb": 4,
+        "rust": 2,
+        "scala": 2,
+        "swift": 5,
+        "ts": 2,
+        "zig": 2
+      }
+    },
+    {
+      "file": "src/helpers/surface.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "seneca-provider": 3
+      }
+    },
+    {
+      "file": "src/helpers/textguard.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "c": 1,
+        "clojure": 2,
+        "cpp": 2,
+        "csharp": 2,
+        "elixir": 2,
+        "go": 2,
+        "java": 2,
+        "js": 9,
+        "kotlin": 2,
+        "lua": 2,
+        "ocaml": 2,
+        "perl": 2,
+        "php": 2,
+        "py": 2,
+        "rb": 2,
+        "rust": 2,
+        "scala": 2,
+        "swift": 2,
+        "ts": 4,
+        "zig": 2
+      }
+    },
+    {
+      "file": "src/helpers/title.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "clojure": 2,
+        "cpp": 3,
+        "csharp": 1,
+        "elixir": 2,
+        "go": 4,
+        "go-cli": 1,
+        "go-mcp": 1,
+        "java": 2,
+        "js": 3,
+        "kotlin": 2,
+        "lua": 2,
+        "ocaml": 2,
+        "perl": 2,
+        "php": 2,
+        "py": 5,
+        "py-data": 1,
+        "rb": 3,
+        "rust": 2,
+        "scala": 2,
+        "swift": 1,
+        "ts": 3,
+        "zig": 2
+      }
+    },
+    {
+      "file": "src/legacy/canon.ts",
+      "reason": "legacy: the tables as they were, for a caller that passes a name",
+      "names": {
+        "c": 1,
+        "cpp": 10,
+        "csharp": 10,
+        "dart": 10,
+        "elixir": 11,
+        "go": 10,
+        "java": 15,
+        "js": 11,
+        "kotlin": 10,
+        "lua": 11,
+        "php": 10,
+        "py": 11,
+        "rb": 10,
+        "rust": 10,
+        "scala": 10,
+        "swift": 10,
+        "ts": 11
+      }
+    },
+    {
+      "file": "src/legacy/language.ts",
+      "reason": "legacy: the tables as they were, for a caller that passes a name",
+      "names": {
+        "php": 1
+      }
+    },
+    {
+      "file": "src/sdkgen.ts",
+      "reason": "pending: not yet moved to the targets",
+      "names": {
+        "elixir": 12,
+        "go": 8,
+        "java": 6,
+        "js": 10,
+        "lua": 4,
+        "php": 10,
+        "py": 2,
+        "rb": 8,
+        "swift": 6,
+        "ts": 10
+      }
+    },
+    {
+      "file": "src/testkit.ts",
+      "reason": "not a target: TypeScript is the language a package's components are written in",
+      "names": {
+        "js": 1,
+        "ts": 5
+      }
+    },
+    {
+      "file": "src/utility.ts",
+      "reason": "not a target: `rb` is a point's request body",
+      "names": {
+        "rb": 1
+      }
+    }
+  ]
+}

@@ -26,6 +26,8 @@ import {
   walk,
 } from '@voxgig/struct'
 
+import { LANG } from './Language_go'
+
 
 function projectPath(suffix?: string): string {
   return Path.normalize(Path.join(__dirname, '../../..', suffix ?? ''))
@@ -83,7 +85,7 @@ function exampleValue(entity: any, op: any, paramName: string, placeholder: stri
 
 function goVarName(name: string): string {
   const pascal = camelify(name)
-  return exampleVarName(pascal.charAt(0).toLowerCase() + pascal.slice(1), 'go')
+  return exampleVarName(pascal.charAt(0).toLowerCase() + pascal.slice(1), LANG)
 }
 
 
@@ -196,17 +198,17 @@ function goFeatureName(feat: any): string {
 function goObject(pairs: OptionPairs, indent?: string, step: string = '    ',
   depth: number = Infinity): string {
   if (null == indent || depth < 1) {
-    return 'map[string]any{' + pairs.map(([k, v]) => litString('go', k) + ': ' +
+    return 'map[string]any{' + pairs.map(([k, v]) => litString(LANG, k) + ': ' +
       (Array.isArray(v) ? goObject(v) : v)).join(', ') + '}'
   }
   const inner = indent + step
-  return 'map[string]any{' + pairs.map(([k, v]) => '\n' + inner + litString('go', k) + ': ' +
+  return 'map[string]any{' + pairs.map(([k, v]) => '\n' + inner + litString(LANG, k) + ': ' +
     (Array.isArray(v) ? goObject(v, inner, step, depth - 1) : v) + ',').join('') + '\n' + indent + '}'
 }
 
 
 function goOptionRef(path: string): string {
-  return 'options' + path.split('.').map((k) => '[' + litString('go', k) + ']').join('')
+  return 'options' + path.split('.').map((k) => '[' + litString(LANG, k) + ']').join('')
 }
 
 

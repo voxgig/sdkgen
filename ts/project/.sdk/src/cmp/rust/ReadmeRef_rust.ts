@@ -10,6 +10,8 @@ import {
 import { crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
 import { fileLang } from './fileexample_rust'
 
+import { LANG } from './Language_rust'
+
 
 // Type names come from the shared canonToType 'rust' column (single source of truth).
 
@@ -210,7 +212,7 @@ let ${eVar} = client.${method}(Value::Noval);
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'rust').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -298,7 +300,7 @@ for ${eVar} in &results {
 let result = client.${method}(Value::Noval).create(jo(vec![
 `)
             createItems.map((it: any) => {
-              Content(`    (${JSON.stringify(it.name)}, ${rustLit(it.type, 'example_' + it.name)}),  // ${canonToType(it.type, 'rust')}
+              Content(`    (${JSON.stringify(it.name)}, ${rustLit(it.type, 'example_' + it.name)}),  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`]), Value::Noval).unwrap();

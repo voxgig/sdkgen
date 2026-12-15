@@ -9,7 +9,9 @@ const FeatureDocs_1 = require("./FeatureDocs");
 const FeatureHook_1 = require("./FeatureHook");
 const opShape_1 = require("../helpers/opShape");
 const opExample_1 = require("../helpers/opExample");
-const naming_1 = require("../helpers/naming");
+const example_1 = require("../legacy/example");
+const names_1 = require("../legacy/names");
+const keyed_1 = require("../legacy/keyed");
 const exampleCall_1 = require("../helpers/exampleCall");
 const packageMeta_1 = require("../helpers/packageMeta");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
@@ -129,7 +131,7 @@ with hook methods named after pipeline stages (e.g. \`PrePoint\`,
 stores the returned data and match criteria internally.
 
 \`\`\`php
-$${eLower} = $client->${(0, naming_1.phpEntityAccessor)(eName)}();
+$${eLower} = $client->${(0, names_1.phpEntityAccessor)(eName)}();
 $${eLower}->${op}(${arg});
 
 // $${eLower}->data_get() now returns the ${eLower} data from the last ${op}
@@ -240,7 +242,7 @@ receives each pipeline stage's name and the context.
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('c', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('c', x);
             return stateText(x.op, 'c', `Entity* ${v} = ${factory};
 PNError* err = NULL;
 ${v}->vt->${x.op}(${v}, ${arg}, NULL, &err);
@@ -257,7 +259,7 @@ ${v}->vt->${x.op}(${v}, ${arg}, NULL, &err);
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('cpp', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('cpp', x);
             return stateText(x.op, 'cpp', `auto ${v} = ${factory};
 ${v}->${x.op}(${arg}, Value::undef());
 
@@ -273,7 +275,7 @@ trait, which has a method per pipeline stage (e.g. \`pre_point\`,
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('rust', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('rust', x);
             return stateText(x.op, 'rust', `let ${v} = ${factory};
 let _ = ${v}.${x.op}(${arg}, Value::Noval);
 
@@ -288,7 +290,7 @@ let _ = ${v}.${x.op}(${arg}, Value::Noval);
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('zig', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('zig', x);
             return stateText(x.op, 'zig', `const ${v} = ${factory};
 switch (${v}.${x.op}(${arg}, h.vnull())) {
     .ok => {},
@@ -306,7 +308,7 @@ whose \`f_hook\` function receives each pipeline stage's name and the context.
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('ocaml', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('ocaml', x);
             return stateText(x.op, 'ocaml', `let ${v} = ${factory} in
 ignore (${v}.e_${x.op} ${arg} Noval)
 (* ${v}.e_data_get () now returns the ${v} data from the last e_${x.op} *)
@@ -317,7 +319,7 @@ ignore (${v}.e_${x.op} ${arg} Noval)
     perl: {
         featureKind: featureClass('Perl', 'PrePoint', 'PreSpec'),
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('perl', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('perl', x);
             return stateText(x.op, 'perl', `my $${v} = ${factory};
 $${v}->${x.op}(${arg});
 
@@ -329,7 +331,7 @@ $${v}->${x.op}(${arg});
     java: {
         featureKind: featureClass('Java', 'prePoint', 'preSpec', ' extending `BaseFeature`'),
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('java', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('java', x);
             return stateText(x.op, 'java', `SdkEntity ${v} = ${factory};
 ${v}.${x.op}(${arg}, null);
 
@@ -341,7 +343,7 @@ ${v}.${x.op}(${arg}, null);
     kotlin: {
         featureKind: featureClass('Kotlin', 'prePoint', 'preSpec', ' extending `BaseFeature`'),
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('kotlin', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('kotlin', x);
             return stateText(x.op, 'kotlin', `val ${v} = ${factory}
 ${v}.${x.op}(${arg}, null)
 
@@ -353,7 +355,7 @@ ${v}.${x.op}(${arg}, null)
     scala: {
         featureKind: featureClass('Scala', 'prePoint', 'preSpec', ' extending `BaseFeature`'),
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('scala', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('scala', x);
             return stateText(x.op, 'scala', `val ${v} = ${factory}
 ${v}.${x.op}(${arg}, null)
 
@@ -365,7 +367,7 @@ ${v}.${x.op}(${arg}, null)
     csharp: {
         featureKind: featureClass('C#', 'PrePoint', 'PreSpec', ' extending `BaseFeature`'),
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('csharp', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('csharp', x);
             return stateText(x.op, 'csharp', `var ${v} = ${factory};
 ${v}.${cap(x.op)}(${arg});
 
@@ -377,7 +379,7 @@ ${v}.${cap(x.op)}(${arg});
     swift: {
         featureKind: featureClass('Swift', 'prePoint', 'preSpec', ' extending `BaseFeature`'),
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('swift', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('swift', x);
             return stateText(x.op, 'swift', `let ${v} = ${factory}
 _ = try ${v}.${x.op}(${arg}, nil)
 
@@ -393,7 +395,7 @@ name (e.g. \`PrePoint\`). Each closure receives the context.
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('elixir', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('elixir', x);
             const mod = `${x.model.const.Name}.Entity.${(0, exampleCall_1.entityName)(x.ent)}`;
             return stateText(x.op, 'elixir', `${v} = ${factory}
 ${mod}.${x.op}(${'' === arg ? v : v + ', ' + arg})
@@ -410,7 +412,7 @@ map, with a function under the name of each pipeline stage it implements
 
 `,
         entityState: (x) => {
-            const { v, factory, arg } = (0, exampleCall_1.exampleParts)('clojure', x);
+            const { v, factory, arg } = (0, keyed_1.exampleParts)('clojure', x);
             const ns = 'e-' + x.ent.name;
             return stateText(x.op, 'clojure', `(require '[sdk.api :as api]
          '[sdk.entity.${x.ent.name} :as ${ns}]
@@ -438,13 +440,13 @@ const ReadmeExplanation = (0, component_1.cmp)(function ReadmeExplanation(props)
     // skipped (a direct()-only SDK has no entity op to illustrate).
     const entity = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.entity`, { only_active: false, required: false });
     const { entity: ex, primaryOp } = (0, opShape_1.pickExampleEntity)(entity || {});
-    const lname = (0, opExample_1.helperLang)(origin);
+    const lname = (0, example_1.helperLang)(origin);
     const hasEntityExample = !!(ex && primaryOp && lang.entityState);
     let eName = 'Entity', eLower = 'entity', stateArg = '', matchIdF = null, idLit = '';
     let idF = null;
     if (hasEntityExample) {
         eName = (0, exampleCall_1.entityName)(ex);
-        eLower = (0, naming_1.exampleVarName)(eName.toLowerCase(), origin);
+        eLower = (0, keyed_1.exampleVarName)(eName.toLowerCase(), origin);
         idF = (0, opShape_1.entityIdField)(ex);
         const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp;
         // Type-correct example id literal (numeric when the id param is integer-
@@ -454,13 +456,13 @@ const ReadmeExplanation = (0, component_1.cmp)(function ReadmeExplanation(props)
         // Language-correct call argument for the primary op: a match for
         // load/remove/list, a required-field body for create/update.
         if ('list' === primaryOp) {
-            stateArg = (0, opExample_1.listMatchArg)(lname, ex);
+            stateArg = (0, keyed_1.listMatchArg)(lname, ex);
         }
         else if (isMatchOp) {
-            stateArg = (0, opExample_1.matchArg)(lname, ex, primaryOp, idF, idLit);
+            stateArg = (0, keyed_1.matchArg)(lname, ex, primaryOp, idF, idLit);
         }
         else {
-            stateArg = (0, opExample_1.dataArg)(lname, ex, primaryOp, idF);
+            stateArg = (0, keyed_1.dataArg)(lname, ex, primaryOp, idF);
         }
         // Only a match op keys the `.match()` comment on `{ id: ... }`.
         matchIdF = isMatchOp ? idF : null;

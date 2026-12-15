@@ -8,6 +8,7 @@ import {
   each,
   isConfigData,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -29,6 +30,8 @@ import {
   pluginRequires,
 } from './featureextra_clojure'
 
+import { LANG } from './Language_clojure'
+
 
 // sdk/config.clj: make-config builds the embedded API model as a vendored
 // struct value node (LinkedHashMap/ArrayList) via vs/jm and vs/jt. The whole
@@ -42,7 +45,7 @@ const Config = cmp(async function Config(props: any) {
   const model: Model = ctx$.model
 
   const { def: config, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
 
   const asData = isConfigData(configJson, configReprSetting(model))
 
@@ -90,7 +93,7 @@ ${wireBlock}`)
   (:require [voxgig.struct :as vs]${wireRequires}))
 
 (defn make-config []
-  ${templateSafe('clojure', formatCljValue(config, 1))})
+  ${templateSafe(LANG, formatCljValue(config, 1))})
 ${wireBlock}`)
   })
 })

@@ -8,10 +8,12 @@ import {
 
 import { listMatchArg } from '@voxgig/sdkgen'
 
+import { LANG } from './Language_rb'
+
 
 // A list's required route and query parameters, as its call's arguments.
 function rbListArgs(entity: any): string {
-  const arg = listMatchArg('rb', entity)
+  const arg = listMatchArg(LANG, entity)
   return '' === arg ? '' : `(${arg})`
 }
 

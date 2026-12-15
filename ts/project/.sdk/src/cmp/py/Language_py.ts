@@ -1,0 +1,58 @@
+
+import type { Language } from '@voxgig/sdkgen'
+
+import { matchTypeNames } from '@voxgig/sdkgen'
+
+
+const RESERVED = new Set<string>([
+  'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break',
+  'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally',
+  'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal',
+  'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
+])
+
+
+function pyMatchTypeName(ent: any, entityColl: any): string {
+  return matchTypeNames(entityColl, 'py')[ent?.name] ?? ent?.Name + 'Match'
+}
+
+
+const LANG: Language = {
+  name: 'py',
+
+  type: {
+    canon: {
+      STRING: 'str',
+      INTEGER: 'int',
+      NUMBER: 'float',
+      BOOLEAN: 'bool',
+      NULL: 'None',
+      ARRAY: 'list',
+      OBJECT: 'dict',
+      ANY: 'Any',
+    },
+    any: 'Any',
+    union: ' | ',
+  },
+
+  string: {
+    dollar: '\\u0024',
+    literal: JSON.stringify,
+  },
+
+  reserved: RESERVED,
+  globals: ['print'],
+  words: 'snake',
+
+  example: {
+    nul: 'None',
+    truth: 'True',
+    match: ['{', '}'],
+  },
+}
+
+
+export {
+  LANG,
+  pyMatchTypeName,
+}

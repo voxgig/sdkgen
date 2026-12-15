@@ -5,7 +5,6 @@ import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
   entityClassName, entityConstructorName, entityCollection, entitySlots, entitySession, goModule,
-  goMatchTypeName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -14,6 +13,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_go'
+
+import { goMatchTypeName } from './Language_go'
 
 
 const Entity = cmp(function Entity(props: any) {

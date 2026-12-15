@@ -9,6 +9,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -23,6 +24,8 @@ import {
   formatOcamlValue,
   ocamlString,
 } from './utility_ocaml'
+
+import { LANG } from './Language_ocaml'
 
 
 type SecretsBuild = {
@@ -167,7 +170,7 @@ const Config = cmp(async function Config(props: any) {
   const secrets = secretsBuild(model, target)
 
   const { def: config, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
   const asData = isConfigData(configJson, configReprSetting(model))
 
   File({ name: 'sdk_config.' + target.ext }, () => {
@@ -206,7 +209,7 @@ open Sdk_helpers
 open Sdk_features
 
 let make_config () : value =
-  ${templateSafe('ocaml', formatOcamlValue(config, 1))}
+  ${templateSafe(LANG, formatOcamlValue(config, 1))}
 `)
     }
 

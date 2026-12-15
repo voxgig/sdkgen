@@ -1,7 +1,5 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.EXAMPLE_LANGS = void 0;
-exports.helperLang = helperLang;
 exports.primaryOpCall = primaryOpCall;
 exports.idLiteral = idLiteral;
 exports.requiredItems = requiredItems;
@@ -14,9 +12,6 @@ exports.seededList = seededList;
 exports.dataArg = dataArg;
 exports.dataItems = dataItems;
 exports.exampleArgItems = exampleArgItems;
-exports.javaMap = javaMap;
-exports.javaMapOf = javaMapOf;
-exports.javaMapItems = javaMapItems;
 exports.litFor = litFor;
 exports.litPair = litPair;
 exports.litString = litString;
@@ -24,45 +19,20 @@ const canonType_1 = require("./canonType");
 const opShape_1 = require("./opShape");
 const naming_1 = require("./naming");
 const sourcestring_1 = require("./sourcestring");
-// The call languages, in the order a reader is likeliest to want one.
-const EXAMPLE_LANGS = ['ts', 'js', 'py', 'go', 'php', 'rb', 'lua'];
-exports.EXAMPLE_LANGS = EXAMPLE_LANGS;
-// The language of a section shared by every target: its own, else TypeScript.
-function helperLang(target) {
-    return EXAMPLE_LANGS.includes(target) ? target : 'ts';
-}
-function cap(s) {
-    return s.charAt(0).toUpperCase() + s.slice(1);
-}
-const NULL_LIT = {
-    ts: 'null', js: 'null', py: 'None', php: 'null', rb: 'nil', lua: 'nil', go: 'nil', json: 'null',
-};
-// A type-correct literal for a canonical type sentinel, in the target language.
-function litFor(lang, type, text = 'example') {
+// A type-correct literal for a canonical type sentinel, in the language.
+function litFor(language, type, text = 'example') {
+    const ex = language.example ?? {};
     const k = (0, canonType_1.canonScalarKey)(type);
     if ('NULL' === k)
-        return NULL_LIT[lang];
+        return ex.nul ?? 'null';
     if ('INTEGER' === k || 'NUMBER' === k)
         return '1';
     if ('BOOLEAN' === k)
-        return 'py' === lang ? 'True' : ('rb' === lang ? 'true' : 'true');
+        return ex.truth ?? 'true';
     if ('ARRAY' === k)
-        return ('lua' === lang) ? '{}' : ('go' === lang ? '[]any{}' : '[]');
-    // PHP has no `{}` literal (`["data" => {}]` does not parse) and its arrays
-    // serve as maps; Ruby and Lua spell an empty map their own way too.
-    if ('OBJECT' === k) {
-        if ('go' === lang)
-            return 'map[string]any{}';
-        if ('php' === lang)
-            return '[]';
-        if ('rb' === lang)
-            return '{}';
-        if ('lua' === lang)
-            return '{}';
-        if ('py' === lang)
-            return '{}';
-        return '{}';
-    }
+        return ex.array ?? '[]';
+    if ('OBJECT' === k)
+        return ex.object ?? '{}';
     return `"${text}"`;
 }
 function idLiteral(ent, op, idF) {
@@ -72,19 +42,12 @@ function idLiteral(ent, op, idF) {
     const k = (0, canonType_1.canonScalarKey)(item && item.type);
     return ('INTEGER' === k || 'NUMBER' === k) ? '1' : '"example_id"';
 }
-// A string literal in the target language.
-function litString(lang, s) {
-    return (0, sourcestring_1.stringLiteral)(lang, s);
+function litString(language, s) {
+    return (0, sourcestring_1.stringLiteral)(language, s);
 }
-function litPair(lang, name, value) {
-    switch (lang) {
-        case 'php':
-        case 'rb': return `${litString(lang, name)} => ${value}`;
-        case 'lua': return `${(0, naming_1.luaKey)(name)} = ${value}`;
-        case 'ts':
-        case 'js': return `${(0, naming_1.jsKey)(name)}: ${value}`;
-        default: return `${litString(lang, name)}: ${value}`;
-    }
+function litPair(language, name, value) {
+    const pair = language.example?.pair;
+    return null == pair ? `${litString(language, name)}: ${value}` : pair(name, value);
 }
 // The members an example call must give, as the endpoint it shows requires.
 function requiredItems(ent, op) {
@@ -106,49 +69,30 @@ function matchExampleItems(ent, op, idF) {
         .filter((it) => null != required[it.name] || it.name === idF)
         .map((it) => required[it.name] || it);
 }
-function matchArg(lang, ent, op, idF, idLit) {
+function matchArg(language, ent, op, idF, idLit) {
+    const ex = language.example ?? {};
     const items = requiredItems(ent, op);
     if (0 === items.length)
-        return 'go' === lang ? 'nil' : ('json' === lang ? '{}' : '');
-    const pairs = items.map((it) => litPair(lang, it.name, it.name === idF ? idLit : litFor(lang, it.type)));
-    switch (lang) {
-        case 'py': return `{${pairs.join(', ')}}`;
-        case 'php': return `[${pairs.join(', ')}]`;
-        case 'go': return `map[string]any{${pairs.join(', ')}}`;
-        default: return `{ ${pairs.join(', ')} }`;
-    }
-}
-// Java's Map.of has an overload per pair count up to ten, and Map.ofEntries takes any.
-function javaMap(count, pkg = '') {
-    const many = 10 < count;
-    return {
-        open: pkg + (many ? 'Map.ofEntries(' : 'Map.of('),
-        pair: (kv) => many ? pkg + 'Map.entry(' + kv + ')' : kv,
-    };
-}
-function javaMapOf(pairs, pkg = '') {
-    const map = javaMap(pairs.length, pkg);
-    return map.open + pairs.map(map.pair).join(', ') + ')';
-}
-// Map.of rejects a null value, so a Java or Scala map leaves out a null-only member.
-function javaMapItems(items) {
-    return items.filter((it) => 'NULL' !== (0, canonType_1.canonScalarKey)(it.type));
+        return ex.noMatch ?? '';
+    const pairs = items.map((it) => litPair(language, it.name, it.name === idF ? idLit : litFor(language, it.type)));
+    const [open, close] = ex.match ?? ['{ ', ' }'];
+    return open + pairs.join(', ') + close;
 }
 // A list's required route and query parameters.
-function listMatchArg(lang, ent) {
-    return matchArg(lang, ent, 'list', null, '');
+function listMatchArg(language, ent) {
+    return matchArg(language, ent, 'list', null, '');
 }
 // A test-mode list call's pairs and the record seeded for it: the mock gives a
 // seeded record its key as `id`, so `id` and the load key are sent as that key.
-function seededList(lang, ent, idF, key) {
+function seededList(language, ent, idF, key) {
     const items = [...requiredItems(ent, 'list')]
         .sort((a, b) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1));
-    const lit = (it) => litFor(lang, it.type, it.name === idF || 'id' === it.name ? key : 'example');
+    const lit = (it) => litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example');
     const record = new Map(null == idF ? [] : [[idF, `"${key}"`]]);
     items.forEach((it) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)));
     return {
-        call: items.map((it) => litPair(lang, it.name, lit(it))),
-        record: [...record].map(([name, value]) => litPair(lang, name, value)),
+        call: items.map((it) => litPair(language, it.name, lit(it))),
+        record: [...record].map(([name, value]) => litPair(language, name, value)),
     };
 }
 // An update or patch addressed only by id and route also changes a field.
@@ -162,15 +106,11 @@ function dataItems(ent, op, idF) {
         items.filter((it) => it.optional && !addresses(it)).slice(0, 1) : [];
     return required.length ? [...required, ...changed] : items.slice(0, 3);
 }
-function dataArg(lang, ent, op, idF) {
+function dataArg(language, ent, op, idF) {
     const chosen = dataItems(ent, op, idF);
-    const pairs = chosen.map((it) => litPair(lang, it.name, litFor(lang, it.type)));
-    switch (lang) {
-        case 'php': return `[${pairs.join(', ')}]`;
-        case 'lua': return `{ ${pairs.join(', ')} }`;
-        case 'go': return `map[string]any{${pairs.join(', ')}}`;
-        default: return `{ ${pairs.join(', ')} }`;
-    }
+    const pairs = chosen.map((it) => litPair(language, it.name, litFor(language, it.type)));
+    const [open, close] = language.example?.data ?? ['{ ', ' }'];
+    return open + pairs.join(', ') + close;
 }
 // The members a primary-op example sends: those matchArg, listMatchArg and
 // dataArg write, each marked when it carries the entity's id.
@@ -187,59 +127,34 @@ function exampleArgItems(ent, op, idF) {
     }
     return [];
 }
-// Render the entity's PRIMARY-op invocation in `lang`. `eName` is the
-// Capitalised entity name, `eLower` the variable-safe lowercase name, `op` the
-// primary op name. Method spelling / factory syntax follow each language's
-// idiom (Go PascalCase + ctrl arg, Lua `:` calls, Ruby paren-less factory).
-function primaryOpCall(lang, eName, eLower, op, idF, ent) {
+// The entity's primary-op call, spelled as the language's `example` part says:
+// `eName` is the capitalised entity name and `eLower` its variable.
+function primaryOpCall(language, eName, eLower, op, idF, ent) {
+    const ex = language.example ?? {};
     const isMatch = 'load' === op || 'remove' === op;
     const isList = 'list' === op;
     const isData = 'create' === op || 'update' === op || 'patch' === op;
     const idLit = idLiteral(ent, op, idF);
-    const method = 'go' === lang ? cap(op) : op;
-    let factory;
-    let sep;
-    if ('go' === lang) {
-        factory = `client.${eName}(nil)`;
-        sep = '.';
-    }
-    else if ('lua' === lang) {
-        factory = `client:${eName}()`;
-        sep = ':';
-    }
-    else if ('rb' === lang) {
-        factory = `client.${eName}`;
-        sep = '.';
-    }
-    // php mangles an accessor that would collide with an SDK class member
-    // (see phpEntityAccessor); the example has to call the name that is
-    // actually declared, or it invokes the SDK's own method instead.
-    else if ('php' === lang) {
-        factory = `$client->${(0, naming_1.phpEntityAccessor)(eName)}()`;
-        sep = '->';
-    }
-    else {
-        factory = `client.${eName}()`;
-        sep = '.';
-    }
+    const method = null == ex.method ? op : ex.method(op);
+    const factory = null == ex.factory ? `client.${eName}()` : ex.factory(eName);
     let arg;
     if (isList) {
-        arg = listMatchArg(lang, ent);
+        arg = listMatchArg(language, ent);
     }
     else if (isMatch) {
-        arg = matchArg(lang, ent, op, idF, idLit);
+        arg = matchArg(language, ent, op, idF, idLit);
     }
     else if (isData) {
-        arg = dataArg(lang, ent, op, idF);
+        arg = dataArg(language, ent, op, idF);
     }
     else {
-        arg = 'go' === lang ? 'nil' : '';
+        arg = ex.noArg ?? '';
     }
-    if ('go' === lang) {
-        arg = arg + ', nil';
+    if (null != ex.args) {
+        arg = ex.args(arg);
     }
-    const expr = `${factory}${sep}${method}(${arg})`;
-    const resultVar = isList ? (0, naming_1.entityListVar)(eLower, lang) : eLower;
+    const expr = `${factory}${ex.sep ?? '.'}${method}(${arg})`;
+    const resultVar = isList ? (0, naming_1.entityListVar)(eLower, language) : eLower;
     return { expr, resultVar, isVoid: 'remove' === op };
 }
 //# sourceMappingURL=opExample.js.map

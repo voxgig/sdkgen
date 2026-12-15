@@ -29,6 +29,7 @@ becomes Accepted when the enforcement it names exists.
 | [ADR-005](#adr-005--every-sdk-target-carries-test-mode-and-its-entities) | Every SDK target carries test mode and its entities | Accepted |
 | [ADR-006](#adr-006--file-bytes-are-neither-data-nor-diagnostics-and-a-string-is-never-a-path) | File bytes are neither data nor diagnostics, and a string is never a path | Proposed |
 | [ADR-007](#adr-007--the-ts-target-is-the-archetype-of-every-targets-code-structure) | The ts target is the archetype of every target's code structure | Proposed |
+| [ADR-008](#adr-008--a-targets-language-is-known-only-to-that-target) | A target's language is known only to that target | Proposed |
 
 ---
 
@@ -605,3 +606,102 @@ What does not exist yet, and is why this entry is Proposed:
 Both are work packages of `docs/design/payconex-review-plan.md` (WP3 and
 WP6). The entry becomes Accepted when the list covers every bundled target
 with no pending entry that lacks a reason.
+
+---
+
+## ADR-008 — A target's language is known only to that target
+
+**Status:** Proposed
+
+### Context
+
+A target is a language the generator writes an SDK in. Its source lives in
+two trees of its own, the templates in `tm/<target>/` and the components in
+`src/cmp/<target>/`, and one definition file. A target from a package ships
+the same three things, which is what lets a language be added without a
+change here.
+
+The generator's own source did not keep to that. It held a table of type
+names with a column for each language, the reserved words of seven of them,
+a string escape for twenty, the phrasing of a call in each, per-language
+README text, and the form of each package's name. When this entry was
+written, 37 files of the generator named a target, 1,197 times.
+
+Three things followed from it:
+
+- **A language could not be added from a package alone.** A typed model
+  reads the type table, so a new language needed a column added here and a
+  release of the generator, or it rendered every field as `any`. The dart
+  target had moved to a package and its column had stayed behind.
+- **One fact had two owners.** The rust target declares Rust's reserved words
+  for its own code, and the generator declared them again for the examples.
+  Nothing held the two lists together.
+- **A target could not differ.** Where a shared component chose its text by
+  the target's name, a project's own target, or an alias, got another
+  language's text or none.
+
+### Decision
+
+**The generator names no target. Its source holds no table, switch or branch
+keyed by a target's name or a language's.** That covers `ts/src`, `ts/model`
+and `ts/bin`.
+
+What differs between languages reaches the generator in three ways, and each
+belongs to the target:
+
+- **A component the target supplies**, where the target writes text of its
+  own.
+- **The target's language module**, `src/cmp/<target>/Language_<target>.ts`,
+  which exports `LANG`: the type names, the string literal, the reserved
+  words, the phrasing of an example. The target's components pass it to the
+  generator's helpers, and a shared component loads it with
+  `targetLanguage`.
+- **The target's definition**, `model/target/<target>.aontu`, for what the
+  target is: its title, its registry, what it provides. The fact pass reads
+  it, since facts are computed from the model alone.
+
+The generator defines the questions, as the `Language` type, and never an
+answer. A helper that took a target's name takes its language.
+
+A consumer target writes the language of the target it wraps and carries
+that language itself. Two targets that write one language each carry it:
+what they shared was the coupling this entry removes.
+
+**`ts/src/legacy/` is the one exception, and it is fenced.** It holds the
+tables as they were, and the package's exports that still take a name
+resolve it there. It serves a component written before this entry and a
+target that supplies no language module. Nothing else in the generator
+imports it, no bundled target reaches it, and it does not change: a fix to
+a language goes to that language's target. It is deleted in a major
+release.
+
+### Consequences we accept
+
+- Targets that write the same language, or nearly, repeat each other: ts
+  and js, c and cpp, go and its two consumers.
+- A shared component cannot special-case a language. A target that needs
+  other text supplies a component.
+- Until `legacy` is deleted the package still carries every table, and the
+  dart column with them, since a published pack reads it by name.
+- Deleting `legacy` breaks a project whose components predate this entry
+  and a pack that passes a name. It waits for a major release.
+
+### Enforcement
+
+What exists:
+
+- `ts/test/targetneutral.test.ts` scans the generator's source for a
+  target's name, as an identifier, a quoted word, a title or a tool's
+  command. Each mention left is pinned in `ts/test/targetneutral-pins.json`
+  with its file, its count and a reason: `pending` for one not yet moved,
+  `legacy` for the fenced folder, `not a target` for a word that is also a
+  target's name. A new mention fails, and so does a pin that matches
+  nothing, so the count only falls.
+- The same suite fails when a file outside the package entry and the
+  language loader imports `legacy`, and when generating the bundled targets
+  resolves a name there.
+
+What does not exist yet, and is why this entry is Proposed:
+
+- **No pending pin.** The entry becomes Accepted when the pins file holds
+  no `pending` reason.

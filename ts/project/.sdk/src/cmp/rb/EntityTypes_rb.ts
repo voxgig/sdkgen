@@ -6,15 +6,14 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, rbTypeName, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'rb'
+import { LANG, rbTypeName } from './Language_rb'
 
 
 // A Ruby symbol literal for a member name: bare for identifiers, quoted otherwise.
@@ -65,7 +64,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
   warnEntityTypeCollisions(entity, log, LANG)
 
-  File({ name: model.const.Name + '_types.' + LANG }, () => {
+  File({ name: model.const.Name + '_types.' + LANG.name }, () => {
 
     Content(`# frozen_string_literal: true
 

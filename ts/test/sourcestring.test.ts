@@ -4,7 +4,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { sourceString, stringLiteral } from '../dist/sdkgen.js'
-import { DOLLAR } from '../dist/helpers/sourcestring.js'
+import { DOLLAR } from '../dist/legacy/strings.js'
 
 
 // The SDK targets: each prints its configuration from a Config component.

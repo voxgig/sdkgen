@@ -22,8 +22,10 @@ import {
 
 import { cppVarName } from './utility_cpp'
 
+import { LANG } from './Language_cpp'
 
-const lit = (text: any): string => stringLiteral('cpp', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 function normalizePathParams(

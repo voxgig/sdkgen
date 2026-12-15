@@ -1,7 +1,6 @@
 import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
-import { jsKey } from './naming'
 import { pathKeys } from './option'
 import type { OptionRecord } from './option'
 
@@ -61,25 +60,11 @@ function optionPairs(model: any, values: [string, any, string?][]): OptionPairs 
 }
 
 
-// With an indent, one key per line, each note a comment on the line before it.
-function jsObject(pairs: OptionPairs, indent?: string, step: string = '  '): string {
-  if (null == indent) {
-    return 0 === pairs.length ? '{}' : '{ ' + pairs.map(([k, v]) =>
-      jsKey(k) + ': ' + (Array.isArray(v) ? jsObject(v) : v)).join(', ') + ' }'
-  }
-  const inner = indent + step
-  return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '// ' + note) +
-    '\n' + inner + jsKey(k) + ': ' + (Array.isArray(v) ? jsObject(v, inner, step) : v) + ',')
-    .join('') + '\n' + indent + '}'
-}
-
-
 export type {
   OptionPairs,
 }
 
 export {
-  jsObject,
   optionPairs,
   optionPath,
   serverVariableOption,

@@ -15,8 +15,7 @@ import {
 
 import { cVarName } from './utility_c'
 
-
-const LANG = 'c'
+import { LANG } from './Language_c'
 
 
 // One C struct member line. `optional` -> a trailing marker (C has no

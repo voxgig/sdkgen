@@ -6,6 +6,7 @@ import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } fr
 import { canonKey, canonScalarKey } from './canonType'
 
 import type { TargetOrigins } from '../action/resolve'
+import type { Language } from './language'
 
 
 const _entityCollCache = new WeakMap<object, any>()
@@ -1108,8 +1109,9 @@ function entityTypeCollisions(entityColl: any, fold = false): string[] {
 
 // Emitter convenience: warn (once per collection per target run) when the
 // generated typed model would contain duplicate top-level type names.
-function warnEntityTypeCollisions(entityColl: any, log: any, lang: string): string[] {
-  const dups = entityTypeCollisions(entityColl, 'php' === lang)
+function warnEntityTypeCollisions(entityColl: any, log: any, language: Language): string[] {
+  const lang = language.name
+  const dups = entityTypeCollisions(entityColl, true === language.type?.fold)
   if (0 < dups.length && log && log.warn) {
     log.warn({
       point: 'entity-types-name-collision', lang, names: dups,

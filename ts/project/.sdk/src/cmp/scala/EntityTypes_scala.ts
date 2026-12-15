@@ -15,8 +15,7 @@ import {
 
 import { scalaPackage } from './utility_scala'
 
-
-const LANG = 'scala'
+import { LANG } from './Language_scala'
 
 
 // Scala reserved words, which a case-class parameter takes backquoted.

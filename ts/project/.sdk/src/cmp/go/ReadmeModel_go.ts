@@ -8,6 +8,8 @@ import {
 
 import { goOptionRef, goVarName } from './utility_go'
 
+import { LANG } from './Language_go'
+
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const { target, ctx$: { model } } = props
@@ -61,8 +63,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     : []
   const firstOpArg = firstIsMatchOp
     ? (0 < firstMatch.length ? `map[string]any{${firstMatch.map((it: any) =>
-      litPair('go', it.name, it.name === firstIdF ? '"example_id"' : litFor('go', it.type))).join(', ')}}` : 'nil')
-    : 'list' === firstPrimaryOp ? listMatchArg('go', firstWithOp)
+      litPair(LANG, it.name, it.name === firstIdF ? '"example_id"' : litFor(LANG, it.type))).join(', ')}}` : 'nil')
+    : 'list' === firstPrimaryOp ? listMatchArg(LANG, firstWithOp)
       : 'map[string]any{/* fields */}'
 
   const resultCallExample = firstPrimaryOp

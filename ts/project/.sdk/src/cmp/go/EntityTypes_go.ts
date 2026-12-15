@@ -8,7 +8,7 @@ import {
 
 import {
   canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
-  entityClassName, entityCollection, entityMatchItems, goMatchTypeName,
+  entityClassName, entityCollection, entityMatchItems,
 } from '@voxgig/sdkgen'
 
 import {
@@ -16,8 +16,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'go'
+import { LANG, goMatchTypeName } from './Language_go'
 
 
 function cap(s: string): string {

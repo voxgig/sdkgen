@@ -6,8 +6,6 @@ import {
   camelify,
   canonScalarKey,
   requiredItems,
-  javaMapOf,
-  javaMapItems,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -17,6 +15,8 @@ import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { javaMapItems, javaMapOf } from './Language_scala'
 
 
 function projectPath(suffix?: string): string {

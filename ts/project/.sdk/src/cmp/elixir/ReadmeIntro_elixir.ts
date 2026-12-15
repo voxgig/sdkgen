@@ -1,11 +1,13 @@
 
-import { cmp, Content, elixirAccessor, entityCollection, introOps } from '@voxgig/sdkgen'
+import { cmp, Content, entityCollection, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { elixirAccessor } from './Language_elixir'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {

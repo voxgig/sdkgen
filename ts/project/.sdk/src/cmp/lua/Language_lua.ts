@@ -1,0 +1,67 @@
+
+import type { Language } from '@voxgig/sdkgen'
+
+
+// `self` is not reserved in Lua.
+const RESERVED = new Set<string>([
+  'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function',
+  'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return',
+  'then', 'true', 'until', 'while',
+])
+
+
+const LUA_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+
+function luaKey(name: string): string {
+  return LUA_IDENT.test(name) && !RESERVED.has(name) ? name : `[${luaString(name)}]`
+}
+
+
+function luaString(s: string): string {
+  return `"${String(s).replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`
+}
+
+
+const LANG: Language = {
+  name: 'lua',
+
+  type: {
+    canon: {
+      STRING: 'string',
+      INTEGER: 'number',
+      NUMBER: 'number',
+      BOOLEAN: 'boolean',
+      NULL: 'nil',
+      ARRAY: 'table',
+      OBJECT: 'table',
+      ANY: 'any',
+    },
+    any: 'any',
+    union: '|',
+  },
+
+  string: {
+    dollar: '\\u{24}',
+    literal: luaString,
+  },
+
+  reserved: RESERVED,
+  globals: ['print'],
+  words: 'snake',
+
+  example: {
+    nul: 'nil',
+    array: '{}',
+    pair: (name, value) => `${luaKey(name)} = ${value}`,
+    factory: (Name) => `client:${Name}()`,
+    sep: ':',
+  },
+}
+
+
+export {
+  LANG,
+  luaKey,
+  luaString,
+}

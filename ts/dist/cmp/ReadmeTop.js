@@ -11,9 +11,11 @@ const FeatureDocs_1 = require("./FeatureDocs");
 const FeatureHook_1 = require("./FeatureHook");
 const opShape_1 = require("../helpers/opShape");
 const opExample_1 = require("../helpers/opExample");
+const example_1 = require("../legacy/example");
 const mcpTools_1 = require("../helpers/mcpTools");
 const canonType_1 = require("../helpers/canonType");
-const naming_1 = require("../helpers/naming");
+const names_1 = require("../legacy/names");
+const keyed_1 = require("../legacy/keyed");
 const text_1 = require("../helpers/text");
 const facts_1 = require("../helpers/facts");
 const optionkey_1 = require("../helpers/optionkey");
@@ -51,7 +53,7 @@ const EXAMPLE_FENCE = {
 };
 function exampleLang(model, sdkTargets) {
     const langs = sdkTargets.map((t) => (0, packageMeta_1.originName)(model, t.name));
-    return opExample_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
+    return example_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
 }
 // What the constructor needs, at the options' paths: the credential where the
 // quick start shows one, and each server variable the URL has no default for.
@@ -78,7 +80,7 @@ function clientArgs(lang, model) {
         ('string' === typeof v ? str(v) : map(v, open, close, key, sep))).join(', ') + close;
     switch (lang) {
         case 'ts':
-        case 'js': return map(needs, '{ ', ' }', naming_1.jsKey, ': ');
+        case 'js': return map(needs, '{ ', ' }', names_1.jsKey, ': ');
         case 'py': return map(needs, '{', '}', str, ': ');
         case 'go': return map(needs, 'map[string]any{', '}', str, ': ');
         case 'php': return map(needs, '[', ']', str, ' => ');
@@ -256,7 +258,7 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
             : ' See the [Entities](#entities) table below for the full list.';
         const exEnt = activeEntities[0];
         const ex = exEnt.Name;
-        const exLower = (0, naming_1.exampleVarName)(ex.toLowerCase(), 'ts');
+        const exLower = (0, keyed_1.exampleVarName)(ex.toLowerCase(), 'ts');
         // The example call uses the entity's PRIMARY op — an op it actually
         // exposes (prefer list -> the array, then load -> the record, else a
         // create with its required fields). A create-only entity therefore never
@@ -265,8 +267,8 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         const primaryOp = (0, opShape_1.entityPrimaryOp)(exEnt);
         let exCall = '';
         const exIdField = (0, opShape_1.entityIdField)(exEnt);
-        const exListArg = (0, opExample_1.listMatchArg)('ts', exEnt);
-        const exLoadArg = (0, opExample_1.matchArg)('ts', exEnt, 'load', exIdField, (0, opExample_1.idLiteral)(exEnt, 'load', exIdField));
+        const exListArg = (0, keyed_1.listMatchArg)('ts', exEnt);
+        const exLoadArg = (0, keyed_1.matchArg)('ts', exEnt, 'load', exIdField, (0, opExample_1.idLiteral)(exEnt, 'load', exIdField));
         if ('list' === primaryOp) {
             exCall = `const items = await client.${ex}().list(${exListArg})`;
         }
@@ -283,7 +285,7 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
                 .filter((it) => (it.name !== exIdF && it.name !== 'id') || !it.optional);
             const required = shapeItems.filter((it) => !it.optional);
             const chosen = required.length ? required : shapeItems.slice(0, 3);
-            const bodyLines = chosen.map((it) => `  ${(0, naming_1.jsKey)(it.name)}: ${tsExampleLiteral(it.type)},`);
+            const bodyLines = chosen.map((it) => `  ${(0, names_1.jsKey)(it.name)}: ${tsExampleLiteral(it.type)},`);
             const body = bodyLines.length ? `\n${bodyLines.join('\n')}\n` : '';
             exCall = `const ${exLower} = await client.${ex}().${primaryOp}({${body}})`;
         }
@@ -297,7 +299,7 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         }
         else if (null != lang) {
             const call = ['list', 'load', 'create', 'update', 'patch'].includes(String(primaryOp))
-                ? (0, opExample_1.primaryOpCall)(lang, ex, (0, naming_1.exampleVarName)(ex.toLowerCase(), lang), primaryOp, exIdField, exEnt)
+                ? (0, keyed_1.primaryOpCall)(lang, ex, (0, keyed_1.exampleVarName)(ex.toLowerCase(), lang), primaryOp, exIdField, exEnt)
                 : null;
             snippet = entityExample(lang, model.Name, call, clientArgs(lang, model));
         }

@@ -1,0 +1,28 @@
+import type { Language } from '../helpers/language';
+import type { ExampleInput, ExampleParts } from '../helpers/exampleCall';
+import type { PrimaryCall } from '../helpers/opExample';
+type LanguageRef = Language | string;
+declare function canonToType(sentinel: unknown, language: LanguageRef): string;
+declare function warnEntityTypeCollisions(entityColl: any, log: any, language: LanguageRef): string[];
+declare function sourceString(language: LanguageRef, text: string): string;
+declare function stringLiteral(language: LanguageRef, text: string): string;
+declare function templateSafe(language: LanguageRef, text: string): string;
+declare function isReservedName(name: string, language: LanguageRef): boolean;
+declare function safeVarName(name: string, language: LanguageRef): string;
+declare function exampleVarName(name: string, language: LanguageRef): string;
+declare function fileExampleVarName(name: string, language: LanguageRef, locals: string[]): string;
+declare function entityListVar(name: string, language: LanguageRef): string;
+declare function litFor(language: LanguageRef, type: any, text?: string): string;
+declare function litString(language: LanguageRef, s: string): string;
+declare function litPair(language: LanguageRef, name: string, value: string): string;
+declare function matchArg(language: LanguageRef, ent: any, op: string, idF: string | null, idLit: string): string;
+declare function listMatchArg(language: LanguageRef, ent: any): string;
+declare function seededList(language: LanguageRef, ent: any, idF: string | null, key: string): {
+    call: string[];
+    record: string[];
+};
+declare function dataArg(language: LanguageRef, ent: any, op: string, idF: string | null): string;
+declare function primaryOpCall(language: LanguageRef, eName: string, eLower: string, op: string, idF: string | null, ent: any): PrimaryCall;
+declare function exampleParts(language: LanguageRef, x: ExampleInput): ExampleParts;
+export type { LanguageRef, };
+export { canonToType, dataArg, entityListVar, exampleParts, exampleVarName, fileExampleVarName, isReservedName, listMatchArg, litFor, litPair, litString, matchArg, primaryOpCall, safeVarName, seededList, sourceString, stringLiteral, templateSafe, warnEntityTypeCollisions, };

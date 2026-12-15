@@ -332,6 +332,7 @@
     "swiftSafeTypeName",
     "swiftTypeName",
     "targetFeatures",
+    "targetLanguage",
     "template",
     "templateSafe",
     "tomlString",

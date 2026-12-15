@@ -1,11 +1,13 @@
 
-import { cmp, each, Content, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps, jsKey, optionPairs } from '@voxgig/sdkgen'
+import { cmp, each, Content, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps, optionPairs } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { jsKey } from './Language_ts'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {

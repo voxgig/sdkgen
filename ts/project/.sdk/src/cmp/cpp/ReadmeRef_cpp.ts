@@ -10,6 +10,8 @@ import {
 import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
 import { fileLang } from './fileexample_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 // Type names come from the shared canonToType 'cpp' column (single source of truth).
 
@@ -212,7 +214,7 @@ auto ${acc} = client->${acc}();
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'cpp').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -300,7 +302,7 @@ for (const auto& ${acc} : results) {
 SdkEntityPtr result = client->${acc}()->create(vmap({
 `)
             createItems.map((it: any) => {
-              Content(`    {"${cppEscape(it.name)}", ${cppLit(it.type, 'example_' + it.name)}},  // ${canonToType(it.type, 'cpp')}
+              Content(`    {"${cppEscape(it.name)}", ${cppLit(it.type, 'example_' + it.name)}},  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`}), Value::undef());

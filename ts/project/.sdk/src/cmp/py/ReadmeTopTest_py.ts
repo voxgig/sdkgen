@@ -7,6 +7,8 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_py'
+
 
 // A type-correct Python literal for a field's canonical type.
 function pyLit(type: any): string {
@@ -46,20 +48,20 @@ client = ${model.const.Name}SDK.test()
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       arg = 0 < items.length
         ? `{${items.map((it: any) =>
-          litPair('py', it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
+          litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
         : ''
     } else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
       const items = requestExampleItems(exampleEntity, primaryOp)
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      arg = `{${chosen.map((it: any) => litPair('py', it.name, pyLit(it.type))).join(', ')}}`
+      arg = `{${chosen.map((it: any) => litPair(LANG, it.name, pyLit(it.type))).join(', ')}}`
     }
     // A list() result is a list — name the variable accordingly (the root
     // README doc gate concatenates blocks, so reusing the singular name for
     // a different type is a mypy assignment error).
-    const one = exampleVarName(eName.toLowerCase(), 'py')
-    const eVar = 'list' === primaryOp ? entityListVar(one, 'py') : one
+    const one = exampleVarName(eName.toLowerCase(), LANG)
+    const eVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
     Content(`${eVar} = client.${eName}().${primaryOp}(${arg})
 print(${'list' === primaryOp ? '[item.data_get() for item in ' + eVar + ']' : eVar + '.data_get()'})
 `)

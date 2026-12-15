@@ -21,6 +21,8 @@ import {
   cppConfigLiterals,
 } from './utility_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 function pluginDefinitions(model: Model, target: any):
   Record<string, { syms: Record<string, string>, groups: number }> {
@@ -327,7 +329,7 @@ namespace sdk {
 
 inline const char* config_json() {
   return
-${templateSafe('cpp', cppConfigLiterals(configDef))};
+${templateSafe(LANG, cppConfigLiterals(configDef))};
 }
 
 inline Value makeConfig() { return vs::parse_json(config_json()); }
