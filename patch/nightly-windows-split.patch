@@ -1,0 +1,78 @@
+From 5eacabe450a40e0b46d0bc558c4e53d80590e0c8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 10:01:54 +0000
+Subject: [PATCH] ci: the Windows nightly runs as two jobs, the cpp lanes and
+ every other part
+
+As one job it took between 3 h 35 min and 4 h 41 min on 10, 12 and 14
+December, and was cancelled at the six-hour job limit on 11 and 13 December.
+The run of 13 December was not stuck: each phase took 1.6 to 2 times as long
+as on the 14th. The cpp lanes are half of the run (109 of 216 lane-minutes on
+14 December), so they get a job of their own, and the second runs every other
+part through ts/build/nightly-parts.js, which takes several parts in one
+call. AGENTS.md says what the job runs now.
+
+Delivery `issues-2026-12-followups`, task `fu15-workflow-patches`.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01U3n7wX81R76MSZS5owB2sc
+---
+ .github/workflows/nightly.yml | 16 ++++++++++++++--
+ AGENTS.md                     |  9 +++++----
+ 2 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml
+index 29538a3e2..3ab2b668b 100644
+--- a/.github/workflows/nightly.yml
++++ b/.github/workflows/nightly.yml
+@@ -78,8 +78,20 @@ jobs:
+         SDKGEN_WHOLE_SUITES: '1'
+ 
+   # The whole suite on Windows, with the toolchains the runner image carries;
+-  # a pull request runs only build.yml's recipes there.
++  # a pull request runs only build.yml's recipes there. As one job it ran close
++  # to the runner's job time limit, and past it on a slow runner, so it runs as
++  # two: the cpp lanes, about half of the run, and every other part.
+   windows:
++
++    name: windows (${{ matrix.parts }})
++
++    strategy:
++      fail-fast: false
++      matrix:
++        parts:
++          - cpp
++          - c-ocaml-swift jvm-dotnet-beam go-rust-zig-scripting rest
++
+     runs-on: windows-latest
+ 
+     defaults:
+@@ -94,4 +106,4 @@ jobs:
+ 
+     - run: npm ci
+     - run: npm run build
+-    - run: npm test
++    - run: node build/nightly-parts.js ${{ matrix.parts }}
+diff --git a/AGENTS.md b/AGENTS.md
+index 951b60288..98ef927f9 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1596,10 +1596,11 @@ The FULL run, every target's toolchain installed, is
+ macOS, since a single job outruns the hosted runner's job time limit:
+ `ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
+ its `rest` part runs every other test and the comment and dependency gates of
+-`npm test`. Its windows job runs the whole `npm test` in one job, with only
+-the toolchains the runner image carries. It is the only run on macOS and
+-Windows, and the first of a lane changed only in its test: read it before a
+-release that follows such a change. The local `make all` takes over an hour where every toolchain is
++`npm test`. Its windows job runs the same parts as two jobs, the cpp lanes
++and every other part, with only the toolchains the runner image carries: as
++one job it ran past the runner's job time limit on a slow runner. It is the
++only run on macOS and Windows, and the first of a lane changed only in its
++test: read it before a release that follows such a change. The local `make all` takes over an hour where every toolchain is
+ present, and a release does not wait for it.
+ 
+ To drive the dispatch by hand — same mechanism, without the bump:
+-- 
+2.43.0
+
