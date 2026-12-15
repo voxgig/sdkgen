@@ -6,6 +6,8 @@
 # libsdk.a. The rest of the runtime (core/, entity/, feature/) is inline in
 # its headers. Each test/*.cpp is an executable linking libsdk.a; `make
 # test` builds and runs them all, failing if any test binary exits non-zero.
+# The generated entity and direct tests are the exception: they build in
+# groups (see test/entities.mk below).
 
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O0 -g -Wall -Wextra -Wno-unused-parameter -pthread
@@ -50,7 +52,18 @@ LIB_SRCS := $(sort $(wildcard core/*.cpp utility/*.cpp feature/*/*.cpp) $(FEATUR
 LIB_OBJS := $(LIB_SRCS:.cpp=.o)
 LDLIBS := $(FEATURE_LIBS)
 
-TEST_SRCS := $(sort $(wildcard test/*.cpp test/feature/*/*.cpp) $(FEATURE_TEST_SRCS))
+# Each test compiles the inline runtime and every entity header, so one
+# program per entity test makes the build grow with the square of the entity
+# count. The generated fragment test/entities.mk names the entity and direct
+# tests and the group programs (test/entities_<k>_test.cpp) that include
+# them; `make test` builds the groups, and any one test still builds alone as
+# test/<name>.out.
+ENTITY_GROUP_SRCS :=
+GROUPED_TEST_SRCS :=
+-include test/entities.mk
+
+TEST_SRCS := $(filter-out $(GROUPED_TEST_SRCS),\
+  $(sort $(wildcard test/*.cpp test/feature/*/*.cpp) $(FEATURE_TEST_SRCS)))
 TEST_BINS := $(TEST_SRCS:.cpp=.out)
 TEST_OBJS := $(TEST_SRCS:.cpp=.o)
 
@@ -114,6 +127,10 @@ FORCE:
 
 %.o: %.cpp $(SDK_HDRS) $(FLAGS_STAMP) $(FLAGS_CHANGED)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# A group's object includes its tests' sources, which the rule above does not
+# name.
+$(ENTITY_GROUP_SRCS:.cpp=.o): $(GROUPED_TEST_SRCS)
 
 # `ar r` REPLACES a member by basename on an archive it finds and KEEPS every
 # other one, so a stale member from a removed source would outlive it; one

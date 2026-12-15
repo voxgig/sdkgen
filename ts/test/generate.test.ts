@@ -3205,6 +3205,52 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  // Every test program compiles the SDK's headers, each entity's among them,
+  // so the entity and direct tests build in groups, not one program each.
+  test('cpp: the test programs do not grow with the entity count', async () => {
+    const MORE = ['thing', 'box', 'item', 'widget', 'carton', 'parcel', 'tray', 'shelf', 'rack',
+      'pallet', 'bundle', 'crate']
+
+    const programs = (out: Record<string, string>) => {
+      const mk = findFile(out, 'cpp/test/entities.mk') || ''
+      const grouped: string[] = (mk.split('GROUPED_TEST_SRCS :=')[1] || '').match(/test\/\S+\.cpp/g) || []
+      const sources = Object.keys(out)
+        .filter((p: string) => /^cpp\/test\/[^/]+\.cpp$/.test(p))
+        .map((p: string) => p.slice('cpp/'.length))
+      for (const test of grouped) {
+        ok(sources.includes(test), 'cpp: entities.mk names a test that was not generated: ' + test)
+      }
+      const groups = sources.filter((p: string) => /^test\/entities_\d+_test\.cpp$/.test(p)).sort()
+      const members = groups.map((p: string) =>
+        [...out['cpp/' + p].matchAll(/^#include "([^"]+)"$/gm)].map((m) => 'test/' + m[1]))
+      deepStrictEqual(members.flat().sort(), [...grouped].sort(),
+        'cpp: the groups do not include exactly the tests entities.mk names')
+      for (const [i, group] of groups.entries()) {
+        const runs = out['cpp/' + group].match(/sdktest::grouped\(\w+::suite\)/g) || []
+        strictEqual(runs.length, members[i].length, 'cpp: ' + group + ' does not run each test it includes')
+      }
+      return {
+        programs: sources.filter((p: string) => !grouped.includes(p)),
+        sizes: members.map((m: string[]) => m.length),
+      }
+    }
+
+    const fixture = programs(await generate(['cpp']))
+    ok(0 < fixture.sizes.length, 'cpp: the fixture\'s entity tests are not grouped')
+
+    const sixteen = programs(await generate(['cpp'], undefined,
+      MORE.slice(0, 9).map(namedEntity).join('')))
+    deepStrictEqual(sixteen.programs, fixture.programs,
+      'cpp: nine more entities changed the programs make test compiles')
+    deepStrictEqual(sixteen.sizes, [32])
+
+    const nineteen = programs(await generate(['cpp'], undefined, MORE.map(namedEntity).join('')))
+    strictEqual(nineteen.programs.length, fixture.programs.length + 1,
+      'cpp: nineteen entities should take two group programs')
+    deepStrictEqual(nineteen.sizes, [18, 20])
+  })
+
+
   // --- Reserved-name collisions ---------------------------------------------
   //
   // Every one of these shipped a broken SDK to the corpus. They are pinned per

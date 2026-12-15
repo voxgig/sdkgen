@@ -24,7 +24,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { cppVarName } from './utility_cpp'
+import { cppEntityTest, cppVarName } from './utility_cpp'
 
 
 type GenCtx = {
@@ -34,6 +34,18 @@ type GenCtx = {
 }
 
 type OpGen = (ctx: GenCtx, step: ModelEntityFlowStep, index: number) => void
+
+
+function basicFlow(model: Model, entity: ModelEntity): ModelEntityFlow | undefined {
+  const flow: ModelEntityFlow | undefined =
+    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
+  return null != flow && true === flow.active ? flow : undefined
+}
+
+
+function entityTestEmitted(model: Model, entity: ModelEntity): boolean {
+  return null != basicFlow(model, entity)
+}
 
 
 // Generates <entity>_entity_test.cpp: the model-driven basic-flow test, in
@@ -61,9 +73,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
     (0 === svars.length ? '' : `    map_put(liveopts, "server", vmap({${svars
       .map((v: any) => `{${JSON.stringify(v.name)}, getp(env, "${ENVVAR.server[v.name]}")}`).join(', ')}}));\n`)
 
-  const basicflow: ModelEntityFlow | undefined =
-    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+  const basicflow = basicFlow(model, entity)
+  if (null == basicflow) {
     return
   }
 
@@ -89,13 +100,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const method = cppVarName(entity.name)
   const evar = cppVarName(entity.name)
 
-  File({ name: entity.name + '_entity_test.cpp' }, () => {
+  const { file, suite } = cppEntityTest(entity, 'entity')
+
+  File({ name: file }, () => {
 
     Content(`// Generated basic-flow test for the ${entity.name} entity (model-driven,
 // unit mode; mirrors the rust/go TestEntity generator).
 
 #include "runner_support.hpp"
 ${dofile ? '#include "filecontent.hpp"\n' : ''}
+namespace ${suite} {
+
 using namespace sdk;
 using namespace sdk::rs;
 
@@ -265,11 +280,17 @@ static void ${evar}_entity_basic() {
     }
 
     Content(`
-int main() {
+int suite() {
   T_RUN(${evar}_entity_instance);
 ${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${[...failure.tests, ...route.tests, ...direct.tests].map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
 ${dofile ? `  T_RUN(${evar}_entity_file);\n` : ''}  return sdktest::summary("${entity.name}_entity_test");
 }
+
+} // namespace ${suite}
+
+#ifndef SDK_TEST_GROUPED
+int main() { return ${suite}::suite(); }
+#endif
 `)
   })
 })
@@ -942,5 +963,6 @@ const GENERATE_OP: Record<string, OpGen> = {
 
 
 export {
+  entityTestEmitted,
   TestEntity
 }
