@@ -1,4 +1,5 @@
 import { flowSteps, opReachable, fact, fileContentDigest, hasLiveScenarios } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -874,9 +875,22 @@ const generateRemove: OpGen = (ctx, step, index) => {
   Content(`    local ${matchvar} = {
       id = ${srcdatavar}[${rid(entity)}],
     }
-${parentMatch(step, matchvar)}    local _, err = ${entvar}:remove(${matchvar}, nil)
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    local ${matchvar}_found, ${matchvar}_err = ${entvar}:load(${matchvar}, nil)
+    assert.is_nil(${matchvar}_err)
+    assert.are.equal(${srcdatavar}[${rid(entity)}], helpers.to_map(${matchvar}_found:data_get())[${rid(entity)}])
+`)
+  }
+  Content(`    local _, err = ${entvar}:remove(${matchvar}, nil)
     assert.is_nil(err)
 `)
+  if (checked) {
+    Content(`    local _, ${matchvar}_gone = ${entvar}:load(${matchvar}, nil)
+    assert.is_true(type(${matchvar}_gone) == 'table' and nil ~= ${matchvar}_gone.not_found and ${matchvar}_gone:not_found(), "the removed record must not load")
+`)
+  }
 }
 
 
@@ -941,10 +955,13 @@ ${indent}end
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    ${matchvar}["${key}"] = setup.idmap["${key}"] or setup.idmap["${val}"]
+    .map(([key, val]: any) => own.includes(key) ?
+      `    ${matchvar}["${key}"] = ${srcdatavar}["${key}"] or ${srcdatavar}[${rid(entity)}]
+` : `    ${matchvar}["${key}"] = setup.idmap["${key}"] or setup.idmap["${val}"]
 `).join('')
 }
 
@@ -954,7 +971,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)

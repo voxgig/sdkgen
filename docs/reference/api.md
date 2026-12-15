@@ -434,6 +434,22 @@ entity's own ids (`<entity>01..03`), the ids of every ancestor entity
 `step.match` / `step.data` across the flow. `$`-suffixed sentinels are
 skipped and the result is de-duplicated.
 
+### `flowOwnIdParams(entity, step) → string[]`
+
+The names a flow step's match binds that a route of the step's operation
+ends in, other than `id`: the entity's own id under the name the route gives
+it, as in `DELETE /star/{star_id}`. A generated flow test fills each one from
+the record the flow created, never from the id map, which holds the ids of
+parents and of records the fixture seeds.
+
+### `flowRemoveChecked(entity, step) → boolean`
+
+Whether a generated flow test checks a remove step by a load of the same
+match: the entity has an id, and a load that gives `id` and the names the
+step binds reaches a route. The test then loads the record before the remove
+and expects a load after it to fail as not found, so a remove that removes
+nothing, or removes another record, fails the test.
+
 ### `paramAncestors(entity) → string[][]`
 
 The chains of `entity.relations.ancestors`, each reduced to its links by

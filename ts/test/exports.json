@@ -154,6 +154,8 @@
     "findFeatureSources",
     "flowLoadReadsRecord",
     "flowLoadRoute",
+    "flowOwnIdParams",
+    "flowRemoveChecked",
     "flowSteps",
     "fullsetExcludes",
     "get",

@@ -1,4 +1,5 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -780,10 +781,27 @@ const generateRemove: OpGen = (ctx, step, index) => {
   }
   // Always match the prior-created entity by id to avoid mock-order flakes.
   Content(`    let ${matchvar} = jo(vec![("id", getp(&${srcdatavar}, ${rid(entity)}))]);
-${parentMatch(step, matchvar)}    ${entvar}
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    let ${matchvar}_found = to_map(&${entvar}
+        .load(${matchvar}.clone(), Value::Noval)
+        .expect("load before remove failed")
+        .data(None));
+    assert!(live_same_id(&getp(&${matchvar}_found, ${rid(entity)}), &getp(&${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+`)
+  }
+  Content(`    ${entvar}
         .remove(${matchvar}.clone(), Value::Noval)
         .expect("remove failed");
 `)
+  if (checked) {
+    Content(`    match ${entvar}.load(${matchvar}.clone(), Value::Noval) {
+        Err(err) => assert!(err.not_found(), "the removed record must not load: {}", err),
+        Ok(_) => panic!("the removed record must not load"),
+    }
+`)
+  }
 }
 
 
@@ -1028,10 +1046,15 @@ ${indent}}
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    setp(&${matchvar}, "${key}", match getp(&setup.idmap, "${key}") {
+    .map(([key, val]: any) => own.includes(key) ? `    setp(&${matchvar}, "${key}", match getp(&${srcdatavar}, "${key}") {
+        v if v.is_nullish() => getp(&${srcdatavar}, ${rid(entity)}),
+        v => v,
+    });
+` : `    setp(&${matchvar}, "${key}", match getp(&setup.idmap, "${key}") {
         v if v.is_nullish() => getp(&setup.idmap, "${val}"),
         v => v,
     });
@@ -1045,7 +1068,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)

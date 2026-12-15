@@ -29,7 +29,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 
 import {
-  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
+  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
@@ -12578,6 +12578,180 @@ describe('a basic flow calls patch where the entity has it', () => {
     const res = run(Path.join(root, out), [], root)
     ok(res.ok && /^planet_entity_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m.test(res.out),
       'cpp: the planet flow failed:\n' + tail(res.out))
+  })
+})
+
+
+// A flow's remove names the record it made under the route's own id name, and
+// loads it afterwards: an SDK whose remove leaves the record fails the flow,
+// nebula's included, which has no list to notice.
+describe('a flow remove that leaves its record fails the generated entity test', () => {
+
+  let tmp = ''
+  const LONG = 30 * 60 * 1000
+  // A record's own route parameter other than `id` keys it only in the ts
+  // and js mocks, so the other targets take the forms apidef writes.
+  const ALL = ['nova', 'meteor', 'nebula', 'pulsar', 'asteroid', 'quasar']
+  const namesFor = (target: string) => ['ts', 'js'].includes(target) ? ALL : ALL.slice(3)
+  const cap = (name: string) => name[0].toUpperCase() + name.slice(1)
+
+  // Where each target's entity remove starts, and a body that removes nothing.
+  const NOOP: Record<string, { at: RegExp, body: (m: RegExpMatchArray) => string }> = {
+    ts: { at: /async remove\(\s*this: any, reqmatch\?: \w+, ctrl\?: Control,\s*\): Promise<\w+> \{\n/,
+      body: () => '    if (null != this) return this\n' },
+    js: { at: /async remove\(reqmatch, ctrl\) \{\n/, body: () => '    if (null != this) return this\n' },
+    go: { at: /func \((\w+) \*\w+\) Remove\(reqmatch map\[string\]any, ctrl map\[string\]any\) \(any, error\) \{\n/,
+      body: (m) => `\tif reqmatch != nil || true {\n\t\treturn ${m[1]}, nil\n\t}\n` },
+    py: { at: /\n(\s*)def remove\(self, reqmatch=None, ctrl=None\)[^\n]*:\n/,
+      body: (m) => `${m[1]}    if self is not None:\n${m[1]}        return self\n` },
+    rb: { at: /\n(\s*)def remove\(reqmatch[^\n]*\n/, body: (m) => `${m[1]}  return self\n` },
+    php: { at: /public function remove\([^)]*\)[^{]*\{\n/, body: () => '        if (null !== $this) { return $this; }\n' },
+    lua: { at: /\nfunction \w+:remove\(reqmatch, ctrl\)\n/, body: () => '  if self then return self end\n' },
+    perl: { at: /\nsub remove \{\n/, body: () => '  return $_[0] if 1;\n' },
+  }
+
+  function noopRemove(target: string, root: string, names: string[]): number {
+    const rule = NOOP[target]
+    let count = 0
+    const walk = (dir: string) => {
+      for (const entry of Fs.readdirSync(dir, { withFileTypes: true })) {
+        const path = Path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (!/^(node_modules|dist|dist-test|test|t|vendor)$/.test(entry.name)) walk(path)
+        }
+        else if (names.some((name) => entry.name.toLowerCase().startsWith(name))) {
+          const src = Fs.readFileSync(path, 'utf8')
+          const m = src.match(rule.at)
+          if (null != m) {
+            Fs.writeFileSync(path, src.replace(rule.at, (s) => s + rule.body(m)))
+            count++
+          }
+        }
+      }
+    }
+    walk(root)
+    return count
+  }
+
+  // Each entity's flow passes as generated, and fails once its remove is a no-op.
+  async function removeLane(target: string, prepare: (root: string) => void,
+    runOne: (root: string, name: string) => { ok: boolean, out: string, timedOut?: boolean }) {
+    const root = Path.join(tmp, target)
+    const names = namesFor(target)
+    await generateTo(target, root, ownIdRoutes(names))
+    prepare(root)
+    for (const name of names) {
+      const res = runOne(root, name)
+      if (res.timedOut) return 'timed out: ' + res.out
+      ok(res.ok, target + ': the ' + name + ' flow failed as generated:\n' + tail(res.out))
+    }
+    strictEqual(noopRemove(target, root, names), names.length, target + ': not every remove was found to change')
+    prepare(root)
+    for (const name of names) {
+      const res = runOne(root, name)
+      if (res.timedOut) return 'timed out: ' + res.out
+      ok(!res.ok, target + ': the ' + name + ' flow passed with a remove that removes nothing:\n' + tail(res.out))
+    }
+    return null
+  }
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ownid-'))
+    const model = makeModel(['ts'], undefined, ownIdRoutes(ALL))
+    for (const name of ALL) {
+      const dir = Path.join(tmp, '.sdk', 'test', 'entity', name)
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, cap(name) + 'TestData.json'),
+        JSON.stringify(entityTestData(model.main.kit.entity[name])))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': a remove that removes nothing fails the flow', async (t) => {
+      const skipped = await removeLane(target, (root) => {
+        linkDeps(root)
+        if ('ts' === target) {
+          for (const tree of ['src', 'test']) {
+            const built = tsc(root, tree)
+            ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+          }
+        }
+      }, (root, name) => run(process.execPath, ['--test', '--test-reporter=tap',
+        Path.join('ts' === target ? 'dist-test' : 'test', 'entity', name, cap(name) + 'Entity.test.js')],
+      root, nestedTestEnv()))
+      if (null != skipped) t.skip(target + ': ' + skipped)
+    })
+  }
+
+
+  test('go: a remove that removes nothing fails the flow', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const skipped = await removeLane('go', () => {}, (root, name) =>
+      run(go, ['test', './test/', '-count=1', '-run', '^Test' + cap(name) + 'Entity$'], root, undefined, LONG))
+    if (null != skipped) t.skip('go: ' + skipped)
+  })
+
+
+  test('py: a remove that removes nothing fails the flow', async (t) => {
+    if (null == pytest([])) return t.skip('needs python3 with pytest')
+    const skipped = await removeLane('py', () => {}, (root, name) => {
+      const cmd = pytest(['test_' + name + '_entity.py'])!
+      return run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
+    })
+    if (null != skipped) t.skip('py: ' + skipped)
+  })
+
+
+  test('rb: a remove that removes nothing fails the flow', async (t) => {
+    const rb = minitest([])
+    if (null == rb) return t.skip('needs ruby with minitest')
+    const skipped = await removeLane('rb', () => {}, (root, name) =>
+      run(rb.bin, ['test/' + name + '_entity_test.rb'], root, rb.env))
+    if (null != skipped) t.skip('rb: ' + skipped)
+  })
+
+
+  test('php: a remove that removes nothing fails the flow', async (t) => {
+    if (null == phpunitViaComposer([])) {
+      return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
+    }
+    const skipped = await removeLane('php', () => {}, (root, name) => {
+      const cmd = phpunitViaComposer(['test/' + cap(name) + 'EntityTest.php'])!
+      return run(cmd.bin, cmd.args, root)
+    })
+    if (null != skipped) t.skip('php: ' + skipped)
+  })
+
+
+  test('lua: a remove that removes nothing fails the flow', async (t) => {
+    const lua = toolchain('lua5.4') || toolchain('lua')
+    if (null == busted([]) || null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) {
+      return t.skip('needs lua 5.4 with busted and the dkjson rock')
+    }
+    const skipped = await removeLane('lua', () => {}, (root, name) => {
+      const cmd = busted(['-o', 'TAP', 'test/' + name + '_entity_test.lua'])!
+      const res = run(cmd.bin, cmd.args, root)
+      return { ...res, ok: res.ok && !/^not ok/m.test(res.out) }
+    })
+    if (null != skipped) t.skip('lua: ' + skipped)
+  })
+
+
+  test('perl: a remove that removes nothing fails the flow', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl) return t.skip('needs perl')
+    if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
+    const skipped = await removeLane('perl', () => {}, (root, name) => {
+      const res = run(perl, ['-Ilib', 't/' + name + '_entity.t'], root)
+      return { ...res, ok: res.ok && !/^not ok/m.test(res.out) }
+    })
+    if (null != skipped) t.skip('perl: ' + skipped)
   })
 })
 

@@ -21,7 +21,7 @@ import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
-  REQUEST_SHAPED_ENTITY, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
+  REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
@@ -8250,6 +8250,42 @@ main: kit: flow: BasicBadgeFlow: {
       wrong.push(...updates.filter((line: string) => !idKey.test(line) || !/\bagent_id\b/.test(line)))
     }
     deepStrictEqual(wrong, [], 'update examples leaving out a route parameter:\n' + wrong.join('\n'))
+  })
+
+
+  // A remove that fills the route's own id from the shared id map addresses a
+  // record the flow never made, and a remove that removes nothing then passes.
+  test('a flow remove addresses the created record under the route\'s own id name, then loads it as gone, in every target', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, ownIdRoutes())
+    const flat = (line: string) => line.toLowerCase().replace(/[_$]/g, '')
+    const flowing: string[] = []
+    const wrong: string[] = []
+    for (const target of targets) {
+      for (const name of ['nova', 'meteor', 'nebula']) {
+        const file = filesFor(out, target).find(([path, content]) =>
+          new RegExp(name, 'i').test(Path.basename(path)) && /test|\.t$/i.test(path) &&
+          flat(content).includes(name + 'ref01matchrm0'))
+        if (null == file) continue
+        const match = name + 'ref01matchrm0'
+        const lines = file[1].split('\n').map(flat)
+        const removeAt = lines.findIndex((line) => line.includes(match) && line.includes('remove('))
+        if (-1 === removeAt) continue
+        flowing.push(target + ' ' + name)
+        const own = lines.slice(0, removeAt).filter((line) =>
+          line.includes(match) && line.includes(name + 'id') && !line.includes('idmap'))
+        if (!own.some((line) => line.includes(name + 'ref01data'))) {
+          wrong.push(`${target} ${name}: ${name}_id not read from the created record`)
+        }
+        if (!lines.slice(removeAt + 1).some((line) => line.includes(match) && /load\(/.test(line))) {
+          wrong.push(`${target} ${name}: no load of the removed record`)
+        }
+      }
+    }
+    deepStrictEqual([...new Set(flowing.map((f) => f.split(' ')[0]))].sort(),
+      ['cpp', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts'],
+      'the targets whose basic flow removes')
+    deepStrictEqual(wrong, [], 'flow removes that can pass without removing the record:\n' + wrong.join('\n'))
   })
 
 

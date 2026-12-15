@@ -1604,6 +1604,70 @@ main: kit: flow: BasicAccessFlow: {
 }
 
 
+// Entities whose routes name their own id after themselves, `/nova/{nova_id}`
+// and `/planet/{planet_id}/meteor/{meteor_id}`, with flows binding it under
+// that name; `nebula` has no list to show a remove left its record behind.
+// `pulsar`, `asteroid` and `quasar` are those shapes as apidef writes them,
+// the placeholder renamed `id`.
+function ownIdRoutes(names: string[] = ['nova', 'meteor', 'nebula']): string {
+  const S = '"`$STRING`"'
+  const point = (m: string, segs: string[], own?: string) => {
+    const vn = (s: string) => own === s.slice(1, -1) ? 'id' : s.slice(1, -1)
+    return `{
+        g: { params: [ ${segs.filter((s) => s.startsWith('{')).map((s) =>
+      `{ k: "param", n: "${vn(s)}", or: "${s.slice(1, -1)}", r: true, t: ${S} }`).join(', ')} ] }
+        m: "${m}", o: "/${segs.join('/')}"
+        s: [ ${segs.map((s) => s.startsWith('{') ? `{ var: "${vn(s)}" }` : `{ lit: "${s}" }`).join(', ')} ]
+        ${null != own && segs.includes(`{${own}}`) ? `r: { param: { ${own}: "id" } }` : ''}
+        t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  }
+  const entity = (name: string, base: string[], parents: string[], list: boolean, renamed = false) => {
+    const coll = [...base, name]
+    const rec = [...coll, `{${name}_id}`]
+    const own = renamed ? `${name}_id` : undefined
+    const pm = parents.map((p) => `${p}: "${p.replace(/_id$/, '')}01"`).join(', ')
+    const m = `{ ${renamed ? 'id' : name + '_id'}: "${name}01"${pm ? ', ' + pm : ''} }`
+    const Name = name[0].toUpperCase() + name.slice(1)
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+    ${['id', 'name', ...parents].map((f) => `"${f}": { h: '${f}', n: "${f}", r: ${'id' === f}, t: ${S} }`).join('\n    ')}
+  }
+  op: {
+    create: { name: "create", points: [ ${point('POST', coll, own)} ] }
+    ${list ? `list: { name: "list", points: [ ${point('GET', coll, own)} ] }` : ''}
+    load: { name: "load", points: [ ${point('GET', rec, own)} ] }
+    remove: { name: "remove", points: [ ${point('DELETE', rec, own)} ] }
+  }
+}
+
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [
+    { o: "create", m: { ${pm} }, i: { ref: "${name}_ref01" } }
+    ${list ? `{ o: "list", m: { ${pm} }, v: [ { apply: "ItemExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+    { o: "load", m: ${m}, i: { ref: "${name}_ref01", suffix: "_dt0", srcdatavar: "${name}_ref01_data" } }
+    { o: "remove", m: ${m}, i: { ref: "${name}_ref01", suffix: "_rm0" } }
+    ${list ? `{ o: "list", m: { ${pm} }, i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+  ]
+}
+`
+  }
+  const all: Record<string, string> = {
+    nova: entity('nova', [], [], true),
+    meteor: entity('meteor', ['planet', '{planet_id}'], ['planet_id'], true),
+    nebula: entity('nebula', [], [], false),
+    pulsar: entity('pulsar', [], [], true, true),
+    asteroid: entity('asteroid', ['planet', '{planet_id}'], ['planet_id'], true, true),
+    quasar: entity('quasar', [], [], false, true),
+  }
+  return entityOnly(names.map((name) => all[name]).join(''))
+}
+
+
 // A create whose routes are each nested under a parent of their own, so the
 // parameter every route needs reaches none of them, as loppee's attachment URL.
 function parentedCreate(): string {
@@ -3109,6 +3173,7 @@ export {
   shadowedLoad,
   actionList,
   parentedCreate,
+  ownIdRoutes,
   splitCreate,
   routeShapes,
   ROUTE_SHAPE_SOURCE,
