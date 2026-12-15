@@ -187,14 +187,13 @@ func (e *EntyClass) DataTyped(data ...EntityName) EntityName {
 	return typedFrom[EntityName](e.Data())
 }
 
-// MatchTyped mirrors DataTyped for the entity's match filter. The match is a
-// partial of the entity, so it round-trips through EntityName (all fields
-// optional at the wire level).
-func (e *EntyClass) MatchTyped(match ...EntityName) EntityName {
+// MatchTyped mirrors DataTyped for the entity's match: a field of the record or
+// a path parameter of a route, each optional, as EntyMatchType declares them.
+func (e *EntyClass) MatchTyped(match ...EntyMatchType) EntyMatchType {
 	if len(match) > 0 {
-		return typedFrom[EntityName](e.Match(asMap(match[0])))
+		return typedFrom[EntyMatchType](e.Match(asMap(match[0])))
 	}
-	return typedFrom[EntityName](e.Match())
+	return typedFrom[EntyMatchType](e.Match())
 }
 
 func (e *EntyClass) Stream(action string, args map[string]any, callopts map[string]any) <-chan core.StreamItem {

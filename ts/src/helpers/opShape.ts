@@ -1263,6 +1263,7 @@ export {
   pickExampleEntity,
   entityClassName,
   entityClassNames,
+  entityConstructorNames,
   entityConstructorName,
   entityMatchItems,
   entityTypeCollisions,

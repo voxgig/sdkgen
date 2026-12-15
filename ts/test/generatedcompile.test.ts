@@ -33,7 +33,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -2026,6 +2026,77 @@ func TestReqformProbe(t *testing.T) {
     const probe = run(go, ['test', './test/', '-run', 'TestReqformProbe', '-v'], sdkroot)
     ok(probe.ok,
       'a failed request transform did not abort the operation:\n' + tail(probe.out))
+  })
+
+
+  // A typed match holds what an untyped one does: a parent's path parameter,
+  // and an id its route types otherwise than the record (project's number).
+  test('go: MatchTyped holds a parent parameter and a retyped id, and a load reaches the route', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('no go toolchain here (go)')
+
+    const sdkroot = Path.join(tmp, 'go-match-typed')
+    await generateTo('go', sdkroot, matchSlotModel(true))
+
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'matchtyped_probe_test.go'), `package sdktest
+
+import (
+	"strings"
+	"testing"
+
+	sdk "github.com/voxgig-sdk/demo-sdk/go"
+	"github.com/voxgig-sdk/demo-sdk/go/entity"
+)
+
+func TestMatchTypedProbe(t *testing.T) {
+	last := ""
+	client := newClient(map[string]any{
+		"utility": map[string]any{
+			"fetcher": sdk.FetcherFunc(func(
+				ctx *sdk.Context, fullurl string, fetchdef map[string]any,
+			) (any, error) {
+				last = fullurl
+				return map[string]any{
+					"status": 200, "ok": true,
+					"json": func() (any, error) { return map[string]any{"title": "t"}, nil },
+				}, nil
+			}),
+		},
+	})
+
+	album, id := "a1", "p1"
+	photo := client.Photo(nil).(*entity.PhotoEntity)
+	got := photo.MatchTyped(entity.PhotoMatch{AlbumId: &album, Id: &id})
+	if nil == got.AlbumId || "a1" != *got.AlbumId || nil == got.Id || "p1" != *got.Id {
+		t.Errorf("FAIL: the photo match did not read back: %+v", got)
+	}
+	if _, has := photo.Match().(map[string]any)["title"]; has {
+		t.Errorf("FAIL: an unset member was stored in the match: %v", photo.Match())
+	}
+	if _, err := photo.Load(nil, nil); nil != err {
+		t.Fatalf("FAIL: photo load: %v", err)
+	}
+	if !strings.HasSuffix(last, "album/a1/photo/p1") {
+		t.Errorf("FAIL: the photo load reached %s", last)
+	}
+
+	project := client.Project(nil).(*entity.ProjectEntity)
+	pgot := project.MatchTyped(entity.ProjectMatch{Id: "pr7"})
+	if "pr7" != pgot.Id {
+		t.Errorf("FAIL: the project match did not read back: %+v", pgot)
+	}
+	if _, err := project.Load(nil, nil); nil != err {
+		t.Fatalf("FAIL: project load: %v", err)
+	}
+	if !strings.HasSuffix(last, "project/pr7") {
+		t.Errorf("FAIL: the project load reached %s", last)
+	}
+}
+`)
+
+    const probe = run(go, ['test', './test/', '-run', 'TestMatchTypedProbe', '-v'], sdkroot)
+    ok(probe.ok, 'go MatchTyped did not hold the route parameters:\n' + tail(probe.out))
+    ok(/--- PASS: TestMatchTypedProbe/.test(probe.out), 'the probe did not run:\n' + tail(probe.out))
   })
 
 
@@ -21013,66 +21084,6 @@ main: kit: entity: artwork: {
 
 main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "BasicArtworkFlow", step: [] }
 `
-}
-
-// Slots an example reaches through match(): one whose route's id is typed
-// otherwise than the record's, and three under a parent route, with and
-// without an id of their own. `seeded` keeps the two a README test seeds.
-function matchSlotModel(seeded = false): string {
-  const param = (n: string, t: string) =>
-    `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
-  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
-    const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
-    const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
-      [`{ lit: "${seg}" }`])
-    const params = route.filter(([, p]) => p)
-      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
-    const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
-    return `
-main: kit: entity: ${name}: {
-  alias: field: {}
-  name: "${name}"
-  id: { field: "id", name: "id" }
-  field: {
-    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
-    title: { name: "title", kind: "field", type: "\`$STRING\`" }
-  }
-  fields: {
-    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
-    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
-  }
-  op: {
-    load: {
-      name: "load"
-      points: [
-        {
-          g: { params: [ ${params} ] }
-          m: "GET", o: "${path}", s: [${segs.join(', ')}]
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-        {
-          g: { params: [ ${params} ] }
-          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
-          q: { "$action": "${action}", exist: [${exist}] }
-          rs: { kind: "raw", media: "application/octet-stream", binary: true }
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-      ]
-    }
-  }
-}
-
-main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow: {
-  entity: "${name}", kind: "basic", step: []
-  name: "Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow"
-}
-`
-  }
-  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
-    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
-    (seeded ? '' : entity('item_page', 'STRING',
-      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
-    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
 }
 
 // The file-flow lanes run the entity tests of `artwork` and `episode` by

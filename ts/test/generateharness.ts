@@ -3012,8 +3012,69 @@ main: kit: flow: BasicQuirkFlow: {
 }
 
 
+// Slots an example reaches through match(): one whose route's id is typed
+// otherwise than the record's, and three under a parent route, with and
+// without an id of their own. `seeded` keeps the two a README test seeds.
+function matchSlotModel(seeded = false): string {
+  const param = (n: string, t: string) =>
+    `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
+  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
+    const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
+    const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
+      [`{ lit: "${seg}" }`])
+    const params = route.filter(([, p]) => p)
+      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
+    const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}", s: [${segs.join(', ')}]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
+          q: { "$action": "${action}", exist: [${exist}] }
+          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow: {
+  entity: "${name}", kind: "basic", step: []
+  name: "Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow"
+}
+`
+  }
+  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
+    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
+    (seeded ? '' : entity('item_page', 'STRING',
+      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
+    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
+}
+
 export {
   KIT,
+  matchSlotModel,
   STAGE,
   SCAFFOLD,
   toolchain,

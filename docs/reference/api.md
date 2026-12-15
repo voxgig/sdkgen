@@ -642,6 +642,9 @@ The typed-model subsystem (full picture:
   **`tsMatchTypeName(ent, entityColl) → string`** — the name of the `ts`
   type for it, `<Name>Match`, numbered from 2 (`<Name>Match2`) where a
   generated type or class already has the name.
+  **`goMatchTypeName(ent, entityColl) → string`** — the same for the `go`
+  struct `MatchTyped` takes, which also avoids each entity constructor
+  name.
 - **`entityClassName(ent, entityColl) → string`** — collision-free entity
   class name (`<Name>Entity`, disambiguated when it would clash with a
   generated type name).

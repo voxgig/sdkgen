@@ -21,7 +21,7 @@ import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
-  REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
+  REQUEST_SHAPED_ENTITY, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
@@ -3363,6 +3363,33 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(/Inputs\b/.test(create) && /Title\b/.test(create) &&
       !/\b(Id|CreatedAt|Status)\b/.test(create),
     'go: AssetCreateData is not the request body:\n' + create)
+  })
+
+
+  test('go: MatchTyped takes a match type that holds every route parameter', async () => {
+    const out = await generate(['go'], undefined, matchSlotModel())
+
+    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const struct = (name: string) =>
+      (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
+    strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +
+      '\tId any `json:"id,omitempty"`\n' +
+      '\tTitle *string `json:"title,omitempty"`\n' +
+      '}', 'go: a parameter typed otherwise than its field is not any')
+    strictEqual(struct('ItemPageMatch'), 'type ItemPageMatch struct {\n' +
+      '\tId *string `json:"id,omitempty"`\n' +
+      '\tTitle *string `json:"title,omitempty"`\n' +
+      '\tBoxId *string `json:"box_id,omitempty"`\n' +
+      '\tItemId *string `json:"item_id,omitempty"`\n' +
+      '\tPageNumber *int `json:"page_number,omitempty"`\n' +
+      '}', 'go: the parent route parameters are not in the match type')
+
+    for (const [file, cls, match] of [['project', 'ProjectEntity', 'ProjectMatch'],
+      ['photo', 'PhotoEntity', 'PhotoMatch']]) {
+      const ent = findFile(out, 'go/entity/' + file + '_entity.go') ?? ''
+      ok(ent.includes('func (e *' + cls + ') MatchTyped(match ...' + match + ') ' + match + ' {'),
+        'go: ' + cls + '.MatchTyped does not take ' + match)
+    }
   })
 
 

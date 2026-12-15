@@ -12,6 +12,7 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
+  entityMatchItems,
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1594,5 +1595,45 @@ describe('routeDirectPath: a route a direct() call fills from the params option'
     strictEqual(routeDirectPath(model(), op({ o: '/x', s: [{ lit: 'x' }], g: { params: [] } })), '')
     const stray = point('/x/{other}', ['account_id'], [{ n: 'account_id', or: 'accountId' }])
     strictEqual(routeDirectPath(model(stray), op(stray)), '')
+  })
+})
+
+
+describe('entityMatchItems: what an entity\'s match holds', () => {
+  const arg = (k: string, n: string, t: string, a?: boolean) =>
+    ({ k, n, or: n, r: true, t: '`$' + t + '`', ...(null == a ? {} : { a }) })
+  const ent = (points: any[]) => ({
+    name: 'project',
+    fields: {
+      id: { n: 'id', t: '`$INTEGER`' },
+      title: { n: 'title', t: '`$STRING`' },
+      hidden: { n: 'hidden', t: '`$STRING`', a: false },
+    },
+    op: { load: { points } },
+  })
+  const types = (items: any[]) => Object.fromEntries(items.map((it) => [it.name, it.types]))
+
+  test('a path parameter that shares a field\'s name takes either type', () => {
+    const items = entityMatchItems(ent([{ g: { params: [arg('param', 'id', 'STRING'),
+      arg('param', 'group_id', 'STRING')] } }]))
+    deepStrictEqual(types(items), {
+      id: ['`$INTEGER`', '`$STRING`'],
+      title: ['`$STRING`'],
+      group_id: ['`$STRING`'],
+    })
+  })
+
+  test('a query parameter is not held: a stored match never reaches the query', () => {
+    const items = entityMatchItems(ent([{ g: { params: [arg('param', 'id', 'STRING')],
+      query: [arg('query', 'ref', 'STRING'), arg('query', 'title', 'INTEGER')] } }]))
+    deepStrictEqual(types(items), { id: ['`$INTEGER`', '`$STRING`'], title: ['`$STRING`'] })
+  })
+
+  test('an inactive point or parameter adds nothing', () => {
+    const items = entityMatchItems(ent([
+      { a: false, g: { params: [arg('param', 'org_id', 'STRING')] } },
+      { g: { params: [arg('param', 'id', 'STRING'), arg('param', 'user_id', 'STRING', false)] } },
+    ]))
+    deepStrictEqual(types(items), { id: ['`$INTEGER`', '`$STRING`'], title: ['`$STRING`'] })
   })
 })

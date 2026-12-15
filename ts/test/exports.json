@@ -159,6 +159,7 @@
     "get",
     "getMatchEntries",
     "getx",
+    "goMatchTypeName",
     "goModule",
     "goPackageIdent",
     "goVersion",
