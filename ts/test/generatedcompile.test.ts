@@ -20925,6 +20925,61 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
 })
 
 
+// Loaded before a ruby suite, it prints how often the run read the corpus.
+const CORPUS_READS_RB = `module CorpusReads
+  CORPUS = File.join('.sdk', 'test', 'test.json')
+  @count = 0
+  class << self
+    attr_accessor :count
+  end
+  module Count
+    def read(path, *args, **opts, &blk)
+      CorpusReads.count += 1 if path.to_s.end_with?(CorpusReads::CORPUS)
+      super
+    end
+  end
+end
+File.singleton_class.prepend(CorpusReads::Count)
+at_exit { $stdout.puts "corpus reads: #{CorpusReads.count}" }
+`
+
+// Every rb test file loads into one process, and each corpus suite reads the
+// corpus that process parsed once.
+describe('the corpus suites share one parse of the corpus', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-corpusreads-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  test('rb: one run of the whole suite reads the corpus once', async (t) => {
+    const counter = Path.join(tmp, 'corpus_reads.rb')
+    Fs.writeFileSync(counter, CORPUS_READS_RB)
+    const lane: WholeLane = {
+      target: 'rb',
+      needs: 'ruby with minitest',
+      command: () => {
+        const cmd = minitest(['-r' + counter, '-Ilib', '-Itest', '-e',
+          'Dir.glob("./test/**/*_test.rb").each { |f| require f }'])
+        return null == cmd ? null : { ...cmd, env: process.env }
+      },
+      ran: /\b[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors/,
+    }
+    const ran = await wholeSuite(t, lane, tmp)
+    if (null == ran) return
+    ok(lane.ran!.test(ran.out), 'rb: the suite ran no test:\n' + tail(ran.out))
+    const reads = /^corpus reads: (\d+)$/m.exec(ran.out)
+    ok(null != reads, 'rb: the run printed no corpus read count:\n' + tail(ran.out))
+    strictEqual(Number(reads![1]), 1, 'rb: one run read the corpus ' + reads![1] + ' times')
+  })
+})
+
+
 // D37: the whole suite, not the corpus alone, where the model moved the
 // options. The lane's `ran` line shows that tests ran.
 describe('each generated SDK\'s whole suite passes where its options moved', () => {

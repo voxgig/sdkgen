@@ -17,6 +17,7 @@ require "minitest/autorun"
 require "json"
 require "uri"
 require_relative "../ProjectName_sdk"
+require_relative "omni"
 
 class FeatureCorpusTest < Minitest::Test
 
@@ -31,8 +32,7 @@ class FeatureCorpusTest < Minitest::Test
   DIRECT = { "key" => "direct", "accessor" => "", "entity" => "", "op" => "direct" }.freeze
 
   def corpus
-    @corpus ||= JSON.parse(
-      File.read(File.join(__dir__, "..", "SDKREL", ".sdk", "test", "test.json"), encoding: "UTF-8"))
+    ProjectNameOmni.corpus(File.join(__dir__, "..", "SDKREL", ".sdk", "test", "test.json"))
   end
 
   # A scripted transport built from a case's `res` list. Responses are
