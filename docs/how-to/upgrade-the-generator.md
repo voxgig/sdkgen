@@ -1951,9 +1951,9 @@ these as well:
 
 ## Upgrade to 4.75.0
 
-4.75.0 makes a C++ SDK's own test build cheaper and changes nothing an
-application calls. A program built as the SDK's README says needs no
-change, and [the safe path](#the-safe-path) is the whole upgrade.
+4.75.0 makes a generated SDK's own builds and tests take less memory and
+less time, and changes nothing an application calls. Each part below names
+its target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect the C++ entity tests to run in group programs
 
@@ -1993,6 +1993,55 @@ into `libsdk.a`, and not into every program that includes the SDK. A
 program that links `libsdk.a`, as the README says, needs no change. A build
 of the project's own that compiles the SDK's sources without `make lib` adds
 `core/config.cpp` to them.
+
+### Name a `rust` entity's tests through the `entity` test target
+
+A project with no script or workflow of its own that names one of a `rust`
+SDK's test targets needs no change. The entity and direct tests of a `rust`
+SDK now build as one test target, `entity`. Until now cargo built each of
+their files as a target of its own, with a link of its own. The files keep
+their names and move from `tests/` to `tests/entity/`, beside a generated
+`tests/entity/main.rs` that declares each one as a module, and regeneration
+removes the old files. A test's name now starts with its module, so `cargo
+test` reports `planet_entity_test::planet_entity_basic` where 4.74.0 reported
+`planet_entity_basic`.
+
+`cargo test` runs every test as before, and a name filter such as
+`cargo test planet` selects the same tests. A `--test` argument names a
+target, so one that names an entity's own file needs the new form:
+
+| 4.74.0 | 4.75.0 |
+| --- | --- |
+| `cargo test --test planet_entity_test` | `cargo test --test entity planet_entity_test::` |
+| `cargo test --test planet_direct_test` | `cargo test --test entity planet_direct_test::` |
+
+One target is one build: a compile error in one entity's test now stops
+every entity's tests from building, as an error in one test of a file
+always stopped that file's. A test that fails or panics still fails alone.
+
+### Expect line tables in a `rust` SDK's own debug builds
+
+The `Cargo.toml` of a `rust` SDK now sets `debug = "line-tables-only"` under
+`[profile.dev]`, which `cargo build` and `cargo test` read in the SDK's own
+directory. A panic or a stack trace there still names the file and the line,
+and a debugger shows no local variables. A release build is unchanged. Cargo
+reads profiles from the workspace root alone, so an application that depends
+on the SDK builds it with the application's own profiles. A cargo workspace of
+your own that holds the SDK as a member ignores the section, and cargo says so
+on each build with `warning: profiles for the non root package will be
+ignored`.
+
+### Know which generated files change in 4.75.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `cpp` | `core/config.cpp` | New: defines `config_json()`, which `core/config.hpp` now only declares. |
+| `cpp` | `test/entities_<k>_test.cpp`, `test/entities.mk` | New: the group programs, and the list of the tests they hold. |
+| `cpp` | `test/<entity>_entity_test.cpp`, `test/<entity>_direct_test.cpp` | Each holds its tests in a `namespace` of its own with a `suite()` function. |
+| `cpp` | `Makefile`, `test/testlib.hpp`, `README.md` | The Makefile builds the groups and compiles `core/config.cpp` into `libsdk.a`, and the README says `libsdk.a` holds the config. |
+| `rust` | `tests/<entity>_entity_test.rs`, `tests/<entity>_direct_test.rs` | Each moves to `tests/entity/` and reads the shared test helpers through the crate root. |
+| `rust` | `tests/entity/main.rs` | New: the crate root of the entity and direct tests. |
+| `rust` | `Cargo.toml` | Gains the `[profile.dev]` section. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
