@@ -2229,6 +2229,8 @@ main: kit: feature: station: {
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
+      // rust's crate root of the entity tests holds module lines alone.
+      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -7420,6 +7422,48 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         'never selected — the crate will not compile without its source')
     }
   })
+
+
+  // The files cargo builds as test crates, each its own binary: every file
+  // directly under tests/, every tests/<dir>/main.rs, and every [[test]] path.
+  function rustTestCrates(out: Record<string, string>): string[] {
+    const files = filesFor(out, 'rust').map(([p]) => p.slice('rust/'.length))
+    const declared = [...(out['rust/Cargo.toml'] ?? '').matchAll(/^path = "(tests\/[^"]+)"$/gm)]
+      .map((m) => m[1])
+    return [...new Set([
+      ...files.filter((p) => /^tests\/[^/]+\.rs$/.test(p) || /^tests\/[^/]+\/main\.rs$/.test(p)),
+      ...declared,
+    ])].sort()
+  }
+
+  test('rust: the entity and direct tests build as one crate, whatever the entity count', async () => {
+    const added = ['widget', 'gadget', 'gizmo', 'thing']
+    const few = await generate(['rust'])
+    const more = await generate(['rust'], undefined, added.map(namedEntity).join(''))
+    deepStrictEqual(rustTestCrates(more), rustTestCrates(few),
+      'rust: four more entities added test crates')
+
+    const root = more['rust/tests/entity/main.rs']
+    ok(null != root, 'rust: no crate root for the entity and direct tests')
+    ok(/^#\[path = "\.\.\/common\/mod\.rs"\]\nmod common;$/m.test(root),
+      'rust: the entity crate does not take the shared helpers:\n' + root)
+
+    const modules = filesFor(more, 'rust')
+      .filter(([p]) => /^rust\/tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+    const written = modules.map(([p]) => Path.basename(p, '.rs')).sort()
+    for (const name of added) {
+      ok(written.includes(name + '_entity_test') && written.includes(name + '_direct_test'),
+        'rust: ' + name + ' has no entity or direct test under tests/entity/: ' + written)
+    }
+    const declared = [...root.matchAll(/^mod (\w+);$/gm)].map((m) => m[1])
+      .filter((m) => 'common' !== m).sort()
+    deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
+    for (const [path, src] of modules) {
+      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+        'rust: ' + path + ' does not reach the shared helpers through the crate root')
+    }
+  })
+
 
 
   // A skill per SDK follows agentskills.io: name and description frontmatter.
