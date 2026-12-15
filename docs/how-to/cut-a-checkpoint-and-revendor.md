@@ -135,7 +135,8 @@ resync, and delete the rule once upstream carries the API.
 ## 4. Verify
 
 ```bash
-make all             # build, then the full suite
+make all             # build, then the pull-request suite
+cd ts && npm run lanes -- go   # then each target's toolchain lanes, one target at a time
 ```
 
 Four guards matter here, and they fail in different ways:
