@@ -619,7 +619,7 @@ describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', 
   test('(d) a create and a remove take every route\'s parameters, the example the own route\'s', () => {
     const ent = shapeB()
     deepStrictEqual(items(opTypeShape(ent, 'create')),
-      [['card_id', true, ['POST /cards/{card_id}/board']], ['id', false, null], ['name', true, null]])
+      [['id', false, null], ['name', true, null], ['card_id', true, ['POST /cards/{card_id}/board']]])
     strictEqual(dataArg('ts', ent, 'create', 'id'), '{ id: "example" }')
     deepStrictEqual(items(opTypeShape(ent, 'remove')),
       [['id', true, ['DELETE /boards/{id}']], ['card_id', true, ['DELETE /cards/{card_id}/board']]])
@@ -637,6 +637,23 @@ describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', 
       [['colour', true, ['GET /cards']], ['size', true, ['GET /cards']]])
     deepStrictEqual(items(opTypeShape(shapeF2(), 'load')),
       [['id', false, null], ['deck_id', true, ['GET /decks/{deck_id}/cards/{id}']]])
+  })
+
+  test('a member opRequestShape gives keeps its position, and the added ones follow', () => {
+    // The load's own route is listed last, and the create's own route has a
+    // parent: merged in route order, card_id would lead the load and org
+    // would sit between the create's card_id and its fields.
+    const ent = entity({
+      load: [route('GET', '/cards/{card_id}/board'), route('GET', '/boards/{id}')],
+      create: [route('POST', '/cards/{card_id}/board'), route('POST', '/orgs/{org}/boards')],
+    })
+    const names = (shape: { items: any[] }) => shape.items.map((it: any) => it.name)
+    deepStrictEqual(names(opRequestShape(ent, 'load')), ['id'])
+    deepStrictEqual(names(opTypeShape(ent, 'load')), ['id', 'card_id'])
+    strictEqual(opTypeShape(ent, 'load').fromParams, true)
+    deepStrictEqual(names(opRequestShape(ent, 'create')), ['card_id', 'id', 'name'])
+    deepStrictEqual(names(opTypeShape(ent, 'create')), ['card_id', 'id', 'name', 'org'])
+    strictEqual(opTypeShape(ent, 'create').fromParams, false)
   })
 
   test('a parameter declared optional on every route has no requiredBy', () => {

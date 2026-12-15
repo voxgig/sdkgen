@@ -63,8 +63,10 @@ the result.
      each required only where every route requires it and otherwise
      optional with `requiredBy` naming the routes that require it, which
      the `c`, `cpp` and `elixir` type comments name, and of either type
-     where routes type it differently. Where the example passes the
-     entity's fields, the type keeps them beside those parameters.
+     where routes type it differently. The type's members are the
+     example shape's, in its order, then the parameters only other routes
+     declare, so a member keeps its position when a route adds one. Where
+     the example passes the entity's fields, the type keeps them.
    - **A body op takes its request, not the record** — create, update and
      patch take their route and query params plus the entity fields the
      point's JSON request body declares (`bf`), every active field where

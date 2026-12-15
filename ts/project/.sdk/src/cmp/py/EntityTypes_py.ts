@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityMatchItems, pyMatchTypeName } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection, entityMatchItems, pyMatchTypeName } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -174,7 +174,7 @@ from typing import TypedDict, Any
       Content(`
 
 `)
-      emitTypedDict(pyMatchTypeName(ent, entity), entityMatchItems(ent).map((it: any) => {
+      emitTypedDict(pyMatchTypeName(ent, entityCollection(model)), entityMatchItems(ent).map((it: any) => {
         const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
         return { name: it.name, optional: true, pytype: 1 === types.length ? types[0] : 'Any' }
       }), log)

@@ -633,9 +633,11 @@ The typed-model subsystem (full picture:
   can select is a member, required only where every such route requires
   it, and otherwise optional with `requiredBy` naming the routes that
   require it. Where routes give a parameter different types, it takes
-  either, as a `$ONE` union. Where `opRequestShape` gives the entity's
+  either, as a `$ONE` union. The members are `opRequestShape`'s, in its
+  order, then the parameters only other routes declare, so a member the
+  type had keeps its position. Where `opRequestShape` gives the entity's
   fields because the own route declares no parameter, the type keeps those
-  fields and adds the other routes' parameters.
+  fields.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.

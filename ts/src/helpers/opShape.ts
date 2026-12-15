@@ -600,20 +600,21 @@ function opRequestShape(ent: any, opname: string):
 }
 
 
-// The type of an operation's request: every route's parameters, and where
-// opRequestShape gives the record's fields, those fields as well.
+// The type of an operation's request: opRequestShape's members in its order,
+// each as every route decides it, then the parameters only other routes
+// declare, so an added member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean } {
   const typed = requestShape(ent, opname, opTypeParams)
   const shape = opRequestShape(ent, opname)
-  if (shape.fromParams || !typed.fromParams) {
-    return typed
-  }
   const param: Record<string, OpShapeItem> = Object.create(null)
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
   const items = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
   const have = new Set(items.map((it: OpShapeItem) => it.name))
-  return { items: items.concat(typed.items.filter((it: OpShapeItem) => !have.has(it.name))), fromParams: false }
+  return {
+    items: items.concat(typed.items.filter((it: OpShapeItem) => !have.has(it.name))),
+    fromParams: shape.fromParams,
+  }
 }
 
 
