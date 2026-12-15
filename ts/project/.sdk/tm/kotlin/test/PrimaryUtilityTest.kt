@@ -667,6 +667,7 @@ class PrimaryUtilityTest {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  // It gets this JVM's heap ceiling, which a larger test heap raises.
   @Test
   fun fetcherGetOnlyGuard() {
     val out = if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) {
@@ -674,6 +675,7 @@ class PrimaryUtilityTest {
     } else {
       val pb = ProcessBuilder(
         ProcessHandle.current().info().command().orElse("java"),
+        "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
         "-cp", System.getProperty("java.class.path"), PrimaryUtilityTest::class.java.name,
       )
       pb.environment()["VOXGIG_GETONLY_GUARD"] = "TRUE"

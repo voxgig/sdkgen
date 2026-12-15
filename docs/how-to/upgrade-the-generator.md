@@ -2031,6 +2031,34 @@ your own that holds the SDK as a member ignores the section, and cargo says so
 on each build with `warning: profiles for the non root package will be
 ignored`.
 
+### Expect build settings in the Java, Kotlin, Scala, Clojure and C# targets
+
+Regenerating writes build settings into these five targets. They bound how
+many JVMs or build servers `make test` runs at once and how much heap each
+JVM may take, and they leave no build server running long after the command
+returns. An SDK's behaviour for its callers does not change. Each heap
+ceiling is at least twice what the JVM used to test an SDK of 307 entities.
+
+| Target | What changes | A larger heap |
+| --- | --- | --- |
+| `java` | A new `.mvn/jvm.config` gives Maven's own JVM, which runs `javac`, a 1 GB heap. `pom.xml` runs the tests in one JVM with a 1 GB heap, set as the `argLine` property. | `MAVEN_OPTS=-Xmx2g` for Maven, `mvn test -DargLine=-Xmx2g` for the tests |
+| `kotlin` | A new `gradle.properties` compiles Kotlin inside the Gradle daemon, with no Kotlin daemon beside it. The daemon has a 3 GB heap, runs two workers at most and stops after ten idle minutes. `build.gradle.kts` runs the tests in one JVM with a 512 MB heap. | `org.gradle.jvmargs` in `~/.gradle/gradle.properties` for the daemon, `gradle test -PtestMaxHeap=1g` for the tests |
+| `scala` | `make test`, `make smoke` and `make corpus` compile once and then run each main with `java`, one at a time, with a 1 GB heap. No recipe starts scala-cli's compile server. `project.scala` gives `scala-cli run` the same JVM options. | `make test SCALA_TEST_JVM=-Xmx2g` |
+| `clojure` | The `:test` and `:test-compile` aliases give the JVM a 1 GB heap. | `clojure -J-Xmx2g -M:test` |
+| `csharp` | `make test` and `make build` pass `--disable-build-servers`, and both project files set `UseSharedCompilation` to `false`, so no MSBuild node or compiler server outlives a build. | none needed |
+
+Without its server, scala-cli compiles no Java source, so the Scala
+Makefile compiles the SDK's two Java files with `javac` first. A Scala
+`make test`, `make build` or `make lint` therefore needs `java` and `javac`
+on the `PATH`, where it needed only `scala-cli`. `JAVA=<path>` and
+`JAVAC=<path>` name others. A repeated Scala `make test` compiles the whole
+SDK again, since no server keeps the last result. It compiles once per run,
+where it compiled before each of its eleven to thirteen mains.
+
+The tests that check the GET-only guard in a second JVM, in `java`,
+`kotlin`, `scala` and `clojure`, give that JVM the heap ceiling of the test
+JVM that starts it.
+
 ### Know which generated files change in 4.75.0
 
 | Target | File | What changes |
@@ -2042,6 +2070,16 @@ ignored`.
 | `rust` | `tests/<entity>_entity_test.rs`, `tests/<entity>_direct_test.rs` | Each moves to `tests/entity/` and reads the shared test helpers through the crate root. |
 | `rust` | `tests/entity/main.rs` | New: the crate root of the entity and direct tests. |
 | `rust` | `Cargo.toml` | Gains the `[profile.dev]` section. |
+| `java` | `.mvn/jvm.config`, new | Maven's heap ceiling. |
+| `java` | `pom.xml` | The test JVM's options and fork count. |
+| `java` | `test/PrimaryUtilityTest.java`, and `test/feature/secrets/SecretsFeatureTest.java` in a project that has the `secrets` feature | The probe JVM's heap ceiling. |
+| `kotlin` | `gradle.properties`, new | The Gradle daemon's settings. |
+| `kotlin` | `build.gradle.kts` | The test JVM's heap ceiling and fork count. |
+| `kotlin` | `test/PrimaryUtilityTest.kt`, and `test/feature/secrets/SecretsTest.kt` in a project that has the `secrets` feature | The probe JVM's heap ceiling. |
+| `scala` | `Makefile` and `project.scala` | How the recipes compile and run, and the JVM options. |
+| `scala` | `sdktest/SdkTestMain.scala` and `sdktest/feature/secrets/SecretsTestMain.scala` | The probe JVM's heap ceiling. |
+| `clojure` | `deps.edn`, `test/sdk/test/pipeline.clj` and `test/sdk/test/feature/secrets.clj` | The test JVM's and the probe JVM's heap ceilings. |
+| `csharp` | `Makefile` and both `.csproj` files | No build server outlives a build. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

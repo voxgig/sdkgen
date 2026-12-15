@@ -151,7 +151,7 @@ src/cmp/clojure/Entity_clojure.ts fc984d70aa77
 src/cmp/clojure/Gitignore_clojure.ts 02def6714f53
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
 src/cmp/clojure/Main_clojure.ts a598a98ed874
-src/cmp/clojure/Package_clojure.ts d675493d467e
+src/cmp/clojure/Package_clojure.ts 12f70f2b5bdb
 src/cmp/clojure/PrepareAuth_clojure.ts a6bfe29ee4ed
 src/cmp/clojure/ReadmeEntity_clojure.ts 89c87aee76eb
 src/cmp/clojure/ReadmeExamplesTest_clojure.ts 25f229623930
@@ -268,11 +268,11 @@ tm/clojure/test/sdk/test/construction.clj 2332a93f0140
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 2c4e744d68cf
 tm/clojure/test/sdk/test/feature/hmac.clj 8f40ef7a503b
-tm/clojure/test/sdk/test/feature/secrets.clj 1601a7ef858f
+tm/clojure/test/sdk/test/feature/secrets.clj 80e0e2cd34a9
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj c670ccd66c53
+tm/clojure/test/sdk/test/pipeline.clj 8b587cebee49
 tm/clojure/test/sdk/test/primary.clj ed92a5be0abb
 tm/clojure/test/sdk/test/struct_corpus.clj e740f6a9de77
 tm/clojure/test/sdk/test_runner.clj 6b24b33b91a4
@@ -450,7 +450,7 @@ src/cmp/csharp/Entity_csharp.ts 3e19e209db2a
 src/cmp/csharp/Gitignore_csharp.ts bd603cc2c5c7
 src/cmp/csharp/MainEntity_csharp.ts 1c24807ab2fe
 src/cmp/csharp/Main_csharp.ts 92c6b709e0bb
-src/cmp/csharp/Package_csharp.ts 7b9366f52cbe
+src/cmp/csharp/Package_csharp.ts 3129f09ea6f5
 src/cmp/csharp/PrepareAuth_csharp.ts 9329ab956ec1
 src/cmp/csharp/ReadmeEntity_csharp.ts ae6420b23ee5
 src/cmp/csharp/ReadmeExamplesTest_csharp.ts e2beaa8aad0a
@@ -483,7 +483,7 @@ src/cmp/csharp/fragment/Main.fragment.cs d20e8d8d2b9a
 src/cmp/csharp/fragment/SdkError.fragment.cs 1df4cc69ab30
 src/cmp/csharp/tsconfig.json 720a3f229019
 src/cmp/csharp/utility_csharp.ts f5ce59956c8e
-tm/csharp/Makefile b0914158c03c
+tm/csharp/Makefile 59becc309702
 tm/csharp/core/BinarySource.cs b4d7c1aa3ce5
 tm/csharp/core/Context.cs 23867cc71f6c
 tm/csharp/core/Control.cs 0d87abae5489
@@ -845,7 +845,7 @@ src/cmp/java/Entity_java.ts c3fbb2070c8d
 src/cmp/java/Gitignore_java.ts 549792550319
 src/cmp/java/MainEntity_java.ts 3f146ec80ca7
 src/cmp/java/Main_java.ts 104bae7f0e03
-src/cmp/java/Package_java.ts 109eb01eae15
+src/cmp/java/Package_java.ts 6145a6fb482e
 src/cmp/java/PrepareAuth_java.ts 3ffd57dea80b
 src/cmp/java/ReadmeEntity_java.ts 36263511708b
 src/cmp/java/ReadmeExamplesTest_java.ts 540d5d2b9e70
@@ -917,7 +917,7 @@ tm/java/test/NetsimTest.java 5338ed89dc20
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/PipelineTest.java b9da51e288bd
-tm/java/test/PrimaryUtilityTest.java 1fa303bbe823
+tm/java/test/PrimaryUtilityTest.java 5a0ffec62b13
 tm/java/test/RunnerSupport.java 8abfbb3e1c67
 tm/java/test/StructCorpusTest.java b3679703f344
 tm/java/test/TransferTest.java 5e0fb096a599
@@ -1120,7 +1120,7 @@ src/cmp/kotlin/Entity_kotlin.ts 9144c8c2de2a
 src/cmp/kotlin/Gitignore_kotlin.ts f164b2f3bdde
 src/cmp/kotlin/MainEntity_kotlin.ts bca2e71d5f00
 src/cmp/kotlin/Main_kotlin.ts 4f524fd6e734
-src/cmp/kotlin/Package_kotlin.ts 028b99bc328c
+src/cmp/kotlin/Package_kotlin.ts eaae6a84eb7c
 src/cmp/kotlin/PrepareAuth_kotlin.ts 522b407abff3
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 0aa569b7348b
 src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 538d99af98da
@@ -1188,7 +1188,7 @@ tm/kotlin/test/NetsimTest.kt 47295b1b8788
 tm/kotlin/test/OmniResolver.kt a2211c7bcc54
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt eb64fc2f0d74
-tm/kotlin/test/PrimaryUtilityTest.kt 1e0034c6551c
+tm/kotlin/test/PrimaryUtilityTest.kt b217f9e2340a
 tm/kotlin/test/RunnerSupport.kt ebed13f29503
 tm/kotlin/test/ServerVariableTest.kt cc48dc84c129
 tm/kotlin/test/StructCorpusTest.kt e240d16295a8
@@ -2116,7 +2116,7 @@ src/cmp/scala/Entity_scala.ts a4cf4f25b027
 src/cmp/scala/Gitignore_scala.ts 4c75b5801ca5
 src/cmp/scala/MainEntity_scala.ts 911328e9d2ca
 src/cmp/scala/Main_scala.ts 1abe7e94c070
-src/cmp/scala/Package_scala.ts 8ae04e6b348b
+src/cmp/scala/Package_scala.ts 5779fe5565bd
 src/cmp/scala/PrepareAuth_scala.ts 4788bfbbc4ba
 src/cmp/scala/ReadmeEntity_scala.ts fc91458cb716
 src/cmp/scala/ReadmeExamplesTest_scala.ts e7f4f9c4516e
@@ -2147,7 +2147,7 @@ src/cmp/scala/fragment/EntityUpdateOp.fragment.scala e7b5cdee3a50
 src/cmp/scala/fragment/Main.fragment.scala 48af9dfdab50
 src/cmp/scala/tsconfig.json 720a3f229019
 src/cmp/scala/utility_scala.ts 052eabfb65fa
-tm/scala/Makefile 9339738109ba
+tm/scala/Makefile 016522184cf3
 tm/scala/core/BinarySource.scala f850f34d7eca
 tm/scala/core/Context.scala 9a20737b9b8d
 tm/scala/core/Contracts.scala 0988ea4929ee
@@ -2235,13 +2235,13 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala 0b0131a17b98
-tm/scala/sdktest/SdkTestMain.scala a5a2f8d9d200
+tm/scala/sdktest/SdkTestMain.scala d26e3d33711a
 tm/scala/sdktest/SdkTestSupport.scala f13fcbe68b03
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
 tm/scala/sdktest/feature/binary/BinaryTest.scala 547080079abe
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala e1744f892a99
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala e954f57a6935
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala ccc71e59c146
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 5da9dc341018
 tm/scala/sdktest/vendor/omni/Runner.scala 3544016005e2
