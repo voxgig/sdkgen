@@ -1951,7 +1951,211 @@ these as well:
 
 ## Upgrade to 4.75.0
 
-4.75.0 moves what the generator knew about each language into the target
+4.75.0 makes a generated SDK's own builds and tests take less memory, and
+most of them less time, and changes nothing an application calls. One run
+takes longer: a `js` SDK's test files now run one at a time. Each part
+below names its target and says who needs more than
+[the safe path](#the-safe-path).
+
+### Expect the C++ entity tests to run in group programs
+
+A C++ SDK's `make test` now builds its generated entity and direct tests
+into group programs, `test/entities_<k>_test.out`, each holding the tests of
+up to 16 entities, where it built one program per test file. Every program
+compiles the SDK's headers, every entity's among them, so one program per
+test made the work grow with the square of the entity count. For a model of
+20 entities, `make test` builds 18 programs where it built 56, and a cold
+`make -j2 test` on four cores takes 421 seconds where it took 852. Each test
+file still prints its own summary line, and one test still builds and runs
+alone:
+
+```bash
+make test/<entity>_entity_test.out && ./test/<entity>_entity_test.out
+```
+
+A script of the project's own that runs one test program by name from the
+`make test` output finds that test's lines under its group program now. A
+test that crashes stops the rest of its group, where it stopped only its own
+program.
+
+The generated `test/entities.mk` lists the tests that build in groups, and
+the Makefile reads it. A project that keeps an edited copy of the C++
+`Makefile` in `.sdk/tm/cpp/` takes this release's change to it, or `make
+test` builds each entity test twice: alone, and in its group. A project that
+keeps an edited copy of `TestEntity_cpp.ts` or `TestDirect_cpp.ts` in
+`.sdk/src/cmp/cpp/` takes this release's change to it as well: a group
+program calls each test file's `suite()` in a `namespace` named after the
+file, and a test file without them does not compile in its group.
+
+### Expect the C++ config in `libsdk.a`
+
+`core/config.hpp` now declares `config_json()`, and a generated
+`core/config.cpp` defines it, so `make lib` compiles the config's JSON once,
+into `libsdk.a`, and not into every program that includes the SDK. A
+program that links `libsdk.a`, as the README says, needs no change. A build
+of the project's own that compiles the SDK's sources without `make lib` adds
+`core/config.cpp` to them.
+
+### Name a `rust` entity's tests through the `entity` test target
+
+A project with no script or workflow of its own that names one of a `rust`
+SDK's test targets needs no change. The entity and direct tests of a `rust`
+SDK now build as one test target, `entity`. Until now cargo built each of
+their files as a target of its own, with a link of its own. The files keep
+their names and move from `tests/` to `tests/entity/`, beside a generated
+`tests/entity/main.rs` that declares each one as a module, and regeneration
+removes the old files. A test's name now starts with its module, so `cargo
+test` reports `planet_entity_test::planet_entity_basic` where 4.74.0 reported
+`planet_entity_basic`.
+
+`cargo test` runs every test as before, and a name filter such as
+`cargo test planet` selects the same tests. A `--test` argument names a
+target, so one that names an entity's own file needs the new form:
+
+| 4.74.0 | 4.75.0 |
+| --- | --- |
+| `cargo test --test planet_entity_test` | `cargo test --test entity planet_entity_test::` |
+| `cargo test --test planet_direct_test` | `cargo test --test entity planet_direct_test::` |
+
+One target is one build: a compile error in one entity's test now stops
+every entity's tests from building, as an error in one test of a file
+always stopped that file's. A test that fails or panics still fails alone.
+
+### Expect line tables in a `rust` SDK's own debug builds
+
+The `Cargo.toml` of a `rust` SDK now sets `debug = "line-tables-only"` under
+`[profile.dev]`, which `cargo build` and `cargo test` read in the SDK's own
+directory. A panic or a stack trace there still names the file and the line,
+and a debugger shows no local variables. A release build is unchanged. Cargo
+reads profiles from the workspace root alone, so an application that depends
+on the SDK builds it with the application's own profiles. A cargo workspace of
+your own that holds the SDK as a member ignores the section, and cargo says so
+on each build with `warning: profiles for the non root package will be
+ignored`.
+
+### Expect build settings in the Java, Kotlin, Scala, Clojure and C# targets
+
+Regenerating writes build settings into these five targets. They bound how
+many JVMs or build servers `make test` runs at once and how much heap each
+JVM may take, and they leave no build server running long after the command
+returns. An SDK's behaviour for its callers does not change. Each heap
+ceiling is at least twice what the JVM used to test an SDK of 307 entities.
+
+| Target | What changes | A larger heap |
+| --- | --- | --- |
+| `java` | A new `.mvn/jvm.config` gives Maven's own JVM, which runs `javac`, a 1 GB heap. `pom.xml` runs the tests in one JVM with a 1 GB heap, set as the `argLine` property. | `MAVEN_OPTS=-Xmx2g` for Maven, `mvn test -DargLine=-Xmx2g` for the tests |
+| `kotlin` | A new `gradle.properties` compiles Kotlin inside the Gradle daemon, with no Kotlin daemon beside it. The daemon has a 3 GB heap, runs two workers at most and stops after ten idle minutes. `build.gradle.kts` runs the tests in one JVM with a 512 MB heap. | `org.gradle.jvmargs` in `~/.gradle/gradle.properties` for the daemon, `gradle test -PtestMaxHeap=1g` for the tests |
+| `scala` | `make test`, `make smoke` and `make corpus` compile once and then run each main with `java`, one at a time, with a 1 GB heap. No recipe starts scala-cli's compile server. `project.scala` gives `scala-cli run` the same JVM options. | `make test SCALA_TEST_JVM=-Xmx2g` |
+| `clojure` | The `:test` and `:test-compile` aliases give the JVM a 1 GB heap. | `clojure -J-Xmx2g -M:test` |
+| `csharp` | `make test` and `make build` pass `--disable-build-servers`, and both project files set `UseSharedCompilation` to `false`, so no MSBuild node or compiler server outlives a build. | none needed |
+
+Without its server, scala-cli compiles no Java source, so the Scala
+Makefile compiles the SDK's two Java files with `javac` first. A Scala
+`make test`, `make build` or `make lint` therefore needs `java` and `javac`
+on the `PATH`, where it needed only `scala-cli`. `JAVA=<path>` and
+`JAVAC=<path>` name others. A repeated Scala `make test` compiles the whole
+SDK again, since no server keeps the last result. It compiles once per run,
+where it compiled before each of its eleven to thirteen mains.
+
+The tests that check the GET-only guard in a second JVM, in `java`,
+`kotlin`, `scala` and `clojure`, give that JVM the heap ceiling of the test
+JVM that starts it.
+
+### Expect a `ts` SDK's `make test` to build once
+
+A `ts` SDK's `make test` and `make coverage` no longer run `make build`
+first. `npm test` and `npm run test-coverage`, which they run, build in
+their `pre` scripts from an empty `dist-test/`, so the SDK and its tests
+compiled twice. For a model of 38 entities, `make test` takes 60 seconds
+where it took 75. `npm test` alone still builds before it tests, and a
+compiled test whose source is gone still never runs.
+
+A project that keeps an edited copy of the `ts` `Makefile` in `.sdk/tm/ts/`
+takes this release's change to it, or `make test` still builds twice. A CI
+workflow that runs `npm run build` before `npm test` builds twice as well.
+`npm test` builds on its own, so the step can go.
+
+### Expect a `js` SDK's test files to run one at a time
+
+A `js` SDK's `npm test` and `npm run test-utility`, and a `ts` SDK's
+`npm run test-utility`, now run one test file at a time, as a `ts` SDK's
+`npm test` already did. Node ran as many files at once as the machine has
+cores, less one, each in a process that loads the whole SDK. For a model of
+38 entities on four cores, a `js` `npm test` now peaks at 116 MB where it
+peaked at 175 MB, and takes 33 seconds where it took 17. A run that wants
+the files in parallel calls Node itself, with the count it wants:
+
+```bash
+node --test-concurrency=3 --test "test/**/*.test.js"
+```
+
+### Expect an `rb` SDK's tests to share one frozen corpus
+
+An `rb` SDK's test run now parses the compiled corpus, `.sdk/test/test.json`,
+once, where it parsed it again before each corpus test method: 136 times in
+one run. Every test reads that one parse, and it is frozen, so a test of the
+project's own that changes a value it read from the corpus raises
+`FrozenError`. Such a test changes a clone, as the generated
+`struct_utility_test.rb` now does before it calls `walk`, in an SDK named
+Acme:
+
+```ruby
+input = AcmeStruct.clone(tc["in"])
+```
+
+The parses took less than two seconds of a 44-second `make test`, for a
+model of 38 entities, so the run takes about as long as before.
+
+A project that keeps an edited copy of `test/omni.rb`,
+`test/feature_corpus_test.rb` or `test/struct_utility_test.rb` in
+`.sdk/tm/rb/` takes this release's change to it.
+
+### Expect a `ts` or `js` entity test's live model as a JSON string
+
+Each generated `ts` and `js` entity test now passes `runLiveEntity` the
+entity's live model, its flow and the definition's facts as `JSON.parse` of
+a JSON string, where it passed three object literals. A live run receives
+the same values. `tsc` reads one string where it typed each literal key by
+key: for a model of 38 entities, it builds the tests with 27% fewer types
+and 46 MB less memory, in the same time. A script of the project's own that
+reads one of those values from a test's text parses the string first.
+
+A project that keeps an edited copy of `TestEntity_ts.ts` or
+`TestEntity_js.ts` in `.sdk/src/cmp/` takes this release's change to it.
+
+### Know which generated files change in 4.75.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `cpp` | `core/config.cpp` | New: defines `config_json()`, which `core/config.hpp` now only declares. |
+| `cpp` | `test/entities_<k>_test.cpp`, `test/entities.mk` | New: the group programs, and the list of the tests they hold. |
+| `cpp` | `test/<entity>_entity_test.cpp`, `test/<entity>_direct_test.cpp` | Each holds its tests in a `namespace` of its own with a `suite()` function. |
+| `cpp` | `Makefile`, `test/testlib.hpp`, `README.md` | The Makefile builds the groups and compiles `core/config.cpp` into `libsdk.a`, and the README says `libsdk.a` holds the config. |
+| `rust` | `tests/<entity>_entity_test.rs`, `tests/<entity>_direct_test.rs` | Each moves to `tests/entity/` and reads the shared test helpers through the crate root. |
+| `rust` | `tests/entity/main.rs` | New: the crate root of the entity and direct tests. |
+| `rust` | `Cargo.toml` | Gains the `[profile.dev]` section. |
+| `java` | `.mvn/jvm.config`, new | Maven's heap ceiling. |
+| `java` | `pom.xml` | The test JVM's options and fork count. |
+| `java` | `test/PrimaryUtilityTest.java`, and `test/feature/secrets/SecretsFeatureTest.java` in a project that has the `secrets` feature | The probe JVM's heap ceiling. |
+| `kotlin` | `gradle.properties`, new | The Gradle daemon's settings. |
+| `kotlin` | `build.gradle.kts` | The test JVM's heap ceiling and fork count. |
+| `kotlin` | `test/PrimaryUtilityTest.kt`, and `test/feature/secrets/SecretsTest.kt` in a project that has the `secrets` feature | The probe JVM's heap ceiling. |
+| `scala` | `Makefile` and `project.scala` | How the recipes compile and run, and the JVM options. |
+| `scala` | `sdktest/SdkTestMain.scala` and `sdktest/feature/secrets/SecretsTestMain.scala` | The probe JVM's heap ceiling. |
+| `clojure` | `deps.edn`, `test/sdk/test/pipeline.clj` and `test/sdk/test/feature/secrets.clj` | The test JVM's and the probe JVM's heap ceilings. |
+| `csharp` | `Makefile` and both `.csproj` files | No build server outlives a build. |
+| `ts` | `Makefile` | `test` and `coverage` run the npm script alone, which builds first. |
+| `ts` | `package.json` | `test-utility` runs one test file at a time. |
+| `js` | `package.json` | `test` and `test-utility` run one test file at a time. |
+| `rb` | `test/omni.rb` | Parses each corpus file once in a run, and freezes it. |
+| `rb` | `test/feature_corpus_test.rb` | Reads the corpus through `test/omni.rb`. |
+| `rb` | `test/struct_utility_test.rb` | The `walk` test walks a clone of its input. |
+| `rb` | `test/primary_utility_test.rb` | The `prepareAuth` test puts its retargeted cases in its own copy of the section. |
+| `ts`, `js` | each entity's test in `test/entity/` | Passes `runLiveEntity` its live model, flow and facts as JSON strings. |
+
+## Upgrade to 4.76.0
+
+4.76.0 moves what the generator knew about each language into the target
 that owns it. The generator's own source, base model and command line now
 name no target. A project on [the safe path](#the-safe-path) needs no edit.
 Read this section if the project has a target of its own, an alias of a
@@ -1970,8 +2174,8 @@ add` installs both, and the safe path runs it. The
 [project layout reference](../reference/project-layout.md#the-language-module)
 lists each part and how it reads when a module leaves it out.
 
-A target whose copies predate 4.75.0 has neither file and generates as
-before: the generator reads such a target as it read its origin in 4.74.0.
+A target whose copies predate 4.76.0 has neither file and generates as
+before: the generator reads such a target as it read its origin in 4.75.0.
 The same holds for a packaged target that has not moved yet.
 
 ### Pass the language where a helper took its name

@@ -1,12 +1,13 @@
 .PHONY: test coverage build clean publish
 
-# tsc emits to dist/ + dist-test/; the test runner reads dist-test/, so build first.
-test: build
+# npm test and npm run test-coverage build first, from an empty dist-test/, in
+# their pre scripts; a build here as well would compile the SDK twice.
+test:
 	npm test
 
 # Run the suite under the coverage gate (fails if SDK-source coverage drops
 # below the thresholds in package.json). Use in CI to catch regressions.
-coverage: build
+coverage:
 	npm run test-coverage
 
 build:

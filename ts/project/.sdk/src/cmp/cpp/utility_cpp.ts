@@ -29,6 +29,16 @@ function cppVarName(name: string): string {
 }
 
 
+// A generated per-entity test: its file under test/, and the namespace that
+// keeps its definitions apart from the other tests of a grouped program.
+function cppEntityTest(entity: any, kind: 'entity' | 'direct'): { file: string, suite: string } {
+  return {
+    file: entity.name + '_' + kind + '_test.cpp',
+    suite: cppVarName(entity.name) + '_' + kind + '_test',
+  }
+}
+
+
 const MODEL_META = ['index$', 'key$', 'val$']
 
 const CONFIG_DEFAULT: Record<string, any> = {
@@ -112,6 +122,7 @@ function cppListMatch(entity: any): string {
 
 export {
   CPP_RESERVED,
+  cppEntityTest,
   cppListMatch,
   cleanModel,
   cppConfigLiterals,

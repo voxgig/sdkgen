@@ -21,6 +21,10 @@ import { kotlinString } from './utility_kotlin'
 // the kotlin analog of go.mod. Runtime dependencies come from collectDeps (the
 // kotlin target ships none by default — struct is vendored and JSON/HTTP are
 // JVM/JDK built-ins); JUnit + kotlin-test are the only test-scope deps.
+
+// The Gradle daemon's heap ceiling. The Kotlin compiler runs inside it.
+const DAEMON_HEAP = '3g'
+
 const Package = cmp(async function Package(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -42,6 +46,19 @@ const Package = cmp(async function Package(props: any) {
       })
     }
   }
+
+  // The daemon's jvmargs are the same in every generated project, so one
+  // daemon serves them all.
+  File({ name: 'gradle.properties' }, () => {
+    Content(`# A setting in ~/.gradle/gradle.properties, such as
+# org.gradle.jvmargs=-Xmx4g, takes precedence over this file.
+org.gradle.jvmargs=-Xmx${DAEMON_HEAP} -XX:MaxMetaspaceSize=512m -XX:+UseSerialGC
+org.gradle.daemon.idletimeout=600000
+org.gradle.parallel=false
+org.gradle.workers.max=2
+kotlin.compiler.execution.strategy=in-process
+`)
+  })
 
   File({ name: 'settings.gradle.kts' }, () => {
     Content(`rootProject.name = "${artifactId}"
@@ -88,6 +105,9 @@ sourceSets["test"].resources.setSrcDirs(emptyList<String>())
 
 tasks.test {
     useJUnitPlatform()
+    // One test JVM. A larger heap: gradle test -PtestMaxHeap=1g
+    maxParallelForks = 1
+    maxHeapSize = providers.gradleProperty("testMaxHeap").getOrElse("512m")
     // The canary sweep (test/CleanTest.kt) reports what it swept on stdout,
     // and the generator's compile lane reads that line from gradle's output.
     testLogging {

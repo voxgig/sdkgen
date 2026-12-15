@@ -1475,11 +1475,13 @@ object SdkTestMain {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  // It gets this JVM's heap ceiling, which a larger test heap raises.
   private def testGetOnlyGuard(): Unit = {
     val out =
       if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) SdkGetOnlyProbe.probe()
       else {
         val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
+          s"-Xmx${Runtime.getRuntime.maxMemory / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
           "-cp", System.getProperty("java.class.path"), "SdkGetOnlyProbe")
         pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE")
         pb.redirectError(ProcessBuilder.Redirect.INHERIT)

@@ -284,10 +284,10 @@ SecretsRawResponse secrets_rawfetch(
 })
 
 
-// core/config.hpp: makeConfig() rebuilds the embedded API model by parsing a
-// chunked JSON literal with the vendored struct parser; makeFeature(name) is
-// the N-feature-safe by-name factory the client uses (mirrors Config_java /
-// Config_go).
+// core/config.hpp: makeConfig() rebuilds the embedded API model by parsing
+// the chunked JSON literal of core/config.cpp, compiled once into libsdk.a,
+// with the vendored struct parser; makeFeature(name) is the N-feature-safe
+// by-name factory the client uses (mirrors Config_java / Config_go).
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -300,6 +300,20 @@ const Config = cmp(async function Config(props: any) {
   const feature = targetFeatures(model, target)
 
   const { def: configDef } = configDefinition(model, target.name)
+
+  File({ name: 'config.cpp' }, () => {
+    Content(`// Generated API configuration JSON, declared in core/config.hpp.
+
+namespace sdk {
+
+const char* config_json() {
+  return
+${templateSafe(LANG, cppConfigLiterals(configDef))};
+}
+
+} // namespace sdk
+`)
+  })
 
   File({ name: 'config.' + target.ext }, () => {
 
@@ -327,10 +341,7 @@ const Config = cmp(async function Config(props: any) {
     Content(`
 namespace sdk {
 
-inline const char* config_json() {
-  return
-${templateSafe(LANG, cppConfigLiterals(configDef))};
-}
+const char* config_json();
 
 inline Value makeConfig() { return vs::parse_json(config_json()); }
 

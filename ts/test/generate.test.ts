@@ -331,6 +331,29 @@ function findFile(out: Record<string, string>, suffix: string): string | undefin
 }
 
 
+// A ts or js entity test's call to runLiveEntity, whose entity, flow and facts
+// are each a JSON string.
+const LIVE_STRING = '("(?:[^"\\\\]|\\\\.)*")'
+const LIVE_CALL = new RegExp('return runLiveEntity\\(setup, JSON\\.parse\\(' + LIVE_STRING +
+  '\\), JSON\\.parse\\(' + LIVE_STRING + '\\), \'\\w+\', JSON\\.parse\\(' + LIVE_STRING + '\\), ')
+
+function liveArgs(src: string): { entity: any, flow: any, facts: any } | undefined {
+  const m = LIVE_CALL.exec(src)
+  return null == m ? undefined : {
+    entity: JSON.parse(JSON.parse(m[1])),
+    flow: JSON.parse(JSON.parse(m[2])),
+    facts: JSON.parse(JSON.parse(m[3])),
+  }
+}
+
+// The test with each live argument written out as its JSON, for a pattern to read.
+function liveSource(src: string): string {
+  return src.replace(new RegExp(LIVE_CALL.source, 'g'), (call: string) =>
+    call.replace(new RegExp('JSON\\.parse\\(' + LIVE_STRING + '\\)', 'g'),
+      (_: string, text: string) => JSON.parse(text)))
+}
+
+
 // The lines of the layout tree a README draws under its `### ... structure`
 // heading, each with the path it names below the tree's root.
 function structureTree(readme: string): { line: string, path: string }[] {
@@ -2009,7 +2032,7 @@ main: kit: feature: station: {
     ['swift', /Config\.swift$/],
     ['perl', /config\.pm$/],
     // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
-    ['cpp', /core\/config\.hpp$/],
+    ['cpp', /core\/config\.cpp$/],
   ]
 
   test('every SDK target\'s config is checked for the feature transport role', () => {
@@ -2230,6 +2253,8 @@ main: kit: feature: station: {
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
+      // rust's crate root of the entity tests holds module lines alone.
+      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -2385,8 +2410,10 @@ main: kit: feature: station: {
 
     const gaps: string[] = []
     for (const target of targets) {
+      // cpp's config.hpp declares what its config.cpp defines.
       const configs = filesFor(out, target).filter(([path]) =>
-        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path))
+        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path) &&
+        !/\.hpp$/.test(path))
       if (1 !== configs.length) {
         gaps.push(target + ': expected one config file, found ' +
           JSON.stringify(configs.map(([path]) => path)))
@@ -3172,6 +3199,81 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(null != current, 'cpp: no ambient entity test generated')
     ok(!current!.includes('entity_stream'),
       'cpp: ambient has no list op but a stream test was emitted')
+  })
+
+
+  // Every program that includes the SDK compiles config.hpp, so the config's
+  // JSON lives in a source of the library instead, compiled once.
+  test('cpp: the config JSON is defined in core/config.cpp, not in config.hpp', async () => {
+    const out = await generate(['cpp'])
+
+    const header = findFile(out, 'cpp/core/config.hpp')
+    const source = findFile(out, 'cpp/core/config.cpp')
+    ok(null != header, 'cpp: no core/config.hpp generated')
+    ok(null != source, 'cpp: no core/config.cpp generated')
+
+    ok(/^const char\* config_json\(\);$/m.test(header!),
+      'cpp: config.hpp does not declare config_json():\n' + header)
+    ok(!header!.includes('\\"'),
+      'cpp: config.hpp still holds a JSON literal:\n' + header)
+
+    const body = /const char\* config_json\(\) \{\n {2}return\n([\s\S]*?);\n\}/.exec(source!)
+    ok(null != body, 'cpp: config.cpp does not define config_json():\n' + source)
+    const json = body![1].split('\n')
+      .map((line: string) => line.trim().slice(1, -1))
+      .join('')
+      .replace(/\\(["\\])/g, '$1')
+    ok(null != JSON.parse(json).entity?.planet,
+      'cpp: the JSON in config.cpp is not the config: ' + json.slice(0, 200))
+
+    ok(/^LIB_SRCS := \$\(sort \$\(wildcard core\/\*\.cpp /m.test(findFile(out, 'cpp/Makefile')!),
+      'cpp: the Makefile does not compile core/*.cpp into libsdk.a')
+  })
+
+
+  // Every test program compiles the SDK's headers, each entity's among them,
+  // so the entity and direct tests build in groups, not one program each.
+  test('cpp: the test programs do not grow with the entity count', async () => {
+    const MORE = ['thing', 'box', 'item', 'widget', 'carton', 'parcel', 'tray', 'shelf', 'rack',
+      'pallet', 'bundle', 'crate']
+
+    const programs = (out: Record<string, string>) => {
+      const mk = findFile(out, 'cpp/test/entities.mk') || ''
+      const grouped: string[] = (mk.split('GROUPED_TEST_SRCS :=')[1] || '').match(/test\/\S+\.cpp/g) || []
+      const sources = Object.keys(out)
+        .filter((p: string) => /^cpp\/test\/[^/]+\.cpp$/.test(p))
+        .map((p: string) => p.slice('cpp/'.length))
+      for (const test of grouped) {
+        ok(sources.includes(test), 'cpp: entities.mk names a test that was not generated: ' + test)
+      }
+      const groups = sources.filter((p: string) => /^test\/entities_\d+_test\.cpp$/.test(p)).sort()
+      const members = groups.map((p: string) =>
+        [...out['cpp/' + p].matchAll(/^#include "([^"]+)"$/gm)].map((m) => 'test/' + m[1]))
+      deepStrictEqual(members.flat().sort(), [...grouped].sort(),
+        'cpp: the groups do not include exactly the tests entities.mk names')
+      for (const [i, group] of groups.entries()) {
+        const runs = out['cpp/' + group].match(/sdktest::grouped\(\w+::suite\)/g) || []
+        strictEqual(runs.length, members[i].length, 'cpp: ' + group + ' does not run each test it includes')
+      }
+      return {
+        programs: sources.filter((p: string) => !grouped.includes(p)),
+        sizes: members.map((m: string[]) => m.length),
+      }
+    }
+
+    const fixture = programs(await generate(['cpp']))
+    ok(0 < fixture.sizes.length, 'cpp: the fixture\'s entity tests are not grouped')
+
+    const sixteen = programs(await generate(['cpp'], undefined,
+      MORE.slice(0, 9).map(namedEntity).join('')))
+    deepStrictEqual(sixteen.programs, fixture.programs,
+      'cpp: nine more entities changed the programs make test compiles')
+    deepStrictEqual(sixteen.sizes, [32])
+
+    const nineteen = programs(await generate(['cpp'], undefined, MORE.map(namedEntity).join('')))
+    strictEqual(nineteen.programs.length, fixture.programs.length + 1,
+      'cpp: nineteen entities should take two group programs')
+    deepStrictEqual(nineteen.sizes, [18, 20])
   })
 
 
@@ -4582,6 +4684,30 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  // tsc types an object literal key by key, and only a live run reads these.
+  test('ts and js entity tests pass runLiveEntity its model as JSON strings', async () => {
+    const out = await generate(['ts', 'js'], undefined, getOnlyFlows(), undefined, undefined,
+      getOnlyBuildctx())
+    const passed: Record<string, Record<string, any>> = { ts: {}, js: {} }
+    const gaps: string[] = []
+    for (const target of ['ts', 'js']) {
+      for (const [name, src] of testFiles(out, target)) {
+        if (!String(src).includes('return runLiveEntity(setup, ')) continue
+        const args = liveArgs(String(src))
+        if (null == args) gaps.push(`${target}:${name} passes runLiveEntity an object literal`)
+        else passed[target][args.entity.name] = args
+      }
+    }
+    deepStrictEqual(gaps, [])
+    ok(Object.values(passed.ts).some((args: any) => 0 < Object.keys(args.facts).length),
+      'no entity test carries definition facts, so the fixture tests nothing of them')
+    // The ts flow steps also carry the model's index$, which no live run reads.
+    const data = (value: any) => JSON.parse(JSON.stringify(value,
+      (key: string, v: any) => key.endsWith('$') ? undefined : v))
+    deepStrictEqual(data(passed.js), data(passed.ts), 'ts and js pass runLiveEntity different values')
+  })
+
+
   test('every live target loads the record a create-less flow lists', async () => {
     const out = await generate(LIVE_SUITE_TARGETS, undefined, CREATELESS_ENTITY)
     const gaps: string[] = []
@@ -4817,7 +4943,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
           gaps.push(`${target}:${file[0]} does not read ${field} from the listed record`)
         }
         if (['ts', 'js'].includes(target) &&
-          !text.includes(`"route":${JSON.stringify(route)},"record":{"${field}":"${field}"}`)) {
+          !liveSource(text).includes(`"route":${JSON.stringify(route)},"record":{"${field}":"${field}"}`)) {
           gaps.push(`${target}:${file[0]} does not name ${route} to the live harness`)
         }
       }
@@ -4858,7 +4984,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         if (null != offline[target] && !text.includes(offline[target])) {
           gaps.push(`${target}:${file[0]} reads the fixture record in a live run`)
         }
-        if (['ts', 'js'].includes(target) && (/LOAD: skipped/.test(text) || /"route":"GET \/(colleges|rates)/.test(text))) {
+        if (['ts', 'js'].includes(target) && (/LOAD: skipped/.test(text) || null == liveArgs(text) ||
+          /"route":"GET \/(colleges|rates)/.test(liveSource(text)))) {
           gaps.push(`${target}:${file[0]} skips the load, or names an offline route to the live harness`)
         }
       }
@@ -5078,7 +5205,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       for (const kind of ['direct', 'entity'] as const) {
         const found = files.find(([n]) => new RegExp('quote_?' + kind, 'i').test(n))
         if (null == found) gaps.push(`${target}: no quote ${kind} test`)
-        else if (!/["']?asset["']?\W[^\n]*["']BTC["']/.test(found[1])) {
+        else if (!/["']?asset["']?\W[^\n]*["']BTC["']/.test(liveSource(found[1]))) {
           gaps.push(`${target}:${found[0]} does not send asset BTC`)
         }
         // The ts and js harness also carries the definition, enum and all.
@@ -6628,7 +6755,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     // Makefile of its own, and findFile matches on a path SUFFIX.
     const make = findFile(out, 'scala/Makefile')
     ok(null != make, 'scala: no Makefile generated')
-    ok(/--main-class SecretsTestMain/.test(make!),
+    ok(/^\t\$\(main\) SecretsTestMain$/m.test(make!),
       'scala: the secrets suite is not run by `make test`')
     ok(null != findFile(out, 'sdktest/feature/secrets/SecretsTestMain.scala'),
       'scala: the secrets suite is named by the Makefile but was not generated')
@@ -7343,6 +7470,56 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         'rust: feature/mod.rs declares ' + unselected + ', which the model ' +
         'never selected — the crate will not compile without its source')
     }
+  })
+
+
+  // The files cargo builds as test crates, each its own binary: every file
+  // directly under tests/, every tests/<dir>/main.rs, and every [[test]] path.
+  function rustTestCrates(out: Record<string, string>): string[] {
+    const files = filesFor(out, 'rust').map(([p]) => p.slice('rust/'.length))
+    const declared = [...(out['rust/Cargo.toml'] ?? '').matchAll(/^path = "(tests\/[^"]+)"$/gm)]
+      .map((m) => m[1])
+    return [...new Set([
+      ...files.filter((p) => /^tests\/[^/]+\.rs$/.test(p) || /^tests\/[^/]+\/main\.rs$/.test(p)),
+      ...declared,
+    ])].sort()
+  }
+
+  test('rust: the entity and direct tests build as one crate, whatever the entity count', async () => {
+    const added = ['widget', 'gadget', 'gizmo', 'thing']
+    const few = await generate(['rust'])
+    const more = await generate(['rust'], undefined, added.map(namedEntity).join(''))
+    deepStrictEqual(rustTestCrates(more), rustTestCrates(few),
+      'rust: four more entities added test crates')
+
+    const root = more['rust/tests/entity/main.rs']
+    ok(null != root, 'rust: no crate root for the entity and direct tests')
+    ok(/^#\[path = "\.\.\/common\/mod\.rs"\]\nmod common;$/m.test(root),
+      'rust: the entity crate does not take the shared helpers:\n' + root)
+
+    const modules = filesFor(more, 'rust')
+      .filter(([p]) => /^rust\/tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+    const written = modules.map(([p]) => Path.basename(p, '.rs')).sort()
+    for (const name of added) {
+      ok(written.includes(name + '_entity_test') && written.includes(name + '_direct_test'),
+        'rust: ' + name + ' has no entity or direct test under tests/entity/: ' + written)
+    }
+    const declared = [...root.matchAll(/^mod (\w+);$/gm)].map((m) => m[1])
+      .filter((m) => 'common' !== m).sort()
+    deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
+    for (const [path, src] of modules) {
+      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+        'rust: ' + path + ' does not reach the shared helpers through the crate root')
+    }
+  })
+
+
+  test('rust: the manifest builds the SDK\'s own tests with line tables alone', async () => {
+    const cargo = findFile(await generate(['rust']), 'rust/Cargo.toml') ?? ''
+    ok(/^\[profile\.dev\]\ndebug = "line-tables-only"$/m.test(cargo),
+      'rust: Cargo.toml sets no reduced debug information:\n' + cargo)
+    ok(!/^\[profile\.(release|bench)\]/m.test(cargo),
+      'rust: Cargo.toml changes what a release build holds:\n' + cargo)
   })
 
 

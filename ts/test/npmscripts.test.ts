@@ -82,6 +82,41 @@ function posixOnly(script: string): string[] {
 }
 
 
+// The commands `make <goal>` runs: its prerequisites' first, then its recipe,
+// each npm script followed through its pre and post scripts.
+function makeCommands(makefile: string, scripts: Record<string, string>, goal: string): string[] {
+  const rules: Record<string, { deps: string[], recipe: string[] }> = {}
+  let rule: { deps: string[], recipe: string[] } | undefined
+  for (const line of makefile.split(/\r?\n/)) {
+    const head = /^([A-Za-z][\w.-]*):(?!=)([^=]*)$/.exec(line)
+    if (null != head) {
+      rule = rules[head[1]] = { deps: head[2].trim().split(/\s+/).filter(Boolean), recipe: [] }
+    }
+    else if (line.startsWith('\t') && null != rule) rule.recipe.push(line.trim().replace(/^@/, ''))
+    else if ('' !== line.trim() && !line.startsWith('#')) rule = undefined
+  }
+  const out: string[] = []
+  const make = (name: string) => {
+    for (const dep of rules[name]?.deps ?? []) make(dep)
+    for (const line of rules[name]?.recipe ?? []) out.push(...npmCommands(scripts, line))
+  }
+  make(goal)
+  return out
+}
+
+function npmCommands(scripts: Record<string, string>, command: string): string[] {
+  const run = /^npm (?:run (\S+)|(test))$/.exec(command.trim())
+  if (null == run) return [command.trim()]
+  const name = run[1] ?? run[2]
+  return ['pre' + name, name, 'post' + name]
+    .filter((script) => null != scripts[script])
+    .flatMap((script) => scripts[script].split('&&').flatMap((part) => npmCommands(scripts, part)))
+}
+
+const COMPILE = /^tsc\b(?!.*\s-w\b)/
+const CLEARS_DIST_TEST = /rmSync[^]*\bdist-test\b/
+
+
 const PROBE: Record<string, Record<string, string>> = {
   ts: {
     'test/nested/probe.test.ts':
@@ -148,7 +183,36 @@ describe('npm scripts', () => {
   })
 
 
+  // A compiled test whose source is gone must not run, so the one compile
+  // follows a clean of dist-test.
+  test('ts: make test, coverage and publish compile once, after clearing dist-test', async () => {
+    const root = Path.join(tmp, 'ts-make')
+    const pkg = await generateTo('ts', root)
+    const makefile = Fs.readFileSync(Path.join(root, 'Makefile'), 'utf8')
+    for (const goal of ['test', 'coverage', 'publish']) {
+      const commands = makeCommands(makefile, pkg.scripts, goal)
+      const compiles = commands.flatMap((command, i) => COMPILE.test(command) ? [i] : [])
+      strictEqual(compiles.length, 1,
+        'make ' + goal + ' compiles ' + compiles.length + ' times:\n' + commands.join('\n'))
+      const clear = commands.findIndex((command) => CLEARS_DIST_TEST.test(command))
+      ok(-1 < clear && clear < compiles[0],
+        'make ' + goal + ' compiles without clearing dist-test first:\n' + commands.join('\n'))
+    }
+  })
+
+
   for (const target of TARGETS) {
+    test(target + ': a script that runs a glob of test files runs one file at a time', async () => {
+      const pkg = await generateTo(target, Path.join(tmp, target + '-concurrency'))
+      const loose = Object.entries(pkg.scripts as Record<string, string>)
+        .filter(([, script]) => /\s--test\s[^&]*\*/.test(script) &&
+          !script.includes('--test-concurrency=1') &&
+          !script.includes('--experimental-test-isolation=none'))
+        .map(([name]) => name)
+      deepStrictEqual(loose, [])
+    })
+
+
     test(target + ': no script uses syntax cmd.exe cannot run', async () => {
       const pkg = await generateTo(target, Path.join(tmp, target + '-scan'))
       ok(null != pkg.scripts['test:live'], 'the fixture produced no test:live script')
@@ -187,15 +251,33 @@ describe('npm scripts', () => {
           Fs.readFileSync(ran, 'utf8').trim().split(/\r?\n/).sort() : []
       }
 
+      const stale = () => Fs.writeFileSync(Path.join(root, 'dist-test', 'stale.test.js'),
+        "require('fs').appendFileSync('ran.txt', 'stale\\n')\n")
+
       if ('ts' === target) {
         Fs.mkdirSync(Path.join(root, 'dist-test'), { recursive: true })
-        Fs.writeFileSync(Path.join(root, 'dist-test', 'stale.test.js'),
-          "require('fs').appendFileSync('ran.txt', 'stale\\n')\n")
+        stale()
         npm(['build'])
         ok(!Fs.existsSync(Path.join(root, 'dist-test', 'stale.test.js')),
           'build left a stale test in dist-test/')
         ok(Fs.existsSync(Path.join(root, 'dist-test', 'nested', 'probe.test.js')),
           'build compiled no tests')
+        stale()
+
+        const make = toolchain('make')
+        if (null != make && 'win32' !== process.platform) {
+          Fs.rmSync(ran, { force: true })
+          const res = spawnSync(make, ['test'], {
+            cwd: root, encoding: 'utf8', env: { ...env, npm_config_loglevel: 'notice' },
+            maxBuffer: 64 * 1024 * 1024,
+          })
+          strictEqual(res.status, 0, 'make test failed:\n' + res.stdout + res.stderr)
+          strictEqual((res.stdout.match(/^> .*\btsc --build src test\s*$/gm) || []).length, 1,
+            'make test did not build once:\n' + res.stdout)
+          deepStrictEqual(Fs.readFileSync(ran, 'utf8').trim().split(/\r?\n/).sort(),
+            ['alpha', 'beta', 'live:undefined', 'utility'])
+          stale()
+        }
       }
 
       deepStrictEqual(npm(['test']), ['alpha', 'beta', 'live:undefined', 'utility'])
