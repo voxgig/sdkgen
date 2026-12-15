@@ -6706,7 +6706,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     // Makefile of its own, and findFile matches on a path SUFFIX.
     const make = findFile(out, 'scala/Makefile')
     ok(null != make, 'scala: no Makefile generated')
-    ok(/--main-class SecretsTestMain/.test(make!),
+    ok(/^\t\$\(main\) SecretsTestMain$/m.test(make!),
       'scala: the secrets suite is not run by `make test`')
     ok(null != findFile(out, 'sdktest/feature/secrets/SecretsTestMain.scala'),
       'scala: the secrets suite is named by the Makefile but was not generated')
