@@ -7465,6 +7465,14 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  test('rust: the manifest builds the SDK\'s own tests with line tables alone', async () => {
+    const cargo = findFile(await generate(['rust']), 'rust/Cargo.toml') ?? ''
+    ok(/^\[profile\.dev\]\ndebug = "line-tables-only"$/m.test(cargo),
+      'rust: Cargo.toml sets no reduced debug information:\n' + cargo)
+    ok(!/^\[profile\.(release|bench)\]/m.test(cargo),
+      'rust: Cargo.toml changes what a release build holds:\n' + cargo)
+  })
+
 
   // A skill per SDK follows agentskills.io: name and description frontmatter.
   test('every target: a SKILL.md beside it and one at the root, naming each operation', async () => {
