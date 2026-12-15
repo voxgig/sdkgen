@@ -14,12 +14,14 @@ const PACKAGES = ['libcurl4-openssl-dev', 'libssl-dev']
 
 // apt as the runner has it: an update reads the Ubuntu source when it holds
 // one, and only then has a candidate, unless the archive itself lacks one.
+// FAKE_REFUSED is a source that refuses: the update reads the others, then fails.
 const FAKES: Record<string, string> = {
   sudo: '#!/bin/bash\nexec "$@"\n',
   'apt-get': `#!/bin/bash
 echo "apt-get $*" >> "$FAKE/calls"
 if [ "$1" = update ]; then
   if [ -s "$UBUNTU_SOURCE" ] && [ -z "$FAKE_NO_ARCHIVE" ]; then touch "$FAKE/lists"; else rm -f "$FAKE/lists"; fi
+  if [ -n "$FAKE_REFUSED" ]; then echo "E: Failed to fetch https://packages.example.com/InRelease  403  Forbidden" >&2; exit 100; fi
 fi
 `,
   'apt-cache': `#!/bin/bash
@@ -110,6 +112,31 @@ describe('the toolchains action\'s Ubuntu package source', { skip: 'win32' === p
     deepStrictEqual(ran.calls, ['apt-get update', 'apt-get update'])
     ok(ran.out.includes('::error::the runner (image ubuntu26 version 20261207.23.1) has no Ubuntu ' +
       'package source: apt has no candidate for libcurl4-openssl-dev libssl-dev'), ran.out)
+  })
+
+  test('an update another source refuses goes on when apt has the packages', () => {
+    const ran = runner(HEALTHY, 'http://azure.archive.ubuntu.com/ubuntu/\n', { FAKE_REFUSED: '1' })
+    strictEqual(ran.status, 0, ran.out)
+    deepStrictEqual(ran.calls, ['apt-get update'])
+    strictEqual(ran.source, HEALTHY)
+    ok(ran.out.includes('::warning::apt-get update failed with status 100: going on if apt has a ' +
+      'candidate for libcurl4-openssl-dev libssl-dev'), ran.out)
+  })
+
+  test('a refused update that leaves a package without a candidate still fails', () => {
+    const ran = runner(HEALTHY, null, { FAKE_REFUSED: '1', FAKE_NO_ARCHIVE: '1' })
+    strictEqual(ran.status, 1, ran.out)
+    deepStrictEqual(ran.calls, ['apt-get update'])
+    strictEqual(ran.source, HEALTHY)
+    ok(ran.out.includes('::warning::apt-get update failed with status 100'), ran.out)
+    ok(ran.out.includes('version 20261207.23.1) has no Ubuntu package source'), ran.out)
+  })
+
+  test('a refused update of a repaired source goes on when apt has the packages', () => {
+    const ran = runner('', null, { FAKE_REFUSED: '1' })
+    strictEqual(ran.status, 0, ran.out)
+    deepStrictEqual(ran.calls, ['apt-get update', 'apt-get update'])
+    strictEqual(ran.source, repaired('http://archive.ubuntu.com/ubuntu/'))
   })
 
   test('a source that holds something is never rewritten', () => {
