@@ -21,12 +21,13 @@ entries, and each runs its parts through `ts/build/nightly-parts.js`:
 | `windows (cpp)` | `cpp` |
 | `windows (c-ocaml-swift jvm-dotnet-beam go-rust-zig-scripting rest)` | every other part |
 
-Between them they run what `npm test` ran: the parts are the ones the
-ubuntu and macOS jobs run, and `ts/test/nightlyparts.test.ts` checks that
-the Windows matrix names each part once.
+Between them they run what `npm run test-whole` ran in the one job: the
+parts are the ones the ubuntu and macOS jobs run, and
+`ts/test/nightlyparts.test.ts` checks that the Windows matrix names each
+part once.
 
-The same commit corrects the sentence in `AGENTS.md` that says what the
-Windows job runs.
+The same commit corrects the two sentences in `AGENTS.md` that say what
+the Windows job runs.
 
 As one job, the Windows suite took between 3 h 35 min and 4 h 41 min on
 10, 12 and 14 December, and was cancelled at the six-hour job limit on 11
