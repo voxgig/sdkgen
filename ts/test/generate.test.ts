@@ -607,9 +607,13 @@ describe('generate', () => {
   })
 
 
+  // Each generation is kept for the target's own tree alone.
   const foldOut = new Map<string, Promise<Record<string, string>>>()
   const generateFold = (target: string) => {
-    if (!foldOut.has(target)) foldOut.set(target, generate([target], undefined, FOLD_ENTITY))
+    if (!foldOut.has(target)) {
+      foldOut.set(target, generate([target], undefined, FOLD_ENTITY)
+        .then((out) => Object.fromEntries(filesFor(out, target))))
+    }
     return foldOut.get(target)!
   }
 
@@ -4153,10 +4157,14 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 
 
   // A quick start leads with the first active entity, so each model shows a
-  // different operation.
+  // different operation. Each generation is kept for its documents alone.
+  const DOC_PAGE = /^(?:README\.md|[^/]+\/(?:README|REFERENCE)\.md)$/
   const modelOut = new Map<string, Promise<Record<string, string>>>()
   const generateModel = (shape: string, extra: string | undefined) => {
-    if (!modelOut.has(shape)) modelOut.set(shape, generate(sdkTargets(), undefined, extra))
+    if (!modelOut.has(shape)) {
+      modelOut.set(shape, generate(sdkTargets(), undefined, extra).then((out) =>
+        Object.fromEntries(Object.entries(out).filter(([path]) => DOC_PAGE.test(path)))))
+    }
     return modelOut.get(shape)!
   }
 
@@ -4397,7 +4405,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     for (const [shape, extra] of DOC_MODELS) {
       const out = await generateModel(shape, extra)
       for (const [path, text] of Object.entries(out)) {
-        if (!/^(?:README\.md|[^/]+\/(?:README|REFERENCE)\.md)$/.test(path)) continue
+        if (!DOC_PAGE.test(path)) continue
         const flat = text.replace(/`/g, '').replace(/\s+/g, ' ')
         for (const re of RECORD_RESULT) {
           const m = re.exec(flat)
