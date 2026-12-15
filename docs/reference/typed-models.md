@@ -46,20 +46,19 @@ the result.
      routes take a string. A name another generated type or class already
      holds takes the lowest free number from 2 (`tsMatchTypeName`).
    - **Partiality** — `opRequestShape(ent, op)` decides an op's request
-     members and their optionality: op-declared params win, taken from
-     every alternative route, each required only where every route requires
-     it and otherwise optional with `requiredBy` naming the routes that
-     require it, which the `c`, `cpp` and `elixir` type comments name, and
-     of either type where routes type it differently (`$action` routes
-     count only where every route is one);
+     members and their optionality: op-declared params win (required =
+     intersection across alternative points; `$action` points excluded);
      otherwise entity fields with per-op policy (create respects `req`,
      update/patch/list all-optional, load/remove require the `id` field
      where a route of the op takes an `id` parameter, and leave it optional
      like the other record fields where none does, as for `GET /workspace`).
-     A generated example still passes one route's parameters
-     (`exampleRequestShape`): where no parameter is required on every route
-     and the paths differ, those the entity's own route requires. The own
-     route ends in a parameter, else has the fewest segments.
+     That is the shape a generated example passes. The type takes
+     `opTypeShape(ent, op)` instead: every alternative route's parameters,
+     each required only where every route requires it and otherwise
+     optional with `requiredBy` naming the routes that require it, which
+     the `c`, `cpp` and `elixir` type comments name, and of either type
+     where routes type it differently. Where the example passes the
+     entity's fields, the type keeps them beside those parameters.
    - **A body op takes its request, not the record** — create, update and
      patch take their route and query params plus the entity fields the
      point's JSON request body declares (`bf`), every active field where

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, packageName, opRequestShape, exampleRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, requiredItems, jsProp, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, each, Content, packageName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, requiredItems, jsProp, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -24,7 +24,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
     e.active !== false &&
     hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
-    exampleRequestShape(e, 'load').items.some((it: any) =>
+    opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
   ) as any
 

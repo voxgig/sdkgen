@@ -11,7 +11,7 @@ import {
   opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
-  exampleRequestShape, exampleParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
+  opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -258,24 +258,22 @@ describe('opRequestShape — multi-point param merging', () => {
     }, 'shared parent id required; per-route siblings optional')
   })
 
-  // Trello's board load: /boards/{id} beside /notifications/{id}/board,
-  // which share no parameter. The type takes both routes' parameters, each
-  // optional; the example still passes the entity's own route's.
-  test('unrelated routes each give the type their parameters, optional', () => {
+  // Genuinely unrelated cross-references (Trello's board load via
+  // /boards/{id} vs /notifications/{id}/board) share no param at all —
+  // fall back to the shortest, canonical path rather than nothing required.
+  test('an empty intersection falls back to the shortest path', () => {
     const entity = {
       Name: 'Board', name: 'board',
       fields: {},
       op: {
         load: { points: [
           {
-            m: 'GET', o: '/notifications/{notification_id}/board',
-            s: [{ lit: 'notifications' }, { var: 'notification_id' }, { lit: 'board' }],
+            s: [{ lit: 'notifications' }, { var: 'id' }, { lit: 'board' }],
             g: { params: {
               notification_id: { n: 'notification_id', t: '`$STRING`', r: true },
             } },
           },
           {
-            m: 'GET', o: '/boards/{id}',
             s: [{ lit: 'boards' }, { var: 'id' }],
             g: { params: { id: { n: 'id', t: '`$STRING`', r: true } } },
           },
@@ -284,14 +282,9 @@ describe('opRequestShape — multi-point param merging', () => {
     }
 
     const { items } = opRequestShape(entity, 'load')
-    deepStrictEqual(optionalByName(items), { notification_id: true, id: true },
-      'the type left out a route\'s parameter or required one')
-    deepStrictEqual(requiredByName(items), {
-      notification_id: ['GET /notifications/{notification_id}/board'],
-      id: ['GET /boards/{id}'],
-    })
-    deepStrictEqual(requiredItems(entity, 'load').map((it: any) => it.name), ['id'],
-      'the example did not keep to the own route')
+    const opt = optionalByName(items)
+    deepStrictEqual(opt, { id: false },
+      'did not fall back to the shortest, canonical path')
   })
 
 
@@ -328,24 +321,22 @@ describe('opRequestShape — multi-point param merging', () => {
   })
 
 
-  // The example picks the entity's OWN route even when that route is nested
-  // more deeply than the one pointing at it: depth alone took this op's
-  // required params from /posts/{id}/author.
-  test('a deeply nested own route wins the example over a shallower cross-reference', () => {
+  // The cross-reference fallback picks the entity's OWN route even when that
+  // route is nested more deeply than the one pointing at it — depth alone
+  // generated this op's required params from /posts/{id}/author.
+  test('a deeply nested own route wins over a shallower cross-reference', () => {
     const entity = {
       Name: 'User', name: 'user',
       fields: {},
       op: {
         load: { points: [
           {
-            m: 'GET', o: '/posts/{id}/author',
             s: [{ lit: 'posts' }, { var: 'id' }, { lit: 'author' }],
             g: { params: {
               post_id: { n: 'post_id', t: '`$STRING`', r: false },
             } },
           },
           {
-            m: 'GET', o: '/accounts/{account_id}/users/{id}',
             s: [{ lit: 'accounts' }, { var: 'account_id' }, { lit: 'users' }, { var: 'id' }],
             g: { params: {
               account_id: { n: 'account_id', t: '`$STRING`', r: true },
@@ -357,15 +348,9 @@ describe('opRequestShape — multi-point param merging', () => {
     }
 
     const { items } = opRequestShape(entity, 'load')
-    deepStrictEqual(optionalByName(items), { post_id: true, account_id: true, id: true })
-    deepStrictEqual(requiredByName(items), {
-      account_id: ['GET /accounts/{account_id}/users/{id}'],
-      id: ['GET /accounts/{account_id}/users/{id}'],
-    })
-    deepStrictEqual(optionalByName(exampleRequestShape(entity, 'load').items),
-      { account_id: false, id: false },
-      'took the example\'s params from the cross-reference, not the own route')
-    deepStrictEqual(requiredItems(entity, 'load').map((it: any) => it.name), ['account_id', 'id'])
+    const opt = optionalByName(items)
+    deepStrictEqual(opt, { account_id: false, id: false },
+      'took the required params from the cross-reference, not the own route')
   })
 
 
@@ -489,8 +474,6 @@ describe('opRequestShape — multi-point param merging', () => {
     const by = Object.fromEntries(items.filter((it: any) => it.requiredBy)
       .map((it: any) => [it.name, it.requiredBy]))
     deepStrictEqual(by, {
-      deployment_id: ['POST /projects/{project_id}/deployment/{deployment_id}/approval'],
-      merge_request_id: ['POST /projects/{project_id}/merge_request/{merge_request_id}/approval'],
       approvals_required: ['POST /projects/{project_id}/merge_request/{merge_request_id}/approval'],
       status: ['POST /projects/{project_id}/deployment/{deployment_id}/approval'],
     })
@@ -531,7 +514,7 @@ describe('opRequestShape — multi-point param merging', () => {
 })
 
 
-describe('opRequestShape — every route\'s parameters', () => {
+describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', () => {
 
   // A point on `path`, its placeholders required path parameters and each of
   // `query` a required query parameter.
@@ -557,6 +540,10 @@ describe('opRequestShape — every route\'s parameters', () => {
     }
   }
 
+  const items = (shape: { items: any[] }) =>
+    shape.items.map((it: any) => [it.name, it.optional, it.requiredBy ?? null])
+  const params = (ps: any[]) => ps.map((p: any) => [p.n, p.r, p.requiredBy ?? null])
+
   // Petstore's pet list.
   const shapeA = () => entity({ list: [
     route('GET', '/pet/findByStatus', ['status']), route('GET', '/pet/findByTags', ['tags'])] })
@@ -573,87 +560,100 @@ describe('opRequestShape — every route\'s parameters', () => {
   const shapeC = () => entity({ list: [route('GET', '/issues'), route('GET', '/orgs/{org}/issues'),
     route('GET', '/repos/{owner}/{repo}/issues')] })
 
+  const shapeE = () => entity({ list: [route('GET', '/pet/findByStatus', ['status'], 'bystatus'),
+    route('GET', '/pet/findByTags', ['tags'], 'bytags')] })
+
+  const shapeF1 = () => entity({ list: [route('GET', '/cards', ['colour']), route('GET', '/cards', ['size'])] })
+  const shapeF2 = () => entity({ load: [route('GET', '/cards/{id}'), route('GET', '/decks/{deck_id}/cards/{id}')] })
+
+  test('opRequestShape and opParams keep their meaning for every shape', () => {
+    deepStrictEqual(items(opRequestShape(shapeA(), 'list')), [['status', false, null]])
+    deepStrictEqual(params(opParams(shapeA().op.list)), [['status', true, null]])
+    deepStrictEqual(items(opRequestShape(shapeB(), 'load')), [['id', false, null]])
+    deepStrictEqual(params(opParams(shapeB().op.load)), [['id', true, null]])
+    deepStrictEqual(items(opRequestShape(shapeB(), 'create')), [['id', false, null], ['name', true, null]])
+    deepStrictEqual(params(opParams(shapeB().op.create)), [])
+    deepStrictEqual(items(opRequestShape(shapeB(), 'remove')), [['id', false, null]])
+    deepStrictEqual(items(opRequestShape(shapeC(), 'list')), [['id', true, null], ['name', true, null]])
+    deepStrictEqual(params(opParams(shapeC().op.list)), [])
+    deepStrictEqual(items(opRequestShape(shapeE(), 'list')), [['status', false, null]])
+    deepStrictEqual(items(opRequestShape(shapeF1(), 'list')), [['colour', true, null], ['size', true, null]])
+    deepStrictEqual(params(opParams(shapeF1().op.list)), [['colour', false, null], ['size', false, null]])
+    deepStrictEqual(items(opRequestShape(shapeF2(), 'load')), [['id', false, null], ['deck_id', true, null]])
+    deepStrictEqual(params(opParams(shapeF2().op.load)), [['id', true, null], ['deck_id', false, null]])
+  })
+
   test('(a) two routes that share no parameter: both parameters, optional', () => {
-    const items = opRequestShape(shapeA(), 'list').items
-    deepStrictEqual(optionalByName(items), { status: true, tags: true })
-    deepStrictEqual(requiredByName(items),
-      { status: ['GET /pet/findByStatus'], tags: ['GET /pet/findByTags'] })
-    deepStrictEqual(opParams(shapeA().op.list).map((p: any) => [p.n, p.r]),
-      [['status', false], ['tags', false]])
-    deepStrictEqual(exampleParams(shapeA().op.list).map((p: any) => [p.n, p.r]), [['status', true]])
+    deepStrictEqual(items(opTypeShape(shapeA(), 'list')),
+      [['status', true, ['GET /pet/findByStatus']], ['tags', true, ['GET /pet/findByTags']]])
+    deepStrictEqual(params(opTypeParams(shapeA().op.list)),
+      [['status', false, ['GET /pet/findByStatus']], ['tags', false, ['GET /pet/findByTags']]])
     strictEqual(listMatchArg('ts', shapeA()), '{ status: "example" }')
   })
 
   test('(b) an own route and two cross-references: every parameter, the example the own route\'s', () => {
     const ent = shapeB()
-    const items = opRequestShape(ent, 'load').items
-    deepStrictEqual(optionalByName(items), { id: true, card_id: true, notification_id: true })
-    deepStrictEqual(requiredByName(items), {
-      id: ['GET /boards/{id}'], card_id: ['GET /cards/{card_id}/board'],
-      notification_id: ['GET /notifications/{notification_id}/board'],
-    })
+    deepStrictEqual(items(opTypeShape(ent, 'load')), [
+      ['id', true, ['GET /boards/{id}']], ['card_id', true, ['GET /cards/{card_id}/board']],
+      ['notification_id', true, ['GET /notifications/{notification_id}/board']]])
     strictEqual(matchArg('ts', ent, 'load', 'id', '"b01"'), '{ id: "b01" }')
     deepStrictEqual(matchExampleItems(ent, 'load', 'id').map((it: any) => [it.name, it.optional]),
       [['id', false]])
     strictEqual(entityIdField(ent), 'id')
   })
 
-  test('(c) one route requires nothing: the parents are optional, the example passes none', () => {
-    const items = opRequestShape(shapeC(), 'list').items
-    deepStrictEqual(optionalByName(items), { org: true, owner: true, repo: true })
-    deepStrictEqual(requiredByName(items), {
-      org: ['GET /orgs/{org}/issues'],
-      owner: ['GET /repos/{owner}/{repo}/issues'], repo: ['GET /repos/{owner}/{repo}/issues'],
-    })
+  test('(c) one route requires nothing: the fields stay, the parents join them optional', () => {
+    deepStrictEqual(items(opTypeShape(shapeC(), 'list')), [
+      ['id', true, null], ['name', true, null],
+      ['org', true, ['GET /orgs/{org}/issues']],
+      ['owner', true, ['GET /repos/{owner}/{repo}/issues']],
+      ['repo', true, ['GET /repos/{owner}/{repo}/issues']]])
+    strictEqual(opTypeShape(shapeC(), 'list').fromParams, false)
     deepStrictEqual(requiredItems(shapeC(), 'list'), [])
+    const spec: any = entityOpSpec(shapeC(), 'list')
+    deepStrictEqual(['id', 'name', 'org', 'owner', 'repo'].map((k) => spec[k]),
+      Array(5).fill(canonToSpec('`$STRING`', true)))
   })
 
   test('(d) a create and a remove take every route\'s parameters, the example the own route\'s', () => {
     const ent = shapeB()
-    deepStrictEqual(optionalByName(opRequestShape(ent, 'create').items),
-      { card_id: true, id: false, name: true })
-    deepStrictEqual(requiredByName(opRequestShape(ent, 'create').items),
-      { card_id: ['POST /cards/{card_id}/board'] })
+    deepStrictEqual(items(opTypeShape(ent, 'create')),
+      [['card_id', true, ['POST /cards/{card_id}/board']], ['id', false, null], ['name', true, null]])
     strictEqual(dataArg('ts', ent, 'create', 'id'), '{ id: "example" }')
-    deepStrictEqual(optionalByName(opRequestShape(ent, 'remove').items), { id: true, card_id: true })
+    deepStrictEqual(items(opTypeShape(ent, 'remove')),
+      [['id', true, ['DELETE /boards/{id}']], ['card_id', true, ['DELETE /cards/{card_id}/board']]])
     deepStrictEqual(requiredItems(ent, 'remove').map((it: any) => it.name), ['id'])
   })
 
   test('(e) routes that are all actions: every action\'s parameters, optional', () => {
-    const ent = entity({ list: [route('GET', '/pet/findByStatus', ['status'], 'bystatus'),
-      route('GET', '/pet/findByTags', ['tags'], 'bytags')] })
-    deepStrictEqual(optionalByName(opRequestShape(ent, 'list').items), { status: true, tags: true })
-    deepStrictEqual(requiredItems(ent, 'list').map((it: any) => it.name), ['status'])
+    deepStrictEqual(items(opTypeShape(shapeE(), 'list')),
+      [['status', true, ['GET /pet/findByStatus']], ['tags', true, ['GET /pet/findByTags']]])
+    deepStrictEqual(requiredItems(shapeE(), 'list').map((it: any) => it.name), ['status'])
   })
 
-  test('(f) one path chosen by query, or a parameter every route requires: no change', () => {
-    const one = entity({ list: [route('GET', '/cards', ['colour']), route('GET', '/cards', ['size'])] })
-    deepStrictEqual(optionalByName(opRequestShape(one, 'list').items), { colour: true, size: true })
-    deepStrictEqual(optionalByName(exampleRequestShape(one, 'list').items), { colour: true, size: true })
-    const shared = entity({ load: [route('GET', '/cards/{id}'), route('GET', '/decks/{deck_id}/cards/{id}')] })
-    deepStrictEqual(optionalByName(opRequestShape(shared, 'load').items), { id: false, deck_id: true })
-    deepStrictEqual(requiredByName(opRequestShape(shared, 'load').items),
-      { deck_id: ['GET /decks/{deck_id}/cards/{id}'] })
-    deepStrictEqual(optionalByName(exampleRequestShape(shared, 'load').items), { id: false, deck_id: true })
+  test('(f) one path chosen by query, or a parameter every route requires: the same members', () => {
+    deepStrictEqual(items(opTypeShape(shapeF1(), 'list')),
+      [['colour', true, ['GET /cards']], ['size', true, ['GET /cards']]])
+    deepStrictEqual(items(opTypeShape(shapeF2(), 'load')),
+      [['id', false, null], ['deck_id', true, ['GET /decks/{deck_id}/cards/{id}']]])
   })
 
   test('a parameter declared optional on every route has no requiredBy', () => {
     const ent = entity({ list: [route('GET', '/a'), route('GET', '/b')] })
     ent.op.list.points[0].g.query = [{ k: 'query', n: 'q', t: '`$STRING`', r: false }]
-    deepStrictEqual(requiredByName(opRequestShape(ent, 'list').items), {})
+    deepStrictEqual(requiredByName(opTypeShape(ent, 'list').items), {})
   })
 
   test('the validate spec takes every route\'s parameters, each optional', () => {
     const spec: any = entityOpSpec(shapeA(), 'list')
     deepStrictEqual([spec.status, spec.tags], [canonToSpec('`$STRING`', true), canonToSpec('`$STRING`', true)],
       'the spec left out a route\'s parameter, or required one')
-    const invalid = invalidRequest(shapeA())
-    deepStrictEqual(invalid, { op: 'list', field: 'status', args: { status: 1 } })
+    deepStrictEqual(invalidRequest(shapeA()), { op: 'list', field: 'status', args: { status: 1 } })
   })
 
-  test('routes that type a parameter differently take either type, and the example its own route\'s', () => {
+  test('routes that type a parameter differently take either type in the type alone', () => {
     // GitHub's reactions: the org route types team_id a string, the team
-    // route (the own route) a number.
+    // route a number.
     const ent = entity({ list: [
       route('GET', '/orgs/{org}/teams/{team_id}/discussions/{discussion_number}/reactions'),
       route('GET', '/repos/{owner}/{repo}/issues/{issue_number}/reactions'),
@@ -662,13 +662,12 @@ describe('opRequestShape — every route\'s parameters', () => {
     number(ent.op.list.points[0], 'discussion_number')
     number(ent.op.list.points[2], 'discussion_number')
     number(ent.op.list.points[2], 'team_id')
-    const typeOf = (items: any[]) => Object.fromEntries(items.map((it: any) => [it.name, it.type]))
+    const typeOf = (its: any[]) => Object.fromEntries(its.map((it: any) => [it.name, it.type]))
     const either = ['`$ONE`', ['`$STRING`', '`$INTEGER`']]
-    strictEqual(JSON.stringify(typeOf(opRequestShape(ent, 'list').items).team_id), JSON.stringify(either))
-    deepStrictEqual(typeOf(exampleRequestShape(ent, 'list').items),
-      { team_id: '`$INTEGER`', discussion_number: '`$INTEGER`' })
-    strictEqual(listMatchArg('ts', ent), '{ team_id: 1, discussion_number: 1 }')
+    deepStrictEqual(typeOf(opTypeShape(ent, 'list').items).team_id, either)
+    strictEqual(typeOf(opRequestShape(ent, 'list').items).team_id, '`$INTEGER`')
     deepStrictEqual((entityOpSpec(ent, 'list') as any).team_id, canonToSpec(either, true))
+    strictEqual(listMatchArg('ts', ent), '{ team_id: 1, discussion_number: 1 }')
     // No value fails both of team_id's types, so the mistyped one is another.
     deepStrictEqual(invalidRequest(ent),
       { op: 'list', field: 'discussion_number', args: { team_id: 1, discussion_number: 'x' } })

@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -139,7 +139,7 @@ object ${model.const.Name}Types {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
+        const { items } = opTypeShape(ent, opname)
 
         emitCaseClass(typeName, items, log)
       })

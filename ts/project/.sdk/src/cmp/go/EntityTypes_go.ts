@@ -7,7 +7,7 @@ import {
 } from '@voxgig/sdkgen'
 
 import {
-  canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions, deriveEntityNames,
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
   entityClassName, entityCollection,
 } from '@voxgig/sdkgen'
 
@@ -173,7 +173,7 @@ type ${Name} struct {
           }
 
           const typeName = opTypeName(Name, opname)
-          const { items } = opRequestShape(ent, opname)
+          const { items } = opTypeShape(ent, opname)
           const payloadOf = null == owner ? 'the ' + opname + ' operation' : owner + '.' + cap(opname) + 'Typed'
 
           Content(`// ${typeName} is the typed request payload for ${payloadOf}.

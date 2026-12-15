@@ -442,9 +442,6 @@ function pointRequires(pt: any): string[] {
 }
 
 
-// Every point's parameters, each required only where every point requires
-// it; `requiredBy` names the points that require one the others do not.
-// Routes that type one parameter differently take either type.
 function unionType(have: any, type: any): any {
   if (null == type || null == have) {
     return null == have ? type : have
@@ -458,7 +455,9 @@ function unionType(have: any, type: any): any {
 }
 
 
-function mergeParams(points: any[]): any[] {
+// Each required only where every point requires it. Typed adds `requiredBy`
+// and a union of differing types.
+function mergeParams(points: any[], typed: boolean): any[] {
   // Keyed by parameter name, which may be `__proto__`.
   const seen: Record<string, any> = Object.create(null)
   const requiredOnAll: Record<string, boolean> = Object.create(null)
@@ -484,7 +483,7 @@ function mergeParams(points: any[]): any[] {
           requiredAt[p.n] = []
           out.push(seen[p.n])
         }
-        else {
+        else if (typed) {
           seen[p.n].t = unionType(seen[p.n].t, p.t)
         }
       }
@@ -501,26 +500,26 @@ function mergeParams(points: any[]): any[] {
 
   return out.map((p: any) => {
     const r = true === requiredOnAll[p.n]
-    const by = r ? [] : requiredAt[p.n]
+    const by = r || !typed ? [] : requiredAt[p.n]
     return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r }
   })
 }
 
 
+// Where no parameter is required on every point and the paths differ, the
+// entity's own route alone, so that an example reaches a route.
 function opParams(op: any): any[] {
-  return mergeParams(selectablePoints(op))
+  const points = selectablePoints(op)
+  const out = mergeParams(points, false)
+  if (1 < points.length && !out.some((p: any) => p.r) && !samePath(points)) {
+    return mergeParams([ownPoint(points)], false)
+  }
+  return out
 }
 
 
-// Where no parameter is required on every point and the paths differ, an
-// example passes the entity's own route alone, so that it reaches a route.
-function exampleParams(op: any): any[] {
-  const points = selectablePoints(op)
-  const out = mergeParams(points)
-  if (1 < points.length && !out.some((p: any) => p.r) && !samePath(points)) {
-    return mergeParams([ownPoint(points)])
-  }
-  return out
+function opTypeParams(op: any): any[] {
+  return mergeParams(selectablePoints(op), true)
 }
 
 
@@ -601,9 +600,20 @@ function opRequestShape(ent: any, opname: string):
 }
 
 
-function exampleRequestShape(ent: any, opname: string):
+// The type of an operation's request: every route's parameters, and where
+// opRequestShape gives the record's fields, those fields as well.
+function opTypeShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean } {
-  return requestShape(ent, opname, exampleParams)
+  const typed = requestShape(ent, opname, opTypeParams)
+  const shape = opRequestShape(ent, opname)
+  if (shape.fromParams || !typed.fromParams) {
+    return typed
+  }
+  const param: Record<string, OpShapeItem> = Object.create(null)
+  typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
+  const items = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
+  const have = new Set(items.map((it: OpShapeItem) => it.name))
+  return { items: items.concat(typed.items.filter((it: OpShapeItem) => !have.has(it.name))), fromParams: false }
 }
 
 
@@ -671,7 +681,7 @@ function pointRequestShape(ent: any, opname: string, pt: any):
 // What an example must send to the endpoint it reaches, picked as selectPoint
 // picks it; where none is reached, the endpoint that needs fewest.
 function exampleRequired(ent: any, opname: string): OpShapeItem[] {
-  const items = exampleRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
+  const items = opRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
   const points = selectablePoints(ent?.op?.[opname])
   if (points.length < 2) {
     return items
@@ -696,7 +706,7 @@ function entityIdField(ent: any): string | null {
     return null
   }
   const idName = (ent.id && ent.id.field) || 'id'
-  const loadItems = exampleRequestShape(ent, 'load').items
+  const loadItems = opRequestShape(ent, 'load').items
   if (loadItems.some((it: OpShapeItem) => it.name === idName)) {
     return idName
   }
@@ -706,7 +716,7 @@ function entityIdField(ent: any): string | null {
   // An entity with no load at all is still matched by its id where its
   // remove route names it, as Umbrella's permission is.
   if (null == (ent.op && ent.op.load) &&
-    exampleRequestShape(ent, 'remove').items.some((it: OpShapeItem) => it.name === idName)) {
+    opRequestShape(ent, 'remove').items.some((it: OpShapeItem) => it.name === idName)) {
     return idName
   }
   // NO fallback to entity.fields: this is the load-MATCH key. An entity whose
@@ -793,10 +803,10 @@ function invalidRequest(ent: any):
   { op: string, field: string, args: Record<string, any> } | null {
 
   for (const opname of entityOps(ent).filter((o) => CANON_OP_ORDER.includes(o))) {
-    const { items } = exampleRequestShape(ent, opname)
+    const { items } = opRequestShape(ent, opname)
     // Validate checks the operation's type, which may admit either of two.
     const checked: Record<string, any> = Object.create(null)
-    opRequestShape(ent, opname).items.forEach((it: OpShapeItem) => { checked[it.name] = it.type })
+    opTypeShape(ent, opname).items.forEach((it: OpShapeItem) => { checked[it.name] = it.type })
     const mistyped = (it: OpShapeItem) => mistypedValue(checked[it.name] ?? it.type)
     const bad = items.find((it: OpShapeItem) => null != mistyped(it))
     if (null == bad) {
@@ -1144,7 +1154,7 @@ function exampleReachable(ent: any): boolean {
     return false
   }
   const idF = entityIdField(ent)
-  const given = 'list' === opname ? [] : exampleRequestShape(ent, opname).items
+  const given = 'list' === opname ? [] : opRequestShape(ent, opname).items
     .filter((it: OpShapeItem) => !it.optional || it.name === idF)
     .map((it: OpShapeItem) => it.name)
   return opReachable(ent.op[opname], given)
@@ -1218,7 +1228,7 @@ export {
   entityCollection,
   opTypeName,
   opParams,
-  exampleParams,
+  opTypeParams,
   selectablePoints,
   pointRequires,
   activeArgs,
@@ -1239,7 +1249,7 @@ export {
   entityPath,
   directRoute,
   opRequestShape,
-  exampleRequestShape,
+  opTypeShape,
   pointRequestShape,
   exampleRequired,
   entityIdField,

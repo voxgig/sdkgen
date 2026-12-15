@@ -1,4 +1,4 @@
-import { stringLiteral, flowSteps, opReachable, exampleRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { stringLiteral, flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -1200,7 +1200,7 @@ function validateBareListTest(model: Model, entity: ModelEntity, accessor: strin
   if (null == list || false === list.active) {
     return ''
   }
-  const { items } = exampleRequestShape(entity, 'list')
+  const { items } = opRequestShape(entity, 'list')
   if (items.some((it: any) => !it.optional) || !opReachable(list, [])) {
     return ''
   }
