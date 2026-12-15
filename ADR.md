@@ -647,7 +647,7 @@ Three things followed from it:
 keyed by a target's name or a language's.** That covers `ts/src`, `ts/model`
 and `ts/bin`.
 
-What differs between languages reaches the generator in three ways, and each
+What differs between languages reaches the generator in four ways, and each
 belongs to the target:
 
 - **A component the target supplies**, where the target writes text of its
@@ -736,8 +736,10 @@ What does not exist yet, and is why this entry is Proposed:
   target should supply the word and noun of a surface the generator does
   not branch on. The entry becomes Accepted when the pins file holds no
   `pending` reason.
-- **The packs.** The language, infrastructure and validation packs supply
-  no language module yet, so their targets read `legacy` or the neutral
+- **The packs.** The language pack's targets supply their modules in the
+  change that raises its floor to this generator. The infrastructure
+  pack's targets pass the name of the language they wrap, and the
+  validation pack's supply no module, so they read `legacy` or the neutral
   form of each part. docgen keeps a table of example bindings by language,
   which is the same coupling in another repository.
 - **The release automation is npm's.** The publish workflow, the trust
