@@ -1189,5 +1189,6 @@ end
 
 
 export {
-  TestClean
+  TestClean,
+  pointParams,
 }

@@ -5497,6 +5497,59 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
 })
 
 
+
+// The struct heap has no collector, so every operation runs in a struct scope;
+// heap_test.exs measures the rows calls leave, against an unscoped control.
+const HEAP_FEATURES = ['test', 'log', 'cache', 'retry', 'timeout', 'audit', 'clienttrack',
+  'cost', 'debug', 'idempotency', 'metrics', 'ratelimit', 'telemetry']
+
+const HEAP_LINES = [
+  /^heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control: [1-9]\d* by nothing$/m,
+  /^heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
+  /^heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+$/m,
+  /^heap: a client returned from a scope: (\d+) of \1 operations$/m,
+  /^heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
+  /^heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
+]
+
+describe('the elixir struct heap stays bounded across calls', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-elixir-heap-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  test('elixir: operations leave only what their results and the client hold', async (t) => {
+    const sdkroot = Path.join(tmp, 'elixir-heap')
+    await generateTo('elixir', sdkroot,
+      HEAP_FEATURES.map((f) => 'main: kit: feature: ' + f + ': active: true').join('\n'),
+      HEAP_FEATURES)
+
+    const suite = Path.join('test', 'heap_test.exs')
+    ok(Fs.readFileSync(Path.join(sdkroot, suite), 'utf8').includes('defp ops do'),
+      'elixir: the heap test found no entity to drive')
+
+    const cmd = mixTest(['--trace', suite])
+    if (null == cmd) return t.skip('no usable elixir toolchain here (elixir + mix)')
+    const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    if (ran.unlaunchable) {
+      return t.skip('elixir: the toolchain could not be started here: ' + tail(ran.out, 3))
+    }
+    if (ran.timedOut) return t.skip('elixir: ' + ran.out)
+
+    const out = ran.out.split(/\r?\n/).join('\n')
+    ok(ran.ok, 'elixir: the heap test failed:\n' + tail(out))
+    for (const line of HEAP_LINES) {
+      ok(line.test(out), 'elixir: the heap test printed no line matching ' + line + ':\n' + tail(out))
+    }
+  })
+})
+
 // The secrets suites assert the credential an SDK places, so for an API that
 // declares no auth each skips those cases and says why, and asserts in their
 // place that the feature places nothing and buys nothing; exit zero alone
