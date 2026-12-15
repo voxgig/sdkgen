@@ -29,11 +29,11 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 
 
 import {
-  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
-  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
+  makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
+  searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -1396,6 +1396,8 @@ pub fn main() void {
       parentedCreate()],
     ['create examples whose routes each require a body field the other does not send',
       'ts-readme-split-create', splitCreate()],
+    ['list, load, create and remove examples whose routes each take a parameter of their own',
+      'ts-readme-route-shapes', routeShapes(['pet', 'board'])],
     ['an update example whose request carries no id', 'ts-readme-idless-update', idlessUpdate()],
     ['an update example keyed by a parent id whose route needs an id', 'ts-readme-parent-keyed-update',
       parentKeyedUpdate()],
@@ -2024,6 +2026,77 @@ func TestReqformProbe(t *testing.T) {
     const probe = run(go, ['test', './test/', '-run', 'TestReqformProbe', '-v'], sdkroot)
     ok(probe.ok,
       'a failed request transform did not abort the operation:\n' + tail(probe.out))
+  })
+
+
+  // A typed match holds what an untyped one does: a parent's path parameter,
+  // and an id its route types otherwise than the record (project's number).
+  test('go: MatchTyped holds a parent parameter and a retyped id, and a load reaches the route', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('no go toolchain here (go)')
+
+    const sdkroot = Path.join(tmp, 'go-match-typed')
+    await generateTo('go', sdkroot, matchSlotModel(true))
+
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'matchtyped_probe_test.go'), `package sdktest
+
+import (
+	"strings"
+	"testing"
+
+	sdk "github.com/voxgig-sdk/demo-sdk/go"
+	"github.com/voxgig-sdk/demo-sdk/go/entity"
+)
+
+func TestMatchTypedProbe(t *testing.T) {
+	last := ""
+	client := newClient(map[string]any{
+		"utility": map[string]any{
+			"fetcher": sdk.FetcherFunc(func(
+				ctx *sdk.Context, fullurl string, fetchdef map[string]any,
+			) (any, error) {
+				last = fullurl
+				return map[string]any{
+					"status": 200, "ok": true,
+					"json": func() (any, error) { return map[string]any{"title": "t"}, nil },
+				}, nil
+			}),
+		},
+	})
+
+	album, id := "a1", "p1"
+	photo := client.Photo(nil).(*entity.PhotoEntity)
+	got := photo.MatchTyped(entity.PhotoMatch{AlbumId: &album, Id: &id})
+	if nil == got.AlbumId || "a1" != *got.AlbumId || nil == got.Id || "p1" != *got.Id {
+		t.Errorf("FAIL: the photo match did not read back: %+v", got)
+	}
+	if _, has := photo.Match().(map[string]any)["title"]; has {
+		t.Errorf("FAIL: an unset member was stored in the match: %v", photo.Match())
+	}
+	if _, err := photo.Load(nil, nil); nil != err {
+		t.Fatalf("FAIL: photo load: %v", err)
+	}
+	if !strings.HasSuffix(last, "album/a1/photo/p1") {
+		t.Errorf("FAIL: the photo load reached %s", last)
+	}
+
+	project := client.Project(nil).(*entity.ProjectEntity)
+	pgot := project.MatchTyped(entity.ProjectMatch{Id: "pr7"})
+	if "pr7" != pgot.Id {
+		t.Errorf("FAIL: the project match did not read back: %+v", pgot)
+	}
+	if _, err := project.Load(nil, nil); nil != err {
+		t.Fatalf("FAIL: project load: %v", err)
+	}
+	if !strings.HasSuffix(last, "project/pr7") {
+		t.Errorf("FAIL: the project load reached %s", last)
+	}
+}
+`)
+
+    const probe = run(go, ['test', './test/', '-run', 'TestMatchTypedProbe', '-v'], sdkroot)
+    ok(probe.ok, 'go MatchTyped did not hold the route parameters:\n' + tail(probe.out))
+    ok(/--- PASS: TestMatchTypedProbe/.test(probe.out), 'the probe did not run:\n' + tail(probe.out))
   })
 
 
@@ -12509,6 +12582,180 @@ describe('a basic flow calls patch where the entity has it', () => {
 })
 
 
+// A flow's remove names the record it made under the route's own id name, and
+// loads it afterwards: an SDK whose remove leaves the record fails the flow,
+// nebula's included, which has no list to notice.
+describe('a flow remove that leaves its record fails the generated entity test', () => {
+
+  let tmp = ''
+  const LONG = 30 * 60 * 1000
+  // A record's own route parameter other than `id` keys it only in the ts
+  // and js mocks, so the other targets take the forms apidef writes.
+  const ALL = ['nova', 'meteor', 'nebula', 'pulsar', 'asteroid', 'quasar']
+  const namesFor = (target: string) => ['ts', 'js'].includes(target) ? ALL : ALL.slice(3)
+  const cap = (name: string) => name[0].toUpperCase() + name.slice(1)
+
+  // Where each target's entity remove starts, and a body that removes nothing.
+  const NOOP: Record<string, { at: RegExp, body: (m: RegExpMatchArray) => string }> = {
+    ts: { at: /async remove\(\s*this: any, reqmatch\?: \w+, ctrl\?: Control,\s*\): Promise<\w+> \{\n/,
+      body: () => '    if (null != this) return this\n' },
+    js: { at: /async remove\(reqmatch, ctrl\) \{\n/, body: () => '    if (null != this) return this\n' },
+    go: { at: /func \((\w+) \*\w+\) Remove\(reqmatch map\[string\]any, ctrl map\[string\]any\) \(any, error\) \{\n/,
+      body: (m) => `\tif reqmatch != nil || true {\n\t\treturn ${m[1]}, nil\n\t}\n` },
+    py: { at: /\n(\s*)def remove\(self, reqmatch=None, ctrl=None\)[^\n]*:\n/,
+      body: (m) => `${m[1]}    if self is not None:\n${m[1]}        return self\n` },
+    rb: { at: /\n(\s*)def remove\(reqmatch[^\n]*\n/, body: (m) => `${m[1]}  return self\n` },
+    php: { at: /public function remove\([^)]*\)[^{]*\{\n/, body: () => '        if (null !== $this) { return $this; }\n' },
+    lua: { at: /\nfunction \w+:remove\(reqmatch, ctrl\)\n/, body: () => '  if self then return self end\n' },
+    perl: { at: /\nsub remove \{\n/, body: () => '  return $_[0] if 1;\n' },
+  }
+
+  function noopRemove(target: string, root: string, names: string[]): number {
+    const rule = NOOP[target]
+    let count = 0
+    const walk = (dir: string) => {
+      for (const entry of Fs.readdirSync(dir, { withFileTypes: true })) {
+        const path = Path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (!/^(node_modules|dist|dist-test|test|t|vendor)$/.test(entry.name)) walk(path)
+        }
+        else if (names.some((name) => entry.name.toLowerCase().startsWith(name))) {
+          const src = Fs.readFileSync(path, 'utf8')
+          const m = src.match(rule.at)
+          if (null != m) {
+            Fs.writeFileSync(path, src.replace(rule.at, (s) => s + rule.body(m)))
+            count++
+          }
+        }
+      }
+    }
+    walk(root)
+    return count
+  }
+
+  // Each entity's flow passes as generated, and fails once its remove is a no-op.
+  async function removeLane(target: string, prepare: (root: string) => void,
+    runOne: (root: string, name: string) => { ok: boolean, out: string, timedOut?: boolean }) {
+    const root = Path.join(tmp, target)
+    const names = namesFor(target)
+    await generateTo(target, root, ownIdRoutes(names))
+    prepare(root)
+    for (const name of names) {
+      const res = runOne(root, name)
+      if (res.timedOut) return 'timed out: ' + res.out
+      ok(res.ok, target + ': the ' + name + ' flow failed as generated:\n' + tail(res.out))
+    }
+    strictEqual(noopRemove(target, root, names), names.length, target + ': not every remove was found to change')
+    prepare(root)
+    for (const name of names) {
+      const res = runOne(root, name)
+      if (res.timedOut) return 'timed out: ' + res.out
+      ok(!res.ok, target + ': the ' + name + ' flow passed with a remove that removes nothing:\n' + tail(res.out))
+    }
+    return null
+  }
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ownid-'))
+    const model = makeModel(['ts'], undefined, ownIdRoutes(ALL))
+    for (const name of ALL) {
+      const dir = Path.join(tmp, '.sdk', 'test', 'entity', name)
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, cap(name) + 'TestData.json'),
+        JSON.stringify(entityTestData(model.main.kit.entity[name])))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': a remove that removes nothing fails the flow', async (t) => {
+      const skipped = await removeLane(target, (root) => {
+        linkDeps(root)
+        if ('ts' === target) {
+          for (const tree of ['src', 'test']) {
+            const built = tsc(root, tree)
+            ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+          }
+        }
+      }, (root, name) => run(process.execPath, ['--test', '--test-reporter=tap',
+        Path.join('ts' === target ? 'dist-test' : 'test', 'entity', name, cap(name) + 'Entity.test.js')],
+      root, nestedTestEnv()))
+      if (null != skipped) t.skip(target + ': ' + skipped)
+    })
+  }
+
+
+  test('go: a remove that removes nothing fails the flow', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const skipped = await removeLane('go', () => {}, (root, name) =>
+      run(go, ['test', './test/', '-count=1', '-run', '^Test' + cap(name) + 'Entity$'], root, undefined, LONG))
+    if (null != skipped) t.skip('go: ' + skipped)
+  })
+
+
+  test('py: a remove that removes nothing fails the flow', async (t) => {
+    if (null == pytest([])) return t.skip('needs python3 with pytest')
+    const skipped = await removeLane('py', () => {}, (root, name) => {
+      const cmd = pytest(['test_' + name + '_entity.py'])!
+      return run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
+    })
+    if (null != skipped) t.skip('py: ' + skipped)
+  })
+
+
+  test('rb: a remove that removes nothing fails the flow', async (t) => {
+    const rb = minitest([])
+    if (null == rb) return t.skip('needs ruby with minitest')
+    const skipped = await removeLane('rb', () => {}, (root, name) =>
+      run(rb.bin, ['test/' + name + '_entity_test.rb'], root, rb.env))
+    if (null != skipped) t.skip('rb: ' + skipped)
+  })
+
+
+  test('php: a remove that removes nothing fails the flow', async (t) => {
+    if (null == phpunitViaComposer([])) {
+      return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
+    }
+    const skipped = await removeLane('php', () => {}, (root, name) => {
+      const cmd = phpunitViaComposer(['test/' + cap(name) + 'EntityTest.php'])!
+      return run(cmd.bin, cmd.args, root)
+    })
+    if (null != skipped) t.skip('php: ' + skipped)
+  })
+
+
+  test('lua: a remove that removes nothing fails the flow', async (t) => {
+    const lua = toolchain('lua5.4') || toolchain('lua')
+    if (null == busted([]) || null == lua || !probeOk(lua, ['-e', 'require "dkjson"'])) {
+      return t.skip('needs lua 5.4 with busted and the dkjson rock')
+    }
+    const skipped = await removeLane('lua', () => {}, (root, name) => {
+      const cmd = busted(['-o', 'TAP', 'test/' + name + '_entity_test.lua'])!
+      const res = run(cmd.bin, cmd.args, root)
+      return { ...res, ok: res.ok && !/^not ok/m.test(res.out) }
+    })
+    if (null != skipped) t.skip('lua: ' + skipped)
+  })
+
+
+  test('perl: a remove that removes nothing fails the flow', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl) return t.skip('needs perl')
+    if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
+    const skipped = await removeLane('perl', () => {}, (root, name) => {
+      const res = run(perl, ['-Ilib', 't/' + name + '_entity.t'], root)
+      return { ...res, ok: res.ok && !/^not ok/m.test(res.out) }
+    })
+    if (null != skipped) t.skip('perl: ' + skipped)
+  })
+})
+
+
 // A basic flow loads the record it listed by the route that record fills,
 // and the mock serves it: job under the company its record holds, which the
 // step's binding names no record by, and proverb by its own lang and id
@@ -13770,6 +14017,12 @@ describe('the README examples run for a slug carrying the word client', () => {
       await readmeLane(t, lane, lane.target + '-split-create', splitCreate(), /status/,
         'create example sending the route\'s required field')
     })
+
+    test(lane.target + ': the README examples run where an operation\'s routes each take a parameter of their own',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-route-shapes', routeShapes(['pet', 'board']), /\bstatus\b/,
+          'list example with its own route\'s status')
+      })
 
     test(lane.target + ': the README examples run where a record is keyed by _id',
       async (t) => {
@@ -21007,66 +21260,6 @@ main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "Ba
 `
 }
 
-// Slots an example reaches through match(): one whose route's id is typed
-// otherwise than the record's, and three under a parent route, with and
-// without an id of their own. `seeded` keeps the two a README test seeds.
-function matchSlotModel(seeded = false): string {
-  const param = (n: string, t: string) =>
-    `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
-  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
-    const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
-    const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
-      [`{ lit: "${seg}" }`])
-    const params = route.filter(([, p]) => p)
-      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
-    const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
-    return `
-main: kit: entity: ${name}: {
-  alias: field: {}
-  name: "${name}"
-  id: { field: "id", name: "id" }
-  field: {
-    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
-    title: { name: "title", kind: "field", type: "\`$STRING\`" }
-  }
-  fields: {
-    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
-    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
-  }
-  op: {
-    load: {
-      name: "load"
-      points: [
-        {
-          g: { params: [ ${params} ] }
-          m: "GET", o: "${path}", s: [${segs.join(', ')}]
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-        {
-          g: { params: [ ${params} ] }
-          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
-          q: { "$action": "${action}", exist: [${exist}] }
-          rs: { kind: "raw", media: "application/octet-stream", binary: true }
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-      ]
-    }
-  }
-}
-
-main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow: {
-  entity: "${name}", kind: "basic", step: []
-  name: "Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow"
-}
-`
-  }
-  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
-    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
-    (seeded ? '' : entity('item_page', 'STRING',
-      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
-    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
-}
-
 // The file-flow lanes run the entity tests of `artwork` and `episode` by
 // name, so a flow shape gives those names to entities of another shape.
 const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
@@ -21534,6 +21727,232 @@ describe('a create whose routes each require a field the other does not send', (
     ok(res.ok && /Tests run: [1-9]\d*, Failures: 0, Errors: 0, .* in [\w.]*ApprovalEntityTest/.test(res.out),
       'java: an approval test failed:\n' + tail(res.out, 80))
   })
+})
+
+
+// A list by status or by tag: the request type takes the tag alone, and a
+// call with it reaches the tag's route, with the validate feature on or off.
+describe('an operation whose routes each take a parameter of their own', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-routes-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  const shapes = (target: string, features?: string[]) =>
+    generateTo(target, Path.join(tmp, target), routeShapes(['pet', 'board']), features)
+
+  // The generated declaration of PetListMatch, and the members it declares.
+  const petMatch = (files: Record<string, string>, decl: RegExp): string => {
+    const found = Object.values(files).map((text) => decl.exec(String(text))?.[0]).find((d) => null != d)
+    ok(null != found, 'no PetListMatch declaration matched ' + decl)
+    ok(/\btag\b/i.test(found!), 'PetListMatch declares no tag:\n' + found)
+    return found!
+  }
+
+  // Each member as `name` with its value: the tag set, the rest left out.
+  const members = (decl: string, name: RegExp): string[] =>
+    [...decl.matchAll(name)].map((m) => m[1]).filter((n) => !/^(struct|class|record)$/.test(n))
+
+  test('ts: a call with the tag alone type-checks and reaches the tag\'s route, with and without validate',
+    async () => {
+      ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+      const root = Path.join(tmp, 'ts')
+      const files = await shapes('ts', ['test', 'validate'])
+      const [typesFile] = Object.entries(files)
+        .find(([name, text]) => /^src\/[^/]*\.ts$/.test(name) && text.includes('interface PetListMatch')) ?? ['']
+      ok('' !== typesFile, 'ts: no PetListMatch generated')
+      const sdk = Object.keys(files).find((name) => /^src\/\w+SDK\.ts$/.test(name))!
+      Fs.writeFileSync(Path.join(root, 'src', 'routecall.ts'), [
+        "import type { PetListMatch } from './" + Path.basename(typesFile, '.ts') + "'",
+        "import { " + Path.basename(sdk, '.ts') + " as SDK } from './" + Path.basename(sdk, '.ts') + "'",
+        'export const byTag: PetListMatch = { tag: \'t1\' }',
+        'export const byStatus: PetListMatch = { status: \'s1\' }',
+        'export async function reach(validate: boolean): Promise<string[]> {',
+        '  const urls: string[] = []',
+        '  const fetch = async (url: string) => {',
+        '    urls.push(url)',
+        '    return { status: 200, statusText: \'OK\', json: async () => [], headers: {} }',
+        '  }',
+        '  const client = new SDK({ base: \'http://api.example.com\', system: { fetch },',
+        '    feature: { validate: { active: validate } } } as any)',
+        '  await client.Pet().list(byTag)',
+        '  await client.Pet().list(byStatus)',
+        '  return urls',
+        '}',
+        '',
+      ].join('\n'))
+      linkDeps(root)
+      const built = tsc(root, 'src')
+      ok(built.ok, 'ts: a PetListMatch with the tag alone does not type-check:\n' + built.out)
+      Fs.writeFileSync(Path.join(root, 'routecall.cjs'),
+        "require('./dist/routecall').reach(false).then(async (off) => {\n" +
+        "  const on = await require('./dist/routecall').reach(true)\n" +
+        '  console.log(JSON.stringify({ off, on }))\n' +
+        '}).catch((err) => { console.error(err); process.exit(1) })\n')
+      const ran = run(process.execPath, ['routecall.cjs'], root)
+      ok(ran.ok, 'ts: a call with the tag alone failed:\n' + tail(ran.out))
+      const urls = JSON.parse(ran.out.trim().split('\n').pop()!)
+      for (const mode of ['off', 'on']) {
+        deepStrictEqual(urls[mode].map((u: string) => new URL(u).pathname + new URL(u).search),
+          ['/pet/findByTags?tag=t1', '/pet/findByStatus?status=s1'], 'ts: validate ' + mode)
+      }
+    })
+
+  test('go: ListTyped with the tag alone builds and reaches the tag\'s route, with and without validate',
+    async (t) => {
+      const go = toolchain('go')
+      if (null == go) return t.skip('needs go')
+      const root = Path.join(tmp, 'go')
+      const files = await shapes('go', ['test', 'validate'])
+      petMatch(files, /type PetListMatch struct \{[^}]*\}/)
+      const module = /^module (\S+)/m.exec(files['go.mod'])![1]
+      Fs.writeFileSync(Path.join(root, 'test', 'routecall_test.go'), `package sdktest
+
+import (
+	"net/url"
+	"testing"
+
+	"${module}/entity"
+)
+
+func TestRouteCall(t *testing.T) {
+	for _, validate := range []bool{false, true} {
+		urls := []string{}
+		fetch := func(u string, init map[string]any) (map[string]any, error) {
+			urls = append(urls, u)
+			return map[string]any{"status": 200, "statusText": "OK", "headers": map[string]any{},
+				"json": (func() any)(func() any { return []any{} }), "body": "[]"}, nil
+		}
+		client := newClient(map[string]any{
+			"auth": nil, "base": "http://api.example.com",
+			"system":  map[string]any{"fetch": (func(string, map[string]any) (map[string]any, error))(fetch)},
+			"feature": map[string]any{"validate": map[string]any{"active": validate}},
+		})
+		tag := "t1"
+		pets := client.Pet(nil).(*entity.PetEntity)
+		if _, err := pets.ListTyped(entity.PetListMatch{Tag: &tag}, nil); err != nil {
+			t.Fatalf("validate %v: %v", validate, err)
+		}
+		got, _ := url.Parse(urls[0])
+		if 1 != len(urls) || "/pet/findByTags?tag=t1" != got.Path+"?"+got.RawQuery {
+			t.Fatalf("validate %v: reached %v", validate, urls)
+		}
+	}
+}
+`)
+      const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestRouteCall$'], root)
+      if (res.timedOut) return t.skip('go: ' + res.out)
+      ok(res.ok && res.out.includes('--- PASS: TestRouteCall'), 'go: ListTyped by tag failed:\n' + tail(res.out))
+    })
+
+  // The other typed targets declare the type beside an untyped call, so the
+  // type is compiled alone, holding the tag and nothing else.
+  for (const [target, decl, compile] of [
+    ['rust', /pub struct PetListMatch \{[^}]*\}/, (root: string, files: Record<string, string>, d: string) => {
+      const rustc = toolchain('rustc')
+      if (null == rustc) return null
+      const fields = members(d, /pub (\w+):/g)
+      const dir = Path.join(root, 'routecall')
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, 'types.rs'), files['entity/types.rs'])
+      Fs.writeFileSync(Path.join(dir, 'lib.rs'),
+        'mod utility { pub mod voxgigstruct { #[derive(Debug, Clone, PartialEq)] pub enum Value { Null } } }\n' +
+        'pub mod types;\n' +
+        'pub fn by_tag() -> types::PetListMatch { types::PetListMatch { ' +
+        fields.map((f) => f + ': ' + ('tag' === f ? 'Some("t1".to_string())' : 'None')).join(', ') + ' } }\n')
+      return run(rustc, ['--edition', '2021', '--crate-type', 'lib', '--emit', 'metadata',
+        '-o', Path.join(dir, 'out.rmeta'), 'lib.rs'], dir)
+    }],
+    ['csharp', /public record PetListMatch\s*\{(?:[^{}]|\{[^}]*\})*\}/, (root: string, files: Record<string, string>) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const dir = Path.join(root, 'routecall')
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, 'DemoTypes.cs'), files['core/DemoTypes.cs'])
+      Fs.writeFileSync(Path.join(dir, 'RouteCall.cs'), 'using DemoSdk.Types;\n' +
+        'public static class RouteCall { public static PetListMatch ByTag() => new PetListMatch { tag = "t1" }; }\n')
+      Fs.writeFileSync(Path.join(dir, 'RouteCall.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>' +
+        '<TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>' +
+        '</PropertyGroup></Project>\n')
+      return run(dotnet, ['build', '--nologo', '-v', 'quiet'], dir, undefined, 10 * 60 * 1000)
+    }],
+    ['java', /record PetListMatch\(([^)]*)\)/, (root: string, files: Record<string, string>, d: string) => {
+      const javac = toolchain('javac')
+      if (null == javac) return null
+      const args = members(d, /\w+ (\w+)(?=[,)])/g).map((f) => 'tag' === f ? '"t1"' : 'null')
+      const dir = Path.join(root, 'routecall')
+      Fs.mkdirSync(dir, { recursive: true })
+      const types = files['core/DemoTypes.java']
+      const pkg = /^package ([\w.]+);/m.exec(types)![1]
+      Fs.writeFileSync(Path.join(dir, 'DemoTypes.java'), types)
+      Fs.writeFileSync(Path.join(dir, 'RouteCall.java'), 'package ' + pkg + ';\n' +
+        'public final class RouteCall { public static DemoTypes.PetListMatch byTag() { ' +
+        'return new DemoTypes.PetListMatch(' + args.join(', ') + '); } }\n')
+      return run(javac, ['-d', Path.join(dir, 'out'), 'DemoTypes.java', 'RouteCall.java'], dir)
+    }],
+    ['scala', /case class PetListMatch\(([^)]*)\)/, (root: string, files: Record<string, string>, d: string) => {
+      const scalacli = toolchain('scala-cli')
+      if (null == scalacli) return null
+      const args = members(d, /(\w+):/g).map((f) => f + ' = ' + ('tag' === f ? '"t1"' : 'null'))
+      const dir = Path.join(root, 'routecall')
+      Fs.mkdirSync(dir, { recursive: true })
+      const types = files['core/DemoTypes.scala']
+      const pkg = /^package ([\w.]+)/m.exec(types)![1]
+      Fs.writeFileSync(Path.join(dir, 'DemoTypes.scala'), types)
+      Fs.writeFileSync(Path.join(dir, 'RouteCall.scala'), 'package ' + pkg + '\n' +
+        'object RouteCall { def byTag: DemoTypes.PetListMatch = DemoTypes.PetListMatch(' + args.join(', ') + ') }\n')
+      return run(scalacli, ['compile', '.'], dir, undefined, 10 * 60 * 1000)
+    }],
+    ['swift', /public struct PetListMatch \{[^}]*\}/, (root: string, files: Record<string, string>) => {
+      const swiftc = toolchain('swiftc')
+      if (null == swiftc) return null
+      const types = Object.keys(files).find((f) => /^Sources\/[^/]+\/.*\/DemoTypes\.swift$/.test(f))!
+      const module = types.split('/').slice(0, 2).join('/')
+      Fs.writeFileSync(Path.join(root, module, 'RouteCall.swift'), 'let byTag = PetListMatch(tag: "t1")\n')
+      const sources = [...Object.keys(files).filter((f) => f.startsWith(module + '/') && f.endsWith('.swift')),
+        module + '/RouteCall.swift']
+      return run(swiftc, ['-typecheck', '-module-name', Path.basename(module), ...sources], root, undefined,
+        10 * 60 * 1000)
+    }],
+    ['c', /typedef struct \{[^}]*\} PetListMatch;/, (root: string, files: Record<string, string>) => {
+      const cc = cCompiler()
+      if (null == cc) return null
+      // The fixture's inactive utility entity meets the SDK's own Utility in
+      // the whole header, so the declaration is taken alone.
+      const decl = (files['entity/types.h'] || '').match(/typedef struct \{[^}]*\} PetListMatch;/)
+      Fs.writeFileSync(Path.join(root, 'routecall.c'), '#include "sdk.h"\n' + (decl ? decl[0] : '') +
+        '\nPetListMatch by_tag(void) { PetListMatch m = { .tag = "t1" }; return m; }\n')
+      const make = toolchain('make')
+      if (null == make) return null
+      const prefix = run(make, ['CC=' + cc, 'core/prefix_api.h'], root, undefined, 10 * 60 * 1000)
+      if (!prefix.ok) return prefix
+      return run(cc, ['-std=c11', '-fsyntax-only', '-D_GNU_SOURCE', '-iquote', '.', '-I', 'core',
+        '-I', 'utility/struct', '-I', 'feature', 'routecall.c'], root)
+    }],
+    ['cpp', /struct PetListMatch \{[^}]*\}/, (root: string) => {
+      const cxx = toolchain('g++') || toolchain('c++') || toolchain('clang++')
+      if (null == cxx) return null
+      Fs.writeFileSync(Path.join(root, 'routecall.cpp'), '#include "demo_types.hpp"\n' +
+        'sdk::types::PetListMatch by_tag() { sdk::types::PetListMatch m; m.tag = "t1"; return m; }\n')
+      return run(cxx, ['-std=c++17', '-fsyntax-only', '-I', '.', 'routecall.cpp'], root)
+    }],
+  ] as [string, RegExp, (root: string, files: Record<string, string>, decl: string) => Run | null][]) {
+    test(target + ': a PetListMatch holding the tag alone compiles', async (t) => {
+      const root = Path.join(tmp, target)
+      const files = await shapes(target)
+      const d = petMatch(files, decl)
+      const built = compile(root, files, d)
+      if (null == built) return t.skip('no ' + target + ' toolchain here')
+      if (built.unlaunchable || built.timedOut) return t.skip(target + ': ' + tail(built.out, 3))
+      ok(built.ok, target + ': a PetListMatch with the tag alone does not compile:\n' + tail(built.out))
+    })
+  }
 })
 
 

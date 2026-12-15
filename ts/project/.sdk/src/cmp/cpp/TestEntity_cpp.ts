@@ -1,5 +1,6 @@
 import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
   fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -825,8 +826,30 @@ const generateRemove: OpGen = (ctx, step: any, index) => {
   }
   Content(`  {
     Value ${matchvar} = vmap({{"id", getp(${srcdatavar}, ${rid(entity)})}});
-${parentMatch(step, matchvar, '    ')}    ${entvar}->remove(Struct::clone(${matchvar}), Value::undef());
+${parentMatch(step, matchvar, '    ', entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      ASSERT_EQ_VAL(getp(Helpers::toMapAny(${entvar}->load(Struct::clone(${matchvar}), Value::undef())->data()), ${rid(entity)}),
+          getp(${srcdatavar}, ${rid(entity)}), "the record loads before remove");
+    }
+`)
   }
+  Content(`    ${entvar}->remove(Struct::clone(${matchvar}), Value::undef());
+`)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      bool ${matchvar}_gone = false;
+      try {
+        ${entvar}->load(Struct::clone(${matchvar}), Value::undef());
+      } catch (const SdkErrorPtr& err) {
+        ${matchvar}_gone = err->notFound();
+      }
+      ASSERT_TRUE(${matchvar}_gone, "the removed record must not load");
+    }
+`)
+  }
+  Content(`  }
 `)
 }
 
@@ -857,10 +880,13 @@ function fixtureIdentity(entity: any): string {
 // A child's route names its parents, and an entity no earlier step has
 // filled knows none of them, so the call itself gives each parent id. A live
 // ENTID may key a parent by its field name, the fixture by its own name.
-function parentMatch(step: any, matchvar: string, indent: string): string {
+function parentMatch(step: any, matchvar: string, indent: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `${indent}{
+    .map(([key, val]: any) => own.includes(key) ? `${indent}setp(${matchvar}, "${key}", getp(${srcdatavar}, "${key}").is_undef() || getp(${srcdatavar}, "${key}").is_null() ?
+${indent}  getp(${srcdatavar}, ${rid(entity)}) : getp(${srcdatavar}, "${key}"));
+` : `${indent}{
 ${indent}  Value parent_id = getp(setup.idmap, "${key}");
 ${indent}  if (parent_id.is_undef() || parent_id.is_null()) parent_id = getp(setup.idmap, "${val}");
 ${indent}  setp(${matchvar}, "${key}", parent_id);
@@ -875,7 +901,7 @@ ${indent}}
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string, indent: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar, indent)
+    return parentMatch(step, matchvar, indent, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)

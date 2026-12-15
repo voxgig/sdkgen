@@ -95,8 +95,8 @@ import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds }
 import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
-import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, tsMatchTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, tsMatchTypeName, goMatchTypeName, pyMatchTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import { jsObject, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
@@ -114,7 +114,7 @@ import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
   liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
-  flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes,
+  flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes,
   liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason,
   liveFlowPlan, liveGates,
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary,
@@ -1251,6 +1251,7 @@ export {
   OP_SUFFIX,
   opTypeName,
   opParams,
+  opTypeParams,
   opReachable,
   opReachableAt,
   activeArgs,
@@ -1270,6 +1271,7 @@ export {
   entityPath,
   directRoute,
   opRequestShape,
+  opTypeShape,
   entityIdField,
   entityDataIdField,
   entityRecordIdField,
@@ -1329,6 +1331,8 @@ export {
   elixirAccessor,
   tsTypeName,
   tsMatchTypeName,
+  goMatchTypeName,
+  pyMatchTypeName,
   rbTypeName,
   phpTypeName,
   swiftTypeName,
@@ -1354,6 +1358,8 @@ export {
   liveStepExamples,
   flowLoadRoute,
   flowLoadReadsRecord,
+  flowOwnIdParams,
+  flowRemoveChecked,
   liveFlowRoutes,
   liveEntity,
   LIVE_GETONLY_ENV,

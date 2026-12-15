@@ -1604,6 +1604,70 @@ main: kit: flow: BasicAccessFlow: {
 }
 
 
+// Entities whose routes name their own id after themselves, `/nova/{nova_id}`
+// and `/planet/{planet_id}/meteor/{meteor_id}`, with flows binding it under
+// that name; `nebula` has no list to show a remove left its record behind.
+// `pulsar`, `asteroid` and `quasar` are those shapes as apidef writes them,
+// the placeholder renamed `id`.
+function ownIdRoutes(names: string[] = ['nova', 'meteor', 'nebula']): string {
+  const S = '"`$STRING`"'
+  const point = (m: string, segs: string[], own?: string) => {
+    const vn = (s: string) => own === s.slice(1, -1) ? 'id' : s.slice(1, -1)
+    return `{
+        g: { params: [ ${segs.filter((s) => s.startsWith('{')).map((s) =>
+      `{ k: "param", n: "${vn(s)}", or: "${s.slice(1, -1)}", r: true, t: ${S} }`).join(', ')} ] }
+        m: "${m}", o: "/${segs.join('/')}"
+        s: [ ${segs.map((s) => s.startsWith('{') ? `{ var: "${vn(s)}" }` : `{ lit: "${s}" }`).join(', ')} ]
+        ${null != own && segs.includes(`{${own}}`) ? `r: { param: { ${own}: "id" } }` : ''}
+        t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  }
+  const entity = (name: string, base: string[], parents: string[], list: boolean, renamed = false) => {
+    const coll = [...base, name]
+    const rec = [...coll, `{${name}_id}`]
+    const own = renamed ? `${name}_id` : undefined
+    const pm = parents.map((p) => `${p}: "${p.replace(/_id$/, '')}01"`).join(', ')
+    const m = `{ ${renamed ? 'id' : name + '_id'}: "${name}01"${pm ? ', ' + pm : ''} }`
+    const Name = name[0].toUpperCase() + name.slice(1)
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+    ${['id', 'name', ...parents].map((f) => `"${f}": { h: '${f}', n: "${f}", r: ${'id' === f}, t: ${S} }`).join('\n    ')}
+  }
+  op: {
+    create: { name: "create", points: [ ${point('POST', coll, own)} ] }
+    ${list ? `list: { name: "list", points: [ ${point('GET', coll, own)} ] }` : ''}
+    load: { name: "load", points: [ ${point('GET', rec, own)} ] }
+    remove: { name: "remove", points: [ ${point('DELETE', rec, own)} ] }
+  }
+}
+
+main: kit: flow: Basic${Name}Flow: {
+  entity: "${name}", kind: "basic", name: "Basic${Name}Flow"
+  step: [
+    { o: "create", m: { ${pm} }, i: { ref: "${name}_ref01" } }
+    ${list ? `{ o: "list", m: { ${pm} }, v: [ { apply: "ItemExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+    { o: "load", m: ${m}, i: { ref: "${name}_ref01", suffix: "_dt0", srcdatavar: "${name}_ref01_data" } }
+    { o: "remove", m: ${m}, i: { ref: "${name}_ref01", suffix: "_rm0" } }
+    ${list ? `{ o: "list", m: { ${pm} }, i: { suffix: "_rt0" }, v: [ { apply: "ItemNotExists", def: { ref: "${name}_ref01" } } ] }` : ''}
+  ]
+}
+`
+  }
+  const all: Record<string, string> = {
+    nova: entity('nova', [], [], true),
+    meteor: entity('meteor', ['planet', '{planet_id}'], ['planet_id'], true),
+    nebula: entity('nebula', [], [], false),
+    pulsar: entity('pulsar', [], [], true, true),
+    asteroid: entity('asteroid', ['planet', '{planet_id}'], ['planet_id'], true, true),
+    quasar: entity('quasar', [], [], false, true),
+  }
+  return entityOnly(names.map((name) => all[name]).join(''))
+}
+
+
 // A create whose routes are each nested under a parent of their own, so the
 // parameter every route needs reaches none of them, as loppee's attachment URL.
 function parentedCreate(): string {
@@ -1633,6 +1697,86 @@ main: kit: flow: BasicAttachmentUrlFlow: {
   step: [ { o: "create", i: { ref: "attachment_url_ref01" } } ]
 }
 `)
+}
+
+
+// Operations of several routes, each route with parameters of its own: by
+// status or by tag (a), by its own id or a cross-reference (b, d), bare or
+// under a parent (c), as actions (e), and controls on one path (f).
+const ROUTE_SHAPE_SOURCE: Record<string, string> = (() => {
+  const S = '"`$STRING`"'
+  const seg = (path: string) => '[' + path.split('/').filter(Boolean).map((p) =>
+    /^\{.*\}$/.test(p) ? `{ var: "${p.slice(1, -1)}" }` : `{ lit: "${p}" }`).join(', ') + ']'
+  const point = (m: string, path: string, opts: { query?: string[], action?: string } = {}) => {
+    const names = [...path.matchAll(/\{([^}]+)\}/g)].map((x) => x[1])
+    const g = []
+    if (names.length) g.push(`params: [ ${names.map((n) =>
+      `{ k: "param", n: "${n}", or: "${n}", r: true, t: ${S} }`).join(' ')} ]`)
+    if (opts.query) g.push(`query: [ ${opts.query.map((n) =>
+      `{ k: "query", n: "${n}", or: "${n}", r: true, t: ${S} }`).join(' ')} ]`)
+    const q = [`exist: ${JSON.stringify(names.concat(opts.query || []))}`]
+    if (opts.action) q.unshift(`"$action": "${opts.action}"`)
+    return `{ g: { ${g.join(' ')} }, m: "${m}", o: "${path}", s: ${seg(path)}
+        q: { ${q.join(', ')} }, t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  }
+  const op = (name: string, points: string[]) =>
+    `${name}: { name: "${name}", points: [ ${points.join('\n      ')} ] }`
+  const entity = (name: string, fields: [string, boolean][], ops: string[], steps: string[]) => {
+    const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+${fields.map(([n, r]) => `    "${n}": { h: '${n}', n: "${n}", r: ${r}, t: ${S} }`).join('\n')}
+  }
+  op: {
+    ${ops.join('\n    ')}
+  }
+}
+
+main: kit: flow: ${flow}: {
+  entity: "${name}", kind: "basic", name: "${flow}"
+  step: [ ${steps.join('\n    ')} ]
+}
+`
+  }
+  const load = (name: string) =>
+    `{ o: "load", i: { ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_dt0" } }`
+  return {
+    pet: entity('pet', [['id', true], ['status', false], ['tag', false]], [
+      op('list', [point('GET', '/pet/findByStatus', { query: ['status'] }),
+        point('GET', '/pet/findByTags', { query: ['tag'] })]),
+      op('load', [point('GET', '/pet/{id}')]),
+    ], [`{ o: "list", m: { status: "available" } }`, load('pet')]),
+    board: entity('board', [['id', true], ['name', false]], [
+      op('create', [point('POST', '/boards'), point('POST', '/cards/{card_id}/board'),
+        point('POST', '/notifications/{notification_id}/board')]),
+      op('load', [point('GET', '/boards/{id}'), point('GET', '/cards/{card_id}/board'),
+        point('GET', '/notifications/{notification_id}/board')]),
+      op('remove', [point('DELETE', '/boards/{id}'), point('DELETE', '/cards/{card_id}/board')]),
+    ], [`{ o: "create", i: { ref: "board_ref01" } }`, load('board'), `{ o: "remove", i: { ref: "board_ref01" } }`]),
+    issue: entity('issue', [['id', true], ['org', false], ['owner', false], ['repo', false]], [
+      op('list', [point('GET', '/issues'), point('GET', '/orgs/{org}/issues'),
+        point('GET', '/repos/{owner}/{repo}/issues')]),
+      op('load', [point('GET', '/repos/{owner}/{repo}/issues/{id}')]),
+    ], [`{ o: "list" }`]),
+    toy: entity('toy', [['id', true], ['kind', false], ['tag', false]], [
+      op('list', [point('GET', '/toy/findByKind', { query: ['kind'], action: 'bykind' }),
+        point('GET', '/toy/findByTags', { query: ['tag'], action: 'bytag' })]),
+      op('load', [point('GET', '/toy/{id}')]),
+    ], [load('toy')]),
+    card: entity('card', [['colour', false], ['id', true], ['size', false]], [
+      op('list', [point('GET', '/cards', { query: ['colour'] }), point('GET', '/cards', { query: ['size'] })]),
+      op('load', [point('GET', '/cards/{id}'), point('GET', '/decks/{deck_id}/cards/{id}')]),
+    ], [`{ o: "list", m: { colour: "red" } }`, load('card')]),
+  }
+})()
+
+
+function routeShapes(names: string[] = Object.keys(ROUTE_SHAPE_SOURCE)): string {
+  return entityOnly(names.map((name) => ROUTE_SHAPE_SOURCE[name]).join(''))
 }
 
 
@@ -2932,8 +3076,69 @@ main: kit: flow: BasicQuirkFlow: {
 }
 
 
+// Slots an example reaches through match(): one whose route's id is typed
+// otherwise than the record's, and three under a parent route, with and
+// without an id of their own. `seeded` keeps the two a README test seeds.
+function matchSlotModel(seeded = false): string {
+  const param = (n: string, t: string) =>
+    `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
+  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
+    const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
+    const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
+      [`{ lit: "${seg}" }`])
+    const params = route.filter(([, p]) => p)
+      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
+    const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
+    title: { name: "title", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}", s: [${segs.join(', ')}]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: { params: [ ${params} ] }
+          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
+          q: { "$action": "${action}", exist: [${exist}] }
+          rs: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }
+  }
+}
+
+main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow: {
+  entity: "${name}", kind: "basic", step: []
+  name: "Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase())}Flow"
+}
+`
+  }
+  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
+    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
+    (seeded ? '' : entity('item_page', 'STRING',
+      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
+    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
+}
+
 export {
   KIT,
+  matchSlotModel,
   STAGE,
   SCAFFOLD,
   toolchain,
@@ -2968,7 +3173,10 @@ export {
   shadowedLoad,
   actionList,
   parentedCreate,
+  ownIdRoutes,
   splitCreate,
+  routeShapes,
+  ROUTE_SHAPE_SOURCE,
   nestedEntity,
   quotedRoute,
   QUOTED_SEGMENT,

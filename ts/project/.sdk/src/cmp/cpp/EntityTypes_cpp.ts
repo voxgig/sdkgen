@@ -4,7 +4,7 @@
 import {
   cmp, each, names,
   File, Content,
-  canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions,
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions,
   deriveEntityNames,
 } from '@voxgig/sdkgen'
 
@@ -130,7 +130,7 @@ namespace types {
           return
         }
         const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
+        const { items } = opTypeShape(ent, opname)
         emitStruct(typeName, items, log)
       })
     })

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, opTypeName, entitySlots, entitySession,
+  entityClassName, entityCollection, opTypeName, entitySlots, entitySession, pyMatchTypeName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -28,6 +28,7 @@ const Entity = cmp(function Entity(props: any) {
 
   names(entrep, entity.Name, 'EntityName')
 
+  const matchType = pyMatchTypeName(entity, entityColl)
   const typeNames = [entity.Name]
   const opnamesAll = Object.keys(entity.op || {})
   ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -37,7 +38,9 @@ const Entity = cmp(function Entity(props: any) {
   })
   const typesModule = model.const.Name.toLowerCase() + '_sdk.' +
     model.const.Name.toLowerCase() + '_types'
+  typeNames.push(matchType)
   const typeImport =
+    'from typing import Optional\n\n' +
     'from ' + typesModule + ' import (\n    ' +
     typeNames.join(',\n    ') + ',\n)'
 
@@ -82,12 +85,12 @@ const Entity = cmp(function Entity(props: any) {
           entityname: entity.name,
 
           EntyClass: cls,
+          EntyMatchType: matchType,
 
           '# #TypeImports': typeImport,
 
           '# #BinaryImport': 0 === slots.length ? '' :
-            (0 === named.length ? '' : 'from typing import ' +
-              (named.length < slots.length ? 'Literal, Optional' : 'Literal') + '\n\n') +
+            (0 === named.length ? '' : 'from typing import Literal\n\n') +
             'from ' + handleModule +
             ' import BinaryHandle\n\nBINARY_SLOTS = ' + JSON.stringify(slotDefs, null, 4) + '\n',
 

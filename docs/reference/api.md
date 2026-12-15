@@ -434,6 +434,24 @@ entity's own ids (`<entity>01..03`), the ids of every ancestor entity
 `step.match` / `step.data` across the flow. `$`-suffixed sentinels are
 skipped and the result is de-duplicated.
 
+### `flowOwnIdParams(entity, step) → string[]`
+
+The names a flow step's match binds that a route of the step's operation
+ends in, other than `id`: the entity's own id under the name the route gives
+it, as in `DELETE /star/{star_id}`. A generated flow test fills each one from
+the record the flow created, never from the id map, which holds the ids of
+parents and of records the fixture seeds.
+
+### `flowRemoveChecked(entity, step) → boolean`
+
+Whether a generated flow test checks a remove step by a load of the same
+match: the entity has an id, and a load that gives `id` and the names the
+step binds reaches a route. Run offline, the test then loads the record
+before the remove and expects a load after it to fail as not found, so a
+remove that removes nothing, or removes another record, fails the test. A
+live run makes neither load: an API may keep a removed record readable, or
+answer for it with another status.
+
 ### `paramAncestors(entity) → string[][]`
 
 The chains of `entity.relations.ancestors`, each reduced to its links by
@@ -622,13 +640,33 @@ The typed-model subsystem (full picture:
   optional, and its `requiredBy` lists the endpoints that send and require
   it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
   merge (dedupe by name; required = intersection across points; `$action`
-  points excluded).
+  points excluded). Where the routes differ in path and no parameter is
+  required on all of them, both take the entity's own route alone: the one
+  that ends in a parameter, else the one with fewest segments. Examples,
+  generated tests and the quick start use this pair, so that each call they
+  show reaches one route.
+- **`opTypeShape(ent, op)`** / **`opTypeParams(op)`** — the same for an
+  op's request type and its validate spec, which every `EntityTypes_<lang>`
+  component and the spec builder use. Every parameter of every route a call
+  can select is a member, required only where every such route requires
+  it, and otherwise optional with `requiredBy` naming the routes that
+  require it. Where routes give a parameter different types, it takes
+  either, as a `$ONE` union. The members are `opRequestShape`'s, in its
+  order, then the parameters only other routes declare, so a member the
+  type had keeps its position. Where `opRequestShape` gives the entity's
+  fields because the own route declares no parameter, the type keeps those
+  fields.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
   **`tsMatchTypeName(ent, entityColl) → string`** — the name of the `ts`
   type for it, `<Name>Match`, numbered from 2 (`<Name>Match2`) where a
   generated type or class already has the name.
+  **`goMatchTypeName(ent, entityColl) → string`** — the same for the `go`
+  struct `MatchTyped` takes, which also avoids each entity constructor
+  name.
+  **`pyMatchTypeName(ent, entityColl) → string`** — the same for the `py`
+  `TypedDict` that `match_get` returns and `match_set` takes.
 - **`entityClassName(ent, entityColl) → string`** — collision-free entity
   class name (`<Name>Entity`, disambiguated when it would clash with a
   generated type name).

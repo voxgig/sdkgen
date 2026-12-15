@@ -38,13 +38,19 @@ the result.
      `<Name>UpdateData`, `<Name>PatchData` (`OP_SUFFIX`). The entity data type is plain
      `<Name>`. Elixir renders the same scheme snake_cased
      (`<ename>_load_match`, …) derived from the shared `OP_SUFFIX`.
-   - **The match type** — ts also declares `<Name>Match`, the type
-     `match()` takes and returns (`entityMatchItems`). It holds every field
-     of the record and every path parameter of a point of the entity's
-     operations, each optional. A parameter that shares a field's name
-     takes either type: GitLab's project record has a number `id`, and its
-     routes take a string. A name another generated type or class already
-     holds takes the lowest free number from 2 (`tsMatchTypeName`).
+   - **The match type** — ts, go and py also declare `<Name>Match`, the
+     type the match takes and returns: `match()` in ts, `MatchTyped` in
+     go, and `match_get` and `match_set` in py (`entityMatchItems`). It
+     holds every field of the record and every path parameter of a point
+     of the entity's operations, each optional. A parameter that shares a
+     field's name takes either type: GitLab's project record has a number
+     `id`, and its routes take a string, so the member is
+     `number | string` in ts, `any` in go and `Any` in py. go writes
+     every other member as a pointer with `omitempty`, so a member left
+     unset stays out of the match; py declares a `TypedDict` with
+     `total=False`. A name another generated type or class, or in go a
+     constructor, already holds takes the lowest free number from 2
+     (`tsMatchTypeName`, `goMatchTypeName`, `pyMatchTypeName`).
    - **Partiality** — `opRequestShape(ent, op)` decides an op's request
      members and their optionality: op-declared params win (required =
      intersection across alternative points; `$action` points excluded);
@@ -52,6 +58,15 @@ the result.
      update/patch/list all-optional, load/remove require the `id` field
      where a route of the op takes an `id` parameter, and leave it optional
      like the other record fields where none does, as for `GET /workspace`).
+     That is the shape a generated example passes. The type takes
+     `opTypeShape(ent, op)` instead: every alternative route's parameters,
+     each required only where every route requires it and otherwise
+     optional with `requiredBy` naming the routes that require it, which
+     the `c`, `cpp` and `elixir` type comments name, and of either type
+     where routes type it differently. The type's members are the
+     example shape's, in its order, then the parameters only other routes
+     declare, so a member keeps its position when a route adds one. Where
+     the example passes the entity's fields, the type keeps them.
    - **A body op takes its request, not the record** — create, update and
      patch take their route and query params plus the entity fields the
      point's JSON request body declares (`bf`), every active field where
@@ -118,8 +133,8 @@ per-language decision:
 
 | Tier | Targets | What you get |
 | --- | --- | --- |
-| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations). ts also binds the generic base `<Sdk>EntityBase<D>`. |
-| Additive wrappers | go | Untyped `Load(map[string]any)` kept (go-cli/go-mcp dispatch through it); typed `LoadTyped`/`DataTyped` wrappers convert at the boundary. |
+| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`. |
+| Additive wrappers | go | Untyped `Load(map[string]any)` kept (go-cli/go-mcp dispatch through it); typed `LoadTyped`/`DataTyped`/`MatchTyped` wrappers convert at the boundary. |
 | Annotations | js (JSDoc + shipped `jsconfig.json`), php (PHPDoc), rb (YARD), lua (LuaLS; the types module is `require`d by the main module), elixir (`@spec` on ops referencing the Types aliases) | Tooling-visible types; permissive native signatures. |
 | Documentary | csharp, java, kotlin, scala, swift, dart, rust, c, cpp | Compilable reference records/structs mirroring the shapes; ops stay on the loose runtime type. dart additionally generates `fromMap`/`toMap`. |
 | Dynamic (no typed model) | clojure, haskell, ocaml, perl, zig, lean, plus the consumer targets go-cli, go-mcp, py-data and the packaged seneca-provider | Single dynamic value type throughout; README type columns are documentary. A consumer target has no typed model of its own — it reaches types, where they exist, through the SDK it wraps. |
@@ -142,9 +157,6 @@ per-language decision:
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in
   ts/py/csharp/swift/rust; inherent nullability on the JVM; comment-only in
   c/cpp; dart renders all fields nullable and notes requiredness in docs.
-- go's `MatchTyped` takes the data type, so it cannot hold a parent's path
-  parameter, or an id that a route types otherwise than the record does.
-  The untyped `Match` holds both.
 - An entity's match fills path parameters alone. A query parameter reaches
   the request only through the operation's own argument, typed by
   `<Name>*Match`, so `<Name>Match` does not carry one.

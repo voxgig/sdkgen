@@ -1,6 +1,7 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
 import { flowSteps, opReachable, invalidRequest, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
 
@@ -754,9 +755,22 @@ const generateRemove: OpGen = (ctx, step, index) => {
   // result depends on hash-sort order and flakes (see cheapshark).
   Content(`    const ${matchvar}: any = { id: ${rid(entity, srcdatavar)} }
 `)
-  parentMatch(step, matchvar)
+  parentMatch(step, matchvar, entity, srcdatavar)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      assert.strictEqual(${rid(entity, `((await ${entvar}.load(${matchvar})).data() as any)`)}, ${rid(entity, srcdatavar)})
+    }
+`)
+  }
   Content(`    await ${entvar}.remove(${matchvar})
   `)
+  if (checked) {
+    Content(`  if (!setup.live) {
+      await assert.rejects(${entvar}.load(${matchvar}), (err: any) => true === err.notFound)
+    }
+  `)
+  }
 }
 
 
@@ -785,10 +799,16 @@ function fixtureIdentity(entity: any): string {
 
 
 // A child's route names its parents, and an entity no earlier step has
-// filled knows none of them, so the call itself gives each parent id.
-function parentMatch(step: any, matchvar: string) {
+// filled knows none of them, so the call itself gives each parent id. The
+// entity's own id under the route's name for it comes from the record.
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string) {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   each(step.m, (mi: any) => {
-    if ('id' !== mi.key$ && !mi.key$.endsWith('$')) {
+    if (own.includes(mi.key$)) {
+      Content(`    ${matchvar}['${mi.key$}'] = ${srcdatavar}['${mi.key$}'] ?? ${rid(entity, srcdatavar!)}
+`)
+    }
+    else if ('id' !== mi.key$ && !mi.key$.endsWith('$')) {
       Content(`    ${matchvar}['${mi.key$}'] = setup.idmap['${mi.key$}'] ?? setup.idmap['${mi.val$}']
 `)
     }
@@ -802,7 +822,7 @@ function parentMatch(step: any, matchvar: string) {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string) {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     parentMatch(step, matchvar)

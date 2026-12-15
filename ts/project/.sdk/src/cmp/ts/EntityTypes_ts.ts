@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, tsTypeName, tsMatchTypeName, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, tsTypeName, tsMatchTypeName, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -82,7 +82,7 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
+        const { items } = opTypeShape(ent, opname)
 
         Content(`export interface ${typeName} {
 `)

@@ -1798,6 +1798,157 @@ The root README's `Upstream API` line shows the API's server URL as code,
 as it already showed a templated one, because an API need not answer at its
 base URL. A contact URL or a home page is still linked.
 
+## Upgrade to 4.74.0
+
+4.74.0 changes generated types that application code can name, so read
+this section before you regenerate. It corrects the request type of an
+operation whose endpoints take different parameters, gives `go` and `py`
+the match type that `ts` has had since 4.68.0, and makes each generated
+flow test check its remove. Code that builds a corrected request type in
+`go`, `rust`, `java`, `kotlin` or `scala` needs an edit to compile. So
+does `swift` code that reads a member the correction makes optional, and
+`go` code that calls `MatchTyped`. A project with none of that code need
+do nothing beyond [the safe path](#the-safe-path).
+
+### Build a request type with every endpoint's parameters
+
+An operation that reaches several endpoints has one request type. Where
+those endpoints differ in path and share no required parameter, 4.73.0
+took the type's parameters from one endpoint alone. The type then had no
+member for another endpoint's parameter, and it required the first
+endpoint's parameter of every call. The `pet` entity of the OpenAPI pet
+store example lists by status at one endpoint and by tag at another:
+`PetListMatch` held `status` alone, required, and a `ts` call that listed
+by tag did not compile.
+
+The type now holds each parameter of each endpoint. A parameter is
+required only where every endpoint declares it and requires it, and is
+optional otherwise, so `PetListMatch` holds `status` and `tag`, both
+optional. `PetCreateData` no longer requires `id`, which the endpoint
+that adds a pet does not take. In `c`, `cpp` and `elixir` the member's
+comment names the endpoints that require it. Where two endpoints give one
+parameter different types, the member takes either: `string | number` in
+`ts`, and the open type of a target that has no union, such as `any` in
+`go`. The `validate` feature follows the type, so it no longer refuses a
+call to one endpoint for lacking another endpoint's parameter. The server
+still refuses a call that lacks what its own endpoint requires.
+
+A member the type already held keeps its position, and the parameters
+that other endpoints add follow the last of them. The examples in each
+README and REFERENCE do not change: each still passes what one endpoint
+takes. `ts/test/opshape.test.ts` pins the members and their order. The
+lanes of `ts/test/generatedcompile.test.ts` under `an operation whose
+routes each take a parameter of their own` compile a request that holds
+the tag alone in `ts`, `go`, `rust`, `csharp`, `java`, `scala`, `swift`,
+`c` and `cpp`.
+
+Code that builds or reads a changed type needs an edit in seven targets.
+Each row shows a type `ItemListMatch` that held one required string,
+`status`, and gains a second member, `tag`:
+
+| Target | 4.73.0 | 4.74.0 |
+| --- | --- | --- |
+| `go` | `ItemListMatch{Status: "open"}` | `ItemListMatch{Status: &status}`, a pointer, sent only when set |
+| `rust` | `ItemListMatch { status: "open".into() }` | `ItemListMatch { status: Some("open".into()), tag: None }` |
+| `java` | `new ItemListMatch("open")` | `new ItemListMatch("open", null)` |
+| `kotlin` | `ItemListMatch("open")` | `ItemListMatch("open", null)` |
+| `scala` | `ItemListMatch("open")` | `ItemListMatch("open", null)` |
+| `swift` | `let status: String = match.status` | `let status: String? = match.status` |
+| `csharp` | `string status = match.status` | `string? status = match.status`, or the compiler warns |
+
+`java`, `kotlin` and `scala` write an optional member as they write a
+required one, so in those three the change is the added constructor
+arguments. In each other target that types a request, the member becomes
+optional in the type or in its comment, and a call that sets it is written
+as before. Code in `c` or `cpp` that sets a type's members by position
+sets the ones it set before, because the added members follow them.
+
+### Type a request in a target of your own with `opTypeShape`
+
+`opRequestShape` and `opParams` return what they returned in 4.73.0: the
+members a generated example passes, which reach one endpoint. A component
+of your own that declares a request type calls
+[`opTypeShape`](../reference/api.md#typing-helpers) in their place, and
+`opTypeParams` for the parameters alone. A component that keeps calling
+`opRequestShape` generates the type it generated before.
+
+### Pass `go`'s `MatchTyped` a `<Name>Match`
+
+Each entity of a `go` SDK now has a struct `<Name>Match` in
+`entity/types.go`, and the entity's `MatchTyped` takes and returns it in
+place of the data struct `<Name>`. It holds each field of the record and
+each path parameter of the entity's endpoints. Every member is a pointer
+that stays out of the match while unset, and a name that the record and an
+endpoint type differently is `any`. The data struct had no member for a
+path parameter that is not a field of the record, such as a parent's id.
+
+| 4.73.0 | 4.74.0 |
+| --- | --- |
+| `ent.MatchTyped(Board{Id: "b1"})` | `ent.MatchTyped(BoardMatch{Id: &id})` |
+| `match := ent.MatchTyped()`, a `Board` | `match := ent.MatchTyped()`, a `BoardMatch` whose members are `nil` while unset |
+
+The untyped `Match` does not change. A name that another generated type
+or a constructor already holds takes a number, from 2, as
+[the typed-models reference](../reference/typed-models.md) describes. The
+lane of `ts/test/generatedcompile.test.ts` named for `MatchTyped` builds a
+match that holds a parent's parameter and loads through it.
+
+### Read a `py` match as `<Name>Match`
+
+Each entity of a `py` SDK now has a `TypedDict` named `<Name>Match` in its
+types module, with every key optional, and the entity's `match_get` and
+`match_set` are annotated with it. Until now `match_get` was annotated as
+returning the data type `<Name>`, and `match_set` had no annotation.
+Nothing changes at run time. Where a type checker reads code that declares
+the result of `match_get` as `<Name>`, declare it as `<Name>Match`.
+
+### Expect a generated flow test to check its remove
+
+A generated entity test runs a basic flow that creates a record and, where
+the entity has the operation, removes it. Run offline, a flow whose entity
+can load the record by the match it removes with now loads it just before
+the remove and again after it, and the second load must answer not found.
+An SDK whose `remove` leaves the record now fails its own entity test,
+also for an entity that has no `list` to show what was left. A live run
+makes neither load, because an API can keep a removed record readable.
+`scala` has no live mode, so its flow always makes both.
+The lanes of `ts/test/generatedcompile.test.ts` named for a remove that
+removes nothing run that case in `ts`, `js`, `go`, `py`, `rb`, `php`,
+`lua` and `perl`.
+
+Where an endpoint names the entity's own id otherwise than `id`, as
+`DELETE /star/{star_id}` does, the flow fills that name from the record it
+created, in a live run as well.
+
+The mock of a `js` SDK's `test` feature now finds a record by the keys
+that the `ts` one uses: `id`, the id field the model declares, and the
+parameter that the entity's own endpoint ends in. A record gains each of
+those keys when the mock seeds or creates it. A test of the project's own
+that compares a whole mock record of a `js` SDK needs the added key, where
+the entity has one.
+
+### Know which generated files change in 4.74.0
+
+For the bundled targets, regenerating an SDK changes these files, and no
+other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `go` | `entity/types.go` | Each entity gains its `<Name>Match` struct. |
+| `go` | each entity's file in `entity/` | `MatchTyped` takes and returns the match type. |
+| `py` | its types module | Each entity gains its `<Name>Match` type. |
+| `py` | each entity's file | `match_get` and `match_set` are annotated with the match type. |
+| `js`, in a project that has the `test` feature | `src/feature/test/TestFeature.js` | The mock keys a record as the `ts` one does. |
+| `ts`, `js`, `go`, `py`, `rb`, `lua`, `perl`, `php`, `java`, `kotlin`, `scala`, `csharp`, `rust`, `cpp` | the generated test of each entity whose flow removes a record | The flow loads the record before the remove and after it. |
+
+An API with an operation whose endpoints take different parameters changes
+these as well:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts`, `js`, `go`, `py`, `rb`, `php`, `lua`, `rust`, `csharp`, `java`, `kotlin`, `scala`, `swift`, `c`, `cpp`, `elixir` | its types file | The operation's request type holds each endpoint's parameters. |
+| Each SDK target, in a project that has the `validate` feature | its generated `Schema` module | The operation's spec does the same. |
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

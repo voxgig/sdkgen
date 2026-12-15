@@ -6,7 +6,7 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames, phpTypeName, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, phpTypeName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -95,7 +95,7 @@ class ${TypeName}
           }
 
           const typeName = opTypeName(Name, opname)
-          const { items } = opRequestShape(ent, opname)
+          const { items } = opTypeShape(ent, opname)
 
           Content(`/** Request payload for ${Name}#${opname}. */
 class ${typeName}

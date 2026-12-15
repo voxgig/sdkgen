@@ -18,10 +18,10 @@ import { aliasCmpText } from '../dist/action/target.js'
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
-  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
+  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
-  REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
+  REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
@@ -3363,6 +3363,61 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(/Inputs\b/.test(create) && /Title\b/.test(create) &&
       !/\b(Id|CreatedAt|Status)\b/.test(create),
     'go: AssetCreateData is not the request body:\n' + create)
+  })
+
+
+  test('go: MatchTyped takes a match type that holds every route parameter', async () => {
+    const out = await generate(['go'], undefined, matchSlotModel())
+
+    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const struct = (name: string) =>
+      (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
+    strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +
+      '\tId any `json:"id,omitempty"`\n' +
+      '\tTitle *string `json:"title,omitempty"`\n' +
+      '}', 'go: a parameter typed otherwise than its field is not any')
+    strictEqual(struct('ItemPageMatch'), 'type ItemPageMatch struct {\n' +
+      '\tId *string `json:"id,omitempty"`\n' +
+      '\tTitle *string `json:"title,omitempty"`\n' +
+      '\tBoxId *string `json:"box_id,omitempty"`\n' +
+      '\tItemId *string `json:"item_id,omitempty"`\n' +
+      '\tPageNumber *int `json:"page_number,omitempty"`\n' +
+      '}', 'go: the parent route parameters are not in the match type')
+
+    for (const [file, cls, match] of [['project', 'ProjectEntity', 'ProjectMatch'],
+      ['photo', 'PhotoEntity', 'PhotoMatch']]) {
+      const ent = findFile(out, 'go/entity/' + file + '_entity.go') ?? ''
+      ok(ent.includes('func (e *' + cls + ') MatchTyped(match ...' + match + ') ' + match + ' {'),
+        'go: ' + cls + '.MatchTyped does not take ' + match)
+    }
+  })
+
+
+  test('py: match_get and match_set name a match type that holds every route parameter', async () => {
+    const out = await generate(['py'], undefined, matchSlotModel())
+
+    const types = findFile(out, 'demo_types.py') ?? ''
+    const dict = (name: string) =>
+      (new RegExp('class ' + name + '\\(TypedDict, total=False\\):\\n(    .*\\n)*').exec(types) ?? [''])[0]
+    strictEqual(dict('ProjectMatch'), 'class ProjectMatch(TypedDict, total=False):\n' +
+      '    id: Any\n' +
+      '    title: str\n', 'py: a parameter typed otherwise than its field is not Any')
+    strictEqual(dict('ItemPageMatch'), 'class ItemPageMatch(TypedDict, total=False):\n' +
+      '    id: str\n' +
+      '    title: str\n' +
+      '    box_id: str\n' +
+      '    item_id: str\n' +
+      '    page_number: int\n', 'py: the parent route parameters are not in the match type')
+
+    for (const [file, match] of [['project', 'ProjectMatch'], ['photo', 'PhotoMatch']]) {
+      const ent = findFile(out, 'entity/' + file + '_entity.py') ?? ''
+      ok(ent.includes('    def match_get(self) -> ' + match + ':'),
+        'py: ' + file + ' match_get does not return ' + match)
+      ok(ent.includes('    def match_set(self, args: Optional[' + match + '] = None):'),
+        'py: ' + file + ' match_set does not take ' + match)
+      ok(ent.includes('from typing import Optional\n') && ent.includes('    ' + match + ',\n)'),
+        'py: ' + file + ' does not import Optional and ' + match)
+    }
   })
 
 
@@ -8198,9 +8253,72 @@ main: kit: flow: BasicBadgeFlow: {
   })
 
 
+  // A remove that fills the route's own id from the shared id map addresses a
+  // record the flow never made, and a remove that removes nothing then passes.
+  // The loads that check it run offline only, and the remove in both modes;
+  // the scala suite has no live mode.
+  const REMOVE_NOT_LIVE = /^\s*(if\s*\(?\s*(!|not\s+|empty\()\s*setup(\.live|\["live"\]|->\{live\})|unless\s+setup\[:live\])/
+  const indent = (line: string) => line.length - line.trimStart().length
+  function offline(lines: string[], at: number, removeAt: number): boolean {
+    for (let g = at - 1; g >= Math.max(0, at - 8); g--) {
+      if (REMOVE_NOT_LIVE.test(lines[g])) {
+        const inside = lines.slice(g + 1, at + 1).every((line) =>
+          indent(line) > indent(lines[g]) || '{' === line.trim())
+        let call = removeAt
+        while (0 < call && lines[call].trim().startsWith('.')) call--
+        return inside && indent(lines[call]) <= indent(lines[g])
+      }
+    }
+    return false
+  }
+  test('a flow remove addresses the created record under the route\'s own id name, then loads it as gone, in every target', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, ownIdRoutes())
+    const flat = (line: string) => line.toLowerCase().replace(/[_$]/g, '')
+    const flowing: string[] = []
+    const wrong: string[] = []
+    for (const target of targets) {
+      for (const name of ['nova', 'meteor', 'nebula']) {
+        const file = filesFor(out, target).find(([path, content]) =>
+          new RegExp(name, 'i').test(Path.basename(path)) && /test|\.t$/i.test(path) &&
+          flat(content).includes(name + 'ref01matchrm0'))
+        if (null == file) continue
+        const match = name + 'ref01matchrm0'
+        const lines = file[1].split('\n').map(flat)
+        const removeAt = lines.findIndex((line) => line.includes(match) && line.includes('remove('))
+        if (-1 === removeAt) continue
+        flowing.push(target + ' ' + name)
+        const own = lines.slice(0, removeAt).filter((line) =>
+          line.includes(match) && line.includes(name + 'id') && !line.includes('idmap'))
+        if (!own.some((line) => line.includes(name + 'ref01data'))) {
+          wrong.push(`${target} ${name}: ${name}_id not read from the created record`)
+        }
+        const loads = lines.map((line, i) => line.includes(match) && /load\(/.test(line) ? i : -1)
+          .filter((i) => -1 !== i && i !== removeAt)
+        const before = loads.filter((i) => i < removeAt).pop()
+        const after = loads.find((i) => i > removeAt)
+        if (null == after) {
+          wrong.push(`${target} ${name}: no load of the removed record`)
+        }
+        for (const [label, at] of [['before', before], ['after', after]] as [string, number | undefined][]) {
+          if (null != at && 'scala' !== target && !offline(lines, at, removeAt)) {
+            wrong.push(`${target} ${name}: the load ${label} the remove also runs live`)
+          }
+        }
+      }
+    }
+    deepStrictEqual([...new Set(flowing.map((f) => f.split(' ')[0]))].sort(),
+      ['cpp', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts'],
+      'the targets whose basic flow removes')
+    deepStrictEqual(wrong, [], 'flow removes that can pass without removing the record:\n' + wrong.join('\n'))
+  })
+
+
+  // A list by status or by tag is typed with both, optional, and its example
+  // still passes the status its own route needs.
   test('a create whose routes each need a parent of their own passes one route\'s parent, in every target', async () => {
     const targets = sdkTargets()
-    const out = await generate(targets, undefined, parentedCreate())
+    const out = await generate(targets, undefined, parentedCreate() + routeShapes(['pet']))
 
     // A placeholder body is an illustration, not a call.
     const placeholder = /\/\*|\.\.\./
@@ -8213,6 +8331,21 @@ main: kit: flow: BasicBadgeFlow: {
       wrong.push(...found.filter((line: string) => !/\b(conversation|message)_id\b/.test(line)))
     }
     deepStrictEqual(wrong, [], 'create examples that reach no route:\n' + wrong.join('\n'))
+
+    const lists: string[] = []
+    for (const target of [...targets, 'top']) {
+      const files = 'top' === target ? { 'top/README.md': out['README.md'] } : out
+      const found = opCalls(files, target, 'list', /[Pp]et/)
+      ok('top' === target || 0 < found.length, target + ': no pet list example found')
+      lists.push(...found.filter((line: string) => !/\bstatus\b/.test(line) || /\btag\b/.test(line)))
+    }
+    deepStrictEqual(lists, [], 'list examples that pass no route\'s parameter, or both:\n' + lists.join('\n'))
+
+    const match = Object.entries(out).filter(([p]) => /^ts\/src\/\w+Types\.ts$/.test(p))
+      .map(([, text]) => String(text).match(/interface PetListMatch \{[^}]*\}/)?.[0]).find((m) => null != m)
+    ok(null != match, 'no ts request type for the pet list')
+    ok(/\bstatus\?: string/.test(match!) && /\btag\?: string/.test(match!),
+      'the ts list request type lacks an optional status or tag:\n' + match)
   })
 
 
