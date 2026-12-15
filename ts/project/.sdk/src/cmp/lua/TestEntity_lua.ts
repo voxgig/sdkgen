@@ -878,17 +878,21 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`    local ${matchvar}_found, ${matchvar}_err = ${entvar}:load(${matchvar}, nil)
-    assert.is_nil(${matchvar}_err)
-    assert.are.equal(${srcdatavar}[${rid(entity)}], helpers.to_map(${matchvar}_found:data_get())[${rid(entity)}])
+    Content(`    if not setup.live then
+      local ${matchvar}_found, ${matchvar}_err = ${entvar}:load(${matchvar}, nil)
+      assert.is_nil(${matchvar}_err)
+      assert.are.equal(${srcdatavar}[${rid(entity)}], helpers.to_map(${matchvar}_found:data_get())[${rid(entity)}])
+    end
 `)
   }
   Content(`    local _, err = ${entvar}:remove(${matchvar}, nil)
     assert.is_nil(err)
 `)
   if (checked) {
-    Content(`    local _, ${matchvar}_gone = ${entvar}:load(${matchvar}, nil)
-    assert.is_true(type(${matchvar}_gone) == 'table' and nil ~= ${matchvar}_gone.not_found and ${matchvar}_gone:not_found(), "the removed record must not load")
+    Content(`    if not setup.live then
+      local _, ${matchvar}_gone = ${entvar}:load(${matchvar}, nil)
+      assert.is_true(type(${matchvar}_gone) == 'table' and nil ~= ${matchvar}_gone.not_found and ${matchvar}_gone:not_found(), "the removed record must not load")
+    end
 `)
   }
 }

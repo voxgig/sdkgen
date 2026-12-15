@@ -675,18 +675,20 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`        assert helpers.to_map(runner.entity_data(${entvar}.load(${matchvar}, None)))[${rid(entity)}] == ${srcdatavar}[${rid(entity)}]
+    Content(`        if not setup["live"]:
+            assert helpers.to_map(runner.entity_data(${entvar}.load(${matchvar}, None)))[${rid(entity)}] == ${srcdatavar}[${rid(entity)}]
 `)
   }
   Content(`        ${entvar}.remove(${matchvar}, None)
 `)
   if (checked) {
-    Content(`        try:
-            ${entvar}.load(${matchvar}, None)
-            ${matchvar}_gone = False
-        except Exception as err:
-            ${matchvar}_gone = True is getattr(err, "not_found", False)
-        assert ${matchvar}_gone, "the removed record must not load"
+    Content(`        if not setup["live"]:
+            try:
+                ${entvar}.load(${matchvar}, None)
+                ${matchvar}_gone = False
+            except Exception as err:
+                ${matchvar}_gone = True is getattr(err, "not_found", False)
+            assert ${matchvar}_gone, "the removed record must not load"
 `)
   }
 }

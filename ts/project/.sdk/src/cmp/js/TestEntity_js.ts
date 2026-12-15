@@ -709,13 +709,17 @@ const generateRemove: OpGen = (ctx, step, index) => {
   parentMatch(step, matchvar, entity, srcdatavar)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`    assert.strictEqual(${rid(entity, `(await ${entvar}.load(${matchvar})).data()`)}, ${rid(entity, srcdatavar)})
+    Content(`    if (!setup.live) {
+      assert.strictEqual(${rid(entity, `(await ${entvar}.load(${matchvar})).data()`)}, ${rid(entity, srcdatavar)})
+    }
 `)
   }
   Content(`    await ${entvar}.remove(${matchvar})
   `)
   if (checked) {
-    Content(`  await assert.rejects(${entvar}.load(${matchvar}), (err) => true === err.notFound)
+    Content(`  if (!setup.live) {
+      await assert.rejects(${entvar}.load(${matchvar}), (err) => true === err.notFound)
+    }
   `)
   }
 }

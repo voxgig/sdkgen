@@ -798,15 +798,19 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`  is(${N}Helpers::to_map($V{${entvar}}->load($V{${matchvar}}, undef)->data_get)->{${rid(entity)}}, $V{${srcdatavar}}{${rid(entity)}}, '${entity.name} remove: the record loads before');
+    Content(`  if (!$setup->{live}) {
+    is(${N}Helpers::to_map($V{${entvar}}->load($V{${matchvar}}, undef)->data_get)->{${rid(entity)}}, $V{${srcdatavar}}{${rid(entity)}}, '${entity.name} remove: the record loads before');
+  }
 `)
   }
   Content(`  $V{${entvar}}->remove($V{${matchvar}}, undef);
   pass('${entity.name} remove: completed');
 `)
   if (checked) {
-    Content(`  eval { $V{${entvar}}->load($V{${matchvar}}, undef); 1 };
-  ok(Scalar::Util::blessed($@) && $@->can('not_found') && $@->not_found, '${entity.name} remove: the removed record must not load');
+    Content(`  if (!$setup->{live}) {
+    eval { $V{${entvar}}->load($V{${matchvar}}, undef); 1 };
+    ok(Scalar::Util::blessed($@) && $@->can('not_found') && $@->not_found, '${entity.name} remove: the removed record must not load');
+  }
 `)
   }
 }

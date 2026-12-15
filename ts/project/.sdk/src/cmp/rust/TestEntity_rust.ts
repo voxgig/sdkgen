@@ -784,11 +784,13 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`    let ${matchvar}_found = to_map(&${entvar}
-        .load(${matchvar}.clone(), Value::Noval)
-        .expect("load before remove failed")
-        .data(None));
-    assert!(live_same_id(&getp(&${matchvar}_found, ${rid(entity)}), &getp(&${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+    Content(`    if !setup.live {
+        let ${matchvar}_found = to_map(&${entvar}
+            .load(${matchvar}.clone(), Value::Noval)
+            .expect("load before remove failed")
+            .data(None));
+        assert!(live_same_id(&getp(&${matchvar}_found, ${rid(entity)}), &getp(&${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+    }
 `)
   }
   Content(`    ${entvar}
@@ -796,9 +798,11 @@ ${parentMatch(step, matchvar, entity, srcdatavar)}`)
         .expect("remove failed");
 `)
   if (checked) {
-    Content(`    match ${entvar}.load(${matchvar}.clone(), Value::Noval) {
-        Err(err) => assert!(err.not_found(), "the removed record must not load: {}", err),
-        Ok(_) => panic!("the removed record must not load"),
+    Content(`    if !setup.live {
+        match ${entvar}.load(${matchvar}.clone(), Value::Noval) {
+            Err(err) => assert!(err.not_found(), "the removed record must not load: {}", err),
+            Ok(_) => panic!("the removed record must not load"),
+        }
     }
 `)
   }

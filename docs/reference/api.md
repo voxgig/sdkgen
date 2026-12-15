@@ -446,9 +446,11 @@ parents and of records the fixture seeds.
 
 Whether a generated flow test checks a remove step by a load of the same
 match: the entity has an id, and a load that gives `id` and the names the
-step binds reaches a route. The test then loads the record before the remove
-and expects a load after it to fail as not found, so a remove that removes
-nothing, or removes another record, fails the test.
+step binds reaches a route. Run offline, the test then loads the record
+before the remove and expects a load after it to fail as not found, so a
+remove that removes nothing, or removes another record, fails the test. A
+live run makes neither load: an API may keep a removed record readable, or
+answer for it with another status.
 
 ### `paramAncestors(entity) → string[][]`
 

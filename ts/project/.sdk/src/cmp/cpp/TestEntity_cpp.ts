@@ -829,20 +829,24 @@ const generateRemove: OpGen = (ctx, step: any, index) => {
 ${parentMatch(step, matchvar, '    ', entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`    ASSERT_EQ_VAL(getp(Helpers::toMapAny(${entvar}->load(Struct::clone(${matchvar}), Value::undef())->data()), ${rid(entity)}),
-        getp(${srcdatavar}, ${rid(entity)}), "the record loads before remove");
+    Content(`    if (!setup.live) {
+      ASSERT_EQ_VAL(getp(Helpers::toMapAny(${entvar}->load(Struct::clone(${matchvar}), Value::undef())->data()), ${rid(entity)}),
+          getp(${srcdatavar}, ${rid(entity)}), "the record loads before remove");
+    }
 `)
   }
   Content(`    ${entvar}->remove(Struct::clone(${matchvar}), Value::undef());
 `)
   if (checked) {
-    Content(`    bool ${matchvar}_gone = false;
-    try {
-      ${entvar}->load(Struct::clone(${matchvar}), Value::undef());
-    } catch (const SdkErrorPtr& err) {
-      ${matchvar}_gone = err->notFound();
+    Content(`    if (!setup.live) {
+      bool ${matchvar}_gone = false;
+      try {
+        ${entvar}->load(Struct::clone(${matchvar}), Value::undef());
+      } catch (const SdkErrorPtr& err) {
+        ${matchvar}_gone = err->notFound();
+      }
+      ASSERT_TRUE(${matchvar}_gone, "the removed record must not load");
     }
-    ASSERT_TRUE(${matchvar}_gone, "the removed record must not load");
 `)
   }
   Content(`  }

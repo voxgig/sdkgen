@@ -924,19 +924,23 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`    assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny(((SdkEntity) ${entvar}.load(${matchvar}, null)).data()).get(${rid(entity)}), ${srcdatavar}.get(${rid(entity)})), "the record loads before remove");
+    Content(`    if (!setup.live) {
+      assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny(((SdkEntity) ${entvar}.load(${matchvar}, null)).data()).get(${rid(entity)}), ${srcdatavar}.get(${rid(entity)})), "the record loads before remove");
+    }
 `)
   }
   Content(`    ${entvar}.remove(${matchvar}, null);
 `)
   if (checked) {
-    Content(`    boolean ${matchvar}Gone = false;
-    try {
-      ${entvar}.load(${matchvar}, null);
-    } catch (RuntimeException err) {
-      ${matchvar}Gone = err instanceof SdkError && ((SdkError) err).notFound();
+    Content(`    if (!setup.live) {
+      boolean ${matchvar}Gone = false;
+      try {
+        ${entvar}.load(${matchvar}, null);
+      } catch (RuntimeException err) {
+        ${matchvar}Gone = err instanceof SdkError && ((SdkError) err).notFound();
+      }
+      assertTrue(${matchvar}Gone, "the removed record must not load");
     }
-    assertTrue(${matchvar}Gone, "the removed record must not load");
 `)
   }
 }

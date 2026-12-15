@@ -852,21 +852,25 @@ const generateRemove: OpGen = (ctx, step, index) => {
   parentMatch(step, matchvar, entity, srcdatavar)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`		${matchvar}Found, err := ${entvar}.Load(${matchvar}, nil)
-		if err != nil || !liveSameId(core.ToMapAny(entityData(${matchvar}Found))[${rid(entity)}], ${srcdatavar}[${rid(entity)}]) {
-			t.Fatalf("load before remove failed: %v", err)
+    Content(`		if !setup.live {
+			${matchvar}Found, err := ${entvar}.Load(${matchvar}, nil)
+			if err != nil || !liveSameId(core.ToMapAny(entityData(${matchvar}Found))[${rid(entity)}], ${srcdatavar}[${rid(entity)}]) {
+				t.Fatalf("load before remove failed: %v", err)
+			}
 		}
 `)
   }
-  Content(`		_, err ${checked ? '=' : errOp} ${entvar}.Remove(${matchvar}, nil)
+  Content(`		_, err ${errOp} ${entvar}.Remove(${matchvar}, nil)
 		if err != nil {
 			t.Fatalf("remove failed: %v", err)
 		}
 `)
   if (checked) {
-    Content(`		_, err = ${entvar}.Load(${matchvar}, nil)
-		if nf, ok := err.(interface{ NotFound() bool }); !ok || !nf.NotFound() {
-			t.Fatalf("expected the removed record to be not found: %v", err)
+    Content(`		if !setup.live {
+			_, err = ${entvar}.Load(${matchvar}, nil)
+			if nf, ok := err.(interface{ NotFound() bool }); !ok || !nf.NotFound() {
+				t.Fatalf("expected the removed record to be not found: %v", err)
+			}
 		}
 `)
   }

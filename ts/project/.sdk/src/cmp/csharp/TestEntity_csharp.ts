@@ -971,22 +971,28 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`        Assert.True(TestRunner.LiveSameId(StructUtils.GetProp(Helpers.ToMapAny(((IEntity)${entvar}.Load(${matchvar}, null)!).Data()), ${rid(entity)}), StructUtils.GetProp(${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+    Content(`        if (!setup.Live)
+        {
+            Assert.True(TestRunner.LiveSameId(StructUtils.GetProp(Helpers.ToMapAny(((IEntity)${entvar}.Load(${matchvar}, null)!).Data()), ${rid(entity)}), StructUtils.GetProp(${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+        }
 `)
   }
   Content(`        ${entvar}.Remove(${matchvar}, null);
 `)
   if (checked) {
-    Content(`        var ${matchvar}Gone = false;
-        try
+    Content(`        if (!setup.Live)
         {
-            ${entvar}.Load(${matchvar}, null);
+            var ${matchvar}Gone = false;
+            try
+            {
+                ${entvar}.Load(${matchvar}, null);
+            }
+            catch (Exception err)
+            {
+                ${matchvar}Gone = err is ${ctx.model.const.Name}Error ${matchvar}Err && ${matchvar}Err.NotFound;
+            }
+            Assert.True(${matchvar}Gone, "the removed record must not load");
         }
-        catch (Exception err)
-        {
-            ${matchvar}Gone = err is ${ctx.model.const.Name}Error ${matchvar}Err && ${matchvar}Err.NotFound;
-        }
-        Assert.True(${matchvar}Gone, "the removed record must not load");
 `)
   }
 }

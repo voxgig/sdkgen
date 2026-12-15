@@ -8255,6 +8255,22 @@ main: kit: flow: BasicBadgeFlow: {
 
   // A remove that fills the route's own id from the shared id map addresses a
   // record the flow never made, and a remove that removes nothing then passes.
+  // The loads that check it run offline only, and the remove in both modes;
+  // the scala suite has no live mode.
+  const REMOVE_NOT_LIVE = /^\s*(if\s*\(?\s*(!|not\s+|empty\()\s*setup(\.live|\["live"\]|->\{live\})|unless\s+setup\[:live\])/
+  const indent = (line: string) => line.length - line.trimStart().length
+  function offline(lines: string[], at: number, removeAt: number): boolean {
+    for (let g = at - 1; g >= Math.max(0, at - 8); g--) {
+      if (REMOVE_NOT_LIVE.test(lines[g])) {
+        const inside = lines.slice(g + 1, at + 1).every((line) =>
+          indent(line) > indent(lines[g]) || '{' === line.trim())
+        let call = removeAt
+        while (0 < call && lines[call].trim().startsWith('.')) call--
+        return inside && indent(lines[call]) <= indent(lines[g])
+      }
+    }
+    return false
+  }
   test('a flow remove addresses the created record under the route\'s own id name, then loads it as gone, in every target', async () => {
     const targets = sdkTargets()
     const out = await generate(targets, undefined, ownIdRoutes())
@@ -8277,8 +8293,17 @@ main: kit: flow: BasicBadgeFlow: {
         if (!own.some((line) => line.includes(name + 'ref01data'))) {
           wrong.push(`${target} ${name}: ${name}_id not read from the created record`)
         }
-        if (!lines.slice(removeAt + 1).some((line) => line.includes(match) && /load\(/.test(line))) {
+        const loads = lines.map((line, i) => line.includes(match) && /load\(/.test(line) ? i : -1)
+          .filter((i) => -1 !== i && i !== removeAt)
+        const before = loads.filter((i) => i < removeAt).pop()
+        const after = loads.find((i) => i > removeAt)
+        if (null == after) {
           wrong.push(`${target} ${name}: no load of the removed record`)
+        }
+        for (const [label, at] of [['before', before], ['after', after]] as [string, number | undefined][]) {
+          if (null != at && 'scala' !== target && !offline(lines, at, removeAt)) {
+            wrong.push(`${target} ${name}: the load ${label} the remove also runs live`)
+          }
         }
       }
     }

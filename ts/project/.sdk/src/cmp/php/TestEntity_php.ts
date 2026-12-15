@@ -864,19 +864,23 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`        $this->assertSame($${srcdatavar}[${rid(entity)}], Helpers::to_map($${entvar}->load($${matchvar}, null)->data_get())[${rid(entity)}] ?? null);
+    Content(`        if (empty($setup["live"])) {
+            $this->assertSame($${srcdatavar}[${rid(entity)}], Helpers::to_map($${entvar}->load($${matchvar}, null)->data_get())[${rid(entity)}] ?? null);
+        }
 `)
   }
   Content(`        $${entvar}->remove($${matchvar}, null);
 `)
   if (checked) {
-    Content(`        $${matchvar}_gone = false;
-        try {
-            $${entvar}->load($${matchvar}, null);
-        } catch (\\Throwable $err) {
-            $${matchvar}_gone = method_exists($err, 'notFound') && $err->notFound();
+    Content(`        if (empty($setup["live"])) {
+            $${matchvar}_gone = false;
+            try {
+                $${entvar}->load($${matchvar}, null);
+            } catch (\\Throwable $err) {
+                $${matchvar}_gone = method_exists($err, 'notFound') && $err->notFound();
+            }
+            $this->assertTrue($${matchvar}_gone, "the removed record must not load");
         }
-        $this->assertTrue($${matchvar}_gone, "the removed record must not load");
 `)
   }
 }

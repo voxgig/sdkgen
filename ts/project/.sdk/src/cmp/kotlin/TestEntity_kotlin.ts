@@ -689,19 +689,23 @@ const generateRemove: OpGen = (ctx, step, index) => {
 ${parentMatch(step, matchvar, entity, srcdatavar)}`)
   const checked = flowRemoveChecked(entity, step)
   if (checked) {
-    Content(`    assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny((${entvar}.load(${matchvar}, null) as SdkEntity).data())?.get(${rid(entity)}), ${srcdatavar}[${rid(entity)}]), "the record loads before remove")
+    Content(`    if (!setup.live) {
+      assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny((${entvar}.load(${matchvar}, null) as SdkEntity).data())?.get(${rid(entity)}), ${srcdatavar}[${rid(entity)}]), "the record loads before remove")
+    }
 `)
   }
   Content(`    ${entvar}.remove(${matchvar}, null)
 `)
   if (checked) {
-    Content(`    val ${matchvar}Gone = try {
-      ${entvar}.load(${matchvar}, null)
-      false
-    } catch (err: RuntimeException) {
-      err is SdkError && err.notFound
+    Content(`    if (!setup.live) {
+      val ${matchvar}Gone = try {
+        ${entvar}.load(${matchvar}, null)
+        false
+      } catch (err: RuntimeException) {
+        err is SdkError && err.notFound
+      }
+      assertTrue(${matchvar}Gone, "the removed record must not load")
     }
-    assertTrue(${matchvar}Gone, "the removed record must not load")
 `)
   }
 }
