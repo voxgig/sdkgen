@@ -745,6 +745,17 @@ function findings(base: Run, run: Run, v: Variation, full: boolean): Finding[] {
 }
 
 
+// The memory each worker of the full matrix is allowed, which leaves the rest
+// of a small machine to the parent and everything else on it.
+const WORKER_MEMORY = 3 * 1024 ** 3
+
+// One worker per core, as far as the memory this process may use allows.
+function workerCount(cores: number, total: number, constrained: number): number {
+  const memory = 0 < constrained ? Math.min(total, constrained) : total
+  return Math.max(1, Math.min(cores, Math.floor(memory / WORKER_MEMORY)))
+}
+
+
 type Survey = { ran: string[], found: Finding[], written: Map<string, Set<string>> }
 
 // Workers take the variations in turn, each against its own baseline run. The
@@ -800,6 +811,8 @@ export type {
 }
 
 export {
+  WORKER_MEMORY,
+  workerCount,
   TARGETS,
   SDK_TARGETS,
   FEATURES,

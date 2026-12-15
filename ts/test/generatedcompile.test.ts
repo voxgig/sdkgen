@@ -1,5 +1,6 @@
 
-import { before, after } from 'node:test'
+import { before, after, beforeEach } from 'node:test'
+import type { TestContext } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert'
 
 import { X509Certificate } from 'node:crypto'
@@ -9,6 +10,7 @@ import Net from 'node:net'
 import Os from 'node:os'
 import Path from 'node:path'
 import { spawn, spawnSync, ChildProcess } from 'node:child_process'
+import type { Readable } from 'node:stream'
 
 import { memfs } from 'memfs'
 
@@ -86,6 +88,7 @@ const KEYWORD_LIST = listOnly('crate',
 
 
 function materialise(files: Record<string, string>, root: string) {
+  claimTree(root)
   for (const [rel, content] of Object.entries(files)) {
     const path = Path.join(root, rel)
     Fs.mkdirSync(Path.dirname(path), { recursive: true })
@@ -155,17 +158,81 @@ function exunitCount(out: string): { total: number, failed: number } | null {
 type Run = { ok: boolean, out: string, unlaunchable: boolean, timedOut: boolean }
 
 
-// A windows toolchain shim is a BATCH FILE - `mvn.cmd`, `phpunit.bat` - and
-// node refuses to spawn one without a shell (CVE-2024-27980). Quote the
-// path rather than pass it bare: `shell: true` builds one command line, so
-// an unquoted `C:\Program Files\...` would split at the space. Everything
-// else spawns directly, which needs no quoting and cannot be shell-injected.
-function launch(
-  cmd: string, env?: NodeJS.ProcessEnv,
-): [string, { shell?: boolean, env?: NodeJS.ProcessEnv }] {
-  const shim = 'win32' === process.platform && /\.(cmd|bat)$/i.test(cmd)
-  return [shim ? '"' + cmd + '"' : cmd,
-    { ...(shim ? { shell: true } : {}), ...(env ? { env } : {}) }]
+// Lean unless SDKGEN_LANE_LEAN is 0, as every workflow sets it: there each
+// toolchain keeps its own defaults.
+const LANE_LEAN = '0' !== process.env.SDKGEN_LANE_LEAN
+const LANE_JOBS = '2'
+const GROUPED = 'win32' !== process.platform
+const CHILDGROUP = Path.join(__dirname, 'childgroup.js')
+const BACKSTOP_MS = 30 * 1000
+
+
+// Off CI, a tree a test writes where nothing stood goes when the test ends,
+// with its build output; one a suite's before() writes stays for the suite.
+const testTrees: string[][] = []
+
+function claimTree(root: string): void {
+  if (LANE_LEAN && 0 < testTrees.length && !Fs.existsSync(root)) testTrees[testTrees.length - 1].push(root)
+}
+
+// From the test's own after(), which runs for a skipped test too.
+beforeEach((t) => {
+  const trees: string[] = []
+  testTrees.push(trees)
+  ;(t as TestContext).after(() => {
+    testTrees.splice(testTrees.indexOf(trees), 1)
+    for (const root of trees) {
+      try {
+        removeTree(root)
+      }
+      catch {
+      }
+    }
+  })
+})
+
+
+// Off CI a lane child starts no build daemon and builds on LANE_JOBS cores.
+// The Kotlin strategy is a system property: /bin/sh drops a dotted variable.
+function laneEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const flags = (name: string, more: string) => [base[name], more].filter(Boolean).join(' ')
+  return {
+    ...base,
+    GRADLE_OPTS: flags('GRADLE_OPTS', '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=' + LANE_JOBS +
+      ' -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process'),
+    MSBUILDDISABLENODEREUSE: '1',
+    DOTNET_CLI_USE_MSBUILD_SERVER: '0',
+    UseSharedCompilation: 'false',
+    GOFLAGS: flags('GOFLAGS', '-p=' + LANE_JOBS),
+    CARGO_BUILD_JOBS: LANE_JOBS,
+    ERL_FLAGS: flags('ERL_FLAGS', '+S ' + LANE_JOBS),
+  }
+}
+
+
+type Launch = { file: string, args: string[], env?: NodeJS.ProcessEnv, shell?: boolean }
+
+
+// Every toolchain child starts here. On POSIX it runs under childgroup.js,
+// which stops its whole process group at the timeout and, off CI, sweeps
+// what the group leaves. A windows BATCH FILE shim (`mvn.cmd`) needs a shell
+// (CVE-2024-27980), and its path quoted so `C:\Program Files` stays one word.
+function launch(cmd: string, args: string[], timeoutMs: number, env?: NodeJS.ProcessEnv): Launch {
+  const childEnv = LANE_LEAN ? laneEnv(env ?? process.env) : env
+  if (GROUPED) {
+    return { file: process.execPath, env: childEnv,
+      args: [CHILDGROUP, String(timeoutMs), LANE_LEAN ? '1' : '0', cmd, ...args] }
+  }
+  const shim = /\.(cmd|bat)$/i.test(cmd)
+  return { file: shim ? '"' + cmd + '"' : cmd, args, env: childEnv, ...(shim ? { shell: true } : {}) }
+}
+
+
+// What childgroup.js reported on descriptor 3, as outcome() reads it.
+function grouped(text: string | null | undefined): { expired: boolean, error?: Error } {
+  const said = '' === (text ?? '') ? {} : JSON.parse(text!)
+  return { expired: true === said.timedOut,
+    ...(null == said.unlaunchable ? {} : { error: new Error(said.unlaunchable) }) }
 }
 
 
@@ -203,20 +270,25 @@ function run(
   cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv,
   timeoutMs: number = RUN_TIMEOUT_MS,
 ): Run {
-  const [file, opts] = launch(cmd, env)
+  const child = launch(cmd, args, timeoutMs, env)
 
-  const res = spawnSync(file, args,
+  // childgroup.js keeps the timeout; node's is the backstop, and its TERM
+  // reaches the group through childgroup.js where a KILL would not.
+  const res = spawnSync(child.file, child.args,
     {
       cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-      timeout: timeoutMs,
-      killSignal: 'SIGKILL',
-      ...opts,
+      timeout: GROUPED ? timeoutMs + BACKSTOP_MS : timeoutMs,
+      killSignal: GROUPED ? 'SIGTERM' : 'SIGKILL',
+      stdio: GROUPED ? ['pipe', 'pipe', 'pipe', 'pipe'] : 'pipe',
+      env: child.env,
+      shell: child.shell,
     })
+  const said = GROUPED ? grouped(res.output?.[3]) : { expired: false }
 
   // stdout last: a runner's verdict is there, and a tail of the whole has to
   // show it past a compiler's warnings.
   return outcome(cmd, timeoutMs, String(res.stderr || '') + String(res.stdout || ''),
-    res.status, res.signal, res.error)
+    res.status, res.signal, said.error ?? res.error, said.expired)
 }
 
 
@@ -229,8 +301,9 @@ function runWatched(
   cmd: string, args: string[], cwd: string, mark: string,
   env?: NodeJS.ProcessEnv, timeoutMs: number = RUN_TIMEOUT_MS,
 ): Promise<Watched> {
-  const [file, opts] = launch(cmd, env)
+  const launched = launch(cmd, args, timeoutMs, env)
   let out = ''
+  let report = ''
   let marked = 0
   let expired = false
   let killer: NodeJS.Timeout | undefined
@@ -238,8 +311,9 @@ function runWatched(
   return new Promise((resolve) => {
     const done = (status: number | null, signal: string | null, error?: Error) => {
       clearTimeout(killer)
+      const said = GROUPED ? grouped(report) : { expired: false }
       resolve({
-        ...outcome(cmd, timeoutMs, out, status, signal, error, expired),
+        ...outcome(cmd, timeoutMs, out, status, signal, said.error ?? error, expired || said.expired),
         marked, exited: Date.now(),
       })
     }
@@ -250,22 +324,29 @@ function runWatched(
 
     let child: ChildProcess
     try {
-      child = spawn(file, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...opts })
+      child = spawn(launched.file, launched.args, {
+        cwd, stdio: GROUPED ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+        env: launched.env,
+        shell: launched.shell,
+      })
     }
     catch (error: any) {
       return done(null, null, error)
     }
+    const reported = child.stdio[3] as Readable | undefined
 
     // A grandchild can hold the pipes open after the kill, so close them, as
     // spawnSync does at its timeout.
     killer = setTimeout(() => {
       expired = true
-      child.kill('SIGKILL')
+      child.kill(GROUPED ? 'SIGTERM' : 'SIGKILL')
       child.stdout!.destroy()
       child.stderr!.destroy()
-    }, timeoutMs)
+      reported?.destroy()
+    }, GROUPED ? timeoutMs + BACKSTOP_MS : timeoutMs)
     child.stdout!.setEncoding('utf8').on('data', seen)
     child.stderr!.setEncoding('utf8').on('data', seen)
+    reported?.setEncoding('utf8').on('data', (chunk: string) => { report += chunk })
     child.on('error', (error: Error) => done(null, null, error))
     child.on('close', (status: number | null, signal: string | null) => done(status, signal))
   })
@@ -611,6 +692,133 @@ describe('run', () => {
       undefined, 1000)
     strictEqual(ran.timedOut, true, ran.out)
     ok(ran.out.startsWith(process.execPath + ' did not finish within 1s on this machine'), ran.out)
+  })
+
+
+  const posix = { skip: !GROUPED && 'process groups are POSIX' }
+  const started = (out: string) => Number(/started (\d+)/.exec(out)?.[1] ?? 0)
+
+  // A zombie still answers a signal: it is gone once its new parent reaps it.
+  const running = (pid: number) => {
+    try {
+      if (0 < pid) process.kill(pid, 0)
+    }
+    catch {
+      return false
+    }
+    try {
+      return !/^\d+ \(.*\) Z/.test(Fs.readFileSync('/proc/' + pid + '/stat', 'utf8'))
+    }
+    catch {
+      return true
+    }
+  }
+  const gone = async (pid: number) => {
+    for (let i = 0; i < 40 && running(pid); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    return !running(pid)
+  }
+  // Never pid 0, which is this process's own group.
+  const reap = (pid: number) => {
+    try {
+      if (0 < pid) process.kill(pid, 'SIGKILL')
+    }
+    catch {
+    }
+  }
+
+  test('stops what its command started when the command outlives its timeout', posix, async () => {
+    const ran = run('/bin/sh', ['-c', 'sleep 30 & echo started $!; wait'], process.cwd(), undefined, 1000)
+    const pid = started(ran.out)
+    try {
+      strictEqual(ran.timedOut, true, ran.out)
+      ok(0 < pid, 'no pid in: ' + ran.out)
+      ok(await gone(pid), 'sleep ' + pid + ' outlived the run that started it')
+    }
+    finally {
+      reap(pid)
+    }
+  })
+
+  test('off CI, stops what its command left running when it exits', posix, async () => {
+    const ran = run('/bin/sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo started $!'], process.cwd())
+    const pid = started(ran.out)
+    try {
+      strictEqual(ran.ok, true, ran.out)
+      ok(0 < pid, 'no pid in: ' + ran.out)
+      strictEqual(await gone(pid), LANE_LEAN, 'sleep ' + pid + (LANE_LEAN ? ' outlived the run' : ' was stopped'))
+    }
+    finally {
+      reap(pid)
+    }
+  })
+
+  test('passes a signal on to all its command started, and ends by it', posix, async () => {
+    const child = spawn(process.execPath,
+      [CHILDGROUP, '60000', '0', '/bin/sh', '-c', 'sleep 30 & echo started $!; wait'],
+      { stdio: ['ignore', 'pipe', 'pipe', 'ignore'] })
+    let out = ''
+    const ended = new Promise<string | null>((resolve) => child.on('close', (_code, signal) => resolve(signal)))
+    await new Promise<void>((resolve) => child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      out += chunk
+      if (0 < started(out)) resolve()
+    }))
+    const pid = started(out)
+    try {
+      child.kill('SIGTERM')
+      strictEqual(await ended, 'SIGTERM')
+      ok(await gone(pid), 'sleep ' + pid + ' outlived the signal')
+    }
+    finally {
+      reap(pid)
+    }
+  })
+
+  test('stops what its command started when the test process ends', posix, async () => {
+    const parent = 'require("node:child_process").spawn(process.execPath, ' +
+      JSON.stringify([CHILDGROUP, '60000', '0', '/bin/sh', '-c', 'sleep 30 & echo started $!; wait']) +
+      ', { stdio: ["ignore", "inherit", "inherit", "ignore"] }); setTimeout(() => process.exit(0), 500)'
+    const ran = spawnSync(process.execPath, ['-e', parent], { encoding: 'utf8', timeout: 20000 })
+    const pid = started(ran.stdout)
+    try {
+      ok(0 < pid, 'no pid in: ' + ran.stdout + ran.stderr)
+      ok(await gone(pid), 'sleep ' + pid + ' outlived the process that ran it')
+    }
+    finally {
+      reap(pid)
+    }
+  })
+})
+
+
+describe('a lane child off CI', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-tree-')) })
+  after(() => removeTree(tmp))
+
+
+  test('keeps the flags a caller set beside its own', () => {
+    const env = laneEnv({ GRADLE_OPTS: '-Xmx1g', GOFLAGS: '-mod=mod', ERL_FLAGS: '+P 1000' })
+    ok(/^-Xmx1g -Dorg\.gradle\.daemon=false /.test(String(env.GRADLE_OPTS)), String(env.GRADLE_OPTS))
+    ok(/^-mod=mod -p=\d+$/.test(String(env.GOFLAGS)), String(env.GOFLAGS))
+    ok(/^\+P 1000 \+S \d+$/.test(String(env.ERL_FLAGS)), String(env.ERL_FLAGS))
+    strictEqual(laneEnv({}).GRADLE_OPTS, '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=' + LANE_JOBS +
+      ' -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process')
+  })
+
+  test('leaves no tree a test wrote where nothing stood, once that test ends', async (t) => {
+    const made = Path.join(tmp, 'made')
+    const kept = Path.join(tmp, 'kept')
+    Fs.mkdirSync(kept)
+    await t.test('writes both', () => {
+      materialise({ 'a.txt': 'a' }, made)
+      materialise({ 'b.txt': 'b' }, kept)
+    })
+    strictEqual(Fs.existsSync(made), !LANE_LEAN, made)
+    ok(Fs.existsSync(Path.join(kept, 'b.txt')), 'a tree that stood before the test was removed')
   })
 })
 

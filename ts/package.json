@@ -43,8 +43,10 @@
     "voxgig-sdkgen": "bin/voxgig-sdkgen"
   },
   "scripts": {
-    "test": "node ../tools/comment-gate.cjs && node ../tools/dep-gate.cjs && node --test ../tools/dep-gate.test.cjs && node --test ../tools/auth-shapes.test.cjs && node --enable-source-maps --test dist-test/**/*.test.js",
-    "test-some": "node --enable-source-maps --test-name-pattern=\"$npm_config_pattern\" --test dist-test/**/*.test.js",
+    "test": "node build/pr-shards.js all",
+    "test-whole": "node ../tools/comment-gate.cjs && node ../tools/dep-gate.cjs && node --test ../tools/dep-gate.test.cjs && node --test ../tools/auth-shapes.test.cjs && node --enable-source-maps --test dist-test/**/*.test.js",
+    "test-some": "node --enable-source-maps --test-concurrency=${SDKGEN_TEST_JOBS:-1} --test-name-pattern=\"$npm_config_pattern\" --test dist-test/**/*.test.js",
+    "lanes": "node build/lanes.js run",
     "golden": "npm run build && SDKGEN_GOLDEN_UPDATE=1 node --test dist-test/characterize.test.js",
     "textguard": "SDKGEN_TEXTGUARD_FULL=1 node --test dist-test/textguard.test.js",
     "textguard-update": "SDKGEN_TEXTGUARD_UPDATE=1 node --test dist-test/textguard.test.js",
@@ -58,8 +60,8 @@
     "repo-tag-dry": "REPO_VERSION=`node -e \"console.log(require('./package').version)\"` && echo \"[dry-run] TAG: v$REPO_VERSION\" && if git rev-parse -q --verify refs/tags/v$REPO_VERSION >/dev/null; then echo \"[dry-run] WARNING: tag v$REPO_VERSION already exists - bump the version first\"; else echo \"[dry-run] would commit -a, push, tag v$REPO_VERSION and push --tags; nothing done\"; fi && git status --short",
     "repo-publish": "npm run clean && npm i && npm run repo-publish-quick",
     "repo-publish-dry": "npm run clean && npm i && npm run repo-publish-quick-dry",
-    "repo-publish-quick": "npm run embed-version && npm run build && npm run test && npm run repo-tag && npm stage publish --registry https://registry.npmjs.org --access=public",
-    "repo-publish-quick-dry": "npm run build && npm run test && ( npm stage publish --dry-run --registry https://registry.npmjs.org --access=public || echo \"[dry-run] npm stage publish refused (see npm error above) - usually the version is already published; bump package.json before a real release\" )",
+    "repo-publish-quick": "npm run embed-version && npm run build && npm run test-whole && npm run repo-tag && npm stage publish --registry https://registry.npmjs.org --access=public",
+    "repo-publish-quick-dry": "npm run build && npm run test-whole && ( npm stage publish --dry-run --registry https://registry.npmjs.org --access=public || echo \"[dry-run] npm stage publish refused (see npm error above) - usually the version is already published; bump package.json before a real release\" )",
     "repo-release": "npm run repo-publish && npm run repo-tag",
     "repo-release-dry": "npm run repo-publish-quick-dry && npm run repo-tag-dry",
     "check-scaffold": "tsc -p tsconfig.scaffold.json",

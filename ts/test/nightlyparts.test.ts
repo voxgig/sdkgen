@@ -87,10 +87,10 @@ describe('nightly parts', () => {
     }
   })
 
-  test('run in rest each command npm test runs beside the test files', () => {
+  test('run in rest each command the whole suite runs beside the test files', () => {
     const pkg = JSON.parse(Fs.readFileSync(Path.join(TS, 'package.json'), 'utf8'))
     const rest = stepArgs(NIGHTLY.REST)
-    for (const command of pkg.scripts.test.split(' && ')) {
+    for (const command of pkg.scripts['test-whole'].split(' && ')) {
       const [node, ...args] = command.split(' ')
       strictEqual(node, 'node', command)
       if (args.includes(NIGHTLY.TESTS)) {
@@ -147,15 +147,15 @@ describe('nightly.yml', () => {
     ok(!/\bnpm (run )?test\b|\bnode\b[^\n]* --test\b/.test(steps), 'a step runs a suite of its own')
   })
 
-  // One windows job runs npm test whole; several run every part between them.
+  // One windows job runs the whole suite; several run every part between them.
   test('runs the whole suite on windows, in one job or every part once across several', () => {
     const win = (WORKFLOW.split(/^(?=  \S)/m).find((b) => b.startsWith('  windows:')) ?? '')
       .split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
     ok(/^ +runs-on: windows-latest$/m.test(win), 'no windows job')
 
-    const whole = /^ +- run: npm test$/m.test(win)
+    const whole = /^ +- run: npm run test-whole$/m.test(win)
     const split = /^ +- run: node build\/nightly-parts\.js \$\{\{ matrix\.parts \}\}$/m.test(win)
-    ok(whole !== split, 'the windows job runs npm test, or the parts its matrix names, and not both')
+    ok(whole !== split, 'the windows job runs the whole suite, or the parts its matrix names, and not both')
 
     if (split) {
       const m = /^( +)parts:\n((?:\1  - .+\n)+)/m.exec(win)
