@@ -2108,6 +2108,19 @@ A project that keeps an edited copy of `test/omni.rb`,
 `test/feature_corpus_test.rb` or `test/struct_utility_test.rb` in
 `.sdk/tm/rb/` takes this release's change to it.
 
+### Expect a `ts` or `js` entity test's live model as a JSON string
+
+Each generated `ts` and `js` entity test now passes `runLiveEntity` the
+entity's live model, its flow and the definition's facts as `JSON.parse` of
+a JSON string, where it passed three object literals. A live run receives
+the same values. `tsc` reads one string where it typed each literal key by
+key: for a model of 38 entities, it builds the tests with 27% fewer types
+and 46 MB less memory, in the same time. A script of the project's own that
+reads one of those values from a test's text parses the string first.
+
+A project that keeps an edited copy of `TestEntity_ts.ts` or
+`TestEntity_js.ts` in `.sdk/src/cmp/` takes this release's change to it.
+
 ### Know which generated files change in 4.75.0
 
 | Target | File | What changes |
@@ -2135,6 +2148,7 @@ A project that keeps an edited copy of `test/omni.rb`,
 | `rb` | `test/omni.rb` | Parses each corpus file once in a run, and freezes it. |
 | `rb` | `test/feature_corpus_test.rb` | Reads the corpus through `test/omni.rb`. |
 | `rb` | `test/struct_utility_test.rb` | The `walk` test walks a clone of its input. |
+| `ts`, `js` | each entity's test in `test/entity/` | Passes `runLiveEntity` its live model, flow and facts as JSON strings. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

@@ -331,6 +331,29 @@ function findFile(out: Record<string, string>, suffix: string): string | undefin
 }
 
 
+// A ts or js entity test's call to runLiveEntity, whose entity, flow and facts
+// are each a JSON string.
+const LIVE_STRING = '("(?:[^"\\\\]|\\\\.)*")'
+const LIVE_CALL = new RegExp('return runLiveEntity\\(setup, JSON\\.parse\\(' + LIVE_STRING +
+  '\\), JSON\\.parse\\(' + LIVE_STRING + '\\), \'\\w+\', JSON\\.parse\\(' + LIVE_STRING + '\\), ')
+
+function liveArgs(src: string): { entity: any, flow: any, facts: any } | undefined {
+  const m = LIVE_CALL.exec(src)
+  return null == m ? undefined : {
+    entity: JSON.parse(JSON.parse(m[1])),
+    flow: JSON.parse(JSON.parse(m[2])),
+    facts: JSON.parse(JSON.parse(m[3])),
+  }
+}
+
+// The test with each live argument written out as its JSON, for a pattern to read.
+function liveSource(src: string): string {
+  return src.replace(new RegExp(LIVE_CALL.source, 'g'), (call: string) =>
+    call.replace(new RegExp('JSON\\.parse\\(' + LIVE_STRING + '\\)', 'g'),
+      (_: string, text: string) => JSON.parse(text)))
+}
+
+
 // The lines of the layout tree a README draws under its `### ... structure`
 // heading, each with the path it names below the tree's root.
 function structureTree(readme: string): { line: string, path: string }[] {
@@ -4660,6 +4683,30 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  // tsc types an object literal key by key, and only a live run reads these.
+  test('ts and js entity tests pass runLiveEntity its model as JSON strings', async () => {
+    const out = await generate(['ts', 'js'], undefined, getOnlyFlows(), undefined, undefined,
+      getOnlyBuildctx())
+    const passed: Record<string, Record<string, any>> = { ts: {}, js: {} }
+    const gaps: string[] = []
+    for (const target of ['ts', 'js']) {
+      for (const [name, src] of testFiles(out, target)) {
+        if (!String(src).includes('return runLiveEntity(setup, ')) continue
+        const args = liveArgs(String(src))
+        if (null == args) gaps.push(`${target}:${name} passes runLiveEntity an object literal`)
+        else passed[target][args.entity.name] = args
+      }
+    }
+    deepStrictEqual(gaps, [])
+    ok(Object.values(passed.ts).some((args: any) => 0 < Object.keys(args.facts).length),
+      'no entity test carries definition facts, so the fixture tests nothing of them')
+    // The ts flow steps also carry the model's index$, which no live run reads.
+    const data = (value: any) => JSON.parse(JSON.stringify(value,
+      (key: string, v: any) => key.endsWith('$') ? undefined : v))
+    deepStrictEqual(data(passed.js), data(passed.ts), 'ts and js pass runLiveEntity different values')
+  })
+
+
   test('every live target loads the record a create-less flow lists', async () => {
     const out = await generate(LIVE_SUITE_TARGETS, undefined, CREATELESS_ENTITY)
     const gaps: string[] = []
@@ -4895,7 +4942,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
           gaps.push(`${target}:${file[0]} does not read ${field} from the listed record`)
         }
         if (['ts', 'js'].includes(target) &&
-          !text.includes(`"route":${JSON.stringify(route)},"record":{"${field}":"${field}"}`)) {
+          !liveSource(text).includes(`"route":${JSON.stringify(route)},"record":{"${field}":"${field}"}`)) {
           gaps.push(`${target}:${file[0]} does not name ${route} to the live harness`)
         }
       }
@@ -4936,7 +4983,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         if (null != offline[target] && !text.includes(offline[target])) {
           gaps.push(`${target}:${file[0]} reads the fixture record in a live run`)
         }
-        if (['ts', 'js'].includes(target) && (/LOAD: skipped/.test(text) || /"route":"GET \/(colleges|rates)/.test(text))) {
+        if (['ts', 'js'].includes(target) && (/LOAD: skipped/.test(text) || null == liveArgs(text) ||
+          /"route":"GET \/(colleges|rates)/.test(liveSource(text)))) {
           gaps.push(`${target}:${file[0]} skips the load, or names an offline route to the live harness`)
         }
       }
@@ -5156,7 +5204,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       for (const kind of ['direct', 'entity'] as const) {
         const found = files.find(([n]) => new RegExp('quote_?' + kind, 'i').test(n))
         if (null == found) gaps.push(`${target}: no quote ${kind} test`)
-        else if (!/["']?asset["']?\W[^\n]*["']BTC["']/.test(found[1])) {
+        else if (!/["']?asset["']?\W[^\n]*["']BTC["']/.test(liveSource(found[1]))) {
           gaps.push(`${target}:${found[0]} does not send asset BTC`)
         }
         // The ts and js harness also carries the definition, enum and all.
