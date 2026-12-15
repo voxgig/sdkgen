@@ -1951,9 +1951,11 @@ these as well:
 
 ## Upgrade to 4.75.0
 
-4.75.0 makes a generated SDK's own builds and tests take less memory and
-less time, and changes nothing an application calls. Each part below names
-its target and says who needs more than [the safe path](#the-safe-path).
+4.75.0 makes a generated SDK's own builds and tests take less memory, and
+most of them less time, and changes nothing an application calls. One run
+takes longer: a `js` SDK's test files now run one at a time. Each part
+below names its target and says who needs more than
+[the safe path](#the-safe-path).
 
 ### Expect the C++ entity tests to run in group programs
 
