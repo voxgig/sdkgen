@@ -3,7 +3,7 @@ import { each, names } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
-import { canonScalarKey } from './canonType'
+import { canonKey, canonScalarKey } from './canonType'
 
 import type { TargetOrigins } from '../action/resolve'
 
@@ -442,12 +442,27 @@ function pointRequires(pt: any): string[] {
 }
 
 
-function opParams(op: any): any[] {
-  const points = selectablePoints(op)
+// Every point's parameters, each required only where every point requires
+// it; `requiredBy` names the points that require one the others do not.
+// Routes that type one parameter differently take either type.
+function unionType(have: any, type: any): any {
+  if (null == type || null == have) {
+    return null == have ? type : have
+  }
+  const members = Array.isArray(have) && 'ONE' === canonKey(have[0]) ? have[1] : [have]
+  const key = JSON.stringify(type)
+  if (members.some((m: any) => JSON.stringify(m) === key)) {
+    return have
+  }
+  return ['`$ONE`', [...members, type]]
+}
 
+
+function mergeParams(points: any[]): any[] {
   // Keyed by parameter name, which may be `__proto__`.
   const seen: Record<string, any> = Object.create(null)
   const requiredOnAll: Record<string, boolean> = Object.create(null)
+  const requiredAt: Record<string, any[]> = Object.create(null)
   const out: any[] = []
 
   points.forEach((pt: any, pointIndex: number) => {
@@ -466,7 +481,11 @@ function opParams(op: any): any[] {
         if (!seen[p.n]) {
           seen[p.n] = { ...p }
           requiredOnAll[p.n] = 0 === pointIndex
+          requiredAt[p.n] = []
           out.push(seen[p.n])
+        }
+        else {
+          seen[p.n].t = unionType(seen[p.n].t, p.t)
         }
       }
     })
@@ -474,17 +493,33 @@ function opParams(op: any): any[] {
       if (true !== requiredHere[name]) {
         requiredOnAll[name] = false
       }
+      else {
+        requiredAt[name].push(pt)
+      }
     })
   })
 
-  out.forEach((p: any) => {
-    p.r = true === requiredOnAll[p.n]
+  return out.map((p: any) => {
+    const r = true === requiredOnAll[p.n]
+    const by = r ? [] : requiredAt[p.n]
+    return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r }
   })
+}
 
+
+function opParams(op: any): any[] {
+  return mergeParams(selectablePoints(op))
+}
+
+
+// Where no parameter is required on every point and the paths differ, an
+// example passes the entity's own route alone, so that it reaches a route.
+function exampleParams(op: any): any[] {
+  const points = selectablePoints(op)
+  const out = mergeParams(points)
   if (1 < points.length && !out.some((p: any) => p.r) && !samePath(points)) {
-    return opParams({ points: [ownPoint(points)] })
+    return mergeParams([ownPoint(points)])
   }
-
   return out
 }
 
@@ -562,6 +597,27 @@ function pointRoute(pt: any): string {
 // declared params were used (true) or the entity-field fallback (false).
 function opRequestShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean } {
+  return requestShape(ent, opname, opParams)
+}
+
+
+function exampleRequestShape(ent: any, opname: string):
+  { items: OpShapeItem[], fromParams: boolean } {
+  return requestShape(ent, opname, exampleParams)
+}
+
+
+function paramItem(p: any): OpShapeItem {
+  const item: OpShapeItem = { name: p.n, type: p.t, optional: false === p.r }
+  if (null != p.requiredBy) {
+    item.requiredBy = p.requiredBy
+  }
+  return item
+}
+
+
+function requestShape(ent: any, opname: string, paramsOf: (op: any) => any[]):
+  { items: OpShapeItem[], fromParams: boolean } {
 
   const op = ent && ent.op ? ent.op[opname] : null
   if (null == op) {
@@ -570,21 +626,12 @@ function opRequestShape(ent: any, opname: string):
 
   const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname
 
-  const params = opParams(op)
+  const params = paramsOf(op)
   if (0 < params.length && !isbodyop) {
-    const items = params.map((p: any) => ({
-      name: p.n,
-      type: p.t,
-      optional: false === p.r,
-    }))
-    return { items, fromParams: true }
+    return { items: params.map(paramItem), fromParams: true }
   }
 
-  const paramItems = isbodyop ? params.map((p: any) => ({
-    name: p.n,
-    type: p.t,
-    optional: false === p.r,
-  })) : []
+  const paramItems = isbodyop ? params.map(paramItem) : []
   const paramNames = new Set(paramItems.map((p: any) => p.name))
 
   const allFields = ent.fields ? each(ent.fields) : []
@@ -624,7 +671,7 @@ function pointRequestShape(ent: any, opname: string, pt: any):
 // What an example must send to the endpoint it reaches, picked as selectPoint
 // picks it; where none is reached, the endpoint that needs fewest.
 function exampleRequired(ent: any, opname: string): OpShapeItem[] {
-  const items = opRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
+  const items = exampleRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
   const points = selectablePoints(ent?.op?.[opname])
   if (points.length < 2) {
     return items
@@ -649,7 +696,7 @@ function entityIdField(ent: any): string | null {
     return null
   }
   const idName = (ent.id && ent.id.field) || 'id'
-  const loadItems = opRequestShape(ent, 'load').items
+  const loadItems = exampleRequestShape(ent, 'load').items
   if (loadItems.some((it: OpShapeItem) => it.name === idName)) {
     return idName
   }
@@ -659,7 +706,7 @@ function entityIdField(ent: any): string | null {
   // An entity with no load at all is still matched by its id where its
   // remove route names it, as Umbrella's permission is.
   if (null == (ent.op && ent.op.load) &&
-    opRequestShape(ent, 'remove').items.some((it: OpShapeItem) => it.name === idName)) {
+    exampleRequestShape(ent, 'remove').items.some((it: OpShapeItem) => it.name === idName)) {
     return idName
   }
   // NO fallback to entity.fields: this is the load-MATCH key. An entity whose
@@ -721,12 +768,37 @@ const WELLTYPED: Record<string, any> = {
 // A request the validate feature rejects: the first generated operation whose
 // request has a scalar-typed item, that item mistyped and every other required
 // one filled, so the call still resolves its route.
+const ADMITS: Record<string, (v: any) => boolean> = {
+  STRING: (v) => 'string' === typeof v,
+  NUMBER: (v) => 'number' === typeof v,
+  INTEGER: (v) => Number.isInteger(v),
+  BOOLEAN: (v) => 'boolean' === typeof v,
+}
+
+
+// A value every member of the type rejects, where there is one.
+function mistypedValue(type: any): any {
+  const union = Array.isArray(type) && 'ONE' === canonKey(type[0]) && Array.isArray(type[1])
+  const keys = (union ? type[1] : [type]).map(canonScalarKey)
+    .filter((k: string) => 'NULL' !== k)
+  if (0 === keys.length || keys.some((k: string) => null == ADMITS[k])) {
+    return undefined
+  }
+  return keys.map((k: string) => MISTYPED[k])
+    .find((v: any) => keys.every((k: string) => !ADMITS[k](v)))
+}
+
+
 function invalidRequest(ent: any):
   { op: string, field: string, args: Record<string, any> } | null {
 
   for (const opname of entityOps(ent).filter((o) => CANON_OP_ORDER.includes(o))) {
-    const { items } = opRequestShape(ent, opname)
-    const bad = items.find((it: OpShapeItem) => null != MISTYPED[canonScalarKey(it.type)])
+    const { items } = exampleRequestShape(ent, opname)
+    // Validate checks the operation's type, which may admit either of two.
+    const checked: Record<string, any> = Object.create(null)
+    opRequestShape(ent, opname).items.forEach((it: OpShapeItem) => { checked[it.name] = it.type })
+    const mistyped = (it: OpShapeItem) => mistypedValue(checked[it.name] ?? it.type)
+    const bad = items.find((it: OpShapeItem) => null != mistyped(it))
     if (null == bad) {
       continue
     }
@@ -734,7 +806,7 @@ function invalidRequest(ent: any):
     const args: Record<string, any> = {}
     for (const it of items) {
       if (it === bad) {
-        args[it.name] = MISTYPED[canonScalarKey(it.type)]
+        args[it.name] = mistyped(it)
       }
       else if (!it.optional) {
         args[it.name] = WELLTYPED[canonScalarKey(it.type)] ?? 'x'
@@ -1072,7 +1144,7 @@ function exampleReachable(ent: any): boolean {
     return false
   }
   const idF = entityIdField(ent)
-  const given = 'list' === opname ? [] : opRequestShape(ent, opname).items
+  const given = 'list' === opname ? [] : exampleRequestShape(ent, opname).items
     .filter((it: OpShapeItem) => !it.optional || it.name === idF)
     .map((it: OpShapeItem) => it.name)
   return opReachable(ent.op[opname], given)
@@ -1146,6 +1218,7 @@ export {
   entityCollection,
   opTypeName,
   opParams,
+  exampleParams,
   selectablePoints,
   pointRequires,
   activeArgs,
@@ -1166,6 +1239,7 @@ export {
   entityPath,
   directRoute,
   opRequestShape,
+  exampleRequestShape,
   pointRequestShape,
   exampleRequired,
   entityIdField,

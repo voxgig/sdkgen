@@ -1,7 +1,7 @@
 
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
-import { opRequestShape, opParams, exampleRequired } from './opShape'
+import { opRequestShape, exampleRequestShape, exampleParams, exampleRequired } from './opShape'
 import type { OpShapeItem } from './opShape'
 
 import { phpEntityAccessor, entityListVar, jsKey, luaKey } from './naming'
@@ -56,7 +56,8 @@ function litFor(lang: LiteralLang, type: any, text: string = 'example'): string 
 
 function idLiteral(ent: any, op: string, idF: string | null): string {
   if (null == idF) return '"example_id"'
-  const item = opRequestShape(ent, op).items.find((it: any) => it.name === idF)
+  const named = (shape: any) => shape.items.find((it: any) => it.name === idF)
+  const item = named(exampleRequestShape(ent, op)) ?? named(opRequestShape(ent, op))
   const k = canonScalarKey(item && item.type)
   return ('INTEGER' === k || 'NUMBER' === k) ? '1' : '"example_id"'
 }
@@ -89,12 +90,12 @@ function requiredItems(ent: any, op: string): any[] {
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const required = new Set(requiredItems(ent, op).map((it: any) => it.name))
-  return opRequestShape(ent, op).items.map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) }))
+  return exampleRequestShape(ent, op).items.map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) }))
 }
 
 
 function sendsId(ent: any, op: string, idF: string | null): idF is string {
-  return null != idF && opRequestShape(ent, op).items.some((it: OpShapeItem) => it.name === idF)
+  return null != idF && exampleRequestShape(ent, op).items.some((it: OpShapeItem) => it.name === idF)
 }
 
 
@@ -102,7 +103,7 @@ function sendsId(ent: any, op: string, idF: string | null): idF is string {
 function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
   const required: Record<string, any> = Object.create(null)
   requiredItems(ent, op).forEach((it: any) => { required[it.name] = it })
-  return opRequestShape(ent, op).items
+  return exampleRequestShape(ent, op).items
     .filter((it: any) => null != required[it.name] || it.name === idF)
     .map((it: any) => required[it.name] || it)
 }
@@ -171,7 +172,7 @@ function seededList(lang: LiteralLang, ent: any, idF: string | null, key: string
 
 // An update or patch addressed only by id and route also changes a field.
 function dataItems(ent: any, op: string, idF: string | null): any[] {
-  const routed = new Set(opParams(ent?.op?.[op]).map((p: any) => p.n))
+  const routed = new Set(exampleParams(ent?.op?.[op]).map((p: any) => p.n))
   const addresses = (it: any) => it.name === idF || it.name === 'id' || routed.has(it.name)
   const items = requestExampleItems(ent, op)
     .filter((it: any) =>

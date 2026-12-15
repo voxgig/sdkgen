@@ -18,7 +18,7 @@ import { aliasCmpText } from '../dist/action/target.js'
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
-  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
+  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
@@ -8198,9 +8198,11 @@ main: kit: flow: BasicBadgeFlow: {
   })
 
 
+  // A list by status or by tag is typed with both, optional, and its example
+  // still passes the status its own route needs.
   test('a create whose routes each need a parent of their own passes one route\'s parent, in every target', async () => {
     const targets = sdkTargets()
-    const out = await generate(targets, undefined, parentedCreate())
+    const out = await generate(targets, undefined, parentedCreate() + routeShapes(['pet']))
 
     // A placeholder body is an illustration, not a call.
     const placeholder = /\/\*|\.\.\./
@@ -8213,6 +8215,21 @@ main: kit: flow: BasicBadgeFlow: {
       wrong.push(...found.filter((line: string) => !/\b(conversation|message)_id\b/.test(line)))
     }
     deepStrictEqual(wrong, [], 'create examples that reach no route:\n' + wrong.join('\n'))
+
+    const lists: string[] = []
+    for (const target of [...targets, 'top']) {
+      const files = 'top' === target ? { 'top/README.md': out['README.md'] } : out
+      const found = opCalls(files, target, 'list', /[Pp]et/)
+      ok('top' === target || 0 < found.length, target + ': no pet list example found')
+      lists.push(...found.filter((line: string) => !/\bstatus\b/.test(line) || /\btag\b/.test(line)))
+    }
+    deepStrictEqual(lists, [], 'list examples that pass no route\'s parameter, or both:\n' + lists.join('\n'))
+
+    const match = Object.entries(out).filter(([p]) => /^ts\/src\/\w+Types\.ts$/.test(p))
+      .map(([, text]) => String(text).match(/interface PetListMatch \{[^}]*\}/)?.[0]).find((m) => null != m)
+    ok(null != match, 'no ts request type for the pet list')
+    ok(/\bstatus\?: string/.test(match!) && /\btag\?: string/.test(match!),
+      'the ts list request type lacks an optional status or tag:\n' + match)
   })
 
 

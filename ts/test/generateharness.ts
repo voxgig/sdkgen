@@ -1636,6 +1636,86 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 }
 
 
+// Operations of several routes, each route with parameters of its own: by
+// status or by tag (a), by its own id or a cross-reference (b, d), bare or
+// under a parent (c), as actions (e), and controls on one path (f).
+const ROUTE_SHAPE_SOURCE: Record<string, string> = (() => {
+  const S = '"`$STRING`"'
+  const seg = (path: string) => '[' + path.split('/').filter(Boolean).map((p) =>
+    /^\{.*\}$/.test(p) ? `{ var: "${p.slice(1, -1)}" }` : `{ lit: "${p}" }`).join(', ') + ']'
+  const point = (m: string, path: string, opts: { query?: string[], action?: string } = {}) => {
+    const names = [...path.matchAll(/\{([^}]+)\}/g)].map((x) => x[1])
+    const g = []
+    if (names.length) g.push(`params: [ ${names.map((n) =>
+      `{ k: "param", n: "${n}", or: "${n}", r: true, t: ${S} }`).join(' ')} ]`)
+    if (opts.query) g.push(`query: [ ${opts.query.map((n) =>
+      `{ k: "query", n: "${n}", or: "${n}", r: true, t: ${S} }`).join(' ')} ]`)
+    const q = [`exist: ${JSON.stringify(names.concat(opts.query || []))}`]
+    if (opts.action) q.unshift(`"$action": "${opts.action}"`)
+    return `{ g: { ${g.join(' ')} }, m: "${m}", o: "${path}", s: ${seg(path)}
+        q: { ${q.join(', ')} }, t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  }
+  const op = (name: string, points: string[]) =>
+    `${name}: { name: "${name}", points: [ ${points.join('\n      ')} ] }`
+  const entity = (name: string, fields: [string, boolean][], ops: string[], steps: string[]) => {
+    const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+    return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+${fields.map(([n, r]) => `    "${n}": { h: '${n}', n: "${n}", r: ${r}, t: ${S} }`).join('\n')}
+  }
+  op: {
+    ${ops.join('\n    ')}
+  }
+}
+
+main: kit: flow: ${flow}: {
+  entity: "${name}", kind: "basic", name: "${flow}"
+  step: [ ${steps.join('\n    ')} ]
+}
+`
+  }
+  const load = (name: string) =>
+    `{ o: "load", i: { ref: "${name}_ref01", srcdatavar: "${name}_ref01_data", suffix: "_dt0" } }`
+  return {
+    pet: entity('pet', [['id', true], ['status', false], ['tag', false]], [
+      op('list', [point('GET', '/pet/findByStatus', { query: ['status'] }),
+        point('GET', '/pet/findByTags', { query: ['tag'] })]),
+      op('load', [point('GET', '/pet/{id}')]),
+    ], [`{ o: "list", m: { status: "available" } }`, load('pet')]),
+    board: entity('board', [['id', true], ['name', false]], [
+      op('create', [point('POST', '/boards'), point('POST', '/cards/{card_id}/board'),
+        point('POST', '/notifications/{notification_id}/board')]),
+      op('load', [point('GET', '/boards/{id}'), point('GET', '/cards/{card_id}/board'),
+        point('GET', '/notifications/{notification_id}/board')]),
+      op('remove', [point('DELETE', '/boards/{id}'), point('DELETE', '/cards/{card_id}/board')]),
+    ], [`{ o: "create", i: { ref: "board_ref01" } }`, load('board'), `{ o: "remove", i: { ref: "board_ref01" } }`]),
+    issue: entity('issue', [['id', true], ['org', false], ['owner', false], ['repo', false]], [
+      op('list', [point('GET', '/issues'), point('GET', '/orgs/{org}/issues'),
+        point('GET', '/repos/{owner}/{repo}/issues')]),
+      op('load', [point('GET', '/repos/{owner}/{repo}/issues/{id}')]),
+    ], [`{ o: "list" }`]),
+    toy: entity('toy', [['id', true], ['kind', false], ['tag', false]], [
+      op('list', [point('GET', '/toy/findByKind', { query: ['kind'], action: 'bykind' }),
+        point('GET', '/toy/findByTags', { query: ['tag'], action: 'bytag' })]),
+      op('load', [point('GET', '/toy/{id}')]),
+    ], [load('toy')]),
+    card: entity('card', [['colour', false], ['id', true], ['size', false]], [
+      op('list', [point('GET', '/cards', { query: ['colour'] }), point('GET', '/cards', { query: ['size'] })]),
+      op('load', [point('GET', '/cards/{id}'), point('GET', '/decks/{deck_id}/cards/{id}')]),
+    ], [`{ o: "list", m: { colour: "red" } }`, load('card')]),
+  }
+})()
+
+
+function routeShapes(names: string[] = Object.keys(ROUTE_SHAPE_SOURCE)): string {
+  return entityOnly(names.map((name) => ROUTE_SHAPE_SOURCE[name]).join(''))
+}
+
+
 // GitLab's approval: each create route requires a body field the other omits.
 function splitCreate(): string {
   const param = (n: string) => `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$STRING\`" }`
@@ -2969,6 +3049,8 @@ export {
   actionList,
   parentedCreate,
   splitCreate,
+  routeShapes,
+  ROUTE_SHAPE_SOURCE,
   nestedEntity,
   quotedRoute,
   QUOTED_SEGMENT,

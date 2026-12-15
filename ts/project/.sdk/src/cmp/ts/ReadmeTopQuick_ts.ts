@@ -1,5 +1,5 @@
 
-import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, entityIdField, entityOps, exampleRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -52,7 +52,7 @@ for (const ${eVar} of ${entityListVar(eVar, 'ts')}) {
       e.active !== false &&
       hasParamAncestors(e) &&
       entityOps(e).includes('load') &&
-      opRequestShape(e, 'load').items.some((it: any) =>
+      exampleRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
     ) as any
 

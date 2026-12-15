@@ -2,7 +2,7 @@ import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { hasParamAncestors } from './ancestors'
-import { entityIdField, entityOps, entityPrimaryOp, opRequestShape } from './opShape'
+import { entityIdField, entityOps, entityPrimaryOp, exampleRequestShape } from './opShape'
 
 
 const CREDENTIALS = ['required', 'optional', 'none', 'unspecified']
@@ -50,7 +50,7 @@ function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
   const first = named[0]
   const nested = named.find(({ e }) =>
     hasParamAncestors(e) && entityOps(e).includes('load') &&
-    opRequestShape(e, 'load').items.some((it: any) => !it.optional && it.name !== entityIdField(e)))
+    exampleRequestShape(e, 'load').items.some((it: any) => !it.optional && it.name !== entityIdField(e)))
 
   const table = each(entity).find((e: any) =>
     null != e && null != e.name && false !== e.active && entityOps(e).includes('list'))

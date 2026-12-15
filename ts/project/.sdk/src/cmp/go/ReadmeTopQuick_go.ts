@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, exampleRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -56,7 +56,7 @@ for _, ${eVar} := range ${entityListVar(eVar, 'go')}.([]any) {
       e.active !== false &&
       hasParamAncestors(e) &&
       entityOps(e).includes('load') &&
-      opRequestShape(e, 'load').items.some((it: any) =>
+      exampleRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
     ) as any
 

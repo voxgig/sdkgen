@@ -140,6 +140,8 @@
     "envLocalAt",
     "envName",
     "envToken",
+    "exampleParams",
+    "exampleRequestShape",
     "exampleVarName",
     "fact",
     "featureApplies",

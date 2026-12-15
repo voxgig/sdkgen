@@ -620,9 +620,18 @@ The typed-model subsystem (full picture:
   members with the required/optional decision applied (the partiality
   policy). A body member that only some of the op's endpoints send is
   optional, and its `requiredBy` lists the endpoints that send and require
-  it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
-  merge (dedupe by name; required = intersection across points; `$action`
-  points excluded).
+  it, each as `METHOD /path`. A path or query parameter follows the same
+  rule. **`opParams(op)`** is the underlying param merge: every parameter
+  of every route a call can select, by name, each required only where every
+  such route requires it, and carrying `requiredBy` where some route
+  requires it and another does not. Where routes give a parameter different
+  types, it takes either, as a `$ONE` union. `$action` routes count only
+  where every route is one.
+- **`exampleRequestShape(ent, op)`** / **`exampleParams(op)`** — the same
+  for a generated example: where the routes differ in path and no
+  parameter is required on all of them, the entity's own route alone, so
+  that an example reaches it. The own route is the one that ends in a
+  parameter, else the one with fewest segments.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
