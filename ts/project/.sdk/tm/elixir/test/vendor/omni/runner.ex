@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/omni sdk-20261209-1102-0 (elixir/lib/runner.ex)
-# Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+# VENDORED: @voxgig/omni sdk-20261215-2315-0 (elixir/lib/runner.ex)
+# Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Omni: the shared multi-language test runner (Elixir port).
 #
@@ -204,6 +204,8 @@ defmodule Voxgig.Omni.Runner do
   end
 
   @doc "The JSON form of an error: always at least {name,message}."
+  def errify(err) when is_map(err) and not is_struct(err), do: Map.merge(%{"name" => "Error"}, err)
+
   def errify(err) do
     %{"name" => err.__struct__ |> Module.split() |> List.last(), "message" => errmessage(err)}
   end
@@ -224,6 +226,7 @@ defmodule Voxgig.Omni.Runner do
 
   @doc "The message an `err` expectation matches."
   def errmessage(%{message: message}) when is_binary(message), do: message
+  def errmessage(%{"message" => message}) when is_binary(message), do: message
   def errmessage(err) when is_exception(err), do: Exception.message(err)
   def errmessage(err), do: to_string(err)
 

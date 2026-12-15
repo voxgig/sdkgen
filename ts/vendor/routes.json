@@ -44,7 +44,7 @@
   "generation substitutes): a top-level `VoxgigStruct` is one constant per",
   "process, so a second SDK, or the gem itself, reopened the first's copy."
  ],
- "tag": "sdk-20261209-1102-0",
+ "tag": "sdk-20261215-2315-0",
  "ignorenote": [
   "What a routed directory is EXPECTED to hold that is not vendored.",
   "--audit reports every OTHER unrouted file, so this list is what keeps a",
@@ -297,7 +297,7 @@
    "lib": "omni",
    "port": "javascript",
    "lang": "js",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/js/test/vendor/omni"
    ],
@@ -485,7 +485,7 @@
    "lib": "omni",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/ts/test/vendor/omni"
    ],
@@ -737,7 +737,7 @@
    "lib": "plugin",
    "port": "javascript",
    "lang": "js",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/js/src/feature/secrets/plugin"
    ],
@@ -908,7 +908,7 @@
    "lib": "plugin",
    "port": "python",
    "lang": "py",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/py/pkg/feature/secrets/voxgig_plugin"
    ],
@@ -959,7 +959,7 @@
    "lib": "plugin",
    "port": "rust",
    "lang": "rust",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/rust/feature/secrets/plugin"
    ],
@@ -1045,7 +1045,7 @@
    "lib": "plugin",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "dir": [
     "tm/ts/src/feature/secrets/plugin"
    ],
@@ -1431,7 +1431,7 @@
    "lib": "sekreto",
    "port": "javascript",
    "lang": "js",
-   "version": "0.2.1",
+   "version": "0.3.0",
    "dir": [
     "tm/js/src/feature/secrets/sekreto",
     "tm/js/src/feature/secrets/sekreto/provider",
@@ -1754,6 +1754,7 @@
    "lib": "sekreto",
    "port": "ruby",
    "lang": "rb",
+   "version": "0.1.0",
    "dir": [
     "tm/rb/feature/secrets",
     "tm/rb/feature/secrets/voxgig_sekreto",
@@ -1949,7 +1950,7 @@
    "lib": "sekreto",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.3.1",
+   "version": "0.4.0",
    "dir": [
     "tm/ts/src/feature/secrets/sekreto",
     "tm/ts/src/feature/secrets/sekreto/provider",
@@ -2149,7 +2150,7 @@
    "lib": "struct",
    "port": "c",
    "lang": "c",
-   "version": "0.2.1",
+   "version": "0.2.3",
    "dir": [
     "tm/c/utility/struct"
    ],
@@ -2183,7 +2184,7 @@
    "lib": "struct",
    "port": "cpp",
    "lang": "cpp",
-   "version": "0.2.1",
+   "version": "0.2.2",
    "dir": [
     "tm/cpp/utility/voxgigstruct"
    ],
@@ -2221,7 +2222,7 @@
    "lib": "struct",
    "port": "go",
    "lang": "go",
-   "version": "0.3.1",
+   "version": "0.3.3",
    "file": {
     "go/voxgigstruct.go": "tm/go/utility/struct/voxgigstruct.go"
    }
@@ -2249,7 +2250,7 @@
    "lib": "struct",
    "port": "javascript",
    "lang": "js",
-   "version": "0.3.1",
+   "version": "0.3.3",
    "file": {
     "javascript/src/struct.js": "tm/js/src/utility/StructUtility.js"
    }
@@ -2319,7 +2320,7 @@
    "lib": "struct",
    "port": "php",
    "lang": "php",
-   "version": "0.2.3",
+   "version": "0.2.5",
    "dir": [
     "tm/php/utility/struct"
    ],
@@ -2350,7 +2351,7 @@
    "lib": "struct",
    "port": "rust",
    "lang": "rust",
-   "version": "0.2.1",
+   "version": "0.2.3",
    "dir": [
     "tm/rust/utility/voxgigstruct"
    ],
@@ -2395,7 +2396,7 @@
    "lib": "struct",
    "port": "swift",
    "lang": "swift",
-   "version": "0.3.0",
+   "version": "0.3.1",
    "dir": [
     "tm/swift/Sources/ProjectNameSDK/Struct"
    ],
@@ -2429,7 +2430,7 @@
    "lib": "struct",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.5.1",
+   "version": "0.5.3",
    "file": {
     "typescript/src/StructUtility.ts": "tm/ts/src/utility/StructUtility.ts"
    }
@@ -2438,7 +2439,7 @@
    "lib": "struct",
    "port": "zig",
    "lang": "zig",
-   "version": "0.1.1",
+   "version": "0.1.3",
    "dir": [
     "tm/zig/utility/voxgigstruct"
    ],

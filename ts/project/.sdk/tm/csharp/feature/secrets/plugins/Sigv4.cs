@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (csharp/plugins/Sigv4.cs)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (csharp/plugins/Sigv4.cs)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // AWS Signature Version 4, hand-rolled.
 //

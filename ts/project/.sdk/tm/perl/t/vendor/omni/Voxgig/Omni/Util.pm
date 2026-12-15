@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/omni 0.1.0 (perl/lib/Voxgig/Omni/Util.pm)
-# Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+# Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Omni::Util;
 
@@ -18,7 +18,7 @@ use strict;
 use warnings;
 
 use JSON::PP ();
-use Scalar::Util qw(blessed looks_like_number);
+use Scalar::Util qw(blessed looks_like_number refaddr);
 
 use Exporter 'import';
 
@@ -214,20 +214,29 @@ sub quote {
 }
 
 # Compact JSON text with map keys sorted, identical in every port.
+# `$seen` holds the ancestors of `$val` only, so a cycle renders as
+# "[Circular]" while a value shared by two siblings renders in full.
 sub jsonstr {
-    my ($val) = @_;
+    my ( $val, $seen ) = @_;
 
     return 'undefined' if isabsent($val);
     return 'null'      if !defined $val;
     return ( $val ? 'true' : 'false' ) if isbool($val);
 
-    if ( islist($val) ) {
-        return '[' . join( ',', map { jsonstr($_) } @$val ) . ']';
-    }
+    if ( islist($val) || ismap($val) ) {
+        $seen ||= {};
+        my $addr = refaddr($val);
+        return quote('[Circular]') if $seen->{$addr};
 
-    if ( ismap($val) ) {
-        return '{'
-          . join( ',', map { quote($_) . ':' . jsonstr( $val->{$_} ) } sort keys %$val ) . '}';
+        $seen->{$addr} = 1;
+        my $out =
+          islist($val)
+          ? '[' . join( ',', map { jsonstr( $_, $seen ) } @$val ) . ']'
+          : '{'
+          . join( ',', map { quote($_) . ':' . jsonstr( $val->{$_}, $seen ) } sort keys %$val )
+          . '}';
+        delete $seen->{$addr};
+        return $out;
     }
 
     return '[Function]' if ref($val) eq 'CODE';

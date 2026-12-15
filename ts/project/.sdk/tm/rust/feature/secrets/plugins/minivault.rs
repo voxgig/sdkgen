@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/minivault/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 mod format;
 
@@ -197,6 +197,11 @@ pub struct GrantSpec {
     pub iterations: u32,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RekeyOptions {
+    pub iterations: u32,
+}
+
 /// What a handle remembers between calls: this key's ring, unwrapped.
 struct Opened {
     info: VaultKeyInfo,
@@ -212,7 +217,7 @@ struct Opened {
 struct Held {
     file: String,
     key: String,
-    passphrase: String,
+    passphrase: RefCell<String>,
     iterations: u32,
     create: bool,
     opened: RefCell<Option<Opened>>,
@@ -251,7 +256,7 @@ pub fn openvault(options: &VaultOptions) -> Answer<Vault> {
         held: Rc::new(Held {
             file: options.file.clone(),
             key: key.to_string(),
-            passphrase: options.passphrase.clone(),
+            passphrase: RefCell::new(options.passphrase.clone()),
             iterations: if 0 < options.iterations {
                 options.iterations
             } else {
@@ -407,7 +412,11 @@ impl Vault {
 
                 putnew(
                     &self.held.file,
-                    &newvault(&self.held.key, &self.held.passphrase, self.held.iterations)?,
+                    &newvault(
+                        &self.held.key,
+                        &self.held.passphrase.borrow(),
+                        self.held.iterations,
+                    )?,
                 )?;
 
                 match readmaybe(&self.held.file)? {
@@ -454,7 +463,7 @@ impl Vault {
     }
 
     fn derive(&self, record: &KeyRecord) -> Answer<Opened> {
-        let wrapping = kek(&self.held.passphrase, &record.salt, record.iters)?;
+        let wrapping = kek(&self.held.passphrase.borrow(), &record.salt, record.iters)?;
         let plain = unseal(
             &wrapping,
             &record.ring,
@@ -821,7 +830,7 @@ impl Vault {
         let record = sealkey(
             &root,
             &self.held.key,
-            &self.held.passphrase,
+            &self.held.passphrase.borrow(),
             iters,
             &masterring(&root),
             &metaof(true, true, &[]),
@@ -833,6 +842,59 @@ impl Vault {
         })?;
 
         self.close();
+
+        Ok(())
+    }
+    pub fn rekey(&self, passphrase: &str, options: &RekeyOptions) -> Answer<()> {
+        if passphrase.is_empty() {
+            return fail("a rekey needs a passphrase");
+        }
+
+        let one = lockfor(&self.held.file);
+        let _guard = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let mut file = self.load()?;
+        let at = match file.keys.iter().position(|k| self.held.key == k.id) {
+            Some(at) => at,
+            None => return fail(&format!("no such key: {}", self.held.key)),
+        };
+        let record = file.keys[at].clone();
+        let aad = format!("{}{}", AAD_RING, self.held.key);
+
+        // The ring's own bytes, so that a key's role and grants are carried
+        // over exactly rather than rebuilt from what this handle derived.
+        let wrapping = kek(&self.held.passphrase.borrow(), &record.salt, record.iters)?;
+        let plain = unseal(
+            &wrapping,
+            &record.ring,
+            &aad,
+            &format!(
+                "wrong passphrase for key {}, or a damaged vault",
+                self.held.key
+            ),
+        )?;
+
+        let iters = if 0 == options.iterations {
+            record.iters
+        } else {
+            options.iterations
+        };
+        let salt = random(SALTLEN)?;
+        let ring = seal(&kek(passphrase, &salt, iters)?, &plain, &aad)?;
+
+        file.keys[at] = KeyRecord {
+            id: record.id,
+            salt,
+            iters,
+            ring: ring.clone(),
+            meta: record.meta,
+        };
+        self.save(&file)?;
+
+        *self.held.passphrase.borrow_mut() = passphrase.to_string();
+        if let Some(open) = self.held.opened.borrow_mut().as_mut() {
+            open.ring = ring;
+        }
 
         Ok(())
     }

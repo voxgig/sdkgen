@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/struct 0.2.0 (elixir/lib/voxgig_struct.ex)
-# Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+# Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 #
@@ -30,6 +30,9 @@ defmodule Voxgig.Struct do
 
   @heap :vox_struct_heap
   @heap_owner :vox_struct_heap_owner
+  @index :vox_struct_scope_index
+  @scope_key :vox_struct_scope
+  @open_key {__MODULE__, :open_scopes}
 
   # A named ETS table is owned by the process that created it and dies with
   # that process. The values here are HANDLES into it - {:vmap, id} - and they
@@ -48,7 +51,7 @@ defmodule Voxgig.Struct do
   # The table is therefore owned by a dedicated process that never exits, and
   # every id stays valid for the life of the VM.
   defp ensure_heap do
-    case :ets.whereis(@heap) do
+    case :ets.whereis(@index) do
       :undefined -> start_heap()
       _ -> :ok
     end
@@ -67,15 +70,19 @@ defmodule Voxgig.Struct do
         end
 
       if owner do
-        case :ets.whereis(@heap) do
-          :undefined -> :ets.new(@heap, [:set, :public, :named_table])
-          _ -> :ok
-        end
+        if :ets.whereis(@heap) == :undefined,
+          do: :ets.new(@heap, [:set, :public, :named_table])
+
+        if :persistent_term.get(@open_key, nil) == nil,
+          do: :persistent_term.put(@open_key, :counters.new(1, [:atomics]))
+
+        if :ets.whereis(@index) == :undefined,
+          do: :ets.new(@index, [:ordered_set, :public, :named_table])
       end
 
       send(caller, :vox_heap_ready)
 
-      # Hold the table for the life of the VM. This process does nothing else.
+      # Hold the tables for the life of the VM. This process does nothing else.
       if owner, do: Process.sleep(:infinity)
     end)
 
@@ -89,11 +96,11 @@ defmodule Voxgig.Struct do
   end
 
   # The loser of a registration race reports ready before the winner has
-  # necessarily reached :ets.new, so wait on the table, not on the message.
+  # necessarily created the tables, so wait on the last one it creates.
   defp await_heap(0), do: :ok
 
   defp await_heap(n) do
-    case :ets.whereis(@heap) do
+    case :ets.whereis(@index) do
       :undefined ->
         Process.sleep(1)
         await_heap(n - 1)
@@ -103,10 +110,27 @@ defmodule Voxgig.Struct do
     end
   end
 
+  # A row is {id, contents, owner}: owner is the ref of the scope that frees it,
+  # or nil for a row kept for good. The index lists each scope's rows as
+  # {{ref, id}}, written before the row, so a process killed between the two
+  # leaves an entry with no row rather than a row no scope will free.
   defp alloc(contents) do
     ensure_heap()
     id = :erlang.unique_integer([:positive, :monotonic])
-    :ets.insert(@heap, {id, contents})
+
+    case Process.get(@scope_key) do
+      [ref | _] = stack ->
+        :ets.insert(@index, {{ref, id}})
+        :ets.insert(@heap, {id, contents, ref})
+        reown(contents, ref, stack)
+
+      _ ->
+        :ets.insert(@heap, {id, contents, nil})
+
+        if :counters.get(:persistent_term.get(@open_key), 1) > 0,
+          do: reown(contents, nil, [])
+    end
+
     id
   end
 
@@ -118,14 +142,200 @@ defmodule Voxgig.Struct do
     ensure_heap()
 
     case :ets.lookup(@heap, id) do
-      [{_, c}] -> c
+      [{_, c, _}] -> c
       _ -> nil
     end
   end
 
-  defp hset(id, contents) do
+  # A process with no scope open skips the ownership check, here and in
+  # alloc, while no process anywhere has one open: the whole cost to a program
+  # that uses none.
+  # `added` is what the write puts in that the row did not hold before: the
+  # rest already obeys the row's owner, so only it is checked.
+  defp hset(id, contents, added) do
     ensure_heap()
-    :ets.insert(@heap, {id, contents})
+
+    case Process.get(@scope_key) do
+      [_ | _] = stack ->
+        scope_written(id, added, stack)
+        hput(id, contents)
+
+      _ ->
+        if :counters.get(:persistent_term.get(@open_key), 1) > 0 do
+          scope_written(id, added, [])
+          hput(id, contents)
+        else
+          # With no scope open anywhere, every row is kept for good.
+          :ets.insert(@heap, {id, contents, nil})
+        end
+    end
+  end
+
+  # A write to a freed row keeps what it writes rather than losing it.
+  defp hput(id, contents) do
+    :ets.update_element(@heap, id, {2, contents}) or
+      :ets.insert(@heap, {id, contents, nil})
+  end
+
+  # ---------------------------------------------------------------------------
+  # Scope: frees the heap rows a block allocates and nothing reaches
+  # ---------------------------------------------------------------------------
+
+  # A scope owns the rows allocated while it is innermost, and a row refers
+  # only to rows of its own owner, of a scope enclosing it, or kept for good.
+  # A write that would break that moves the rows it reaches to the written
+  # row's owner first. At the end, the rows the result reaches pass to the
+  # enclosing scope, ids unchanged, and the rest are deleted.
+  def scope(fun) when is_function(fun, 0) do
+    ensure_heap()
+    ref = make_ref()
+    outer = Process.get(@scope_key, [])
+    open = :persistent_term.get(@open_key)
+    Process.put(@scope_key, [ref | outer])
+    :counters.add(open, 1, 1)
+
+    try do
+      fun.()
+    catch
+      kind, reason ->
+        stacktrace = __STACKTRACE__
+        scope_end(ref, outer, {reason, stacktrace})
+        :erlang.raise(kind, reason, stacktrace)
+    else
+      result ->
+        scope_end(ref, outer, result)
+        result
+    after
+      Process.put(@scope_key, outer)
+      :counters.sub(open, 1, 1)
+    end
+  end
+
+  # The scopes open in this process, for a helper process to join.
+  def scope_token, do: {:vox_scope, Process.get(@scope_key, [])}
+
+  # Runs fun with the scopes of the process that made the token: what it
+  # allocates belongs to that process's innermost scope, which frees it. The
+  # helper must have finished, or been killed, before that scope ends.
+  def scope_join({:vox_scope, stack}, fun) when is_function(fun, 0) do
+    ensure_heap()
+    saved = Process.get(@scope_key)
+    Process.put(@scope_key, stack)
+
+    try do
+      fun.()
+    after
+      if saved == nil, do: Process.delete(@scope_key), else: Process.put(@scope_key, saved)
+    end
+  end
+
+  # Every row the value reaches is kept for the life of the VM. For a handle
+  # held outside the heap: a process dictionary, an Agent, another table.
+  def keep(value) do
+    ensure_heap()
+    reown(value, nil, [])
+    value
+  end
+
+  defp scope_end(ref, outer, value) do
+    reown_from(value, ref, List.first(outer))
+
+    for {{_, id}} <- :ets.match_object(@index, {{ref, :_}}) do
+      :ets.select_delete(@heap, [{{id, :_, ref}, [], [true]}])
+    end
+
+    :ets.match_delete(@index, {{ref, :_}})
+  end
+
+  defp scope_written(id, added, stack) do
+    case owner(id) do
+      {:ok, target} -> reown(added, target, stack)
+      # hput brings the row back kept for good.
+      :none -> reown(added, nil, stack)
+    end
+  end
+
+  defp owner(id) do
+    {:ok, :ets.lookup_element(@heap, id, 3)}
+  rescue
+    ArgumentError -> :none
+  end
+
+  # Moves every row the value reaches whose owner may end before `target` to
+  # `target`, or keeps it for good where the two owners cannot be ordered.
+  defp reown({tag, id}, target, stack) when tag in [:vmap, :vlist, :vinj] and is_integer(id) do
+    with {:ok, owner} <- owner(id),
+         false <- outlives(owner, target, stack) do
+      new = if owner in stack and target in stack, do: target, else: nil
+      set_owner(id, owner, new)
+      reown(hget(id), new, stack)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp reown([h | t], target, stack) do
+    reown(h, target, stack)
+    reown(t, target, stack)
+  end
+
+  defp reown(tuple, target, stack) when is_tuple(tuple),
+    do: reown(Tuple.to_list(tuple), target, stack)
+
+  defp reown(value, target, stack) when is_map(value) or is_function(value),
+    do: reown(terms(value), target, stack)
+
+  defp reown(_other, _target, _stack), do: :ok
+
+  defp outlives(nil, _target, _stack), do: true
+  defp outlives(owner, owner, _stack), do: true
+  defp outlives(_owner, nil, _stack), do: false
+
+  defp outlives(owner, target, stack) do
+    case Enum.find(stack, &(&1 == owner or &1 == target)) do
+      ^target -> owner in stack
+      _ -> false
+    end
+  end
+
+  # Passes the rows `from` owns that the value reaches to `to`.
+  defp reown_from({tag, id}, from, to) when tag in [:vmap, :vlist, :vinj] and is_integer(id) do
+    case owner(id) do
+      {:ok, ^from} ->
+        set_owner(id, from, to)
+        reown_from(hget(id), from, to)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp reown_from([h | t], from, to) do
+    reown_from(h, from, to)
+    reown_from(t, from, to)
+  end
+
+  defp reown_from(tuple, from, to) when is_tuple(tuple),
+    do: reown_from(Tuple.to_list(tuple), from, to)
+
+  defp reown_from(value, from, to) when is_map(value) or is_function(value),
+    do: reown_from(terms(value), from, to)
+
+  defp reown_from(_other, _from, _to), do: :ok
+
+  defp set_owner(id, old, new) do
+    if new != nil, do: :ets.insert(@index, {{new, id}})
+    :ets.update_element(@heap, id, {3, new})
+    if old != nil, do: :ets.delete(@index, {old, id})
+  end
+
+  # The values inside a map, a struct included, or a function's captured
+  # environment.
+  defp terms(map) when is_map(map), do: Map.to_list(map)
+
+  defp terms(fun) do
+    {:env, env} = :erlang.fun_info(fun, :env)
+    env
   end
 
   defp vmap_new(pairs), do: {:vmap, alloc(pairs)}
@@ -134,16 +344,16 @@ defmodule Voxgig.Struct do
   defp empty_list, do: vlist_new([])
 
   defp map_pairs({:vmap, id}), do: hget(id)
-  defp map_set_pairs({:vmap, id}, pairs), do: hset(id, pairs)
+  defp map_set_pairs({:vmap, id}, pairs, added), do: hset(id, pairs, added)
   defp list_items({:vlist, id}), do: hget(id)
-  defp list_set_items({:vlist, id}, items), do: hset(id, items)
+  defp list_set_items({:vlist, id}, items, added), do: hset(id, items, added)
 
   # Injection cell
   defp vinj_new(fields), do: {:vinj, alloc(fields)}
   defp ig({:vinj, id}, k), do: Map.get(hget(id), k)
 
   defp is_({:vinj, id}, k, v) do
-    hset(id, Map.put(hget(id), k, v))
+    hset(id, Map.put(hget(id), k, v), v)
     v
   end
 
@@ -555,7 +765,7 @@ defmodule Voxgig.Struct do
       ismap(parent) ->
         pairs = map_pairs(parent)
         if condensedpairs_(pairs), do: raise(Voxgig.Struct.Error, message: @condense_immutable)
-        map_set_pairs(parent, omap_put(pairs, mapkey(key), val))
+        map_set_pairs(parent, omap_put(pairs, mapkey(key), val), val)
         parent
 
       islist(parent) ->
@@ -577,7 +787,7 @@ defmodule Voxgig.Struct do
                   [val | items]
               end
 
-            list_set_items(parent, new)
+            list_set_items(parent, new, val)
             parent
         end
 
@@ -594,7 +804,7 @@ defmodule Voxgig.Struct do
       ismap(parent) ->
         pairs = map_pairs(parent)
         if condensedpairs_(pairs), do: raise(Voxgig.Struct.Error, message: @condense_immutable)
-        map_set_pairs(parent, omap_del(pairs, mapkey(key)))
+        map_set_pairs(parent, omap_del(pairs, mapkey(key)), [])
         parent
 
       islist(parent) ->
@@ -604,7 +814,7 @@ defmodule Voxgig.Struct do
 
           ki ->
             items = list_items(parent)
-            if ki >= 0 and ki < length(items), do: list_set_items(parent, List.delete_at(items, ki))
+            if ki >= 0 and ki < length(items), do: list_set_items(parent, List.delete_at(items, ki), [])
             parent
         end
 
@@ -675,14 +885,14 @@ defmodule Voxgig.Struct do
         cond do
           islist(val) ->
             sub = Enum.slice(list_items(val), s, e - s)
-            if mutate, do: (list_set_items(val, sub); val), else: vlist_new(sub)
+            if mutate, do: (list_set_items(val, sub, []); val), else: vlist_new(sub)
 
           true ->
             binary_part(val, s, e - s)
         end
       else
         cond do
-          islist(val) -> if mutate, do: (list_set_items(val, []); val), else: empty_list()
+          islist(val) -> if mutate, do: (list_set_items(val, [], []); val), else: empty_list()
           true -> @s_mt
         end
       end
@@ -1618,7 +1828,7 @@ defmodule Voxgig.Struct do
             end
 
           inject_loop(inj, val, store, nodekeys, 0)
-          if islist(val), do: list_set_items(val, Enum.reject(list_items(val), &is_skip/1))
+          if islist(val), do: list_set_items(val, Enum.reject(list_items(val), &is_skip/1), [])
           val
 
         is_binary(val) ->
@@ -2235,7 +2445,12 @@ defmodule Voxgig.Struct do
       end)
     end
 
-    data_clone = merge(vlist_new([if(isempty(extra_data), do: nil, else: clone(extra_data)), clone(data)]))
+    # Without extra data the clone is already a private copy, so no merge.
+    data_clone =
+      if isempty(extra_data),
+        do: clone(data),
+        else: merge(vlist_new([clone(extra_data), clone(data)]))
+
     store = empty_map()
     setprop(store, @s_dtop, data_clone)
     setprop(store, @s_dspec, fn _i, _v, _r, _s -> origspec end)
@@ -2347,7 +2562,7 @@ defmodule Voxgig.Struct do
             nil
 
           true ->
-            Enum.each(keysof(tval), fn ckey -> setprop(parent, ckey, clone(childtm)); setprop(keys, size(keys), ckey) end)
+            Enum.each(ownkeys_(inj, tval), fn ckey -> setprop(parent, ckey, clone(childtm)); setprop(keys, size(keys), ckey) end)
             delprop(parent, key)
             nil
         end
@@ -2361,7 +2576,7 @@ defmodule Voxgig.Struct do
             nil
 
           ig(inj, :dparent) == nil ->
-            list_set_items(parent, [])
+            list_set_items(parent, [], [])
             nil
 
           not islist(ig(inj, :dparent)) ->
@@ -2371,7 +2586,7 @@ defmodule Voxgig.Struct do
           true ->
             Enum.each(items_pairs(ig(inj, :dparent)), fn {k, _} -> setprop(parent, k, clone(childtm)) end)
             n = size(ig(inj, :dparent))
-            list_set_items(parent, Enum.take(list_items(parent), n))
+            list_set_items(parent, Enum.take(list_items(parent), n), [])
 
             # NOTE: modifying inj! This extends the child value loop in inject
             # to cover every cloned child.
@@ -2408,7 +2623,7 @@ defmodule Voxgig.Struct do
         tval = getprop(ig(inj, :dparent), getelem(path, -2))
 
         if ismap(tval) do
-          Enum.each(keysof(tval), fn ckey ->
+          Enum.each(ownkeys_(inj, tval), fn ckey ->
             if ckey not in list_items(keys) do
               setprop(parent, ckey, clone(resttm))
               setprop(keys, size(keys), ckey)
@@ -2612,7 +2827,7 @@ defmodule Voxgig.Struct do
               needtype = if islen, do: "string, list or map", else: if(islike, do: "string", else: "number")
               push_err(inj, invalid_type_msg(ig(inj, :path), needtype, ctype, cval, "V0420"))
 
-            not (if islen, do: inlen_(cval, lo, hi), else: if(islike, do: re_test(like, cval), else: inrange_(bound, cval))) ->
+            not (if islen, do: inlen_(inj, cval, lo, hi), else: if(islike, do: re_test(like, cval), else: inrange_(bound, cval))) ->
               needtype = (if size(ig(inj, :path)) > 1, do: "", else: "value ") <> desc
               push_err(inj, invalid_type_msg(ig(inj, :path), needtype, ctype, cval, "V0430"))
 
@@ -2646,8 +2861,14 @@ defmodule Voxgig.Struct do
   end
 
   # String.length counts graphemes; a string's length here is in code points.
-  defp inlen_(val, lo, hi) do
-    len = if is_binary(val), do: length(String.codepoints(val)), else: size(val)
+  defp inlen_(inj, val, lo, hi) do
+    len =
+      cond do
+        is_binary(val) -> length(String.codepoints(val))
+        ismap(val) -> length(ownkeys_(inj, val))
+        true -> size(val)
+      end
+
     lo <= len and (hi == -1 or len <= hi)
   end
 
@@ -2710,6 +2931,268 @@ defmodule Voxgig.Struct do
     (min == nil or min <= val) and (max == nil or val <= max) and (gt == nil or gt < val) and (lt == nil or val < lt)
   end
 
+  # Every key of the data map is admitted by a spec: { '`$KEYS`': spec }.
+  defp validate_keys(inj, _v, _r, store) do
+    path = ig(inj, :path)
+
+    if ig(inj, :mode) != @m_keypre do
+      push_err(inj, keyonlymsg_("$KEYS", path))
+      nil
+    else
+      keyspec = lookup_(ig(inj, :parent), ig(inj, :key))
+      tval = getprop(ig(inj, :dparent), getelem(path, -2))
+
+      if ismap(tval) do
+        Enum.each(ownkeys_(inj, tval), fn ckey ->
+          if not admits_(ckey, true, keyspec, inj, store) do
+            push_err(inj, "Expected key " <> ckey <> " at field " <> pathify(path, 1, 1) <> " to match " <> specdesc_(keyspec) <> ".")
+          end
+        end)
+      end
+
+      inj_setval(inj, nil)
+      nil
+    end
+  end
+
+  # The unnamed keys a pattern finds: { '`$MATCH`': { pattern: spec, ... } }.
+  # Each gets a clone of its pattern's spec, or of every one that finds it under $ALL.
+  defp validate_match(inj, _v, _r, _s) do
+    parent = ig(inj, :parent)
+    keys = ig(inj, :keys)
+    path = ig(inj, :path)
+
+    if ig(inj, :mode) != @m_keypre do
+      push_err(inj, keyonlymsg_("$MATCH", path))
+      nil
+    else
+      matchtm = lookup_(parent, ig(inj, :key))
+      tval = getprop(ig(inj, :dparent), getelem(path, -2))
+      field = "The $MATCH validator at field " <> pathify(path, 1, 1)
+
+      inj_setval(inj, nil)
+
+      # Patterns name keys, so the map is closed even when they find none.
+      is_(ig(inj, :prior), :named, true)
+
+      if not ismap(matchtm) do
+        push_err(inj, field <> " must be a map of patterns.")
+      else
+        pats = keysof(matchtm)
+        likes = Enum.map(pats, fn pat -> {pat, likere_(pat)} end)
+
+        case Enum.find(likes, fn {_, like} -> like == nil end) do
+          {pat, _} ->
+            push_err(inj, field <> " has an invalid pattern: " <> pat <> ".")
+
+          nil ->
+            if ismap(tval) do
+              Enum.each(ownkeys_(inj, tval), fn ckey ->
+                if ckey not in list_items(keys) do
+                  found = for {pat, like} <- likes, re_test(like, ckey), do: clone(lookup_(matchtm, pat))
+
+                  if found != [] do
+                    setprop(parent, ckey, if(length(found) == 1, do: hd(found), else: vlist_new(["`$ALL`" | found])))
+                    setprop(keys, size(keys), ckey)
+                  end
+                end
+              end)
+            end
+        end
+      end
+
+      nil
+    end
+  end
+
+  # Definitions a $REF can name, which the data is never matched against:
+  # { '`$DEFS`': { name: spec, ... } }.
+  defp validate_defs(inj, _v, _r, _s) do
+    if ig(inj, :mode) != @m_keypre do
+      push_err(inj, keyonlymsg_("$DEFS", ig(inj, :path)))
+    else
+      inj_setval(inj, nil)
+    end
+
+    nil
+  end
+
+  defp keyonlymsg_(name, path), do: "The " <> name <> " validator at field " <> pathify(path, 1) <> " must be a key of a map."
+
+  # A spec as an error message shows it.
+  defp specdesc_(spec), do: Regex.replace(@r_transform_name, stringify(spec), fn _w, g1 -> String.downcase(g1) end)
+
+  # The number of a list's items that a spec admits is within a count:
+  # ['`$CONTAINS`', count, spec], where the count is as for $NOF.
+  defp validate_contains(inj, _v, _r, store), do: validateitems_(inj, store, "$CONTAINS")
+
+  # No two of a list's items are equal: ['`$UNIQUE`']. With a key, no two of
+  # its map items hold equal values there: ['`$UNIQUE`', key].
+  defp validate_unique(inj, _v, _r, store), do: validateitems_(inj, store, "$UNIQUE")
+
+  # The list directives that read a list's items.
+  defp validateitems_(inj, store, name) do
+    parent = ig(inj, :parent)
+
+    cond do
+      ig(inj, :mode) != @m_val ->
+        nil
+
+      not islist(parent) or ig(inj, :keyi) != 0 ->
+        push_err(inj, "The " <> name <> " validator at field " <> pathify(ig(inj, :path), 1, 1) <> " must be the first element of an array.")
+        nil
+
+      true ->
+        {cval, held} = slotval_(inj)
+        is_(inj, :keyi, size(ig(inj, :keys)))
+
+        # As for the counting directives: SKIP keeps inject off the detached list.
+        slotset_(inj, cval, held)
+
+        is_(inj, :path, slice(ig(inj, :path), -1))
+        field = "The " <> name <> " validator at field " <> pathify(ig(inj, :path), 1)
+        nargs = size(parent) - 1
+        contains = name == "$CONTAINS"
+        arg = lookup_(parent, 1)
+        items = if islist(cval), do: list_items(cval), else: []
+        numitems = length(items)
+        {lo, hi, countdesc} = if contains, do: nofcount_(arg, numitems), else: {0, 0, @s_mt}
+        validarg = if contains, do: countdesc != nil, else: nargs == 0 or (is_binary(arg) and arg != @s_mt)
+
+        cond do
+          if(contains, do: nargs != 2, else: nargs > 1) ->
+            push_err(inj, field <> if(contains, do: " must have a count and one spec.", else: " must have at most one key."))
+
+          not validarg ->
+            push_err(inj, field <> " has an invalid " <> if(contains, do: "count", else: "key") <> ": " <> stringify(arg) <> ".")
+
+          not islist(cval) ->
+            push_err(inj, invalid_type_msg(ig(inj, :path), "list", typify(cval), cval, "V0510"))
+
+          contains ->
+            tval = lookup_(parent, 2)
+
+            admitted =
+              items
+              |> Enum.with_index()
+              |> Enum.reduce_while(0, fn {item, ii}, admitted ->
+                left = numitems - ii
+
+                # Stop once the items left cannot change the verdict.
+                if hi < admitted or admitted + left < lo or (lo <= admitted and admitted + left <= hi) do
+                  {:halt, admitted}
+                else
+                  {:cont, if(admits_(item, true, tval, inj, store), do: admitted + 1, else: admitted)}
+                end
+              end)
+
+            if admitted < lo or hi < admitted do
+              needtype = "a list containing " <> countdesc <> " of " <> specdesc_(tval)
+              push_err(inj, invalid_type_msg(ig(inj, :path), needtype, typify(cval), cval, "V0520"))
+            end
+
+          true ->
+            uniqueitems_(inj, items, if(nargs == 0, do: nil, else: arg))
+        end
+
+        @skip
+    end
+  end
+
+  # The values to compare, and the item each came from. With a key, an item
+  # that lacks it is not compared; a null it holds is.
+  defp uniqueitems_(inj, items, ukey) do
+    uvals =
+      items
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {item, ii} ->
+        cond do
+          ukey == nil ->
+            [{item, ii}]
+
+          not ismap(item) ->
+            ipath = vlist_new(list_items(ig(inj, :path)) ++ [strkey(ii)])
+            push_err(inj, invalid_type_msg(ipath, "map", typify(item), item, "V0610"))
+            []
+
+          holds_(item, ukey) ->
+            [{lookup_(item, ukey), ii}]
+
+          true ->
+            []
+        end
+      end)
+
+    dup =
+      Enum.find_value(Enum.with_index(uvals), fn {{bval, bi}, bpos} ->
+        Enum.find_value(Enum.take(uvals, bpos), fn {aval, ai} ->
+          if deepequal_(aval, bval), do: {ai, bi, bval}
+        end)
+      end)
+
+    case dup do
+      {ai, bi, val} ->
+        push_err(inj, "Expected unique " <> if(ukey == nil, do: "items", else: ukey) <> " at field " <> pathify(ig(inj, :path), 1) <>
+          ", but " <> Integer.to_string(ai) <> " and " <> Integer.to_string(bi) <> " are both: " <> stringify(val) <> ".")
+
+      nil ->
+        :ok
+    end
+  end
+
+  # The spec a condition picks: ['`$IF`', cond, then, else?], then when the
+  # condition admits the value. The condition is read as a select query is.
+  defp validate_if(inj, _v, _r, store) do
+    parent = ig(inj, :parent)
+
+    cond do
+      ig(inj, :mode) != @m_val ->
+        nil
+
+      not islist(parent) or ig(inj, :keyi) != 0 ->
+        push_err(inj, "The $IF validator at field " <> pathify(ig(inj, :path), 1, 1) <> " must be the first element of an array.")
+        nil
+
+      true ->
+        {cval, held} = slotval_(inj)
+        prior = ig(inj, :prior)
+        nargs = size(parent) - 1
+        is_(inj, :keyi, size(ig(inj, :keys)))
+
+        if nargs < 2 or nargs > 3 do
+          slotset_(inj, cval, held)
+          push_err(inj, "The $IF validator at field " <> pathify(ig(inj, :path), 1, 1) <> " must have a condition, a spec, and at most one other spec.")
+        else
+          admitted = admitsquery_(cval, held, lookup_(parent, 1), inj, store)
+
+          # Without an else, a value the condition refuses stands as it is.
+          if not admitted and nargs == 2 do
+            slotset_(inj, cval, held)
+          else
+            branch = clone(lookup_(parent, if(admitted, do: 2, else: 3)))
+
+            # The branch takes this list's place and is validated there. Neither this
+            # pass nor this element leaves a value for modify to check.
+            is_(prior, :modify, nil)
+
+            if ig(prior, :prior) == nil do
+              # A root has no enclosing loop to inject the branch, so validate it here.
+              tval = if held, do: cval, else: @noarg
+              vstore = merge(vlist_new([empty_map(), store]), 1)
+              setprop(vstore, @s_dtop, tval)
+              out = validate(tval, branch, vmap_new([{"extra", vstore}, {"errs", ig(inj, :errs)}, {"meta", ig(inj, :meta)}]))
+              if out == @noarg, do: inj_setval(inj, nil, 2), else: slotset_(inj, out, held)
+            else
+              inj_setval(inj, if(branch == nil, do: @heldnull, else: branch), 2)
+              is_(prior, :keyi, ig(prior, :keyi) - 1)
+            end
+          end
+        end
+
+        @skip
+    end
+  end
+
   defp validation(pval, key, parent, inj) do
     if is_skip(pval) do
       :ok
@@ -2736,7 +3219,7 @@ defmodule Voxgig.Struct do
               if not ismap(pval) do
                 push_err(inj, invalid_type_msg(ig(inj, :path), typename(ptype), ctype, cval, "V0020"))
               else
-                ckeys = keysof(cval)
+                ckeys = ownkeys_(inj, cval)
                 pkeys = keysof(pval)
 
                 # Only a spec written as {} is open, even if named keys resolved away.
@@ -2819,6 +3302,12 @@ defmodule Voxgig.Struct do
     setprop(base, "$RANGE", &validate_range/4)
     setprop(base, "$LIKE", &validate_like/4)
     setprop(base, "$REST", &validate_rest/4)
+    setprop(base, "$KEYS", &validate_keys/4)
+    setprop(base, "$MATCH", &validate_match/4)
+    setprop(base, "$CONTAINS", &validate_contains/4)
+    setprop(base, "$UNIQUE", &validate_unique/4)
+    setprop(base, "$IF", &validate_if/4)
+    setprop(base, "$DEFS", &validate_defs/4)
     store = merge(vlist_new([base, if(extra == nil, do: empty_map(), else: extra), vmap_new([{@s_derrs, errs}])]), 1)
     meta = getprop(injdef, "meta", empty_map())
     setprop(meta, @s_bexact, getprop(meta, @s_bexact, false))
@@ -2875,8 +3364,11 @@ defmodule Voxgig.Struct do
         checknames_(lookup_(spec, 1), store, path ++ [1], errs)
 
       true ->
-        if ismap(spec) and holds_(spec, restkey) and holds_(spec, "`$CHILD`") do
-          setprop(errs, size(errs), restmsg_(vlist_new(path), " cannot be used with $CHILD."))
+        if ismap(spec) and holds_(spec, "`$CHILD`") do
+          if holds_(spec, restkey), do: setprop(errs, size(errs), restmsg_(vlist_new(path), " cannot be used with $CHILD."))
+
+          if holds_(spec, "`$MATCH`"),
+            do: setprop(errs, size(errs), "The $MATCH validator at field " <> pathify(vlist_new(path)) <> " cannot be used with $CHILD.")
         end
 
         lastkey = if islist(spec), do: strkey(size(spec) - 1), else: nil
@@ -2950,25 +3442,53 @@ defmodule Voxgig.Struct do
   end
 
   # Every member val has is in out, unchanged. A member only out has is a
-  # default the spec supplied, and is ignored.
-  defp keeps_(val, out) do
+  # default the spec supplied, and is ignored. So is the tag of a tagged
+  # record, which a closed spec passes over and does not give back.
+  defp keeps_(val, out, tagged \\ false) do
     if Bitwise.band(Bitwise.bor(@t_list, @t_map), typify(val)) == 0 or islist(val) != islist(out) or not isnode(out) do
       deepequal_(val, out)
     else
-      Enum.all?(keysof(val), fn k -> holds_(out, k) and keeps_(lookup_(val, k), lookup_(out, k)) end)
+      Enum.all?(keysof(val), fn k ->
+        (tagged and k == @s_dkey) or (holds_(out, k) and keeps_(lookup_(val, k), lookup_(out, k)))
+      end)
     end
   end
 
   # A spec admits a value when validating the value against it finds no error
   # and gives back the value as it is. Any output keeps an absent value, which
   # goes down as noarg so that the nested validation reads it as no value.
-  defp admits_(val, held, spec, inj, store) do
+  defp admits_(val, held, spec, inj, store, meta \\ nil) do
     tval = if held, do: val, else: @noarg
     terrs = empty_list()
     vstore = merge(vlist_new([empty_map(), store]), 1)
     setprop(vstore, @s_dtop, tval)
-    out = validate(tval, spec, vmap_new([{"extra", vstore}, {"errs", terrs}, {"meta", ig(inj, :meta)}]))
-    size(terrs) == 0 and (not held or keeps_(val, out))
+    vmeta = if meta == nil, do: ig(inj, :meta), else: meta
+    out = validate(tval, spec, vmap_new([{"extra", vstore}, {"errs", terrs}, {"meta", vmeta}]))
+    size(terrs) == 0 and (not held or keeps_(val, out, tagged_(vmeta, val)))
+  end
+
+  # A condition admits a value as a select query would: its maps are open and
+  # its literals are what the value has to equal.
+  defp admitsquery_(val, held, cond, inj, store) do
+    query = clone(cond)
+    openquery_(query)
+    meta = merge(vlist_new([empty_map(), ig(inj, :meta)]), 1)
+    setprop(meta, @s_bexact, true)
+    admits_(val, held, query, inj, store, meta)
+  end
+
+  # The keys of a data map that are its own. The $KEY that select tags a
+  # record with is not one of the record's, though a query can still name it.
+  defp ownkeys_(inj, val) do
+    keys = keysof(val)
+    if tagged_(ig(inj, :meta), val), do: Enum.reject(keys, &(&1 == @s_dkey)), else: keys
+  end
+
+  # A value is the record select tagged when it equals the one meta holds.
+  # No part of a record equals the whole, so a map inside it never is.
+  defp tagged_(meta, val) do
+    record = getprop(meta, @s_bkey)
+    record != nil and haskey(val, @s_dkey) and deepequal_(val, record)
   end
 
   # The bounds of a $NOF count, and the words for it, which are absent when
@@ -3160,10 +3680,13 @@ defmodule Voxgig.Struct do
       q = clone(query)
       openquery_(q)
 
+      meta = empty_map()
+      setprop(meta, @s_bexact, true)
+
       Enum.each(list_items(children), fn child ->
         errs = empty_list()
-        meta = empty_map()
-        setprop(meta, @s_bexact, true)
+        # The record whose $KEY is the tag, and no key of its own.
+        setprop(meta, @s_bkey, child)
         idef = vmap_new([{"errs", errs}, {"meta", meta}, {"extra", extra}])
         validate(child, clone(q), idef)
         if size(errs) == 0, do: setprop(results, size(results), child)
@@ -3175,18 +3698,24 @@ defmodule Voxgig.Struct do
 
   # Open every map in a select query, so a child may hold keys the query does
   # not name, but leave a directive's literals as written: what $EXACT
-  # compares, and the count or bound of $NOF, $LEN and $RANGE.
+  # compares, and the count or bound of $NOF, $LEN, $RANGE and $CONTAINS. The
+  # maps $MATCH and $DEFS hold are not specs, though their members are.
   defp openquery_(q) do
     cond do
       ismap(q) ->
         setprop(q, @s_bopen, getprop(q, @s_bopen, true))
-        Enum.each(items_pairs(q), fn {_, v} -> openquery_(v) end)
+
+        Enum.each(items_pairs(q), fn {k, v} ->
+          if k in ["`$MATCH`", "`$DEFS`"] and ismap(v),
+            do: Enum.each(items_pairs(v), fn {_, hv} -> openquery_(hv) end),
+            else: openquery_(v)
+        end)
 
       islist(q) ->
         elems = list_items(q)
         head = List.first(elems)
         exact = head == @s_bexact
-        bounded = head in ["`$NOF`", "`$LEN`", "`$RANGE`"]
+        bounded = head in ["`$NOF`", "`$LEN`", "`$RANGE`", "`$CONTAINS`"]
 
         elems
         |> Enum.with_index()
@@ -3503,7 +4032,8 @@ defmodule Voxgig.Struct do
       k0 = Enum.at(kv, i)
       k = cond do; k0 == nil -> "null"; is_binary(k0) -> k0; true -> stringify(k0) end
       # Written directly, as canonical's jm assigns: a builder never refuses a condensed shape.
-      map_set_pairs(m, omap_put(map_pairs(m), k, if(i + 1 < n, do: Enum.at(kv, i + 1), else: nil)))
+      v = if i + 1 < n, do: Enum.at(kv, i + 1), else: nil
+      map_set_pairs(m, omap_put(map_pairs(m), k, v), v)
       jm_loop(m, kv, n, i + 2)
     end
   end

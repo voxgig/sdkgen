@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.1 (c/src/voxgig_struct.h)
-// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/struct 0.2.3 (c/src/voxgig_struct.h)
+// Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
  *
@@ -109,7 +109,7 @@ struct voxgig_injection {
   voxgig_value* errs;
   /* meta is a voxgig_value map (owned) */
   voxgig_value* meta;
-  voxgig_value* dparent; /* borrowed */
+  voxgig_value* dparent; /* owned, may be NULL */
   voxgig_strvec dpath;
   char* base;               /* owned, may be NULL */
   voxgig_value* modify_val; /* owned */

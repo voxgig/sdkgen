@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (php/plugins/minivault.php)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (php/plugins/minivault.php)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -76,6 +76,9 @@ const MV_SALTLEN = 16;
 
 /** PBKDF2-HMAC-SHA256 rounds when a caller names none. */
 const MV_ITERATIONS = 210000;
+
+/** The format holds a key's round count as a u32. */
+const MV_ITERMAX = 0xffffffff;
 
 /** The key id a vault gets when a caller names none. */
 const MV_MASTERKEY = 'master';
@@ -537,7 +540,7 @@ final class MiniVault
 {
     private readonly string $file;
     private readonly string $keyid;
-    private readonly string $passphrase;
+    private string $passphrase;
     private readonly int $iterations;
     private readonly bool $create;
 
@@ -893,6 +896,59 @@ final class MiniVault
             'grants' => [],
             'ring' => $fresh['ring'],
         ];
+    }
+
+    /**
+     * Re-seal THIS key's ring under a new passphrase and a fresh salt. Its
+     * id, its role, every other key and every secret stay, so it needs no
+     * root and a restricted key may rekey itself.
+     *
+     * @param array<string, mixed>|null $options
+     */
+    public function rekey(mixed $passphrase, ?array $options = null): void
+    {
+        if (!is_string($passphrase) || '' === $passphrase) {
+            mvfail('a rekey needs a passphrase');
+        }
+
+        $asked = $options['iterations'] ?? null;
+        if (null !== $asked && !(is_int($asked) && 0 <= $asked && $asked <= MV_ITERMAX)) {
+            mvfail('rekey iterations must be a whole number from 1 to ' . MV_ITERMAX);
+        }
+
+        [$vault, $opened] = $this->load();
+        $at = null;
+        foreach ($vault['keys'] as $index => $key) {
+            if ($key['id'] === $this->keyid) {
+                $at = $index;
+                break;
+            }
+        }
+        $record = $vault['keys'][$at];
+
+        // The ring's own bytes, so that a key's role and grants are carried
+        // over exactly rather than rebuilt from what this handle derived.
+        $plain = mvunseal(
+            mvkek($this->passphrase, $record['salt'], $record['iters']),
+            $record['ring'], MV_AAD_RING . $this->keyid,
+            'wrong passphrase for key ' . $this->keyid . ', or a damaged vault'
+        );
+
+        $iters = null === $asked || 0 === $asked ? $record['iters'] : $asked;
+        $salt = mvrandom(MV_SALTLEN);
+        $ring = mvseal(mvkek($passphrase, $salt, $iters), $plain, MV_AAD_RING . $this->keyid);
+
+        // The metadata a master sealed is untouched: it is bound to the id,
+        // which does not change. Save first, adopt second, as rotate does.
+        $vault['keys'][$at] = [
+            'id' => $this->keyid, 'salt' => $salt, 'iters' => $iters,
+            'ring' => $ring, 'meta' => $record['meta'],
+        ];
+        $this->save($vault);
+
+        $this->passphrase = $passphrase;
+        $opened['ring'] = $ring;
+        $this->opened = $opened;
     }
 
     private function bytes(): string

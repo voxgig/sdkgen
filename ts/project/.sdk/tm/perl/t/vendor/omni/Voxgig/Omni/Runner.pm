@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/omni 0.1.0 (perl/lib/Voxgig/Omni/Runner.pm)
-# Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+# Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Omni::Runner;
 
@@ -364,6 +364,7 @@ sub fixjsonval {
 # The JSON form of an error: always at least {name,message}.
 sub errify {
     my ($err) = @_;
+    return { name => 'Error', %$err } if ismap($err);
     my $name = blessed($err) ? ref($err) : 'Error';
     return { name => $name, message => errmessage($err) };
 }
@@ -386,6 +387,8 @@ sub errbase {
 # port where `err` could not pin such a message.
 sub errmessage {
     my ($err) = @_;
+    return $err->{message}
+      if ismap($err) && defined $err->{message} && !ref( $err->{message} );
     my $msg = "$err";
     $msg =~ s/ at \S+ line \d+\.?\n?$//;
     $msg =~ s/\n$//;
@@ -498,7 +501,8 @@ sub handleerror {
 # Check that every leaf of `check` is present, and matches, in `base`.
 sub match {
     my ( $flags, $index, $entry, $check, $base ) = @_;
-    my $cbase = clone($base);
+    # Read the base directly: a clone recurses forever on a cyclic base.
+    my $cbase = $base;
 
     my $apply = sub {
         my ( $_key, $val, $_parent, $path ) = @_;

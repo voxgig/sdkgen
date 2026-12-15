@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/omni sdk-20261209-1102-0 (java/src/com/voxgig/omni/Util.java)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/omni sdk-20261215-2315-0 (java/src/com/voxgig/omni/Util.java)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Omni internal JSON utilities.
 //
@@ -10,9 +10,12 @@ package com.voxgig.omni;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 public final class Util {
@@ -264,8 +267,16 @@ public final class Util {
   }
 
   /** Compact JSON text with map keys sorted, identical in every port. */
-  @SuppressWarnings("unchecked")
   public static String jsonstr(Object val) {
+    return jsonstr(val, Collections.newSetFromMap(new IdentityHashMap<>()));
+  }
+
+  /**
+   * {@code seen} holds the ancestors of {@code val} only, so a cycle renders as "[Circular]" while
+   * a value shared by two siblings renders in full.
+   */
+  @SuppressWarnings("unchecked")
+  private static String jsonstr(Object val, Set<Object> seen) {
     if (isabsent(val)) {
       return "undefined";
     }
@@ -286,21 +297,26 @@ public final class Util {
       return numstr(((Number) val).doubleValue());
     }
 
-    if (islist(val)) {
-      List<String> parts = new ArrayList<>();
-      for (Object entry : (List<Object>) val) {
-        parts.add(jsonstr(entry));
+    if (islist(val) || ismap(val)) {
+      if (!seen.add(val)) {
+        return quote("[Circular]");
       }
-      return "[" + String.join(",", parts) + "]";
-    }
-
-    if (ismap(val)) {
-      Map<String, Object> sorted = new TreeMap<>((Map<String, Object>) val);
       List<String> parts = new ArrayList<>();
-      for (Map.Entry<String, Object> entry : sorted.entrySet()) {
-        parts.add(quote(entry.getKey()) + ":" + jsonstr(entry.getValue()));
+      String out;
+      if (islist(val)) {
+        for (Object entry : (List<Object>) val) {
+          parts.add(jsonstr(entry, seen));
+        }
+        out = "[" + String.join(",", parts) + "]";
+      } else {
+        Map<String, Object> sorted = new TreeMap<>((Map<String, Object>) val);
+        for (Map.Entry<String, Object> entry : sorted.entrySet()) {
+          parts.add(quote(entry.getKey()) + ":" + jsonstr(entry.getValue(), seen));
+        }
+        out = "{" + String.join(",", parts) + "}";
       }
-      return "{" + String.join(",", parts) + "}";
+      seen.remove(val);
+      return out;
     }
 
     return quote(String.valueOf(val));

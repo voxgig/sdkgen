@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/omni sdk-20261209-1102-0 (lua/src/runner.lua)
--- Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+-- VENDORED: @voxgig/omni sdk-20261215-2315-0 (lua/src/runner.lua)
+-- Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- Omni: the shared multi-language test runner (Lua port).
 --
@@ -216,6 +216,14 @@ end
 
 --- The JSON form of an error: always at least {name,message}.
 function M.errify(err)
+  if 'table' == type(err) and not M.isomnierror(err)
+    and (u.ismap(err) or nil == getmetatable(err)) then
+    local out = u.map({ name = 'Error' })
+    for key, val in pairs(err) do
+      rawset(out, key, val)
+    end
+    return out
+  end
   return u.map({ name = 'Error', message = M.errmessage(err) })
 end
 

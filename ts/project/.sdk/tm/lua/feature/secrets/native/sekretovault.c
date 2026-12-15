@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (lua/native/sekretovault.c)
--- Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+-- VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (lua/native/sekretovault.c)
+-- Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* The four primitives the mini vault is made of, as a Lua module:
  * AES-256-GCM, PBKDF2-HMAC-SHA256, HMAC-SHA256, and the entropy under

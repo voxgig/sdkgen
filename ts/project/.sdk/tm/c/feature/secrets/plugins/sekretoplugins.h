@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (c/plugins/sekretoplugins.h)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (c/plugins/sekretoplugins.h)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* The eleven provider kinds that are NOT built in, each a voxgig/plugin
  * definition, plus the transport and the SigV4 signing that come with
@@ -199,6 +199,18 @@ sek_err sek_vault_revoke(sek_minivault *vault, const char *key);
  * passphrases this process does not have, so there is no way to hand
  * them keys they can unwrap. Re-grant afterwards. */
 sek_err sek_vault_rotate(sek_minivault *vault);
+
+/* How a key's passphrase is changed. */
+typedef struct {
+  /* PBKDF2 rounds for the new passphrase. Zero keeps the key's own. */
+  int iterations;
+} sek_vaultrekey;
+
+/* Re-seal the opening key under a new passphrase and a fresh salt,
+ * keeping its id, role and grants. Any key may do this to itself; the
+ * handle carries on under the new passphrase. `options` may be NULL. */
+sek_err sek_vault_rekey(sek_minivault *vault, const char *passphrase,
+                        const sek_vaultrekey *options);
 
 /* The vault behind a store in a chain, as its programmatic API. A NULL
  * or empty `store` takes the unqualified alias: one vault in the chain

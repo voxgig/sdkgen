@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/struct 0.2.3 (php/src/Struct.php)
-// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/struct 0.2.5 (php/src/Struct.php)
+// Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 declare(strict_types=1);
@@ -87,6 +87,8 @@ class Struct
     private const S_number = 'number';
     private const S_object = 'object';
     private const S_string = 'string';
+    private const S_list = 'list';
+    private const S_map = 'map';
     private const S_MT = '';
     private const S_BT = '`';
     private const S_DS = '$';
@@ -1106,6 +1108,10 @@ class Struct
             }
         };
         $temp = $replacer($val);
+        // The first pass already copied everything; only callables need restoring.
+        if (0 === count($refs)) {
+            return $temp;
+        }
         $reviver = function (mixed $v) use (&$refs, &$reviver): mixed {
             if (is_string($v)) {
                 if (preg_match('/^`\$FUNCTION:([0-9]+)`$/', $v, $matches)) {
@@ -2595,11 +2601,14 @@ class Struct
             }
         }
 
-        // 3) build the combined store
-        $dataClone = self::merge([
-            self::cloneWrap($extraData),
-            self::cloneWrap($data),
-        ]);
+        // 3) build the combined store; without extra data the clone is
+        //    already a private copy, so no merge.
+        $dataClone = empty($extraData)
+            ? self::cloneWrap($data)
+            : self::merge([
+                self::cloneWrap($extraData),
+                self::cloneWrap($data),
+            ]);
 
         $store = (object) array_merge(
             [
@@ -2743,12 +2752,13 @@ class Struct
         }
 
         $restkey = '`$REST`';
-        if (
-            self::ismap($spec)
-            && self::undef() !== self::_getprop($spec, $restkey)
-            && self::undef() !== self::_getprop($spec, '`$CHILD`')
-        ) {
-            $errs[] = self::_restmsg($path, ' cannot be used with $CHILD.');
+        if (self::ismap($spec) && self::undef() !== self::_getprop($spec, '`$CHILD`')) {
+            if (self::undef() !== self::_getprop($spec, $restkey)) {
+                $errs[] = self::_restmsg($path, ' cannot be used with $CHILD.');
+            }
+            if (self::undef() !== self::_getprop($spec, '`$MATCH`')) {
+                $errs[] = 'The $MATCH validator at field ' . self::pathify($path) . ' cannot be used with $CHILD.';
+            }
         }
 
         $lastkey = self::islist($spec) ? self::strkey(self::size($spec) - 1) : null;
@@ -2841,9 +2851,10 @@ class Struct
 
     /**
      * Every member val has is in out, unchanged. A member only out has is a
-     * default the spec supplied, and is ignored.
+     * default the spec supplied, and is ignored. So is the tag of a tagged
+     * record, which a closed spec passes over and does not give back.
      */
-    private static function _keeps(mixed $val, mixed $out): bool
+    private static function _keeps(mixed $val, mixed $out, bool $tagged = false): bool
     {
         if (self::undef() === $val) {
             return true;
@@ -2857,7 +2868,7 @@ class Struct
         }
 
         foreach (self::keysof($val) as $k) {
-            if (!self::_keeps(self::_getprop($val, $k), self::_getprop($out, $k))) {
+            if (!($tagged && self::S_DKEY === $k) && !self::_keeps(self::_getprop($val, $k), self::_getprop($out, $k))) {
                 return false;
             }
         }
@@ -2869,18 +2880,55 @@ class Struct
      * A spec admits a value when validating the value against it finds no error
      * and gives back the value as it is.
      */
-    private static function _admits(mixed $val, mixed $spec, object $inj, mixed $store): bool
+    private static function _admits(mixed $val, mixed $spec, object $inj, mixed $store, ?object $meta = null): bool
     {
         $vstore = array_merge((array) $store, [self::S_DTOP => $val]);
 
+        $vmeta = $meta ?? $inj->meta;
         $tinj = (object) [
             'extra' => $vstore,
             'errs' => [],
-            'meta' => $inj->meta,
+            'meta' => $vmeta,
         ];
         $out = self::validate($val, $spec, $tinj);
 
-        return 0 === count($tinj->errs) && self::_keeps($val, $out);
+        return 0 === count($tinj->errs) && self::_keeps($val, $out, self::_tagged($vmeta, $val));
+    }
+
+    /**
+     * A condition admits a value as a select query would: its maps are open and
+     * its literals are what the value has to equal.
+     */
+    private static function _admitsquery(mixed $val, mixed $cond, object $inj, mixed $store): bool
+    {
+        $query = self::_openquery(self::clone($cond));
+
+        $meta = clone $inj->meta;
+        $meta->{'`$EXACT`'} = true;
+
+        return self::_admits($val, $query, $inj, $store, $meta);
+    }
+
+    /**
+     * The keys of a data map that are its own. The $KEY that select tags a
+     * record with is not one of the record's, though a query can still name it.
+     */
+    private static function _ownkeys(object $inj, mixed $val): array
+    {
+        $keys = self::keysof($val);
+        return self::_tagged($inj->meta, $val)
+            ? array_values(array_filter($keys, fn($k) => self::S_DKEY !== $k))
+            : $keys;
+    }
+
+    /**
+     * A value is the record select tagged when it equals the one meta holds.
+     * No part of a record equals the whole, so a map inside it never is.
+     */
+    private static function _tagged(mixed $meta, mixed $val): bool
+    {
+        $record = self::getprop($meta, self::S_BKEY);
+        return null !== $record && self::haskey($val, self::S_DKEY) && self::_deepequal($val, $record);
     }
 
     /**
@@ -3094,7 +3142,7 @@ class Struct
                 return self::undef();
             }
 
-            $ckeys = self::keysof($tval);
+            $ckeys = self::_ownkeys($inj, $tval);
             foreach ($ckeys as $ckey) {
                 self::setprop($parent, $ckey, self::clone($childtm));
                 // NOTE: modifying inj! This extends the child value loop in inject.
@@ -3188,7 +3236,7 @@ class Struct
             $tval = self::getprop($inj->dparent, self::getelem($path, -2));
 
             if (self::ismap($tval)) {
-                foreach (self::keysof($tval) as $ckey) {
+                foreach (self::_ownkeys($inj, $tval) as $ckey) {
                     if (!in_array($ckey, $keys, true)) {
                         self::setprop($parent, $ckey, self::clone($resttm));
                         $keys[] = $ckey;
@@ -3496,7 +3544,11 @@ class Struct
             return self::SKIP;
         }
 
-        $len = $islen ? (is_string($cval) ? self::_codepoints($cval) : self::size($cval)) : 0;
+        $len = $islen
+            ? (is_string($cval)
+                ? self::_codepoints($cval)
+                : (self::ismap($cval) ? count(self::_ownkeys($inj, $cval)) : self::size($cval)))
+            : 0;
         $inbound = $islen
             ? $lo <= $len && (-1 === $hi || $len <= $hi)
             : ($islike ? self::re_test($like, $cval) : self::_inrange($bound, $cval));
@@ -3622,6 +3674,336 @@ class Struct
     }
 
     /**
+     * Every key of the data map is admitted by a spec: { '`$KEYS`': spec }.
+     */
+    public static function validate_KEYS(object $inj, mixed $_val, string $_ref, mixed $store): mixed
+    {
+        $path = $inj->path;
+
+        if (self::M_KEYPRE !== $inj->mode) {
+            $inj->errs[] = self::_keyonlymsg('$KEYS', $path);
+            return self::undef();
+        }
+
+        $keyspec = self::_getprop($inj->parent, $inj->key);
+        $tval = self::getprop($inj->dparent, self::getelem($path, -2));
+
+        if (self::ismap($tval)) {
+            foreach (self::_ownkeys($inj, $tval) as $ckey) {
+                // PHP stores a numeric string key as an integer.
+                if (!self::_admits((string) $ckey, $keyspec, $inj, $store)) {
+                    $inj->errs[] = 'Expected key ' . $ckey .
+                        ' at field ' . self::pathify($path, 1, 1) .
+                        ' to match ' . self::_specdesc($keyspec) . '.';
+                }
+            }
+        }
+
+        $inj->setval(self::undef());
+        return self::undef();
+    }
+
+    /**
+     * The unnamed keys a pattern finds: { '`$MATCH`': { pattern: spec, ... } }.
+     * Each gets a clone of its pattern's spec, or of every one that finds it under $ALL.
+     */
+    public static function validate_MATCH(object $inj): mixed
+    {
+        $key = $inj->key;
+        $parent = $inj->parent;
+        $keys = $inj->keys ?? [];
+        $path = $inj->path;
+
+        if (self::M_KEYPRE !== $inj->mode) {
+            $inj->errs[] = self::_keyonlymsg('$MATCH', $path);
+            return self::undef();
+        }
+
+        $matchtm = self::_getprop($parent, $key);
+        $tval = self::getprop($inj->dparent, self::getelem($path, -2));
+        $field = 'The $MATCH validator at field ' . self::pathify($path, 1, 1);
+
+        $inj->setval(self::undef());
+
+        // Patterns name keys, so the map is closed even when they find none.
+        $inj->prior->named = true;
+
+        if (!self::ismap($matchtm)) {
+            $inj->errs[] = $field . ' must be a map of patterns.';
+            return self::undef();
+        }
+
+        $pats = self::keysof($matchtm);
+        $likes = [];
+        foreach ($pats as $pat) {
+            // PHP stores a numeric string key as an integer.
+            $like = self::_likere((string) $pat);
+            if (self::undef() === $like) {
+                $inj->errs[] = $field . ' has an invalid pattern: ' . $pat . '.';
+                return self::undef();
+            }
+            $likes[] = $like;
+        }
+
+        if (self::ismap($tval)) {
+            foreach (self::_ownkeys($inj, $tval) as $ckey) {
+                if (in_array($ckey, $keys, true)) {
+                    continue;
+                }
+
+                $found = [];
+                foreach ($pats as $pI => $pat) {
+                    if (self::re_test($likes[$pI], (string) $ckey)) {
+                        $found[] = self::clone(self::_getprop($matchtm, $pat));
+                    }
+                }
+
+                if (0 < count($found)) {
+                    self::setprop($parent, $ckey, 1 === count($found) ? $found[0] : self::flatten([['`$ALL`'], $found]));
+                    $keys[] = $ckey;
+                }
+            }
+            $inj->keys = $keys;
+        }
+
+        return self::undef();
+    }
+
+    /**
+     * Definitions a $REF can name, which the data is never matched against:
+     * { '`$DEFS`': { name: spec, ... } }.
+     */
+    public static function validate_DEFS(object $inj): mixed
+    {
+        if (self::M_KEYPRE !== $inj->mode) {
+            $inj->errs[] = self::_keyonlymsg('$DEFS', $inj->path);
+            return self::undef();
+        }
+
+        $inj->setval(self::undef());
+        return self::undef();
+    }
+
+    private static function _keyonlymsg(string $name, mixed $path): string
+    {
+        return 'The ' . $name . ' validator at field ' . self::pathify($path, 1) . ' must be a key of a map.';
+    }
+
+    /**
+     * A spec as an error message shows it.
+     */
+    private static function _specdesc(mixed $spec): string
+    {
+        return preg_replace_callback(
+            self::R_TRANSFORM_NAME,
+            fn(array $m): string => strtolower($m[1]),
+            self::stringify($spec)
+        );
+    }
+
+    /**
+     * The number of a list's items that a spec admits is within a count:
+     * ['`$CONTAINS`', count, spec], where the count is as for $NOF.
+     */
+    public static function validate_CONTAINS(object $inj, mixed $_val, string $_ref, mixed $store): mixed
+    {
+        return self::_validateitems($inj, $store, '$CONTAINS');
+    }
+
+    /**
+     * No two of a list's items are equal: ['`$UNIQUE`']. With a key, no two of
+     * its map items hold equal values there: ['`$UNIQUE`', key].
+     */
+    public static function validate_UNIQUE(object $inj, mixed $_val, string $_ref, mixed $store): mixed
+    {
+        return self::_validateitems($inj, $store, '$UNIQUE');
+    }
+
+    /**
+     * The list directives that read a list's items.
+     */
+    private static function _validateitems(object $inj, mixed $store, string $name): mixed
+    {
+        $parent = $inj->parent;
+
+        if (self::M_VAL !== $inj->mode) {
+            return self::undef();
+        }
+
+        if (!self::islist($parent) || 0 !== $inj->keyI) {
+            $inj->errs[] = 'The ' . $name . ' validator at field ' .
+                self::pathify($inj->path, 1, 1) .
+                ' must be the first element of an array.';
+            return self::undef();
+        }
+
+        $cval = self::_slotval($inj);
+
+        $inj->keyI = count($inj->keys ?? []);
+
+        // As for the counting directives: SKIP keeps inject off the detached list.
+        $inj->setval($cval, 2);
+
+        $inj->path = self::slice($inj->path, -1);
+
+        $field = 'The ' . $name . ' validator at field ' . self::pathify($inj->path, 1);
+        $nargs = self::size($parent) - 1;
+        $contains = '$CONTAINS' === $name;
+
+        if ($contains ? 2 !== $nargs : 1 < $nargs) {
+            $inj->errs[] = $field . ($contains ? ' must have a count and one spec.' : ' must have at most one key.');
+            return self::SKIP;
+        }
+
+        $arg = self::_getprop($parent, 1);
+        $numitems = self::islist($cval) ? self::size($cval) : 0;
+        [$lo, $hi, $countdesc] = $contains ? self::_nofcount($arg, $numitems) : [0, 0, self::S_MT];
+        $validarg = $contains
+            ? self::undef() !== $countdesc
+            : 0 === $nargs || (is_string($arg) && self::S_MT !== $arg);
+
+        if (!$validarg) {
+            $inj->errs[] = $field . ' has an invalid ' . ($contains ? 'count' : 'key') . ': ' .
+                self::stringify($arg) . '.';
+            return self::SKIP;
+        }
+
+        if (!self::islist($cval)) {
+            $inj->errs[] = self::_invalidTypeMsg($inj->path, self::S_list, self::typify($cval), $cval);
+            return self::SKIP;
+        }
+
+        if ($contains) {
+            $tval = self::_getprop($parent, 2);
+
+            $admitted = 0;
+            for ($iI = 0; $iI < $numitems; $iI++) {
+                $left = $numitems - $iI;
+
+                // Stop once the items left cannot change the verdict.
+                if ($hi < $admitted || $admitted + $left < $lo || ($lo <= $admitted && $admitted + $left <= $hi)) {
+                    break;
+                }
+
+                if (self::_admits(self::_getprop($cval, $iI), $tval, $inj, $store)) {
+                    $admitted++;
+                }
+            }
+
+            if ($admitted < $lo || $hi < $admitted) {
+                $needtype = 'a list containing ' . $countdesc . ' of ' . self::_specdesc($tval);
+                $inj->errs[] = self::_invalidTypeMsg($inj->path, $needtype, self::typify($cval), $cval);
+            }
+
+            return self::SKIP;
+        }
+
+        // The values to compare, and the item each came from. With a key, an item
+        // that lacks it is not compared.
+        $ukey = 0 === $nargs ? self::undef() : $arg;
+        $uvals = [];
+        $uitems = [];
+        for ($iI = 0; $iI < $numitems; $iI++) {
+            $item = self::_getprop($cval, $iI);
+            if (self::undef() === $ukey) {
+                $uvals[] = $item;
+                $uitems[] = $iI;
+            } elseif (!self::ismap($item)) {
+                $ipath = [...$inj->path, self::strkey($iI)];
+                $inj->errs[] = self::_invalidTypeMsg($ipath, self::S_map, self::typify($item), $item);
+            } elseif (self::undef() !== self::_getprop($item, $ukey)) {
+                $uvals[] = self::_getprop($item, $ukey);
+                $uitems[] = $iI;
+            }
+        }
+
+        for ($bI = 1; $bI < count($uvals); $bI++) {
+            for ($aI = 0; $aI < $bI; $aI++) {
+                if (self::_deepequal($uvals[$aI], $uvals[$bI])) {
+                    $inj->errs[] = 'Expected unique ' .
+                        (self::undef() === $ukey ? 'items' : $ukey) .
+                        ' at field ' . self::pathify($inj->path, 1) .
+                        ', but ' . $uitems[$aI] . ' and ' . $uitems[$bI] .
+                        ' are both: ' . self::stringify($uvals[$bI]) . '.';
+                    return self::SKIP;
+                }
+            }
+        }
+
+        return self::SKIP;
+    }
+
+    /**
+     * The spec a condition picks: ['`$IF`', cond, then, else?], then when the
+     * condition admits the value. The condition is read as a select query is.
+     */
+    public static function validate_IF(object $inj, mixed $_val, string $_ref, mixed $store): mixed
+    {
+        $parent = $inj->parent;
+
+        if (self::M_VAL !== $inj->mode) {
+            return self::undef();
+        }
+
+        if (!self::islist($parent) || 0 !== $inj->keyI) {
+            $inj->errs[] = 'The $IF validator at field ' .
+                self::pathify($inj->path, 1, 1) .
+                ' must be the first element of an array.';
+            return self::undef();
+        }
+
+        $cval = self::_slotval($inj);
+        $prior = $inj->prior;
+        $nargs = self::size($parent) - 1;
+
+        $inj->keyI = count($inj->keys ?? []);
+
+        if ($nargs < 2 || 3 < $nargs) {
+            $inj->setval($cval, 2);
+            $inj->errs[] = 'The $IF validator at field ' .
+                self::pathify($inj->path, 1, 1) .
+                ' must have a condition, a spec, and at most one other spec.';
+            return self::SKIP;
+        }
+
+        $admitted = self::_admitsquery($cval, self::_getprop($parent, 1), $inj, $store);
+
+        // Without an else, a value the condition refuses stands as it is.
+        if (!$admitted && 2 === $nargs) {
+            $inj->setval($cval, 2);
+            return self::SKIP;
+        }
+
+        $branch = self::clone(self::_getprop($parent, $admitted ? 2 : 3));
+
+        // The branch takes this list's place and is validated there. Neither this
+        // pass nor this element leaves a value for modify to check.
+        $prior->modify = null;
+
+        if (null === $prior->prior) {
+            // A root has no enclosing loop to inject the branch, so validate it here.
+            $vstore = array_merge((array) $store, [self::S_DTOP => $cval]);
+            $out = self::validate($cval, $branch, (object) [
+                'extra' => $vstore,
+                'errs' => $inj->errs,
+                'meta' => $inj->meta,
+            ]);
+            $inj->setval($out, 2);
+        } else {
+            $inj->setval($branch, 2);
+
+            // PHP: arrays in nodes are copies, so ancestor setval on arrays doesn't propagate.
+            if (is_array($prior->parent)) {
+                self::setprop($prior->parent, self::getelem($inj->path, -2), $branch);
+            }
+
+            $prior->keyI--;
+        }
+
+        return self::SKIP;
+    }
+
+    /**
      * This is the "modify" argument to inject. Use this to perform
      * generic validation. Runs *after* any special commands.
      */
@@ -3676,7 +4058,7 @@ class Struct
                 return;
             }
 
-            $ckeys = self::keysof($cval);
+            $ckeys = self::_ownkeys($inj, $cval);
             $pkeys = self::keysof($pval);
 
             // Only a spec written as {} is open, even if named keys resolved away.
@@ -3827,6 +4209,12 @@ class Struct
                 '$RANGE' => [self::class, 'validate_RANGE'],
                 '$LIKE' => [self::class, 'validate_LIKE'],
                 '$REST' => [self::class, 'validate_REST'],
+                '$KEYS' => [self::class, 'validate_KEYS'],
+                '$MATCH' => [self::class, 'validate_MATCH'],
+                '$CONTAINS' => [self::class, 'validate_CONTAINS'],
+                '$UNIQUE' => [self::class, 'validate_UNIQUE'],
+                '$IF' => [self::class, 'validate_IF'],
+                '$DEFS' => [self::class, 'validate_DEFS'],
             ],
             (array) ($extra ?? []),
             [
@@ -3922,6 +4310,10 @@ class Struct
 
         foreach ($children as $child) {
             $injdef->errs = [];
+
+            // The record whose $KEY is the tag, and no key of its own.
+            $injdef->meta->{self::S_BKEY} = $child;
+
             self::validate($child, self::clone($q), $injdef);
 
             if (count($injdef->errs) === 0) {
@@ -3934,24 +4326,26 @@ class Struct
 
     // Open every map in a select query, so a child may hold keys the query does
     // not name, but leave a directive's literals as written: what $EXACT
-    // compares, and the count or bound of $NOF, $LEN and $RANGE.
+    // compares, and the count or bound of $NOF, $LEN, $RANGE and $CONTAINS. The
+    // maps $MATCH and $DEFS hold are not specs, though their members are.
     // PHP arrays are value types, so the opened query is returned.
     private static function _openquery(mixed $q): mixed
     {
         if (is_array($q) && self::ismap($q)) {
             $q['`$OPEN`'] = self::getprop($q, '`$OPEN`', true);
             foreach ($q as $key => $val) {
-                $q[$key] = self::_openquery($val);
+                $q[$key] = self::_openholder($key, $val);
             }
         } elseif ($q instanceof \stdClass && $q !== self::undef()) {
             $q->{'`$OPEN`'} = self::getprop($q, '`$OPEN`', true);
             foreach (get_object_vars($q) as $key => $val) {
-                $q->$key = self::_openquery($val);
+                $q->$key = self::_openholder($key, $val);
             }
         } elseif (self::islist($q)) {
             $head = $q[0] ?? null;
             $exact = '`$EXACT`' === $head;
-            $bounded = '`$NOF`' === $head || '`$LEN`' === $head || '`$RANGE`' === $head;
+            $bounded = '`$NOF`' === $head || '`$LEN`' === $head || '`$RANGE`' === $head
+                || '`$CONTAINS`' === $head;
             foreach ($q as $i => $val) {
                 if (0 === $i || !($exact || ($bounded && 1 === $i))) {
                     $q[$i] = self::_openquery($val);
@@ -3959,6 +4353,21 @@ class Struct
             }
         }
         return $q;
+    }
+
+    /**
+     * A member of a query map, opened; a map $MATCH or $DEFS holds has its members opened instead.
+     */
+    private static function _openholder(mixed $key, mixed $val): mixed
+    {
+        $holder = ('`$MATCH`' === $key || '`$DEFS`' === $key) && self::ismap($val);
+        if (!$holder) {
+            return self::_openquery($val);
+        }
+        foreach (self::keysof($val) as $hkey) {
+            self::setprop($val, $hkey, self::_openquery(self::_getprop($val, $hkey)));
+        }
+        return $val;
     }
 
     /**

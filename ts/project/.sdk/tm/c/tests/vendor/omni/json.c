@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/omni sdk-20261209-1102-0 (c/src/json.c)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/omni sdk-20261215-2315-0 (c/src/json.c)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* The omni JSON value model, pool allocator, parser and printer.
  *
@@ -348,14 +348,35 @@ static void buf_quote(omni_buf *buf, const char *text) {
   buf_addchar(buf, '"');
 }
 
-static void jsonstr_val(omni_buf *buf, const omni_json *val) {
+/* The ancestors of the value being rendered, innermost first. A map or
+ * list pointer can reach itself, so a node already on this chain renders
+ * as "[Circular]", while a node shared by two siblings renders in full. */
+typedef struct jsonstr_seen {
+  const omni_json *val;
+  const struct jsonstr_seen *up;
+} jsonstr_seen;
+
+static void jsonstr_val(omni_buf *buf, const omni_json *val, const jsonstr_seen *up) {
   size_t index;
   size_t inner;
+  jsonstr_seen seen;
+  const jsonstr_seen *at;
 
   if (omni_isabsent(val)) {
     buf_add(buf, "undefined");
     return;
   }
+
+  if (OMNI_LIST == val->type || OMNI_MAP == val->type) {
+    for (at = up; NULL != at; at = at->up) {
+      if (val == at->val) {
+        buf_quote(buf, "[Circular]");
+        return;
+      }
+    }
+  }
+  seen.val = val;
+  seen.up = up;
 
   switch (val->type) {
     case OMNI_NULL:
@@ -376,7 +397,7 @@ static void jsonstr_val(omni_buf *buf, const omni_json *val) {
         if (0 < index) {
           buf_addchar(buf, ',');
         }
-        jsonstr_val(buf, val->list[index]);
+        jsonstr_val(buf, val->list[index], &seen);
       }
       buf_addchar(buf, ']');
       return;
@@ -403,7 +424,7 @@ static void jsonstr_val(omni_buf *buf, const omni_json *val) {
         }
         buf_quote(buf, val->keys[order[index]]);
         buf_addchar(buf, ':');
-        jsonstr_val(buf, val->vals[order[index]]);
+        jsonstr_val(buf, val->vals[order[index]], &seen);
       }
       buf_addchar(buf, '}');
       return;
@@ -416,7 +437,7 @@ static void jsonstr_val(omni_buf *buf, const omni_json *val) {
 char *omni_jsonstr(omni_pool *pool, const omni_json *val) {
   omni_buf buf;
   buf_init(&buf, pool);
-  jsonstr_val(&buf, val);
+  jsonstr_val(&buf, val, NULL);
   return buf.text;
 }
 

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.3.0 (swift/Sources/VoxgigStruct/Minor.swift)
-// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/struct 0.3.1 (swift/Sources/VoxgigStruct/Minor.swift)
+// Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Minor utilities — type predicates, property access, slicing,
 // formatting. Each function mirrors its canonical TS counterpart in

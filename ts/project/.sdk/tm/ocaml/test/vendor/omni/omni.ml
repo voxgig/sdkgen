@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/omni sdk-20261209-1102-0 (ocaml/src/omni.ml) *)
-(* Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0] *)
+(* VENDORED: @voxgig/omni sdk-20261215-2315-0 (ocaml/src/omni.ml) *)
+(* Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* Omni: the shared multi-language test runner (OCaml port).
 
@@ -100,18 +100,28 @@ let quote value =
   Buffer.add_char buf '"';
   Buffer.contents buf
 
-(* Compact JSON text with map keys sorted, identical in every port. *)
-let rec jsonstr value =
-  match value with
-  | Absent -> "undefined"
-  | Null -> "null"
-  | Bool flag -> if flag then "true" else "false"
-  | Num entry -> numstr entry
-  | Str text -> quote text
-  | JList entries -> "[" ^ String.concat "," (List.map jsonstr entries) ^ "]"
-  | JMap entries ->
-    let sorted = List.sort (fun (a, _) (b, _) -> compare a b) entries in
-    "{" ^ String.concat "," (List.map (fun (key, e) -> quote key ^ ":" ^ jsonstr e) sorted) ^ "}"
+(* Compact JSON text with map keys sorted, identical in every port.
+
+   A recursive value definition can build a cyclic [json], so [seen] holds
+   the ancestors by physical identity: a cycle renders as "[Circular]",
+   while a value shared by two siblings renders in full. *)
+let jsonstr value =
+  let rec render seen value =
+    match value with
+    | Absent -> "undefined"
+    | Null -> "null"
+    | Bool flag -> if flag then "true" else "false"
+    | Num entry -> numstr entry
+    | Str text -> quote text
+    | (JList _ | JMap _) when List.memq value seen -> quote "[Circular]"
+    | JList entries -> "[" ^ String.concat "," (List.map (render (value :: seen)) entries) ^ "]"
+    | JMap entries ->
+      let sorted = List.sort (fun (a, _) (b, _) -> compare a b) entries in
+      "{"
+      ^ String.concat "," (List.map (fun (key, e) -> quote key ^ ":" ^ render (value :: seen) e) sorted)
+      ^ "}"
+  in
+  render [] value
 
 (* Strings verbatim, everything else as compact JSON. *)
 let stringify value = match value with Str text -> text | other -> jsonstr other

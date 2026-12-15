@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/omni sdk-20261209-1102-0 (lua/src/util.lua)
--- Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+-- VENDORED: @voxgig/omni sdk-20261215-2315-0 (lua/src/util.lua)
+-- Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261215-2315-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- Omni internal JSON utilities.
 --
@@ -219,8 +219,32 @@ function M.quote(val)
   return table.concat(out)
 end
 
+local function jsonlist(val, seen)
+  local parts = {}
+  for index, entry in ipairs(val) do
+    parts[index] = M.jsonstr(entry, seen)
+  end
+  return '[' .. table.concat(parts, ',') .. ']'
+end
+
+local function jsonmap(val, seen)
+  local keys = {}
+  for key in pairs(val) do
+    keys[#keys + 1] = key
+  end
+  table.sort(keys)
+
+  local parts = {}
+  for index, key in ipairs(keys) do
+    parts[index] = M.quote(key) .. ':' .. M.jsonstr(rawget(val, key), seen)
+  end
+  return '{' .. table.concat(parts, ',') .. '}'
+end
+
 --- Compact JSON text with map keys sorted, identical in every port.
-function M.jsonstr(val)
+-- `seen` holds the ancestors of `val` only, so a cycle renders as
+-- "[Circular]" while a value shared by two siblings renders in full.
+function M.jsonstr(val, seen)
   if M.isabsent(val) then
     return 'undefined'
   end
@@ -241,26 +265,15 @@ function M.jsonstr(val)
     return M.numstr(val)
   end
 
-  if M.islist(val) then
-    local parts = {}
-    for index, entry in ipairs(val) do
-      parts[index] = M.jsonstr(entry)
+  if M.islist(val) or M.ismap(val) then
+    seen = seen or {}
+    if seen[val] then
+      return M.quote('[Circular]')
     end
-    return '[' .. table.concat(parts, ',') .. ']'
-  end
-
-  if M.ismap(val) then
-    local keys = {}
-    for key in pairs(val) do
-      keys[#keys + 1] = key
-    end
-    table.sort(keys)
-
-    local parts = {}
-    for index, key in ipairs(keys) do
-      parts[index] = M.quote(key) .. ':' .. M.jsonstr(rawget(val, key))
-    end
-    return '{' .. table.concat(parts, ',') .. '}'
+    seen[val] = true
+    local out = M.islist(val) and jsonlist(val, seen) or jsonmap(val, seen)
+    seen[val] = nil
+    return out
   end
 
   return M.quote(tostring(val))

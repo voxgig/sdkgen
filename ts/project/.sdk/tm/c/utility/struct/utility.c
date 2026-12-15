@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.1 (c/src/utility.c)
-// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/struct 0.2.3 (c/src/utility.c)
+// Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
  *
@@ -2273,6 +2273,8 @@ voxgig_value* voxgig_setpath(voxgig_value* store, voxgig_value* path, voxgig_val
     voxgig_release(parent);
   }
 
+  /* Each step's node is owned here; the store keeps the ones it holds. */
+  voxgig_value* held = voxgig_new_list();
   size_t nparts = voxgig_list_len(voxgig_as_list(parts));
   for (size_t pI = 0; pI + 1 < nparts; pI++) {
     voxgig_value* partKey = voxgig_list_get(voxgig_as_list(parts), pI);
@@ -2285,11 +2287,8 @@ voxgig_value* voxgig_setpath(voxgig_value* store, voxgig_value* path, voxgig_val
       /* Continue in this node even when the write lands elsewhere (appended) or nowhere. */
       voxgig_setprop(parent, partKey, nextParent);
     }
+    voxgig_list_push(voxgig_as_list(held), nextParent);
     parent = nextParent;
-    /* Release temporary borrowed ref carefully. nextParent was returned with
-       a new ref via voxgig_getprop, so it's owned now; we'll leak refcount unless
-       balanced. Reduce by 1 via release at end of loop. */
-    /* For simplicity, treat parent as borrowed; release at end. */
   }
 
   voxgig_value* lastKey = nparts > 0 ? voxgig_list_get(voxgig_as_list(parts), nparts - 1) : NULL;
@@ -2301,6 +2300,10 @@ voxgig_value* voxgig_setpath(voxgig_value* store, voxgig_value* path, voxgig_val
 
   if (parts_owned)
     voxgig_release(parts);
+  /* The result is borrowed, so a node the store does not hold stays alive. */
+  if (1 < nparts && 1 == parent->refcount)
+    voxgig_retain(parent);
+  voxgig_release(held);
   return parent;
 }
 
