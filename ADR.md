@@ -625,7 +625,8 @@ The generator's own source did not keep to that. It held a table of type
 names with a column for each language, the reserved words of seven of them,
 a string escape for twenty, the phrasing of a call in each, per-language
 README text, and the form of each package's name. When this entry was
-written, 37 files of the generator named a target, 1,197 times.
+written, 36 files of the generator named a target, 1,231 times, by the count
+of the guard below.
 
 Three things followed from it:
 
@@ -653,15 +654,26 @@ belongs to the target:
   own.
 - **The target's language module**, `src/cmp/<target>/Language_<target>.ts`,
   which exports `LANG`: the type names, the string literal, the reserved
-  words, the phrasing of an example. The target's components pass it to the
-  generator's helpers, and a shared component loads it with
+  words, the phrasing of an example, how a package is named and installed,
+  the build and test commands, the placeholders its templates take, and its
+  rank among the targets a document lists. The target's components pass it
+  to the generator's helpers, and a shared component loads it with
   `targetLanguage`.
+- **The target's wording module**, `src/cmp/<target>/Wording_<target>.ts`,
+  which exports `WORDING`: the text of a README section whose structure is
+  the same for every target and whose words are the language's. A shared
+  component loads it with `targetWording` and leaves the part out where a
+  target supplies none.
 - **The target's definition**, `model/target/<target>.aontu`, for what the
   target is: its title, its registry, what it provides. The fact pass reads
   it, since facts are computed from the model alone.
 
-The generator defines the questions, as the `Language` type, and never an
-answer. A helper that took a target's name takes its language.
+The generator defines the questions, as the `Language` and `Wording` types,
+and never an answer. A helper that took a target's name takes its language.
+`generate()` loads each target's modules once, before the fact pass, so a
+helper that holds only the model reads them too. An order among targets is
+each target's own rank, and a list in the project's model where it sets
+one; the base model holds no list of targets.
 
 A consumer target writes the language of the target it wraps and carries
 that language itself. Two targets that write one language each carry it:
@@ -701,7 +713,33 @@ What exists:
   language loader imports `legacy`, and when generating the bundled targets
   resolves a name there.
 
+The scan reads names, so knowledge with no name in it passes: a rule for a
+constructor's name, a manifest's file name in a recipe, an example fixed to
+one target. Each of those found by reading moved with the rest: the
+constructor rule and the module slots of the Go targets, the manifest a
+release tag requires, the placeholder list, and the examples in the root
+Makefile and the guide for agents. A reviewer of a shared component asks
+what the scan cannot: whether the line would stand for a language nobody
+has written yet.
+
+When the tables moved, the count stood at 11 files and 30 mentions outside
+`legacy`, 26 of them a word that is also a target's name, and 15 files and
+1,125 mentions inside it.
+
 What does not exist yet, and is why this entry is Proposed:
 
-- **No pending pin.** The entry becomes Accepted when the pins file holds
-  no `pending` reason.
+- **Two pending pins.** `helpers/option.ts` validates an option's default
+  with the struct port vendored into one target's templates, since the
+  published struct package gives other verdicts; the generator needs a copy
+  of its own at the vendored tag. `helpers/surface.ts` holds a closed
+  vocabulary of surfaces that includes the word of one packaged target; a
+  target should supply the word and noun of a surface the generator does
+  not branch on. The entry becomes Accepted when the pins file holds no
+  `pending` reason.
+- **The packs.** The language, infrastructure and validation packs supply
+  no language module yet, so their targets read `legacy` or the neutral
+  form of each part. docgen keeps a table of example bindings by language,
+  which is the same coupling in another repository.
+- **The release automation is npm's.** The publish workflow, the trust
+  commands and the npm scripts are keyed by registry, not by target, and a
+  target of another registry gets none of them.

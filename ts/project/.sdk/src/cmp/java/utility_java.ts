@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 
 import {
   camelify,
-  canonScalarKey,
+  exampleValue,
   requiredItems,
   fact,
   envName,
@@ -21,7 +21,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMapItems, javaMapOf } from './Language_java'
 
 
 function projectPath(suffix?: string): string {
@@ -29,11 +29,12 @@ function projectPath(suffix?: string): string {
 }
 
 
-// The Java package root, the project's JVM package fact. Each runtime piece
+// The Java package root, from the project's origin and name. Each runtime piece
 // lives under it: <pkg>.core, <pkg>.utility, <pkg>.utility.struct,
 // <pkg>.feature, <pkg>.entity, <pkg>.sdktest.
 function javaPackage(model: any): string {
-  return fact(model.main[KIT], 'package').jvm
+  const word = (s: any) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  return word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk'
 }
 
 
@@ -105,14 +106,7 @@ function jsonAppendLines(value: any, bufname: string): string {
 
 // javaMapItems leaves a null-only member out of Map.of, which rejects a null.
 function javaLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'null'
-  if ('INTEGER' === k) return '1L'
-  if ('NUMBER' === k) return '1.0'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return 'List.of()'
-  if ('OBJECT' === k) return 'Map.of()'
-  return JSON.stringify(placeholder)
+  return exampleValue(LANG.call!.grammar, type, placeholder)
 }
 
 

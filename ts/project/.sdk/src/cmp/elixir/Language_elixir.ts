@@ -98,6 +98,9 @@ function literal(s: string): string {
 }
 
 
+const hex = (c: string, width: number) => c.codePointAt(0)!.toString(16).padStart(width, '0')
+
+
 const varName: LanguageCall['varName'] = (name) => exampleVarName(name, LANG)
 
 
@@ -139,6 +142,17 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'elixir',
+
+  package: {
+    name: (x) => String(x.slug).toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
+    registries: { hex: 'Hex' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + '.test()',
+  },
 }
 
 

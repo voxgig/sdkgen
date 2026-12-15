@@ -4,8 +4,8 @@ import { fact } from './facts'
 import { surfaceOf } from './surface'
 
 
-// Names only the active surfaces, so a project with go-mcp off is not promised
-// one. `link` is the root README from this target's folder, and without one
+// Names only the active surfaces, so a project with one off is not promised
+// it. `link` is the root README from this target's folder, and without one
 // there is no note.
 function alongsideNote(model: any, self: string, link?: string): string {
   const target = model?.main?.[KIT]?.target || {}

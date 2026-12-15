@@ -334,26 +334,45 @@ the language of the target it renders for with `targetLanguage`. The parts a
 `Language` can hold are listed under
 [the language module](./project-layout.md#the-language-module).
 
+A helper below that takes `lang` takes that value. The name of a bundled
+language is accepted in its place, so a component written before a target
+carried its own module still runs.
+
+### `targetWording(ctx$, target) → Wording`
+
+How a target's language words the sections every target's documents share:
+the `WORDING` that `src/cmp/<target>/Wording_<target>.ts` exports. A shared
+component loads it for the target it renders for. The parts are listed under
+[the wording module](./project-layout.md#the-wording-module).
+
+### `JSON_LANG`
+
+The `Language` of JSON, the notation the generator writes data in. A
+component passes it as `lang` to `stringLiteral`, `sourceString` or
+`templateSafe` for text it embeds in JSON, whatever language the target
+writes.
+
 ### `sourceString(lang, text) → string`
 
 The inside of a double-quoted string literal in the language `lang` that
 holds `text`, with every `$` written as that language's escape. A component
 prints text from the spec in generated source through it, so the template
 pass never reads a `$$` in the text as a model path. It throws for a language
-it does not know.
+whose module holds no `string.dollar`.
 
 ### `stringLiteral(lang, text) → string`
 
 The whole string literal, quotes included, that holds `text` in the source of
-the language `lang` (or `json`). Every quote, backslash, control character
-and interpolation form of that language is escaped, so text from the API
-definition, such as a route that holds a quote or a backslash, compiles as the
-string it is. Each bundled SDK target's test components write such text
-through it. It throws for a language it does not know.
+the language `lang` (or `JSON_LANG`). Every quote, backslash, control
+character and interpolation form of that language is escaped, so text from
+the API definition, such as a route that holds a quote or a backslash,
+compiles as the string it is. Each bundled SDK target's test components write
+such text through it. It throws for a language whose module holds no
+`string.literal`.
 
 ### `templateSafe(lang, text) → string`
 
-Source already formatted for the language `lang` (or `json`), with the `$` of
+Source already formatted for the language `lang` (or `JSON_LANG`), with the `$` of
 each `$$` run written as that language's escape and every other character as
 it was. A component passes formatted data that holds text from the spec
 through it, so the template pass reads no model path in that text, and a lone
@@ -502,9 +521,49 @@ The two forms a document uses for more than one entity, so that no
 generated text appends `s` to an entity name. `entityItemsPhrase('Status')`
 is `the Status items`, for prose such as a comment over a `list` call.
 `entityListVar(itemVar, lang)` names the variable that holds a `list`
-result, from the variable for one of its items: `statusList` in the
-camel-case languages, `status_list` in the snake-case ones and
-`status-list` in Clojure.
+result, from the variable for one of its items: `statusList`, or
+`status_list` or `status-list` where the language's `words` part says
+`snake` or `kebab`.
+
+### Example helpers
+
+What a target's language and wording modules build an example from:
+
+- **`entityName(ent) → string`** — the entity's `Name`, or its name with a
+  capital first letter where none is derived yet.
+- **`exampleParts(lang, x) → { v, factory, arg }`** — the parts of the
+  example a shared section shows for the entity `x.ent` and the operation
+  `x.op`: the variable `v`, the `factory` call that makes the entity and the
+  argument `arg` of the operation, written by the `call` part of the
+  language's module. It throws for a language that has none.
+- **`exampleValue(grammar, type, placeholder?) → string`** — the literal the
+  `grammar` of a `call` part writes for a value of the canonical `type`; a
+  string holds `placeholder`, which defaults to `example`.
+- **`introCall(lang, x) → PrimaryCall | null`** — the call the root README's
+  first example makes on the entity `x.entity`, as `{ expr, resultVar,
+  isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,
+  `update` or `patch`.
+- **`optionMap(pairs, spell) → string`** — the option pairs that
+  `optionPairs` returns as one map literal, nested as they are. `spell`
+  gives the `open`, `close` and `sep` text and the functions `key` and
+  `str` that write a key and a string value. It is `''` for no pairs.
+
+### Wording helpers
+
+The paragraphs every target's documents share, each taking the words that
+differ by language, so a wording module supplies the words alone:
+
+- **`errorsDirectLead(call, fails, returns) → string`** — the opening of
+  the error handling section's paragraph on `direct`: the name of the
+  `call`, the verb for failing (`throw`, `raise`) and what the call returns.
+- **`explainFeatureClass(lang, point, spec, extra?) → string`** — the
+  paragraph that says a feature is a class of the language named `lang`,
+  with `point` and `spec` as two of its hook methods.
+- **`explainState(op, fence, code, make) → string`** — the paragraph on
+  entity state after `op`, with the example `code` in a block tagged
+  `fence` and the name of the `make` call.
+- **`explainDirect(direct, prepare) → string`** — the paragraph on the two
+  low-level calls, by the names the language gives them.
 
 ### `directRoute(model) → DirectRoute`
 
@@ -638,8 +697,10 @@ The typed-model subsystem (full picture:
 
 - **`canonToType(sentinel, lang) → string`** — map a canonical type
   sentinel (`` `$STRING` ``, …, or the `['`$ONE`', [members]]` union
-  form) to a concrete type name in `lang`. Unknown sentinel or language →
-  that language's "any"; never throws. **`canonKey(sentinel) → string`**
+  form) to a concrete type name in `lang`, from the `type` part of its
+  module. An unknown sentinel reads as the language's `type.any`, and a
+  language with no `type` part as `any`; it never throws.
+  **`canonKey(sentinel) → string`**
   normalizes a sentinel to its bare key (`'`$STRING`' → 'STRING'`).
 - **`OP_SUFFIX`** / **`opTypeName(Name, op) → string`** — the generated
   request-type name scheme (`<Name>LoadMatch`, `<Name>CreateData`, …).
@@ -668,21 +729,38 @@ The typed-model subsystem (full picture:
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
-  **`tsMatchTypeName(ent, entityColl) → string`** — the name of the `ts`
-  type for it, `<Name>Match`, numbered from 2 (`<Name>Match2`) where a
-  generated type or class already has the name.
-  **`goMatchTypeName(ent, entityColl) → string`** — the same for the `go`
-  struct `MatchTyped` takes, which also avoids each entity constructor
-  name.
-  **`pyMatchTypeName(ent, entityColl) → string`** — the same for the `py`
-  `TypedDict` that `match_get` returns and `match_set` takes.
+  **`matchTypeNames(entityColl, key, rule?) → Record<string, string>`** —
+  the name of the type for it, by entity: `<Name>Match`, numbered from 2
+  (`<Name>Match2`) where a generated type or class already has the name. A
+  target's language module calls it under its own `key`, with a `rule` that
+  adds what its language declares beside the types: `held(entityColl)` lists
+  further names, and `typeName(ent, entityColl)` gives the data type's name
+  where the language renames one.
+  **`tsMatchTypeName`**, **`goMatchTypeName`** and **`pyMatchTypeName`**
+  (each `(ent, entityColl) → string`) are the bundled forms for those three
+  targets, kept for a component written before the targets carried their
+  own.
 - **`entityClassName(ent, entityColl) → string`** — collision-free entity
   class name (`<Name>Entity`, disambiguated when it would clash with a
   generated type name).
-- **`entityConstructorName(ent, entityColl) → string`** — the go
-  constructor name, `New<Class>`, numbered (`NewLicenceEntity2`) when it
-  would meet a generated type or class name, such as the class of a
-  `new_licence` entity beside `licence`.
+- **`constructorNames(entityColl, key, form) → Record<string, string>`** —
+  the constructor of each entity's class, by entity, as `form` writes it
+  from the class name, numbered (`NewLicenceEntity2`) when it would meet a
+  generated type or class name, such as the class of a `new_licence` entity
+  beside `licence`. **`entityConstructorName(ent, entityColl) → string`** is
+  the bundled form `New<Class>`, kept as the three match-type names are.
+- **`entityNames(entityColl) → string[]`** — the names of the collection's
+  entities, sorted.
+  **`safeNames(all, taken, reserved, suffix, fold?) → Record<string, string>`**
+  — the name each of `all` takes: one `reserved(name)` is true for gains
+  `suffix`, then the lowest number from 2 that leaves it clear of `taken`
+  and of the names already given, compared without regard to case where
+  `fold` is true.
+  **`typeNames(entityColl, key, reserved, fold?) → Record<string, string>`**
+  — the data type each entity declares, keyed by the entity's `Name`, where
+  `reserved` marks a name the language or the SDK already has: such a type
+  is `<Name>Type`, numbered when another entity's data or request type has
+  that name.
 - **`entityTypeCollisions(entityColl) → string[]`** /
   **`warnEntityTypeCollisions(entityColl, log, lang)`** — detect (and
   warn about) duplicate generated type names across entities.
@@ -852,7 +930,11 @@ throwing. A finding is `{ relation, doc, line, cause }`:
 
 `opts.fences` maps a target's directory to the tag its documents use,
 beside the bundled targets' tags and the neutral tags for shell sessions
-and data; the guard skips a directory it has no tag for. `opts.absent`
+and data; the guard skips a directory it has no tag for. `opts.reference`
+replaces the `console` rule with another: `{ fences, content, cause }`,
+where `content` is the expression a copied line matches, `fences` the tags
+of the targets that may hold it, and `cause` what the finding gives.
+`opts.absent`
 lists the words, or regular expressions, for what the run left out.
 `opts.present` names paths that exist although the run did not write them.
 Run it over a generation with `top: true`, so a link to a root document
@@ -865,8 +947,10 @@ The `parity` map of the package's `sdkgen-package.json`, or an empty map.
 ### `volumeKey(path) → string`, `PLACEHOLDERS` and `SDKGEN_ROOT`
 
 `volumeKey` turns a path into the key the in-memory file system stores it
-under: forward slashes, no drive letter. `PLACEHOLDERS` lists the tokens `leaks` reports,
-and `SDKGEN_ROOT` is the root of the installed `@voxgig/sdkgen`.
+under: forward slashes, no drive letter. `PLACEHOLDERS` lists the tokens `leaks` reports
+for every target; `leaks` also reports the tokens each generated target's
+language module declares as `placeholders`. `SDKGEN_ROOT` is the root of the
+installed `@voxgig/sdkgen`.
 
 ---
 

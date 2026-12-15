@@ -1,6 +1,7 @@
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 
-import { matchTypeNames, safeNames, entityNames, typeNames } from '../helpers/naming'
+import { constructorNames, matchTypeNames, safeNames, entityNames, typeNames } from '../helpers/naming'
+import { entityClassName } from '../helpers/opShape'
 import type { OptionPairs } from '../helpers/optionkey'
 
 
@@ -408,8 +409,23 @@ function tsMatchTypeName(ent: any, entityColl: any): string {
 }
 
 
+// Go declares each constructor in the entity package beside every type.
+function goConstructorNames(entityColl: any): Record<string, string> {
+  return constructorNames(entityColl, 'go', (cls: string) => 'New' + cls)
+}
+
+
+function goConstructorName(ent: any, entityColl: any): string {
+  if (null == ent) {
+    return ''
+  }
+  return goConstructorNames(entityColl)[ent.name] || ('New' + entityClassName(ent, entityColl))
+}
+
+
 function goMatchTypeName(ent: any, entityColl: any): string {
-  return matchTypeNames(entityColl, 'go', { constructors: true })[ent?.name] ?? ent?.Name + 'Match'
+  const held = (coll: any) => Object.values(goConstructorNames(coll))
+  return matchTypeNames(entityColl, 'go', { held })[ent?.name] ?? ent?.Name + 'Match'
 }
 
 
@@ -443,6 +459,7 @@ export {
   elixirAccessor,
   tsTypeName,
   tsMatchTypeName,
+  goConstructorName,
   goMatchTypeName,
   pyMatchTypeName,
   rbTypeName,

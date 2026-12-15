@@ -3,7 +3,7 @@
 
 import {
   cmp, each,
-  File, Content, Folder, goModule
+  File, Content, Folder
 } from '@voxgig/sdkgen'
 
 import {
@@ -16,7 +16,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { LANG, goMatchTypeName } from './Language_go'
+import { LANG, goMatchTypeName, goModule } from './Language_go'
 
 
 function cap(s: string): string {

@@ -23,11 +23,9 @@ const CORE = ['src', 'model', 'bin']
 
 const LEGACY = 'src/legacy/'
 
-// The package entry re-exports it; the loader falls back to it for a target
-// with no language module.
-const LEGACY_IMPORTERS = ['src/cmp/ReadmeErrors.ts', 'src/cmp/ReadmeExplanation.ts', 'src/cmp/ReadmeTop.ts',
-  'src/helpers/exampleCall.ts', 'src/helpers/opExample.ts', 'src/helpers/optionkey.ts',
-  'src/helpers/targetLanguage.ts', 'src/sdkgen.ts']
+// The loader falls back to it for a target that supplies no module, and each
+// package entry re-exports what a published pack still calls by name.
+const LEGACY_IMPORTERS = ['src/helpers/targetLanguage.ts', 'src/sdkgen.ts', 'src/testkit.ts']
 
 const SCANNED = /\.(ts|aontu)$|^voxgig-sdkgen$/
 
@@ -319,7 +317,7 @@ describe('the generator names no target', () => {
     deepStrictEqual(wrong, [], 'legacy: is the reason for a file under ' + LEGACY + ', and only there')
   })
 
-  test('only the package entry and the language loader import the legacy folder', () => {
+  test('only the package entries and the language loader import the legacy folder', () => {
     const importers = files(Path.join(TS, 'src'))
       .map((file) => Path.relative(TS, file).split(Path.sep).join('/'))
       .filter((file) => !file.startsWith(LEGACY))

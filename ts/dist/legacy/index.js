@@ -1,11 +1,12 @@
 "use strict";
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.rbTypeName = exports.rbSafeTypeName = exports.pyMatchTypeName = exports.phpTypeName = exports.phpSafeTypeName = exports.phpEntityAccessor = exports.luaString = exports.luaKey = exports.jsQuote = exports.jsProp = exports.jsOptProp = exports.jsObject = exports.jsKey = exports.isTsSdkType = exports.isTsReservedType = exports.isSwiftSdkType = exports.isRbSdkConstant = exports.isRbCoreConstant = exports.isPhpSdkClass = exports.isPhpReservedType = exports.isElixirReservedType = exports.goMatchTypeName = exports.elixirTypeNames = exports.elixirTypeName = exports.elixirSafeTypeName = exports.elixirAccessorNames = exports.elixirAccessor = exports.canonToDtype = exports.javaMapOf = exports.javaMapItems = exports.javaMap = exports.warnEntityTypeCollisions = exports.templateSafe = exports.stringLiteral = exports.sourceString = exports.seededList = exports.safeVarName = exports.primaryOpCall = exports.matchArg = exports.litString = exports.litPair = exports.litFor = exports.listMatchArg = exports.isReservedName = exports.fileExampleVarName = exports.exampleVarName = exports.exampleParts = exports.entityListVar = exports.dataArg = exports.canonToType = void 0;
-exports.tsTypeName = exports.tsSafeTypeName = exports.tsMatchTypeName = exports.swiftTypeName = exports.swiftSafeTypeName = void 0;
+exports.pyMatchTypeName = exports.phpTypeName = exports.phpSafeTypeName = exports.phpEntityAccessor = exports.luaString = exports.luaKey = exports.jsQuote = exports.jsProp = exports.jsOptProp = exports.jsObject = exports.jsKey = exports.isTsSdkType = exports.isTsReservedType = exports.isSwiftSdkType = exports.isRbSdkConstant = exports.isRbCoreConstant = exports.isPhpSdkClass = exports.isPhpReservedType = exports.isElixirReservedType = exports.goMatchTypeName = exports.entityConstructorName = exports.elixirTypeNames = exports.elixirTypeName = exports.elixirSafeTypeName = exports.elixirAccessorNames = exports.elixirAccessor = exports.canonToDtype = exports.javaMapOf = exports.javaMapItems = exports.javaMap = exports.warnEntityTypeCollisions = exports.templateSafe = exports.stringLiteral = exports.sourceString = exports.seededList = exports.safeVarName = exports.primaryOpCall = exports.matchArg = exports.litString = exports.litPair = exports.litFor = exports.listMatchArg = exports.isReservedName = exports.fileExampleVarName = exports.exampleVarName = exports.exampleParts = exports.entityListVar = exports.packageName = exports.dataArg = exports.canonToType = void 0;
+exports.langLabel = exports.goVersion = exports.goPackageIdent = exports.goModule = exports.tsTypeName = exports.tsSafeTypeName = exports.tsMatchTypeName = exports.swiftTypeName = exports.swiftSafeTypeName = exports.rbTypeName = exports.rbSafeTypeName = void 0;
 var keyed_1 = require("./keyed");
 Object.defineProperty(exports, "canonToType", { enumerable: true, get: function () { return keyed_1.canonToType; } });
 Object.defineProperty(exports, "dataArg", { enumerable: true, get: function () { return keyed_1.dataArg; } });
+Object.defineProperty(exports, "packageName", { enumerable: true, get: function () { return keyed_1.packageName; } });
 Object.defineProperty(exports, "entityListVar", { enumerable: true, get: function () { return keyed_1.entityListVar; } });
 Object.defineProperty(exports, "exampleParts", { enumerable: true, get: function () { return keyed_1.exampleParts; } });
 Object.defineProperty(exports, "exampleVarName", { enumerable: true, get: function () { return keyed_1.exampleVarName; } });
@@ -35,6 +36,7 @@ Object.defineProperty(exports, "elixirAccessorNames", { enumerable: true, get: f
 Object.defineProperty(exports, "elixirSafeTypeName", { enumerable: true, get: function () { return names_1.elixirSafeTypeName; } });
 Object.defineProperty(exports, "elixirTypeName", { enumerable: true, get: function () { return names_1.elixirTypeName; } });
 Object.defineProperty(exports, "elixirTypeNames", { enumerable: true, get: function () { return names_1.elixirTypeNames; } });
+Object.defineProperty(exports, "entityConstructorName", { enumerable: true, get: function () { return names_1.goConstructorName; } });
 Object.defineProperty(exports, "goMatchTypeName", { enumerable: true, get: function () { return names_1.goMatchTypeName; } });
 Object.defineProperty(exports, "isElixirReservedType", { enumerable: true, get: function () { return names_1.isElixirReservedType; } });
 Object.defineProperty(exports, "isPhpReservedType", { enumerable: true, get: function () { return names_1.isPhpReservedType; } });
@@ -62,4 +64,10 @@ Object.defineProperty(exports, "swiftTypeName", { enumerable: true, get: functio
 Object.defineProperty(exports, "tsMatchTypeName", { enumerable: true, get: function () { return names_1.tsMatchTypeName; } });
 Object.defineProperty(exports, "tsSafeTypeName", { enumerable: true, get: function () { return names_1.tsSafeTypeName; } });
 Object.defineProperty(exports, "tsTypeName", { enumerable: true, get: function () { return names_1.tsTypeName; } });
+var package_1 = require("./package");
+Object.defineProperty(exports, "goModule", { enumerable: true, get: function () { return package_1.goModule; } });
+Object.defineProperty(exports, "goPackageIdent", { enumerable: true, get: function () { return package_1.goPackageIdent; } });
+Object.defineProperty(exports, "goVersion", { enumerable: true, get: function () { return package_1.goVersion; } });
+var title_1 = require("./title");
+Object.defineProperty(exports, "langLabel", { enumerable: true, get: function () { return title_1.langLabel; } });
 //# sourceMappingURL=index.js.map

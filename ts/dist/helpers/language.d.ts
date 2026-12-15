@@ -8,6 +8,12 @@ type Language = {
     words?: 'camel' | 'snake' | 'kebab';
     example?: LanguageExample;
     call?: LanguageCall;
+    fence?: string;
+    rank?: number;
+    placeholders?: Record<string, string>;
+    package?: LanguagePackage;
+    sdk?: LanguageSdk;
+    commands?: LanguageCommands;
 };
 type LanguageTypes = {
     canon?: Record<string, string>;
@@ -39,6 +45,40 @@ type LanguageCall = {
     factory: (x: ExampleInput) => string;
     grammar: Grammar;
 };
+type PackageInput = {
+    model: any;
+    target: string;
+    slug: string;
+    origin: string;
+    base: string;
+    tagsUrl: string;
+};
+type LanguagePackage = {
+    name?: (x: PackageInput) => string;
+    declared?: (name: string, x: PackageInput) => string;
+    install?: (name: string, x: PackageInput) => string;
+    vendor?: (name: string, x: PackageInput) => string;
+    registries?: Record<string, string>;
+    tagged?: boolean;
+    home?: string;
+    named?: boolean;
+    requiresTag?: string;
+    main?: boolean;
+};
+type LanguageSdk = {
+    testClient?: (Name: string) => string;
+    direct?: boolean;
+    entity?: boolean;
+    ordered?: boolean;
+    recipes?: boolean;
+};
+type LanguageCommands = {
+    install?: string;
+    build?: string;
+    test?: string;
+    viaMake?: boolean;
+    note?: string;
+};
 declare const JSON_LANG: Language;
-export type { Language, LanguageCall, LanguageExample, LanguageStrings, LanguageTypes, };
+export type { Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk, LanguageStrings, LanguageTypes, PackageInput, };
 export { JSON_LANG, };

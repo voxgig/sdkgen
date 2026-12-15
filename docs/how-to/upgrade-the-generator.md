@@ -1949,6 +1949,125 @@ these as well:
 | `ts`, `js`, `go`, `py`, `rb`, `php`, `lua`, `rust`, `csharp`, `java`, `kotlin`, `scala`, `swift`, `c`, `cpp`, `elixir` | its types file | The operation's request type holds each endpoint's parameters. |
 | Each SDK target, in a project that has the `validate` feature | its generated `Schema` module | The operation's spec does the same. |
 
+## Upgrade to 4.75.0
+
+4.75.0 moves what the generator knew about each language into the target
+that owns it. The generator's own source, base model and command line now
+name no target. A project on [the safe path](#the-safe-path) needs no edit.
+Read this section if the project has a target of its own, an alias of a
+bundled target, components that call the generator's helpers, or a package
+that supplies a target.
+
+### Let the upgrade add each target's language module
+
+Each bundled target gains `src/cmp/<lang>/Language_<lang>.ts`, and each SDK
+target `src/cmp/<lang>/Wording_<lang>.ts` beside it. The first states the
+language as the generator needs it: its type names, string literals,
+reserved words, the spelling of an example call, how it names and installs
+a package, and its build and test commands. The second holds the
+per-language text of the README sections that every target shares. `target
+add` installs both, and the safe path runs it. The
+[project layout reference](../reference/project-layout.md#the-language-module)
+lists each part and how it reads when a module leaves it out.
+
+A target whose copies predate 4.75.0 has neither file and generates as
+before: the generator reads such a target as it read its origin in 4.74.0.
+The same holds for a packaged target that has not moved yet.
+
+### Pass the language where a helper took its name
+
+A helper that took a language's name takes the target's `LANG`, which the
+language module exports:
+
+```ts
+import { LANG } from './Language_go'
+
+canonToType(field.type, LANG)
+```
+
+The helpers are `canonToType`, `sourceString`, `stringLiteral`,
+`templateSafe`, `isReservedName`, `safeVarName`, `exampleVarName`,
+`fileExampleVarName`, `entityListVar`, `litFor`, `litPair`, `litString`,
+`matchArg`, `listMatchArg`, `dataArg`, `primaryOpCall`, `seededList`,
+`exampleParts`, `packageName` and `warnEntityTypeCollisions`. A bundled
+language's name is still accepted, so a component copied from an earlier
+release compiles and generates as it did. A shared component loads a
+target's module with `targetLanguage(ctx$, target)` and its wording with
+`targetWording(ctx$, target)`.
+
+The helpers named for one language (`goModule`, `tsTypeName`, `luaKey`,
+`javaMap` and the rest) are still exported for a component copied from an
+earlier release. The bundled targets no longer import them: each defines
+its own in its language module, built on `typeNames`, `safeNames`,
+`entityNames`, `matchTypeNames` and `constructorNames`.
+
+### Give a target of your own a language module
+
+A target of the project's own, or of a package, states its language the
+same way. Without a module it reads the neutral form of every part, as it
+did before: no reserved words, no type names, JSON literals in an example.
+Write `src/cmp/<name>/Language_<name>.ts` with the parts the target needs,
+then pass its `LANG` to the helpers:
+
+```ts
+import type { Language } from '@voxgig/sdkgen'
+
+const LANG: Language = {
+  name: 'wtest',
+  fence: 'wt',
+  type: { canon: { STRING: 'text', INTEGER: 'int' }, any: 'value' },
+}
+
+export { LANG }
+```
+
+An alias takes its origin's modules with the rest of its components, under
+its own name. An alias of `ts` now avoids the name `console` in an example,
+as `ts` does: it writes `const console_ = client.Console()`.
+
+### Set `docs_order` only to change the order
+
+`main.kit.config.docs_order` is empty by default, where it listed six
+languages before. With an empty list each target's own rank decides, and
+the six bundled languages that were listed carry ranks that give the same
+order, so the generated documents do not change. A project that sets the
+list keeps its order. A project that set it to an empty list to list its
+languages in no order now gets the rank order.
+
+### Declare the Go module slots in the Go targets' own models
+
+The base model no longer declares `module.path`, `module.package` and
+`module.goversion`. The model files of `go`, `go-cli` and `go-mcp` declare
+them. A project sets them as before, and a copy of one of those model files
+from an earlier release reads an unset slot as empty, which is what its
+default was.
+
+### Expect three changed lines in the root documents
+
+- The root `Makefile` gives an example of overriding a vault alias. It
+  named `deploy-ts` and `NPM_ALIAS` in every project, and so named a recipe
+  that a project with no `ts` target does not have. It now names the first
+  target of the project and an alias that target's recipe reads.
+- The root guide for agents lists the placeholder `GOMODULE` only in a
+  project with a `go`, `go-cli` or `go-mcp` target. Its `add-target` line
+  gives the project's own targets as the example, where it gave seven fixed
+  names.
+- The model-language table in the same guide shows a reference with a
+  neutral example.
+
+A target's install section names its registry by the spelling its language
+module gives. A registry the module does not list is printed as the model
+names it.
+
+### Read placeholders from the target in a package's suite
+
+`PLACEHOLDERS`, which the test kit exports, no longer lists `GOMODULE`.
+`generateInto` still reports it in `leaks` for a target whose language
+module declares it under `placeholders`, as the three Go targets do. A
+target with a token of its own declares it the same way, and `leaks` then
+covers it. `textGuard` takes its rule about a copied `console` call as the
+`reference` option, and applies that rule when the caller gives none.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

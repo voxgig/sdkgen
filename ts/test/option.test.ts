@@ -9,15 +9,18 @@ import { getModelPath } from '@voxgig/apidef'
 
 import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
 import { optionPairs, optionPath } from '../dist/helpers/optionkey'
-import { jsObject } from '../dist/legacy/names'
 import { configDefinition, configPlaced } from '../dist/utility'
 import { applyFacts, fact, warnRequiredCredentials, warnUnreadRenames } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
-import { KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED } from './generateharness'
+import {
+  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule,
+} from './generateharness'
 import { PAYCONEX_MODEL } from './hmacvectors'
 import { sandboxLoad } from './featureharness'
+
+const { jsObject } = bundledModule('ts')
 
 
 const BT = String.fromCharCode(96)

@@ -8,6 +8,8 @@ import { FACTORY, GRAMMAR, VAR_NAME } from './call'
 import { CANON_TYPE, CANON_ANY, CANON_UNION_JOIN } from './canon'
 import { EXAMPLE } from './example'
 import { EXAMPLE_GLOBALS, KEBAB_VARS, RESERVED, SNAKE_VARS } from './names'
+import { legacyPackage } from './package'
+import { legacyCommands, legacyFence, legacyPlaceholders, legacyRank, legacySdk } from './sdk'
 import { DOLLAR, STRING_LITERAL } from './strings'
 
 
@@ -60,6 +62,12 @@ function build(name: string): Language {
     example: own(EXAMPLE),
     call: null == own(GRAMMAR) ? undefined :
       { varName: own(VAR_NAME), factory: own(FACTORY), grammar: own(GRAMMAR) },
+    fence: legacyFence(name),
+    rank: legacyRank(name),
+    placeholders: legacyPlaceholders(name),
+    package: legacyPackage(name),
+    sdk: legacySdk(name),
+    commands: legacyCommands(name),
   }
 }
 

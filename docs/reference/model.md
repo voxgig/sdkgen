@@ -272,7 +272,8 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.publisher` | The copyright holder in every LICENSE, the default package author, and the security contact. An SDK published by anyone but Voxgig otherwise carried Voxgig's name in its licence and Voxgig's address in its security policy. |
 | `main.kit.test.live.strict` | Whether a live test that does not succeed fails or skips. |
 | `main.kit.http.useragent` | The User-Agent a request carries when the caller sets none. The default is browser-shaped, which several content delivery networks require; some APIs refuse it and others ask for an agent that names the client and a contact. |
-| `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. |
+| `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. The Go targets' own model files declare these slots. |
+| `main.kit.config.docs_order` | The order the root documents list the languages in, as a list of target names. Unset, each target's own rank decides (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.target.<t>.output.path` / `.repo` / `.create` | Generate this target into ANOTHER repo and optionally require that repo to exist already (see [below](#generating-outside-the-sdk-repo-output)). |
 | `main.kit.target.<t>.active` | Whether the target is generated. `false` keeps it in the model, where a target wrapping it can still read it. |
 | `main.kit.target.<t>.output.root` / `main.kit.phase` | A repository that is one package rather than an SDK: generate that target at the project root, and none of the SDK repository's own files (see [below](#generating-at-the-project-root-outputroot)). |
@@ -525,9 +526,9 @@ files in `ts/project/.sdk/model/target/`:
 | `ext` | string | — | Source file extension. |
 | `comment.line` | string | — | Line-comment token (e.g. `//`). |
 | `module.name` | string | `'$$name$$'` | Package/module name. |
-| `module.path` | string | `''` | Go family. Full module path, overriding `'<repo.host>/<repo.path>/<target>'`. |
-| `module.package` | string | `''` | Go family. The root package IDENTIFIER (`package acmesdk`), not an import path. |
-| `module.goversion` | string | `''` | Go family. The `go` directive in `go.mod`. `''` defaults to 1.21 — the release that introduced `log/slog`, which the `log` feature imports. |
+| `module.path` | string | `''` | Go family, declared by those targets' own model files. Full module path, overriding `'<repo.host>/<repo.path>/<target>'`. |
+| `module.package` | string | `''` | The `go` target, declared by its own model file. The root package IDENTIFIER (`package acmesdk`), not an import path. |
+| `module.goversion` | string | `''` | Go family, declared by those targets' own model files. The `go` directive in `go.mod`. `''` defaults to 1.21 — the release that introduced `log/slog`, which the `log` feature imports. |
 | `base` | string | — | **Provenance.** The `.sdk` folder this copy came from, always `/`-normalised. Project-relative when the source is inside the project (`node_modules/@acme/sdkgen-iot/.sdk`); a source outside it records what the ref resolved to — `../acme-sdkgen-iot/.sdk` for a relative ref, an absolute path for an absolute one, which is then specific to the machine that ran the add. Ships as the literal `'BASE'`; `add` replaces that one line with the preceding block. |
 | `origname` | string | `''` | **Provenance.** The name in the SOURCE, when it differs — i.e. this was installed as `<origname>~<name>`. What makes an alias checkable. |
 | `package` | string | `''` | **Provenance.** The sdkgen package that supplied it, when the source declares a manifest. What `package update` and `package list` act on. |
@@ -1425,6 +1426,20 @@ model:
 ```aontu
 # .sdk/model/project.aontu
 main: kit: config: auth: required: true
+```
+
+`config.docs_order` is the project's to set too: a list of target names, in
+the order the root README, the changelog and the security policy list the
+languages. A name is the one a target was installed from, so an alias is
+placed with its origin. Unset, the list is empty and each target's own rank
+decides: a target states its rank in its
+[language module](./project-layout.md#the-language-module), the lowest rank
+comes first, and a target with no rank follows the ranked ones. The CLI and
+the MCP server come last under either rule.
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: docs_order: ['go', 'ts', 'py']
 ```
 
 ## Index files

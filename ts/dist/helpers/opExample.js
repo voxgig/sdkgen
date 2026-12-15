@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.primaryOpCall = primaryOpCall;
+exports.introCall = introCall;
 exports.idLiteral = idLiteral;
 exports.requiredItems = requiredItems;
 exports.requestExampleItems = requestExampleItems;
@@ -156,5 +157,13 @@ function primaryOpCall(language, eName, eLower, op, idF, ent) {
     const expr = `${factory}${ex.sep ?? '.'}${method}(${arg})`;
     const resultVar = isList ? (0, naming_1.entityListVar)(eLower, language) : eLower;
     return { expr, resultVar, isVoid: 'remove' === op };
+}
+// The entity's primary-op call for the intro example, or null where the op
+// is not one an example calls.
+function introCall(language, x) {
+    const ex = x.entity.Name;
+    return ['list', 'load', 'create', 'update', 'patch'].includes(String(x.op))
+        ? primaryOpCall(language, ex, (0, naming_1.exampleVarName)(ex.toLowerCase(), language), x.op, x.idF, x.entity)
+        : null;
 }
 //# sourceMappingURL=opExample.js.map

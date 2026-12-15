@@ -102,6 +102,23 @@ const LANG: Language = {
     pair: (name, value) => `${literal(name)} => ${value}`,
     factory: (Name) => `client.${Name}`,
   },
+
+  fence: 'ruby',
+  rank: 50,
+
+  package: {
+    install: (name) => `gem install ${name}`,
+    registries: { rubygems: 'RubyGems' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK.test',
+  },
+
+  commands: {
+    install: 'bundle install',
+    viaMake: true,
+  },
 }
 
 

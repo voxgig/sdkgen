@@ -6,10 +6,7 @@ import {
   camelify,
   canonScalarKey,
   requiredItems,
-  fact,
 } from '@voxgig/sdkgen'
-
-import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
@@ -22,11 +19,12 @@ function projectPath(suffix?: string): string {
 }
 
 
-// The Kotlin package root, the project's JVM package fact. Each runtime piece
+// The Kotlin package root, from the project's origin and name. Each runtime piece
 // lives under it: <pkg>.core, <pkg>.utility, <pkg>.utility.struct,
 // <pkg>.feature, <pkg>.entity, <pkg>.sdktest.
 function kotlinPackage(model: any): string {
-  return fact(model.main[KIT], 'package').jvm
+  const word = (s: any) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  return word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk'
 }
 
 

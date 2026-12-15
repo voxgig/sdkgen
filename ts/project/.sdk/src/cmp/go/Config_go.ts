@@ -12,7 +12,6 @@ import {
   configDefinition,
   configReprSetting,
   configPlaced,
-  goModule,
   isConfigData,
   targetFeatures,
   templateSafe,
@@ -34,7 +33,7 @@ import {
   goFeatureName,
 } from './utility_go'
 
-import { LANG } from './Language_go'
+import { LANG, goModule } from './Language_go'
 
 
 const Config = cmp(async function Config(props: any) {

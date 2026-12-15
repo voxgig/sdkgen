@@ -95,13 +95,24 @@ when the language has no such component — but **propagates real load
 errors** so a broken template is never silently skipped. (See the
 [API reference](../reference/api.md#requirepath).)
 
-A language-neutral section with a row per bundled target takes a hook as
-well, so a target from a package writes that section in its own language
-rather than going without code. `ReadmeErrors_<lang>`, when the target
-has one, writes the error handling section in place of the bundled row;
-a target with neither writes the section's prose and no code. The full
-list is in
-[optional README components](../how-to/author-a-new-language.md#optional-readme-components).
+### What a shared component knows of a language
+
+Nothing of its own. A shared component holds the structure of a section and
+asks the target for the words. The target's language module,
+`Language_<lang>.ts`, says how a type, a string, a call and a package name
+are written; its wording module, `Wording_<lang>.ts`, gives the text of a
+section whose structure every target's document shares. The generator's own
+source holds no table and no branch keyed by a target's name, so a target
+from a package stands where a bundled one does, and a language is added
+with no change to the generator.
+
+A part a target leaves out reads as a neutral form, or its code is dropped:
+a target that words no error handling example gets that section's prose and
+no code. `ReadmeErrors_<lang>`, when the target has one, writes the section
+whole in its place. The full list is in
+[optional README components](../how-to/author-a-new-language.md#optional-readme-components),
+and the parts of both modules are in the
+[project layout reference](../reference/project-layout.md#the-language-module).
 
 ## How they reach a generated SDK
 

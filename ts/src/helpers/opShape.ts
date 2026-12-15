@@ -974,7 +974,7 @@ function entityPrimaryOp(ent: any): string | null {
 const _classNameCache = new WeakMap<object, Record<string, string>>()
 const _classNameCacheFold = new WeakMap<object, Record<string, string>>()
 
-// `fold` compares names as PHP does, ignoring case: the data type `Fooentity`
+// `fold` compares names without regard to case: the data type `Fooentity`
 // and the class `FooEntity` are one name to it.
 function entityClassNames(entityColl: any, fold = false): Record<string, string> {
   const cache = fold ? _classNameCacheFold : _classNameCache
@@ -1031,49 +1031,6 @@ function declaredTypeNames(ents: any[], key: (name: string) => string): Set<stri
     }
   })
   return taken
-}
-
-
-const _ctorNameCache = new WeakMap<object, Record<string, string>>()
-
-// Go declares each constructor, New<Class>, in the entity package beside
-// every type, where the class of a new_foo entity is the constructor name of
-// foo. A taken name is numbered, so no constructor meets a type or another.
-function entityConstructorNames(entityColl: any): Record<string, string> {
-  const cached = _ctorNameCache.get(entityColl)
-  if (null != cached) {
-    return cached
-  }
-
-  const ents = deriveEntityNames(entityColl)
-  const classes = entityClassNames(entityColl)
-  const taken = declaredTypeNames(ents, (name: string) => name)
-  Object.values(classes).forEach((cls: string) => taken.add(cls))
-
-  const out: Record<string, string> = {}
-  ents.forEach((e: any) => {
-    const base = 'New' + classes[e.name]
-    let name = base
-    let n = 1
-    while (taken.has(name)) {
-      n++
-      name = base + n
-    }
-    taken.add(name)
-    out[e.name] = name
-  })
-
-  _ctorNameCache.set(entityColl, out)
-  return out
-}
-
-
-function entityConstructorName(ent: any, entityColl: any): string {
-  if (null == ent) {
-    return ''
-  }
-  return entityConstructorNames(entityColl)[ent.name] ||
-    ('New' + entityClassName(ent, entityColl))
 }
 
 
@@ -1266,8 +1223,6 @@ export {
   pickExampleEntity,
   entityClassName,
   entityClassNames,
-  entityConstructorNames,
-  entityConstructorName,
   entityMatchItems,
   entityTypeCollisions,
   warnEntityTypeCollisions,

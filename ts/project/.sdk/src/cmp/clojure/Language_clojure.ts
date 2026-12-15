@@ -32,6 +32,17 @@ const LANG: Language = {
   words: 'kebab',
 
   call: { varName, factory, grammar },
+
+  fence: 'clojure',
+
+  package: {
+    name: (x) => `org.clojars.${x.origin}/${x.base}`,
+    registries: { clojars: 'Clojars' },
+  },
+
+  sdk: {
+    testClient: () => '(api/test-sdk nil nil)',
+  },
 }
 
 

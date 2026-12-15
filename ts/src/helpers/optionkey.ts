@@ -60,12 +60,29 @@ function optionPairs(model: any, values: [string, any, string?][]): OptionPairs 
 }
 
 
+// A map literal of option pairs, nested as the pairs are and spelled as the
+// language says; '' for none.
+function optionMap(pairs: OptionPairs, spell: {
+  open: string, close: string, sep: string,
+  key: (name: string) => string, str: (value: string) => string,
+}): string {
+  if (0 === pairs.length) {
+    return ''
+  }
+  const map = (items: OptionPairs): string =>
+    spell.open + items.map(([k, v]) => spell.key(k) + spell.sep +
+      ('string' === typeof v ? spell.str(v) : map(v))).join(', ') + spell.close
+  return map(pairs)
+}
+
+
 export type {
   OptionPairs,
 }
 
 export {
   optionPairs,
+  optionMap,
   optionPath,
   serverVariableOption,
 }

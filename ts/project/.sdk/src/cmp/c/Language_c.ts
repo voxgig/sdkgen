@@ -76,6 +76,16 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'c',
+
+  package: {
+    install: (_name, x) => `install from the git tag: ${x.tagsUrl}`,
+  },
+
+  sdk: {
+    testClient: () => 'test_sdk(NULL, NULL)',
+  },
 }
 
 

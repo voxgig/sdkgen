@@ -76,6 +76,12 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'cpp',
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK::testSDK()',
+  },
 }
 
 

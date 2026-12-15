@@ -37,6 +37,32 @@ function suffixed(name: string, reserved: Set<string>): string {
 const jsonString = (s: string) => JSON.stringify(s)
 
 
+// A zig package name is an identifier zig holds to ZIG_NAME_MAX; a longer one
+// keeps its head and gains a hash of the whole.
+const ZIG_NAME_MAX = 32
+
+
+function zigName(raw: string): string {
+  const snake = raw.toLowerCase().replace(/[^a-z0-9_]/g, '_')
+  const name = /^[0-9]/.test(snake) ? '_' + snake : snake
+  return name.length <= ZIG_NAME_MAX ? name :
+    name.slice(0, ZIG_NAME_MAX - 9) + '_' + crc32(name).toString(16).padStart(8, '0')
+}
+
+
+// CRC-32 (IEEE 802.3, reflected), the one zig's std.hash.Crc32 computes.
+function crc32(text: string): number {
+  let crc = 0xffffffff
+  for (let i = 0; i < text.length; i++) {
+    crc ^= text.charCodeAt(i) & 0xff
+    for (let b = 0; b < 8; b++) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+
 const varName: LanguageCall['varName'] = (name) => suffixed(snake(name), RESERVED)
 
 
@@ -62,6 +88,17 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'zig',
+
+  package: {
+    name: (x) => zigName(`${x.slug}_sdk`),
+    install: (_name, x) => `install from the git tag: ${x.tagsUrl}`,
+  },
+
+  sdk: {
+    testClient: () => 'sdk.test_sdk(h.vnull(), h.vnull())',
+  },
 }
 
 

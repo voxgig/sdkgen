@@ -90,18 +90,15 @@ const PANDAS_DTYPE: Record<string, string> = {
   BOOLEAN: 'boolean',
   // A null-typed column has no values to hold; object is the honest floor.
   NULL: 'object',
-  // Arrays and objects stay boxed Python values in an object column. Frames
-  // flatten one level of OBJECT into dotted columns before dtypes are
-  // applied (see frames.py), so an OBJECT column reaching here is one that
-  // survived flattening — genuinely nested, genuinely object.
+  // Arrays and objects stay boxed values in an object column: an OBJECT
+  // reaching here survived the frames' one-level flattening.
   ARRAY: 'object',
   OBJECT: 'object',
   ANY: 'object',
 }
 
-// Map a field type sentinel to a pandas dtype string. Unknown / missing /
-// union ($ONE) sentinels fall back to 'object' — a union column can hold
-// members of different dtypes, so object is the only correct storage.
+// A field type sentinel as a pandas dtype. An unknown, missing or union
+// sentinel is 'object', since a union column holds members of several dtypes.
 function canonToDtype(sentinel: unknown): string {
   if (Array.isArray(sentinel)) {
     return 'object'

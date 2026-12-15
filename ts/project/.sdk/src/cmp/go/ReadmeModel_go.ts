@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, goModule, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +8,7 @@ import {
 
 import { goOptionRef, goVarName } from './utility_go'
 
-import { LANG } from './Language_go'
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {

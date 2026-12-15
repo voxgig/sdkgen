@@ -8,14 +8,14 @@ exports.entityItemsPhrase = entityItemsPhrase;
 exports.entityListVar = entityListVar;
 exports.entityCacheField = entityCacheField;
 exports.entityNames = entityNames;
+exports.constructorNames = constructorNames;
 exports.matchTypeNames = matchTypeNames;
 exports.prefixLeadingDigit = prefixLeadingDigit;
 exports.safeNames = safeNames;
 exports.typeNames = typeNames;
 const opShape_1 = require("./opShape");
-// The name each entity takes over a whole collection: one the language
-// reserves takes `suffix`, and one that another entity already holds the
-// lowest free number from 2. `fold` compares as a case-insensitive language.
+// The name each entity takes over a whole collection: a reserved one takes
+// `suffix`, and one another entity holds the lowest free number from 2.
 function safeNames(all, taken, reserved, suffix, fold = false) {
     const key = (name) => fold ? name.toLowerCase() : name;
     const held = new Set(taken.map(key));
@@ -40,9 +40,8 @@ function entityNames(entityColl) {
 }
 const TYPE_OPS = opShape_1.CANON_OP_ORDER;
 const _typeNames = new WeakMap();
-// The data type each entity declares, over the whole collection: an escaped
-// name never lands on a name another entity derives for a type or an op type.
-// `key` names the caller's rule, which the result is kept under.
+// The data type each entity declares: an escaped name never lands on one
+// another entity derives. The result is kept under `key`, the caller's rule.
 function typeNames(entityColl, key, reserved, fold = false) {
     const byKey = _typeNames.get(entityColl) || {};
     if (null != byKey[key]) {
@@ -67,10 +66,44 @@ function typeNames(entityColl, key, reserved, fold = false) {
     }
     return byKey[key];
 }
+const _constructorNames = new WeakMap();
+// The constructor each entity's class takes, as `form` writes it, numbered
+// from 2 where a data, op or class name or another constructor holds it.
+function constructorNames(entityColl, key, form) {
+    const byKey = _constructorNames.get(entityColl) || {};
+    if (null != byKey[key]) {
+        return byKey[key];
+    }
+    const ents = (0, opShape_1.deriveEntityNames)(entityColl);
+    const classes = (0, opShape_1.entityClassNames)(entityColl);
+    const taken = new Set(Object.values(classes));
+    for (const e of ents) {
+        taken.add(e.Name);
+        for (const op of TYPE_OPS) {
+            if (e.op && e.op[op]) {
+                taken.add((0, opShape_1.opTypeName)(e.Name, op));
+            }
+        }
+    }
+    const out = {};
+    for (const e of ents) {
+        const base = form(classes[e.name]);
+        let name = base;
+        for (let n = 2; taken.has(name); n++) {
+            name = base + n;
+        }
+        taken.add(name);
+        out[e.name] = name;
+    }
+    byKey[key] = out;
+    if (null != entityColl && 'object' === typeof entityColl) {
+        _constructorNames.set(entityColl, byKey);
+    }
+    return out;
+}
 const _matchTypeNames = new WeakMap();
 // The type an entity's match takes, `<Name>Match`, numbered from 2 where a
-// data, op or class name, a constructor, or another match type holds it.
-// `key` names the caller's rule, which the result is kept under.
+// data, op or class name, a name the rule holds, or another match type has it.
 function matchTypeNames(entityColl, key, rule = {}) {
     const byKey = _matchTypeNames.get(entityColl) || {};
     if (null != byKey[key]) {
@@ -78,8 +111,8 @@ function matchTypeNames(entityColl, key, rule = {}) {
     }
     const ents = (0, opShape_1.deriveEntityNames)(entityColl);
     const held = new Set(Object.values((0, opShape_1.entityClassNames)(entityColl)));
-    if (rule.constructors) {
-        Object.values((0, opShape_1.entityConstructorNames)(entityColl)).forEach((n) => held.add(n));
+    if (null != rule.held) {
+        rule.held(entityColl).forEach((n) => held.add(n));
     }
     for (const e of ents) {
         held.add(null != rule.typeName ? rule.typeName(e, entityColl) : e.Name);
@@ -107,22 +140,14 @@ function matchTypeNames(entityColl, key, rule = {}) {
 function isReservedName(name, language) {
     return true === language.reserved?.has(name);
 }
-// A collision-free variable name for the language: the name unchanged unless
-// it is reserved, in which case a trailing `_` is appended.
+// The name, with a trailing `_` where the language reserves it.
 function safeVarName(name, language) {
     return isReservedName(name, language) ? name + '_' : name;
 }
-// Backing fields the generated SDK object already holds, in EVERY target that
-// caches its entity accessors in `_<name>`. php spells it `$this->_utility`
-// and lua `self._utility`, but it is one hazard: the accessor's cache slot
-// silently aliases the SDK's own field, so `client:Utility()` hands back the
-// internal utility object and every entity method on it is nil.
+// Backing fields the generated SDK object already holds, in every target that
+// caches its entity accessors in `_<name>`: an accessor's cache slot of the
+// same name would hand back the SDK's own field.
 const SDK_FIELDS = new Set(['rootctx', 'utility', 'client', 'entctx']);
-/**
- * The backing field for an entity accessor's cache slot (`$this->_<name>`,
- * `self._<name>`). Target-neutral: the colliding names are the SDK's own
- * fields, which the targets share.
- */
 function entityCacheField(name) {
     return SDK_FIELDS.has(String(name).toLowerCase()) ? name + '_' : name;
 }

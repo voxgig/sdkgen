@@ -2,9 +2,10 @@ import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import { opRequestShape, opParams, exampleRequired } from './opShape'
 import type { OpShapeItem } from './opShape'
-import { entityListVar } from './naming'
+import { entityListVar, exampleVarName } from './naming'
 import { stringLiteral } from './sourcestring'
 import type { Language } from './language'
+import type { IntroExample } from './wording'
 
 
 // A type-correct literal for a canonical type sentinel, in the language.
@@ -195,8 +196,19 @@ function primaryOpCall(
 }
 
 
+// The entity's primary-op call for the intro example, or null where the op
+// is not one an example calls.
+function introCall(language: Language, x: IntroExample): PrimaryCall | null {
+  const ex = x.entity.Name
+  return ['list', 'load', 'create', 'update', 'patch'].includes(String(x.op))
+    ? primaryOpCall(language, ex, exampleVarName(ex.toLowerCase(), language), x.op!, x.idF, x.entity)
+    : null
+}
+
+
 export {
   primaryOpCall,
+  introCall,
   idLiteral,
   requiredItems,
   requestExampleItems,

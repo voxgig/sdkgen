@@ -1,7 +1,7 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
 
-import { camelify, entityName } from '@voxgig/sdkgen'
+import { camelify, entityName, names } from '@voxgig/sdkgen'
 
 
 // U+0085, U+2028 and U+2029 end a C# string literal.
@@ -34,6 +34,14 @@ function lowerCamel(name: string): string {
 
 function suffixed(name: string, reserved: Set<string>): string {
   return reserved.has(name) ? name + '_' : name
+}
+
+
+// The project's Name as the Root names its classes and modules.
+function projectName(slug: string): string {
+  const named: any = {}
+  names(named, String(slug))
+  return named.Name
 }
 
 
@@ -74,6 +82,18 @@ const LANG: Language = {
   },
 
   call: { varName, factory, grammar },
+
+  fence: 'csharp',
+
+  package: {
+    name: (x) => projectName(x.slug) + '.Sdk',
+    install: (name) => `dotnet add package ${name}`,
+    registries: { nuget: 'NuGet' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK.TestSDK(null, null)',
+  },
 }
 
 

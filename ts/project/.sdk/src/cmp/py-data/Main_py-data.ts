@@ -35,7 +35,7 @@ const Main = cmp(function Main(props: any) {
   const name = model.const.Name
   const lower = String(name).toLowerCase()
   const ENV = fact(kit, 'env').prefix
-  const sdkModule = fact(kit, 'package').py
+  const sdkModule = `${lower}_sdk`
   const sdkClass = `${name}SDK`
   const dataModule = `${lower}_data`
 

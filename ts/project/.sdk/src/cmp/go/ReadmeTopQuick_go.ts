@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, opRequestShape, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,7 @@ import {
 
 import { exampleValue, goVarName, quickClient } from './utility_go'
 
-import { LANG } from './Language_go'
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {

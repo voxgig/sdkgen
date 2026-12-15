@@ -49,6 +49,23 @@ const LANG: Language = {
     truth: 'True',
     match: ['{', '}'],
   },
+
+  fence: 'python',
+  rank: 20,
+
+  package: {
+    install: (name) => `pip install ${name}`,
+    registries: { pypi: 'PyPI' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK.test()',
+  },
+
+  commands: {
+    install: 'pip install -e .',
+    viaMake: true,
+  },
 }
 
 

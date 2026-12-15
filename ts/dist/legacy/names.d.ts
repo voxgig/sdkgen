@@ -33,6 +33,7 @@ declare function luaString(s: string): string;
 declare function jsOptProp(obj: string, name: string): string;
 declare function jsObject(pairs: OptionPairs, indent?: string, step?: string): string;
 declare function tsMatchTypeName(ent: any, entityColl: any): string;
+declare function goConstructorName(ent: any, entityColl: any): string;
 declare function goMatchTypeName(ent: any, entityColl: any): string;
 declare function pyMatchTypeName(ent: any, entityColl: any): string;
-export { RESERVED, EXAMPLE_GLOBALS, KEBAB_VARS, SNAKE_VARS, phpEntityAccessor, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, tsMatchTypeName, goMatchTypeName, pyMatchTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsObject, jsQuote, luaKey, luaString, };
+export { RESERVED, EXAMPLE_GLOBALS, KEBAB_VARS, SNAKE_VARS, phpEntityAccessor, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, tsMatchTypeName, goConstructorName, goMatchTypeName, pyMatchTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsObject, jsQuote, luaKey, luaString, };

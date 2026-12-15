@@ -52,6 +52,11 @@ function suffixed(name: string, reserved: Set<string>): string {
 const jsonString = (s: string) => JSON.stringify(s)
 
 
+function mavenGroup(origin: string): string {
+  return 'com.' + origin.replace(/-sdk$/, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+}
+
+
 const varName: LanguageCall['varName'] = (name) => suffixed(lowerCamel(name), RESERVED)
 
 
@@ -89,6 +94,19 @@ const LANG: Language = {
   },
 
   call: { varName, factory, grammar },
+
+  fence: 'java',
+
+  package: {
+    name: (x) => mavenGroup(x.origin) + ':' + x.base,
+    declared: (declared, x) =>
+      declared.includes(':') ? declared : mavenGroup(x.origin) + ':' + declared,
+    registries: { 'maven-central': 'Maven Central' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK.testSDK(null, null)',
+  },
 }
 
 

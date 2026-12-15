@@ -93,6 +93,17 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'rust',
+
+  package: {
+    name: (x) => `${x.origin.replace(/-sdk$/, '')}-${x.base}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+    install: (name) => `cargo add ${name}`,
+  },
+
+  sdk: {
+    testClient: () => 'test_sdk(Value::Noval, Value::Noval)',
+  },
 }
 
 

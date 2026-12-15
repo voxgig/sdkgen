@@ -57,6 +57,23 @@ const LANG: Language = {
     factory: (Name) => `client:${Name}()`,
     sep: ':',
   },
+
+  fence: 'lua',
+  rank: 60,
+
+  package: {
+    install: (name) => `luarocks install ${name}`,
+    registries: { luarocks: 'LuaRocks' },
+  },
+
+  sdk: {
+    testClient: () => 'sdk.test()',
+  },
+
+  commands: {
+    install: 'luarocks make',
+    viaMake: true,
+  },
 }
 
 

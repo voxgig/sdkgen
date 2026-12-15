@@ -11,12 +11,10 @@ type ExampleInput = {
   idF: string | null
 }
 
+// `v` names the entity, `factory` makes it and `arg` is its primary op's argument.
 type ExampleParts = {
-  // A local naming the entity, clear of the names the examples declare.
   v: string
-  // The expression that makes the entity, from `client` (`sdk` in elixir).
   factory: string
-  // The primary op's argument, or the language's empty value.
   arg: string
 }
 
@@ -30,13 +28,13 @@ type Grammar = {
   obj: string
   map: (pairs: [string, string][], x: ExampleInput) => string
   none: (op: string, x: ExampleInput) => string
-  // Map.of rejects a null value.
+  // For a map constructor that rejects a null value.
   dropNull?: boolean
 }
 
 
-// The names the wording tables' own examples declare or are given, which an
-// entity variable would shadow; zig refuses any shadowing outright.
+// The names an example's own code declares or is given, which an entity's
+// variable must not shadow.
 const EXAMPLE_TAKEN = new Set(['client', 'err', 'result', 'sdk', 'std', 'h', 'e', 'i', 'item'])
 
 
@@ -44,21 +42,26 @@ function entityName(ent: any): string {
   return ent.Name || (ent.name[0].toUpperCase() + ent.name.slice(1))
 }
 
-// An id is numeric when its type is, and otherwise the string the ts row sends.
-function valueFor(g: Grammar, it: ArgItem): string {
-  const k = canonScalarKey(it.type)
-  if (it.id) {
-    return 'INTEGER' === k ? g.int : ('NUMBER' === k ? g.float : g.str('example_id'))
-  }
-  switch (k) {
+function exampleValue(g: Grammar, type: any, placeholder: string = 'example'): string {
+  switch (canonScalarKey(type)) {
     case 'NULL': return g.nul
     case 'INTEGER': return g.int
     case 'NUMBER': return g.float
     case 'BOOLEAN': return g.bool
     case 'ARRAY': return g.arr
     case 'OBJECT': return g.obj
-    default: return g.str('example')
+    default: return g.str(placeholder)
   }
+}
+
+
+// An id is numeric when its type is, and otherwise a string.
+function valueFor(g: Grammar, it: ArgItem): string {
+  if (!it.id) {
+    return exampleValue(g, it.type)
+  }
+  const k = canonScalarKey(it.type)
+  return 'INTEGER' === k ? g.int : ('NUMBER' === k ? g.float : g.str('example_id'))
 }
 
 
@@ -84,6 +87,7 @@ function exampleParts(language: Language, x: ExampleInput): ExampleParts {
 
 export {
   exampleParts,
+  exampleValue,
   entityName,
 }
 

@@ -70,6 +70,17 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'ocaml',
+
+  package: {
+    name: (x) => `${x.origin.replace(/-sdk$/, '')}-${x.base}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+    install: (name) => `opam install ${name}`,
+  },
+
+  sdk: {
+    testClient: () => 'Sdk_client.test ()',
+  },
 }
 
 

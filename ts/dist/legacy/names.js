@@ -22,6 +22,7 @@ exports.elixirAccessorNames = elixirAccessorNames;
 exports.elixirAccessor = elixirAccessor;
 exports.tsTypeName = tsTypeName;
 exports.tsMatchTypeName = tsMatchTypeName;
+exports.goConstructorName = goConstructorName;
 exports.goMatchTypeName = goMatchTypeName;
 exports.pyMatchTypeName = pyMatchTypeName;
 exports.rbTypeName = rbTypeName;
@@ -35,6 +36,7 @@ exports.jsQuote = jsQuote;
 exports.luaKey = luaKey;
 exports.luaString = luaString;
 const naming_1 = require("../helpers/naming");
+const opShape_1 = require("../helpers/opShape");
 const JS_RESERVED = new Set([
     'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
     'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false',
@@ -344,8 +346,19 @@ function jsObject(pairs, indent, step = '  ') {
 function tsMatchTypeName(ent, entityColl) {
     return (0, naming_1.matchTypeNames)(entityColl, 'ts', { typeName: tsTypeName })[ent?.name] ?? ent?.Name + 'Match';
 }
+// Go declares each constructor in the entity package beside every type.
+function goConstructorNames(entityColl) {
+    return (0, naming_1.constructorNames)(entityColl, 'go', (cls) => 'New' + cls);
+}
+function goConstructorName(ent, entityColl) {
+    if (null == ent) {
+        return '';
+    }
+    return goConstructorNames(entityColl)[ent.name] || ('New' + (0, opShape_1.entityClassName)(ent, entityColl));
+}
 function goMatchTypeName(ent, entityColl) {
-    return (0, naming_1.matchTypeNames)(entityColl, 'go', { constructors: true })[ent?.name] ?? ent?.Name + 'Match';
+    const held = (coll) => Object.values(goConstructorNames(coll));
+    return (0, naming_1.matchTypeNames)(entityColl, 'go', { held })[ent?.name] ?? ent?.Name + 'Match';
 }
 function pyMatchTypeName(ent, entityColl) {
     return (0, naming_1.matchTypeNames)(entityColl, 'py')[ent?.name] ?? ent?.Name + 'Match';

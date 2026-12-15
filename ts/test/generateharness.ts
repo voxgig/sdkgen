@@ -1,5 +1,6 @@
 
 import Fs, { writeFileSync } from 'node:fs'
+import Os from 'node:os'
 import Path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -19,6 +20,7 @@ import { provenanceReplace } from '../dist/helpers/stdrep.js'
 import { BUNDLED } from '../dist/action/resolve.js'
 import { kindDef } from '../dist/action/kind.js'
 import { aliasCmpText } from '../dist/action/target.js'
+import { bindTargets } from '../dist/helpers/targetLanguage.js'
 
 
 const KIT = 'kit'
@@ -32,14 +34,45 @@ const STAGE = Path.resolve(__dirname, '..', 'dist-test-scaffold')
 const SCAFFOLD = Path.resolve(__dirname, '..', 'project', '.sdk')
 
 
-// The language module a bundled target supplies, as staged for the suite.
+// The language module a bundled target supplies, as staged for the suite:
+// `LANG` and the helpers beside it.
+function bundledModule(target: string): any {
+  return require(Path.join(STAGE, '.sdk', 'dist', 'cmp', target, 'Language_' + target + '.js'))
+}
+
 function bundledLanguage(target: string): any {
-  return require(Path.join(STAGE, '.sdk', 'dist', 'cmp', target, 'Language_' + target + '.js')).LANG
+  return bundledModule(target).LANG
 }
 
 function bundledTargets(): string[] {
   return Fs.readdirSync(Path.join(SCAFFOLD, 'src', 'cmp'), { withFileTypes: true })
     .filter((d: any) => d.isDirectory()).map((d: any) => d.name).sort()
+}
+
+
+// Binds a hand-built model as a generation does. An alias gets what
+// `target add` copies for it: its origin's language and wording modules.
+function bindBundled(model: any): any {
+  const folder = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-bind-'))
+  try {
+    for (const [name, target] of Object.entries<any>(model?.main?.[KIT]?.target ?? {})) {
+      const origin = target?.origname || name
+      for (const kind of ['Language', 'Wording']) {
+        const staged = Path.join(STAGE, '.sdk', 'dist', 'cmp', origin, kind + '_' + origin + '.js')
+        if (Fs.existsSync(staged)) {
+          const dir = Path.join(folder, '.sdk', 'dist', 'cmp', name)
+          Fs.mkdirSync(dir, { recursive: true })
+          Fs.writeFileSync(Path.join(dir, kind + '_' + name + '.js'),
+            'module.exports = require(' + JSON.stringify(staged) + ')\n')
+        }
+      }
+    }
+    bindTargets(model, folder)
+  }
+  finally {
+    Fs.rmSync(folder, { recursive: true, force: true })
+  }
+  return model
 }
 
 
@@ -2533,6 +2566,7 @@ function makeModel(
     'fixture model did not compile: ' +
     errs.map((e: any) => `[${e.why}] ${e.msg}`).join(' | '))
 
+  bindTargets(model, STAGE)
   return applyFacts(model)
 }
 
@@ -3219,7 +3253,9 @@ export {
   CREATE_ONLY_ENTITY,
   PATCH_ONLY_ENTITY,
   REQUEST_SHAPED_ENTITY,
+  bindBundled,
   bundledLanguage,
+  bundledModule,
   bundledTargets,
   makeLog,
   layeredFs,

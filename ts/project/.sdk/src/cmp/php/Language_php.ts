@@ -1,7 +1,7 @@
 
 import type { Language } from '@voxgig/sdkgen'
 
-import { typeNames } from '@voxgig/sdkgen'
+import { names, typeNames } from '@voxgig/sdkgen'
 
 
 const PHP_RESERVED_TYPES = new Set<string>([
@@ -107,6 +107,24 @@ const LANG: Language = {
     // The accessor is mangled where it would collide with an SDK class member.
     factory: (Name) => `$client->${phpEntityAccessor(Name)}()`,
     sep: '->',
+  },
+
+  fence: 'php',
+  rank: 30,
+
+  package: {
+    name: (x) => `${x.origin}/${x.base}`,
+    install: (name) => `composer require ${name}`,
+    registries: { packagist: 'Packagist' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK::test()',
+  },
+
+  commands: {
+    install: 'composer install',
+    viaMake: true,
   },
 }
 

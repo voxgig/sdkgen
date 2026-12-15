@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.optionPairs = optionPairs;
+exports.optionMap = optionMap;
 exports.optionPath = optionPath;
 exports.serverVariableOption = serverVariableOption;
 const apidef_1 = require("@voxgig/apidef");
@@ -48,5 +49,15 @@ function optionPairs(model, values) {
         }
     }
     return out;
+}
+// A map literal of option pairs, nested as the pairs are and spelled as the
+// language says; '' for none.
+function optionMap(pairs, spell) {
+    if (0 === pairs.length) {
+        return '';
+    }
+    const map = (items) => spell.open + items.map(([k, v]) => spell.key(k) + spell.sep +
+        ('string' === typeof v ? spell.str(v) : map(v))).join(', ') + spell.close;
+    return map(pairs);
 }
 //# sourceMappingURL=optionkey.js.map

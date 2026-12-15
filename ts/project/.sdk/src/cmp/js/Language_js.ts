@@ -87,6 +87,23 @@ const LANG: Language = {
     nul: 'null',
     pair: (name, value) => `${jsKey(name)}: ${value}`,
   },
+
+  fence: 'js',
+
+  package: {
+    name: (x) => `@${x.origin}/${x.base}-js`,
+    install: (name) => `npm install ${name}`,
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK.test()',
+    recipes: true,
+  },
+
+  commands: {
+    install: 'npm install',
+    viaMake: true,
+  },
 }
 
 

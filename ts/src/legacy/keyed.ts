@@ -17,6 +17,7 @@ import { exampleParts as examplePartsOf } from '../helpers/exampleCall'
 import type { ExampleInput, ExampleParts } from '../helpers/exampleCall'
 import {
   dataArg as dataArgOf,
+  introCall as introCallOf,
   listMatchArg as listMatchArgOf,
   litFor as litForOf,
   litPair as litPairOf,
@@ -26,6 +27,7 @@ import {
   seededList as seededListOf,
 } from '../helpers/opExample'
 import type { PrimaryCall } from '../helpers/opExample'
+import type { IntroExample } from '../helpers/wording'
 import { warnEntityTypeCollisions as warnEntityTypeCollisionsOf } from '../helpers/opShape'
 import {
   sourceString as sourceStringOf,
@@ -34,6 +36,8 @@ import {
 } from '../helpers/sourcestring'
 
 import { languageOf } from './language'
+import { ecoPackageName } from './package'
+import { packageName as packageNameOf } from '../helpers/packageMeta'
 
 
 type LanguageRef = Language | string
@@ -144,6 +148,17 @@ function exampleParts(language: LanguageRef, x: ExampleInput): ExampleParts {
 }
 
 
+function introCall(language: LanguageRef, x: IntroExample): PrimaryCall | null {
+  return introCallOf(languageOf(language), x)
+}
+
+
+// A target's package name, or an ecosystem's: `npm` asked for the ts target's.
+function packageName(model: any, name: string): string {
+  return ecoPackageName(model, name) ?? packageNameOf(model, name)
+}
+
+
 export type {
   LanguageRef,
 }
@@ -151,10 +166,12 @@ export type {
 export {
   canonToType,
   dataArg,
+  packageName,
   entityListVar,
   exampleParts,
   exampleVarName,
   fileExampleVarName,
+  introCall,
   isReservedName,
   listMatchArg,
   litFor,

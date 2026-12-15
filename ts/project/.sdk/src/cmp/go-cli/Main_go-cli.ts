@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
   entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
-  File, Content, Fragment, Slot, goModule, goVersion, packageVersion, optionPath, serverVariableOption, JSON_LANG,
+  File, Content, Fragment, Slot, packageVersion, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
 import type {
@@ -15,6 +15,8 @@ import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { goModule, goVersion } from './Language_go-cli'
 
 
 const BORU_ENG_VERSION = 'v0.0.2-0.20260804163932-0d66b55c5110'

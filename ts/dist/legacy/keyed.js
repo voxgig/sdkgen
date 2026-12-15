@@ -3,10 +3,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.canonToType = canonToType;
 exports.dataArg = dataArg;
+exports.packageName = packageName;
 exports.entityListVar = entityListVar;
 exports.exampleParts = exampleParts;
 exports.exampleVarName = exampleVarName;
 exports.fileExampleVarName = fileExampleVarName;
+exports.introCall = introCall;
 exports.isReservedName = isReservedName;
 exports.listMatchArg = listMatchArg;
 exports.litFor = litFor;
@@ -27,6 +29,8 @@ const opExample_1 = require("../helpers/opExample");
 const opShape_1 = require("../helpers/opShape");
 const sourcestring_1 = require("../helpers/sourcestring");
 const language_1 = require("./language");
+const package_1 = require("./package");
+const packageMeta_1 = require("../helpers/packageMeta");
 function canonToType(sentinel, language) {
     return (0, canonType_1.canonToType)(sentinel, (0, language_1.languageOf)(language));
 }
@@ -83,5 +87,12 @@ function primaryOpCall(language, eName, eLower, op, idF, ent) {
 }
 function exampleParts(language, x) {
     return (0, exampleCall_1.exampleParts)((0, language_1.languageOf)(language), x);
+}
+function introCall(language, x) {
+    return (0, opExample_1.introCall)((0, language_1.languageOf)(language), x);
+}
+// A target's package name, or an ecosystem's: `npm` asked for the ts target's.
+function packageName(model, name) {
+    return (0, package_1.ecoPackageName)(model, name) ?? (0, packageMeta_1.packageName)(model, name);
 }
 //# sourceMappingURL=keyed.js.map

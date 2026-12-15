@@ -136,16 +136,22 @@ membership in closed sets:
 | `ts/test/featuresource.test.ts` | remove from the pinned `untrimmable` list, if it is on it |
 | `ts/test/generate.test.ts` | remove its rows from the data-representation and manifest-name tables |
 | `ts/test/entitytypes.test.ts` | remove its typed-model row |
+| `ts/test/canontype.test.ts` | name it beside `dart` as a typed target a package supplies |
+| `ts/test/targetneutral.test.ts` | add `<t>` to `PACKAGED`, so the scan of the generator's source still looks for its name |
 | `ts/test/generatedcompile.test.ts` | remove from the auth-null tables (`AUTHNULL_UNCOVERED`, `AUTHNULL_FIX_SHAPE`, …) |
 | `ts/vendor/routes.json` | remove its vendoring routes, and record the exclusion in the note — its templates are outside this write root now |
 | `ts/test/vendored.test.ts` | remove its vendored-tree pins and comment-syntax entry |
 | `ts/test/golden/add-output.txt` | regenerate with `npm run golden` |
 | `ts/test/vendored.json` | regenerate with `make vendor` — do NOT hand-edit |
 
-`src/helpers/canonType.ts` is the exception that STAYS. Its per-target
-column is public API (`canonToType`), and a packaged target's
-`EntityTypes_<lang>` still calls it. A shared lookup keyed by target name is
-not an enumeration of what this repo ships.
+Nothing about the target's language stays behind. Its type names, reserved
+words, string literal and example phrasing are in
+`src/cmp/<t>/Language_<t>.ts`, and its README wording in
+`src/cmp/<t>/Wording_<t>.ts`, so both leave with the tree in step 1. The
+generator's own source holds no table keyed by a target's name. The one
+exception is `ts/src/legacy/`, which keeps the tables as they stood before
+each target carried its own, for a published package that still passes a
+name: leave it as it is.
 
 A removed vendoring route used to leave its manifest section behind,
 claiming files the tree no longer had — which the guard reported as

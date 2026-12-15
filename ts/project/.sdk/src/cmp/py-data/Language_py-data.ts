@@ -39,6 +39,19 @@ const LANG: Language = {
     truth: 'True',
     match: ['{', '}'],
   },
+
+  package: {
+    name: (x) => `${x.origin}-${x.base}-data`,
+    install: (name) => `pip install ${name}`,
+    registries: { pypi: 'PyPI' },
+    named: true,
+  },
+
+  commands: {
+    install: 'make dev',
+    viaMake: true,
+    note: 'A pandas/notebook surface layered on the sibling Python SDK, not an SDK client library.',
+  },
 }
 
 

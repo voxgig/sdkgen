@@ -10,12 +10,8 @@ const optional_1 = require("../helpers/optional");
 const FeatureDocs_1 = require("./FeatureDocs");
 const FeatureHook_1 = require("./FeatureHook");
 const opShape_1 = require("../helpers/opShape");
-const opExample_1 = require("../helpers/opExample");
-const example_1 = require("../legacy/example");
 const mcpTools_1 = require("../helpers/mcpTools");
-const canonType_1 = require("../helpers/canonType");
-const names_1 = require("../legacy/names");
-const keyed_1 = require("../legacy/keyed");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const text_1 = require("../helpers/text");
 const facts_1 = require("../helpers/facts");
 const optionkey_1 = require("../helpers/optionkey");
@@ -25,35 +21,11 @@ const diagram_1 = require("../helpers/diagram");
 const packageMeta_1 = require("../helpers/packageMeta");
 const SDKGEN_REPO = 'https://github.com/voxgig/sdkgen';
 const VOXGIG_SDK = 'https://voxgig.com/sdk/';
-// A type-correct TS example literal for a model field, keyed off its canonical
-// type sentinel — mirrors the per-language `exampleValue`, but inline because
-// this neutral component renders the intro `ts` block directly.
-function tsExampleLiteral(type) {
-    const k = (0, canonType_1.canonScalarKey)(type);
-    if ('NULL' === k)
-        return 'null';
-    if ('INTEGER' === k || 'NUMBER' === k)
-        return '1';
-    if ('BOOLEAN' === k)
-        return 'true';
-    if ('ARRAY' === k)
-        return '[]';
-    if ('OBJECT' === k)
-        return '{}';
-    return `'example'`;
-}
 function installCommand(target, model) {
     return (0, packageMeta_1.installCommand)(model, target.name);
 }
 function pickLeadTarget(sdkTargets) {
     return sdkTargets[0];
-}
-const EXAMPLE_FENCE = {
-    ts: 'ts', js: 'js', py: 'python', go: 'go', php: 'php', rb: 'ruby', lua: 'lua',
-};
-function exampleLang(model, sdkTargets) {
-    const langs = sdkTargets.map((t) => (0, packageMeta_1.originName)(model, t.name));
-    return example_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
 }
 // What the constructor needs, at the options' paths: the credential where the
 // quick start shows one, and each server variable the URL has no default for.
@@ -67,46 +39,6 @@ function clientNeeds(model) {
         ...(0 === svars.length ? [] :
             [[(0, optionkey_1.serverVariableOption)(model), svars.map((v) => [v.name, '...'])]]),
     ]);
-}
-// A map literal of those needs in an example language, or '' for none.
-function clientArgs(lang, model) {
-    const needs = clientNeeds(model);
-    if (0 === needs.length) {
-        return '';
-    }
-    const js = 'ts' === lang || 'js' === lang;
-    const str = (v) => js ? "'" + v + "'" : JSON.stringify(v);
-    const map = (pairs, open, close, key, sep) => open + pairs.map(([k, v]) => key(k) + sep +
-        ('string' === typeof v ? str(v) : map(v, open, close, key, sep))).join(', ') + close;
-    switch (lang) {
-        case 'ts':
-        case 'js': return map(needs, '{ ', ' }', names_1.jsKey, ': ');
-        case 'py': return map(needs, '{', '}', str, ': ');
-        case 'go': return map(needs, 'map[string]any{', '}', str, ': ');
-        case 'php': return map(needs, '[', ']', str, ' => ');
-        case 'rb': return map(needs, '{', '}', str, ' => ');
-        case 'lua': return map(needs, '{', '}', (k) => '[' + str(k) + ']', ' = ');
-        default: return '';
-    }
-}
-// A client and one call in a language other than ts, whose example
-// ReadmeTop builds itself.
-function entityExample(lang, Name, call, args) {
-    switch (lang) {
-        case 'js': return `const client = new ${Name}SDK(${args})` +
-            (call ? `\nconst ${call.resultVar} = await ${call.expr}` : '');
-        case 'py': return `client = ${Name}SDK(${args})` +
-            (call ? `\n${call.resultVar} = ${call.expr}` : '');
-        case 'go': return `client, err := sdk.New${Name}SDK(${'' === args ? 'nil' : args})` +
-            (call ? `\n${call.resultVar}, err := ${call.expr}` : '');
-        case 'php': return `$client = new ${Name}SDK(${args});` +
-            (call ? `\n$${call.resultVar} = ${call.expr};` : '');
-        case 'rb': return `client = ${Name}SDK.new${'' === args ? '' : '(' + args + ')'}` +
-            (call ? `\n${call.resultVar} = ${call.expr}` : '');
-        case 'lua': return `local client = sdk.new(${args})` +
-            (call ? `\nlocal ${call.resultVar}, err = ${call.expr}` : '');
-        default: return '';
-    }
 }
 const ReadmeTopTitle = (0, component_1.cmp)(function ReadmeTopTitle(props) {
     const { model, tagline, apiSummary, websiteLine, metaSourceLine } = props.s;
@@ -242,6 +174,7 @@ ${aboutMd}
 });
 const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(props) {
     const { model, activeEntities, sdkTargets } = props.s;
+    const { ctx$ } = props;
     if (activeEntities.length > 0) {
         const entNames = activeEntities.map((e) => e.Name);
         const entCount = entNames.length;
@@ -257,54 +190,19 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
             ? ''
             : ' See the [Entities](#entities) table below for the full list.';
         const exEnt = activeEntities[0];
-        const ex = exEnt.Name;
-        const exLower = (0, keyed_1.exampleVarName)(ex.toLowerCase(), 'ts');
-        // The example call uses the entity's PRIMARY op — an op it actually
-        // exposes (prefer list -> the array, then load -> the record, else a
-        // create with its required fields). A create-only entity therefore never
-        // shows a phantom .list()/.load() that would not compile. If it exposes
-        // only remove (or nothing), the op line is omitted entirely.
-        const primaryOp = (0, opShape_1.entityPrimaryOp)(exEnt);
-        let exCall = '';
-        const exIdField = (0, opShape_1.entityIdField)(exEnt);
-        const exListArg = (0, keyed_1.listMatchArg)('ts', exEnt);
-        const exLoadArg = (0, keyed_1.matchArg)('ts', exEnt, 'load', exIdField, (0, opExample_1.idLiteral)(exEnt, 'load', exIdField));
-        if ('list' === primaryOp) {
-            exCall = `const items = await client.${ex}().list(${exListArg})`;
-        }
-        else if ('load' === primaryOp) {
-            exCall = `const ${exLower} = await client.${ex}().load(${exLoadArg})`;
-        }
-        else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
-            const exIdF = (0, opShape_1.entityIdField)(exEnt);
-            // Drop the id only when the request shape says it is OPTIONAL. It is
-            // server-assigned on a normal create, but an op whose id comes from a
-            // PATH PARAMETER requires it, and the typed CreateData then rejects a
-            // body without it. Same rule as dataArg in helpers/opExample.
-            const shapeItems = (0, opExample_1.requestExampleItems)(exEnt, primaryOp)
-                .filter((it) => (it.name !== exIdF && it.name !== 'id') || !it.optional);
-            const required = shapeItems.filter((it) => !it.optional);
-            const chosen = required.length ? required : shapeItems.slice(0, 3);
-            const bodyLines = chosen.map((it) => `  ${(0, names_1.jsKey)(it.name)}: ${tsExampleLiteral(it.type)},`);
-            const body = bodyLines.length ? `\n${bodyLines.join('\n')}\n` : '';
-            exCall = `const ${exLower} = await client.${ex}().${primaryOp}({${body}})`;
-        }
         const opList = (0, opShape_1.introOps)(model).map((o) => '`' + o + '`').join(', ');
-        // In the SDK's own language: ts when it has one, else the first the
-        // example helpers can write, else no example at all.
-        const lang = exampleLang(model, sdkTargets);
-        let snippet = '';
-        if ('ts' === lang) {
-            snippet = `const client = new ${model.Name}SDK(${clientArgs('ts', model)})${exCall ? '\n' + exCall : ''}`;
-        }
-        else if (null != lang) {
-            const call = ['list', 'load', 'create', 'update', 'patch'].includes(String(primaryOp))
-                ? (0, keyed_1.primaryOpCall)(lang, ex, (0, keyed_1.exampleVarName)(ex.toLowerCase(), lang), primaryOp, exIdField, exEnt)
-                : null;
-            snippet = entityExample(lang, model.Name, call, clientArgs(lang, model));
-        }
+        // In the language of the target whose rank is lowest among those that
+        // write the example; with none, no example at all.
+        const writer = sdkTargets
+            .map((t) => ({ intro: (0, targetLanguage_1.targetWording)(ctx$, t).intro, fence: (0, targetLanguage_1.targetLanguage)(ctx$, t).fence ?? '' }))
+            .filter((w) => null != w.intro)
+            .sort((a, b) => a.intro.rank - b.intro.rank)[0];
+        const snippet = null == writer ? '' : writer.intro.example({
+            model, Name: model.Name, entity: exEnt, op: (0, opShape_1.entityPrimaryOp)(exEnt),
+            idF: (0, opShape_1.entityIdField)(exEnt), needs: clientNeeds(model),
+        });
         const exBlock = '' === snippet ? '.' :
-            `:\n\n\`\`\`${EXAMPLE_FENCE[lang]}\n${snippet}\n\`\`\``;
+            `:\n\n\`\`\`${writer.fence}\n${snippet}\n\`\`\``;
         (0, jostraca_1.Content)(`## Entities, not endpoints
 
 This SDK exposes the API as ${surface} that you
@@ -345,9 +243,9 @@ const ReadmeTopPackages = (0, component_1.cmp)(function ReadmeTopPackages(props)
     const { model, pkgTargets } = props.s;
     // 3. Packages — real published package name + install command per
     // ecosystem. A package that is NOT yet live on its registry (the fleet
-    // default: 'pending') must NOT advertise a `npm install ...` that 404s —
+    // default: 'pending') must NOT advertise an install command that fails —
     // its Install cell links to the target README's install section instead,
-    // as do go-cli and go-mcp, which the Go proxy cannot install.
+    // as does one whose language gives no command.
     if (pkgTargets.length > 0) {
         (0, jostraca_1.Content)(`## Packages
 

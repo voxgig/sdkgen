@@ -15,6 +15,7 @@ export type {
 export {
   canonToType,
   dataArg,
+  packageName,
   entityListVar,
   exampleParts,
   exampleVarName,
@@ -50,6 +51,7 @@ export {
   elixirSafeTypeName,
   elixirTypeName,
   elixirTypeNames,
+  goConstructorName as entityConstructorName,
   goMatchTypeName,
   isElixirReservedType,
   isPhpReservedType,
@@ -78,3 +80,13 @@ export {
   tsSafeTypeName,
   tsTypeName,
 } from './names'
+
+export {
+  goModule,
+  goPackageIdent,
+  goVersion,
+} from './package'
+
+export {
+  langLabel,
+} from './title'

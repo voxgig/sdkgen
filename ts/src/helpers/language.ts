@@ -4,24 +4,27 @@ import type { ExampleInput, Grammar } from './exampleCall'
 
 // What the generator asks a target about the language it writes. A target
 // supplies it as `LANG` in `src/cmp/<target>/Language_<target>.ts`; every part
-// but the name is optional.
+// but the name is optional, and docs/reference/project-layout.md says what
+// each part holds and how a missing one reads.
 type Language = {
   name: string
   type?: LanguageTypes
   string?: LanguageStrings
-  // Words a variable cannot be named.
   reserved?: ReadonlySet<string>
-  // Names an example's own code uses, which an entity's variable must miss.
   globals?: readonly string[]
-  // How a variable joins its words; camel where the language does not say.
   words?: 'camel' | 'snake' | 'kebab'
   example?: LanguageExample
   call?: LanguageCall
+  fence?: string
+  rank?: number
+  placeholders?: Record<string, string>
+  package?: LanguagePackage
+  sdk?: LanguageSdk
+  commands?: LanguageCommands
 }
 
 
-// `canon` is keyed as `canonKey` gives: STRING, INTEGER, NUMBER, BOOLEAN,
-// NULL, ARRAY, OBJECT, ANY. Without `union` a union type reads as `any`.
+// `canon` is keyed as `canonKey` gives.
 type LanguageTypes = {
   canon?: Record<string, string>
   any?: string
@@ -30,16 +33,12 @@ type LanguageTypes = {
 }
 
 
-// `dollar` is how `$` is written inside an escape-processing string literal,
-// and `literal` writes the whole literal, quotes included.
 type LanguageStrings = {
   dollar?: string
   literal?: (text: string) => string
 }
 
 
-// How an example spells a value, a map of them and the call that takes it.
-// Each part left out reads as JSON does, and the call as `client.Name().op(arg)`.
 type LanguageExample = {
   nul?: string
   truth?: string
@@ -57,12 +56,52 @@ type LanguageExample = {
 }
 
 
-// How a language whose values are built, not written, names an entity
-// variable, makes the entity and writes the argument of its primary op.
 type LanguageCall = {
   varName: (name: string) => string
   factory: (x: ExampleInput) => string
   grammar: Grammar
+}
+
+
+type PackageInput = {
+  model: any
+  target: string
+  slug: string
+  origin: string
+  base: string
+  tagsUrl: string
+}
+
+
+type LanguagePackage = {
+  name?: (x: PackageInput) => string
+  declared?: (name: string, x: PackageInput) => string
+  install?: (name: string, x: PackageInput) => string
+  vendor?: (name: string, x: PackageInput) => string
+  registries?: Record<string, string>
+  tagged?: boolean
+  home?: string
+  named?: boolean
+  requiresTag?: string
+  main?: boolean
+}
+
+
+type LanguageSdk = {
+  testClient?: (Name: string) => string
+  direct?: boolean
+  entity?: boolean
+  ordered?: boolean
+  recipes?: boolean
+}
+
+
+type LanguageCommands = {
+  install?: string
+  build?: string
+  test?: string
+  viaMake?: boolean
+  note?: string
 }
 
 
@@ -77,9 +116,13 @@ const JSON_LANG: Language = {
 export type {
   Language,
   LanguageCall,
+  LanguageCommands,
   LanguageExample,
+  LanguagePackage,
+  LanguageSdk,
   LanguageStrings,
   LanguageTypes,
+  PackageInput,
 }
 
 export {

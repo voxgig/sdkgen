@@ -23,6 +23,7 @@ type Grammar = {
     dropNull?: boolean;
 };
 declare function entityName(ent: any): string;
+declare function exampleValue(g: Grammar, type: any, placeholder?: string): string;
 declare function exampleParts(language: Language, x: ExampleInput): ExampleParts;
-export { exampleParts, entityName, };
+export { exampleParts, exampleValue, entityName, };
 export type { ExampleInput, ExampleParts, Grammar, };

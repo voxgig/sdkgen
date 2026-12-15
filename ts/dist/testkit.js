@@ -4,11 +4,12 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.textGuard = exports.SDKGEN_ROOT = exports.PLACEHOLDERS = void 0;
+exports.SDKGEN_ROOT = exports.PLACEHOLDERS = void 0;
 exports.volumeKey = volumeKey;
 exports.stageConsumer = stageConsumer;
 exports.generateInto = generateInto;
 exports.manifestParity = manifestParity;
+exports.textGuard = textGuard;
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_os_1 = __importDefault(require("node:os"));
 const node_path_1 = __importDefault(require("node:path"));
@@ -17,8 +18,9 @@ const sdkgen_1 = require("./sdkgen");
 const package_1 = require("./action/package");
 const dispatch_1 = require("./action/dispatch");
 const types_1 = require("./types");
+const targetLanguage_1 = require("./helpers/targetLanguage");
 const textguard_1 = require("./helpers/textguard");
-Object.defineProperty(exports, "textGuard", { enumerable: true, get: function () { return textguard_1.textGuard; } });
+const sdk_1 = require("./legacy/sdk");
 // This package's own root — `<...>/node_modules/@voxgig/sdkgen` for a
 // consumer, or the checkout when sdkgen tests itself. Computed from this
 // module's location rather than by `require.resolve`, which would go through
@@ -27,7 +29,7 @@ const SDKGEN_ROOT = node_path_1.default.resolve(__dirname, '..');
 exports.SDKGEN_ROOT = SDKGEN_ROOT;
 const PLACEHOLDERS = [
     'ProjectName', 'PROJECTNAME', 'PROJECTENV', 'PROJECTVERSION', 'PROJECTPUBLISHER',
-    'PROJECTUSERAGENT', 'GOMODULE',
+    'PROJECTUSERAGENT',
 ];
 exports.PLACEHOLDERS = PLACEHOLDERS;
 const PLACEHOLDER_REF = /\$\$[A-Za-z_][A-Za-z0-9_.]*\$\$/;
@@ -361,6 +363,12 @@ async function generateInto(consumer, opts) {
     }
     const allow = opts.allowPlaceholder ?? (() => false);
     const leaks = [];
+    const tokens = new Set(PLACEHOLDERS);
+    for (const name of Object.keys(opts.model?.main?.[types_1.KIT]?.target ?? {})) {
+        for (const token of Object.keys((0, targetLanguage_1.languageFor)(opts.model, name).placeholders ?? {})) {
+            tokens.add(token);
+        }
+    }
     // SCANNED IN BOTH VIEWS. An out-of-tree target's output goes through the
     // same replace maps and leaks a placeholder the same way, so a scan that
     // covered only the in-tree files would report `leaks: []` for a package
@@ -370,7 +378,7 @@ async function generateInto(consumer, opts) {
             if ('string' !== typeof content)
                 continue;
             const label = prefix + path;
-            for (const token of PLACEHOLDERS) {
+            for (const token of tokens) {
                 if (content.includes(token) && !allow(label, token)) {
                     leaks.push(label + ': ' + token);
                 }
@@ -473,5 +481,14 @@ function manifestParity(pkgRoot) {
         return {};
     const manifest = JSON.parse(node_fs_1.default.readFileSync(file, 'utf8'));
     return manifest.parity ?? {};
+}
+// Holds a bundled target's documents to its tag, and a copied row to the
+// reference target's code, where the caller names neither.
+function textGuard(files, opts = {}) {
+    return (0, textguard_1.textGuard)(files, {
+        ...opts,
+        fences: { ...sdk_1.FENCES, ...(opts.fences ?? {}) },
+        reference: opts.reference ?? sdk_1.REFERENCE_CODE,
+    });
 }
 //# sourceMappingURL=testkit.js.map

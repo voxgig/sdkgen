@@ -17,7 +17,7 @@ const ANCHOR_RE = /^[ \t]*base: 'BASE'[ \t]*$/m
 
 
 // An aontu map key that is safe unquoted. Everything else — a hyphen
-// (`go-cli`), a dot (`go.v2`), a leading digit (`2go`) — has to be quoted or
+// (`a-b`), a dot (`a.v2`), a leading digit (`2a`) — has to be quoted or
 // the file does not parse, and the ITEM name grammar admits all three.
 const BARE_KEY_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 

@@ -685,16 +685,21 @@ describe('go feature identifiers are derived once', () => {
 // utility_go.ts is scaffold source (only compiled in a consumer project), so
 // load it the way entitytypes.test.ts loads emitters: transpile + shim.
 function loadGoUtility(): any {
+  return loadScaffold(Path.resolve(
+    __dirname, '..', 'project', '.sdk', 'src', 'cmp', 'go', 'utility_go.ts'))
+}
+
+
+function loadScaffold(file: string): any {
   const { transform } = require('sucrase')
   const sdkgen = require('../dist/sdkgen.js')
-  const file = Path.resolve(
-    __dirname, '..', 'project', '.sdk', 'src', 'cmp', 'go', 'utility_go.ts')
   const js = transform(readFileSync(file, 'utf8'),
     { transforms: ['typescript', 'imports'], filePath: file }).code
   const mod: any = { exports: {} }
   const req = (p: string) =>
     '@voxgig/sdkgen' === p ? sdkgen :
-      '@voxgig/apidef' === p ? require('../dist/types.js') : require(p)
+      '@voxgig/apidef' === p ? require('../dist/types.js') :
+        p.startsWith('.') ? loadScaffold(Path.resolve(Path.dirname(file), p + '.ts')) : require(p)
   // eslint-disable-next-line no-new-func
   new Function('exports', 'require', 'module', '__dirname', '__filename', js)(
     mod.exports, req, mod, Path.dirname(file), file)

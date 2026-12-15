@@ -142,7 +142,10 @@ language enters with stages A and B together.
    language truly has and a `publish` block for its registry.
 5. Write the templates in `.sdk/tm/<lang>/`, from the ts target's, and the
    components in `.sdk/src/cmp/<lang>/`. `Main`, `Entity` and `Test` are
-   required.
+   required. Write the language module with them, `Language_<lang>.ts`:
+   the type names, the string literal, the reserved words and the
+   package's name reach the generator from there and from nowhere else,
+   and a part left out reads as a neutral form.
 6. Add the language to `provides.target` and `parity` in
    `sdkgen-package.json`.
 7. Add its lane to `test/sdks.js` and `.github/workflows/sdks.yml`: install
@@ -322,14 +325,14 @@ Three changes in docgen's core go with these.
 
 | ID | Where | What | Needed by |
 |---|---|---|---|
-| P1 | sdkgen | A target's typed data models map the model's types through one column for each language, and the columns are a closed union in sdkgen: `CanonLang` in `ts/src/helpers/canonType.ts`. `dart`'s column is there although `dart` is in the pack. A new language therefore waits on an sdkgen release, or has no typed models, as `haskell` and `lean` have none. Let a target supply its own column. | each language that emits typed models |
-| P2 | sdkgen | Only a feature that declares a tag is checked against a target (`featureApplies`). It is then left out of that target, and generation logs `feature-not-applicable`. A feature with no tag is taken to exist in every SDK target, and seventeen features have none. Let a target say which features it carries, so that one it lacks is left out with the same warning. | stage A released apart from stage B |
+| P1 | sdkgen, then each pack | Done in sdkgen, and in general. This row first asked only that a target supply its own column of type names. The maintainer ruled the cause a design flaw: what a target's language is belongs only to that target's templates and builders. sdkgen's own source now names no target (its ADR-008). Each bundled target carries a language module, `src/cmp/<lang>/Language_<lang>.ts`, and a wording module beside it, and a guard test fails on a target's name in the generator. What remains is in the packs: `dart`, `haskell`, `lean` and the infrastructure and validation targets supply no language module yet, and read the tables sdkgen keeps frozen for them until a major release. Each new language in this plan supplies its module from the start. | every language |
+| P2 | sdkgen | Only a feature that declares a tag is checked against a target (`featureApplies`). It is then left out of that target, and generation logs `feature-not-applicable`. A feature with no tag is taken to exist in every SDK target, and eighteen features have none: the seventeen of stage B, and `test`. Let a target say which features it carries, so that one it lacks is left out with the same warning. | stage A released apart from stage B |
 | P3 | the language pack | The `sdks` workflow runs every target under three models on each push, each pull request and each night: nine jobs for three targets, and sixty for twenty. On a push or a pull request, run only the lanes of a target whose trees changed, as sdkgen's fingerprinted lanes do, and keep the whole matrix for the night. | from the pack's seventh target |
 | P4 | struct, omni, plugin, sekreto | One checkpoint tag for each batch of new ports, cut as the how-to describes. | every language |
 | P5 | the infrastructure pack | One schema walk: an entity's fields from the model, and its nested types from the resolved definition where the build publishes it, as a neutral tree each schema target prints. The validation pack's `ts-seed` already walks a definition's schemas, through nested objects, lists, `allOf` and `$ref`, and is the place to start. | T12 to T18 |
 | P6 | docgen | Pages as structured blocks. `content.ts` builds a page as a Markdown string. Printing AsciiDoc and wiki markup needs the blocks. Characterise the Markdown and HTML output first, so the change leaves it byte for byte the same. | E5, E6 |
 | P7 | apidef | The two changes the Terraform design names: a field's `readOnly`, `writeOnly`, `deprecated` and `format`, and which fields each of create and update accepts. The design records the first as opened and the second as not started. This plan did not check apidef. | T02, complete |
-| P8 | sdkgen and docgen | docgen phrases an entity example for seven languages: ts, js, py, rb, php, lua and go. The list is sdkgen's `ExampleLang`. A new language's page shows no example until its phrasing is added in both. | optional, each language at stage D |
+| P8 | docgen | docgen phrases an entity example for seven languages: ts, js, py, rb, php, lua and go, from a table of its own keyed by language. In sdkgen the phrasing is now each target's, in its language module. docgen should read that module in place of its table, or a new language's page shows no example. | optional, each language at stage D |
 
 ## Rulings needed
 
@@ -353,7 +356,7 @@ of demand. A customer asking for a language moves it up.
 
 | Wave | Items | Why here |
 |---|---|---|
-| 0 | P1 and P2 | Small changes in sdkgen. With them a new language waits on no sdkgen release, and can enter at stage A. |
+| 0 | P1 in the packs, and P2 | P1 is done in sdkgen. Giving the pack's three targets their language modules, and P2, are small. With them a new language waits on no sdkgen release beyond the one that carries P1 and P2, and can enter at stage A. |
 | 1 | L01 F#, stages A to D. E1 `markdown` and E3 `openapi`. T05 `jetbrains-http-client`. | One item of each kind, to prove each route and measure it. Everything after is estimated again from what these cost. |
 | 2 | L02 Groovy and L03 Erlang, stage A. P3, before the pack holds a seventh target. E2 `html` and E4 `plantuml`. T06 `k6`, T07 `jmeter`, T09 `typescript-playwright`, T10 and T11 WireMock. | The cheap rest: runtimes already in use, pages already built, flows already in the model. |
 | 3 | L04 Crystal and L05 PowerShell. P5, then T12 to T18. P6, then E5 `asciidoc` and E6 `cwiki`. | Each needs one shared piece built once. |

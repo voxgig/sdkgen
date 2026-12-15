@@ -46,13 +46,13 @@ import { Test } from './cmp/Test'
 import { TestControl, TEST_CONTROL_EXCLUDE } from './cmp/TestControl'
 import { ReadmeInstall } from './cmp/ReadmeInstall'
 import { ReadmeQuick } from './cmp/ReadmeQuick'
-import { ReadmeErrors } from './cmp/ReadmeErrors'
+import { ReadmeErrors, errorsDirectLead } from './cmp/ReadmeErrors'
 import { ReadmeIntro } from './cmp/ReadmeIntro'
 import { ReadmeModel } from './cmp/ReadmeModel'
 import { ReadmeOptions } from './cmp/ReadmeOptions'
 import { ReadmeEntity } from './cmp/ReadmeEntity'
 import { ReadmeHowto } from './cmp/ReadmeHowto'
-import { ReadmeExplanation } from './cmp/ReadmeExplanation'
+import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
@@ -91,27 +91,36 @@ import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
 import { canonKey, canonScalarKey } from './helpers/canonType'
 import { JSON_LANG } from './helpers/language'
-import { targetLanguage } from './helpers/targetLanguage'
-import type { Language, LanguageCall, LanguageExample, LanguageStrings, LanguageTypes } from './helpers/language'
+import { bindTargets, targetLanguage, targetWording } from './helpers/targetLanguage'
+import type {
+  Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk,
+  LanguageStrings, LanguageTypes, PackageInput,
+} from './helpers/language'
+import type {
+  EntityExample, ErrorsWording, ExplanationWording, IntroExample, IntroWording, StateExample,
+  StationWording, Wording,
+} from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
-import { entityItemsPhrase, entityCacheField, entityNames, matchTypeNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { constructorNames, entityItemsPhrase, entityCacheField, entityNames, matchTypeNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
-import { optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import { optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
 import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
-import { idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems } from './helpers/opExample'
+import {
+  idLiteral, introCall, requiredItems, requestExampleItems, sendsId, matchExampleItems,
+} from './helpers/opExample'
 import type { PrimaryCall, ArgItem } from './helpers/opExample'
 import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
-import { entityName } from './helpers/exampleCall'
+import { entityName, exampleValue } from './helpers/exampleCall'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
@@ -157,7 +166,6 @@ import {
 } from './helpers/manifest'
 import type { Manifest, ManifestRead } from './helpers/manifest'
 import {
-  packageName,
   hasPackageName,
   sdkName,
   installCommand,
@@ -177,13 +185,9 @@ import {
   contributorList,
   envName,
   envToken,
-  goModule,
-  goVersion,
-  goPackageIdent,
   packageVersion,
   repoInfo,
   apiName,
-  langLabel,
   originName,
   PUBLISHER,
   PUBLISHER_URL,
@@ -353,6 +357,7 @@ function SdkGen(opts: SdkGenOptions) {
 
     guardModel(model, log)
 
+    bindTargets(model, folder)
     applyFacts(model)
 
     // A target that would generate an SDK broken at build or run time is a
@@ -1062,9 +1067,21 @@ export type {
   PrimaryCall,
   Language,
   LanguageCall,
+  LanguageCommands,
   LanguageExample,
+  LanguagePackage,
+  LanguageSdk,
   LanguageStrings,
   LanguageTypes,
+  PackageInput,
+  EntityExample,
+  ErrorsWording,
+  ExplanationWording,
+  IntroExample,
+  IntroWording,
+  StateExample,
+  StationWording,
+  Wording,
   MatchTypeRule,
   SdkGenOptions,
   McpTool,
@@ -1167,12 +1184,16 @@ export {
   ReadmeInstall,
   ReadmeQuick,
   ReadmeErrors,
+  errorsDirectLead,
   ReadmeIntro,
   ReadmeModel,
   ReadmeOptions,
   ReadmeEntity,
   ReadmeHowto,
   ReadmeExplanation,
+  explainDirect,
+  explainFeatureClass,
+  explainState,
   ReadmeRef,
   ReadmeRefFeatures,
   ReadmeRefServers,
@@ -1224,7 +1245,7 @@ export {
   rawStringLiteral,
 
   // Scaffold components need this to fail a generation with an actionable
-  // message rather than a bare Error (py-data guards on its sibling `py`).
+  // message rather than a bare Error (a consumer guards on the target it wraps).
   SdkGenError,
 
   buildIdNames,
@@ -1259,6 +1280,7 @@ export {
   canonKey,
   JSON_LANG,
   targetLanguage,
+  targetWording,
   canonScalarKey,
 
   OP_SUFFIX,
@@ -1294,7 +1316,6 @@ export {
   pickExampleEntity,
   entityClassName,
   entityMatchItems,
-  entityConstructorName,
   entityTypeCollisions,
   ungeneratedOps,
   warnUngeneratedOps,
@@ -1315,6 +1336,7 @@ export {
   projectConst,
   entityItemsPhrase,
   entityNames,
+  constructorNames,
   matchTypeNames,
   safeNames,
   typeNames,
@@ -1356,7 +1378,9 @@ export {
   liveExcludedLines,
   liveExcludedSummary,
   idLiteral,
+  introCall,
   entityName,
+  exampleValue,
   requiredItems,
   requestExampleItems,
   sendsId,
@@ -1378,6 +1402,7 @@ export {
   optionDocs,
   optionPath,
   optionPairs,
+  optionMap,
   serverVariableOption,
   featureTags,
   unknownTags,
@@ -1394,7 +1419,6 @@ export {
 
   prefixLeadingDigit,
 
-  packageName,
   hasPackageName,
   sdkName,
   installCommand,
@@ -1414,13 +1438,9 @@ export {
   contributorList,
   envName,
   envToken,
-  goModule,
-  goVersion,
-  goPackageIdent,
   packageVersion,
   repoInfo,
   apiName,
-  langLabel,
   originName,
   PUBLISHER,
   PUBLISHER_URL,

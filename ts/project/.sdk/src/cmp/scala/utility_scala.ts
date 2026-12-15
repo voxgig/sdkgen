@@ -4,19 +4,16 @@ import * as Path from 'node:path'
 
 import {
   camelify,
-  canonScalarKey,
+  exampleValue,
   requiredItems,
-  fact,
 } from '@voxgig/sdkgen'
-
-import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
 
-import { javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMapItems, javaMapOf } from './Language_scala'
 
 
 function projectPath(suffix?: string): string {
@@ -25,7 +22,8 @@ function projectPath(suffix?: string): string {
 
 
 function scalaPackage(model: any): string {
-  return fact(model.main[KIT], 'package').jvm
+  const word = (s: any) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  return word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk'
 }
 
 
@@ -85,10 +83,9 @@ function cleanModel(o: any, dropDefaults?: boolean): any {
 }
 
 
-// Render a JSON-able value as Scala source that rebuilds it via a
-// StringBuilder of JSON chunks (parsed at runtime by utility/Json.java).
-// Each line becomes its own append so no single string constant can approach
-// the JVM 64KB class-file limit however large the API model gets.
+// A JSON-able value as Scala source that rebuilds it from a StringBuilder of
+// JSON chunks, parsed at runtime by utility/Json.java. Each line is its own
+// append, so no string constant nears the JVM's 64KB class-file limit.
 function jsonAppendLines(value: any, bufname: string): string {
   const json = JSON.stringify(value, null, 1)
   return json
@@ -100,14 +97,7 @@ function jsonAppendLines(value: any, bufname: string): string {
 
 // javaMapItems leaves a null-only member out of Map.of, which rejects a null.
 function scalaLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'null'
-  if ('INTEGER' === k) return '1L'
-  if ('NUMBER' === k) return '1.0'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return 'java.util.List.of()'
-  if ('OBJECT' === k) return 'java.util.Map.of()'
-  return JSON.stringify(placeholder)
+  return exampleValue(LANG.call!.grammar, type, placeholder)
 }
 
 

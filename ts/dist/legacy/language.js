@@ -9,6 +9,8 @@ const call_1 = require("./call");
 const canon_1 = require("./canon");
 const example_1 = require("./example");
 const names_1 = require("./names");
+const package_1 = require("./package");
+const sdk_1 = require("./sdk");
 const strings_1 = require("./strings");
 const built = new Map();
 const used = new Set();
@@ -51,6 +53,12 @@ function build(name) {
         example: own(example_1.EXAMPLE),
         call: null == own(call_1.GRAMMAR) ? undefined :
             { varName: own(call_1.VAR_NAME), factory: own(call_1.FACTORY), grammar: own(call_1.GRAMMAR) },
+        fence: (0, sdk_1.legacyFence)(name),
+        rank: (0, sdk_1.legacyRank)(name),
+        placeholders: (0, sdk_1.legacyPlaceholders)(name),
+        package: (0, package_1.legacyPackage)(name),
+        sdk: (0, sdk_1.legacySdk)(name),
+        commands: (0, sdk_1.legacyCommands)(name),
     };
 }
 function languageOf(language) {

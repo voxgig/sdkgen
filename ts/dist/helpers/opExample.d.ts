@@ -1,5 +1,6 @@
 import type { OpShapeItem } from './opShape';
 import type { Language } from './language';
+import type { IntroExample } from './wording';
 declare function litFor(language: Language, type: any, text?: string): string;
 declare function idLiteral(ent: any, op: string, idF: string | null): string;
 declare function litString(language: Language, s: string): string;
@@ -28,5 +29,6 @@ type PrimaryCall = {
     isVoid: boolean;
 };
 declare function primaryOpCall(language: Language, eName: string, eLower: string, op: string, idF: string | null, ent: any): PrimaryCall;
-export { primaryOpCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, matchArg, listMatchArg, seededList, dataArg, dataItems, exampleArgItems, litFor, litPair, litString, };
+declare function introCall(language: Language, x: IntroExample): PrimaryCall | null;
+export { primaryOpCall, introCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, matchArg, listMatchArg, seededList, dataArg, dataItems, exampleArgItems, litFor, litPair, litString, };
 export type { ArgItem, PrimaryCall, };

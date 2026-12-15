@@ -1,6 +1,7 @@
 import type { Language } from '../helpers/language';
 import type { ExampleInput, ExampleParts } from '../helpers/exampleCall';
 import type { PrimaryCall } from '../helpers/opExample';
+import type { IntroExample } from '../helpers/wording';
 type LanguageRef = Language | string;
 declare function canonToType(sentinel: unknown, language: LanguageRef): string;
 declare function warnEntityTypeCollisions(entityColl: any, log: any, language: LanguageRef): string[];
@@ -24,5 +25,7 @@ declare function seededList(language: LanguageRef, ent: any, idF: string | null,
 declare function dataArg(language: LanguageRef, ent: any, op: string, idF: string | null): string;
 declare function primaryOpCall(language: LanguageRef, eName: string, eLower: string, op: string, idF: string | null, ent: any): PrimaryCall;
 declare function exampleParts(language: LanguageRef, x: ExampleInput): ExampleParts;
+declare function introCall(language: LanguageRef, x: IntroExample): PrimaryCall | null;
+declare function packageName(model: any, name: string): string;
 export type { LanguageRef, };
-export { canonToType, dataArg, entityListVar, exampleParts, exampleVarName, fileExampleVarName, isReservedName, listMatchArg, litFor, litPair, litString, matchArg, primaryOpCall, safeVarName, seededList, sourceString, stringLiteral, templateSafe, warnEntityTypeCollisions, };
+export { canonToType, dataArg, packageName, entityListVar, exampleParts, exampleVarName, fileExampleVarName, introCall, isReservedName, listMatchArg, litFor, litPair, litString, matchArg, primaryOpCall, safeVarName, seededList, sourceString, stringLiteral, templateSafe, warnEntityTypeCollisions, };

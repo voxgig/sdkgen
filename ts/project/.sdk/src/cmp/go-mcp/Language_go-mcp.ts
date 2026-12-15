@@ -1,6 +1,30 @@
 
 import type { Language } from '@voxgig/sdkgen'
 
+import { repoInfo } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
+
+
+function goModule(model: any, target: string): string {
+  const declared = model?.main?.[KIT]?.target?.[target]?.module?.path
+  if (null != declared && '' !== declared) {
+    return String(declared)
+  }
+
+  const { host, path } = repoInfo(model)
+  return `${host}/${path}/${target}`
+}
+
+
+function goVersion(model: any, target: string, fallback?: string): string {
+  const declared = model?.main?.[KIT]?.target?.[target]?.module?.goversion
+  if (null != declared && '' !== declared) {
+    return String(declared)
+  }
+  return fallback || '1.21'
+}
+
 
 const LANG: Language = {
   name: 'go',
@@ -22,9 +46,27 @@ const LANG: Language = {
     noArg: 'nil',
     args: (arg) => arg + ', nil',
   },
+
+  placeholders: {
+    GOMODULE: 'Go module path',
+  },
+
+  package: {
+    name: (x) => goModule(x.model, x.target),
+    vendor: (name) => `go install ${name}@latest`,
+    named: true,
+    requiresTag: 'go.mod',
+  },
+
+  commands: {
+    build: 'go build ./...',
+    note: 'An MCP server surface for AI agents, not an SDK client library.',
+  },
 }
 
 
 export {
   LANG,
+  goModule,
+  goVersion,
 }

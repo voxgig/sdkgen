@@ -1,7 +1,7 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
 
-import { camelify, entityName, typeNames } from '@voxgig/sdkgen'
+import { camelify, entityName, names, typeNames } from '@voxgig/sdkgen'
 
 
 const SWIFT_SDK_TYPES = new Set<string>([
@@ -81,6 +81,14 @@ function swiftVarName(name: string): string {
 }
 
 
+// The project's Name as the Root names its classes and modules.
+function projectName(slug: string): string {
+  const named: any = {}
+  names(named, String(slug))
+  return named.Name
+}
+
+
 const varName: LanguageCall['varName'] = swiftVarName
 
 
@@ -118,6 +126,17 @@ const LANG: Language = {
   },
 
   call: { varName, factory, grammar },
+
+  fence: 'swift',
+
+  package: {
+    name: (x) => projectName(x.slug) + 'Sdk',
+    registries: { swiftpm: 'Swift Package Manager' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK.testSDK(nil, nil)',
+  },
 }
 
 

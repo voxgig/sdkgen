@@ -1,12 +1,20 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
 
-import { camelify, entityName } from '@voxgig/sdkgen'
+import { camelify, entityName, names } from '@voxgig/sdkgen'
 
 
 // A single-quoted perl string, so a `$` or `@` in it is never interpolated.
 function literal(s: string): string {
   return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
+}
+
+
+// The project's Name as the Root names its classes and modules.
+function projectName(slug: string): string {
+  const named: any = {}
+  names(named, String(slug))
+  return named.Name
 }
 
 
@@ -34,6 +42,18 @@ const LANG: Language = {
   words: 'snake',
 
   call: { varName, factory, grammar },
+
+  fence: 'perl',
+
+  package: {
+    name: (x) => projectName(x.slug) + 'SDK',
+    install: (name) => `cpanm ${name}`,
+    registries: { cpan: 'CPAN' },
+  },
+
+  sdk: {
+    testClient: (Name) => Name + 'SDK->test()',
+  },
 }
 
 

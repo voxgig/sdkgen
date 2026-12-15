@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, listMatchArg, dataArg, idLiteral,
   consumedTarget, fact, targetFeatures, entitySlots,
-  File, Content, Fragment, Slot, goModule, goVersion, packageVersion, MCP_WRITE_OPS,
+  File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
   optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
@@ -18,6 +18,8 @@ import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { goModule, goVersion } from './Language_go-mcp'
 
 
 const MCP_GO_SDK_VERSION = 'v1.6.0'
