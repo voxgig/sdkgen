@@ -25,8 +25,8 @@ import {
 
 // Generates core/Config.kt: the static SDK configuration (makeConfig) and the
 // by-name feature factory (makeFeature). The config itself is emitted as JSON
-// chunks parsed at runtime by utility/Json.kt — chunked appends keep every
-// string constant far below the JVM 64KB limit (N-feature/N-entity safe).
+// chunks parsed at runtime by utility/Json.kt, which keeps each string
+// constant and the method appending them below the class-file limits.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target

@@ -78,7 +78,7 @@ import { guardModelNames } from './helpers/modelNames'
 import { deriveSecurity, infoSecurity } from './helpers/security'
 import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
-import { sourceString, stringLiteral, templateSafe } from './helpers/sourcestring'
+import { jvmStringChunks, sourceString, stringLiteral, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
   applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames,
@@ -1293,6 +1293,7 @@ export {
   guardModelNames,
   guardFlowSteps,
   guardModel,
+  jvmStringChunks,
   sourceString,
   stringLiteral,
   templateSafe,

@@ -14,7 +14,7 @@ import type { Readable } from 'node:stream'
 
 import { memfs } from 'memfs'
 
-import { SdkGen, findFeatureSources } from '../dist/sdkgen.js'
+import { SdkGen, configDefinition, findFeatureSources } from '../dist/sdkgen.js'
 import { npmCommand } from '../dist/helpers/npm'
 import { shippedProvides } from '../dist/helpers/applicability'
 
@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -22390,4 +22390,167 @@ describe('the README test reads a bracket in a string or a comment as text', () 
           lane.target + ': the README test passed a block cut short:\n' + tail(cut.out))
       })
   }
+})
+
+
+// Formatted a line per append, this model's config passes what one JVM method
+// holds, and so does its schema with validate on. Its config JSON stays under
+// the size at which the clojure config becomes data, so clojure writes a literal.
+const LARGE_MODEL = largeModel(52, 10)
+const LARGE_FEATURES = ['test', 'log', 'validate']
+const LARGE_ENTITIES = 52
+const LARGE_TIMEOUT_MS = 20 * 60 * 1000
+
+// More short appends than one method can hold, even where every append loads
+// its constant with the short instruction.
+const JVM_METHOD_APPENDS = 9400
+
+
+// The JSON a JVM Config or Schema source appends in `method`.
+function appendedJson(src: string, method: string): string {
+  const start = src.search(new RegExp('(?:String|fun|def) ' + method + '\\(\\)'))
+  ok(0 <= start, 'no method ' + method + ' in the source')
+  const body = src.slice(start, src.indexOf('toString()', start))
+  return [...body.matchAll(/\.append\(("(?:[^"\\]|\\.)*")\)/g)]
+    .map((m) => JSON.parse(m[1].replace(/\\(.)/g, (pair, c) => '$' === c ? c : pair))).join('')
+}
+
+
+function pastOneMethod(target: string, src: string, method: string): void {
+  const lines = JSON.stringify(JSON.parse(appendedJson(src, method)), null, 1).split('\n').length
+  ok(JVM_METHOD_APPENDS < lines, target + ': ' + method + ' holds only ' + lines + ' lines of JSON')
+}
+
+
+function javaConfigProbe(pkg: string): string {
+  return `import java.util.Map;
+
+import ${pkg}.core.Config;
+import ${pkg}.core.Schema;
+
+public class ConfigProbe {
+  public static void main(String[] args) {
+    Map<String, Object> config = Config.makeConfig();
+    System.out.println("config: " + ((Map<?, ?>) config.get("entity")).size() + " entities, " +
+      Schema.entityspec().size() + " entity specs");
+  }
+}
+`
+}
+
+
+const CONFIG_PROBE_CLOJURE = `(require 'sdk.config 'sdk.core)
+(let [literal (sdk.config/make-config)
+      data (sdk.core/json-parse (slurp "zz-config.json"))]
+  (println (str "config: " (count (get literal "entity")) " entities, "
+                (if (= literal data) "equal to" "unlike") " its data")))
+(shutdown-agents)
+`
+
+
+// The options of the JVM the project's own build starts, from its deps.edn.
+function cljBuildJvm(depsEdn: string): string[] {
+  const opts = /:test-compile\s*\{[^}]*?:jvm-opts \[([^\]]*)\]/.exec(depsEdn)
+  ok(null != opts, 'no :jvm-opts for :test-compile in deps.edn')
+  return [...opts![1].matchAll(/"([^"]*)"/g)].map((o) => '-J' + o[1])
+}
+
+
+describe('a model past what one JVM method holds compiles', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-large-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('java: the config and the schema compile and parse whole', async (t) => {
+    const mvn = toolchain('mvn')
+    const javac = toolchain('javac')
+    const java = toolchain('java')
+    if (null == mvn || null == javac || null == java) return t.skip('needs maven and a JDK')
+
+    const sdkroot = Path.join(tmp, 'java')
+    const files = await generateTo('java', sdkroot, LARGE_MODEL, LARGE_FEATURES)
+    pastOneMethod('java', files['core/Config.java'], 'configJson')
+    pastOneMethod('java', files['core/Schema.java'], 'entityspecJson')
+
+    const built = run(mvn, ['-B', '-q', '-DskipTests', 'compile'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('java: ' + tail(built.out, 3))
+    ok(built.ok, 'java: the SDK does not compile:\n' + tail(built.out))
+
+    const pkg = /^package (\S+)\.core;/m.exec(files['core/Config.java'])![1]
+    const probe = Path.join(sdkroot, 'zz-probe')
+    Fs.mkdirSync(probe, { recursive: true })
+    Fs.writeFileSync(Path.join(probe, 'ConfigProbe.java'), javaConfigProbe(pkg))
+    const classes = Path.join(sdkroot, 'target', 'classes')
+    const compiled = run(javac, ['-cp', classes, '-d', probe, Path.join(probe, 'ConfigProbe.java')], sdkroot)
+    ok(compiled.ok, 'java: the probe does not compile:\n' + tail(compiled.out))
+    const ran = run(java, ['-cp', classes + Path.delimiter + probe, 'ConfigProbe'], sdkroot)
+    ok(ran.ok && new RegExp('^config: ' + LARGE_ENTITIES + ' entities, ' + LARGE_ENTITIES +
+      ' entity specs$', 'm').test(ran.out), 'java: the config did not parse whole:\n' + tail(ran.out))
+  })
+
+
+  test('kotlin: the config and the schema compile', async (t) => {
+    const gradle = toolchain('gradle')
+    if ('win32' === process.platform || null == gradle) {
+      return t.skip('needs gradle (and not windows, where it hangs)')
+    }
+
+    const sdkroot = Path.join(tmp, 'kotlin')
+    const files = await generateTo('kotlin', sdkroot, LARGE_MODEL, LARGE_FEATURES)
+    pastOneMethod('kotlin', files['core/Config.kt'], 'configJson')
+    pastOneMethod('kotlin', files['core/Schema.kt'], 'entityspecJson')
+
+    const built = run(gradle, ['--console=plain', 'compileKotlin'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('kotlin: ' + tail(built.out, 3))
+    ok(built.ok, 'kotlin: the SDK does not compile:\n' + tail(built.out))
+  })
+
+
+  test('scala: the config and the schema compile', async (t) => {
+    const make = toolchain('make')
+    if (null == make || null == toolchain('javac') || null == toolchain('scala-cli')) {
+      return t.skip('needs make, javac and scala-cli')
+    }
+
+    const sdkroot = Path.join(tmp, 'scala')
+    const files = await generateTo('scala', sdkroot, LARGE_MODEL, LARGE_FEATURES)
+    pastOneMethod('scala', files['core/Config.scala'], 'configJson')
+    pastOneMethod('scala', files['core/Schema.scala'], 'entityspecJson')
+
+    const built = run(make, ['build'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('scala: ' + tail(built.out, 3))
+    ok(built.ok, 'scala: the SDK does not compile:\n' + tail(built.out))
+  })
+
+
+  test('clojure: a literal config past one method loads, equal to its data', async (t) => {
+    const clj = toolchain('clojure')
+    if (null == clj) return t.skip('needs clojure')
+
+    const sdkroot = Path.join(tmp, 'clojure')
+    let model: any = null
+    const files = await generateTo('clojure', sdkroot, LARGE_MODEL, LARGE_FEATURES, undefined,
+      (m: any) => { model = m })
+    const config = files['src/sdk/config.clj']
+    ok(/^\(defn make-config \[\]/m.test(config) && !config.includes('config-data'),
+      'clojure: the config was not written as a literal')
+    Fs.writeFileSync(Path.join(sdkroot, 'zz-config.json'), configDefinition(model, 'clojure').json)
+    Fs.writeFileSync(Path.join(sdkroot, 'zz-probe.clj'), CONFIG_PROBE_CLOJURE)
+
+    const ran = run(clj, [...cljBuildJvm(files['deps.edn']), '-M', 'zz-probe.clj'], sdkroot,
+      undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('clojure: ' + tail(ran.out, 3))
+    ok(ran.ok && new RegExp('^config: ' + LARGE_ENTITIES + ' entities, equal to its data$', 'm')
+      .test(ran.out), 'clojure: the config did not load, or differs from its data:\n' + tail(ran.out))
+    ok(/^\(defn- config-part-\d+ \[\]/m.test(config),
+      'clojure: the literal is one function, so this model no longer tests the limit')
+  })
 })
