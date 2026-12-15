@@ -202,6 +202,17 @@ describe('npm scripts', () => {
 
 
   for (const target of TARGETS) {
+    test(target + ': a script that runs a glob of test files runs one file at a time', async () => {
+      const pkg = await generateTo(target, Path.join(tmp, target + '-concurrency'))
+      const loose = Object.entries(pkg.scripts as Record<string, string>)
+        .filter(([, script]) => /\s--test\s[^&]*\*/.test(script) &&
+          !script.includes('--test-concurrency=1') &&
+          !script.includes('--experimental-test-isolation=none'))
+        .map(([name]) => name)
+      deepStrictEqual(loose, [])
+    })
+
+
     test(target + ': no script uses syntax cmd.exe cannot run', async () => {
       const pkg = await generateTo(target, Path.join(tmp, target + '-scan'))
       ok(null != pkg.scripts['test:live'], 'the fixture produced no test:live script')

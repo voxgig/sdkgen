@@ -2073,6 +2073,20 @@ takes this release's change to it, or `make test` still builds twice. A CI
 workflow that runs `npm run build` before `npm test` builds twice as well.
 `npm test` builds on its own, so the step can go.
 
+### Expect a `js` SDK's test files to run one at a time
+
+A `js` SDK's `npm test` and `npm run test-utility`, and a `ts` SDK's
+`npm run test-utility`, now run one test file at a time, as a `ts` SDK's
+`npm test` already did. Node ran as many files at once as the machine has
+cores, less one, each in a process that loads the whole SDK. For a model of
+38 entities on four cores, a `js` `npm test` now peaks at 116 MB where it
+peaked at 175 MB, and takes 33 seconds where it took 17. A run that wants
+the files in parallel calls Node itself, with the count it wants:
+
+```bash
+node --test-concurrency=3 --test "test/**/*.test.js"
+```
+
 ### Know which generated files change in 4.75.0
 
 | Target | File | What changes |
@@ -2095,6 +2109,8 @@ workflow that runs `npm run build` before `npm test` builds twice as well.
 | `clojure` | `deps.edn`, `test/sdk/test/pipeline.clj` and `test/sdk/test/feature/secrets.clj` | The test JVM's and the probe JVM's heap ceilings. |
 | `csharp` | `Makefile` and both `.csproj` files | No build server outlives a build. |
 | `ts` | `Makefile` | `test` and `coverage` run the npm script alone, which builds first. |
+| `ts` | `package.json` | `test-utility` runs one test file at a time. |
+| `js` | `package.json` | `test` and `test-utility` run one test file at a time. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
