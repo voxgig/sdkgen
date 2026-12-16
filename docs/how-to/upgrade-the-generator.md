@@ -2831,7 +2831,7 @@ each thread.
 | `perl` | `entity/<entity>_entity.pm` and `t/pipeline.t` | The same as in `php`. |
 | `py-data` | `<name>_data/fetch.py` | `drain` reads each page into plain records before it fetches the next, and reads only the records a `limit` keeps. |
 | `py-data` | `test/test_fetch.py` | Tests that a page's items are let go before the next page is fetched, and that a `limit` reads only the records it keeps. |
-| every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261215-2315-0`, and a file that one of the library changes above reaches changes in content. |
+| every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261215-2315-0`, and a file that one of this release's library changes reaches changes in content. |
 | `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
 | `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
 | `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<name>/make_options.ex`, and `lib/<name>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
