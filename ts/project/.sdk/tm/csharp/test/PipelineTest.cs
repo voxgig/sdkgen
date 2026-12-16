@@ -7,6 +7,8 @@
 // suite is API-agnostic. C# twin of tm/go/test/pipeline_test.go. Reuses
 // the Fh* helpers from FeatureTest.cs (same namespace).
 
+using System.Reflection;
+
 using Xunit;
 
 using Voxgig.Struct;
@@ -405,6 +407,146 @@ public class PipelineTest
         var resdata = result.Resdata as List<object?>;
         Assert.True(resdata != null && resdata.Count == 0,
             $"expected empty resdata list, got {result.Resdata}");
+    }
+
+    // The first entity the client makes, whatever this API names it.
+    private static IEntity? PlAnEntity(ProjectNameSDK client)
+    {
+        foreach (var accessor in typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            var args = accessor.GetParameters();
+            if (1 != args.Length || typeof(Dictionary<string, object?>) != args[0].ParameterType
+                || !typeof(IEntity).IsAssignableFrom(accessor.ReturnType))
+            {
+                continue;
+            }
+            if (accessor.Invoke(client, new object?[] { null }) is IEntity ent)
+            {
+                return ent;
+            }
+        }
+        return null;
+    }
+
+    // A hook that records each name it fires, in front of the utility's own.
+    private static List<string> PlRecording(Utility utility)
+    {
+        var fired = new List<string>();
+        var hook = utility.FeatureHook;
+        utility.FeatureHook = (ctx, name) =>
+        {
+            fired.Add(name);
+            hook(ctx, name);
+        };
+        return fired;
+    }
+
+    // These records as a list operation's result, shaped by MakeResult.
+    private static List<object?> PlListed(ProjectNameSDK client, IEntity ent, List<object?> records)
+    {
+        var utility = client.GetRootCtx().Utility!;
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["opname"] = "list",
+            ["entity"] = ent,
+        }, client.GetRootCtx());
+        ctx.Spec = new Spec(new Dictionary<string, object?> { ["step"] = "" });
+        ctx.Result = new Result(new Dictionary<string, object?> { ["resdata"] = records });
+        return utility.MakeResult(ctx).Resdata as List<object?> ?? new List<object?>();
+    }
+
+    // Whether an entity holds this utility, read off the entity.
+    private static bool PlHolds(object ent, Utility utility)
+    {
+        var held = typeof(ProjectNameEntityBase).GetField("utility",
+            BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.True(held != null, ent.GetType().Name + " holds no utility");
+        return ReferenceEquals(utility, held!.GetValue(ent));
+    }
+
+    private static List<object?> PlItems() => new()
+    {
+        new Dictionary<string, object?> { ["id"] = "item0" },
+        new Dictionary<string, object?> { ["id"] = "item1" },
+        new Dictionary<string, object?> { ["id"] = "item2" },
+    };
+
+    [Fact]
+    public void ListedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce()
+    {
+        var client = ProjectNameSDK.TestSDK(null, null);
+        var ent = PlAnEntity(client);
+        if (ent == null)
+        {
+            return;
+        }
+        var utility = client.GetRootCtx().Utility!;
+        var fired = PlRecording(utility);
+        var listed = PlListed(client, ent, PlItems());
+        var counts = new[] { "PostConstructEntity", "SetData", "GetData" }
+            .Select(name => fired.Count(f => f == name)).ToArray();
+        Assert.True(counts.SequenceEqual(new[] { 3, 3, 3 }), "PostConstructEntity, SetData and GetData fired " +
+            string.Join(" ", counts) + " times for 3 records");
+        Assert.Equal(3, listed.Count);
+        for (var i = 0; i < listed.Count; i++)
+        {
+            Assert.True(PlHolds(listed[i]!, utility), $"listed record {i} holds a utility of its own, not the client's");
+            Assert.Equal(StructUtils.Jsonify(PlItems()[i]), StructUtils.Jsonify(((IEntity)listed[i]!).Data()));
+        }
+    }
+
+    [Fact]
+    public void EntitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade()
+    {
+        var client = ProjectNameSDK.TestSDK(null, null);
+        var ent = PlAnEntity(client);
+        if (ent == null)
+        {
+            return;
+        }
+        var fired = PlRecording(client.GetRootCtx().Utility!);
+        ent.Data(new Dictionary<string, object?> { ["id"] = "item0" });
+        Assert.True(fired.SequenceEqual(new[] { "SetData", "GetData" }),
+            "expected SetData and GetData through the client's hook, got [" + string.Join(" ", fired) + "]");
+    }
+
+    // Counted against a base lacking one of the three, so that only what
+    // differs between the runs is compared.
+    [Fact]
+    public void ContextMakesNoControlMetaOrOpmapItTakesFromItsBase()
+    {
+        var client = ProjectNameSDK.TestSDK(null, null);
+        var ent = PlAnEntity(client);
+        if (ent == null)
+        {
+            return;
+        }
+        var utility = client.GetRootCtx().Utility!;
+        var ctxmap = new Dictionary<string, object?> { ["entity"] = ent };
+        long Made(Context basectx)
+        {
+            utility.MakeContext(ctxmap, basectx);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++)
+            {
+                utility.MakeContext(ctxmap, basectx);
+            }
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+        Context BaseCtx() => utility.MakeContext(new Dictionary<string, object?>(), client.GetRootCtx());
+        var noctrl = BaseCtx();
+        noctrl.Ctrl = null!;
+        var nometa = BaseCtx();
+        nometa.Meta = null!;
+        var noopmap = BaseCtx();
+        noopmap.Opmap = null!;
+        var taken = Made(BaseCtx());
+        var ctrl = Made(noctrl);
+        var meta = Made(nometa);
+        var opmap = Made(noopmap);
+        Assert.True(taken < ctrl && taken < meta && taken < opmap,
+            $"a context taking its base's control, meta and op map allocated {taken} bytes, " +
+            $"one making its control {ctrl}, its meta {meta}, its op map {opmap}");
     }
 
     // --- MakeRequest ----------------------------------------------------------

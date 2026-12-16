@@ -2168,12 +2168,12 @@ a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
 each record, has a `py-data` frame hold one page of entities at a time, has
 the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
-level leaves out, and has a `list` in a `go` SDK make less for each record.
-It changes nothing an application calls, but for a `rust` context's `client`
-field, a `swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts`
-or `js` logger that reports a level as off is no longer handed that level's
-records. Each part below names its target and says who needs more than
-[the safe path](#the-safe-path).
+level leaves out, and has a `list` in a `go` or `csharp` SDK make less for
+each record. It changes nothing an application calls, but for a `rust`
+context's `client` field, a `swift` error's `ctx`, and what `py-data`'s
+`drain` returns. A `ts` or `js` logger that reports a level as off is no
+longer handed that level's records. Each part below names its target and says
+who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2629,14 +2629,16 @@ A project that keeps an edited copy of `LogFeature.ts`, `LogFeature.js` or
 `log_feature.go` in its `.sdk/tm/` takes this release's change to it, or its
 SDK keeps building every record.
 
-### Expect a listed record in a `go` SDK to hold the client's own utility
+### Expect a listed record in a `go` or `csharp` SDK to hold the client's own utility
 
-A `list` operation makes one entity for each record. In a `go` SDK each
-entity now holds the client's own `Utility`, the one its context already
-held. It held a copy, a struct of more than 30 members that `GetUtility()`
+A `list` operation makes one entity for each record. In a `go` or `csharp` SDK
+each entity now holds the client's own `Utility`, the one its context already
+held. It held a copy, an object of more than 30 members that `GetUtility()`
 made for each record. A context now makes a `Control` and a `Meta` map only
-where it does not take its base's. An entity's context takes both, so it
-makes neither, where it made both and then dropped them for its base's.
+where it does not take its base's, and in `csharp` its `Opmap` too. An
+entity's context takes them all, so it makes none of them, where it made each
+and then dropped it for its base's. A `csharp` context also makes its `Data`,
+`Reqdata`, `Match` and `Reqmatch` maps once, where it made each twice.
 
 A context still makes its `Out`, `Data`, `Reqdata`, `Match` and `Reqmatch`
 maps when it is made. A hook on an entity's context, such as
@@ -2645,21 +2647,31 @@ a map that was never made panics. The hooks fire as before:
 `PostConstructEntity`, `SetData` and `GetData` once for each record.
 
 For a `list` of 10,000 records of about 160 bytes each, from a transport that
-holds the body in memory, a program that keeps the entities holds 18.5 MB of
-live heap where it held 22.2 MB, and its resident size peaks at about 44 MB
-where it peaked at about 48 MB. Each listed record allocates 111 objects of
-5.8 KB in all, where it allocated 115 objects of 6.3 KB.
+holds the body in memory, a program that keeps the entities holds this much
+live heap, and its resident size peaks at about this:
+
+| Target | Live heap before | Live heap after | Peak before | Peak after |
+| --- | --- | --- | --- | --- |
+| `go` | 22.2 MB | 18.5 MB | 48 MB | 44 MB |
+| `csharp` | 36.5 MB | 32.7 MB | 109 MB | 105 MB |
+
+Each listed record allocates 5.8 KB in `go`, where it allocated 6.3 KB, and
+8.4 KB in `csharp`, where it allocated 10.2 KB.
 
 An entity now uses a member that is set on the client's own utility after the
 entity was made, such as a `FeatureHook` that a test sets through
 `GetRootCtx().Utility`. It used the member its copy held when it was made. A
 request already went through the client's `Fetcher`, which the request step
 reads from the call's context. `GetUtility()` still returns a copy, and a
-member set on that copy reaches no entity.
+member set on that copy reaches no entity. A `csharp` entity's `utility` field
+is protected: a member that a project's own entity subclass sets on it now
+reaches every entity of the client, as one set on its context's `Utility`
+already did.
 
-A project that keeps an edited copy of `Entity.fragment.go` in its
-`.sdk/src/cmp/go/fragment/`, or of `context.go` in its `.sdk/tm/go/core/`,
-takes this release's change to it, or its SDK keeps the old cost.
+A project that keeps an edited copy of `Entity.fragment.go` or
+`EntityBase.fragment.cs` in its `.sdk/src/cmp/<target>/fragment/`, or of
+`core/context.go` or `core/Context.cs` in its `.sdk/tm/<target>/`, takes this
+release's change to it, or its SDK keeps the old cost.
 
 ### Know which generated files change in 4.76.0
 
@@ -2753,6 +2765,10 @@ takes this release's change to it, or its SDK keeps the old cost.
 | `go` | `entity/<entity>_entity.go` | An entity holds the client's utility, not a copy. |
 | `go` | `core/context.go` | A context makes a `Control` and a `Meta` map only where it does not take its base's. |
 | `go` | `test/pipeline_test.go` | Tests that each listed record is one entity on the client's utility, with each hook once, that an entity uses a utility member set after it was made, and that a context makes no control or meta that it takes from its base. |
+| `csharp` | `core/<Name>EntityBase.cs` | An entity holds the client's utility, not a copy. |
+| `csharp` | `core/Context.cs` | A context makes a `Control`, a `Meta` map and an `Opmap` only where it does not take its base's, and its `Data`, `Reqdata`, `Match` and `Reqmatch` maps once. |
+| `csharp` | `core/Utility.cs` | A comment only. |
+| `csharp` | `test/PipelineTest.cs` | The tests of `go`, with the op map among what a context takes from its base. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
