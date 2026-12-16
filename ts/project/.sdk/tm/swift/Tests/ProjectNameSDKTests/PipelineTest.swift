@@ -251,6 +251,74 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(result.resdata.asList?.items.count, 0)
   }
 
+  // An entity of this API, made through the base every entity extends.
+  private func plAnEntity(_ client: ProjectNameSDK) throws -> ProjectNameEntityBase {
+    guard let name = client.getRootCtx().config?.entries["entity"]?.asMap?.entries.keys.first else {
+      throw XCTSkip("this SDK has no entity")
+    }
+    return ProjectNameEntityBase(client, nil, name)
+  }
+
+  final class PlFired {
+    var names: [String] = []
+  }
+
+  // A hook that records each name it fires, in front of the utility's own.
+  private func plRecording(_ utility: Utility) -> PlFired {
+    let fired = PlFired()
+    let hook = utility.featureHook!
+    utility.featureHook = { ctx, name in
+      fired.names.append(name)
+      hook(ctx, name)
+    }
+    return fired
+  }
+
+  // These records as a list operation's result, shaped by makeResult.
+  private func plListed(_ client: ProjectNameSDK, _ ent: Entity, _ records: [Value]) throws -> [Value] {
+    let utility = client.getRootCtx().utility!
+    let ctx = utility.makeContext(["opname": "list", "entity": ent], client.getRootCtx())
+    ctx.spec = Spec(vm(("step", .string(""))))
+    ctx.result = Result(vm(("resdata", .list(VList(records)))))
+    return try withExtendedLifetime(ent) { try utility.makeResult(ctx).resdata.asList?.items ?? [] }
+  }
+
+  private func plEntity(_ v: Value) -> ProjectNameEntityBase? {
+    guard case .native(let ref) = v else { return nil }
+    return ref.value as? ProjectNameEntityBase
+  }
+
+  private func plItems() -> [Value] {
+    (0..<3).map { .map(vm(("id", .string("item\($0)")))) }
+  }
+
+  func testListedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce() throws {
+    let client = ProjectNameSDK.testSDK(nil, nil)
+    let ent = try plAnEntity(client)
+    let utility = client.getRootCtx().utility!
+    let fired = plRecording(utility)
+    let listed = try plListed(client, ent, plItems())
+    let counts = ["PostConstructEntity", "SetData", "GetData"].map { name in
+      fired.names.filter { $0 == name }.count
+    }
+    XCTAssertEqual(counts, [3, 3, 3], "PostConstructEntity, SetData and GetData fired \(counts) times for 3 records")
+    XCTAssertEqual(listed.count, 3)
+    for (i, v) in listed.enumerated() {
+      let held = plEntity(v)
+      XCTAssertTrue(held?.utility === utility, "listed record \(i) holds a utility of its own, not the client's")
+      XCTAssertEqual(jsonify(held?.data(nil) ?? .noval), jsonify(plItems()[i]))
+    }
+  }
+
+  func testEntitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade() throws {
+    let client = ProjectNameSDK.testSDK(nil, nil)
+    let ent = try plAnEntity(client)
+    let fired = plRecording(client.getRootCtx().utility!)
+    ent.data(.map(vm(("id", .string("item0")))))
+    XCTAssertEqual(fired.names, ["SetData", "GetData"],
+      "expected SetData and GetData through the client's hook, got \(fired.names)")
+  }
+
   // --- MakeRequest ----------------------------------------------------------
 
   private func utilWith(_ client: ProjectNameSDK, _ fetcher: @escaping FetcherFunc) -> Utility {

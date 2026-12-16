@@ -43,7 +43,8 @@ open class ProjectNameEntityBase: Entity {
 
     self.name = name
     self.client = client
-    self.utility = client.getUtility()
+    // The client's own utility, as every context of the client holds it.
+    self.utility = client.getRootCtx().utility!
     self.entopts = entopts
 
     self.entctx = utility.makeContext(["entity": self, "entopts": entopts], client.getRootCtx())
