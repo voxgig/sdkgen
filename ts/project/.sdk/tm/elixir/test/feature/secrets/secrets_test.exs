@@ -51,9 +51,16 @@ defmodule ProjectName.SecretsTest do
   @envprefix "PROJECTENV_TEST_SECRETS_"
   @base "http://raw.test/api"
 
+  # Where the credential travels, as the config says prepare_auth places it.
+  @credin (case S.getpath(ProjectName.Omni.at_home(S.getprop(ProjectName.Config.shared_config(), "options")), "auth.in") do
+             where when is_binary(where) and where != "" -> where
+             _ -> "header"
+           end)
+
   # The DEFAULT client's auth, read once: a test's `auth: nil` leaves nothing
   # to read, and building a client validates the whole option spec, which
-  # takes seconds on a slow runner in an SDK carrying every feature.
+  # takes seconds on a slow runner in an SDK carrying every feature. The
+  # query and the cookie take the key as it is, under the name as it is.
   defp default_auth do
     case :persistent_term.get({__MODULE__, :default_auth}, nil) do
       nil ->
@@ -61,11 +68,18 @@ defmodule ProjectName.SecretsTest do
         name = S.getprop(auth, "name")
         prefix = S.getprop(auth, "prefix")
 
-        found = %{
-          header: if(is_binary(name) and name != "", do: String.downcase(name), else: "authorization"),
-          prefix: if(is_binary(prefix), do: prefix, else: ""),
-          basic: S.getprop(auth, "basic") == true
-        }
+        found =
+          case @credin do
+            "header" ->
+              %{
+                name: if(is_binary(name) and name != "", do: String.downcase(name), else: "authorization"),
+                prefix: if(is_binary(prefix), do: prefix, else: ""),
+                basic: S.getprop(auth, "basic") == true
+              }
+
+            _ ->
+              %{name: if(is_binary(name) and name != "", do: name, else: "authorization"), prefix: "", basic: false}
+          end
 
         :persistent_term.put({__MODULE__, :default_auth}, found)
         found
@@ -75,8 +89,44 @@ defmodule ProjectName.SecretsTest do
     end
   end
 
-  # The header the credential travels in, lower-cased as prepare_auth sends it.
-  defp credheader, do: default_auth().header
+  # The name the credential travels under, a header's lower-cased as
+  # prepare_auth sends it.
+  defp credname, do: default_auth().name
+
+  # The credential a request carries where the scheme places it. A repeat
+  # reads as each copy, joined, so a request still holding the refused one fails.
+  defp placed(url, headers) do
+    name = credname()
+
+    found =
+      case @credin do
+        "query" ->
+          query =
+            case String.split(to_string(url), "?", parts: 2) do
+              [_, rest] -> String.split(rest, "&")
+              _ -> []
+            end
+
+          for pair <- query,
+              [key | val] <- [String.split(pair, "=")],
+              URI.decode(key) == name,
+              do: URI.decode(Enum.join(val, "="))
+
+        "cookie" ->
+          cookie = if S.ismap(headers), do: S.getprop(headers, "cookie")
+
+          for piece <- String.split(to_string(cookie), ";"),
+              [key | val] <- [String.split(String.trim(piece), "=")],
+              key == name,
+              do: Enum.join(val, "=")
+
+        _ ->
+          value = if S.ismap(headers), do: ProjectName.Feature.header_get(headers, name)
+          if value == nil, do: [], else: [value]
+      end
+
+    if found == [], do: nil, else: Enum.join(found, ", ")
+  end
 
   # ---- the recorder --------------------------------------------------------
 
@@ -96,15 +146,12 @@ defmodule ProjectName.SecretsTest do
     resfield = Map.get(opts, :response, "access_token")
     tokenfail = Map.get(opts, :tokenfail, nil)
     expires = Map.get(opts, :expires, nil)
-    credheader = credheader()
+    # Read here, so no request builds the default client.
+    credname()
 
     fetch = fn url, fetchdef ->
       headers = S.getprop(fetchdef, "headers")
-
-      auth =
-        if S.ismap(headers),
-          do: ProjectName.Feature.header_get(headers, credheader),
-          else: nil
+      auth = placed(url, headers)
 
       [{:calls, cs}] = :ets.lookup(t, :calls)
 
@@ -220,7 +267,7 @@ defmodule ProjectName.SecretsTest do
 
   # ---- assertions ----------------------------------------------------------
 
-  # The header value prepare_auth writes for a token, in the form the DEFAULT
+  # The value prepare_auth writes for a token, in the form the DEFAULT
   # client's auth gives: under Basic the token is the key half of the encoded
   # pair, and a prefix is space-joined.
   defp credential(token, secret) do
@@ -231,7 +278,7 @@ defmodule ProjectName.SecretsTest do
 
   defp credential_is(header, token, secret \\ "") do
     assert header == credential(token, secret),
-           "expected the " <> credheader() <> " header to carry " <> token <> ", got: " <>
+           "expected the " <> @credin <> " " <> credname() <> " to carry " <> token <> ", got: " <>
              inspect(header)
   end
 
@@ -999,19 +1046,23 @@ defmodule ProjectName.SecretsTest do
     # re-placed token is what prepare_auth places with it as the credential.
     test "a token bought on a refusal is re-placed as prepare_auth places it for the same options" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+      auths = [S.jm([]), S.jm(["basic", true])]
 
-      Enum.each([S.jm([]), S.jm(["basic", true])], fn auth ->
+      Enum.each(auths, fn auth ->
         r = recorder(%{api: [401, 200]})
         sdkopts = [{"secret", "PASS01"}, {"auth", S.clone(auth)}]
         ProjectName.direct(exchange_sdk(r, [], sdkopts), S.jm(["path", "/thing"]))
 
         prepared = S.jm([{"apikey", "ACCESS02"} | sdkopts] |> Enum.flat_map(fn {k, v} -> [k, S.clone(v)] end))
         fetchdef = ProjectName.prepare(ProjectName.test(nil, keyed(prepared)), S.jm(["path", "/"]))
-        placed = ProjectName.Feature.header_get(S.getprop(fetchdef, "headers"), credheader())
+        expected = placed(S.getprop(fetchdef, "url"), S.getprop(fetchdef, "headers"))
 
-        assert Enum.at(api(r), 1).auth == placed,
+        assert Enum.at(api(r), 1).auth == expected,
                "auth " <> S.jsonify(auth) <> ": the re-placed token differs from prepare_auth's"
       end)
+
+      IO.puts("\nsecrets: re-placed #{length(auths)} bought token(s) in the #{@credin} " <>
+                "as prepareAuth places one")
     end
 
     # The refresh grant renews a token past its expires_in before it is sent,
@@ -1610,7 +1661,10 @@ defmodule ProjectName.SecretsTest do
     test "places no credential and buys no token" do
       off = if @noauth, do: [], else: [{"auth", nil}]
       secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
-      carries = fn c -> c.auth != nil or Enum.any?(secrets, &String.contains?(c.values, &1)) end
+      # The credential prepare_auth places, or a header or the URL holding a secret.
+      carries = fn c ->
+        c.auth != nil or Enum.any?(secrets, &String.contains?(c.url <> "\n" <> c.values, &1))
+      end
 
       scenarios = [
         {"a key the chain resolves", [{"APIKEY", "OFFKEY01"}], [], [], [200]},

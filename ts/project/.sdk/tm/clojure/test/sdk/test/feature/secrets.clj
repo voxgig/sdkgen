@@ -44,15 +44,39 @@
 ;; Where the API's scheme signs, each client is pinned to one placing a key.
 (defn- keyed-or [opts] (or (t/keyed opts) opts))
 
-;; The header the credential travels in: the DEFAULT client's auth.name,
-;; lower-cased as u-prepare-auth sends it, else the name the API declares.
-;; Read from a default client because a test's `auth: nil` leaves no name.
-(def ^:private CREDHEADER
-  (let [name (vs/getpath (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil)))))
-                         "auth.name")]
-    (if (and (string? name) (not= "" name))
-      (.toLowerCase ^String name java.util.Locale/ROOT)
-      core/HEADER-AUTH)))
+;; Where the credential travels, as the config says u-prepare-auth places it,
+;; and under the DEFAULT client's auth.name, a header's lower-cased, else the
+;; name the API declares. Read from a default client because a test's
+;; `auth: nil` leaves no name.
+(def ^:private CREDIN
+  (let [place (vs/getpath (t/at-home (vs/getprop (config/make-config) "options")) "auth.in")]
+    (if (and (string? place) (not= "" place)) place "header")))
+
+(def ^:private CREDNAME
+  (let [name (vs/getpath (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth.name")]
+    (cond
+      (not (and (string? name) (not= "" name))) core/HEADER-AUTH
+      (= "header" CREDIN) (.toLowerCase ^String name java.util.Locale/ROOT)
+      :else name)))
+
+;; The credential a request carries where the scheme places it. Two copies
+;; read as both, joined, so a request still holding the refused one fails.
+(defn- placed [url headers]
+  (let [decode (fn [s] (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
+        found (case CREDIN
+                "query" (let [url (str url)
+                              at (str/index-of url "?")]
+                          (for [pair (if (nil? at) [] (str/split (subs url (inc at)) #"&"))
+                                :let [[k v] (str/split pair #"=" 2)]
+                                :when (= CREDNAME (decode k))]
+                            (decode v)))
+                "cookie" (for [piece (str/split (str (when (vs/ismap headers) (vs/getprop headers "cookie"))) #";")
+                               :let [[k v] (str/split (str/trim piece) #"=" 2)]
+                               :when (= CREDNAME k)]
+                           (str v))
+                (let [v (when (vs/ismap headers) (vs/getprop headers CREDNAME))]
+                  (when (some? v) [(str v)])))]
+    (when (seq found) (str/join ", " found))))
 
 ;; Named explicitly: a project that narrows the default allow.op set would
 ;; otherwise turn these into a false RED (the control leg refused before it
@@ -72,9 +96,9 @@
 
 
 ;; `reply` is (fn [n url fetchdef] -> [res err]); nil means 200 {ok true}.
-;; The credential header is snapshotted AS A STRING at call time: the
-;; fetchdef's header map is the live spec map the retry rewrites IN PLACE,
-;; so holding the map would make every recorded call show the last token.
+;; The credential is snapshotted AS A STRING at call time: the fetchdef's
+;; header map is the live spec map the retry rewrites IN PLACE, so holding
+;; the map would make every recorded call show the last token.
 (defn- counting-fetch
   ([] (counting-fetch nil))
   ([reply]
@@ -83,10 +107,9 @@
      (assoc stub :fetch
             (fn [url fetchdef]
               (let [headers (vs/getprop fetchdef "headers")
-                    auth (when (vs/ismap headers) (vs/getprop headers CREDHEADER))
                     n (inc (count @calls))]
                 (swap! calls conj {:url url
-                                   :auth (when (some? auth) (str auth))
+                                   :auth (placed url headers)
                                    :values (if (vs/ismap headers)
                                              (str/join "\n" (map str (vals headers)))
                                              "")
@@ -207,12 +230,13 @@
     (.start server)
     server))
 
-;; The header value u-prepare-auth writes for a token, in the form the
-;; DEFAULT client's auth gives: under Basic the token is the key half of the
-;; encoded pair, and a prefix is space-joined.
+;; The value u-prepare-auth writes for a token, in the form the DEFAULT
+;; client's auth gives: under Basic the token is the key half of the encoded
+;; pair, and a prefix is space-joined. The query and the cookie take the key
+;; as it is.
 (defn- credential [token secret]
-  (let [auth (vs/getprop (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil)))))
-                         "auth")
+  (let [auth (when (= "header" CREDIN)
+               (vs/getprop (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth"))
         prefix (let [p (vs/getprop auth "prefix")] (if (string? p) p ""))
         value (if (= true (vs/getprop auth "basic"))
                 (.encodeToString (java.util.Base64/getEncoder)
@@ -224,7 +248,7 @@
   ([got token msg] (credential-is got token msg ""))
   ([got token msg secret]
    (t/is-eq (str (or got "")) (credential token secret)
-            (str msg ": the " CREDHEADER " header carries " token))))
+            (str msg ": the " CREDIN " " CREDNAME " carries " token))))
 
 (defn- with-origins
   "Runs `run` with two listeners: the origin answers the exchange as the atom
@@ -895,26 +919,29 @@
       ;; re-placed token is what u-prepare-auth places with it as the credential.
       (chk "secrets-exchange-a-token-bought-on-a-refusal-is-re-placed-as-prepare-auth-places-it-for-the-same-options"
            (fn []
-             (doseq [auth [(vs/jm) (vs/jm "basic" true)]]
-               (let [issued (atom 0)
-                     apicalls (atom 0)
-                     stub (counting-fetch
-                           (fn [_n url _fd]
-                             (if (str/ends-with? url tokenpath)
-                               [(response 200 (vs/jm "access_token"
-                                                     (str "ACCESS0" (swap! issued inc)))) nil]
-                               (if (= 1 (swap! apicalls inc))
-                                 [(response 401 (vs/jm "err" "expired")) nil]
-                                 [(response 200 (vs/jm "ok" true)) nil]))))
-                     _ (client/direct (live-sdk stub :secret "PASS01" :auth (vs/clone auth) :secrets (xsecrets))
-                                      (vs/jm "path" "/thing"))
-                     fetchdef (client/prepare (client/test-sdk nil (t/at-path
-                                                                    (keyed-or (vs/jm "apikey" "ACCESS02"
-                                                                                     "secret" "PASS01"
-                                                                                     "auth" (vs/clone auth)))))
-                                              (vs/jm "path" "/"))]
-                 (t/is-eq (:auth (call-at stub 3)) (vs/getprop (vs/getprop fetchdef "headers") CREDHEADER)
-                          (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))))
+             (let [auths [(vs/jm) (vs/jm "basic" true)]]
+               (doseq [auth auths]
+                 (let [issued (atom 0)
+                       apicalls (atom 0)
+                       stub (counting-fetch
+                             (fn [_n url _fd]
+                               (if (str/ends-with? url tokenpath)
+                                 [(response 200 (vs/jm "access_token"
+                                                       (str "ACCESS0" (swap! issued inc)))) nil]
+                                 (if (= 1 (swap! apicalls inc))
+                                   [(response 401 (vs/jm "err" "expired")) nil]
+                                   [(response 200 (vs/jm "ok" true)) nil]))))
+                       _ (client/direct (live-sdk stub :secret "PASS01" :auth (vs/clone auth) :secrets (xsecrets))
+                                        (vs/jm "path" "/thing"))
+                       fetchdef (client/prepare (client/test-sdk nil (t/at-path
+                                                                         (keyed-or (vs/jm "apikey" "ACCESS02"
+                                                                                          "secret" "PASS01"
+                                                                                          "auth" (vs/clone auth)))))
+                                                (vs/jm "path" "/"))]
+                   (t/is-eq (:auth (call-at stub 3)) (placed (vs/getprop fetchdef "url") (vs/getprop fetchdef "headers"))
+                            (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))
+               (println (str "secrets: re-placed " (count auths) " bought token(s) in the " CREDIN
+                             " as prepareAuth places one")))))
 
       ;; The refresh grant renews a token past its expires_in before it is
       ;; sent, as the client grant does, and keeps one still in its life.
@@ -1101,7 +1128,9 @@
    (fn []
      (let [secrets ["OFFKEY01" "OFFKEY02" "OFFREFRESH01" "ACCESS01"]
            carries (fn [c] (or (some? (:auth c))
-                               (boolean (some (fn [s] (str/includes? (str (:values c)) s)) secrets))))
+                               (boolean (some (fn [s] (or (str/includes? (str (:url c)) s)
+                                                          (str/includes? (str (:values c)) s)))
+                                              secrets))))
            tokenpath "auth/token"
            token? (fn [c] (str/ends-with? (str (:url c)) tokenpath))
            scenarios [["a key the chain resolves" nil

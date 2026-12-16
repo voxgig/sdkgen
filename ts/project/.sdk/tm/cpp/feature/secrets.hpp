@@ -30,9 +30,9 @@
 // and the raw paths alike, with one implementation.
 //
 // WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
-// every port, this feature never writes `options.apikey`. prepareAuth builds
-// the header from the client's options on every request, and this feature
-// rewrites that header at the seam from a value it holds itself - same
+// every port, this feature never writes `options.apikey`. prepareAuth places
+// the credential from the client's options on every request, and this
+// feature re-places it at the seam from a value it holds itself - same
 // construction, same suppression rules - so `optionsMap()` stays exactly
 // what the caller passed, and the raw paths and the entity path cannot
 // disagree about it. go's structural rule, and in cpp it is load-bearing:
@@ -114,6 +114,7 @@
 
 #include "../core/types.hpp"
 #include "../utility/option.hpp"
+#include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -227,6 +228,10 @@ public:
     for (size_t i = 0; schemes.is_list() && i < schemes.as_list()->size(); i++) {
       if ("basic" == as_str(getp((*schemes.as_list())[i], "kind"))) basic_ = true;
     }
+    std::string where = as_str(util::configOption(ctx, util::OPTION("auth.in")));
+    where_ = "query" == where || "cookie" == where ? where : "header";
+    std::string credname = as_str(util::configOption(ctx, util::OPTION("auth.name")));
+    credname_ = credname.empty() ? "Authorization" : credname;
 
     // WRAP FIRST. The fail-closed gate needs the seam whatever happens
     // below - a chain that fails to build must still refuse to send - so
@@ -441,6 +446,10 @@ private:
   CtxPtr initctx_;
   bool declared_ = false;
   bool basic_ = false;
+  // Where it places the credential, "header", "query" or "cookie", and the
+  // name the config declares for it.
+  std::string where_ = "header";
+  std::string credname_ = "Authorization";
   std::string secretname_ = "apikey";
   bool cache_ = true;
 
@@ -549,7 +558,7 @@ private:
   // credential leaves prepareAuth's header alone: nothing was resolved, so
   // there is nothing to inject and nothing to retract that prepareAuth did
   // not already decide.
-  void reauth(const Value& fetchdef) {
+  void reheader(const Value& fetchdef) {
     Value headers = getp(fetchdef, "headers");
     if (!headers.is_map()) return;
 
@@ -572,6 +581,74 @@ private:
 
     std::string prefix = as_str(util::option(rootctx(), util::OPTION("auth.prefix")));
     map_put(headers, name, Value(prefix.empty() ? value : prefix + " " + value));
+  }
+
+  // The URL with the credential's pair in its query, as makeUrl writes one:
+  // the token in place of the first pair of that name, any repeat dropped, and
+  // appended when absent. No token leaves no pair of that name, and no `?`
+  // before nothing.
+  static std::string requery(const std::string& url, const std::string& name,
+                             const std::optional<std::string>& token) {
+    std::string key = Struct::escurl(Value(name));
+    size_t at = url.find('?');
+    std::string out = url.substr(0, at);
+    std::string sep = "?";
+    bool held = false;
+    for (size_t from = at; std::string::npos != from;) {
+      size_t end = url.find('&', from + 1);
+      std::string pair = url.substr(from + 1, std::string::npos == end ? end : end - from - 1);
+      if (key != pair.substr(0, pair.find('='))) {
+        out += sep + pair;
+        sep = "&";
+      } else if (token && !held) {
+        out += sep + key + "=" + Struct::escurl(Value(*token));
+        sep = "&";
+        held = true;
+      }
+      from = end;
+    }
+    if (token && !held) out += sep + key + "=" + Struct::escurl(Value(*token));
+    return out;
+  }
+
+  // The cookie header with the credential's cookie holding the token, every
+  // other cookie kept. No token leaves no cookie of that name, and no header
+  // when no cookie is left.
+  static void recookie(const Value& headers, const std::string& name,
+                       const std::optional<std::string>& token) {
+    std::vector<std::string> kept = util::cookieKeep(as_str(getp(headers, "cookie")), {name});
+    if (token) kept.push_back(name + "=" + *token);
+    if (kept.empty()) {
+      map_remove(headers, "cookie");
+      return;
+    }
+    std::string joined;
+    for (size_t i = 0; i < kept.size(); i++) joined += (0 < i ? "; " : "") + kept[i];
+    map_put(headers, "cookie", Value(joined));
+  }
+
+  // Place the resolved credential where prepareAuth places it for the declared
+  // scheme: a header, the query of the URL sent, or the cookie. Answers the
+  // URL to send.
+  std::string reauth(const std::string& url, const Value& fetchdef) {
+    if ("header" == where_) {
+      reheader(fetchdef);
+      return url;
+    }
+
+    // As in a header: removed with auth off, left alone when nothing resolved.
+    bool off = authSuppressed();
+    if (!off && cred_.empty()) return url;
+    std::optional<std::string> token;
+    if (!off) token = cred_;
+    std::string name = as_str(util::option(rootctx(), util::OPTION("auth.name")));
+    if (name.empty()) name = credname_;
+
+    if ("query" == where_) return requery(url, name, token);
+
+    Value headers = getp(fetchdef, "headers");
+    if (headers.is_map()) recookie(headers, name, token);
+    return url;
   }
 
   // prepareAuth's decision: suppressed where the config declares no auth,
@@ -967,6 +1044,7 @@ private:
   Value transport(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                   const Fetcher& inner) {
     bool suppressed = false;
+    std::string sent = url;
     {
       std::lock_guard<std::recursive_mutex> lk(mu_);
 
@@ -991,18 +1069,18 @@ private:
 
       if (exchange_) renew();
 
-      // Inject the resolved credential into THIS request's header (the
-      // header was built by prepareAuth from the options apikey; the
-      // chain-resolved value lives in feature state instead).
-      reauth(fetchdef);
+      // Inject the resolved credential into THIS request (prepareAuth placed
+      // it from the options apikey; the chain-resolved value lives in feature
+      // state instead). A credential in the query rides in the URL sent.
+      sent = reauth(url, fetchdef);
       suppressed = authSuppressed();
     }
 
-    if (!exchange_) return inner(ctx, url, fetchdef);
+    if (!exchange_) return inner(ctx, sent, fetchdef);
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
-    if (suppressed) return inner(ctx, url, fetchdef);
+    if (suppressed) return inner(ctx, sent, fetchdef);
 
     int max = exchange_->retries;
     int attempt = 0;
@@ -1011,7 +1089,7 @@ private:
       // leaves: it is what tells a stale refusal apart from a fresh one.
       std::string used = credential();
 
-      Value out = inner(ctx, url, fetchdef);
+      Value out = inner(ctx, sent, fetchdef);
 
       if (attempt >= max || !spent(out)) return out;
 
@@ -1033,7 +1111,7 @@ private:
             return out;
           }
         }
-        reauth(fetchdef);
+        sent = reauth(sent, fetchdef);
       }
       attempt++;
     }

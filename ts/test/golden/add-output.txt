@@ -157,7 +157,7 @@ src/cmp/clojure/Language_clojure.ts 5140a42a0149
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
 src/cmp/clojure/Main_clojure.ts a598a98ed874
 src/cmp/clojure/Package_clojure.ts 12f70f2b5bdb
-src/cmp/clojure/PrepareAuth_clojure.ts 25c74c43c32a
+src/cmp/clojure/PrepareAuth_clojure.ts dcda0acf6321
 src/cmp/clojure/ReadmeEntity_clojure.ts bfd93f956f6b
 src/cmp/clojure/ReadmeExamplesTest_clojure.ts 25f229623930
 src/cmp/clojure/ReadmeExplanation_clojure.ts da41588af3a1
@@ -197,7 +197,7 @@ tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj ff971803f8
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
-tm/clojure/feature/secrets/sdk/feature/secrets.clj 5a6ccdb4df29
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 084588f662f2
 tm/clojure/feature/secrets/voxgig/plugin.clj 07ea8e3913b1
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj 06a10247c21a
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 6e3950bfab13
@@ -276,7 +276,7 @@ tm/clojure/test/sdk/test/construction.clj bef4ea5ad0dd
 tm/clojure/test/sdk/test/feature.clj ba1b92884c4c
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 4cde13b4242a
 tm/clojure/test/sdk/test/feature/hmac.clj 31364c54f61d
-tm/clojure/test/sdk/test/feature/secrets.clj 45dfe66b3441
+tm/clojure/test/sdk/test/feature/secrets.clj 7a038c3ad59e
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
@@ -610,7 +610,7 @@ src/cmp/elixir/Schema_elixir.ts 877088e6f279
 src/cmp/elixir/TestClean_elixir.ts 9016dbba8867
 src/cmp/elixir/TestDirect_elixir.ts 6154e8bd8754
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
-src/cmp/elixir/TestHeap_elixir.ts 16de6ea7c1b6
+src/cmp/elixir/TestHeap_elixir.ts dae68f250c8b
 src/cmp/elixir/Test_elixir.ts f73ca17057fa
 src/cmp/elixir/Wording_elixir.ts 3b02c1d1355a
 src/cmp/elixir/app_elixir.ts dd25f7267ad8
@@ -2248,7 +2248,7 @@ tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 73501385955e
 tm/scala/feature/RetryFeature.scala 3bd86df85749
-tm/scala/feature/SecretsFeature.scala 128624abbb22
+tm/scala/feature/SecretsFeature.scala 954c02cf797d
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 98f9491d640c
 tm/scala/feature/TestFeature.scala 62910842844d
@@ -2308,7 +2308,7 @@ tm/scala/sdktest/ServerVariableTest.scala 3ddc25091632
 tm/scala/sdktest/StructCorpus.scala c6453791202c
 tm/scala/sdktest/feature/binary/BinaryTest.scala 565635f1db67
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 396dd482c39b
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala c0c071314f30
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 03ee6ade6db2
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
 tm/scala/sdktest/vendor/omni/Runner.scala a74768d64e08
@@ -2713,7 +2713,7 @@ tm/zig/feature/proxy.zig cbe0d0918153
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
 tm/zig/feature/retry.zig 7dd81b2597d2
-tm/zig/feature/secrets.zig c03a46fdb73d
+tm/zig/feature/secrets.zig 4ca94c1997b1
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
 tm/zig/feature/secrets/plugin/config.zig 17285009af10
@@ -2781,7 +2781,7 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig aabe2ee188fb
 tm/zig/test/feature/binary/test_binary.zig e4f69480a001
 tm/zig/test/feature/hmac/hmac_test.zig 8fc6fee1fb79
-tm/zig/test/feature/secrets/secrets_test.zig 45e4363b31b0
+tm/zig/test/feature/secrets/secrets_test.zig 8e9bacfc756f
 tm/zig/test/feature_test.zig 8270c09948fa
 tm/zig/test/fh.zig 167882c92c70
 tm/zig/test/gotcha_test.zig cc50b31618ca

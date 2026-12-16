@@ -9,7 +9,7 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, OptionUtility}
+import SCALAPACKAGE.utility.{Fetcher, OptionUtility, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -32,9 +32,9 @@ import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 // WHY THE CREDENTIAL LIVES IN FEATURE STATE, as in every port. The options
 // are fixed at construction, and operations run on whatever thread the
 // caller is on, so a feature that wrote the resolved value into them would
-// race every concurrent operation. The header the wire sees is identical,
-// because the transport wrapper below rewrites it from this value exactly the
-// way prepareAuth builds it.
+// race every concurrent operation. The credential the wire sees is
+// identical, because the transport wrapper below places this value exactly
+// where and as prepareAuth places it.
 //
 // WHY RESOLUTION HAPPENS AT THE TRANSPORT SEAM. `direct()` and `graphql()`
 // run NO feature hooks at all (core/SdkClient.scala) - they go straight from
@@ -79,6 +79,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // scheme the caller may choose is Basic.
   private var declared: Boolean = false
   private var basic: Boolean = false
+  private var where: String = "header"
+  private var credname: String = "Authorization"
 
   private var secretname: String = "apikey"
   private var docache: Boolean = true
@@ -151,6 +153,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       case _: JMap[_, _] =>
         this.declared = true
         this.basic = java.lang.Boolean.TRUE == OptionUtility.configOption(ctx, OPTION.get("auth.basic"))
+        OptionUtility.configOption(ctx, OPTION.get("auth.in")) match {
+          case s: String if "query" == s || "cookie" == s => this.where = s
+          case _ =>
+        }
+        OptionUtility.configOption(ctx, OPTION.get("auth.name")) match {
+          case s: String if s.nonEmpty => this.credname = s
+          case _ =>
+        }
       case _ =>
     }
     (if (ctx.config == null) null else ctx.config.get("schemes")) match {
@@ -307,16 +317,15 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     resolve()
     renew()
 
-    // Inject the resolved credential into THIS request's header. The header
-    // was built by prepareAuth from the options apikey; the chain-resolved
-    // value lives in feature state instead, so the wrapper writes it here -
-    // same construction, same suppression rules - and the shared options map
-    // stays untouched.
+    // Inject the resolved credential into THIS request, where prepareAuth
+    // placed the options apikey; the chain-resolved value lives in feature
+    // state instead, so the wrapper writes it here - same construction, same
+    // suppression rules - and the shared options map stays untouched.
     val token = credential()
-    if ("" != token) reauth(fetchdef, token)
+    val sendurl = if ("" != token) reauth(url, fetchdef, token) else url
 
-    if (!this.xactive) inner(ctx, url, fetchdef)
-    else withrefresh(ctx, url, fetchdef, inner)
+    if (!this.xactive) inner(ctx, sendurl, fetchdef)
+    else withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
   // One resolution, shared by every concurrent caller. A settled HIT is
@@ -410,11 +419,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // Buy a token and try the request again when the API says the current one
   // is spent.
   //
-  // The retry rewrites the credential header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left and it carries the token that just failed. Rebuilt the way
-  // prepareAuth builds it, from the same options auth name and prefix, so
-  // the two cannot drift.
+  // The retry rewrites the credential where the synchronous prepareAuth
+  // placed it before this request left, holding the token that just failed:
+  // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
+  // sent again. Rebuilt the way prepareAuth builds it, from the same options
+  // auth name and prefix, so the two cannot drift.
   private def withrefresh(
     ctx: Context,
     url: String,
@@ -427,13 +436,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       return inner(ctx, url, fetchdef)
     }
 
+    var sendurl = url
     var attempt = 0
     while (true) {
       // The credential THIS attempt goes out with, captured before it
       // leaves: it is what tells a stale refusal apart from a fresh one.
       val used = credential()
 
-      val res = inner(ctx, url, fetchdef)
+      val res = inner(ctx, sendurl, fetchdef)
 
       if (attempt >= this.xretries || !spent(res)) return res
 
@@ -459,7 +469,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
       if (token == null) return res
 
-      reauth(fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, token)
       attempt += 1
     }
 
@@ -471,36 +481,47 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     if (0 > status) false else this.xstatuses.contains(status)
   }
 
-  // Write the credential the way prepareAuth writes it. CALLED UNDER NO
-  // LOCK: it touches this request's own fetchdef and reads the frozen
-  // options map, neither of which is shared mutable state.
-  private def reauth(fetchdef: JMap[String, Object], token: String): Unit = {
-    if (fetchdef == null) return
+  // Where prepareAuth placed the credential the API refused: a header, the
+  // query of the URL sent again, or the cookie. CALLED UNDER NO LOCK: it
+  // touches this request's own fetchdef and reads options fixed at
+  // construction, neither of which is shared mutable state.
+  private def reauth(url: String, fetchdef: JMap[String, Object], token: String): String = {
+    // Suppressed auth means NO credential, the same answer prepareAuth gives.
+    // Reached defensively on the exchange path - withrefresh does not retry
+    // at all when auth is null - but this is the function that writes the
+    // credential, so it is where the rule has to hold.
+    val on = authon() && OptionUtility.option(this.rootctx, OPTION.get("auth")).isInstanceOf[JMap[_, _]]
+    val placed = if (on) token else null
+    val given = optstr("auth.name")
+    val name = if (given.nonEmpty) given else this.credname
+
+    if ("query" == this.where) return SecretsFeature.requery(url, name, placed)
+
+    if (fetchdef == null) return url
     val headers = fetchdef.get("headers") match {
       case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
       case _ => null
     }
-    if (headers == null) return
+    if (headers == null) return url
 
-    // Suppressed auth means NO header, the same answer prepareAuth gives.
-    // Reached defensively on the exchange path - withrefresh does not retry
-    // at all when auth is null - but this is the function that writes the
-    // credential, so it is where the rule has to hold.
-    if (!authon()) headers.remove("authorization")
+    if ("cookie" == this.where) {
+      SecretsFeature.recookie(headers, name, placed)
+      return url
+    }
+
+    if (!on) headers.remove("authorization")
     else {
       // The header prepareAuth wrote: auth.name, lower-cased.
-      val name = optstr("auth.name") match {
-        case s if s.nonEmpty => s.toLowerCase(java.util.Locale.ROOT)
-        case _ => "authorization"
-      }
+      val header = if (given.nonEmpty) given.toLowerCase(java.util.Locale.ROOT) else "authorization"
       val value =
         if (this.basic && java.lang.Boolean.TRUE == OptionUtility.option(this.rootctx, OPTION.get("auth.basic")))
           pair(token)
         else token
       val prefix = optstr("auth.prefix")
-      if ("" == prefix) headers.put(name, value)
-      else headers.put(name, prefix + " " + value)
+      if ("" == prefix) headers.put(header, value)
+      else headers.put(header, prefix + " " + value)
     }
+    url
   }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
@@ -739,4 +760,31 @@ object SecretsFeature {
   // The form codec ships only with a model whose points send a form body, and
   // the grant is chosen at run time, so its serialisation is repeated here.
   private def formPart(value: String): String = java.net.URLEncoder.encode(value, StandardCharsets.UTF_8)
+
+  // The URL with the credential's pair in its query, as makeUrl writes one,
+  // holding the token in place of the one the API refused; without a token,
+  // the URL with no such pair.
+  private def requery(url: String, name: String, token: String): String = {
+    val key = Struct.escurl(name)
+    val at = url.indexOf('?')
+    val pairs = if (at < 0) Array.empty[String] else url.substring(at + 1).split("&", -1)
+    val first = pairs.indexWhere(pair => key == pair.split("=", 2)(0))
+    val kept = ListBuffer.from(pairs.filter(pair => key != pair.split("=", 2)(0)))
+    if (token != null) kept.insert(if (first < 0) kept.length else first, key + "=" + Struct.escurl(token))
+    val bare = if (at < 0) url else url.substring(0, at)
+    if (kept.isEmpty) bare else bare + "?" + kept.mkString("&")
+  }
+
+  // The cookie header as prepareAuth's cookie helper writes it: the other
+  // cookies kept in order, the credential's replaced, and no header when
+  // none is left.
+  private def recookie(headers: JMap[String, Object], name: String, token: String): Unit = {
+    val kept = headers.get("cookie") match {
+      case s: String => PrepareHeaders.cookieKeep(s, Seq(name))
+      case _ => scala.collection.mutable.ArrayBuffer.empty[String]
+    }
+    if (token != null) kept += name + "=" + token
+    if (kept.isEmpty) headers.remove("cookie")
+    else headers.put("cookie", kept.mkString("; "))
+  }
 }

@@ -19,9 +19,9 @@
 // the options would have one thread reading them while another
 // mutated them. The credential is therefore held in FEATURE STATE behind a
 // lock, the options stay frozen after construction, and the
-// credential header is rewritten per request at the transport - built
-// the same way prepareAuth builds it, from the same options.auth name and
-// prefix, so the two cannot drift. This is go's structural deviation, adopted for a
+// credential is placed per request at the transport - where and as
+// prepareAuth places it, from the same options.auth name and prefix, so
+// the two cannot drift. This is go's structural deviation, adopted for a
 // sharper version of go's own reason.
 //
 // WHERE RESOLUTION HAPPENS. At the TRANSPORT SEAM, not in the PreSpec hook.
@@ -79,6 +79,8 @@ public final class SecretsFeature: BaseFeature {
   // scheme the caller may choose is Basic.
   private var declared = false
   private var basic = false
+  private var credin = "header"
+  private var credname = "Authorization"
 
   private var secretname = "apikey"
   private var cache = true
@@ -194,6 +196,10 @@ public final class SecretsFeature: BaseFeature {
     declared = nil != configOption(ctx, OPTION["auth"]).asMap
     basic = true == configOption(ctx, OPTION["auth.basic"]).asBool
       || (gp(ctx.config, "schemes").asList?.items ?? []).contains { "basic" == gp($0, "kind").asString }
+    let authin = configOption(ctx, OPTION["auth.in"]).asString ?? ""
+    credin = "query" == authin || "cookie" == authin ? authin : "header"
+    let authname = configOption(ctx, OPTION["auth.name"]).asString ?? ""
+    credname = "" == authname ? "Authorization" : authname
 
     if !active {
       return
@@ -478,21 +484,22 @@ public final class SecretsFeature: BaseFeature {
     try resolve()
     renew()
 
-    // Inject the resolved credential into THIS request's header. The header
-    // was built by prepareAuth from the options apikey; the chain-resolved
-    // value lives in feature state instead (see `cred`), so the wrapper
-    // writes it here - same construction, same suppression rules - and the
-    // shared options map stays untouched.
+    // Inject the resolved credential into THIS request, where prepareAuth
+    // placed the options apikey; the chain-resolved value lives in feature
+    // state instead (see `cred`), so the wrapper writes it here - same
+    // construction, same suppression rules - and the shared options map
+    // stays untouched.
+    var sendurl = url
     let token = getcred()
     if "" != token {
-      reauth(fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, token)
     }
 
     if nil == exchange {
-      return try inner(ctx, url, fetchdef)
+      return try inner(ctx, sendurl, fetchdef)
     }
 
-    return try withrefresh(ctx, url, fetchdef, inner)
+    return try withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
   // renew replaces a token past the life its purchase stated. A failed
@@ -510,9 +517,10 @@ public final class SecretsFeature: BaseFeature {
   // withrefresh buys a token and tries the request again when the API says
   // the current one is spent.
   //
-  // The retry rewrites the credential header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left, and it carries the token that just failed.
+  // The retry rewrites the credential where the synchronous prepareAuth
+  // placed it before this request left, holding the token that just failed:
+  // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
+  // sent again.
   private func withrefresh(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                            _ inner: FetcherFunc) throws -> Value {
     // A refusal of an unauthenticated request is not an expired token, and
@@ -523,13 +531,14 @@ public final class SecretsFeature: BaseFeature {
 
     let x = exchange!
     var attempt = 0
+    var sendurl = url
 
     while true {
       // The credential THIS attempt goes out with, captured before it
       // leaves: it is what tells a stale refusal apart from a fresh one.
       let used = getcred()
 
-      let res = try inner(ctx, url, fetchdef)
+      let res = try inner(ctx, sendurl, fetchdef)
 
       if attempt >= x.retries || !spent(res) {
         return res
@@ -557,7 +566,7 @@ public final class SecretsFeature: BaseFeature {
         }
       }
 
-      reauth(fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, token)
 
       attempt += 1
     }
@@ -583,32 +592,47 @@ public final class SecretsFeature: BaseFeature {
     mu.unlock()
   }
 
-  private func reauth(_ fetchdef: VMap, _ token: String) {
-    guard let headers = gp(fetchdef, "headers").asMap else {
-      return
-    }
-
-    // Suppressed auth means NO header, the same answer prepareAuth gives.
+  // Where prepareAuth placed the credential the API refused: a header, the
+  // query of the URL sent again, or the cookie.
+  private func reauth(_ url: String, _ fetchdef: VMap, _ token: String) -> String {
+    // Suppressed auth means NO credential, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // nil - but this is the function that writes the credential, so it is
     // where the rule has to hold. The option table is FROZEN after
     // construction (this feature never writes it), so the read is safe
     // on any thread.
-    guard authon(), nil != option(rootctx, OPTION["auth"]).asMap else {
+    let on = authon() && nil != option(rootctx, OPTION["auth"]).asMap
+    let given = option(rootctx, OPTION["auth.name"]).asString ?? ""
+    let name = "" == given ? credname : given
+
+    if "query" == credin {
+      return SecretsFeature.requery(url, name, on ? token : nil)
+    }
+
+    guard let headers = gp(fetchdef, "headers").asMap else {
+      return url
+    }
+
+    if "cookie" == credin {
+      SecretsFeature.recookie(headers, name, on ? token : nil)
+      return url
+    }
+
+    guard on else {
       headers.entries.removeValue(forKey: "authorization")
-      return
+      return url
     }
 
     // The header prepareAuth writes: auth.name, lower-cased.
-    let rawname = option(rootctx, OPTION["auth.name"]).asString ?? ""
-    let name = "" == rawname ? "authorization" : rawname.lowercased()
+    let header = "" == given ? "authorization" : given.lowercased()
 
     let value = basic && true == option(rootctx, OPTION["auth.basic"]).asBool ? pair(token) : token
 
     let prefix = option(rootctx, OPTION["auth.prefix"]).asString ?? ""
     // Empty prefix (raw apiKey credential) must not add a leading space -
     // prepareAuth's rule, repeated here because this is the other writer.
-    headers.entries[name] = .string("" == prefix ? value : prefix + " " + value)
+    headers.entries[header] = .string("" == prefix ? value : prefix + " " + value)
+    return url
   }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
@@ -811,6 +835,37 @@ public final class SecretsFeature: BaseFeature {
       }
     }
     return out
+  }
+
+  // The URL with the credential's pair in its query, as makeUrl writes one,
+  // holding the token in place of the one the API refused; without a token,
+  // the URL with no such pair.
+  private static func requery(_ url: String, _ name: String, _ token: String?) -> String {
+    let key = escurl(.string(name))
+    let at = url.firstIndex(of: "?")
+    let pairs = at.map { url[url.index(after: $0)...].components(separatedBy: "&") } ?? []
+    let named = { (pair: String) in key == pair.components(separatedBy: "=")[0] }
+    var kept = pairs.filter { !named($0) }
+    if let token = token {
+      kept.insert(key + "=" + escurl(.string(token)), at: pairs.firstIndex(where: named) ?? kept.count)
+    }
+    let bare = at.map { String(url[..<$0]) } ?? url
+    return kept.isEmpty ? bare : bare + "?" + kept.joined(separator: "&")
+  }
+
+  // The cookie header as prepareAuth's cookie helper writes it: the other
+  // cookies kept in order, the credential's replaced, and no header when
+  // none is left.
+  private static func recookie(_ headers: VMap, _ name: String, _ token: String?) {
+    var kept = headers.entries["cookie"]?.asString.map { cookieKeep($0, [name]) } ?? []
+    if let token = token {
+      kept.append(name + "=" + token)
+    }
+    if kept.isEmpty {
+      headers.entries.removeValue(forKey: "cookie")
+    } else {
+      headers.entries["cookie"] = .string(kept.joined(separator: "; "))
+    }
   }
 
   // Renewed a minute early, as sekreto renews its own tokens, and never within

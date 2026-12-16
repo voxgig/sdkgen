@@ -161,6 +161,42 @@ local function optnum(map, key, dflt)
 end
 
 
+-- The URL with the credential's pair in its query, as make_url writes one,
+-- holding the token in place of the one the API refused; with no token the
+-- pair is taken out.
+local function requery(url, name, token)
+  local key = vs.escurl(name)
+  local at = string.find(url, "?", 1, true)
+  local kept, first = {}, nil
+  if at ~= nil then
+    for pair in string.gmatch(string.sub(url, at + 1) .. "&", "([^&]*)&") do
+      if string.match(pair, "^[^=]*") == key then
+        first = first or #kept + 1
+      else
+        kept[#kept + 1] = pair
+      end
+    end
+  end
+  if token ~= nil then
+    table.insert(kept, first or #kept + 1, key .. "=" .. vs.escurl(token))
+  end
+  local base = at ~= nil and string.sub(url, 1, at - 1) or url
+  return #kept == 0 and base or base .. "?" .. table.concat(kept, "&")
+end
+
+
+-- The cookie header as prepare_auth's cookie_set writes it: the caller's
+-- other cookies kept, the credential's replaced, or taken out with no token.
+local function recookie(headers, name, token)
+  local existing = headers["cookie"]
+  local kept = type(existing) == "string" and helpers.cookie_keep(existing, { [name] = true }) or {}
+  if token ~= nil then
+    kept[#kept + 1] = name .. "=" .. token
+  end
+  headers["cookie"] = #kept > 0 and table.concat(kept, "; ") or nil
+end
+
+
 -- The plugin DEFINITIONS the model selected for this feature, emitted by
 -- Config_lua into config_plugins.lua from the catalogue's active
 -- `plugin.def` entries. Upstream sekreto's contract since the registry
@@ -201,6 +237,8 @@ function SecretsFeature.new()
   -- scheme the caller may choose is Basic.
   self._declared = false
   self._basic = false
+  self._where = "header"
+  self._credname = "Authorization"
 
   self._secretname = "apikey"
   self._cache = true
@@ -255,6 +293,10 @@ function SecretsFeature:init(ctx, options)
       self._basic = true
     end
   end
+  local where = self._declared and optionmod.config_option(ctx, OPTION["auth.in"]) or nil
+  self._where = (where == "query" or where == "cookie") and where or "header"
+  local credname = self._declared and optionmod.config_option(ctx, OPTION["auth.name"]) or nil
+  self._credname = (type(credname) == "string" and credname ~= "") and credname or "Authorization"
 
   if not self.active then
     return
@@ -543,14 +585,14 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   end
   self:_renew()
 
-  -- Inject the resolved credential into THIS request's header. The header
-  -- was built by prepare_auth from the options apikey; the chain-resolved
-  -- value lives in feature state instead (see _cred), so the wrapper
-  -- writes it here - same construction, same suppression rule - and the
-  -- shared options map stays untouched.
+  -- Inject the resolved credential into THIS request, where prepare_auth
+  -- placed the options apikey; the chain-resolved value lives in feature
+  -- state instead (see _cred), so the wrapper writes it here - same
+  -- construction, same suppression rule - and the shared options map stays
+  -- untouched.
   local cred = self._cred
   if type(cred) == "string" and cred ~= "" then
-    self:_reauth(fetchdef, cred)
+    fullurl = self:_reauth(fullurl, fetchdef, cred)
   end
 
   if self._exchange == nil then
@@ -572,9 +614,9 @@ end
 
 
 -- Buy a token and try the request again when the API says the current one
--- is spent. The retry rewrites the credential header IN PLACE on the
--- fetchdef, because the header was built before this request left and it
--- carries the token that just failed.
+-- is spent. The retry places the credential again, because prepare_auth
+-- placed it before this request left and it carries the token that just
+-- failed.
 function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
   -- A refusal of an unauthenticated request is not an expired token, and
   -- retrying would transmit the credential that auth off withholds.
@@ -617,7 +659,7 @@ function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
       token = bought
     end
 
-    self:_reauth(fetchdef, token)
+    fullurl = self:_reauth(fullurl, fetchdef, token)
 
     attempt = attempt + 1
   end
@@ -638,17 +680,37 @@ function SecretsFeature:_spent(res)
 end
 
 
--- Write the credential into the request the way prepare_auth writes it.
-function SecretsFeature:_reauth(fetchdef, token)
+-- Write the credential into the request where prepare_auth places it and
+-- the way it writes it: a header, the query of the URL it returns, or the
+-- cookie. With auth off it is taken away instead.
+function SecretsFeature:_reauth(url, fetchdef, token)
   local headers = helpers.to_map(type(fetchdef) == "table" and fetchdef["headers"] or nil)
+
+  if self._where ~= "header" then
+    local name = option(self._rootctx, OPTION["auth.name"])
+    if type(name) ~= "string" or name == "" then
+      name = self._credname
+    end
+    if not self:_authon() then
+      token = nil
+    end
+    if self._where == "query" then
+      return requery(url, name, token)
+    end
+    if headers ~= nil then
+      recookie(headers, name, token)
+    end
+    return url
+  end
+
   if headers == nil then
-    return
+    return url
   end
 
   -- Suppressed auth means NO header, the same answer prepare_auth gives.
   if not self:_authon() then
     headers["authorization"] = nil
-    return
+    return url
   end
   local rootctx = self._rootctx
 
@@ -674,6 +736,7 @@ function SecretsFeature:_reauth(fetchdef, token)
   else
     headers[name] = prefix .. " " .. value
   end
+  return url
 end
 
 
