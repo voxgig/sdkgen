@@ -578,7 +578,7 @@ src/cmp/elixir/Package_elixir.ts 4000e161bbd7
 src/cmp/elixir/PrepareAuth_elixir.ts e9915f4c41bf
 src/cmp/elixir/ReadmeEntity_elixir.ts a0f88cf936a5
 src/cmp/elixir/ReadmeExamplesTest_elixir.ts 73e9cba96b95
-src/cmp/elixir/ReadmeExplanation_elixir.ts 6e27bdd9e79c
+src/cmp/elixir/ReadmeExplanation_elixir.ts 7de0e823e8f1
 src/cmp/elixir/ReadmeHowto_elixir.ts 80ff1a691e7d
 src/cmp/elixir/ReadmeInstall_elixir.ts f898187539d6
 src/cmp/elixir/ReadmeIntro_elixir.ts d2acb1ba07aa
@@ -592,7 +592,7 @@ src/cmp/elixir/Schema_elixir.ts a1dc776049ce
 src/cmp/elixir/TestClean_elixir.ts f7dafcc9411d
 src/cmp/elixir/TestDirect_elixir.ts 619f7101e448
 src/cmp/elixir/TestEntity_elixir.ts a998ff36972d
-src/cmp/elixir/TestHeap_elixir.ts 05c34a41773b
+src/cmp/elixir/TestHeap_elixir.ts 88e50c987bf3
 src/cmp/elixir/Test_elixir.ts f73ca17057fa
 src/cmp/elixir/app_elixir.ts dd25f7267ad8
 src/cmp/elixir/fileexample_elixir.ts dffe277e0a85
@@ -658,7 +658,7 @@ tm/elixir/lib/utility/struct/voxgig_struct.ex 7337d024c4f1
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
-tm/elixir/test/codec_test.exs 16e273e7b741
+tm/elixir/test/codec_test.exs b26eb6248f03
 tm/elixir/test/concurrency_test.exs f17ab7789d9a
 tm/elixir/test/construction_test.exs 2338e0ccb5be
 tm/elixir/test/feature_test.exs 3d4edf62aca1
