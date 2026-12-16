@@ -2,6 +2,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
 const { OPTION, configOption, featurePath, option } = require('../../utility/OptionUtility')
+const { isBare } = require('../../utility/OriginUtility')
 const { Sekreto, envkey } = require('./sekreto')
 
 
@@ -575,7 +576,7 @@ class SecretsFeature extends BaseFeature {
 
     // A refusal of an unauthenticated request is not an expired token, and
     // retrying would transmit the credential that auth off withholds.
-    if (!this._authon()) {
+    if (isBare(fetchdef) || !this._authon()) {
       return inner(ctx, url, fetchdef)
     }
 

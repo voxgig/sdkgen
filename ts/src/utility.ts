@@ -13,7 +13,7 @@ import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
-import { fact } from './helpers/facts'
+import { fact, variableDefault } from './helpers/facts'
 import { placeDefaults } from './helpers/option'
 
 
@@ -338,6 +338,23 @@ function matchBodyFields(opname: string, pt: any): string[] | undefined {
 }
 
 
+// A point's own servers (apidef's `sv`), shaped as the config gives the client's.
+function pointServers(pt: any): { url: string, variables?: Record<string, string> }[] | undefined {
+  const servers = (Array.isArray(pt.sv) ? pt.sv : [])
+    .filter((server: any) => 'string' === typeof server?.url && '' !== server.url)
+    .map((server: any) => {
+      const declared = server.variables ?? {}
+      const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name))
+      return {
+        url: server.url,
+        ...(0 === names.length ? {} :
+          { variables: Object.fromEntries(names.map((name) => [name, variableDefault(declared[name])])) }),
+      }
+    })
+  return 0 === servers.length ? undefined : servers
+}
+
+
 // A query argument's style and explode, where not OpenAPI's form and exploded.
 function querySerialization(arg: any): { style?: string, explode?: boolean } {
   const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form'
@@ -380,6 +397,7 @@ function withPointParts(
           transform: pt.t, args, select: pt.q, live: pt.li, credential: pointCredential(pt),
           graphql: pointGraphql(pt),
           body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
+          servers: pointServers(pt),
         }
       }),
     }

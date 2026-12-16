@@ -6,6 +6,7 @@ import {
   hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
 import { OPTION, featureOption, option } from './OptionUtility'
+import { apiOrigin, bareRefusal, isBare, markBare, originOf } from './OriginUtility'
 
 
 // Outside a browser a request without an agent carries the project's
@@ -76,16 +77,6 @@ async function cancelBody(res: any): Promise<void> {
 }
 
 
-function originOf(url: string): string {
-  try {
-    return new URL(url).origin
-  }
-  catch (_e) {
-    return ''
-  }
-}
-
-
 // What another origin is not sent: a secret, by its name or by its value.
 function isCredential(ctx: Context, name: string, value: any): boolean {
   return CREDENTIAL_HEADERS.includes(name.toLowerCase()) ||
@@ -139,6 +130,8 @@ async function followRedirects(
     const toget = 303 === res.status ? 'HEAD' !== method && 'GET' !== method :
       'POST' === method && 307 !== res.status && 308 !== res.status
     const cross = originOf(next) !== originOf(url)
+    // A credential crosses origins only between two of the API's own.
+    const leaves = cross && !(apiOrigin(ctx, url) && apiOrigin(ctx, next))
     let body = toget ? undefined : def.body
 
     if (toget && 303 !== res.status && carriesFile(ctx)) {
@@ -169,7 +162,7 @@ async function followRedirects(
     const headers: Record<string, any> = {}
     for (const name of Object.keys(def.headers || {})) {
       const dropped = (toget && /^content-/i.test(name)) ||
-        (cross && isCredential(ctx, name, def.headers[name]))
+        (leaves && isCredential(ctx, name, def.headers[name]))
       if (!dropped) {
         defineHeader(headers, name, def.headers[name])
       }
@@ -190,9 +183,10 @@ async function followRedirects(
     }
 
     // A signature covers one request, so a hop is signed afresh while the
-    // chain is on its first origin; once it has left, no hop is signed.
+    // chain is on its first origin; once it has left, no hop is signed, and
+    // a bare request never is.
     left = left || cross
-    const signer = (ctx.client as any)?._signer
+    const signer = isBare(def) ? undefined : (ctx.client as any)?._signer
     const signed = left || null == signer ? nextdef : await signer(ctx, next, nextdef)
     await cancelBody(res)
     if (signed instanceof Error) {
@@ -393,6 +387,15 @@ async function fetcher(
   fetchdef: Record<string, any>
 ): Promise<Response | Error> {
 
+  const bare = isBare(fetchdef)
+  if (bare) {
+    const changed = bareRefusal(ctx, fetchdef)
+    if (changed) {
+      return changed
+    }
+    fetchdef = { ...fetchdef, credentials: 'omit' }
+  }
+
   if ('live' !== ctx.client._mode) {
     return ctx.error('fetch_mode_block', 'Request blocked by mode: "' + ctx.client._mode +
       '" (URL was: "' + fullurl + '")')
@@ -429,7 +432,9 @@ async function fetcher(
   const transfer = null != transferOf(ctx, fetchdef) && PLATFORM_FETCH === sysfetch
   const fetch = own && node && (null != trust || transfer) ? nodeFetch(trust, transfer) : sysfetch
 
-  defaultUserAgent(fetchdef)
+  if (!bare) {
+    defaultUserAgent(fetchdef)
+  }
 
   // Only where a manual redirect can be read: a browser hides its Location.
   // A transfer, or a request carrying a file, is held to the hop rule
@@ -449,7 +454,50 @@ async function fetcher(
 }
 
 
+// The one way to send a request to another origin: bare, with the headers
+// given and nothing of the client's. A credential among them is the link's
+// own, sent as stated and masked from then on.
+async function bareRequest(ctx: Context, url: string, spec: {
+  method?: string, headers?: Record<string, any>, body?: any, signal?: any, transfer?: any,
+} = {}): Promise<Response | Error> {
+  const headers: Record<string, string> = {}
+  for (const name of Object.keys(spec.headers || {})) {
+    const value = String(spec.headers![name])
+    headers[name.toLowerCase()] = value
+    if (isCredential(ctx, name, value)) {
+      stated(ctx, value)
+    }
+  }
+  const fetchdef: Record<string, any> = {
+    method: String(spec.method || 'GET').toUpperCase(),
+    headers,
+    credentials: 'omit',
+  }
+  for (const key of ['body', 'signal', 'transfer'] as const) {
+    if (null != spec[key]) {
+      fetchdef[key] = spec[key]
+    }
+  }
+  return ctx.utility.fetcher(ctx, url, markBare(fetchdef))
+}
+
+
+// The whole value, and the token after a scheme word.
+function stated(ctx: Context, value: string): void {
+  const add = (ctx.utility as any).cleanAdd
+  if ('function' !== typeof add) {
+    return
+  }
+  add(ctx, value)
+  const token = /^[A-Za-z][\w.+-]*\s+(\S+)$/.exec(value.trim())?.[1]
+  if (null != token) {
+    add(ctx, token)
+  }
+}
+
+
 export {
+  bareRequest,
   fetcher,
   getOnlyRefusal,
   DEFAULT_USER_AGENT,

@@ -3,6 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { OPTION, configOption, featurePath, option } from '../../utility/OptionUtility'
+import { isBare } from '../../utility/OriginUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -436,7 +437,7 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const max = null == x ? 0 : x.retries
 
-    if (!this._authon()) {
+    if (isBare(fetchdef) || !this._authon()) {
       return inner(ctx, url, fetchdef)
     }
 

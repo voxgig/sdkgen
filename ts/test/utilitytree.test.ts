@@ -21,7 +21,7 @@ const UTILITIES = [
   'Binary', 'Clean', 'Done', 'FeatureAdd', 'FeatureHook', 'FeatureInit', 'Fetcher',
   'Graphql', 'MakeContext', 'MakeError', 'MakeFetchDef', 'MakeOptions', 'MakePoint',
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
-  'OpKey', 'Option', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
+  'OpKey', 'Option', 'Origin', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
   'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
   'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
@@ -58,6 +58,8 @@ const LAYOUT: Record<string, Layout> = {
 
 const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(name))
 
+const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js first'
+
 // The targets not yet split, each with exactly the utilities it lacks. An
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
@@ -73,8 +75,10 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
   ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'go', 'kotlin', 'lua', 'ocaml',
-    'perl', 'php', 'rb', 'rust'].map((target) => [target, { missing: ['Option'],
-    reason: 'the target does not read its options through the table yet' }])),
+    'perl', 'php', 'rb', 'rust'].map((target) => [target, { missing: ['Option', 'Origin'],
+    reason: 'the target does not read its options through the table yet, and ' + ORIGIN }])),
+  java: { missing: ['Origin'], reason: ORIGIN },
+  py: { missing: ['Origin'], reason: ORIGIN },
 }
 
 
