@@ -1185,7 +1185,7 @@ defmodule ProjectName.CodecCoreReadTest do
     {:ok, seen} = Agent.start_link(fn -> nil end)
 
     fetch = fn _url, fd ->
-      Agent.update(seen, fn _ -> S.getprop(fd, "headers") end)
+      Agent.update(seen, fn _ -> S.keep(S.getprop(fd, "headers")) end)
       {S.jm(["status", 200, "statusText", "OK", "headers", jmap(headers), "json", fn -> nil end, "stream", body]), nil}
     end
 

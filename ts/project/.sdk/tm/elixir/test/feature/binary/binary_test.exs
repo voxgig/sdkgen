@@ -1373,7 +1373,7 @@ defmodule ProjectName.BinaryHardeningTest do
     {:ok, calls} = Agent.start_link(fn -> [] end)
 
     fetch = fn url, fetchdef ->
-      n = Agent.get_and_update(calls, fn c -> {length(c) + 1, c ++ [%{url: url, def: fetchdef}]} end)
+      n = Agent.get_and_update(calls, fn c -> {length(c) + 1, c ++ [%{url: url, def: S.keep(fetchdef)}]} end)
       {reply.(url, fetchdef, n), nil}
     end
 
@@ -2776,7 +2776,7 @@ defmodule ProjectName.BinaryTransportTest do
     fetch = fn url, fetchdef ->
       body = S.getprop(fetchdef, "body")
       size = if body == nil, do: 0, else: byte_size(IO.iodata_to_binary(if(is_binary(body), do: body, else: Enum.to_list(body))))
-      n = Agent.get_and_update(calls, fn c -> {length(c) + 1, c ++ [%{url: url, def: fetchdef, size: size}]} end)
+      n = Agent.get_and_update(calls, fn c -> {length(c) + 1, c ++ [%{url: url, def: S.keep(fetchdef), size: size}]} end)
       {reply.(url, fetchdef, n), nil}
     end
 

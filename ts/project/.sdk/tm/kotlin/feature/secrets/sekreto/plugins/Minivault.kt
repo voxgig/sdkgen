@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (kotlin/plugins/Minivault.kt)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (kotlin/plugins/Minivault.kt)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The mini vault, as a voxgig/plugin definition.
 //
@@ -482,6 +482,11 @@ data class GrantSpec(
     val iterations: Int? = null,
 )
 
+/** What a caller may ask of a `rekey`. */
+data class RekeyOptions(
+    val iterations: Int? = null,
+)
+
 /** How a vault handle is configured. */
 data class VaultOptions(
     val file: String,
@@ -568,7 +573,7 @@ class MiniVault internal constructor(options: VaultOptions) {
 
     private val file: String
     private val keyid: String
-    private val passphrase: String
+    private var passphrase: String
     private val iterations: Int
     private val create: Boolean
 
@@ -833,6 +838,49 @@ class MiniVault internal constructor(options: VaultOptions) {
             opened = Opened(
                 VaultKeyInfo(keyid, true, true, emptyList()), root, emptyMap(), record.ring,
             )
+        }
+    }
+
+    /**
+     * A new passphrase and a fresh salt for the key this handle opened. Any
+     * key may change its own; no other record changes.
+     */
+    fun rekey(phrase: String, options: RekeyOptions? = null) {
+        if (phrase.isEmpty()) {
+            mvfail("a rekey needs a passphrase")
+        }
+
+        // An Int reaches no further than the u32 rounds field, so only a
+        // negative count is out of range; 0 keeps the key's own.
+        val asked = options?.iterations
+        if (null != asked && asked < 0) {
+            mvfail("rekey iterations must be a whole number from 1 to 4294967295")
+        }
+
+        // Every write on this file, from any handle in this process,
+        // serializes here; see lockfor.
+        synchronized(lockfor(file)) {
+            val (vault, open) = load()
+            val at = vault.keys.indexOfFirst { it.id == keyid }
+            val record = vault.keys[at]
+
+            // The ring's own bytes, so that a key's role and grants are
+            // carried over exactly rather than rebuilt from what this handle
+            // derived.
+            val plain = unseal(
+                kek(passphrase, record.salt, record.iters), record.ring, AAD_RING + keyid,
+                "wrong passphrase for key $keyid, or a damaged vault",
+            )
+
+            val iters = if (null == asked || 0 == asked) record.iters else asked
+            val salt = random(SALTLEN)
+            val ring = seal(kek(phrase, salt, iters), plain, AAD_RING + keyid)
+
+            vault.keys[at] = KeyRecord(keyid, salt, iters, ring, record.meta)
+            write(vault)
+
+            passphrase = phrase
+            opened = Opened(open.info, open.root, open.grants, ring)
         }
     }
 

@@ -532,7 +532,8 @@ defmodule ProjectName.HmacTest do
       canary = ["CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4"]
       forms = Enum.flat_map(canary, fn v -> [v, Base.encode64(v), URI.encode_www_form(v)] end)
       records = :ets.new(:hmac_records, [:public, :duplicate_bag])
-      sink = fn rec -> :ets.insert(records, {:rec, rec}) end
+      # A record kept outside the struct heap outlives the call that freed it.
+      sink = fn rec -> :ets.insert(records, {:rec, S.keep(rec)}) end
       feature = hmac_on()
 
       on = fn name, kvs ->

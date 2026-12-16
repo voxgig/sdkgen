@@ -6,31 +6,33 @@
   # utility-configurable), hence term().
   @spec patch(map(), ProjectName.Types.entityname_patch_data() | nil, map() | nil) :: term()
   def patch(ent, reqdata, ctrl \\ nil) do
-    ctx =
-      Context.new(
-        S.jm([
-          "opname", "patch",
-          "ctrl", ctrl,
-          "match", S.getprop(ent, "_match"),
-          "data", S.getprop(ent, "_data"),
-          "reqdata", reqdata
-        ]),
-        S.getprop(ent, "_entctx")
-      )
+    Pipeline.scoped(fn ->
+      ctx =
+        Context.new(
+          S.jm([
+            "opname", "patch",
+            "ctrl", ctrl,
+            "match", S.getprop(ent, "_match"),
+            "data", S.getprop(ent, "_data"),
+            "reqdata", reqdata
+          ]),
+          S.getprop(ent, "_entctx")
+        )
 
-    post_done = fn ->
-      result = S.getprop(ctx, "result")
+      post_done = fn ->
+        result = S.getprop(ctx, "result")
 
-      if result != nil do
-        rm = S.getprop(result, "resmatch")
-        if rm != nil, do: S.setprop(ent, "_match", rm)
-        rd = S.getprop(result, "resdata")
-        if rd != nil, do: S.setprop(ent, "_data", H.or_(H.to_map(S.clone(rd)), S.jm([])))
+        if result != nil do
+          rm = S.getprop(result, "resmatch")
+          if rm != nil, do: S.setprop(ent, "_match", rm)
+          rd = S.getprop(result, "resdata")
+          if rd != nil, do: S.setprop(ent, "_data", H.or_(H.to_map(S.clone(rd)), S.jm([])))
+        end
       end
-    end
 
-    out = Pipeline.run_op(ctx, post_done)
-    EntityBase.op_return(ent, ctx, out)
+      out = Pipeline.run_op(ctx, post_done)
+      EntityBase.op_return(ent, ctx, out)
+    end)
   end
 
 # EJECT-END

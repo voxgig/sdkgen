@@ -129,7 +129,10 @@ defmodule ProjectName.EntityBase do
   # `callopts` parameterises the call:
   #   - ctrl:   per-call pipeline control (threaded onto the op ctx);
   #   - signal: an optional 0-arity fn; when it returns true iteration stops.
-  def stream(ent, action, args \\ nil, callopts \\ nil) do
+  def stream(ent, action, args \\ nil, callopts \\ nil),
+    do: Pipeline.scoped(fn -> stream_(ent, action, args, callopts) end)
+
+  defp stream_(ent, action, args, callopts) do
     callopts = if S.ismap(callopts), do: callopts, else: S.jm([])
     # A copy: the caller's ctrl gains no key, and explain stays its own record.
     ctrl = S.jm([])

@@ -58,11 +58,15 @@ defmodule ProjectName.Feature.Timeout do
     start = F.now(f)
 
     # The exchange runs apart so a request that never answers is given up
-    # at the deadline; a late answer is refused by the clock as well.
+    # at the deadline; a late answer is refused by the clock as well. It
+    # joins the call's struct scope, which then frees what it allocates even
+    # when it is killed; yield and shutdown return only once it has ended.
+    token = S.scope_token()
+
     task =
       Task.async(fn ->
         try do
-          {:ok, inner.(ctx, url, fetchdef)}
+          {:ok, S.scope_join(token, fn -> inner.(ctx, url, fetchdef) end)}
         rescue
           e -> {:raised, e, __STACKTRACE__}
         end
