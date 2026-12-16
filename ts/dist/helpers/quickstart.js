@@ -27,7 +27,7 @@ function opCall(entity, op, opname) {
 // The calls each scope's quick starts make, across every target, which make a
 // subset: `top` the root README's, `readme` a target README's tutorial,
 // `surface` every call, since a consumer sets its credential once, and `data`
-// the first table py-data's notebook and README load, found as py-data finds
+// the first table a data consumer's notebook and README load, found as it finds
 // it, or, with no table, every call, since its credentials step serves them all.
 function quickCalls(model) {
     const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};

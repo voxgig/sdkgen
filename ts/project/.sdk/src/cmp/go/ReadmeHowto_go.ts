@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,9 @@ import {
 
 import { goObject, goVarName } from './utility_go'
 
-const lit = (text: any): string => stringLiteral('go', String(text))
+import { LANG, goModule } from './Language_go'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -62,28 +64,28 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testArg = 0 < items.length
-      ? `map[string]any{${items.map((it: any) => litPair('go', it.name, isMatchOp && it.name === idF ? '"test01"' : goLit(it.type))).join(', ')}}`
+      ? `map[string]any{${items.map((it: any) => litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : goLit(it.type))).join(', ')}}`
       : 'nil'
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `map[string]any{${chosen.map((it: any) => litPair('go', it.name, goLit(it.type))).join(', ')}}`
+    testArg = `map[string]any{${chosen.map((it: any) => litPair(LANG, it.name, goLit(it.type))).join(', ')}}`
   }
 
   // The op-driven test-mode block, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a Direct() call instead — never
   // a fabricated method (`cap(primaryOp)` would also fail on a null op).
   const testModeExample = 'list' === primaryOp
-    ? `${entityListVar(eLower, 'go')}, err := client.${eName}(nil).List(
+    ? `${entityListVar(eLower, LANG)}, err := client.${eName}(nil).List(
     ${testArg}, nil,
 )
 if err != nil {
     panic(err)
 }
 // A []any of entities, one per mock record.
-for _, item := range ${entityListVar(eLower, 'go')}.([]any) {
+for _, item := range ${entityListVar(eLower, LANG)}.([]any) {
     fmt.Println(item.(sdk.Entity).Data())
 }`
     : primaryOp

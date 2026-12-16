@@ -15,6 +15,8 @@ import {
 
 import { javaPackage } from './utility_java'
 
+import { LANG } from './Language_java'
+
 
 // Java keywords and reserved literals, which a record component takes with a
 // trailing underscore: Java has no escaped form.
@@ -38,9 +40,6 @@ function javaIdent(name: string): boolean {
 function javaComponent(name: string): string {
   return JAVA_KEYWORDS.has(name) ? name + '_' : name
 }
-
-
-const LANG = 'java'
 
 
 // A record's canonical constructor takes the instance and each component, and

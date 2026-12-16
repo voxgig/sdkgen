@@ -14,18 +14,10 @@ import {
   hasParamAncestors,
   getMatchEntries,
   safeVarName,
-  isRbCoreConstant,
-  isRbSdkConstant,
-  rbSafeTypeName,
-  isSwiftSdkType,
-  swiftSafeTypeName,
-  isPhpReservedType,
-  phpSafeTypeName,
   serverVariables,
   hasServerVariables,
   stationLibrary,
   originName,
-  goModule,
   packageName,
   hasPackageName,
   sdkName,
@@ -35,14 +27,27 @@ import {
   isPublished,
   installCommand,
   vendorCommand,
-  goPackageIdent,
-  luaKey,
-  luaString,
   tomlString,
   invalidRequest,
   applyFacts,
 } from '../dist/sdkgen.js'
 import { ancestorLinks } from '../dist/helpers/ancestors'
+import { bindBundled, bundledLanguage, bundledModule } from './generateharness'
+
+const { isRbCoreConstant, isRbSdkConstant, rbSafeTypeName } = bundledModule('rb')
+const { isSwiftSdkType, swiftSafeTypeName } = bundledModule('swift')
+const { isPhpReservedType, phpSafeTypeName } = bundledModule('php')
+const { goModule, goPackageIdent } = bundledModule('go')
+const { luaKey, luaString } = bundledModule('lua')
+
+const varName = (name: string, target: string): string =>
+  safeVarName(name, bundledLanguage(target))
+
+// A model naming the bundled targets asked about, bound to their modules.
+const withTargets = (model: any, targets: string[]): any => bindBundled({
+  ...model,
+  main: { kit: { target: Object.fromEntries(targets.map((t: string) => [t, { name: t }])) } },
+})
 
 
 describe('helpers', () => {
@@ -595,27 +600,27 @@ describe('helpers', () => {
 
 
     test('sanitises reserved words per language with a trailing _', () => {
-      strictEqual(safeVarName('self', 'rb'), 'self_')
-      strictEqual(safeVarName('end', 'rb'), 'end_')
-      strictEqual(safeVarName('class', 'py'), 'class_')
-      strictEqual(safeVarName('end', 'lua'), 'end_')
-      strictEqual(safeVarName('self', 'lua'), 'self')
-      strictEqual(safeVarName('delete', 'ts'), 'delete_')
-      strictEqual(safeVarName('type', 'go'), 'type_')
+      strictEqual(varName('self', 'rb'), 'self_')
+      strictEqual(varName('end', 'rb'), 'end_')
+      strictEqual(varName('class', 'py'), 'class_')
+      strictEqual(varName('end', 'lua'), 'end_')
+      strictEqual(varName('self', 'lua'), 'self')
+      strictEqual(varName('delete', 'ts'), 'delete_')
+      strictEqual(varName('type', 'go'), 'type_')
     })
 
     test('sanitises the names strict mode forbids binding in ts and js', () => {
       for (const lang of ['ts', 'js']) {
-        strictEqual(safeVarName('eval', lang), 'eval_')
-        strictEqual(safeVarName('arguments', lang), 'arguments_')
+        strictEqual(varName('eval', lang), 'eval_')
+        strictEqual(varName('arguments', lang), 'arguments_')
       }
-      strictEqual(safeVarName('eval', 'py'), 'eval')
+      strictEqual(varName('eval', 'py'), 'eval')
     })
 
     test('leaves non-reserved names untouched', () => {
-      strictEqual(safeVarName('component', 'rb'), 'component')
-      strictEqual(safeVarName('cargo', 'py'), 'cargo')
-      strictEqual(safeVarName('abort', 'lua'), 'abort')
+      strictEqual(varName('component', 'rb'), 'component')
+      strictEqual(varName('cargo', 'py'), 'cargo')
+      strictEqual(varName('abort', 'lua'), 'abort')
     })
   })
 
@@ -838,8 +843,8 @@ describe('helpers', () => {
 
     // `origname` is what `target add` stamps for an alias, and '' when the
     // target was installed under its own name.
-    function makeModel() {
-      return applyFacts({
+    function makeModel(more: any = {}) {
+      return applyFacts(bindBundled({
         name: 'demo',
         origin: 'acme',
         main: {
@@ -858,10 +863,11 @@ describe('helpers', () => {
               // An alias that declares nothing of its own: the fallbacks have
               // to follow the alias too, not just the declared overrides.
               bare: { name: 'bare', origname: 'go' },
+              ...more,
             },
           },
         },
-      })
+      }))
     }
 
 
@@ -947,7 +953,10 @@ describe('helpers', () => {
     test('vendorCommand installs go-cli and go-mcp from the proxy', () => {
       // Both require the SDK at its release tag with no replace, and each
       // main package is its module root.
-      const model: any = makeModel()
+      const model: any = makeModel({
+        'go-cli': { name: 'go-cli' },
+        'go-mcp': { name: 'go-mcp' },
+      })
 
       strictEqual(vendorCommand(model, 'go-cli'), 'go install github.com/acme/demo-sdk/go-cli@latest')
       strictEqual(vendorCommand(model, 'go-mcp'), 'go install github.com/acme/demo-sdk/go-mcp@latest')
@@ -990,10 +999,10 @@ describe('helpers', () => {
         strictEqual(printers.includes(origin), true, origin + ' no longer prints installCommand')
       }
       for (const t of printers) {
-        const model: any = applyFacts({
+        const model: any = applyFacts(bindBundled({
           name: 'demo', origin: 'acme',
           main: { kit: { target: { [t]: { name: t, publish: { registry: { name: 'reg', state: 'active' } } } } } },
-        })
+        }))
         // go installs from its tag whatever the registry, and prints that line.
         strictEqual(isPublished(model, t), 'go' !== t, t)
         strictEqual(0 < installCommand(model, t).length, true, t + ' prints an empty install command')
@@ -1002,24 +1011,29 @@ describe('helpers', () => {
 
 
     test('registryNote says what the install section can say of the registry', () => {
-      const model = (state: string, name = 'npm'): any => applyFacts({
+      const model = (state: string, name = 'npm', t = 'ts'): any => applyFacts(bindBundled({
         name: 'demo', origin: 'acme',
-        main: { kit: { target: { ts: { name: 'ts', publish: { registry: { name, state } } } } } },
-      })
+        main: { kit: { target: { [t]: { name: t, publish: { registry: { name, state } } } } } },
+      }))
       strictEqual(registryNote(model('active'), 'ts'), 'This package is published to npm.')
       strictEqual(registryNote(model('pending'), 'ts'), 'This package is not yet published to npm.')
       strictEqual(registryNote(model('inactive'), 'ts'), 'This package is not published to npm.')
-      strictEqual(registryNote(model('pending', 'maven-central'), 'ts'),
-        'This package is not yet published to Maven Central.')
       strictEqual(registryNote(model('active', 'none'), 'ts'), 'This package is not published to a package registry.')
+
+      // The spelling is the target's own; a registry its language does not
+      // name reads as the model names it.
+      strictEqual(registryNote(model('pending', 'maven-central', 'java'), 'java'),
+        'This package is not yet published to Maven Central.')
+      strictEqual(registryNote(model('pending', 'maven-central'), 'ts'),
+        'This package is not yet published to maven-central.')
     })
 
 
     test('a registry named none is no registry', () => {
-      const model: any = {
+      const model: any = bindBundled({
         name: 'demo', origin: 'acme',
         main: { kit: { target: { c: { name: 'c', publish: { registry: { name: 'none', state: 'active' } } } } } },
-      }
+      })
       strictEqual(registryState(model, 'c'), 'tag')
       strictEqual(isPublished(model, 'c'), false)
       strictEqual(vendorCommand(model, 'c'), '')
@@ -1033,7 +1047,7 @@ describe('helpers', () => {
     const off = { active: false }
     const phase = { entity: off, feature: off, readme: off, agentguide: off, test: off }
 
-    const model = applyFacts({
+    const model = applyFacts(bindBundled({
       name: 'demo',
       origin: 'acme',
       main: {
@@ -1051,7 +1065,7 @@ describe('helpers', () => {
           },
         },
       },
-    })
+    }))
 
     test('an SDK target, and a consumer packageName derives a name for', () => {
       for (const target of ['ts', 'py-data', 'go-cli', 'cli2']) {
@@ -1069,9 +1083,12 @@ describe('helpers', () => {
 
   describe('derived package names end in -sdk', () => {
 
-    const names = (model: any) => Object.fromEntries(
-      ['ts', 'js', 'py', 'rb', 'lua', 'php', 'py-data']
-        .map((t: string) => [t, packageName(model, t)]))
+    const DERIVED = ['ts', 'js', 'py', 'rb', 'lua', 'php', 'py-data']
+
+    const names = (model: any) => {
+      const bound = withTargets(model, DERIVED)
+      return Object.fromEntries(DERIVED.map((t: string) => [t, packageName(bound, t)]))
+    }
 
     test('under a scope that already ends in -sdk', () => {
       deepStrictEqual(names({ name: 'brontie', origin: 'voxgig-sdk' }), {
@@ -1098,7 +1115,7 @@ describe('helpers', () => {
     })
 
     test('once, for a name that already ends in -sdk', () => {
-      strictEqual(packageName({ name: 'github-sdk', origin: 'voxgig-sdk' }, 'ts'),
+      strictEqual(packageName(withTargets({ name: 'github-sdk', origin: 'voxgig-sdk' }, ['ts']), 'ts'),
         '@voxgig-sdk/github-sdk')
       strictEqual(sdkName('github-sdk'), 'github-sdk')
       strictEqual(sdkName('github'), 'github-sdk')
@@ -1107,10 +1124,10 @@ describe('helpers', () => {
     })
 
     test('a declared name is taken as given', () => {
-      const model = {
+      const model = bindBundled({
         name: 'brontie', origin: 'voxgig-sdk',
         main: { kit: { target: { ts: { publish: { registry: { package: '@b/c' } } } } } },
-      }
+      })
       strictEqual(packageName(model, 'ts'), '@b/c')
     })
   })

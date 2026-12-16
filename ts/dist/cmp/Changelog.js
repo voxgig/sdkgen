@@ -8,8 +8,8 @@ const packageMeta_1 = require("../helpers/packageMeta");
 const surface_1 = require("../helpers/surface");
 const text_1 = require("../helpers/text");
 const types_1 = require("../types");
-// "TypeScript and Python, plus CLI and MCP surfaces": the SDK languages, then
-// every other surface the project generates.
+// The SDK languages by title, then every other surface the project
+// generates: "<title> and <title>, plus CLI and MCP surfaces".
 function releaseScope(targets) {
     const langs = targets.filter((t) => 'sdk' === (0, surface_1.surfaceOf)(t))
         .map((t) => (0, facts_1.fact)(t, 'title'));

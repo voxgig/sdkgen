@@ -9,6 +9,8 @@ import {
 
 import { cIdent, cVarName, cString } from './utility_c'
 
+import { LANG } from './Language_c'
+
 
 // A type-correct C expression constructing a voxgig struct Value for a field's
 // canonical type.
@@ -71,9 +73,9 @@ PNError* err = NULL;
     Content(`Entity* ${evar} = ${acc}(client, NULL);
 `)
     if ('list' === primaryOp) {
-      Content(`Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${arg}, NULL, &err);
-for (size_t i = 0; ${entityListVar(evar, 'c')} && ${entityListVar(evar, 'c')}[i]; i++) {
-    printf("%s\\n", voxgig_to_json(${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL)));
+      Content(`Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${arg}, NULL, &err);
+for (size_t i = 0; ${entityListVar(evar, LANG)} && ${entityListVar(evar, LANG)}[i]; i++) {
+    printf("%s\\n", voxgig_to_json(${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL)));
 }
 `)
     }

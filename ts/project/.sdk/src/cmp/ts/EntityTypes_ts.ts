@@ -6,15 +6,14 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, tsTypeName, tsMatchTypeName, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'ts'
+import { LANG, tsMatchTypeName, tsTypeName } from './Language_ts'
 
 
 function propKey(name: string): string {
@@ -37,7 +36,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
   warnEntityTypeCollisions(entity, log, LANG)
 
-  File({ name: model.const.Name + 'Types.' + LANG }, () => {
+  File({ name: model.const.Name + 'Types.' + LANG.name }, () => {
 
     Content(`// Typed models for the ${model.const.Name} SDK.
 //

@@ -1,6 +1,5 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LANG_CMD = void 0;
 exports.langCmd = langCmd;
 exports.langCommandsBlock = langCommandsBlock;
 exports.featuresEnabled = featuresEnabled;
@@ -22,31 +21,16 @@ exports.claudePointer = claudePointer;
 const facts_1 = require("../helpers/facts");
 const featureSource_1 = require("../helpers/featureSource");
 const copymerge_1 = require("../helpers/copymerge");
-const packageMeta_1 = require("../helpers/packageMeta");
+const targetLanguage_1 = require("../helpers/targetLanguage");
+const surface_1 = require("../helpers/surface");
 const text_1 = require("../helpers/text");
 const FeatureDocs_1 = require("./FeatureDocs");
 const jostraca_1 = require("jostraca");
 const types_1 = require("../types");
-const LANG_CMD = {
-    ts: { install: 'npm install', viaMake: true },
-    js: { install: 'npm install', viaMake: true },
-    go: { viaMake: true },
-    py: { install: 'pip install -e .', viaMake: true },
-    php: { install: 'composer install', viaMake: true },
-    rb: { install: 'bundle install', viaMake: true },
-    lua: { install: 'luarocks make', viaMake: true },
-    'go-cli': { build: 'go build ./...', note: 'A CLI surface, not an SDK client library.' },
-    'go-mcp': { build: 'go build ./...', note: 'An MCP server surface for AI agents, not an SDK client library.' },
-    'py-data': {
-        install: 'make dev',
-        viaMake: true,
-        note: 'A pandas/notebook surface layered on the sibling Python SDK, not an SDK client library.',
-    },
-};
-exports.LANG_CMD = LANG_CMD;
-// Keyed by origin, so an alias reads its origin's row.
+// A target's build and test commands, or those of the Makefile every SDK
+// target ships where its language names none.
 function langCmd(name, model) {
-    return LANG_CMD[null == model ? name : (0, packageMeta_1.originName)(model, name)] || { viaMake: true };
+    return (null == model ? undefined : (0, targetLanguage_1.languageFor)(model, name).commands) ?? { viaMake: true };
 }
 // A fenced shell block of the per-target build/test commands, run **in the
 // target directory** (the per-language guide already lives there). Prefers the
@@ -77,8 +61,8 @@ function langCommandsBlock(name, model) {
 function featuresEnabled(target) {
     return (0, facts_1.fact)(target, 'phase').feature;
 }
-// ts/js lay each feature out as a directory `src/feature/<name>/`, which also
-// holds its guide; the other SDK targets (`srcfeature: false`) do not.
+// A target lays each feature out as a directory `src/feature/<name>/`, which
+// also holds its guide, unless its model says `srcfeature: false`.
 function isDirLayout(target) {
     return target?.srcfeature !== false;
 }
@@ -147,6 +131,8 @@ function workflowSection(model) {
         1 === dirs.length ? 'The generated\ndirectory (' + dirs[0] + ') is **build output** — never edit it by' :
             'The generated language\ndirectories (' + dirs.slice(0, 2).join(', ') + (2 < dirs.length ? ', …' : '') +
                 ') are **build output** — never edit them by';
+    const named = (0, surface_1.documentOrder)(model, activeTargets(model)).slice(0, 3).map((t) => t.name);
+    const such = 0 === named.length ? '' : ` (e.g. ${named.join(', ')})`;
     return `## Generating and updating the SDK
 
 All generation is driven from the \`.sdk/\` directory. ${output}
@@ -154,7 +140,7 @@ hand; fix the model, a template, or a component and regenerate.
 
 \`\`\`bash
 cd .sdk
-npm run add-target <lang>     # scaffold a language target (ts js go py php rb lua ...)
+npm run add-target <lang>     # scaffold a language target${such}
 npm run add-feature <name>    # scaffold a feature (e.g. log, test)
 npm run build                 # compile .sdk/src/cmp -> .sdk/dist
 npm run generate              # emit/refresh the SDK into ../<lang>
@@ -229,7 +215,16 @@ A target of the project's own is written the same way:
 folder such as \`ext/\` inside the project: sdkgen refuses it.
 `;
 }
-function customiseSection() {
+// The placeholders the templates of the project's targets take, each with
+// what it stands for.
+function targetPlaceholders(model) {
+    const found = {};
+    for (const target of activeTargets(model)) {
+        Object.assign(found, (0, targetLanguage_1.languageFor)(model, target.name).placeholders);
+    }
+    return Object.keys(found).sort().map((token) => `\`${token}\` (${found[token]}), `).join('');
+}
+function customiseSection(model) {
     return `## Customising: model, templates, components
 
 Each language target is generated from **two layers**:
@@ -243,7 +238,7 @@ Each language target is generated from **two layers**:
 > component.*
 
 Placeholders substituted on copy: \`ProjectName\` (Pascal-case SDK name),
-\`GOMODULE\` (Go module path), \`FEATURE_Name\` / \`FEATURE_VERSION\`, and the
+${targetPlaceholders(model)}\`FEATURE_Name\` / \`FEATURE_VERSION\`, and the
 \`$$path$$\` interpolation of a model value (such as the name) in \`.aontu\`.
 
 Propagate a change: edit the template/component → \`npm run build\` (only
@@ -269,7 +264,7 @@ syntax) with unification semantics:
 | \`name: key()\` | Bind a field to its map key (so \`feature: log: {}\` gets \`name: 'log'\`). |
 | \`$$path$$\` | Interpolate a model value into a string — e.g. the SDK \`name\`. |
 | \`@"./file.aontu"\` | Include another fragment (how the index files work). The \`./\` is required on a local path. |
-| \`x: .y\` | Reference another path's value (e.g. \`deps: ts: .js\`). |
+| \`x: .y\` | Reference another path's value (e.g. \`b: .a\` gives \`b\` the value of its sibling \`a\`). |
 
 For example, the schema for every feature entry:
 

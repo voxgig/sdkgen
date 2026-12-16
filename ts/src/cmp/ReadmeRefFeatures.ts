@@ -3,7 +3,6 @@ import { cmp } from '../helpers/component'
 
 import { featureDocs, codeList, honoursActivationOrder } from './FeatureDocs'
 import type { FeatureDoc } from './FeatureDocs'
-import { originName } from '../helpers/packageMeta'
 
 
 const ReadmeRefFeatures = cmp(function ReadmeRefFeatures(props: any) {
@@ -17,7 +16,7 @@ const ReadmeRefFeatures = cmp(function ReadmeRefFeatures(props: any) {
   }
 
   const on = features.filter((f: FeatureDoc) => f.on).map((f: FeatureDoc) => f.name)
-  const ordered = honoursActivationOrder({ name: originName(model, target.name) })
+  const ordered = honoursActivationOrder(model, target.name)
   const wrapping = features.filter((f) => f.wraps)
   const hooked = features.filter((f) => 'none' === f.transport)
   // Order decides nothing until one wrapping feature sits inside another.

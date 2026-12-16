@@ -9,6 +9,8 @@ import {
 
 import { perlListArgs, perlStringLiteral } from './utility_perl'
 
+import { LANG } from './Language_perl'
+
 
 // A type-correct, executable Perl literal for a param: numeric/boolean/
 // array/hash params render a typed literal; strings render the quoted
@@ -61,8 +63,8 @@ my $client = ${ctor};
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (an arrayref of entities, one per record; dies on error)
-my $${entityListVar(eVar, 'perl')} = $client->${eName}->list${perlListArgs(exampleEntity)};
-for my $${eVar} (@$${entityListVar(eVar, 'perl')}) {
+my $${entityListVar(eVar, LANG)} = $client->${eName}->list${perlListArgs(exampleEntity)};
+for my $${eVar} (@$${entityListVar(eVar, LANG)}) {
     print $${eVar}->data_get->{id}, "\\n";
 }
 `)

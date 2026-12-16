@@ -8,7 +8,9 @@ import {
 
 import { cppVarName, cppEscape } from './utility_cpp'
 
-const lit = (text: any): string => stringLiteral('cpp', String(text))
+import { LANG } from './Language_cpp'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

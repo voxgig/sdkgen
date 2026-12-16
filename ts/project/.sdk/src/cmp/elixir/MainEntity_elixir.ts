@@ -1,6 +1,8 @@
 
 
-import { cmp, Content, elixirAccessor, entityCollection } from '@voxgig/sdkgen'
+import { cmp, Content, entityCollection } from '@voxgig/sdkgen'
+
+import { elixirAccessor } from './Language_elixir'
 
 
 // Emit an entity factory function into the main SDK module (at its slot):

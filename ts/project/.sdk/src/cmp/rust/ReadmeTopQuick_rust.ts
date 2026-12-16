@@ -9,6 +9,8 @@ import {
 
 import { crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
 
+import { LANG } from './Language_rust'
+
 
 // A type-correct rust expression constructing a voxgig struct Value for a
 // param. Strings render the quoted placeholder; numeric/boolean/array/object
@@ -64,8 +66,8 @@ let client = ${ctor};
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (one entity per record, Err on failure)
-let ${entityListVar(eVar, 'rust')} = client.${method}(Value::Noval).list(${rustListMatch(exampleEntity)}, Value::Noval).unwrap();
-for ${eVar} in &${entityListVar(eVar, 'rust')} {
+let ${entityListVar(eVar, LANG)} = client.${method}(Value::Noval).list(${rustListMatch(exampleEntity)}, Value::Noval).unwrap();
+for ${eVar} in &${entityListVar(eVar, LANG)} {
     println!("{:?}", ${eVar}.data(None));
 }
 `)

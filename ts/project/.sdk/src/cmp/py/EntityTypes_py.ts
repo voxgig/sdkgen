@@ -6,15 +6,14 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection, entityMatchItems, pyMatchTypeName } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection, entityMatchItems } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'py'
+import { LANG, pyMatchTypeName } from './Language_py'
 
 
 // Python keywords, which cannot be class-syntax TypedDict field names.
@@ -108,7 +107,7 @@ class ${typeName}(${typeName}Required, total=False):
 const EntityTypes = cmp(function EntityTypes(props: any) {
   const { model, log } = props.ctx$
   const target = props.target || {}
-  const ext = target.ext || LANG
+  const ext = target.ext || LANG.name
 
   const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
   // Every entity, active or not: a Root scaffolded before create-sdkgen

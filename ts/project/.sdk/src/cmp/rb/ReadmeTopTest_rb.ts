@@ -7,6 +7,8 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_rb'
+
 
 function rbLit(type: any): string {
   const k = canonScalarKey(type)
@@ -32,8 +34,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
     // Model-driven id key: null when the entity has no id-like field.
     const idF = entityIdField(exampleEntity)
     const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-    const listed = 'list' === primaryOp ? seededList('rb', exampleEntity, idF, 'test01') : null
-    const recPairs = listed ? listed.record : idF ? [litPair('rb', idF, '"test01"')] : []
+    const listed = 'list' === primaryOp ? seededList(LANG, exampleEntity, idF, 'test01') : null
+    const recPairs = listed ? listed.record : idF ? [litPair(LANG, idF, '"test01"')] : []
     const recBody = 0 < recPairs.length ? `{ ${recPairs.join(', ')} }` : '{}'
     let callArg = ''
     if (listed) {
@@ -46,21 +48,21 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       callArg = 0 < items.length
         ? `{ ${items.map((it: any) =>
-          litPair('rb', it.name, it.name === idF ? '"test01"' : rbLit(it.type))).join(', ')} }`
+          litPair(LANG, it.name, it.name === idF ? '"test01"' : rbLit(it.type))).join(', ')} }`
         : ''
     } else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
       const items = requestExampleItems(exampleEntity, primaryOp)
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      callArg = `{ ${chosen.map((it: any) => litPair('rb', it.name, rbLit(it.type))).join(', ')} }`
+      callArg = `{ ${chosen.map((it: any) => litPair(LANG, it.name, rbLit(it.type))).join(', ')} }`
     }
     // A list result is an Array — name the variable accordingly. Sanitise the
     // base name — an entity whose lowercased name is a Ruby keyword (e.g.
     // `self`) would otherwise emit uncompilable code. The fixture key is the
     // model name, which the mock looks the entity up by.
-    const one = exampleVarName(ename, 'rb')
-    const eVar = 'list' === primaryOp ? entityListVar(one, 'rb') : one
+    const one = exampleVarName(ename, LANG)
+    const eVar = 'list' === primaryOp ? entityListVar(one, LANG) : one
     Content(`\`\`\`ruby
 # Seed fixture data so offline calls resolve without a live server.
 client = ${model.const.Name}SDK.test({

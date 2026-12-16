@@ -2,13 +2,15 @@
 
 import {
   cmp, Content, entityClassName, entityCollection,
-  phpEntityAccessor, entityCacheField,
+  entityCacheField,
 } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath
 } from '@voxgig/apidef'
+
+import { phpEntityAccessor } from './Language_php'
 
 
 const MainEntity = cmp(async function MainEntity(props: any) {

@@ -1,12 +1,5 @@
-type LangCmd = {
-    install?: string;
-    build?: string;
-    test?: string;
-    viaMake?: boolean;
-    note?: string;
-};
-declare const LANG_CMD: Record<string, LangCmd>;
-declare function langCmd(name: string, model?: any): LangCmd;
+import type { LanguageCommands } from '../helpers/language';
+declare function langCmd(name: string, model?: any): LanguageCommands;
 declare function langCommandsBlock(name: string, model?: any): string;
 declare function featuresEnabled(target: any): boolean;
 declare function isDirLayout(target: any): boolean;
@@ -21,7 +14,7 @@ declare function regenerationStatement(): string;
 declare function copiesStatement(model: any): string;
 declare function workflowSection(model: any): string;
 declare function featureSection(): string;
-declare function customiseSection(): string;
+declare function customiseSection(model: any): string;
 declare function aontuSection(model: any): string;
 declare function claudePointer(title: string): string;
-export { LANG_CMD, langCmd, langCommandsBlock, featuresEnabled, isDirLayout, featureTemplates, writesFeatureGuides, featureHooks, activeTargets, activeFeatures, activeEntities, projectName, workflowSection, regenerationStatement, copiesStatement, featureSection, customiseSection, aontuSection, claudePointer, };
+export { langCmd, langCommandsBlock, featuresEnabled, isDirLayout, featureTemplates, writesFeatureGuides, featureHooks, activeTargets, activeFeatures, activeEntities, projectName, workflowSection, regenerationStatement, copiesStatement, featureSection, customiseSection, aontuSection, claudePointer, };

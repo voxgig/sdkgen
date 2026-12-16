@@ -1,11 +1,13 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, phpEntityAccessor, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 // A type-correct, executable PHP literal for a param: numeric/boolean/array
@@ -17,7 +19,7 @@ function phpLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k || 'OBJECT' === k) return '[]'
-  return litString('php', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -60,8 +62,8 @@ $client = ${ctor};
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (an array of entities, one per record; throws on error)
-$${entityListVar(eName.toLowerCase(), 'php')} = $client->${phpEntityAccessor(eName)}()->list(${listMatchArg('php', exampleEntity)});
-print_r(array_map(fn($item) => $item->data_get(), $${entityListVar(eName.toLowerCase(), 'php')}));
+$${entityListVar(eName.toLowerCase(), LANG)} = $client->${phpEntityAccessor(eName)}()->list(${listMatchArg(LANG, exampleEntity)});
+print_r(array_map(fn($item) => $item->data_get(), $${entityListVar(eName.toLowerCase(), LANG)}));
 `)
       hasCall = true
     }
@@ -75,7 +77,7 @@ print_r(array_map(fn($item) => $item->data_get(), $${entityListVar(eName.toLower
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `[${loadItems.map((it: any) =>
-          `${litString('php', it.name)} => ${phpLit(it.type,
+          `${litString(LANG, it.name)} => ${phpLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}]`
         : ''
       Content(`

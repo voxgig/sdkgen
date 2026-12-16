@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { kotlinPackage, kotlinString, kotlinVarName } from './utility_kotlin'
 
+import { LANG } from './Language_kotlin'
+
 
 // The names the file examples declare beside the entity's own variable.
 const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
@@ -53,7 +55,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
   const accessor = kotlinVarName(ent.name)
-  const eVar = fileExampleVarName(accessor, target.name, LOCALS)
+  const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = kotlinPackage(model)
   const SDK = model.const.Name + 'SDK'

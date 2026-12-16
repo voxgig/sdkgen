@@ -2,78 +2,38 @@
 import { Content } from 'jostraca'
 import { cmp } from '../helpers/component'
 
-import { originName, packageName } from '../helpers/packageMeta'
+import { packageName } from '../helpers/packageMeta'
 import { targetFeatures } from '../helpers/applicability'
 import { fact } from '../helpers/facts'
 import { stationLibrary } from '../helpers/station'
+import { targetWording } from '../helpers/targetLanguage'
+import type { StationWording } from '../helpers/wording'
 import { optionalDeps } from '../helpers/collectDeps'
 import { KIT } from '../types'
 
-
-// Targets where station.connect(SDK) is the idiomatic binding; everything
-// else uses inverted binding through the SDK's own constructor.
-const CONNECT_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'lua', 'perl']
-
-// The targets whose Main emits the load-time registration (a MainStation fragment).
-const SELF_REGISTER_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl']
-
-// What each target's station port offers, read from the port. The front door
-// is sdk(), provide() and check(); a tagged instance is an api$tag ref.
-const NO_PORT_TARGETS = ['clojure', 'scala', 'zig', 'ocaml', 'haskell', 'lean']
-const NO_FRONT_DOOR_TARGETS = ['csharp', 'swift', 'dart', 'elixir', 'lua']
-const UNTAGGED_TARGETS = ['dart', 'elixir', 'lua']
-const ENV_SECRET_TARGETS = ['c', 'cpp', 'swift', 'dart', 'elixir', 'lua']
-// The c payload looks up no station.json: the application passes its text.
-const NO_FILE_TARGETS = ['c']
-// The station feature's own source carries the library in these targets.
-const VENDORED_TARGETS = ['perl', 'lua', 'c', 'cpp']
-// Ports no registry carries yet, by their directory in a station checkout.
-const CHECKOUT_PORTS: Record<string, string> = {
-  py: 'python', rb: 'ruby', php: 'php', elixir: 'elixir',
-}
-const NPM_TARGETS = ['ts', 'js']
 
 const ERROR_CATALOG_URL =
   'https://github.com/voxgig/sdkgen/blob/main/docs/reference/station-errors.md'
 
 
-// The module station's loader imports for `package`: none in go, which links
-// what it imports, or in php, whose Composer autoloader loads the SDK first.
-function loaderModule(model: any, origin: string, target: any): string | undefined {
-  switch (origin) {
-    case 'go':
-    case 'php': return undefined
-    case 'py': return model.const.Name.toLowerCase() + '_sdk'
-    case 'rb': return model.const.Name + '_sdk'
-    default: return packageName(model, target.name)
-  }
+// The module station's loader imports for `package`: the package's own name
+// unless the target's port names another, or none.
+function loaderModule(model: any, port: StationWording, target: any): string | undefined {
+  return undefined === port.loader ? packageName(model, target.name) :
+    null === port.loader ? undefined : port.loader(model.const.Name)
 }
 
 
-function bootstrap(model: any, origin: string, target: any, slug: string): string {
-  if (!SELF_REGISTER_TARGETS.includes(origin)) {
+function bootstrap(model: any, port: StationWording, target: any, slug: string): string {
+  if (true !== port.registers) {
     return `Loading this package does not register it with the station
 library, so register the factory once at startup —
 \`Station.provide('${slug}', ...)\`, one line — and every other line of
 configuration stays in \`station.json\`.`
   }
 
-  if ('go' === origin) {
-    return `Importing this package is the whole bootstrap: its \`init()\` registers
-its own factory (constructor plus embedded config) with the station
-library. Go cannot import a package by name at run time, so the station
-library ignores a \`package\` key, with a warning. The import that names
-this SDK's types is the bootstrap, and an application that reaches the
-SDK only through station imports it blank:
-\`import _ "${packageName(model, target.name)}"\`.`
-  }
-
-  if ('php' === origin) {
-    return `Loading this package is the whole bootstrap: Composer's autoloader
-loads its entry file, which registers its own factory (constructor plus
-embedded config) with the station library, whether that file runs before
-the library's own or after it. So \`station.sdk()\` needs no SDK import
-in application code, and \`station.json\` needs no \`package\` key.`
+  if (null != port.bootstrap) {
+    return port.bootstrap(packageName(model, target.name))
   }
 
   return `Loading this package is the whole bootstrap: it registers its own
@@ -86,8 +46,8 @@ import is itself the bootstrap.`
 }
 
 
-function install(model: any, origin: string, target: any): string {
-  if (VENDORED_TARGETS.includes(origin)) {
+function install(model: any, port: StationWording, target: any): string {
+  if (true === port.vendored) {
     return `This SDK carries its own copy of the station library, so there is
 nothing more to install.
 
@@ -103,15 +63,15 @@ nothing more to install.
 `
   }
 
-  if (NPM_TARGETS.includes(origin)) {
+  if (null != port.peerInstall) {
     return `Installing this SDK does not install the station library: it is an
 optional peer dependency, so an application that binds the SDK installs
-it too, with \`npm install ${lib}\`.
+it too, with \`${port.peerInstall(lib)}\`.
 
 `
   }
 
-  const dir = CHECKOUT_PORTS[origin]
+  const dir = port.checkout
   if (null != dir) {
     return `Installing this SDK does not install the station library, and no
 registry carries it for this language yet: an application that binds the
@@ -129,10 +89,10 @@ directory holds the port.
 }
 
 
-function declarative(model: any, origin: string, target: any, slug: string): string {
-  // The untagged ports name an instance through connect(); csharp and swift
-  // have no connect(), and name it through options().
-  if (NO_FRONT_DOOR_TARGETS.includes(origin) && UNTAGGED_TARGETS.includes(origin)) {
+function declarative(model: any, port: StationWording, target: any, slug: string): string {
+  // The untagged ports name an instance through connect(); one with no
+  // connect() names it through options().
+  if (false === port.frontDoor && false === port.tagged) {
     return `### \`station.json\`
 
 This SDK's station library has no declarative front door: it has no
@@ -144,7 +104,7 @@ declared options when its own options name the instance,
 \`{ instance: '${slug}' }\`.`
   }
 
-  if (NO_FRONT_DOOR_TARGETS.includes(origin)) {
+  if (false === port.frontDoor) {
     return `### \`station.json\`
 
 This SDK's station library has no declarative front door: it has no
@@ -155,9 +115,8 @@ This SDK's station library has no declarative front door: it has no
 \`station.options('${slug}$test')\` binds a second, tagged instance.`
   }
 
-  const loader = SELF_REGISTER_TARGETS.includes(origin) ?
-    loaderModule(model, origin, target) : undefined
-  const open = NO_FILE_TARGETS.includes(origin) ?
+  const loader = true === port.registers ? loaderModule(model, port, target) : undefined
+  const open = false === port.file ?
     `1. \`station = Station.open(...)\` — validates the \`station.json\` text
    the application passes in, since this SDK's station library looks up
    no file; constructs nothing.` :
@@ -182,7 +141,7 @@ ${open}
 2. \`client = station.sdk('${slug}')\` — built on first ask and cached,
    so the same name returns the same client.
 
-${bootstrap(model, origin, target, slug)}
+${bootstrap(model, port, target, slug)}
 
 A second instance of the same API is one more key — \`"${slug}$test"\`
 beside \`"${slug}"\` — and \`station.sdk('${slug}$test')\` returns it.
@@ -192,11 +151,11 @@ active instance without sending a request — run it in CI.`
 }
 
 
-function secretName(origin: string, slug: string, env: string): string {
+function secretName(port: StationWording, slug: string, env: string): string {
   const secretbase = env.toLowerCase()
   const secretname = secretbase + '.apikey'
 
-  if (ENV_SECRET_TARGETS.includes(origin) && UNTAGGED_TARGETS.includes(origin)) {
+  if (true === port.envSecret && false === port.tagged) {
     return `### The secret comes from the environment
 
 The credential comes from the environment, under a name derived from the
@@ -211,7 +170,7 @@ warning event at \`open()\`. The key stays out of \`options()\` and
 `
   }
 
-  if (ENV_SECRET_TARGETS.includes(origin)) {
+  if (true === port.envSecret) {
     return `### The secret name derives from the instance
 
 The credential comes from the environment under a name derived from the
@@ -257,18 +216,18 @@ const ReadmeStation = cmp(function ReadmeStation(props: any) {
 
   const station = Object.values(targetFeatures(model, target))
     .find((f: any) => 'station' === f?.name)
-  const origin = originName(model, target.name)
-  if (null == station || NO_PORT_TARGETS.includes(origin)) { return }
+  const port: StationWording = targetWording(props.ctx$, target).station ?? {}
+  if (null == station || false === port.port) { return }
 
   // The descriptor slug is the model's hyphenated name (carried as
   // main.slug in the embedded config); an untagged instance ref IS the
   // slug, so this is also the default instance name.
   const slug = model.name
   const env = fact(model.main[KIT], 'env').prefix
-  const connect = CONNECT_TARGETS.includes(origin)
-  const frontdoor = !NO_FRONT_DOOR_TARGETS.includes(origin)
-  const tagged = !UNTAGGED_TARGETS.includes(origin)
-  const secret = fact(model.main[KIT], 'auth').apikey ? secretName(origin, slug, env) : ''
+  const connect = true === port.connect
+  const frontdoor = false !== port.frontDoor
+  const tagged = false !== port.tagged
+  const secret = fact(model.main[KIT], 'auth').apikey ? secretName(port, slug, env) : ''
 
   Content(`
 ## Use with Station
@@ -279,7 +238,7 @@ credentials, and observability move to one place. The feature is
 present ${fact(station, 'on') ? 'and **on by default**.' :
     'but **off by default** — nothing changes until you bind.'}
 
-${install(model, origin, target)}${declarative(model, origin, target, slug)}
+${install(model, port, target)}${declarative(model, port, target, slug)}
 
 ${secret}### Imperative: ${connect ? '`connect()`' : 'inverted binding'}${frontdoor ? ' — the retrofit path' : ''}
 

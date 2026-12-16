@@ -9,6 +9,8 @@ import {
 
 import { cIdent, cVarName, cListMatch, cString } from './utility_c'
 
+import { LANG } from './Language_c'
+
 
 // A type-correct C expression constructing a voxgig struct Value for a param.
 // Strings render the quoted placeholder; numeric/boolean/array/object render a
@@ -77,9 +79,9 @@ if (NULL == client) {
       Content(`Entity* ${evar} = ${acc}(client, NULL);
 
 // List all ${entityItemsPhrase(eName)} (one entity per record, sets *err on failure)
-Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${cListMatch(exampleEntity)}, NULL, &err);
-for (size_t i = 0; ${entityListVar(evar, 'c')} && ${entityListVar(evar, 'c')}[i]; i++) {
-    printf("%s\\n", voxgig_to_json(${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL)));
+Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${cListMatch(exampleEntity)}, NULL, &err);
+for (size_t i = 0; ${entityListVar(evar, LANG)} && ${entityListVar(evar, LANG)}[i]; i++) {
+    printf("%s\\n", voxgig_to_json(${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL)));
 }
 `)
     }

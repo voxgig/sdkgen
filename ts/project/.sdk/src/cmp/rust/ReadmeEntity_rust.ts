@@ -9,6 +9,8 @@ import {
 import { rustVarName, rustMethodName, rustListMatch } from './utility_rust'
 import { fileLang } from './fileexample_rust'
 
+import { LANG } from './Language_rust'
+
 
 // Type names come from the shared canonToType 'rust' column (single source of truth).
 
@@ -105,7 +107,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'rust').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -136,8 +138,8 @@ println!("{:?}", ${eVar}.data(None));
       Content(`#### Example: List
 
 \`\`\`rust
-let ${entityListVar(eVar, 'rust')} = client.${method}(Value::Noval).list(${rustListMatch(entity)}, Value::Noval).unwrap();
-for ${eVar} in &${entityListVar(eVar, 'rust')} {
+let ${entityListVar(eVar, LANG)} = client.${method}(Value::Noval).list(${rustListMatch(entity)}, Value::Noval).unwrap();
+for ${eVar} in &${entityListVar(eVar, LANG)} {
     println!("{:?}", ${eVar}.data(None));
 }
 \`\`\`
@@ -154,7 +156,7 @@ for ${eVar} in &${entityListVar(eVar, 'rust')} {
 let ${eVar} = client.${method}(Value::Noval).create(jo(vec![
 `)
       createItems.map((it: any) => {
-        Content(`    (${JSON.stringify(it.name)}, ${rustLit(it.type, 'example_' + it.name)}),  // ${canonToType(it.type, 'rust')}
+        Content(`    (${JSON.stringify(it.name)}, ${rustLit(it.type, 'example_' + it.name)}),  // ${canonToType(it.type, LANG)}
 `)
       })
       Content(`]), Value::Noval).unwrap();

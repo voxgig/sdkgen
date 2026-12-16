@@ -8,7 +8,9 @@ import {
 
 import { cljString } from './utility_clojure'
 
-const lit = (text: any): string => stringLiteral('clojure', String(text))
+import { LANG } from './Language_clojure'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -61,8 +63,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   const testModeExample = 'list' === primaryOp
     ? `;; list returns a vector of entities, one per mock record; it raises on error.
-(def ${entityListVar(eLow, 'clojure')} (e-${eLow}/list (api/${eLow} client nil) ${testArg} nil))
-(doseq [item ${entityListVar(eLow, 'clojure')}]
+(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${testArg} nil))
+(doseq [item ${entityListVar(eLow, LANG)}]
   (println ((:data-get item))))`
     : primaryOp
     ? `;; Entity ops return the entity; they raise on error.

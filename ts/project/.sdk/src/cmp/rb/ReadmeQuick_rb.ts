@@ -9,6 +9,8 @@ import {
 
 import { rbListArgs } from './utility_rb'
 
+import { LANG } from './Language_rb'
+
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
@@ -59,7 +61,7 @@ client = ${ctor}
     const article = /^[aeiou]/i.test(eName) ? "an" : "a"
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Ruby keyword (e.g. `self`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'rb')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
     const dataIdF = entityDataIdField(exampleEntity)
@@ -75,7 +77,7 @@ client = ${ctor}
       if ('BOOLEAN' === k) return 'true'
       if ('ARRAY' === k) return '[]'
       if ('OBJECT' === k) return '{}'
-      return litString('rb', placeholder)
+      return litString(LANG, placeholder)
     }
 
     // Model-driven display field: the entity's first non-id string field
@@ -96,8 +98,8 @@ client = ${ctor}
 \`\`\`ruby
 begin
   # list returns an Array of ${eName} entities, one per record; data_get reads the record.
-  ${entityListVar(eVar, 'rb')} = client.${eName}.list${rbListArgs(exampleEntity)}
-  ${entityListVar(eVar, 'rb')}.each do |item|
+  ${entityListVar(eVar, LANG)} = client.${eName}.list${rbListArgs(exampleEntity)}
+  ${entityListVar(eVar, LANG)}.each do |item|
     record = item.data_get
     puts "${itemPrint}"
   end
@@ -112,7 +114,7 @@ end
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? "an" : "a"
-      const neVar = exampleVarName(neName.toLowerCase(), 'rb')
+      const neVar = exampleVarName(neName.toLowerCase(), LANG)
 
       // Model-driven match: every REQUIRED load-match key — the same shape
       // the runtime resolves path params from, so the example always works.
@@ -125,7 +127,7 @@ end
       const parentParam = parentItem && parentItem.name
       const parentName = parentParam ? parentParam.replace(/_id$/, '') : 'its parent'
       const neMatch = neRequired.map((it: any) =>
-        `${litString('rb', it.name)} => ${rbLit(it.type,
+        `${litString(LANG, it.name)} => ${rbLit(it.type,
           it.name === neIdF ? 'example_id' : 'example_' + it.name)}`)
 
       Content(`### ${++step}. Load ${neArticle} ${neName.toLowerCase()}
@@ -150,7 +152,7 @@ end
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadRequired.length
         ? `{ ${loadRequired.map((it: any) =>
-          `${litString('rb', it.name)} => ${rbLit(it.type,
+          `${litString(LANG, it.name)} => ${rbLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')} }`
         : ''
 
@@ -178,7 +180,7 @@ end
       const chosen = 'create' === opname
         ? (required.length ? required : items.slice(0, 2))
         : required.concat(optional).slice(0, Math.max(2, required.length))
-      return chosen.map((it: any) => `${litString('rb', it.name)} => ${rbLit(it.type, 'example_' + it.name)}`)
+      return chosen.map((it: any) => `${litString(LANG, it.name)} => ${rbLit(it.type, 'example_' + it.name)}`)
     }
 
     const idParamType = (opname: string): any => {
@@ -186,7 +188,7 @@ end
       return it && it.type
     }
     const idValueFor = (opname: string): string => (null != dataIdF && opnames.includes('create'))
-      ? `created.data_get[${litString('rb', dataIdF)}]`
+      ? `created.data_get[${litString(LANG, dataIdF)}]`
       : rbLit(idParamType(opname), 'example_id')
 
     if (opnames.includes('create') || opnames.includes('update') || opnames.includes('patch') ||
@@ -203,15 +205,15 @@ created = client.${eName}.create({ ${examplePairs('create').join(', ')} })
 `)
       }
       if (opnames.includes('update')) {
-        const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`${litString('rb', idF)} => ${idValueFor('update')}`] : []).concat(examplePairs('update'))
+        const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`${litString(LANG, idF)} => ${idValueFor('update')}`] : []).concat(examplePairs('update'))
         const fromCreated = null != dataIdF && opnames.includes('create')
-        Content(`# Update${fromCreated ? ` — index the record via data_get (created.data_get[${litString('rb', dataIdF)}]).` : ''}
+        Content(`# Update${fromCreated ? ` — index the record via data_get (created.data_get[${litString(LANG, dataIdF)}]).` : ''}
 client.${eName}.update({ ${updatePairs.join(', ')} })
 
 `)
       }
       if (opnames.includes('patch')) {
-        const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`${litString('rb', idF)} => ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
+        const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`${litString(LANG, idF)} => ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
         Content(`# Patch — sends only the fields given
 client.${eName}.patch({ ${patchPairs.join(', ')} })
 
@@ -222,8 +224,8 @@ client.${eName}.patch({ ${patchPairs.join(', ')} })
           .sort((a: any, b: any) =>
             (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
           .map((it: any) => it.name === idF
-            ? `${litString('rb', it.name)} => ${idValueFor('remove')}`
-            : `${litString('rb', it.name)} => ${rbLit(it.type, 'example_' + it.name)}`)
+            ? `${litString(LANG, it.name)} => ${idValueFor('remove')}`
+            : `${litString(LANG, it.name)} => ${rbLit(it.type, 'example_' + it.name)}`)
         Content(`# Remove
 client.${eName}.remove(${removePairs.length ? `{ ${removePairs.join(', ')} }` : ''})
 `)

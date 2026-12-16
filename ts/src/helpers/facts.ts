@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs'
 
 import { Aontu } from 'aontu'
-import { names } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
 import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
-import { diagramHref, hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
+import { diagramHref, hasPackageName, mainPackage, packageName, registryState, repoInfo } from './packageMeta'
+import { legacyConsumer, legacyProjectPackages } from './targetLanguage'
 import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
 import { providedBy, targetFeatures } from './applicability'
@@ -122,7 +122,7 @@ function applyFacts(model: any): any {
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
   kit.fact.diagram = entityDiagram(kit.entity, false !== kit.diagram?.active, diagramHref(model))
-  kit.fact.package = projectPackages(model)
+  kit.fact.package = legacyProjectPackages(model)
   kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
   kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined), undefined,
     legacyRoot(kit))
@@ -522,22 +522,8 @@ function sharedOps(entity: any, ops: Record<string, string[]>): boolean {
 }
 
 
-// The JVM package of java, kotlin and scala, and the Python package py and
-// py-data import. py's is jostraca's Name for the project, lower-cased, as the
-// Root names it; aontu's nom splits words differently.
-function projectPackages(model: any): { jvm: string, py: string } {
-  const word = (s: any) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
-  const project: any = {}
-  names(project, String(model.name ?? ''))
-  return {
-    jvm: word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk',
-    py: String(project.Name ?? '').toLowerCase() + '_sdk',
-  }
-}
-
-
 // The tag before a version: `<prefix>/v`, else `v` for the tree's one npm
-// package or the ts SDK's, else `<target>/v`, and empty when switched off.
+// package or its main one, else `<target>/v`, and empty when switched off.
 // Only code compares package names, so this is the pass's, not a rule's.
 function releaseTags(model: any): void {
   const kit = model.main[KIT]
@@ -548,7 +534,7 @@ function releaseTags(model: any): void {
     'inactive' !== registryState(model, name))
   // A model with no name, built by hand, has no package names to compare.
   const primary = (name: string) => npm.includes(name) && (1 === npm.length ||
-    (null != model.name && packageName(model, name) === packageName(model, 'npm')))
+    (null != model.name && packageName(model, name) === mainPackage(model)))
 
   for (const name of Object.keys(target)) {
     if (isMap(target[name]?.fact)) {
@@ -568,18 +554,20 @@ function activeNames(target: any): string[] {
 }
 
 
-// A hand-built model may lack the slots the rules read, and only code can say
-// whether a target's provenance leads to the bundled scaffold.
+// A hand-built model may lack the slots the rules read. `legacy` is what a
+// bundled target's origin was before its definition declared `surface` and
+// `consumes`; only code can say whether its provenance leads to the scaffold.
 function ruleTargets(target: any): any {
   const out: any = {}
   for (const [name, decl] of Object.entries(withoutFacts(target)) as [string, any][]) {
+    const origin = null == decl?.origname || '' === decl.origname ? name : String(decl.origname)
     out[name] = !isMap(decl) ? decl : {
       ...decl,
       name: null == decl.name ? name : decl.name,
       origname: null == decl.origname ? '' : decl.origname,
       surface: null == decl.surface ? '' : decl.surface,
       consumes: null == decl.consumes ? '' : decl.consumes,
-      scaffold: resolvesBundled(decl, name),
+      legacy: legacyConsumer(resolvesBundled(decl, name) ? origin : ''),
     }
   }
   return out

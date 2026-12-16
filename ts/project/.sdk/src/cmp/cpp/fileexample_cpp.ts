@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { cppEscape, cppVarName } from './utility_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 // The names the file examples declare or call beside the entity's own variable.
 const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token', 'vlist', 'vmap']
@@ -51,7 +53,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
   const acc = cppVarName(ent.name)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const SDK = model.const.Name + 'SDK'
   const only = 1 === slots.length && '' === slots[0].name

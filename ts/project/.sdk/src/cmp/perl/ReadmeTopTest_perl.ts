@@ -9,6 +9,8 @@ import {
 
 import { perlStringLiteral } from './utility_perl'
 
+import { LANG } from './Language_perl'
+
 
 // A type-correct Perl literal for a field's canonical type.
 function perlLit(type: any): string {
@@ -62,7 +64,7 @@ my $client = ${model.const.Name}SDK->test(undef, undef);
       arg = `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
     }
     // A list() result is an arrayref — name the variable accordingly.
-    const eVar = 'list' === primaryOp ? entityListVar(eName.toLowerCase(), 'perl') : eName.toLowerCase()
+    const eVar = 'list' === primaryOp ? entityListVar(eName.toLowerCase(), LANG) : eName.toLowerCase()
     Content(`my $${eVar} = $client->${eName}->${primaryOp}(${arg});
 `)
     if ('list' === primaryOp) {

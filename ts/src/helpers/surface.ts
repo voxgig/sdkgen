@@ -1,10 +1,10 @@
 import { KIT, getModelPath } from '../types'
 import { fact } from './facts'
+import { languageFor } from './targetLanguage'
 
 
-// What the `surface` slot may hold, each word with the release that first
-// reads it. The schema leaves the slot open; package check holds it to these,
-// and a document names a target with any other word by its title alone.
+// What the `surface` slot may hold, with the release that first reads each
+// word. A document names a target with any other word by its title alone.
 const SURFACE_SINCE: Record<string, string> = {
   sdk: '4.47.0',
   cli: '4.47.0',
@@ -50,7 +50,7 @@ function surfaceName(target: any): string {
 
 
 // The title and the noun for what the target is, with the noun's words the
-// title already ends with said once: "Go CLI", "Python Data package".
+// title already ends with said once: "<title> CLI", not "<title> CLI CLI".
 function titledSurface(titleText: string, surface: string): string {
   const title = titleText.split(' ')
   const noun = (SURFACE_NOUN[knownSurface(surface)] ?? 'package').split(' ')
@@ -71,21 +71,25 @@ function externalName(target: { title: string, surface: string, url: string }): 
 }
 
 
-// The configured languages by origin, then the rest, then the CLI and MCP server.
+// The languages in the project's order, by origin, or by their own ranks
+// where it gives none; then the rest, then the CLI and MCP server.
 function documentOrder(model: any, targets: any[]): any[] {
   const order: string[] = (getModelPath(model, `main.${KIT}.config.docs_order`,
     { only_active: false, required: false }) as any) || []
 
-  const rank = (t: any): number => {
-    const i = order.indexOf(fact(t, 'origin'))
-    if (-1 !== i) return i
+  const place = (t: any): [number, number] => {
+    const at = 0 < order.length ? order.indexOf(fact(t, 'origin')) :
+      (languageFor(model, t.name).rank ?? -1)
+    if (-1 !== at) return [0, at]
     const surface = surfaceOf(t)
-    if ('cli' === surface) return order.length + 1
-    if ('mcp' === surface) return order.length + 2
-    return order.length
+    return ['cli' === surface ? 2 : 'mcp' === surface ? 3 : 1, 0]
   }
 
-  return targets.slice().sort((a: any, b: any) => rank(a) - rank(b))
+  return targets.slice().sort((a: any, b: any) => {
+    const x = place(a)
+    const y = place(b)
+    return x[0] - y[0] || x[1] - y[1]
+  })
 }
 
 
