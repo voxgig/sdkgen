@@ -1,7 +1,8 @@
 // ProjectName SDK - makeOptions over a config that declares a credential, its
 // servers and its features: a client without the credential is refused unless
 // exempt, a server is chosen by name, and only a generated feature can be
-// switched on.
+// switched on. A built client's options are fixed, and a call's own headers
+// reach that call alone.
 
 #include <algorithm>
 #include <cctype>
@@ -430,6 +431,49 @@ static void a_write_into_the_options_changes_no_request() {
                 "the options hold the caller's base");
 }
 
+// D21: a call's control headers replace the client's of the same name,
+// whatever its case, for that call alone; a null removes one, and a value
+// under a credential name is masked from then on.
+static void headers_in_a_call_s_control_reach_that_call_alone() {
+  auto sent = std::make_shared<std::vector<std::string>>();
+  vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    std::vector<std::string> probes;
+    Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) {
+        std::string name = lower(kv.first);
+        if (0 == name.rfind("x-probe-", 0)) probes.push_back(name + "=" + textOf(kv.second));
+      }
+    }
+    std::sort(probes.begin(), probes.end());
+    std::string line;
+    for (const auto& probe : probes) line += (line.empty() ? "" : " ") + probe;
+    sent->push_back(line);
+    return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
+  };
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
+    {"base", Value(KEYLESS_BASE)}, {"auth", Value(nullptr)},
+    {"headers", vmap({{"x-probe-a", Value("1")}, {"x-probe-b", Value("2")}})},
+    {"system", vmap({{"fetch", Value(fetch)}})}})));
+  auto call = [&](const Value& headers) {
+    Value args = vmap({{"path", Value("/probe")}, {"method", Value("GET")}});
+    if (headers.is_map()) map_put(args, "ctrl", vmap({{"headers", headers}}));
+    Value res = client->direct(args);
+    ASSERT_TRUE(is_true(getp(res, "ok")), "the probe request failed: " + sdktest::vstr(res));
+  };
+
+  const std::string token = "call-token-k3v8";
+  call(vmap({{"X-Probe-A", Value("9")}, {"x-probe-b", Value(nullptr)}, {"x-probe-c", Value("3")}}));
+  call(Value::undef());
+  call(vmap({{"Authorization", Value("Bearer " + token)}}));
+
+  ASSERT_EQ((int)sent->size(), 3, "one request a call");
+  ASSERT_EQ((*sent)[0], std::string("x-probe-a=9 x-probe-c=3"), "the call's own headers");
+  ASSERT_EQ((*sent)[1], std::string("x-probe-a=1 x-probe-b=2"), "the next call's headers");
+  std::string seen = textOf(client->getUtility()->clean(client->getRootCtx(), Value("sent Bearer " + token)));
+  ASSERT_TRUE(std::string::npos == seen.find(token), "a call's credential header is masked: " + seen);
+}
+
 int main() {
   T_RUN(refuses_a_client_with_no_credential);
   T_RUN(exemptions);
@@ -438,5 +482,6 @@ int main() {
   T_RUN(keyless);
   T_RUN(keyless_401);
   T_RUN(a_write_into_the_options_changes_no_request);
+  T_RUN(headers_in_a_call_s_control_reach_that_call_alone);
   return sdktest::summary("construction_test");
 }

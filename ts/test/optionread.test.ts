@@ -487,12 +487,17 @@ describe('options are read through the table', () => {
       '  options = optionsMap();',
       '  Value out = Struct::clone(_options);',
       '  if (options.is_undef() && basectx) options = basectx->options;',
-      '    Value sink = getp(options, "sink");',
-      '    Value entity = Helpers::toMapAny(getp(options, "entity"));',
-      '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
     ]
     for (const line of builds) {
       assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)) && !CPP_CLIENT_MAP.test(line), line)
+    }
+    // A feature's own map, outside the client's file, where the client's form is not read.
+    for (const line of [
+      '    Value sink = getp(options, "sink");',
+      '    Value entity = Helpers::toMapAny(getp(options, "entity"));',
+      '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
+    ]) {
+      assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)), line)
     }
   })
 
