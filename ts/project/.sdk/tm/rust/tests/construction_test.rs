@@ -2,10 +2,16 @@
 // features: a client without the credential is refused unless exempt, a server
 // is chosen by name, and only a generated feature can be switched on.
 
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use common::{at_home, at_path, home_of, path_of};
 use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, vfn};
+use RUSTCRATE::core::schema::OPTION;
+use RUSTCRATE::utility::option::walk;
+use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::utility::voxgigstruct::get_elem;
 use RUSTCRATE::{make_config, test_sdk, CtxSpec, ProjectNameError, ProjectNameSDK, Value};
 
@@ -13,10 +19,10 @@ fn config() -> Value {
     jo(vec![
         ("main", jo(vec![("name", Value::str("Probe"))])),
         ("feature", jo(vec![("secrets", jo(vec![])), ("test", jo(vec![]))])),
-        ("options", jo(vec![
+        ("options", at_path(&jo(vec![
             ("base", Value::str("https://{region}.api.example.test")),
             ("server", jo(vec![("region", Value::str("eu"))])),
-        ])),
+        ]))),
         ("servers", ja(vec![
             jo(vec![
                 ("name", Value::str("production")),
@@ -28,7 +34,7 @@ fn config() -> Value {
                 ("url", Value::str("https://sandbox.example.test")),
             ]),
         ])),
-        ("credential", ja(vec![Value::str("apikey"), Value::str("secret")])),
+        ("credential", ja(vec![Value::str(path_of("apikey")), Value::str(path_of("secret"))])),
     ])
 }
 
@@ -37,7 +43,7 @@ fn construct(options: Value) -> Result<Value, ProjectNameError> {
     let utility = client.get_utility();
     let ctx = utility.make_context(
         CtxSpec {
-            options: Some(options),
+            options: Some(at_path(&options)),
             config: Some(config()),
             client: Some(client.clone()),
             utility: Some(utility.clone()),
@@ -45,7 +51,12 @@ fn construct(options: Value) -> Result<Value, ProjectNameError> {
         },
         None,
     );
-    utility.make_options(&ctx)
+    utility.make_options(&ctx).map(|opts| at_home(&opts))
+}
+
+// How the refusal tells a caller to switch auth off.
+fn auth_off() -> String {
+    format!("\"{}\": Value::Null", path_of("auth"))
 }
 
 fn refused(options: Value, code: &str, words: &[&str]) {
@@ -66,10 +77,13 @@ fn active(on: bool) -> Value {
 
 #[test]
 fn construction_refuses_a_client_with_no_credential() {
-    refused(jo(vec![]), "auth_required", &["apikey and secret options", "\"auth\": Value::Null"]);
-    refused(jo(vec![("apikey", Value::str("k1"))]), "auth_required", &["the secret option"]);
+    let (key, secret) = (path_of("apikey"), path_of("secret"));
+    refused(jo(vec![]), "auth_required",
+        &[format!("{} and {} options", key, secret).as_str(), auth_off().as_str()]);
+    refused(jo(vec![("apikey", Value::str("k1"))]), "auth_required",
+        &[format!("the {} option", secret).as_str()]);
     refused(jo(vec![("apikey", Value::str("k1")), ("secret", Value::str(""))]),
-        "auth_required", &["the secret option"]);
+        "auth_required", &[format!("the {} option", secret).as_str()]);
     refused(jo(vec![("feature", jo(vec![("secrets", active(false))]))]), "auth_required", &[]);
 }
 
@@ -150,7 +164,7 @@ fn strings(list: &Value) -> Vec<String> {
 #[test]
 fn construction_keyless() {
     let config = make_config();
-    let options = getp(&config, "options");
+    let options = at_home(&getp(&config, "options"));
     let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
     let credential = match getp(&scheme, "credential") {
         Value::List(_) => strings(&getp(&scheme, "credential")),
@@ -191,11 +205,12 @@ fn construction_keyless() {
     let opts = jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch)]))]);
 
     if !credential.is_empty() {
-        match ProjectNameSDK::new(opts) {
+        match ProjectNameSDK::new(at_path(&opts)) {
             Ok(_) => panic!("a client built without {} was created", credential.join(", ")),
             Err(err) => {
                 assert_eq!(err.code, "auth_required", "{}", err.msg);
-                for name in credential.iter().map(String::as_str).chain(["\"auth\": Value::Null"]) {
+                let off = auth_off();
+                for name in credential.iter().map(String::as_str).chain([off.as_str()]) {
                     assert!(err.msg.contains(name), "{}: {}", name, err.msg);
                 }
             }
@@ -205,7 +220,7 @@ fn construction_keyless() {
         return;
     }
 
-    let client = match ProjectNameSDK::new(opts) {
+    let client = match ProjectNameSDK::new(at_path(&opts)) {
         Ok(client) => client,
         Err(err) => panic!("a client built without a credential was refused: {}", err.msg),
     };
@@ -247,7 +262,7 @@ fn construction_keyless() {
 #[test]
 fn construction_keyless_401() {
     let config = make_config();
-    let options = getp(&config, "options");
+    let options = at_home(&getp(&config, "options"));
     let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
     let named = |key: &str| match getp(&scheme, key) {
         Value::List(_) => strings(&getp(&scheme, key)),
@@ -294,7 +309,7 @@ fn construction_keyless_401() {
     let answer = |extra: Vec<(&str, Value)>| -> String {
         let mut all = vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch.clone())]))];
         all.extend(extra);
-        let client = ProjectNameSDK::new(jo(all)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
+        let client = ProjectNameSDK::new(at_path(&jo(all))).unwrap_or_else(|err| panic!("no client: {}", err.msg));
         let utility = client.get_utility();
         let ctx = utility.make_context(
             CtxSpec { opname: Some("list".to_string()), point: Some(point()), ..Default::default() },
@@ -322,7 +337,8 @@ fn construction_keyless_401() {
         println!("keyless: 401 names {}", if needs.is_empty() { "no option" } else { joined.as_str() });
         if 1 < needs.len() {
             let others = &needs[1..];
-            assert_eq!(answer(others.iter().map(|name| (name.as_str(), Value::str("k1"))).collect()),
+            let homes: Vec<String> = others.iter().map(|name| home_of(name)).collect();
+            assert_eq!(answer(homes.iter().map(|name| (name.as_str(), Value::str("k1"))).collect()),
                 format!("{}{}", bare, unset(&needs[..1])));
             println!("keyless: 401 with {} set names {}", others.join(" and "), needs[0]);
         }
@@ -332,7 +348,7 @@ fn construction_keyless_401() {
             format!("{}: auth is switched off for this client", bare));
         println!("keyless: 401 with auth off says so");
     }
-    let names = if needs.is_empty() { vec!["apikey".to_string()] } else { needs.clone() };
+    let names: Vec<String> = if needs.is_empty() { vec!["apikey".to_string()] } else { needs.iter().map(|name| home_of(name)).collect() };
     let keyed = answer(names.iter().map(|name| (name.as_str(), Value::str("k1"))).collect());
     assert_eq!(keyed, bare);
     println!("keyless: 401 with a credential reads {}", keyed);
@@ -375,4 +391,145 @@ fn construction_keyless_401() {
     }
     println!("keyless: 401 with the caller's own header: sent {}, bare {}{}", sent, read,
         if 0 < removed { format!(", removed {}", removed) } else { String::new() });
+}
+
+// Each option the model moved, retired or requires: set where it was, set at
+// all, or left unset, construction is refused, naming where it is set now.
+#[test]
+fn construction_refuses_an_option_where_it_was() {
+    let off = || at_path(&jo(vec![("auth", Value::Null)]));
+    let (mut moved, mut retired, mut required) = (0, 0, 0);
+    for entry in OPTION.iter() {
+        for was in entry.was {
+            let given = off();
+            vs::set_path(&given, &Value::str(*was), Value::str("x"), None);
+            let err = match construct_raw(given) {
+                Ok(_) => panic!("the {} option was taken where it was", was),
+                Err(err) => err,
+            };
+            assert_eq!(err.code, "option_moved", "{}", err.msg);
+            // A path beneath another moved option is refused at the outer one.
+            let named = OPTION.iter()
+                .flat_map(|other| other.was.iter().map(move |at| (*at, other.path)))
+                .find(|(at, now)| err.msg.contains(&format!("the {} option has moved: set {} instead", at, now)));
+            match named {
+                Some((at, _)) => assert!(*was == at || was.starts_with(&format!("{}.", at)), "{}: {}", was, err.msg),
+                None => panic!("{}: {}", was, err.msg),
+            }
+            moved += 1;
+        }
+        if let Some(reason) = entry.retired {
+            let given = off();
+            vs::set_path(&given, &Value::str(entry.path), Value::str("x"), None);
+            let said = format!("the {} option is retired{}", entry.path,
+                if reason.is_empty() { String::new() } else { format!(": {}", reason) });
+            refused_raw(given, "option_retired", &[said.as_str()]);
+            retired += 1;
+        }
+    }
+    if let Some(first) = OPTION.iter().find(|entry| entry.required) {
+        let said = format!("the {} option is required", first.path);
+        refused_raw(off(), "option_required", &[said.as_str()]);
+        required += OPTION.iter().filter(|entry| entry.required).count();
+    }
+    println!("options: refused {} moved, {} retired, {} required", moved, retired, required);
+}
+
+// As construct, with the options as given, wherever the model sets them.
+fn construct_raw(options: Value) -> Result<Value, ProjectNameError> {
+    let client = test_sdk(Value::Noval, Value::Noval);
+    let utility = client.get_utility();
+    let ctx = utility.make_context(
+        CtxSpec {
+            options: Some(options),
+            config: Some(config()),
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
+            ..Default::default()
+        },
+        None,
+    );
+    utility.make_options(&ctx)
+}
+
+fn refused_raw(options: Value, code: &str, words: &[&str]) {
+    match construct_raw(options) {
+        Ok(_) => panic!("expected a {} error", code),
+        Err(err) => {
+            assert_eq!(err.code, code, "{}", err.msg);
+            for word in words {
+                assert!(err.msg.contains(word), "{}: {}", word, err.msg);
+            }
+        }
+    }
+}
+
+// What a caller can write into: the root context's options, at any depth, or
+// a new map in their place. None of it reaches a request or options_map.
+#[test]
+fn a_write_into_the_options_changes_no_request() {
+    let sent: Rc<RefCell<Vec<(String, Vec<(String, String)>)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = sent.clone();
+    let fetch = vfn(move |args| {
+        let url = get_elem(args, &Value::Num(0.0), Value::Noval).as_str().unwrap_or_default().to_string();
+        let mut headers = Vec::new();
+        if let Value::Map(given) = getp(&get_elem(args, &Value::Num(1.0), Value::Noval), "headers") {
+            for (name, value) in given.borrow().iter() {
+                headers.push((name.to_lowercase(), value.as_str().unwrap_or_default().to_string()));
+            }
+        }
+        seen.borrow_mut().push((url, headers));
+        jo(vec![
+            ("status", Value::Num(200.0)),
+            ("statusText", Value::str("OK")),
+            ("headers", jo(vec![("content-type", Value::str("application/json"))])),
+            ("body", Value::str("{}")),
+            ("json", vfn(|_| Value::empty_map())),
+        ])
+    });
+    let (before, after) = ("http://before.example.test", "http://after.example.test");
+    let hpath = path_of("headers") + ".x-written";
+    let bpath = path_of("base");
+    let cases = [
+        ("a header added inside the headers map", hpath.as_str(), "written"),
+        ("base replaced", bpath.as_str(), after),
+        ("a new map assigned", bpath.as_str(), after),
+    ];
+    for (i, (label, path, value)) in cases.into_iter().enumerate() {
+        let client = ProjectNameSDK::new(at_path(&jo(vec![
+            ("auth", Value::Null),
+            ("base", Value::str(before)),
+            ("headers", jo(vec![("x-kept", Value::str("kept"))])),
+            ("system", jo(vec![("fetch", fetch.clone())])),
+        ])))
+        .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+        let root = client.get_root_ctx();
+        if 2 == i {
+            *root.options.borrow_mut() = at_path(&jo(vec![
+                ("base", Value::str(after)),
+                ("headers", jo(vec![("x-written", Value::str("written"))])),
+            ]));
+        } else {
+            vs::set_path(&root.options.borrow(), &Value::str(path), Value::str(value), None);
+        }
+        assert_eq!(walk(&root.options.borrow(), path), Value::str(value), "{}: written in place", label);
+
+        sent.borrow_mut().clear();
+        let res = client
+            .direct(jo(vec![("path", Value::str("/written")), ("method", Value::str("GET"))]))
+            .unwrap_or_else(|err| panic!("{}: {}", label, err.msg));
+        assert_eq!(getp(&res, "ok"), Value::Bool(true), "{}: the request failed", label);
+        let (url, headers) = sent.borrow().first().cloned().unwrap_or_default();
+        assert_eq!(url, format!("{}/written", before), "{}: the request goes to the base built with", label);
+        assert!(headers.iter().any(|(name, v)| "x-kept" == name && "kept" == v),
+            "{}: the header built with is sent: {:?}", label, headers);
+        assert!(!headers.iter().any(|(name, _)| "x-written" == name),
+            "{}: a header written in is sent: {:?}", label, headers);
+
+        let read = at_home(&client.options_map());
+        assert_eq!(getp(&read, "base"), Value::str(before), "{}: options_map reads the base built with", label);
+        assert!(getp(&getp(&read, "headers"), "x-written").is_noval(),
+            "{}: options_map reads a header written in", label);
+    }
+    println!("options: 3 writes into the root context's options, no request changed");
 }

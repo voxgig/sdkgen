@@ -4,6 +4,7 @@ import {
   cmp,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -25,6 +26,7 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = optionTable(model, target.name).map(optionEntry).join('')
 
   // Beside config.rs, in core, and for the same reason: core owns the
   // generated data, so nothing in utility or feature has to reach up for it.
@@ -33,15 +35,21 @@ const Schema = cmp(async function Schema(props: any) {
     Content(`// ${model.const.Name} SDK: generated schemas. Do not edit.
 //
 // Built from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for the option spec; entity \`fields{}.type\` for the
-// entity specs.
+// \`config.options\` for the option spec; the option records for OPTION;
+// entity \`fields{}.type\` for the entity specs.
 
 use crate::utility::jsonparse::json_parse;
+use crate::utility::option::OptionEntry;
 use crate::utility::voxgigstruct::Value;
 
 const OPTSPEC_DATA: &str = ${rustRawString(JSON.stringify(optspec))};
 
 const ENTITYSPEC_DATA: &str = ${rustRawString(JSON.stringify(entityspec))};
+
+/// Each option in slot order: the path a caller sets it at, the earlier
+/// paths a caller is refused at, and its flags.
+pub const OPTION: &[OptionEntry] = &[
+${option}];
 
 /// The option spec make_options validates client options against.
 ///
@@ -82,6 +90,24 @@ pub fn entityspec() -> Value {
 `)
   })
 })
+
+
+// Only what differs from a blank entry is written.
+function optionEntry(entry: any): string {
+  const text = (val: string) => rustRawString(String(val))
+  const some = (val: string) => 'Some(' + text(val) + ')'
+  const fields = ['id: ' + text(entry.id), 'slot: ' + entry.slot, 'path: ' + text(entry.path)]
+  if (null != entry.home) fields.push('home: ' + some(entry.home))
+  if (0 < entry.was.length) fields.push('was: &[' + entry.was.map(text).join(', ') + ']')
+  for (const flag of ['active', 'required', 'secret']) {
+    if (true === entry[flag]) fields.push(flag + ': true')
+  }
+  if (null != entry.retired) fields.push('retired: ' + some(entry.retired))
+  if (undefined !== entry.default) fields.push('default: ' + some(JSON.stringify(entry.default)))
+  if (null != entry.feature) fields.push('feature: ' + some(entry.feature))
+  if (null != entry.key) fields.push('key: ' + some(entry.key))
+  return '    OptionEntry { ' + fields.join(', ') + ', ..OptionEntry::BLANK },\n'
+}
 
 
 export {

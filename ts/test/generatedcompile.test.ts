@@ -21003,6 +21003,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'rust',
     needs: 'make and cargo',
     command: () => null == toolchain('cargo') ? null : makeTest(),
+    ran: /^test result: ok\. [1-9]\d* passed;/m,
   },
   {
     target: 'c',
