@@ -125,7 +125,7 @@ Value paramValue(CtxPtr ctx, const Value& point, const std::string& key) {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 Value paramDefault(CtxPtr ctx, const std::string& name, const std::string& orig) {
-  Value params = getp(ctx->options, "params", Value(nullptr));
+  Value params = option(ctx, OPTION("params"));
 
   Value val = getp(params, name, Value(nullptr));
   if (val.is_null() && !orig.empty()) val = getp(params, orig, Value(nullptr));

@@ -102,12 +102,27 @@ const GO_CONSUMER_FORMS: [string, RegExp][] = [
     /\bf?opts\[\s*"(apikey|secret|server|base|feature)"\s*\]\s*=|map\[string\]any\{\s*"(apikey|secret|server|base)"\s*:/],
 ]
 
+// A cpp feature reads its own options from a map named as the client's is, so
+// a literal key is an option read only where it names a client option.
+const CPP_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy the client hands a caller', /\bclient->options\b(?!\s*=[^=])|(->|\.)optionsMap\(\)/],
+  ['an option by a literal key in a map',
+    /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*(ctx->|rootctx->)?(options|opts)\s*,\s*(\{\s*)?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
+  ['a config default by its id',
+    /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*(ctx->)?config\s*,\s*(\{\s*)?"options"/],
+  ['a spec default by a literal key',
+    /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*sharedOptspec\(\)\s*,\s*(\{\s*)?"/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
 const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
 const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
 const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
+const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
 
 // py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
@@ -182,6 +197,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.go$/,
     roots: [''],
     skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
+  },
+  // cpp's client sits in its core header; the vendored libraries are not read.
+  cpp: {
+    forms: CPP_FORMS,
+    client: CPP_CLIENT_MAP,
+    boundary: /[\\/]utility[\\/](make_options|option)\.(cpp|hpp)$/,
+    main: /[\\/]core[\\/]types\.hpp$/,
+    roots: ['core', 'utility', 'feature'],
+    skip: /^tm[\\/]cpp[\\/](utility[\\/]voxgigstruct|feature[\\/](hmac|secrets[\\/](plugin|sekreto)))[\\/]/,
   },
 }
 
@@ -438,6 +462,38 @@ describe('options are read through the table', () => {
     assert.ok(!PHP_FORMS.some(([, form]) => form.test("        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 1000;")))
     assert.ok(!PHP_FORMS.some(([, form]) =>
       form.test("            ProjectNameOption::walk(ProjectNameSchema::optspec(), ProjectNameOption::path('limit.buffer')),")))
+  })
+
+
+  test('cpp: each form finds the read it names', () => {
+    const old = [
+      'Value featureOrder = Struct::getpath(options, {"__derived__", "featureorder"});',
+      'Value options = ctx->options.is_map() ? ctx->options',
+      'std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));',
+      'Value options = ctx->client->optionsMap();',
+      'liveopts_ = (nullptr != client && client->options.is_map()) ? client->options : ctx->options;',
+      'Value apikey = getp(options, "apikey", Value(NOT_FOUND));',
+      'std::string declared = as_str(Struct::getpath(options, {"auth", "name"}));',
+      'Value sysFetch = Struct::getpath(opts, {"system", "fetch"});',
+      'Value declared = Struct::getpath(ctx->config, {"options", "auth"});',
+      'int64_t fallback = numericOption(getp(sharedOptspec(), "maxBuffer"), 16777216);',
+    ]
+    for (const line of old) {
+      assert.ok(CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(CPP_CLIENT_MAP.test('return util::allowed(Struct::getpath(options, {"allow", "op"}), op);'))
+    const builds = [
+      '  rootctx->options = _options;',
+      '  options = optionsMap();',
+      '  Value out = Struct::clone(_options);',
+      '  if (options.is_undef() && basectx) options = basectx->options;',
+      '    Value sink = getp(options, "sink");',
+      '    Value entity = Helpers::toMapAny(getp(options, "entity"));',
+      '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
+    ]
+    for (const line of builds) {
+      assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)) && !CPP_CLIENT_MAP.test(line), line)
+    }
   })
 
 

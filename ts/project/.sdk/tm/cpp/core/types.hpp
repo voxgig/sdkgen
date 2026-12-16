@@ -1232,6 +1232,8 @@ public:
   std::string mode = "live";
   std::vector<FeaturePtr> features;
 
+  // A copy of the options, for the caller: the pipeline reads the table
+  // make-options builds, so a write here reaches no request.
   Value options = Value::undef();
   UtilityPtr utility;
   CtxPtr rootctx;
@@ -1257,6 +1259,8 @@ public:
                 const Value& ctrl = Value::undef());
 
 private:
+  Value _options = Value::undef();
+
   bool opAllowed(const std::string& op);
   Value opDenied(const std::string& op);
   Value rawRequest(const Value& fetchargs);
@@ -1638,26 +1642,25 @@ inline SdkClient::SdkClient(const Value& options_) {
 
   rootctx = utility->makeContext(cs, nullptr);
 
-  options = utility->makeOptions(rootctx);
+  _options = utility->makeOptions(rootctx);
 
-  if (is_true(Struct::getpath(options, {"feature", "test", "active"}))) {
+  if (is_true(util::featureOption(rootctx, "test", "active"))) {
     mode = "test";
   }
 
-  rootctx->options = options;
+  rootctx->options = _options;
+  options = optionsMap();
 
   // Add features in the resolved order (makeOptions puts an explicit list
   // order first, else defaults to test-first). Ordering matters: the `test`
   // feature installs the base mock transport and the features whose model
   // declares `transport: 'wrap'` wrap whatever is current, so `test`
   // must be added before them to sit at the base of the transport chain.
-  Value featureOpts = Helpers::toMapAny(getp(options, "feature"));
-  Value featureOrder = Struct::getpath(options, {"__derived__", "featureorder"});
-  if (featureOpts.is_map() && featureOrder.is_list()) {
+  Value featureOrder = util::option(rootctx, util::DERIVED().featureorder);
+  if (featureOrder.is_list()) {
     for (const auto& fnamev : *featureOrder.as_list()) {
       if (!fnamev.is_string()) continue;
-      Value fopts = Helpers::toMapAny(getp(featureOpts, fnamev.as_string()));
-      if (fopts.is_map() && is_true(getp(fopts, "active"))) {
+      if (is_true(util::featureOption(rootctx, fnamev.as_string(), "active"))) {
         FeaturePtr f = makeFeature(fnamev.as_string());
         if (f) utility->featureAdd(rootctx, f);
       }
@@ -1695,7 +1698,7 @@ inline SdkClient::SdkClient(const Value& options_) {
 }
 
 inline Value SdkClient::optionsMap() {
-  Value out = Struct::clone(options);
+  Value out = Struct::clone(_options);
   return out.is_map() ? out : vmap();
 }
 
@@ -1705,7 +1708,10 @@ inline Value SdkClient::testOptions(const Value& testopts, const Value& sdkopts)
   Value sopts = sdkopts.is_map() ? Struct::clone(sdkopts) : vmap();
   Value topts = testopts.is_map() ? Struct::clone(testopts) : vmap();
   map_put(topts, "active", Value(true));
-  Struct::setpath(sopts, {"feature", "test"}, topts);
+  vs::setpath_v(sopts, Value(util::optionPath("feature") + ".test"), vmap());
+  for (const auto& kv : *topts.as_map()) {
+    vs::setpath_v(sopts, Value(util::featurePath("test", kv.first)), kv.second);
+  }
   return sopts;
 }
 
@@ -1721,8 +1727,6 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   cs.ctrlMap = ctrl;
   CtxPtr ctx = u->makeContext(cs, rootctx);
 
-  Value opts = options;
-
   Value pathRaw = getp(fetchargs, "path");
   std::string path = pathRaw.is_string() ? pathRaw.as_string() : "";
   Value methodRaw = getp(fetchargs, "method");
@@ -1730,11 +1734,11 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   if (method.empty()) method = "GET";
   for (auto& ch : method) ch = (char)std::toupper((unsigned char)ch);
 
-  Value allowMethod = Struct::getpath(opts, {"allow", "method"});
-  if (!util::allowed(allowMethod, method)) {
+  if (!util::allows(util::option(ctx, util::DERIVED().allowmethod), method)) {
     throw ctx->makeError("spec_method_allow",
-        "Method \"" + method + "\" not allowed by SDK option allow.method value: \"" +
-        (allowMethod.is_string() ? allowMethod.as_string() : std::string()) + "\"");
+        "Method \"" + method + "\" not allowed by SDK option " +
+        util::optionPath("allow.method") + " value: \"" +
+        as_str(util::option(ctx, util::OPTION("allow.method"))) + "\"");
   }
 
   Value params = u->directParams(ctx, path, Helpers::toMapAny(getp(fetchargs, "params")));
@@ -1743,9 +1747,9 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
 
   Value headers = u->prepareHeaders(ctx);
 
-  Value base = getp(opts, "base");
-  Value prefix = getp(opts, "prefix");
-  Value suffix = getp(opts, "suffix");
+  Value base = util::option(ctx, util::OPTION("base"));
+  Value prefix = util::option(ctx, util::OPTION("path.prefix"));
+  Value suffix = util::option(ctx, util::OPTION("path.suffix"));
 
   Value specmap = vmap();
   map_put(specmap, "base", base.is_string() ? base : Value(""));
@@ -1788,17 +1792,16 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
 
 // Is this raw-access op permitted by the SDK's allow.op option?
 inline bool SdkClient::opAllowed(const std::string& op) {
-  return util::allowed(Struct::getpath(options, {"allow", "op"}), op);
+  return util::allows(util::option(rootctx, util::DERIVED().allowop), op);
 }
 
 inline Value SdkClient::opDenied(const std::string& op) {
-  Value allow = Struct::getpath(options, {"allow", "op"});
-  std::string a = allow.is_string() ? allow.as_string() : "";
+  std::string a = as_str(util::option(rootctx, util::OPTION("allow.op")));
   Value out = vmap();
   map_put(out, "ok", Value(false));
   map_put(out, "err", vmap({{"message", Value(
     "ProjectNameSDK: " + op + ": operation not allowed by"
-    " SDK option allow.op value: \"" + a + "\"")}}));
+    " SDK option " + util::optionPath("allow.op") + " value: \"" + a + "\"")}}));
   return out;
 }
 

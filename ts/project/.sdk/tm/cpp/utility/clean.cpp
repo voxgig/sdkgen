@@ -6,6 +6,7 @@
 #include <shared_mutex>
 
 #include "media.hpp"
+#include "option.hpp"
 #include "../core/schema.hpp"
 #include "../core/sdk.hpp"
 
@@ -338,7 +339,12 @@ Value makeCleanConfig(const Value& cleanopts) {
 // constructor.
 Value cleanConfig(CtxPtr ctx) {
   if (ctx && ctx->cleancfg.is_map()) return ctx->cleancfg;
-  return makeCleanConfig(getp(sharedOptspec(), "clean"));
+  Value opts = vmap();
+  for (const char* key : {"active", "keys", "mask", "hint", "min"}) {
+    Value val = optionWalk(sharedOptspec(), optionPath(std::string("clean.") + key));
+    if (!val.is_undef()) map_put(opts, key, val);
+  }
+  return makeCleanConfig(opts);
 }
 
 Value cleanValues(const Value& cfg) {
@@ -432,13 +438,13 @@ void cleanError(CtxPtr ctx, const SdkErrorPtr& err) {
   }
 }
 
-void cleanAddSensitive(const Value& cfg, const Value& val) {
+void cleanAddSensitive(const Value& cfg, const Value& val, bool under) {
   std::vector<const void*> seen;
-  addSensitive(cfg, val, false, 0, seen);
+  addSensitive(cfg, val, under, 0, seen);
 }
 
-void cleanAddSensitive(CtxPtr ctx, const Value& val) {
-  cleanAddSensitive(cleanConfig(ctx), val);
+void cleanAddSensitive(CtxPtr ctx, const Value& val, bool under) {
+  cleanAddSensitive(cleanConfig(ctx), val, under);
 }
 
 // Is this key name sensitive under the context's clean configuration?
