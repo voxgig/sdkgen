@@ -14,7 +14,8 @@ public final class ProjectNameError: Error {
 
   // Reachable for a debugger, out of every printer and mirror: the context
   // holds the live spec and options, and an error is what gets logged.
-  public var ctx: Context?
+  // Weak, so an error never keeps a finished operation, or its client, alive.
+  public weak var ctx: Context?
 
   // The HTTP status, -1 when there was no response.
   public var status: Int = -1

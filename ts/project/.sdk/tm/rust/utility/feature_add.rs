@@ -10,7 +10,7 @@ use crate::core::types::FeatureRef;
 // it — mirroring the ts featureAdd. The first match wins; when no ordering
 // option matches, the feature is appended.
 pub fn feature_add_util(ctx: &Rc<Context>, f: FeatureRef) {
-    let client = match ctx.client.borrow().clone() {
+    let client = match ctx.client() {
         Some(c) => c,
         None => return,
     };

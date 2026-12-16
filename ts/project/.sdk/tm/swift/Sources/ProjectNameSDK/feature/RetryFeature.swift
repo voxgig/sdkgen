@@ -8,7 +8,7 @@
 import Foundation
 
 public final class RetryFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._retry record).

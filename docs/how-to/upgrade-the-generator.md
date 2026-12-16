@@ -2162,9 +2162,11 @@ the text, has an `rb` or `ocaml` SDK build and run its own tests in less time,
 has a `zig` SDK compile the SDK fewer times for its tests, has the `ocaml` or
 Clojure clients of one process share one config, has the Java, Kotlin and C#
 tests read the shared config, has a Java, Kotlin or Scala config hold each key
-once, and has the SDKs of seventeen targets send a JSON request body without
-indentation. It changes nothing an application calls. Each part below names
-its target and says who needs more than [the safe path](#the-safe-path).
+once, has the SDKs of seventeen targets send a JSON request body without
+indentation, and frees a `rust` or `swift` client once the caller lets it go.
+It changes nothing an application calls, but for a `rust` context's `client`
+field and a `swift` error's `ctx`. Each part below names its target and says
+who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2460,6 +2462,54 @@ A project that keeps an edited copy of a file this part changes, which the
 table below lists, takes this release's change to it, or its SDK keeps
 indenting.
 
+### Expect a `rust` or `swift` client to be freed once the caller lets it go
+
+Before 4.76.0, a `rust` or `swift` client and its root context each held
+the other, so reference counting freed neither: every client a program made
+stayed in memory until the process ended, with its utility, its features
+and what they keep, such as the `cache` feature's entries. A client of a
+model of seven entities, with every feature on and one request made, kept
+73 KB in `rust` and 42 KB in `swift`, so a program that made 200 of them
+grew by 15 MB and 8 MB. From 4.76.0, 500 of them leave its resident size
+within 0.1 MB of where it started. In `swift` each
+feature held its client as well, a failed call kept its own context through
+its error, and a list result under the `streaming` feature kept itself, and
+each entity it made, through its stream.
+
+From 4.76.0 the root context and each feature hold the client weakly. A
+context made from the root, such as a call's, holds the client while the
+context lives, and an entity holds its client, so a client is freed once
+the caller has let go of it and of every entity made from it. In `swift`,
+an attempt the `timeout` feature abandons keeps its client until the
+attempt ends.
+
+A context kept past its client sends nothing. A request through it fails
+with the code `client_freed` and the message `Client freed: the <Name>SDK
+client of this context has been dropped (URL was: "<url>")`. Its header and
+auth steps read the context's own options, and a hook it fires reaches no
+feature.
+
+In `swift`, an error's `ctx` is now weak, as in `perl`: it reads `nil`
+once the call that made the error has ended.
+
+In `rust` the context's `client` field changes type, so code of your own
+that reads or sets it changes:
+
+| | Before | From 4.76.0 |
+| --- | --- | --- |
+| The field | `client: RefCell<Option<Rc<<Name>SDK>>>` | `client: RefCell<ClientRef>`, with `ClientRef` in `core::context` |
+| Reading it | `ctx.client.borrow().clone()` | `ctx.client()`, which returns `Option<Rc<<Name>SDK>>` |
+| Setting it | `*ctx.client.borrow_mut() = Some(client)` | `client: Some(client)` in the `CtxSpec` the context is made from |
+
+`CtxSpec` gains `owner`, the client a root context belongs to, held weakly.
+A `CtxSpec` your code writes out field by field, without
+`..Default::default()`, names it.
+
+A feature of the project's own that keeps its client holds it weakly, as
+`Weak<<Name>SDK>` in `rust` and a `weak var` in `swift`, or the client is
+never freed. A project that keeps an edited copy of a file the table below
+lists for `rust` or `swift` takes this release's change to it.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2516,6 +2566,19 @@ indenting.
 | `c` | `feature/hmac.c`, `utility/http.c` | The `hmac` feature and the transport write a body that is not yet text as JSON without indentation. |
 | `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature's token exchange writes its JSON body without indentation. |
 | `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The same. |
+| `rust` | `core/context.rs` | The context holds its client as a `ClientRef`, read through `ctx.client()`, and a request through a context past its client fails with `client_freed`. |
+| `rust` | `core/sdk.rs` | The root context holds the client weakly. |
+| `rust` | `utility/fetcher.rs`, `utility/transfer.rs`, `utility/prepare_headers.rs`, `utility/prepare_auth.rs`, `utility/feature_add.rs`, `utility/feature_hook.rs`, and `feature/test.rs`, `feature/hmac.rs`, `feature/binary.rs` and `feature/secrets.rs` where the project has the feature | Each reads the client through `ctx.client()`. |
+| `rust` | `tests/client_lifetime_test.rs` | New: a client is freed with its features, and a context past its client sends nothing. |
+| `rust` | `tests/entity/<entity>_entity_test.rs` | The freed case runs under the `streaming` feature where the project has it, and checks that an entity keeps its client and that the client goes with the last entity. |
+| `rust` | `tests/common/mod.rs`, `tests/construction_test.rs`, `tests/primary_utility_test.rs` | They give a context its client in its `CtxSpec`. |
+| `swift` | `Sources/<Name>Sdk/core/Context.swift`, `Sources/<Name>Sdk/core/<Name>SDK.swift` | The root context holds the client weakly. |
+| `swift` | `Sources/<Name>Sdk/core/<Name>Error.swift` | An error holds its context weakly. |
+| `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A request through a context past its client fails with `client_freed`. |
+| `swift` | `Sources/<Name>Sdk/utility/Prepare.swift`, `Sources/<Name>Sdk/utility/PrepareAuth.swift`, `Sources/<Name>Sdk/utility/Feature.swift` | A context past its client reads its own options and reaches no feature. |
+| `swift` | each feature's file in `Sources/<Name>Sdk/feature/` but `BinaryFeature.swift` | The feature holds its client weakly; `SecretsFeature.swift` also its root context, and `StreamingFeature.swift` its result. |
+| `swift` | `Tests/<Name>SdkTests/ClientLifetimeTest.swift` | New: a client is freed with its features, a context past its client sends nothing, and an abandoned attempt keeps its client until it ends. |
+| `swift` | `Tests/<Name>SdkTests/<Entity>EntityTest.swift` | The freed case as in `rust`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
