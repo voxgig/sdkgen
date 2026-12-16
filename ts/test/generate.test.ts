@@ -998,11 +998,13 @@ describe('generate', () => {
 
 
   // A test that only reads the config reads the one every client shares, as
-  // the construction test alone changes what it reads.
+  // the construction test alone changes what it reads, and the shared config
+  // check compares it with a new one.
   const FRESH_CONFIG: Record<string, string[]> = {
-    java: ['java/test/ConstructionTest.java'],
-    kotlin: ['kotlin/test/ConstructionTest.kt'],
-    scala: ['scala/sdktest/ConstructionTest.scala'],
+    java: ['java/test/ConstructionTest.java', 'java/test/SharedConfigTest.java'],
+    kotlin: ['kotlin/test/ConstructionTest.kt', 'kotlin/test/SharedConfigTest.kt'],
+    scala: ['scala/sdktest/ConstructionTest.scala', 'scala/sdktest/SdkTestMain.scala',
+      'scala/sdktest/SdkTestSupport.scala'],
     csharp: ['csharp/test/ConstructionTest.cs'],
   }
   const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))

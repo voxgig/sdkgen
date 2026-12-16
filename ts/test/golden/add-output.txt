@@ -847,7 +847,7 @@ src/cmp/java/Entity_java.ts c3fbb2070c8d
 src/cmp/java/Gitignore_java.ts 549792550319
 src/cmp/java/MainEntity_java.ts 3f146ec80ca7
 src/cmp/java/Main_java.ts 104bae7f0e03
-src/cmp/java/Package_java.ts 6145a6fb482e
+src/cmp/java/Package_java.ts 6fa02e5496b4
 src/cmp/java/PrepareAuth_java.ts 3ffd57dea80b
 src/cmp/java/ReadmeEntity_java.ts 36263511708b
 src/cmp/java/ReadmeExamplesTest_java.ts 540d5d2b9e70
@@ -903,7 +903,7 @@ tm/java/core/Spec.java 047caf212074
 tm/java/core/Utility.java 6259d2e4f0fc
 tm/java/feature/BaseFeature.java de43ff62c7d8
 tm/java/feature/FeatureOptions.java 2a82d956ec09
-tm/java/feature/TestFeature.java fc639cb4290d
+tm/java/feature/TestFeature.java da2ec9cee012
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
@@ -921,6 +921,7 @@ tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/PipelineTest.java b9da51e288bd
 tm/java/test/PrimaryUtilityTest.java aab20eee6453
 tm/java/test/RunnerSupport.java 8abfbb3e1c67
+tm/java/test/SharedConfigTest.java 5413f07a9079
 tm/java/test/StructCorpusTest.java b3679703f344
 tm/java/test/TransferTest.java 5e0fb096a599
 tm/java/test/sdk-test-control.json acadc87764f6
@@ -1122,7 +1123,7 @@ src/cmp/kotlin/Entity_kotlin.ts 9144c8c2de2a
 src/cmp/kotlin/Gitignore_kotlin.ts f164b2f3bdde
 src/cmp/kotlin/MainEntity_kotlin.ts bca2e71d5f00
 src/cmp/kotlin/Main_kotlin.ts 4f524fd6e734
-src/cmp/kotlin/Package_kotlin.ts eaae6a84eb7c
+src/cmp/kotlin/Package_kotlin.ts a24499d897a0
 src/cmp/kotlin/PrepareAuth_kotlin.ts 522b407abff3
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 0aa569b7348b
 src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 538d99af98da
@@ -1174,7 +1175,7 @@ tm/kotlin/core/Spec.kt ccff6a998f67
 tm/kotlin/core/Utility.kt 546cdd8f8f74
 tm/kotlin/feature/BaseFeature.kt 7c6e6ca6dbb1
 tm/kotlin/feature/FeatureOptions.kt 5395c5f02a7c
-tm/kotlin/feature/TestFeature.kt bc87b49615fe
+tm/kotlin/feature/TestFeature.kt 281bd345910b
 tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
@@ -1193,6 +1194,7 @@ tm/kotlin/test/PipelineTest.kt eb64fc2f0d74
 tm/kotlin/test/PrimaryUtilityTest.kt 54ae1b11a194
 tm/kotlin/test/RunnerSupport.kt ebed13f29503
 tm/kotlin/test/ServerVariableTest.kt cc48dc84c129
+tm/kotlin/test/SharedConfigTest.kt 11050d8009a3
 tm/kotlin/test/StructCorpusTest.kt e240d16295a8
 tm/kotlin/test/TransferTest.kt 4ae6257933a7
 tm/kotlin/test/sdk-test-control.json bb1582608f2f
@@ -2187,7 +2189,7 @@ tm/scala/feature/RetryFeature.scala 3bd86df85749
 tm/scala/feature/SecretsFeature.scala 3a5316f93f27
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 98f9491d640c
-tm/scala/feature/TestFeature.scala 0ce953c9cf84
+tm/scala/feature/TestFeature.scala 62910842844d
 tm/scala/feature/TimeoutFeature.scala ba42dc182256
 tm/scala/feature/ValidateFeature.scala 1b77f7c537de
 tm/scala/feature/binary/BinarySession.scala 0f8c719c9303
@@ -2238,8 +2240,8 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala 0b0131a17b98
-tm/scala/sdktest/SdkTestMain.scala a068bbc486f5
-tm/scala/sdktest/SdkTestSupport.scala f13fcbe68b03
+tm/scala/sdktest/SdkTestMain.scala 4b4244fae5c1
+tm/scala/sdktest/SdkTestSupport.scala c6bc40e04f42
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
 tm/scala/sdktest/feature/binary/BinaryTest.scala 547080079abe

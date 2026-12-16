@@ -2803,6 +2803,14 @@ same name renames it.
 | `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
 | `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
 | `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |
+| `java` | `feature/TestFeature.java` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `java` | `pom.xml` | Surefire runs the test classes in the order their `@Order` annotations give. |
+| `java` | `test/SharedConfigTest.java` | New: runs after every other test class, and fails where they changed the shared config. |
+| `kotlin` | `feature/TestFeature.kt` | As in `java`. |
+| `kotlin` | `build.gradle.kts` | The test task runs the test classes in the order their `@Order` annotations give. |
+| `kotlin` | `test/SharedConfigTest.kt` | New: as in `java`. |
+| `scala` | `feature/TestFeature.scala` | As in `java`. |
+| `scala` | `sdktest/SdkTestSupport.scala` and `sdktest/SdkTestMain.scala` | Each test program fails where its tests changed the shared config. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
