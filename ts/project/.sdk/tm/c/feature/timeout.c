@@ -3,7 +3,7 @@
 // disables), passed to the default transport as fetchdef `timeout`. The
 // transport is synchronous, so the elapsed (injectable `now`) clock is also
 // checked around the inner call: when the call took longer than the
-// deadline its result is discarded and a `timeout` error is returned instead.
+// deadline its result is let go and a `timeout` error is returned instead.
 
 #include "sdk.h"
 
@@ -60,6 +60,7 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   voxgig_value* out = st->inner->fn(st->inner, ctx, url, def, &e);
 
   if (fopt_now_call(options) - start > ms) {
+    answer_body_cancel(out);
     st->track->count += 1;
     st->track->ms = ms;
     char msg[64];

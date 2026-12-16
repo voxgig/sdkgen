@@ -716,6 +716,77 @@ static void test_make_point_allow_entry_may_name_an_action(void) {
   CHECK(err && strstr(err->msg, "Operation \"load:audio\""), "allow refusal names load:audio");
 }
 
+// =============================================================================
+// an answer the SDK does not hand on is let go, once
+// =============================================================================
+
+static int PL_RELEASED = 0;
+
+static voxgig_value* pl_stream(void* ud, voxgig_value* arg) {
+  (void)ud;
+  if (v_str_eq(arg, "cancel")) PL_RELEASED++;
+  return voxgig_new_undef();
+}
+
+static voxgig_value* pl_held(int64_t status, bool json) {
+  voxgig_value* res = json ? fh_response(status, cmap(1, "a", v_num(1)), v_undef())
+    : cmap(3, "status", v_num((double)status), "statusText", v_str("OK"), "headers", v_map());
+  setp(res, "stream", vfn(pl_stream, NULL));
+  return res;
+}
+
+static voxgig_value* fx_beside(Fetcher* s, Context* c, const char* u, voxgig_value* fd,
+                               PNError** e) {
+  (void)s; (void)u; (void)fd;
+  *e = context_make_error(c, "boom", "boom");
+  return pl_held(200, true);
+}
+static voxgig_value* fx_204(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  return pl_held(204, true);
+}
+static voxgig_value* fx_unread(Fetcher* s, Context* c, const char* u, voxgig_value* fd,
+                               PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  return pl_held(200, false);
+}
+static voxgig_value* fx_read(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; (void)fd; *e = NULL;
+  return pl_held(200, true);
+}
+
+static void test_letgo_make_request_beside_an_error(void) {
+  pl_client(v_undef());
+  util_with(fx_beside);
+  Context* ctx = pl_ctx(NULL);
+  ctx->spec = req_spec();
+  PNError* err = NULL;
+  PL_RELEASED = 0;
+  Response* resp = make_request_util(ctx, &err);
+  CHECK_STR_EQ(resp && resp->err ? resp->err->code : "", "boom", "let go: the error is carried");
+  CHECK_INT_EQ(PL_RELEASED, 1, "let go: the answer returned beside the error, once");
+}
+
+static void test_letgo_direct(void) {
+  FetchFn fns[] = { fx_beside, fx_204, fx_unread, fx_read };
+  int released[4];
+  for (int i = 0; i < 4; i++) {
+    pl_client(cmap(1, "base", v_str("http://h")));
+    Fetcher* f = (Fetcher*)calloc(1, sizeof(Fetcher));
+    f->fn = fns[i];
+    PL_CLIENT->utility->fetcher = f;
+    PL_RELEASED = 0;
+    PNError* err = NULL;
+    sdk_direct(PL_CLIENT, cmap(2, "path", v_str("/a"), "method", v_str("GET")), &err);
+    released[i] = PL_RELEASED;
+  }
+  char got[96];
+  snprintf(got, sizeof(got), "beside an error %d, 204 %d, no json %d, read %d",
+    released[0], released[1], released[2], released[3]);
+  CHECK_STR_EQ(got, "beside an error 1, 204 1, no json 1, read 0",
+    "let go: an answer direct() does not read, once");
+}
+
 int main(void) {
   RUN(test_make_response_guards_missing_spec_response_result);
   RUN(test_make_response_4xx_sets_result_err_and_copies_headers);
@@ -753,6 +824,8 @@ int main(void) {
     RUN(test_prepare_auth_public_api_no_auth_block_drops_credential);
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
+  RUN(test_letgo_make_request_beside_an_error);
+  RUN(test_letgo_direct);
 
   printf("pipeline: %d unit tests run\n", TESTS);
   TEST_SUMMARY("pipeline");

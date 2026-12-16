@@ -116,6 +116,7 @@ Response* make_request_util(Context* ctx, PNError** err) {
 
   Response* out_response;
   if (ferr) {
+    answer_body_cancel(fetched);
     response->err = ferr;
     out_response = response;
   } else if (voxgig_is_map(fetched)) {

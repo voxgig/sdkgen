@@ -605,8 +605,7 @@ voxgig_value* transfer_timed_fetch(Context* ctx, voxgig_value* fetchdef,
   voxgig_value* res = send(user, def, err);
   PNError* stop = lapse(t);
   if (NULL != stop) {
-    voxgig_value* stream = getp(res, "stream");
-    if (voxgig_is_func(stream)) call_vfn(stream, v_str("cancel"));
+    answer_body_cancel(res);
     *err = stop;
     return NULL;
   }

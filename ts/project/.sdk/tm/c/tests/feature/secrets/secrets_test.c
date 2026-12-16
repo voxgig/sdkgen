@@ -999,6 +999,80 @@ static void t_exchange_redirect_query_supplied(void) {
   CHECK_STR_EQ(get_str(getp(second, "fetchdef"), "redirect"), "manual", "query-only: manual again");
 }
 
+// ---- an answer the feature does not hand on is let go, once ----------------
+
+typedef struct {
+  int at;
+  int64_t status[8];
+  const char* location[8];
+  char seen[8][48];
+  int released[8];
+} Letgo;
+
+static voxgig_value* letgo_stream(void* ud, voxgig_value* arg) {
+  if (v_str_eq(arg, "cancel")) (*(int*)ud)++;
+  return voxgig_new_undef();
+}
+
+// Answers each call by the script, with a stream that counts its let-go.
+static voxgig_value* letgo_fetch(void* ud, voxgig_value* args) {
+  Letgo* g = (Letgo*)ud;
+  int n = g->at < 7 ? g->at++ : 7;
+  voxgig_value* urlv = voxgig_getelem(args, v_int(0), voxgig_new_undef());
+  const char* url = voxgig_is_string(urlv) ? voxgig_as_string(urlv) : "";
+  const char* host = strstr(url, "://");
+  const char* path = NULL == host ? NULL : strchr(host + 3, '/');
+  snprintf(g->seen[n], sizeof(g->seen[n]), "%lld %s", (long long)g->status[n],
+    NULL == path ? url : path);
+  voxgig_value* res = respond(g->status[n], cmap(1, "access_token", v_str("ACCESS01")));
+  if (NULL != g->location[n]) setp(res, "headers", cmap(1, "location", v_str(g->location[n])));
+  setp(res, "stream", vfn(letgo_stream, &g->released[n]));
+  return res;
+}
+
+static const char* letgo_line(Letgo* g, char* out, size_t size) {
+  out[0] = '\0';
+  for (int i = 0; i < g->at; i++) {
+    size_t len = strlen(out);
+    snprintf(out + len, size - len, "%s%s: %d", 0 < i ? ", " : "", g->seen[i], g->released[i]);
+  }
+  return out;
+}
+
+static void letgo_direct(Letgo* g, voxgig_value* secretsopts, voxgig_value* extra) {
+  setp(secretsopts, "active", v_bool(true));
+  voxgig_value* opts = cmap(3,
+    "base", v_str("http://api.test"),
+    "system", cmap(1, "fetch", vfn(letgo_fetch, g)),
+    "feature", cmap(1, "secrets", secretsopts));
+  voxgig_map* m = voxgig_as_map(extra);
+  for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
+  direct(projectname_sdk_new(keyed_or(opts), NULL));
+}
+
+static void t_exchange_answers_let_go(void) {
+  char line[256];
+  Letgo retried = { 0, { 200, 401, 200, 200 }, { NULL }, { "" }, { 0 } };
+  letgo_direct(&retried, exchange_opts(refresh_store(), v_undef()), v_map());
+  CHECK_STR_EQ(letgo_line(&retried, line, sizeof(line)),
+    "200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0",
+    "let go: the 401 a token is bought for, once");
+
+  Letgo refused = { 0, { 401, 500 }, { NULL }, { "" }, { 0 } };
+  letgo_direct(&refused, exchange_opts(refresh_store(), v_undef()),
+    cmap(1, "apikey", v_str("STALE01")));
+  CHECK_STR_EQ(letgo_line(&refused, line, sizeof(line)), "401 /thing: 0, 500 /auth/token: 1",
+    "let go: the answer the exchange refuses, once");
+
+  Letgo moved = { 0, { 307, 200, 200 }, { "/auth/moved" }, { "" }, { 0 } };
+  letgo_direct(&moved, cmap(2, "name", v_str("refresh_token"), "exchange", cmap(3,
+    "active", v_bool(true), "refresh", v_str("REFRESH01"), "redirect", v_str("same-origin"))),
+    v_map());
+  CHECK_STR_EQ(letgo_line(&moved, line, sizeof(line)),
+    "307 /auth/token: 1, 200 /auth/moved: 0, 200 /thing: 0",
+    "let go: the redirect the exchange follows, once");
+}
+
 #if !defined(_WIN32)
 
 static int redirect_listener(int* port) {
@@ -1640,6 +1714,7 @@ int main(void) {
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);
+    RUN(t_exchange_answers_let_go);
     RUN(t_exchange_client_credentials);
   }
   RUN(t_auth_off);

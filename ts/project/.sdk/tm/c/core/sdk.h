@@ -501,6 +501,8 @@ bool binary_aborted(Context* ctx);
 // Up to n bytes into buf: their count, 0 at the end, *err on a failure.
 size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err);
 void response_body_cancel(Response* r);
+// Lets go of the stream of a transport's answer that is not handed on.
+void answer_body_cancel(voxgig_value* answer);
 
 // A body streamed from its parts, part by part per attempt (7.4). Literal
 // parts are owned by the plan; sources are the caller's.

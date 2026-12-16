@@ -242,6 +242,7 @@ static voxgig_value* sdk_raw_request(
   PNError* ferr = NULL;
   voxgig_value* fetched = utility_fetch(utility, ctx, url, fetchdef, &ferr);
   if (ferr) {
+    answer_body_cancel(fetched);
     return err_map(clean_str(ctx, ferr->msg));
   }
 
@@ -263,12 +264,13 @@ static voxgig_value* sdk_raw_request(
     }
     bool no_body = (status == 204 || status == 304 || strcmp(clbuf, "0") == 0);
 
+    voxgig_value* jf = getp(fetched, "json");
     voxgig_value* json_data;
-    if (no_body) {
+    if (no_body || !voxgig_is_func(jf)) {
       json_data = voxgig_new_undef();
+      answer_body_cancel(fetched);
     } else {
-      voxgig_value* jf = getp(fetched, "json");
-      json_data = voxgig_is_func(jf) ? call_json(jf) : voxgig_new_undef();
+      json_data = call_json(jf);
     }
 
     PNError* body_err = NULL;

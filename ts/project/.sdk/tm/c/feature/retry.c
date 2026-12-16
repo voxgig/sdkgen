@@ -182,11 +182,13 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
     }
     if (streamed && !voxgig_is_func(reopen)) {
       *err = spent(ctx, out, e);
+      answer_body_cancel(out);
       return NULL;
     }
 
     int64_t wait = backoff(options, out, e, attempt, min_delay, max_delay, factor);
     track_attempt(st->track, attempt + 1, out, e, wait);
+    answer_body_cancel(out);
     if (fwait(options, fetchdef, wait)) {
       *err = context_make_error(ctx, "request_aborted", "request aborted");
       return NULL;
