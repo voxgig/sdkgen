@@ -2156,9 +2156,9 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 ## Upgrade to 4.76.0
 
 4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
-and writes a `go` SDK's entity test setup once. It changes nothing an
-application calls. Each part below names its target and says who needs more
-than [the safe path](#the-safe-path).
+writes a `go` SDK's entity test setup once, and has a `go-mcp` tool marshal
+its answer once. It changes nothing an application calls. Each part below
+names its target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2212,6 +2212,24 @@ or `Test_go.ts` in `.sdk/src/cmp/go/` takes this release's change to all
 three together, with the new `TestSetup_go.ts`: the new entity and direct
 tests do not compile without the shared setup that `Test_go.ts` writes.
 
+### Expect a `go-mcp` tool to marshal its answer once
+
+A `go-mcp` server's tools now marshal each answer once, and copy no record
+the SDK has already copied. A tool copied every record again after `Data()`,
+which returns a copy of its own, marshalled the answer as indented text, and
+returned it for the MCP library to marshal a second time as the structured
+content. A tool now marshals the answer itself, puts those bytes in the
+result's `StructuredContent`, and indents them for the text. A client reads
+the same text and the same structured content as before. For a list of 300
+records, the tool's own work beyond the SDK's operation allocates 0.9 MB where
+it allocated 1.4 MB, in 7,000 allocations where it made 13,000. The
+operation, at 18 MB, is unchanged, so a call as a whole allocates 2% less.
+
+`runOp` and `describeFile` now return no value for the library to marshal:
+their answer is the result's `StructuredContent`, a `json.RawMessage`. Code
+of the project's own in the server's package that reads their second return
+value reads that field.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2222,6 +2240,7 @@ tests do not compile without the shared setup that `Test_go.ts` writes.
 | `clojure` | `src/sdk/config.clj` | A literal config too large for one method is built by private functions that `make-config` calls. |
 | `go` | `test/setup_test.go` | New: the setup every entity and direct test calls. |
 | `go` | `test/<entity>_entity_test.go`, `test/<entity>_direct_test.go` | Each setup function passes the entity's own values to the shared setup, and each file imports only what its tests use. |
+| `go-mcp` | `tools.go`, `files.go` | A tool marshals its answer once, and copies no record after `Data()`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

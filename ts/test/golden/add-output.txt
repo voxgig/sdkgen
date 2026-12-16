@@ -824,9 +824,9 @@ model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu ee054cf9018e
 model/target/target-index.aontu d043228b9b1a
 src/cmp/go-mcp/Main_go-mcp.ts 6025fe4b5f1b
-src/cmp/go-mcp/fragment/files.fragment.go 554bf1c98ff3
+src/cmp/go-mcp/fragment/files.fragment.go 8e6ad110f93e
 src/cmp/go-mcp/fragment/main.fragment.go dee878b1b21f
-src/cmp/go-mcp/fragment/tools.fragment.go 8a55327c0bcd
+src/cmp/go-mcp/fragment/tools.fragment.go 4832381d64c4
 tm/go-mcp/src/feature/README.md 2c5a3094a7ed
 tm/go-mcp/src/feature/base/.gitkeep e3b0c44298fc
 tm/go-mcp/src/feature/test/.gitkeep e3b0c44298fc

@@ -2122,6 +2122,104 @@ pub fn main() void {
     })
 
 
+  // An entity's Data() is already a copy of its own, and the MCP library
+  // marshals a handler's out value itself: a tool copies no record again, and
+  // hands the library its answer marshalled once.
+  test('go-mcp: a tool answer copies no record and is marshalled once', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const root = Path.join(tmp, 'go-mcp-answer')
+    await generateBeside(['go', 'go-mcp'], root, ROUTING_MODEL)
+    const server = Path.join(root, 'go-mcp')
+    goWork(server)
+
+    const sdkmod = /\bsdk "([^"]+)"/.exec(Fs.readFileSync(Path.join(server, 'tools.go'), 'utf8'))
+    ok(null != sdkmod, 'go-mcp: tools.go does not import the SDK as sdk')
+    Fs.writeFileSync(Path.join(server, 'answer_probe_test.go'), `package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	sdk "${sdkmod![1]}"
+)
+
+type answerProbeEntity struct{ data map[string]any }
+
+func (e *answerProbeEntity) GetName() string  { return "probe" }
+func (e *answerProbeEntity) Make() sdk.Entity { return e }
+func (e *answerProbeEntity) Data(...any) any  { return e.data }
+func (e *answerProbeEntity) Match(...any) any { return nil }
+func (e *answerProbeEntity) MarkDeleted()     {}
+func (e *answerProbeEntity) Deleted() bool    { return false }
+
+func TestAnswerProbe(t *testing.T) {
+	ent := &answerProbeEntity{data: map[string]any{
+		"id": "p01", "tags": []any{"a", "b"}, "meta": map[string]any{"k": "v"},
+	}}
+	if n := testing.AllocsPerRun(10, func() { extractData(ent) }); 0 != n {
+		t.Fatalf("a record was copied again after Data(): %v allocation(s)", n)
+	}
+	listed := make([]any, 300)
+	for i := range listed {
+		listed[i] = &answerProbeEntity{data: map[string]any{
+			"id": fmt.Sprintf("p%03d", i), "tags": []any{"a", "b"}, "meta": map[string]any{"n": float64(i)},
+		}}
+	}
+	if n := testing.AllocsPerRun(10, func() { extractData(listed) }); float64(len(listed)) <= n {
+		t.Fatalf("a list's records were copied again after Data(): %v allocation(s)", n)
+	}
+
+	if res, _, _ := answer(nil); nil != res.StructuredContent {
+		t.Fatalf("an answer with no data carries structured content: %v", res.StructuredContent)
+	}
+
+	client := sdk.TestSDK(map[string]any{"entity": map[string]any{
+		"planet": map[string]any{"p01": map[string]any{"id": "p01", "title": "one"}},
+	}}, nil)
+	for _, call := range []struct {
+		op    string
+		input map[string]any
+		want  string
+	}{
+		{"load", map[string]any{"id": "p01"}, \`{"id":"p01","title":"one"}\`},
+		{"list", map[string]any{}, \`{"items":[{"id":"p01","title":"one"}]}\`},
+	} {
+		res, out, err := runOp(context.Background(), client, call.op, "planet", call.input)
+		if err != nil || res.IsError {
+			t.Fatalf("%s failed: %v %#v", call.op, err, res)
+		}
+		if out != nil {
+			t.Fatalf("%s hands the MCP library a value to marshal again", call.op)
+		}
+		raw, isRaw := res.StructuredContent.(json.RawMessage)
+		if !isRaw {
+			t.Fatalf("%s answers structured content that is not yet marshalled: %T", call.op, res.StructuredContent)
+		}
+		var got, want, text any
+		json.Unmarshal(raw, &got)
+		json.Unmarshal([]byte(call.want), &want)
+		json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &text)
+		if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(text, want) {
+			t.Fatalf("%s answered %s and %q, not %s", call.op, raw, res.Content[0].(*mcp.TextContent).Text, call.want)
+		}
+	}
+}
+`)
+    const ran = run(go, ['test', '-run', '^TestAnswerProbe$', '-v', '.'], server)
+    ok(ran.ok, 'go-mcp: a tool answer copies or marshals again:\n' + tail(ran.out))
+    ok(ran.out.includes('--- PASS: TestAnswerProbe'),
+      'go-mcp: the answer probe did not run:\n' + tail(ran.out))
+  })
+
+
   // go read a closed type switch and silently used the DEFAULT for any other
   // numeric type; `retry` makes the budget observable as a call count.
   test('go: a feature option is honoured whatever numeric type it arrives as',
