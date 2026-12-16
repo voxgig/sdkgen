@@ -2158,9 +2158,10 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
 writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal its
 answer once, has a `swift` SDK release a response's bytes before it parses
-the text, and has an `rb` SDK check its README blocks with no process per
-block. It changes nothing an application calls. Each part below names its
-target and says who needs more than [the safe path](#the-safe-path).
+the text, has an `rb` or `ocaml` SDK build and run its own tests in less
+time, and has the `ocaml` clients of one process share one config. It
+changes nothing an application calls. Each part below names its target and
+says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2283,6 +2284,26 @@ takes this release's change to it. A rule of the project's own that compiles
 from the source lists, such as `$(SDK)`, still works, since the lists keep
 their names.
 
+### Expect `ocaml` clients of one process to share their config
+
+An `ocaml` client's constructors, `Sdk_client.make`, `test` and `test_with`,
+now take the config from `Sdk_config.shared_config ()`, which builds it on
+the first call and hands every later call the same value, where each
+client built a config of its own with `Sdk_config.make_config ()`. For a
+model of 40 entities, building the config takes 10 milliseconds, and making
+a client takes 52 milliseconds where it took 63. The SDK's own suite, which
+makes many clients, runs in 29 seconds where it took 34.
+
+The SDK only reads the shared config. The `test` feature's mock, which
+marked the arguments of each point it read inside the config, now reads a
+copy. `Sdk_config.make_config ()` still returns a private copy.
+
+A program that changes the config a client holds, through its root
+context's `c_config`, now changes it for every client of the process. Such
+a program makes its client with a private copy instead:
+`Sdk_features.make_client_base ~config:(Sdk_config.make_config ())
+~make_feature:Sdk_config.make_feature options`.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2297,6 +2318,10 @@ their names.
 | `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A response's bytes are released before its text is parsed. |
 | `rb` | `test/readme_examples_test.rb` | Checks each Ruby block's syntax inside the test process, and starts `ruby -c` only on a Ruby without `RubyVM`. |
 | `ocaml` | `Makefile` | Compiles each module once, and links the test executables from the compiled modules. |
+| `ocaml` | `sdk_config.ml` | Adds `shared_config ()`, the config every client of the process shares. |
+| `ocaml` | `sdk_client.ml` | The constructors pass `Sdk_config.shared_config ()`. |
+| `ocaml` | `sdk_features.ml` | The `test` feature's mock reads a copy of a point's arguments. |
+| `ocaml` | `test/t_construction.ml` and `test/t_main.ml` | Test that clients share one config, and that the suite leaves it as built. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
