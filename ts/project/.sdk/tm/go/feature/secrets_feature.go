@@ -443,6 +443,7 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 			token = bought
 		}
 
+		utility.CancelBody(res)
 		f.reauth(fetchdef, token)
 
 		attempt++
@@ -587,6 +588,7 @@ func (f *SecretsFeature) buyonce() (string, error) {
 	fetch := func(at string, fd map[string]any) (map[string]any, error) {
 		res, err := utility.Fetcher(f.rootctx, at, fd)
 		if nil != err {
+			utility.CancelBody(res)
 			return nil, err
 		}
 		out, _ := res.(map[string]any)
@@ -635,6 +637,7 @@ func (f *SecretsFeature) buyonce() (string, error) {
 			break
 		}
 		at = next
+		utility.CancelBody(res)
 		res, err = fetch(at, fetchdef)
 		if nil != err {
 			return "", err
@@ -643,6 +646,7 @@ func (f *SecretsFeature) buyonce() (string, error) {
 
 	status := core.ToInt(res["status"])
 	if 200 > status || 300 <= status {
+		utility.CancelBody(res)
 		return "", sekreto.Fail(
 			"secrets: token exchange failed: " + strconv.Itoa(status) + " from " + url)
 	}

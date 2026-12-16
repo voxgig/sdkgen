@@ -523,6 +523,13 @@ of the way of your API's own surface.
 `onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
 instead of polled.
 
+A record belongs to the client rather than to one call, so every request the
+client makes updates the same record. Where requests run at once, each one
+is still counted once, and a field that holds a last value (`last`,
+`lastRequestId`, `ms`) holds the value of the request that updated the
+record most recently, which need not be the request that started last. Read
+a record once the requests it describes have returned.
+
 ### Deterministic tests
 
 Every feature that measures time or invents an identifier takes an
@@ -612,7 +619,9 @@ a fresh copy its body plan supplies, and only on a method that may be
 repeated: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any
 method whose request carries the idempotency key. Without a fresh copy the
 first failure is final, and the call fails with `binary_source_spent`, its
-cause the failure itself. Nothing buffers a stream to make it re-sendable.
+cause the failure itself. Where that failure is an answer, its status and
+headers stay readable and its body is let go unread. Nothing buffers a
+stream to make it re-sendable.
 `retry` owns an attempt that failed before the response body; a download
 that fails inside its body is not requested again.
 

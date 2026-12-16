@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (lua/src/sekreto/plugins/minivault.lua)
--- Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+-- VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (lua/src/sekreto/plugins/minivault.lua)
+-- Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- A mini vault: every secret a project owns, encrypted, in ONE FILE.
 --
@@ -123,6 +123,9 @@ local KEYLEN = 32
 local IVLEN = 12
 local TAGLEN = 16
 local SALTLEN = 16
+
+-- The format holds a key's round count as a u32.
+local ITERMAX = 0xffffffff
 
 --- The PBKDF2-HMAC-SHA256 round count when a caller names none.
 M.ITERATIONS = 210000
@@ -1077,6 +1080,62 @@ function Vault:rotate()
   -- this one just wrote, which is the same rule every other change
   -- follows.
   self:close()
+end
+
+--- Re-seal THIS key's ring under a new passphrase and a fresh salt. Its
+--- id, its role, every other key and every secret stay, so it needs no
+--- root and a restricted key may rekey itself.
+function Vault:rekey(passphrase, options)
+  if 'string' ~= type(passphrase) or '' == passphrase then
+    mvfail('a rekey needs a passphrase')
+  end
+
+  local asked = nil
+  if nil ~= options then
+    asked = options.iterations
+  end
+  if nil ~= asked and not ('integer' == math.type(asked) and 0 <= asked and asked <= ITERMAX) then
+    mvfail('rekey iterations must be a whole number from 1 to ' .. ITERMAX)
+  end
+
+  local file = self:load()
+  local at = nil
+  for index, record in ipairs(file.keys) do
+    if self.keyid == record.id then
+      at = index
+      break
+    end
+  end
+  local record = file.keys[at]
+
+  -- The ring's own bytes, so that a key's role and grants are carried
+  -- over exactly rather than rebuilt from what this handle derived.
+  local plain = unseal(
+    kek(self.passphrase, record.salt, record.iters),
+    record.ring,
+    AAD_RING .. self.keyid,
+    'wrong passphrase for key ' .. self.keyid .. ', or a damaged vault')
+
+  local iters = record.iters
+  if nil ~= asked and 0 ~= asked then
+    iters = asked
+  end
+  local salt = random(SALTLEN)
+  local ring = seal(kek(passphrase, salt, iters), plain, AAD_RING .. self.keyid)
+
+  -- The metadata a master sealed is untouched: it is bound to the id,
+  -- which does not change. Save first, adopt second, as rotate does.
+  file.keys[at] = { id = self.keyid, salt = salt, iters = iters, ring = ring, meta = record.meta }
+  self:save(file)
+
+  local opened = {}
+  for key, value in pairs(self.opened) do
+    opened[key] = value
+  end
+  opened.ring = ring
+
+  self.passphrase = passphrase
+  self.opened = opened
 end
 
 -- --------------------------------------------------- opening and creating

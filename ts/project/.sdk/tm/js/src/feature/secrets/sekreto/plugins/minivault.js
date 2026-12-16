@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.2.1 (javascript/plugins/minivault.js)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto 0.3.0 (javascript/plugins/minivault.js)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
@@ -95,6 +95,7 @@ function fail(text) {
  * shifted. Checked where an id is ACCEPTED, so the refusal names the id
  * rather than the file. */
 const IDMAX = 255
+const ITERMAX = 0xffffffff
 
 function checkid(id, what) {
   if ('string' !== typeof id || '' === id) {
@@ -381,7 +382,7 @@ function openvault(options) {
   const opts = options || {}
   const file = opts.file
   const keyid = opts.key || MASTERKEY
-  const passphrase = opts.passphrase
+  let passphrase = opts.passphrase
   const iterations = opts.iterations || ITERATIONS
 
   if ('string' !== typeof file || '' === file) {
@@ -733,6 +734,42 @@ function openvault(options) {
         grants: {},
         ring: fresh.ring,
       }
+    },
+
+    // Re-seal THIS key's ring under a new passphrase and a fresh salt.
+    // Its id, its role, every other key and every secret stay, so it
+    // needs no root and a restricted key may rekey itself.
+    rekey: (phrase, options) => {
+      if ('string' !== typeof phrase || '' === phrase) {
+        fail('a rekey needs a passphrase')
+      }
+
+      const asked = null == options ? undefined : options.iterations
+      if (null != asked && 0 !== asked &&
+        !(Number.isInteger(asked) && 0 < asked && asked <= ITERMAX)) {
+        fail('rekey iterations must be a whole number from 1 to ' + ITERMAX)
+      }
+
+      const { vault, open } = load()
+      const at = vault.keys.findIndex((k) => k.id === keyid)
+      const record = vault.keys[at]
+
+      // The ring's own bytes, so that a key's role and grants are carried
+      // over exactly rather than rebuilt from what this handle derived.
+      const plain = unseal(kek(passphrase, record.salt, record.iters), record.ring,
+        AAD_RING + keyid, 'wrong passphrase for key ' + keyid + ', or a damaged vault')
+
+      const iters = null == asked || 0 === asked ? record.iters : asked
+      const salt = random(SALTLEN)
+      const ring = seal(kek(phrase, salt, iters), plain, AAD_RING + keyid)
+
+      // The metadata a master sealed is untouched: it is bound to the id,
+      // which does not change. Save first, adopt second, as rotate does.
+      vault.keys[at] = { id: keyid, salt, iters, ring, meta: record.meta }
+      save(vault)
+
+      passphrase = phrase
+      opened = { ...open, ring }
     },
   }
 

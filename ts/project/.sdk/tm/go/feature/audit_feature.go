@@ -1,6 +1,8 @@
 package feature
 
 import (
+	"sync"
+
 	"GOMODULE/core"
 	"GOMODULE/utility"
 )
@@ -9,9 +11,10 @@ type AuditFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
 	options map[string]any
-	seq     int
 
 	// Activity tracking (mirrors the ts client._audit record).
+	mu      sync.Mutex
+	seq     int
 	Records []map[string]any
 }
 
@@ -60,8 +63,6 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 	}
 	ctx.Out[auditSeenKey] = true
 
-	f.seq++
-
 	actor := "anonymous"
 	if a := foptStr(f.options, "actor", ""); a != "" {
 		actor = a
@@ -78,7 +79,6 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 	}
 
 	record := map[string]any{
-		"seq":           f.seq,
 		"ts":            foptNow(f.options)(),
 		"actor":         actor,
 		"entity":        entity,
@@ -100,13 +100,19 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 			record["bytes"] = moved.bytes
 		}
 	}
-	record = fclean(ctx, record)
 
+	// The sequence number is taken with the append, so the records stay in
+	// its order when requests run at once.
+	f.mu.Lock()
+	f.seq++
+	record["seq"] = f.seq
+	record = fclean(ctx, record)
 	f.Records = append(f.Records, record)
 	max := foptInt(f.options, "max", 1000)
 	for len(f.Records) > max {
 		f.Records = f.Records[1:]
 	}
+	f.mu.Unlock()
 
 	fsink(f.options["sink"], record)
 }

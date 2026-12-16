@@ -5606,6 +5606,61 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
 })
 
 
+
+// The struct heap has no collector, so every operation runs in a struct scope;
+// heap_test.exs measures the rows calls leave, against an unscoped control.
+// ExUnit's --trace writes a line after a test's name, so none is anchored.
+const HEAP_FEATURES = ['test', 'log', 'cache', 'retry', 'timeout', 'audit', 'clienttrack',
+  'cost', 'debug', 'idempotency', 'metrics', 'ratelimit', 'telemetry']
+
+const HEAP_LINES = [
+  /heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control, \d+ rounds: [1-9]\d* by nothing$/m,
+  /heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
+  /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+$/m,
+  /heap: a client returned from a scope: (\d+) of \1 operations$/m,
+  /heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
+  /heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
+  /heap: a callback that stores what it is handed: without keep\/1 the read after the call raises ArgumentError \(3rd argument: not a list\); with keep\/1 it reads \S+$/m,
+]
+
+describe('the elixir struct heap stays bounded across calls', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-elixir-heap-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  test('elixir: operations leave only what their results and the client hold', async (t) => {
+    const sdkroot = Path.join(tmp, 'elixir-heap')
+    await generateTo('elixir', sdkroot,
+      HEAP_FEATURES.map((f) => 'main: kit: feature: ' + f + ': active: true').join('\n'),
+      HEAP_FEATURES)
+
+    const suite = Path.join('test', 'heap_test.exs')
+    ok(Fs.readFileSync(Path.join(sdkroot, suite), 'utf8').includes('defp ops do'),
+      'elixir: the heap test found no entity to drive')
+
+    const cmd = mixTest(['--trace', suite])
+    if (null == cmd) return t.skip('no usable elixir toolchain here (elixir + mix)')
+    const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    if (ran.unlaunchable) {
+      return t.skip('elixir: the toolchain could not be started here: ' + tail(ran.out, 3))
+    }
+    if (ran.timedOut) return t.skip('elixir: ' + ran.out)
+
+    const out = ran.out.split(/\r?\n/).join('\n')
+    ok(ran.ok, 'elixir: the heap test failed:\n' + tail(out))
+    for (const line of HEAP_LINES) {
+      ok(line.test(out), 'elixir: the heap test printed no line matching ' + line + ':\n' + tail(out))
+    }
+  })
+})
+
 // The secrets suites assert the credential an SDK places, so for an API that
 // declares no auth each skips those cases and says why, and asserts in their
 // place that the feature places nothing and buys nothing; exit zero alone
@@ -10669,6 +10724,8 @@ type ConcurrencyLane = {
   shares?: string,
   // Model source generated beside the fixture's.
   extra?: string,
+  // Generated with every feature, where the suite races each one's state.
+  every?: boolean,
   prepare?: (sdkroot: string) => string | null,
   command: () => Command | null,
   // Builds and runs the suite with the command's toolchain, naming the build.
@@ -10885,13 +10942,17 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == go ? null : { bin: go, args: GO_CONCURRENCY_ARGS }
     },
     exec: goConcurrency,
+    every: true,
     ran: [
       /^--- PASS: TestConcurrentFirstRequests /m,
       /^--- PASS: TestConcurrentOperationResolution /m,
       /^--- PASS: TestConcurrentCleanRegistry /m,
       /^--- PASS: TestConcurrentRequestsWhileRegistering /m,
       /^--- PASS: TestConcurrentTestModeClients /m,
+      /^--- PASS: TestConcurrentTestModeRequests /m,
       /^--- PASS: TestConcurrentStreams /m,
+      /^--- PASS: TestConcurrentFeatures /m,
+      /: features: ran ([1-9]\d*) of \1$/m,
     ],
     race: GO_RACE_REPORT,
   },
@@ -11068,7 +11129,8 @@ describe('concurrent requests on one client share its state', () => {
       (lane.shares ?? 'its operation cache and secret registry'),
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
-        const files = await generateTo(lane.target, sdkroot, lane.extra)
+        const files = await generateTo(lane.target, sdkroot, lane.extra,
+          true === lane.every ? FULLSET_FEATURES : undefined)
 
         ok(null != files[lane.runner],
           'the concurrency test was not generated into the SDK: expected ' + lane.runner)

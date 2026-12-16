@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	vs "github.com/voxgig/struct"
 
@@ -16,6 +17,7 @@ type PagingFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._paging record).
+	mu   sync.Mutex
 	Last map[string]any
 }
 
@@ -335,7 +337,9 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 	}
 
 	result.Paging = paging
+	f.mu.Lock()
 	f.Last = paging
+	f.mu.Unlock()
 
 	if ctx.Ctrl != nil {
 		// The Context shares the caller's paging map by reference, so refill

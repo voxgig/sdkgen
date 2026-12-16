@@ -2265,6 +2265,26 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       ok(feature._info instanceof WeakMap && feature._tokens instanceof WeakMap, 'slot records')
     })
 
+    add('H47: an answer that comes once the transfer timer has lapsed is let go', async () => {
+      const shapes: Record<string, number> = {}
+      for (const shape of ['after the lapse', 'at the lapse']) {
+        let released = 0
+        const body = counted(4, 100, () => released++)
+        let reply: () => void = () => undefined
+        const s = scripted((_url, def) => new Promise((resolve) => {
+          reply = () => resolve(answer(200, typed(), body.stream))
+          if ('at the lapse' === shape) def.signal?.addEventListener('abort', reply, { once: true })
+        }))
+        const err = await refused(handle(via(s.fetch, { connect: 20 }), read).h.bytes())
+        strictEqual(err.code, 'timeout', shape + ': ' + err.message)
+        if ('after the lapse' === shape) reply()
+        await settle(() => 0 < released)
+        shapes[shape] = released
+      }
+      deepStrictEqual(shapes, { 'after the lapse': 1, 'at the lapse': 1 },
+        'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
+    })
+
     if (has('stream')) {
       add('H42: a stream() that was never read is let go by cancel()', async () => {
         for (const times of [1, 2]) {
