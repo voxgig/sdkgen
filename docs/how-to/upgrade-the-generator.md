@@ -2819,6 +2819,8 @@ same name renames it.
 | `c` | `tests/shared_config_test.c` | New: as in `swift`. |
 | `cpp` | `feature/test.hpp` | As in `java`. |
 | `cpp` | `test/shared_config_test.cpp` | New: as in `swift`. |
+| `zig` | `feature/test.zig` | As in `java`. |
+| `zig` | `test/generated_test.zig` | A last test loads through a route with a path parameter in test mode, then compares the shared config with a newly built one. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

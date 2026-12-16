@@ -2591,7 +2591,7 @@ src/cmp/zig/TestClean_zig.ts bf0fabeafdc0
 src/cmp/zig/TestCodec_zig.ts ec000ee4ff59
 src/cmp/zig/TestDirect_zig.ts c983974d4450
 src/cmp/zig/TestEntity_zig.ts 1dfb80364ff7
-src/cmp/zig/Test_zig.ts d3244e442a71
+src/cmp/zig/Test_zig.ts 41fdcab6d2db
 src/cmp/zig/fileexample_zig.ts 27f278209c4e
 src/cmp/zig/fragment/Build.fragment.zig decc2a756896
 src/cmp/zig/fragment/Entity.fragment.zig 93df66100d45
@@ -2681,7 +2681,7 @@ tm/zig/feature/secrets/sekreto/sekreto.zig 24cd3d255613
 tm/zig/feature/streaming.zig ff5a0dad2c8f
 tm/zig/feature/support.zig 47290d3ae9d6
 tm/zig/feature/telemetry.zig f23332b10dce
-tm/zig/feature/test.zig f5e6aba55ddb
+tm/zig/feature/test.zig d50676b3d734
 tm/zig/feature/test/store.zig ccd0edc42969
 tm/zig/feature/timeout.zig 27f878be340b
 tm/zig/feature/validate.zig 2c8f64534f75
