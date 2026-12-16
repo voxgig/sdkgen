@@ -622,7 +622,7 @@ tm/elixir/lib/projectname/done.ex 451b91db6015
 tm/elixir/lib/projectname/entity_base.ex 49ea52975dbc
 tm/elixir/lib/projectname/error.ex 6f324c40cce6
 tm/elixir/lib/projectname/feature.ex 866a7573449c
-tm/elixir/lib/projectname/feature/test.ex 6106a5196987
+tm/elixir/lib/projectname/feature/test.ex 0d9a8370fa02
 tm/elixir/lib/projectname/feature_add.ex 5bba88fe2cee
 tm/elixir/lib/projectname/feature_hook.ex b18c4beead0c
 tm/elixir/lib/projectname/feature_init.ex f8776bbfc429
@@ -669,6 +669,7 @@ tm/elixir/test/netsim_test.exs 4cc60e0d1ef2
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
 tm/elixir/test/pipeline_test.exs ec584c96d976
 tm/elixir/test/primary_utility_test.exs e607e04de49c
+tm/elixir/test/shared_config_test.exs ad16355f3374
 tm/elixir/test/stream_test.exs adcaa6598d60
 tm/elixir/test/struct_corpus_test.exs 4fac3861aa6f
 tm/elixir/test/support/feature_harness.ex b11b9f10c1d6
@@ -1041,7 +1042,7 @@ tm/js/src/Result.js 0cd509cec67d
 tm/js/src/Spec.js 641da1cfddbd
 tm/js/src/feature/README.md 630422c5567f
 tm/js/src/feature/base/BaseFeature.js 264e0b98075b
-tm/js/src/feature/test/TestFeature.js 6d8086ae1527
+tm/js/src/feature/test/TestFeature.js 6584ac53937b
 tm/js/src/types.js d3a48b851a00
 tm/js/src/utility/BinaryUtility.js f5d86c524592
 tm/js/src/utility/CleanUtility.js 21ee5000c714
@@ -1102,6 +1103,7 @@ tm/js/test/omni.js 345514561303
 tm/js/test/omni.test.js 0ddeaba756b9
 tm/js/test/pipeline.test.js 17124cf8a252
 tm/js/test/sdk-test-control.json 91aad509f363
+tm/js/test/sharedconfig.test.js badcc0873112
 tm/js/test/utility.js b3ec98c4f6a2
 tm/js/test/utility/Custom.test.js 4e10bfb879ef
 tm/js/test/utility/PrimaryUtility.test.js 09647220b1e6
@@ -1769,7 +1771,7 @@ tm/py/pkg/core/utility_type.py 313d223d78ef
 tm/py/pkg/entity/__init__.py e3b0c44298fc
 tm/py/pkg/feature/__init__.py e3b0c44298fc
 tm/py/pkg/feature/base_feature.py e53eb3f3dde6
-tm/py/pkg/feature/test_feature.py 1f20bd5271fe
+tm/py/pkg/feature/test_feature.py db296d8c551e
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py c40e42848c95
 tm/py/pkg/utility/clean.py 77c3822369e4
@@ -1832,6 +1834,7 @@ tm/py/test/test_netsim.py 079f28e0a26c
 tm/py/test/test_omni_smoke.py abeaa5fc717b
 tm/py/test/test_pipeline.py 0edf9fba1b34
 tm/py/test/test_primary_utility.py 40a978d04193
+tm/py/test/test_shared_config.py a27f4d032620
 tm/py/test/test_struct_utility.py aa1a3e28adf1
 tm/py/test/voxgig_omni/__init__.py c7834ee315d9
 tm/py/test/voxgig_omni/runner.py be00e52e99c2
@@ -2489,7 +2492,7 @@ tm/ts/src/Result.ts 4f983fb0bf12
 tm/ts/src/Spec.ts 4cda481b4c0b
 tm/ts/src/feature/README.md 630422c5567f
 tm/ts/src/feature/base/BaseFeature.ts f42ad986da12
-tm/ts/src/feature/test/TestFeature.ts 1bc5b3305047
+tm/ts/src/feature/test/TestFeature.ts eb83b41acbef
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 77f61e27aa85
 tm/ts/src/utility/BinaryUtility.ts d658d87b01f5
@@ -2551,6 +2554,7 @@ tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 4547922e163b
 tm/ts/test/pipeline.test.ts 585fd4629be3
 tm/ts/test/sdk-test-control.json fc9f12dbb98c
+tm/ts/test/sharedconfig.test.ts 73420f720137
 tm/ts/test/tsconfig.json 919b2e464c0b
 tm/ts/test/utility.ts f6ffebb2d88a
 tm/ts/test/utility/Corpus.test.ts e7efaa88df0f

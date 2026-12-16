@@ -803,6 +803,7 @@ class TestFeature extends BaseFeature {
     const select = struct.select
     const transform = struct.transform
     const isempty = struct.isempty
+    const clone = struct.clone
 
     const opname = getprop(op, 'name')
     const points = getpath(ctx.config, [
@@ -830,12 +831,13 @@ class TestFeature extends BaseFeature {
 
     // Path AND query: a path-only read misses a query-addressed record
     // (e.g. GET /result?trace_id=), which has no path param at all.
+    // select marks each child it reads, and the point is the shared config's.
     const reqdParams = transform(
-      select(getpath(point, ['args', 'params']), { reqd: true }),
+      select(clone(getpath(point, ['args', 'params'])), { reqd: true }),
       ['`$EACH`', '', '`$KEY.name`']
     )
     const reqdQuery = transform(
-      select(getpath(point, ['args', 'query']), { reqd: true }),
+      select(clone(getpath(point, ['args', 'query'])), { reqd: true }),
       ['`$EACH`', '', '`$KEY.name`']
     )
     const reqd = [...(reqdParams || []), ...(reqdQuery || [])]

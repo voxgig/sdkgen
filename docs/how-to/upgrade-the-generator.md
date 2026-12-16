@@ -2827,6 +2827,14 @@ same name renames it.
 | `perl` | `t/shared_config.t` | New: as in `swift`. |
 | `lua` | `feature/test_feature.lua` | As in `java`. |
 | `lua` | `test/shared_config_test.lua` | New: as in `swift`. |
+| `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
+| `elixir` | `test/shared_config_test.exs` | New: as in `swift`. |
+| `py` | `<name>_sdk/feature/test_feature.py` | As in `java`. |
+| `py` | `test/test_shared_config.py` | New: as in `swift`. |
+| `ts` | `src/feature/test/TestFeature.ts` | As in `java`. |
+| `ts` | `test/sharedconfig.test.ts` | New: as in `swift`. |
+| `js` | `src/feature/test/TestFeature.js` | As in `java`. |
+| `js` | `test/sharedconfig.test.js` | New: as in `swift`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
