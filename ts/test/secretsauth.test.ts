@@ -174,7 +174,7 @@ const SUITES: Record<string, Suite> = {
   },
   elixir: {
     file: 'elixir/test/feature/secrets/secrets_test.exs',
-    gate: /@noauth if\(nil == S\.getprop\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\), "auth"\),\s*do: "[^"]+"\)\s*if @noauth, do: IO\.puts\("SKIP secrets: " <> @noauth\)/,
+    gate: /@noauth if\(nil == S\.getprop\(ProjectName\.Omni\.at_home\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\)\), "auth"\),\s*do: "[^"]+"\)\s*if @noauth, do: IO\.puts\("SKIP secrets: " <> @noauth\)/,
     before: /^\s*(test|describe) "/m,
     whole: (src) => {
       const all = count(src, /^ {2}describe "/gm)

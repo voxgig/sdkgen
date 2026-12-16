@@ -1129,7 +1129,7 @@ defmodule ProjectName.FeatureTest do
       ProjectName.get_root_ctx(ProjectName.test()))
     cleanopts = S.jm(["active", clean])
     if keys != nil, do: S.setprop(cleanopts, "keys", keys)
-    S.setprop(ctx, "options", S.jm(["apikey", @action_secret, "clean", cleanopts]))
+    S.setprop(ctx, "options", ProjectName.Omni.at_path(S.jm(["apikey", @action_secret, "clean", cleanopts])))
     S.setprop(ctx, "config", S.jm(["options", S.jm([])]))
     opts = ProjectName.Utility.make_options(ctx)
     %{options: opts, cleancfg: S.getprop(ctx, "cleancfg")}

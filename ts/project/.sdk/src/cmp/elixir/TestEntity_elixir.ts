@@ -149,7 +149,7 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
     Enum.to_list(${Name}.EntityBase.stream(${Name}.${accessor}(${Name}.test(offline)), "list", nil, quiet))
 
     if ${Name}.FeatureHarness.has_feature("rbac") do
-      denied = ${Name}.test(nil, S.jm(["feature", S.jm(["rbac", S.jm(["active", true, "deny", true])])]))
+      denied = ${Name}.test(nil, ${Name}.Omni.at_path(S.jm(["feature", S.jm(["rbac", S.jm(["active", true, "deny", true])])])))
 
       err =
         assert_raise ${Name}.Error, fn ->
@@ -182,7 +182,7 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
         "PreUnexpected", fn _ctx -> S.setprop(seen, "n", S.getprop(seen, "n") + 1) end
       ])
 
-    client = ${Name}.new(S.jm(["feature", S.jm(["test", S.jm(["active", true])]), "extend", S.jt([hook])]))
+    client = ${Name}.Omni.extended_client(S.jm(["feature", S.jm(["test", S.jm(["active", true])]), "extend", S.jt([hook])]))
 
     err =
       try do
@@ -212,7 +212,7 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
         "PreUnexpected", fn _ctx -> S.setprop(seen, "n", S.getprop(seen, "n") + 1) end
       ])
 
-    client = ${Name}.new(S.jm(["feature", S.jm(["test", S.jm(["active", true])]), "extend", S.jt([hook])]))
+    client = ${Name}.Omni.extended_client(S.jm(["feature", S.jm(["test", S.jm(["active", true])]), "extend", S.jt([hook])]))
 
     err =
       try do
@@ -238,7 +238,7 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
       Content(`
   test "should refuse an invalid request" do
     if ${Name}.FeatureHarness.has_feature("validate") do
-      client = ${Name}.test(nil, S.jm(["feature", S.jm(["validate", S.jm(["active", true])])]))
+      client = ${Name}.test(nil, ${Name}.Omni.at_path(S.jm(["feature", S.jm(["validate", S.jm(["active", true])])])))
 
       err =
         assert_raise ${Name}.Error, fn ->

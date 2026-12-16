@@ -2286,6 +2286,41 @@ To be confirmed and filed, and fixed in P4 unless noted.
   the port. *Filed 2026-12-16 from P4.* The canonical release can make the
   field read-only outside the SDK, so an assignment fails to compile where
   it now does nothing.
+- elixir's make-options differs from ts's in three places, none of them
+  made by its port, and each is what an SDK that moves nothing does, so
+  each waits for the canonical release (R15). *Filed 2026-12-16 from P4.*
+  A caller's `clean.keys` list replaces the config's, as in go and php,
+  where ts merges the two by index. `auth_required` ends
+  `pass %{"<auth path>" => nil}`, nested at the option's path, where ts
+  ends `pass auth: null`, which the generated construction test pins; it
+  is how an elixir caller writes the pair, as perl's `=> undef` is. And a
+  server variable it cannot fill is refused as `server_var_required`, as
+  the item above has go, c, cpp, csharp, kotlin, perl and rust do, writing
+  `- pass` where ts writes `— pass`, as java and perl do, and naming the
+  map to pass in elixir's syntax. It falls back to the default on a
+  fractional `limit.buffer`, reads an empty `feature.idempotency.header`
+  as the default `Idempotency-Key` in its idempotency feature and its
+  binary transfer alike, and raises struct's own error, cleaned, on an
+  invalid option, as ts does. Two stay, each for a reason of the language.
+  A `utility` key replaces the member its camelCase name spells in snake
+  case, and any other is kept in `custom`, as in php, since elixir's
+  utility members are snake case. And no `system.fetch` default is
+  placed, since elixir has no runtime `fetch`: the transport, on
+  `:httpc`, is its own where the option is unset.
+- elixir's client is one of struct's map nodes, which take a write in
+  place, so its `"options"` key still takes one (F16): a new map set
+  there, or a write inside the map it holds. Since D20 closed F16 in
+  elixir the key holds a copy made at construction, so no such write
+  reaches a request. Before the port each of the three did: a header
+  written inside its `headers` was sent, a replaced `base` was called, and
+  a map set in place of the whole reached `direct()`, which checked
+  `allow.op` against it and refused every call when the map held no
+  `allow`. `options_map/1`, and `Helpers.opts_map/1` beside it, copy the
+  map the client reads, `"_options"`, which is the client's own by its
+  name alone, as c's `_options` is. A construction test pins all three
+  writes and fails against 4.77.0's templates. The canonical release can
+  drop the key, so a read of it fails where a write now does nothing.
+  *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

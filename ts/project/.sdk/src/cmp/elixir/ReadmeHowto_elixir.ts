@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { elixirLit, elixirString } from './utility_elixir'
+import { elixirLit, elixirOptions, elixirString } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -19,9 +19,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
+  const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `System.get_env("${env}")`])
+  const fetchClient = `${model.const.Name}.new(H.deep(${elixirOptions(optionPairs(model, [...credential,
+    ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')}))`
 
   const Name = model.const.Name
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -136,10 +141,7 @@ mock_fetch = fn _url, _fetchdef ->
   {response, nil}
 end
 
-sdk = ${Name}.new(H.deep(%{${credential.map(([name, env]) => `\n  "${name}" => System.get_env("${env}"),`).join('')}
-  "base" => "http://localhost:8080",
-  "system" => %{"fetch" => mock_fetch}
-}))
+sdk = ${fetchClient}
 \`\`\`
 
 ### Run the test suite

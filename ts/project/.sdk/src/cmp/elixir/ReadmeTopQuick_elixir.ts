@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, entityIdField, opRequestShape, entityCollection, exampleVarName, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, opRequestShape, entityCollection, exampleVarName, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+import { elixirLit, elixirListArgs, elixirString, quickClient } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -22,16 +22,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" => System.get_env("${envName(model)}_APIKEY")`] : []),
-    ...(showSecret ? [`"secret" => System.get_env("${envName(model)}_SECRET")`] : []),
-    ...(0 === svars.length ? [] : [`"server" => %{` +
-      svars.map((v: any) => `"${v.name}" => "<${v.name}>"`).join(', ') + `}`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${Name}.new()`
-    : `${Name}.new(H.deep(%{${ctorFields.join(', ')}}))`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`\`\`\`elixir
 alias ${Name}.Helpers, as: H

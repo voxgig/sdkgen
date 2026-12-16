@@ -105,6 +105,9 @@ defmodule ProjectName.PrimaryUtilityTest do
 
     ctx = ProjectName.Context.new(ctxmap, nil)
     S.setprop(ctx, "utility", util)
+
+    # The corpus writes options at the generator's paths.
+    if S.getprop(ctx, "options") != nil, do: S.setprop(ctx, "options", O.at_path(S.getprop(ctx, "options")))
     S.setprop(ctx, "config", S.getprop(rootctx, "config"))
 
     if Keyword.get(opts, :client, false), do: S.setprop(ctx, "client", sdk)
@@ -239,7 +242,7 @@ defmodule ProjectName.PrimaryUtilityTest do
   defp auth_credential(scheme) do
     auth = S.jm(["prefix", "", "basic", false])
     if scheme != nil, do: S.setprop(auth, "scheme", scheme)
-    probe = ProjectName.test(nil, S.jm(["apikey", "PROBE", "auth", auth]))
+    probe = ProjectName.test(nil, O.at_path(S.jm(["apikey", "PROBE", "auth", auth])))
     specmap = S.jm(["headers", S.jm([]), "query", S.jm([]), "step", "s"])
     ctx = livectx(S.jm(["spec", specmap]), sdk: probe, client: true)
     U.prepare_auth(ctx)
@@ -345,9 +348,18 @@ defmodule ProjectName.PrimaryUtilityTest do
     runsection.("makeOptions", fn args ->
       vin = argnode(args, 0)
       ctx = livectx(S.jm([]), base)
-      S.setprop(ctx, "config", S.getprop(vin, "config"))
-      S.setprop(ctx, "options", S.getprop(vin, "options"))
-      unwrap(U.make_options(ctx))
+      config = S.getprop(vin, "config")
+
+      if S.ismap(config) and S.getprop(config, "options") != nil do
+        config = S.clone(config)
+        S.setprop(config, "options", O.at_path(S.getprop(config, "options")))
+        S.setprop(ctx, "config", config)
+      else
+        S.setprop(ctx, "config", config)
+      end
+
+      S.setprop(ctx, "options", O.at_path(S.getprop(vin, "options")))
+      O.at_home(unwrap(U.make_options(ctx)))
     end)
 
     runsection.("makeRequest", fn args -> ctxrun.(args, base, &U.make_request/1) end)
@@ -357,7 +369,7 @@ defmodule ProjectName.PrimaryUtilityTest do
     # default options - the corpus supplies the base URL the cases assert on -
     # so the section gets a client built from that block. prepareAuth has a
     # test of its own below, on the same terms.
-    specsdk = ProjectName.test(nil, setup_opts(spec, "makeSpec"))
+    specsdk = ProjectName.test(nil, O.at_path(setup_opts(spec, "makeSpec")))
     specopts = [sdk: specsdk, client: true]
 
     runsection.("makeSpec", fn args -> ctxrun.(args, specopts, &U.make_spec/1) end)
@@ -449,7 +461,7 @@ defmodule ProjectName.PrimaryUtilityTest do
   # none is the regression this section exists to catch.
   @tag :prepare_auth
   test "the prepareAuth corpus section, on this SDK's own credential", %{run: run} do
-    if nil == S.getprop(S.getprop(ProjectName.Config.shared_config(), "options"), "auth") do
+    if nil == S.getprop(O.at_home(S.getprop(ProjectName.Config.shared_config(), "options")), "auth") do
       IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <>
         "this SDK's config declares no auth, so it places no credential")
     else
@@ -468,7 +480,7 @@ defmodule ProjectName.PrimaryUtilityTest do
       cred = auth_credential(S.getpath(authopts, "auth.scheme"))
       assert cred != nil, "prepare_auth placed no credential in headers or query"
 
-      authsdk = ProjectName.test(nil, authopts)
+      authsdk = ProjectName.test(nil, O.at_path(authopts))
       node = auth_retarget(section(run.spec, "prepareAuth"), cred)
 
       run.runsetflags.(node, %{name: "primary.prepareAuth"}, fn args ->

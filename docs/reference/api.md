@@ -811,10 +811,11 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure`, `swift`, `lua`, `csharp`, `ocaml` and `kotlin` targets read their
-options through the table, so a template or component written for one of them,
-a package's included, reads an option the same way. It then reads the option
-wherever a project sets it. The names below are those of `ts` and `js`.
+`clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin` and `elixir` targets
+read their options through the table, so a template or component written for
+one of them, a package's included, reads an option the same way. It then reads
+the option wherever a project sets it. The names below are those of `ts` and
+`js`.
 A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -832,8 +833,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `swift` template](#in-a-swift-template),
 [a `lua` template](#in-a-lua-template),
 [a `csharp` template](#in-a-csharp-template),
-[an `ocaml` template](#in-an-ocaml-template) and
-[a `kotlin` template](#in-a-kotlin-template) have names of their own.
+[an `ocaml` template](#in-an-ocaml-template),
+[a `kotlin` template](#in-a-kotlin-template) and
+[an `elixir` template](#in-an-elixir-template) have names of their own.
 
 ### `OPTION`
 
@@ -1029,6 +1031,20 @@ carries no record of reads as unset. An entry's `oe_keys` holds its path
 split at each dot, so a read splits no string. `Sdk_option.path id` gives
 the path a caller sets an option at, and `feature_path name key` the path
 of a feature's option, which a message that names the option prints.
+
+### In an `elixir` template
+
+Every module of an `elixir` SDK takes the SDK's name as a prefix, written
+`<Name>` here. The generated `lib/schema.ex` returns the entries from
+`<Name>.Schema.option()`, keyed by id, and the module `<Name>.Option` holds
+the accessors as functions, in snake case:
+`<Name>.Option.option(ctx, <Name>.Option.entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active?`.
+`entry(id)` gives an option's entry, and `derived(name)` a derived one:
+`<Name>.Option.option(ctx, <Name>.Option.derived("testmode"))` says whether
+the client is in test mode. `path(id)` gives the path a caller sets an
+option at, and `feature_path(name, key)` the path of a feature's option,
+which a message that names the option prints.
 
 ### A call's `headers`
 
