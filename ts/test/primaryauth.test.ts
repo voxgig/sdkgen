@@ -116,7 +116,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   elixir: {
     file: 'elixir/test/primary_utility_test.exs',
-    reads: /if nil == S\.getprop\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\), "auth"\) do\s*IO\.puts\("SKIP /,
+    reads: /if nil == S\.getprop\(O\.at_home\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\)\), "auth"\) do\s*IO\.puts\("SKIP /,
     runs: /run\.runsetflags\.\(node, %\{name: "primary\.prepareAuth"\}/,
   },
   clojure: {

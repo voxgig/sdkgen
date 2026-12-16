@@ -140,6 +140,21 @@ const CPP_FORMS: [string, RegExp][] = [
     /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*sharedOptspec\(\)\s*,\s*(\{\s*)?"/],
 ]
 
+// An elixir feature reads its own options from `opts`, so a literal key is an
+// option read only off `options`; the copy clones the client's own map.
+const ELIXIR_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\bS\.get(prop|path)\(\s*_?(ctx|rootctx)\s*,\s*"options\b/],
+  ['the client\'s options map',
+    /(?<!S\.clone\()\bS\.get(prop|path)\(\s*(client|S\.getprop\(\s*ctx\s*,\s*"client"\s*\))\s*,\s*"_?options"/],
+  ['the copy options_map hands a caller', /\.(options_map|opts_map)\(/],
+  ['an option by a literal key in a map',
+    /\bS\.get(prop|path)\(\s*options\s*,\s*"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
+  ['a config default by its id',
+    /\bS\.get(prop|path)\(\s*(config|S\.getprop\(\s*ctx\s*,\s*"config"\s*\))\s*,\s*"options\b/],
+  ['a spec default by a literal key', /\boptspec\(\)\s*,\s*"/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
@@ -147,8 +162,9 @@ const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:
 const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
 const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
 const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
+const ELIXIR_CLIENT_MAP = /\bS\.get(prop|path)\(\s*opts\s*,\s*"/
 
-// py's, rb's and perl's templates comment with a hash, their components as ts does.
+// py's, rb's, perl's and elixir's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
 
 // A target's runtime sits under `src` unless its reader names other roots.
@@ -237,6 +253,14 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.go$/,
     roots: [''],
     skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
+  },
+  // elixir's runtime sits under lib; the vendored libraries are not read.
+  elixir: {
+    forms: ELIXIR_FORMS,
+    boundary: /[\\/]projectname[\\/](make_options|option)\.ex$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.ex$/,
+    roots: ['lib'], comment: PY_COMMENT, client: ELIXIR_CLIENT_MAP,
+    skip: /^tm[\\/]elixir[\\/]lib[\\/](utility[\\/]struct|projectname[\\/]feature[\\/]secrets[\\/](plugin|sekreto))[\\/]/,
   },
   // cpp's client sits in its core header; the vendored libraries are not read.
   cpp: {
@@ -590,6 +614,43 @@ describe('options are read through the table', () => {
       '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
     ]) {
       assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('elixir: each form finds the read it names', () => {
+    const old = [
+      'feature_order = S.getpath(opts, "__derived__.featureorder")',
+      'numeric_option(S.getprop(S.getprop(ctx, "options"), "maxBuffer"), dflt)',
+      'Utility.allowed?(S.getpath(S.getprop(client, "options"), "allow.op"), op)',
+      'opts = if S.ismap(opts), do: opts, else: S.getprop(S.getprop(ctx, "client"), "options")',
+      'options = H.opts_map(S.getprop(ctx, "client"))',
+      'options = ProjectName.options_map(S.getprop(f, "client"))',
+      'id = if filled?(held), do: held, else: str(S.getprop(options, "apikey"))',
+      'declared = S.getpath(S.getprop(ctx, "config"), "options.auth")',
+      'dflt = numeric_option(S.getprop(ProjectName.Schema.optspec(), "maxBuffer"), @default_max)',
+    ]
+    for (const line of old) {
+      assert.ok(ELIXIR_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(ELIXIR_CLIENT_MAP.test('given = S.getprop(opts, "extend")'))
+    const builds = [
+      '    S.setprop(rootctx, "options", opts)',
+      '    out = S.clone(S.getprop(client, "_options"))',
+      '    S.setprop(ctx, "options", inh_map.("options"))',
+      '  defdelegate opts_map(client), to: ProjectName, as: :options_map',
+      '  def options_map(client) do',
+    ]
+    for (const line of builds) {
+      assert.ok(!ELIXIR_FORMS.some(([, form]) => form.test(line)) && !ELIXIR_CLIENT_MAP.test(line), line)
+    }
+    // A feature's own map, which a feature reads by its own keys.
+    for (const line of [
+      '        headers = S.getprop(opts, "headers")',
+      '    path = S.getprop(opts, "path")',
+      '    dflt = numeric_option(O.walk(ProjectName.Schema.optspec(), O.path("limit.buffer")), @default_max)',
+    ]) {
+      assert.ok(!ELIXIR_FORMS.some(([, form]) => form.test(line)), line)
     }
   })
 
