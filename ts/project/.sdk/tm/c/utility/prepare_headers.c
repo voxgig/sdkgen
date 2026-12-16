@@ -150,16 +150,40 @@ static char* cookie_pair(const char* wire, voxgig_value* val) {
   return joined;
 }
 
-voxgig_value* prepare_headers_util(Context* ctx) {
-  voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;
+// Removes every header of the name, whatever its case.
+static void remove_named(voxgig_value* out, const char* name) {
+  voxgig_map* om = voxgig_as_map(out);
+  for (size_t j = om->len; j > 0; j--) {
+    if (same_name(om->entries[j - 1].key, name)) {
+      voxgig_value* dk = voxgig_new_string(om->entries[j - 1].key);
+      voxgig_delprop(out, dk);
+      voxgig_release(dk);
+    }
+  }
+}
 
-  voxgig_value* headers = getp(options, "headers");
+voxgig_value* prepare_headers_util(Context* ctx) {
+  voxgig_value* headers = option_value(ctx, option_entry("headers"));
   voxgig_value* out = NULL;
   if (!v_is_noval(headers) && !v_is_null(headers)) {
     voxgig_value* cloned = voxgig_clone(headers);
     if (voxgig_is_map(cloned)) out = cloned;
   }
   if (NULL == out) out = voxgig_new_map();
+
+  // A call's own headers replace the client's of the same name, whatever its case.
+  voxgig_value* call = NULL != ctx->ctrl ? ctx->ctrl->headers : NULL;
+  if (voxgig_is_map(call)) {
+    voxgig_value* given = cmap(1, "headers", call);
+    clean_add_sensitive_util(ctx, given);
+    voxgig_release(given);
+    voxgig_map* cm = voxgig_as_map(call);
+    for (size_t i = 0; i < cm->len; i++) {
+      remove_named(out, cm->entries[i].key);
+      voxgig_value* val = cm->entries[i].value;
+      if (!v_is_noval(val) && !v_is_null(val)) setp(out, cm->entries[i].key, val);
+    }
+  }
   media_headers(ctx->point, out);
 
   // A header argument replaces a default of the same name, whatever its case.
@@ -175,14 +199,7 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     char* key = (char*)malloc(n + 1);
     for (size_t k = 0; k < n; k++) key[k] = (char)tolower((unsigned char)wire[k]);
     key[n] = '\0';
-    voxgig_map* om = voxgig_as_map(out);
-    for (size_t j = om->len; j > 0; j--) {
-      if (same_name(om->entries[j - 1].key, key)) {
-        voxgig_value* dk = voxgig_new_string(om->entries[j - 1].key);
-        voxgig_delprop(out, dk);
-        voxgig_release(dk);
-      }
-    }
+    remove_named(out, key);
     char* text = voxgig_stringify(val, -1);
     setp(out, key, voxgig_new_string_take(text, strlen(text)));
     free(key);

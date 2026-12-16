@@ -4,7 +4,13 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+import {
+  canonScalarKey, envName, fact, optionPairs, optionPath, requiredItems, serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 
 const CPP_RESERVED = new Set<string>([
@@ -120,6 +126,38 @@ function cppListMatch(entity: any): string {
 }
 
 
+// An option's value: code as given, or the vmap of the pairs nested under it.
+function cppOptionValue(value: any): string {
+  return Array.isArray(value) ?
+    'vmap({' + value.map(([key, val]: [string, any]) =>
+      '{"' + cppEscape(key) + '", ' + cppOptionValue(val) + '}').join(', ') + '})' :
+    value
+}
+
+
+// The client a quick start makes: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, each at its record's path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const SDK = model.const.Name + 'SDK'
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const key = showKey && null != optionPath(model, 'apikey')
+  const secret = showSecret && null != optionPath(model, 'password')
+  const pairs: OptionPairs = optionPairs(model, [
+    ...(key ? [['apikey', 'Value(key ? key : "")'] as [string, any]] : []),
+    ...(secret ? [['password', 'Value(secret ? secret : "")'] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, 'Value("<' + v.name + '>")'])] as [string, any]]),
+  ])
+  return 0 === pairs.length ? 'auto client = ' + SDK + '::create();' :
+    (key ? 'const char* key = std::getenv("' + envName(model) + '_APIKEY");\n' : '') +
+    (secret ? 'const char* secret = std::getenv("' + envName(model) + '_SECRET");\n' : '') +
+    'auto client = std::make_shared<' + SDK + '>(vmap({' +
+    pairs.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v) + '},').join('') +
+    '\n}));'
+}
+
+
 export {
   CPP_RESERVED,
   cppEntityTest,
@@ -127,5 +165,7 @@ export {
   cleanModel,
   cppConfigLiterals,
   cppEscape,
+  cppOptionValue,
   cppVarName,
+  quickClient,
 }

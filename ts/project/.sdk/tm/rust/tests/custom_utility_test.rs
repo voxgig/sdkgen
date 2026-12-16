@@ -1,4 +1,7 @@
 
+mod common;
+
+use common::at_path;
 use RUSTCRATE::core::helpers::{call_vfn, getp, jo, vfn};
 use RUSTCRATE::{test_sdk, Value};
 
@@ -40,10 +43,10 @@ fn custom_utility_basic() {
 
     let client = test_sdk(
         Value::Noval,
-        jo(vec![
+        at_path(&jo(vec![
             ("apikey", Value::str("APIKEY01")),
             ("utility", utility_opts),
-        ]),
+        ])),
     );
 
     let u = client.get_utility();

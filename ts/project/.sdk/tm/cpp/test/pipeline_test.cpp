@@ -19,7 +19,7 @@ using namespace sdk::fh;
 
 // plClient builds a client + isolated utility for pipeline utility tests.
 static std::shared_ptr<ProjectNameSDK> plClient(const Value& sdkopts) {
-  return ProjectNameSDK::testSDK(Value::undef(), sdkopts);
+  return ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(sdkopts));
 }
 
 static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, const Value& ctrl) {
@@ -463,7 +463,7 @@ static void prepareAuth_missingApikeyDropsHeader() {
   Value sdkopts = fhKeyed(fhMap({{"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(false)}})}}));
   auto cred = authCredential(authScheme(sdkopts));
   auto client = plClient(sdkopts);
-  Value options = client->optionsMap();
+  Value options = sdktest::atHome(client->optionsMap());
   Value apikey = getp(options, "apikey");
   if (apikey.is_string() && !apikey.as_string().empty()) {
     // SDK options carry a configured apikey; case not reproducible here.
@@ -480,7 +480,7 @@ static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
   Value sdkopts = fhKeyed(fhMap({{"apikey", Value("K")}}));
   auto cred = authCredential(authScheme(sdkopts));
   auto client = plClient(sdkopts);
-  Value options = client->optionsMap();
+  Value options = sdktest::atHome(client->optionsMap());
   if (!is_nullish(getp(options, "auth"))) {
     // Option validation supplies an auth shape for this SDK, so a truly
     // auth-less client cannot be constructed here.
@@ -496,20 +496,21 @@ static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
 // --- feature order (array form + test-first default) ------------------------
 
 // The config declares each feature named here: makeOptions refuses any other.
-static Value featureOrderOpts(const Value& feature) {
+static CtxPtr featureOrderCtx(const Value& feature) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = fhMap({{"feature", feature}});
+  cs.options = sdktest::atPath(fhMap({{"feature", feature}}));
   cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
     {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
-  return utility->makeOptions(ctx);
+  ctx->options = utility->makeOptions(ctx);
+  return ctx;
 }
 
-static std::string orderJoin(const Value& opts) {
-  Value order = Struct::getpath(opts, {"__derived__", "featureorder"});
+static std::string orderJoin(const CtxPtr& ctx) {
+  Value order = util::option(ctx, util::DERIVED().featureorder);
   std::string out;
   if (order.is_list()) {
     bool first = true;
@@ -523,17 +524,18 @@ static std::string orderJoin(const Value& opts) {
 }
 
 static void featureOrder_mapIsTestFirst() {
-  Value opts = featureOrderOpts(fhMap({
+  CtxPtr ctx = featureOrderCtx(fhMap({
       {"metrics", fhMap({{"active", Value(true)}})},
       {"test", fhMap({{"active", Value(true)}})}}));
-  ASSERT_EQ(orderJoin(opts), std::string("test,metrics"), "map is test-first");
+  ASSERT_EQ(orderJoin(ctx), std::string("test,metrics"), "map is test-first");
 }
 
 static void featureOrder_arrayIsExplicit() {
-  Value opts = featureOrderOpts(vlist({
+  CtxPtr ctx = featureOrderCtx(vlist({
       fhMap({{"name", Value("metrics")}, {"active", Value(true)}}),
       fhMap({{"name", Value("test")}, {"active", Value(true)}})}));
-  ASSERT_EQ(orderJoin(opts), std::string("metrics,test"), "array is explicit");
+  ASSERT_EQ(orderJoin(ctx), std::string("metrics,test"), "array is explicit");
+  Value opts = sdktest::atHome(ctx->options);
   // the list is normalized to a map for merge/init, opts preserved.
   ASSERT_TRUE(is_true(Struct::getpath(opts, {"feature", "metrics", "active"})),
               "metrics.active preserved");
@@ -542,10 +544,10 @@ static void featureOrder_arrayIsExplicit() {
 }
 
 static void featureOrder_mapNoTestSorted() {
-  Value opts = featureOrderOpts(fhMap({
+  CtxPtr ctx = featureOrderCtx(fhMap({
       {"retry", fhMap({{"active", Value(true)}})},
       {"cache", fhMap({{"active", Value(true)}})}}));
-  ASSERT_EQ(orderJoin(opts), std::string("cache,retry"), "map no-test sorted");
+  ASSERT_EQ(orderJoin(ctx), std::string("cache,retry"), "map no-test sorted");
 }
 
 // --- makePoint: allow.op ---------------------------------------------------
@@ -562,7 +564,9 @@ static void makePoint_allowEntryMayNameAnAction() {
     CtxPtr ctx = plCtx(client, utility, Value::undef());
     ctx->op = std::make_shared<Operation>(vmap({{"entity", Value("episode")}, {"name", Value("load")},
         {"input", Value("match")}, {"points", vlist({plain, audio})}}));
-    ctx->options = vmap({{"allow", vmap({{"op", Value(allow)}})}});
+    // A context built by hand reads its own options, not its client's table.
+    ctx->options = sdktest::atPath(vmap({{"allow", vmap({{"op", Value(allow)}})}}));
+    ctx->optable = Value::undef();
     ctx->reqmatch = reqmatch;
     ctx->match = vmap();
     return utility->makePoint(ctx);
