@@ -90,11 +90,13 @@ public class RetryFeature : BaseFeature
             }
             if (streamed && fetchdef.GetValueOrDefault("reopen") is not Func<Stream>)
             {
+                SdkUtility.Release(res);
                 throw Spent(ctx, res, err);
             }
 
             var wait = Backoff(res, attempt, minDelay, maxDelay, factor);
             Track(attempt + 1, res, err, wait);
+            SdkUtility.Release(res);
             SleepMs(ctx, fetchdef, wait);
             attempt++;
 

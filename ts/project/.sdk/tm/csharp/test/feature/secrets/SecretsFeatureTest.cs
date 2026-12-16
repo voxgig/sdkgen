@@ -2343,6 +2343,81 @@ public class SecretsFeatureTest
         Assert.Equal(6, looped);
     }
 
+    // The answers the exchange and its retry came by, each let go once unless
+    // it was read for its token. The direct() answer is let go too: direct()
+    // hands on no reader.
+    [Fact]
+    public void AnAnswerTheExchangeOrItsRetryDoesNotHandOnIsLetGoOnce()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var retried = new Wire { ApiStatus = new List<int> { 401, 200 } };
+            var refused = new Wire { ApiStatus = new List<int> { 401 }, TokenOk = 1 };
+            var moved = new Wire();
+            Func<string, Dictionary<string, object?>, Dictionary<string, object?>> movedfetch =
+                (url, fetchdef) => url.EndsWith("/auth/token")
+                    ? new Dictionary<string, object?>
+                    {
+                        ["status"] = 307,
+                        ["statusText"] = "Temporary Redirect",
+                        ["headers"] = new Dictionary<string, object?> { ["location"] = "/api/moved/token" },
+                    }
+                    : moved.Fetch(url.Replace("/moved/token", "/auth/token"), fetchdef);
+
+            var got = new Dictionary<string, string>
+            {
+                ["retried"] = HeldBy(retried.Fetch, ExchangeOpts(null)),
+                ["refused"] = HeldBy(refused.Fetch, ExchangeOpts(null)),
+                ["moved"] = HeldBy(movedfetch,
+                    ExchangeOpts(new Dictionary<string, object?> { ["redirect"] = "same-origin" })),
+            };
+            Assert.Equal(new Dictionary<string, string>
+            {
+                ["retried"] = "200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 1",
+                ["refused"] = "200 /auth/token: 0, 401 /thing: 1, 500 /auth/token: 1",
+                ["moved"] = "307 /auth/token: 1, 200 /moved/token: 0, 200 /thing: 1",
+            }, got);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
+    // Each answer a direct call came by, with the times it was let go.
+    private static string HeldBy(Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch,
+        Dictionary<string, object?> feature)
+    {
+        var seen = new List<(string Name, FhLetGo Body)>();
+        Func<string, Dictionary<string, object?>, Dictionary<string, object?>> counting = (url, fetchdef) =>
+        {
+            var res = fetch(url, fetchdef);
+            var body = new FhLetGo();
+            res["body"] = body;
+            seen.Add((res["status"] + " " + url.Substring(SecretsBase.Length), body));
+            return res;
+        };
+        WithSecrets(extend =>
+        {
+            var opts = new Dictionary<string, object?>
+            {
+                ["base"] = SecretsBase,
+                ["allow"] = new Dictionary<string, object?> { ["op"] = "direct" },
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = counting },
+                ["feature"] = feature,
+            };
+            if (extend)
+            {
+                opts["extend"] = new List<object?> { new SecretsFeature() };
+            }
+            return new ProjectNameSDK(Keyed(opts));
+        }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+        return string.Join(", ", seen.Select(held => held.Name + ": " + held.Body.Count));
+    }
+
     private static int FreePort()
     {
         var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);

@@ -307,18 +307,31 @@ public static partial class SdkUtility
         }
     }
 
-    // A body that is not read is let go, whatever carries it.
-    internal static void Release(Dictionary<string, object?> res)
+    // A body that is not read is let go, whatever carries it: a reader held
+    // as both its stream and its body is disposed once.
+    internal static void Release(object? answer)
     {
-        foreach (var key in new[] { "stream", "body" })
+        if (answer is not Dictionary<string, object?> res)
         {
-            try
-            {
-                (res.GetValueOrDefault(key) as IDisposable)?.Dispose();
-            }
-            catch (Exception)
-            {
-            }
+            return;
+        }
+        var stream = res.GetValueOrDefault("stream");
+        var body = res.GetValueOrDefault("body");
+        LetGo(stream);
+        if (!ReferenceEquals(body, stream))
+        {
+            LetGo(body);
+        }
+    }
+
+    private static void LetGo(object? body)
+    {
+        try
+        {
+            (body as IDisposable)?.Dispose();
+        }
+        catch (Exception)
+        {
         }
     }
 

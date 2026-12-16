@@ -555,6 +555,8 @@ public static partial class SdkUtility
             Task.WaitAny(task, watch.Lapse);
             if (watch.Expired != null)
             {
+                // An answer that lands once the timer has lapsed is let go.
+                task.ContinueWith(t => Release(t.Result), TaskContinuationOptions.OnlyOnRanToCompletion);
                 watch.Settle();
                 throw watch.Expired;
             }

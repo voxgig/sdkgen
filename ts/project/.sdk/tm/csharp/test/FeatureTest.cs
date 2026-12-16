@@ -458,6 +458,66 @@ public class FeatureRetryTest
         h.Op(new FhOpSpec { Op = "load" });
         Assert.Single(rec.Calls);
     }
+
+    [Fact]
+    public void AnAnswerRetryTriesAgainAfterIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var clock = new FhClock();
+        var bodies = new List<FhLetGo>();
+        FetcherFunc server = (_, _, _) =>
+        {
+            bodies.Add(new FhLetGo());
+            return Fh.Held(bodies.Count < 3 ? 503 : 200, bodies[^1]);
+        };
+        var h = Fh.Make(server, (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)clock.Sleep,
+        }));
+        var res = h.Op(new FhOpSpec { Op = "load" });
+        Assert.True(res.Ok, $"expected success after retries: {res.Err}");
+        Assert.Equal(new[] { 1, 1, 0 }, bodies.Select(body => body.Count).ToArray());
+    }
+
+    [Fact]
+    public void AnAnswerASpentStreamIsNotSentAgainForIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var body = new FhLetGo();
+        var h = Fh.Make((_, _, _) => Fh.Held(503, body), (new RetryFeature(),
+            new Dictionary<string, object?> { ["retries"] = 3, ["minDelay"] = 0 }));
+        var err = Assert.Throws<ProjectNameError>(() => h.Utility.Fetcher(h.Rootctx, "http://api.test/x",
+            new Dictionary<string, object?>
+            {
+                ["method"] = "PUT",
+                ["headers"] = new Dictionary<string, object?>(),
+                ["body"] = new MemoryStream(new byte[] { 1 }),
+            }));
+        Assert.Equal("binary_source_spent", err.Code);
+        Assert.Equal(1, body.Count);
+    }
+
+    [Fact]
+    public void AnAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var body = new FhLetGo();
+        var caller = new CancellationTokenSource();
+        var h = Fh.Make((_, _, _) => Fh.Held(503, body), (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3,
+            ["minDelay"] = 1,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)(_ => caller.Cancel()),
+        }));
+        var err = Assert.Throws<ProjectNameError>(() => h.Utility.Fetcher(h.Rootctx, "http://api.test/widget",
+            new Dictionary<string, object?> { ["method"] = "GET", ["signal"] = caller.Token }));
+        Assert.Equal("request_aborted", err.Code);
+        Assert.Equal(1, body.Count);
+    }
 }
 
 // --- timeout ----------------------------------------------------------------
@@ -506,6 +566,60 @@ public class FeatureTimeoutTest
         var res = h.Op(new FhOpSpec { Op = "load" });
         Assert.Equal("timeout", Fh.ErrCode(res.Err));
         Assert.Equal(1, f.Count);
+    }
+
+    // An answer no one waits for any more is let go, now or when it lands: one
+    // late by the clock, one after the deadline, one after the caller's cancel,
+    // each from a transport that does not heed the cancel.
+    [Fact]
+    public void AnAnswerThatComesTooLateIsLetGoOnce()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "late by the clock", "after the deadline", "after the cancel" })
+        {
+            var body = new FhLetGo();
+            var caller = new CancellationTokenSource();
+            var returned = new ManualResetEventSlim();
+            var opts = "late by the clock" == shape
+                ? new Dictionary<string, object?> { ["ms"] = 20, ["now"] = WorkerClock(300L) }
+                : new Dictionary<string, object?> { ["ms"] = "after the deadline" == shape ? 10 : 2000 };
+            var h = Fh.Make((_, _, _) =>
+            {
+                if ("after the cancel" == shape)
+                {
+                    caller.Cancel();
+                }
+                if ("late by the clock" != shape)
+                {
+                    returned.Wait(TimeSpan.FromSeconds(5));
+                }
+                return Fh.Held(200, body);
+            }, (new TimeoutFeature(), opts));
+            Exception? err = null;
+            try
+            {
+                h.Utility.Fetcher(h.Rootctx, "http://api.test/widget",
+                    new Dictionary<string, object?> { ["method"] = "GET", ["signal"] = caller.Token });
+            }
+            catch (Exception e)
+            {
+                err = e;
+            }
+            returned.Set();
+            Assert.Equal("after the cancel" == shape ? "request_aborted" : "timeout", Fh.ErrCode(err));
+            for (var i = 0; i < 200 && 0 == body.Count; i++)
+            {
+                Thread.Sleep(5);
+            }
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["late by the clock"] = 1,
+            ["after the deadline"] = 1,
+            ["after the cancel"] = 1,
+        }, shapes);
     }
 
     // A clock standing at 0 for the calling thread and at later for any other.

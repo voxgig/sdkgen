@@ -631,6 +631,45 @@ public class PipelineTest
     }
 
     [Fact]
+    public void DirectLetsGoAnAnswerItDoesNotReadOnce()
+    {
+        var shapes = new Dictionary<string, int>();
+        foreach (var shape in new[] { "no content", "a stream", "held as both" })
+        {
+            var body = new FhLetGo();
+            Func<string, Dictionary<string, object?>, object?> fetch = (_, _) =>
+            {
+                var res = Fh.Held("no content" == shape ? 204 : 200, body);
+                if ("no content" != shape)
+                {
+                    res.Remove("json");
+                    res["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/octet-stream" };
+                }
+                if ("held as both" == shape)
+                {
+                    res["stream"] = body;
+                }
+                return res;
+            };
+            var res = new ProjectNameSDK(new Dictionary<string, object?>
+            {
+                ["auth"] = null,
+                ["base"] = "http://direct.test/api",
+                ["allow"] = new Dictionary<string, object?> { ["op"] = "direct" },
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(Equals(true, res["ok"]), shape + ": " + res.GetValueOrDefault("err"));
+            shapes[shape] = body.Count;
+        }
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["no content"] = 1,
+            ["a stream"] = 1,
+            ["held as both"] = 1,
+        }, shapes);
+    }
+
+    [Fact]
     public void DoneCleanedExplainKeepsTheBodySizeNeverASensitiveField()
     {
         const string field = "CANARY-PW-j4k8m2n6p0";

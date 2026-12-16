@@ -371,6 +371,8 @@ public class ProjectNameSDK
             {
                 direct["err"] = CleanErr(ctx, bodyErr);
             }
+            // No reader is handed on: a body Direct did not read is let go.
+            global::ProjectNameSdk.Util.SdkUtility.Release(fm);
             return direct;
         }
 

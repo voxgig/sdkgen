@@ -1,8 +1,7 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a Task.Delay deadline; if the deadline wins, the request resolves
 // to a `timeout` error instead of hanging. The inner transport is left to
-// finish on its own task (its result is discarded), matching how the ts
-// feature lets the losing racer resolve unobserved.
+// finish on its own task, and the answer it still delivers is let go.
 
 using ProjectNameSdk.Util;
 
@@ -82,19 +81,29 @@ public class TimeoutFeature : BaseFeature
             .GetAwaiter().GetResult();
         if (task != landed && signal.IsCancellationRequested)
         {
+            Abandon(task);
             throw ctx.MakeError("request_aborted", "request aborted");
         }
         if (task == landed)
         {
             if (ms < Interlocked.Read(ref arrived) - start)
             {
+                Abandon(task);
                 throw TimedOut(ctx, ms);
             }
             // Unwraps any inner exception.
             return task.GetAwaiter().GetResult();
         }
 
+        Abandon(task);
         throw TimedOut(ctx, ms);
+    }
+
+    // An answer no one waits for any more is let go, now or when it lands.
+    private static void Abandon(Task<object?> task)
+    {
+        task.ContinueWith(t => SdkUtility.Release(t.Result),
+            TaskContinuationOptions.OnlyOnRanToCompletion);
     }
 
     private Exception TimedOut(Context ctx, int ms)
