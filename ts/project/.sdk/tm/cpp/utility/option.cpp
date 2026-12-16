@@ -274,5 +274,9 @@ bool allows(const Value& set, const std::string& item) {
   return set.is_map() && map_contains(set, upper(item));
 }
 
+bool allowed(const Value& names, const std::string& item) {
+  return allows(allowSet(names), item);
+}
+
 }  // namespace util
 }  // namespace sdk

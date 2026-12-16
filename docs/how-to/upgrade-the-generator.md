@@ -3347,14 +3347,17 @@ compiling until it names `headers: Value::Noval` too.
 
 ### Call the `cpp` helpers by their new arguments
 
-A `cpp` SDK no longer declares `sdk::util::allowed`, which matched a name
-against a comma-separated `allow` option. `util::allowSet(list)`, declared
-in `utility/option.hpp`, builds the set of names such an option lists, and
+A `cpp` SDK still declares `sdk::util::allowed`, which matches a name
+against a comma-separated `allow` option, but marks it deprecated, so the
+compiler warns of each call. `util::allowSet(list)`, declared in
+`utility/option.hpp`, builds the set of names such an option lists, and
 `util::allows(set, name)`, declared in `core/types.hpp`, asks it. A hook of
-the project's own that called `util::allowed(list, name)` calls
-`util::allows(util::allowSet(list), name)` instead. The `hmac` feature's
-`HmacFeature::signingFormat` takes the call's context in place of an
-options map. The compiler names each call written for the old arguments.
+the project's own that calls `util::allowed(list, name)` calls
+`util::allows(util::allowSet(list), name)` instead, with the same result.
+The `hmac` feature's `HmacFeature::signingFormat` takes the call's context
+in place of an options map. It is private to the feature, so only a
+project's own copy of `feature/hmac.hpp` calls it, and the compiler names
+each such call written for the old argument.
 
 ### Move an option for `rust`, `c` and `cpp` as well
 

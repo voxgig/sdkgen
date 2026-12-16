@@ -109,6 +109,8 @@ Value featureOption(const CtxPtr& ctx, const std::string& name, const std::strin
 std::string featurePath(const std::string& name, const std::string& key);
 std::string optionPath(const std::string& id);
 bool allows(const Value& set, const std::string& item);
+[[deprecated("use allows(allowSet(names), item)")]]
+bool allowed(const Value& names, const std::string& item);
 std::string headerValue(const Value& headers, const std::string& name);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,

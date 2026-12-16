@@ -26,11 +26,12 @@ static Value constructConfig() {
     {"credential", vlist({Value(sdktest::pathOf("apikey")), Value(sdktest::pathOf("secret"))})}});
 }
 
-static Value construct(const Value& options) {
+// The options as given, wherever the model sets them.
+static Value constructRaw(const Value& options) {
   auto client = ProjectNameSDK::testSDK(Value::undef(), Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
-  cs.options = sdktest::atPath(options);
+  cs.options = options;
   cs.config = constructConfig();
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   ctx->client = client.get();
@@ -38,17 +39,24 @@ static Value construct(const Value& options) {
   return utility->makeOptions(ctx);
 }
 
-static SdkErrorPtr refusal(const Value& options) {
+static Value construct(const Value& options) { return constructRaw(sdktest::atPath(options)); }
+
+static SdkErrorPtr refusal(const Value& options, bool raw = false) {
   try {
-    construct(options);
+    if (raw) {
+      constructRaw(options);
+    } else {
+      construct(options);
+    }
   } catch (const SdkErrorPtr& e) {
     return e;
   }
   return nullptr;
 }
 
-static void refusedWith(const Value& options, const std::string& code, const std::string& word) {
-  SdkErrorPtr err = refusal(options);
+static void refusedWith(const Value& options, const std::string& code, const std::string& word,
+                        bool raw = false) {
+  SdkErrorPtr err = refusal(options, raw);
   ASSERT_TRUE((bool)err, "expected a " + code + " error");
   if (err) {
     ASSERT_EQ(err->code, code, err->msg);
@@ -122,6 +130,61 @@ static void refuses_an_unknown_feature() {
                "an unknown inactive feature constructs");
   ASSERT_FALSE((bool)refusal(vmap({{"auth", Value(nullptr)}, {"feature", vmap({{"nosuch", vmap()}})}})),
                "an unknown feature with no active flag constructs");
+}
+
+// A path inside another option's earlier or retired path is refused as that one.
+static bool covered(const std::string& path) {
+  for (const OptionEntry* e : util::optionEntries()) {
+    for (const std::string& was : e->was) {
+      if (0 == path.rfind(was + ".", 0)) return true;
+    }
+    if (!is_nullish(e->retired) && 0 == path.rfind(e->path + ".", 0)) return true;
+  }
+  return false;
+}
+
+// Where the model moves an option, its earlier path is refused, naming where
+// it is set now; a retired option is refused; the first required one, unset,
+// is refused outside test mode.
+static void refuses_an_option_where_it_was() {
+  int fails = sdktest::fails();
+  int moved = 0, retired = 0, required = 0;
+  auto off = [] { return sdktest::atPath(vmap({{"auth", Value(nullptr)}})); };
+  const Value given = Value("probe-was-q9");
+  for (const OptionEntry* entry : util::optionEntries()) {
+    for (const std::string& was : entry->was) {
+      if (covered(was)) continue;
+      Value opts = off();
+      sdktest::putAt(opts, sdktest::pathKeys(was), given);
+      refusedWith(opts, "option_moved",
+                  "the " + was + " option has moved: set " + entry->path + " instead", true);
+      moved++;
+    }
+    if (!is_nullish(entry->retired) && !covered(entry->path)) {
+      Value opts = off();
+      sdktest::putAt(opts, sdktest::pathKeys(entry->path), given);
+      std::string reason = as_str(entry->retired);
+      refusedWith(opts, "option_retired",
+                  "the " + entry->path + " option is retired" + (reason.empty() ? "" : ": " + reason),
+                  true);
+      retired++;
+    }
+    if (entry->required && 0 == required) {
+      refusedWith(off(), "option_required", "the " + entry->path + " option is required", true);
+      bool built = true;
+      try {
+        ProjectNameSDK::testSDK(Value::undef(), Value::undef());
+      } catch (const SdkErrorPtr&) {
+        built = false;
+      }
+      ASSERT_TRUE(built, "a required option unset refuses no test client");
+      required++;
+    }
+  }
+  if (fails == sdktest::fails()) {
+    std::cout << "refusals: " << moved << " moved, " << retired << " retired, " << required
+              << " required\n";
+  }
 }
 
 // A base of its own, so the client takes the first scheme, not a server's.
@@ -511,6 +574,7 @@ int main() {
   T_RUN(exemptions);
   T_RUN(names_a_server);
   T_RUN(refuses_an_unknown_feature);
+  T_RUN(refuses_an_option_where_it_was);
   T_RUN(keyless);
   T_RUN(keyless_401);
   T_RUN(a_write_into_the_options_changes_no_request);
