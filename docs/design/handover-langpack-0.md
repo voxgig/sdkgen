@@ -65,7 +65,7 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`. No pull request yet. No `pending:` pin remains. See next step 1. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main at `418c0f28` merged in after it as `119d7724`. No pull request yet. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1, which goes in 4.77.0. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack, branch `claude/sharp-hypatia-qjibkt` at `d5f2a6e` | One commit on `7b8efc2`, no pull request. The pack's main has moved 22 commits since, through 0.10.3; the two merge without conflict. Its floor, 4.76.0, is published: see next step 3. |
 | docgen's example table | voxgig/docgen, `ts/src/examples.ts` | Untouched: P8 in the plan. |
@@ -123,6 +123,11 @@ does not. The maintainer has ruled:
      The pull-request suite ran 4,838 tests in 28 minutes: none failed, 5
      skipped (no `erl`, `elixir` or `dotnet`) and 1 to do. The comment,
      prose, dependency, vendor and model gates are clean.
+   - Main at `418c0f28` merged in after that as `119d7724`. Its go stream
+     part and this branch's `term` part both went into "Upgrade to 4.77.0";
+     both are kept, the go part first. The build, the affected suites and
+     the gates pass there; the full suite and the comparisons ran on
+     `bf8e83a0`.
 2. **The release.** 4.76.0 shipped at 16:44 UTC with #834. The next one,
    4.77.0 by the upgrade guide, carries step 1. The maintainer starts it,
    or asks for it.
