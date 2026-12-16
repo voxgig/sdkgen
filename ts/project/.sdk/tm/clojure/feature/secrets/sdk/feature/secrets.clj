@@ -26,16 +26,16 @@
 ;; at all (client.clj says so itself), yet both reach the wire through
 ;; `(core/uget ctx :fetcher)`, the same slot the entity pipeline uses at
 ;; core.clj's u-make-request. Wrapping the fetcher is therefore the ONE
-;; seam every request crosses, and it is late enough that the header
-;; `u-prepare-auth` already built can simply be rewritten in place.
+;; seam every request crosses, and it is late enough that the credential
+;; `u-prepare-auth` already placed can simply be rewritten where it lies.
 ;;
 ;; THE CREDENTIAL LIVES IN FEATURE STATE, never in the shared options map.
 ;; The options map is read raw on every operation, and `client-options-map`
 ;; hands out clones; a feature that wrote into it would both race
 ;; concurrent operations and fail to reach the clones already taken. With
 ;; the feature as sole holder the map is frozen after construction, and the
-;; header the wire sees is identical because the wrapper rebuilds it the
-;; way `u-prepare-auth` does, from the same `auth.prefix`, with the same
+;; credential the wire sees is identical because the wrapper places it where
+;; and as `u-prepare-auth` does, from the same `auth.prefix`, with the same
 ;; `auth: nil` suppression.
 ;;
 ;; MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
@@ -479,17 +479,51 @@
 ;; The transport seam.
 ;; ---------------------------------------------------------------------------
 
-;; Write the credential into THIS request's header, the way u-prepare-auth
-;; builds it - same prefix, same suppression - so the two cannot drift. The
-;; fetchdef's "headers" IS the spec's headers map u-prepare-auth wrote, so
-;; this is an in-place rewrite of the value that was already there.
-(defn- reauth! [fa fetchdef token]
-  (let [headers (vs/getprop fetchdef "headers")]
-    (when (vs/ismap headers)
+;; The URL with the credential's pair in its query, as u-make-url writes one,
+;; holding the token in place of the one the API refused; without a token,
+;; the URL with no such pair.
+(defn- requery [url name token]
+  (let [key (vs/escurl name)
+        at (str/index-of url "?")
+        pairs (if (nil? at) [] (str/split (subs url (inc at)) #"&" -1))
+        named? (fn [pair] (= key (first (str/split pair #"=" 2))))
+        kept (vec (remove named? pairs))
+        place (or (first (keep-indexed (fn [i pair] (when (named? pair) i)) pairs)) (count kept))
+        kept (if (nil? token)
+               kept
+               (vec (concat (subvec kept 0 place) [(str key "=" (vs/escurl token))] (subvec kept place))))
+        bare (if (nil? at) url (subs url 0 at))]
+    (if (empty? kept) bare (str bare "?" (str/join "&" kept)))))
+
+
+;; The cookie header as u-prepare-auth's apply-cookie! writes it: the other
+;; cookies kept in order, the credential's replaced, and no header when none
+;; is left. cookie-keep is private to core, so it is reached through its var.
+(defn- recookie! [headers name token]
+  (let [existing (vs/getprop headers "cookie")
+        kept (cond-> (if (string? existing) (#'core/cookie-keep existing #{name}) [])
+               (some? token) (conj (str name "=" token)))]
+    (if (empty? kept)
+      (vs/delprop headers "cookie")
+      (.put ^java.util.Map headers "cookie" (str/join "; " kept)))))
+
+
+;; Write the credential into THIS request where u-prepare-auth placed it -
+;; same prefix, same suppression - so the two cannot drift: a header or the
+;; cookie in place on the fetchdef's "headers", the spec's headers map
+;; u-prepare-auth wrote, or the query of the URL this returns to send.
+(defn- reauth! [fa url fetchdef token]
+  (let [headers (vs/getprop fetchdef "headers")
+        given (vs/getpath (liveopts fa) "auth.name")
+        credname (if (and (string? given) (not= "" given)) given (st fa :credname))]
+    (cond
+      (= "query" (st fa :credin)) (requery url credname (when (authon? fa) token))
+      (not (vs/ismap headers)) url
+      (= "cookie" (st fa :credin)) (do (recookie! headers credname (when (authon? fa) token)) url)
+      :else
       ;; The header u-prepare-auth writes: auth.name, lower-cased, else the
       ;; name the API declares.
-      (let [given (vs/getpath (liveopts fa) "auth.name")
-            name (if (and (string? given) (not= "" given))
+      (let [name (if (and (string? given) (not= "" given))
                    (.toLowerCase ^String given java.util.Locale/ROOT)
                    core/HEADER-AUTH)]
         (if (not (authon? fa))
@@ -503,7 +537,8 @@
                 prefix (let [p (vs/getpath (liveopts fa) "auth.prefix")]
                          (if (string? p) p ""))]
             (.put ^java.util.Map headers name
-                  (if (= "" prefix) value (str prefix " " value)))))))))
+                  (if (= "" prefix) value (str prefix " " value)))))
+        url))))
 
 
 (defn- spent? [fa res]
@@ -522,7 +557,8 @@
   (if (not (authon? fa))
     (inner ctx url fetchdef)
     (let [max (:retries (st fa :exchange))]
-      (loop [attempt 0]
+      (loop [attempt 0
+             url url]
         ;; The credential THIS attempt goes out with, captured before it
         ;; leaves: it is what tells a stale refusal apart from a fresh one.
         (let [used (credential fa)
@@ -546,8 +582,7 @@
                           (try (buy fa) (catch Throwable _ nil)))]
               (if (nil? token)
                 [res err]
-                (do (reauth! fa fetchdef token)
-                    (recur (inc attempt)))))))))))
+                (recur (inc attempt) (reauth! fa url fetchdef token))))))))))
 
 
 ;; Replaces a token past the life its purchase stated. A failed purchase
@@ -574,11 +609,11 @@
       :else
       (do
         (renew! fa)
-        (let [token (credential fa)]
-          (when (seq token) (reauth! fa fetchdef token)))
-        (if (nil? (st fa :exchange))
-          (inner ctx url fetchdef)
-          (with-refresh fa ctx url fetchdef inner))))))
+        (let [token (credential fa)
+              url (if (seq token) (reauth! fa url fetchdef token) url)]
+          (if (nil? (st fa :exchange))
+            (inner ctx url fetchdef)
+            (with-refresh fa ctx url fetchdef inner)))))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -616,12 +651,16 @@
     ;; where it places a credential, and composes Basic where the primary or
     ;; a scheme the caller may choose is Basic.
     (let [declared (vs/getpath (core/oget ctx :config) "options.auth")
-          schemes (vs/getpath (core/oget ctx :config) "schemes")]
+          schemes (vs/getpath (core/oget ctx :config) "schemes")
+          authin (when (vs/ismap declared) (vs/getprop declared "in"))
+          authname (when (vs/ismap declared) (vs/getprop declared "name"))]
       (swap! fa assoc
              :declared (vs/ismap declared)
              :basic (or (and (vs/ismap declared) (= true (vs/getprop declared "basic")))
                         (and (vs/islist schemes)
-                             (boolean (some #(= "basic" (vs/getprop % "kind")) (vec schemes)))))))
+                             (boolean (some #(= "basic" (vs/getprop % "kind")) (vec schemes)))))
+             :credin (if (contains? #{"query" "cookie"} authin) authin "header")
+             :credname (if (and (string? authname) (not= "" authname)) authname "Authorization")))
 
     (when (st fa :active)
       (let [secretname (sopt options "name" "apikey")
@@ -696,6 +735,7 @@
   ([plugins]
    (let [fa (atom {:name "secrets" :active false :version "0.1.0" :_options nil
                    :client nil :options (vs/jm) :liveopts nil :declared false :basic false
+                   :credin "header" :credname "Authorization"
                    :plugins (vec (or plugins []))
                    :secretname "apikey" :cache true :sek nil
                    :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
