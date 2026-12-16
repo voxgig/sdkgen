@@ -199,6 +199,35 @@ test "primary make_fetch_def with body" {
     try testing.expect(std.mem.indexOf(u8, body, "\"name\"") != null);
 }
 
+test "primary make_fetch_def number digits" {
+    const client = baseClient();
+    const utility = client.get_utility();
+    const ctx = makeTestFullCtx(client, utility);
+    ctx.spec = sdk.Spec.make(h.jo(&.{
+        .{ "base", h.vstr("http://localhost:8080") },
+        .{ "prefix", h.vstr("") },
+        .{ "path", h.vstr("items") },
+        .{ "suffix", h.vstr("") },
+        .{ "params", h.omap() },
+        .{ "query", h.omap() },
+        .{ "headers", h.omap() },
+        .{ "method", h.vstr("POST") },
+        .{ "step", h.vstr("start") },
+        .{ "body", h.jo(&.{.{ "n", h.ja(&.{
+            h.vfloat(1234567.89),
+            h.vfloat(0.1234567890123456),
+            h.vnum(9007199254740993),
+        }) }}) },
+    }));
+    ctx.result = sdk.SdkResult.make(h.omap());
+
+    const fetchdef = utility.make_fetch_def(ctx) catch unreachable;
+    try testing.expectEqualStrings(
+        "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}",
+        h.get_str(fetchdef, "body") orelse "",
+    );
+}
+
 test "primary make_result basic" {
     const client = baseClient();
     const utility = client.get_utility();

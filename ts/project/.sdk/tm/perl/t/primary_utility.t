@@ -738,6 +738,21 @@ runsection('makeContext', sub {
   is($fetchdef->{body}, $given, 'make_fetch_def string body: as given');
 }
 
+{
+  my $ctx = make_test_full_ctx($client, $utility);
+  $ctx->{spec} = ProjectNameSpec->new({
+    'base' => 'http://localhost:8080', 'prefix' => '', 'path' => 'items', 'suffix' => '',
+    'params' => {}, 'query' => {}, 'headers' => {}, 'method' => 'POST', 'step' => 'start',
+    'body' => { 'n' => [1234567.89, 0.1234567890123456, 9007199254740993] },
+  });
+  $ctx->{result} = ProjectNameResult->new({});
+
+  my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  ok(!defined $err, 'make_fetch_def number digits: no error');
+  is($fetchdef->{body}, '{"n":[1234567.89,0.1234567890123456,9007199254740993]}',
+    'make_fetch_def number digits: every digit');
+}
+
 
 # === makeOptions ===
 

@@ -716,6 +716,15 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(fetchdef, "body") == given
   end
 
+  test "make_fetch_def sends every digit of a number in a JSON body" do
+    ctx = make_ctx(client(), "create")
+    body = %{"n" => [1234567.89, 0.1234567890123456, 9007199254740993]}
+    S.setprop(ctx, "spec", spec_of(%{"method" => "POST", "base" => "http://h", "path" => "a", "body" => body}))
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    assert S.getprop(fetchdef, "body") == ~s({"n":[1234567.89,0.1234567890123456,9007199254740993]})
+  end
+
   # === make_error + done ===
 
   test "done returns resdata on success" do

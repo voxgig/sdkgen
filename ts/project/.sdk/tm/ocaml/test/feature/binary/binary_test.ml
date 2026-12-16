@@ -255,9 +255,15 @@ let made : string list ref = ref []
 
 let tmpdir () =
   let st = Random.State.make_self_init () in
-  let dir = Filename.concat (Filename.get_temp_dir_name ())
-      (Printf.sprintf "binary-test-%06x" (Random.State.bits st land 0xffffff)) in
-  Unix.mkdir dir 0o700;
+  let rec make tries =
+    let dir = Filename.concat (Filename.get_temp_dir_name ())
+        (Printf.sprintf "binary-test-%06x%06x"
+           (Random.State.bits st land 0xffffff) (Random.State.bits st land 0xffffff)) in
+    match Unix.mkdir dir 0o700 with
+    | () -> dir
+    | exception Unix.Unix_error (Unix.EEXIST, _, _) when tries > 1 -> make (tries - 1)
+  in
+  let dir = make 100 in
   made := dir :: !made;
   dir
 

@@ -806,6 +806,30 @@ final class PrimaryUtilityTest: XCTestCase {
     XCTAssertTrue(bodyStr.contains("\"name\""), "expected \"name\" in \(bodyStr)")
   }
 
+  func testMakeFetchDefNumberDigits() throws {
+    let ctx = makeTestFullCtx(client, utility)
+    ctx.spec = Spec(vm(
+      ("base", .string("http://localhost:8080")),
+      ("prefix", .string("")),
+      ("path", .string("items")),
+      ("suffix", .string("")),
+      ("params", .map(VMap())),
+      ("query", .map(VMap())),
+      ("headers", .map(VMap())),
+      ("method", .string("POST")),
+      ("step", .string("start")),
+      ("body", .map(vm(("n", .list([
+        .double(1234567.89), .double(0.1234567890123456), .int(9007199254740993),
+      ])))))
+    ))
+    ctx.result = Result(VMap())
+
+    let fetchdef = try utility.makeFetchDef(ctx)
+    XCTAssertEqual(
+      fetchdef.entries["body"]?.asString,
+      "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}")
+  }
+
   func testMakeOptionsBasic() {
     runsection("makeOptions") { args in
       let inMap = args.first?.asMap ?? VMap()

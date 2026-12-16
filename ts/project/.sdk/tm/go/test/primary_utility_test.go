@@ -708,6 +708,25 @@ func TestPrimaryUtility(t *testing.T) {
 		}
 	})
 
+	t.Run("makeFetchDef-number-digits", func(t *testing.T) {
+		ctx := makeTestFullCtx(client, utility)
+		ctx.Spec = sdk.NewSpec(map[string]any{
+			"base": "http://localhost:8080", "prefix": "", "path": "items", "suffix": "",
+			"params": map[string]any{}, "query": map[string]any{}, "headers": map[string]any{},
+			"method": "POST", "step": "start",
+			"body": map[string]any{"n": []any{1234567.89, 0.1234567890123456, int64(9007199254740993)}},
+		})
+		ctx.Result = sdk.NewResult(map[string]any{})
+
+		fetchdef, err := utility.MakeFetchDef(ctx)
+		if err != nil {
+			t.Fatalf("should not be error: %v", err)
+		}
+		if want := `{"n":[1234567.89,0.1234567890123456,9007199254740993]}`; fetchdef["body"] != want {
+			t.Errorf("expected %s, got %v", want, fetchdef["body"])
+		}
+	})
+
 	t.Run("makeOptions-basic", func(t *testing.T) {
 		runsection(t, "makeOptions", func(args ...any) (any, error) {
 			in, _ := args[0].(map[string]any)

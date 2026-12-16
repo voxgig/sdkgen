@@ -561,6 +561,22 @@ class PrimaryUtilityTest < Minitest::Test
     end
   end
 
+  def test_make_fetch_def_number_digits
+    ctx = make_test_full_ctx(@client, @utility)
+    body = { "n" => [1234567.89, 0.1234567890123456, 9007199254740993] }
+    ctx.spec = ProjectNameSpec.new({
+      "base" => "http://localhost:8080", "prefix" => "", "path" => "items", "suffix" => "",
+      "params" => {}, "query" => {}, "headers" => {}, "method" => "POST", "step" => "start",
+      "body" => body,
+    })
+    ctx.result = ProjectNameResult.new({})
+
+    fetchdef, err = @utility.make_fetch_def.call(ctx)
+    assert_nil err, "should not be error: #{err}"
+    assert_equal '{"n":[1234567.89,0.1234567890123456,9007199254740993]}', fetchdef["body"]
+    assert_equal body, JSON.parse(fetchdef["body"])
+  end
+
 
   # === makeOptions ===
 
