@@ -17,8 +17,8 @@ type Supplied = {
   wording: Wording
 }
 
-// On the model itself, where a copy of the model and a fresh load of this
-// module both find it.
+// A lookup on the model itself, which a copy of the model, a fresh load of
+// this module and a reader that wraps the model's objects all pass on.
 const BOUND = Symbol.for('@voxgig/sdkgen/targets')
 
 
@@ -45,13 +45,13 @@ function bindTargets(model: any, folder: string): void {
   for (const name of Object.keys(model?.main?.[KIT]?.target ?? {})) {
     targets.set(name, supplied({ folder }, model, name))
   }
-  model[BOUND] = targets
+  model[BOUND] = (name: string): Supplied | undefined => targets.get(name)
 }
 
 
 function suppliedBy(model: any, name: string, base?: any): Supplied {
-  const targets = null != model && 'object' === typeof model ? model[BOUND] : undefined
-  return targets?.get(name) ?? supplied(base, model, name)
+  const lookup = null != model && 'object' === typeof model ? model[BOUND] : undefined
+  return ('function' === typeof lookup ? lookup(name) : undefined) ?? supplied(base, model, name)
 }
 
 

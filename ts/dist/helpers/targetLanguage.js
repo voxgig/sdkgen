@@ -17,8 +17,8 @@ Object.defineProperty(exports, "legacyProjectPackages", { enumerable: true, get:
 const title_1 = require("../legacy/title");
 Object.defineProperty(exports, "legacyTitle", { enumerable: true, get: function () { return title_1.legacyTitle; } });
 const wording_1 = require("../legacy/wording");
-// On the model itself, where a copy of the model and a fresh load of this
-// module both find it.
+// A lookup on the model itself, which a copy of the model, a fresh load of
+// this module and a reader that wraps the model's objects all pass on.
 const BOUND = Symbol.for('@voxgig/sdkgen/targets');
 // A target that supplies no module reads as its origin did before targets
 // owned theirs. `base` says where the targets' compiled components are.
@@ -39,11 +39,11 @@ function bindTargets(model, folder) {
     for (const name of Object.keys(model?.main?.[types_1.KIT]?.target ?? {})) {
         targets.set(name, supplied({ folder }, model, name));
     }
-    model[BOUND] = targets;
+    model[BOUND] = (name) => targets.get(name);
 }
 function suppliedBy(model, name, base) {
-    const targets = null != model && 'object' === typeof model ? model[BOUND] : undefined;
-    return targets?.get(name) ?? supplied(base, model, name);
+    const lookup = null != model && 'object' === typeof model ? model[BOUND] : undefined;
+    return ('function' === typeof lookup ? lookup(name) : undefined) ?? supplied(base, model, name);
 }
 function languageFor(model, name) {
     return suppliedBy(model, name).language;

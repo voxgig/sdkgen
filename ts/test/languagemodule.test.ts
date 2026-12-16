@@ -109,12 +109,19 @@ describe('a binding outlives copies of the model and reloads', () => {
 
   const targets = bundledTargets()
 
-  test('a copy of the model reads what its targets supply', () => {
+  test('a copy of the model, or one read through a proxy, reads what its targets supply', () => {
     const model = modelOf(Object.fromEntries(targets.map((name: string) => [name, { name }])))
     bindTargets(model, STAGE)
+    const wrapped = (obj: any): any => new Proxy(obj, {
+      get: (t: any, p: any, r: any) => {
+        const val = Reflect.get(t, p, r)
+        return null != val && 'object' === typeof val ? wrapped(val) : val
+      },
+    })
     const copies = [
       { ...model },
       { ...model, main: { ...model.main, kit: { ...model.main.kit, repo: { host: 'h', path: 'p' } } } },
+      wrapped(model),
     ]
     for (const copy of copies) {
       for (const target of targets) {
