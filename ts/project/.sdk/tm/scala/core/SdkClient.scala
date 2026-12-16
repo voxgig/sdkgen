@@ -365,6 +365,8 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         val bytes = Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))
         if (text.isInstanceOf[String] && !bytes) out.put("text", text)
         if (bodyErr != null) out.put("err", cleanErr(ctx, bodyErr))
+        // No reader is handed on: a body direct() did not read is let go.
+        SCALAPACKAGE.utility.Fetcher.closeBody(fm)
         out
       case _ =>
         out.put("ok", java.lang.Boolean.FALSE)

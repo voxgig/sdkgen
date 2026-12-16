@@ -40,6 +40,14 @@ class SdkTestReport {
   }
 }
 
+// A body that counts the times it is let go.
+final class FhLetGo extends java.io.InputStream {
+  private val released = new java.util.concurrent.atomic.AtomicInteger()
+  override def read(): Int = -1
+  override def close(): Unit = released.incrementAndGet()
+  def count: Int = released.get
+}
+
 object SdkTestSupport {
 
   def om(kv: (String, Object)*): JMap[String, Object] = {

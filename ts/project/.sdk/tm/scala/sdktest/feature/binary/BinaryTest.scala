@@ -250,6 +250,22 @@ object SdkBinaryTestMain {
     case e => e
   }
 
+  // A supplied fetch that answers when the transfer timer interrupts it, or
+  // 150 ms on, deaf to the interrupt.
+  private def hold(woken: Boolean): Unit = {
+    val end = System.nanoTime() + (if (woken) 5000L else 150L) * 1000000L
+    var waiting = true
+    while (waiting && System.nanoTime() < end) {
+      try Thread.sleep(Math.max(1L, (end - System.nanoTime()) / 1000000L))
+      catch { case _: InterruptedException => if (woken) waiting = false }
+    }
+  }
+
+  private def settle(until: => Boolean): Unit = {
+    var i = 0
+    while (i < 200 && !until) { Thread.sleep(5); i += 1 }
+  }
+
   private def refused(what: => Any): SdkError =
     try { what; throw new AssertionError("expected a refusal") }
     catch {
@@ -1343,6 +1359,22 @@ object SdkBinaryTestMain {
         s.defs.synchronized(s.defs.clear())
         for (_ <- 1 to 5 if ref.get != null) { System.gc(); Thread.sleep(20) }
         check(ref.get == null, "the entity was kept")
+      }
+
+      add("H47: an answer that comes once the transfer timer has lapsed is let go") { s =>
+        val shapes = new LinkedHashMap[String, Object]()
+        for (shape <- Seq("after the lapse", "at the lapse")) {
+          s.cancels.set(0)
+          s.answer = (_, _, _) => {
+            hold("at the lapse" == shape)
+            s.reply(media, Seq(body))
+          }
+          val (_, h) = handle(sclient(s, om("connect" -> I(20))), r)
+          same(shape, "timeout", refused(bytes(h)).code)
+          settle(0 < s.cancels.get)
+          shapes.put(shape, I(s.cancels.get))
+        }
+        same("the answers were let go", om("after the lapse" -> I(1), "at the lapse" -> I(1)), shapes)
       }
 
       if (has("stream")) {

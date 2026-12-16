@@ -3,7 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.Transfer
+import SCALAPACKAGE.utility.{Fetcher, Transfer}
 
 // Automatic retry of transient failures with exponential backoff and jitter.
 class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
@@ -51,6 +51,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
         return res
       }
       if (streamed && !def0.get("reopen").isInstanceOf[java.util.function.Supplier[_]]) {
+        Fetcher.closeBody(res)
         throw spent(ctx, res, err)
       }
       if (streamed) {
@@ -60,6 +61,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
+      Fetcher.closeBody(res)
       sleep(ctx, fetchdef, wait)
       attempt += 1
     }

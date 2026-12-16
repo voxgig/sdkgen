@@ -307,11 +307,21 @@ object Fetcher {
     followRedirects(ctx, next.toString, signed, hops + 1, supplied, gone)
   }
 
-  private def closeBody(res: JMap[String, Object]): Unit =
-    for (key <- Seq("stream", "body")) res.get(key) match {
-      case in: java.io.InputStream => try in.close() catch { case _: Exception => }
-      case _ =>
-    }
+  // An answer the SDK does not hand on lets its body go: a reader held as
+  // both its stream and its body is closed once.
+  def closeBody(res: Object): Unit = res match {
+    case m: JMap[_, _] =>
+      val stream = m.get("stream")
+      val body = m.get("body")
+      close(stream)
+      if (!(body.asInstanceOf[AnyRef] eq stream.asInstanceOf[AnyRef])) close(body)
+    case _ =>
+  }
+
+  private def close(body: Any): Unit = body match {
+    case in: java.io.InputStream => try in.close() catch { case _: Exception => }
+    case _ =>
+  }
 
   // A reference of a query alone keeps the path, as RFC 3986 resolves it;
   // URI.resolve follows RFC 2396 there and drops the last segment.

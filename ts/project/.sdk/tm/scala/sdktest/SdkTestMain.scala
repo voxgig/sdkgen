@@ -78,6 +78,13 @@ object SdkTestMain {
     out
   }
 
+  // fhHeld is fhResponse with a body that counts the times it is let go.
+  def fhHeld(status: Int, body: FhLetGo): JMap[String, Object] = {
+    val res = fhResponse(status, om("ok" -> B(status < 400)), null)
+    res.put("body", body)
+    res
+  }
+
   final class FhRecorder {
     val calls = new ArrayList[JMap[String, Object]]()
     var reply: BiFunction[java.lang.Integer, JMap[String, Object], Object] = null
@@ -459,6 +466,31 @@ object SdkTestMain {
       val srv: FetcherFn = (c, u, fd) => { n(0) += 1; if (n(0) < 2) null else fhResponse(200, om("ok" -> B(true)), null) }
       val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))
       val r = h.op(fhOp("load")); check("retry.nilTransport.ok", r.ok, "err=" + r.err); eqI("retry.nilTransport.attempts", 2, n(0)) }
+    // An answer retry does not hand on is let go once: one it tries again
+    // after, one a spent stream is not sent again for, one in hand when the
+    // wait is aborted.
+    { val clk = new FhClock(); val bodies = scala.collection.mutable.ListBuffer[FhLetGo]()
+      val srv: FetcherFn = (c, u, fd) => {
+        bodies += new FhLetGo()
+        fhHeld(if (bodies.size < 3) 503 else 200, bodies.last)
+      }
+      val h = fhMake(srv, fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(clk.sleepFn))))
+      val r = h.op(fhOp("load")); check("retry.letGo.ok", r.ok, "err=" + r.err)
+      eq("retry.letGo.tried", "1 1 0", bodies.map(_.count).mkString(" ")) }
+    { val body = new FhLetGo()
+      val h = fhMake((c, u, fd) => fhHeld(503, body), fhF(new RetryFeature(), om("retries" -> I(3), "minDelay" -> I(0))))
+      val err = try { h.utility.fetcher(h.rootctx, "http://api.test/episode/e1/audio", om("method" -> "PUT",
+          "headers" -> om(), "body" -> new java.io.ByteArrayInputStream(Array[Byte](1)),
+          "transfer" -> om("direction" -> "write", "slot" -> "audio"))); null }
+        catch { case e: RuntimeException => e }
+      eq("retry.letGo.spent.code", "binary_source_spent", fhErrCode(err)); eqI("retry.letGo.spent", 1, body.count) }
+    { val body = new FhLetGo(); val signal = new java.util.concurrent.CompletableFuture[Object]()
+      val abort: IntConsumer = (ms: Int) => { signal.complete(null); () }
+      val h = fhMake((c, u, fd) => fhHeld(503, body), fhF(new RetryFeature(),
+        om("retries" -> I(3), "minDelay" -> I(1), "jitter" -> B(false), "sleep" -> f0(abort))))
+      val err = try { h.utility.fetcher(h.rootctx, "http://api.test/widget", om("method" -> "GET", "signal" -> signal)); null }
+        catch { case e: RuntimeException => e }
+      eq("retry.letGo.aborted.code", "request_aborted", fhErrCode(err)); eqI("retry.letGo.aborted", 1, body.count) }
   }
 
   private def testTimeout(): Unit = {
@@ -480,6 +512,30 @@ object SdkTestMain {
       val h = fhMake((c, u, fd) => throw new IllegalStateException("socket closed"),
         fhF(f, om("ms" -> I(20), "now" -> f0(workerClock(300L)))))
       val r = h.op(fhOp("load")); eq("timeout.latefail", "timeout", fhErrCode(r.err)); eqI("timeout.latefail.count", 1, f.count) }
+    // An answer no one waits for any more is let go, now or when it lands: one
+    // late by the clock, one after the deadline, one after the caller's cancel,
+    // each from a transport that does not heed the cancel.
+    for (shape <- Seq("late by the clock", "after the deadline", "after the cancel")) {
+      val body = new FhLetGo()
+      val caller = new java.util.concurrent.CompletableFuture[Object]()
+      val returned = new java.util.concurrent.CountDownLatch(1)
+      val opts = if ("late by the clock" == shape) om("ms" -> I(20), "now" -> f0(workerClock(300L)))
+        else om("ms" -> I(if ("after the deadline" == shape) 10 else 2000))
+      val srv: FetcherFn = (c, u, fd) => {
+        if ("after the cancel" == shape) caller.complete(null)
+        if ("late by the clock" != shape) returned.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        fhHeld(200, body)
+      }
+      val h = fhMake(srv, fhF(new TimeoutFeature(), opts))
+      val err = try { h.utility.fetcher(h.rootctx, "http://api.test/widget", om("method" -> "GET", "signal" -> caller)); null }
+        catch { case e: RuntimeException => e }
+      returned.countDown()
+      eq("timeout.letGo." + shape + ".code", if ("after the cancel" == shape) "request_aborted" else "timeout",
+        fhErrCode(err))
+      var i = 0
+      while (i < 200 && 0 == body.count) { Thread.sleep(5); i += 1 }
+      eqI("timeout.letGo." + shape, 1, body.count)
+    }
     { val h = fhMake(null, fhF(new TimeoutFeature(), om("ms" -> I(1000))))
       check("timeout.fast", h.op(fhOp("load")).ok, "expected ok") }
     { val h = fhMake(null, fhF(new TimeoutFeature(), om("ms" -> I(0))))
@@ -1095,6 +1151,27 @@ object SdkTestMain {
 
   // ---- the explain record --------------------------------------------------
 
+  // A body direct() does not read is let go once, whether or not it is
+  // held as both the answer's stream and its body.
+  private def testDirectLetsGo(): Unit = {
+    for (shape <- Seq("no content", "a stream", "held as both")) {
+      val body = new FhLetGo()
+      val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) => {
+        val res = fhHeld(if ("no content" == shape) 204 else 200, body)
+        if ("no content" != shape) {
+          res.remove("json")
+          res.put("headers", om("content-type" -> "application/octet-stream"))
+        }
+        if ("held as both" == shape) res.put("stream", body)
+        res
+      }
+      val res = new ProjectNameSDK(om("auth" -> null, "base" -> "http://direct.test/api",
+        "allow" -> om("op" -> "direct"), "system" -> om("fetch" -> fetch))).direct(om("path" -> "/thing"))
+      eq("direct.letGo." + shape + ".ok", B(true), res.get("ok"))
+      eqI("direct.letGo." + shape, 1, body.count)
+    }
+  }
+
   private def testExplainBodySize(): Unit = {
     val field = "CANARY-PW-j4k8m2n6p0"
     val client = ProjectNameSDK.testSDK()
@@ -1653,6 +1730,7 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
+      "directLetsGo" -> testDirectLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase)

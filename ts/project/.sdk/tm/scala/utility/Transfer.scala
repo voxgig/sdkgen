@@ -550,14 +550,30 @@ object Transfer {
       case _ =>
     }
 
+    // An answer that lands once the call has given up on it is let go, by
+    // whichever of the two comes second.
+    val lock = new Object
+    var gone = false
+    var landed: Object = null
+    def abandon(): Nothing = {
+      Fetcher.closeBody(lock.synchronized { gone = true; landed })
+      throw clock.expired
+    }
+
     clock.arm("connect")
-    val task: Future[Object] = pool.submit(new Callable[Object] { def call(): Object = send(defn) })
+    val task: Future[Object] = pool.submit(new Callable[Object] {
+      def call(): Object = {
+        val answer = send(defn)
+        if (lock.synchronized { landed = answer; gone }) Fetcher.closeBody(answer)
+        answer
+      }
+    })
     var res: Object = null
     var waiting = true
     while (waiting) {
       if (clock.expired != null) {
         task.cancel(true)
-        throw clock.expired
+        abandon()
       }
       val wait = Math.min(clock.remaining, 50L)
       if (wait <= 0 && clock.remaining <= 0) {
@@ -579,7 +595,7 @@ object Transfer {
         }
       }
     }
-    if (clock.expired != null) throw clock.expired
+    if (clock.expired != null) abandon()
     clock.moved()
 
     res match {

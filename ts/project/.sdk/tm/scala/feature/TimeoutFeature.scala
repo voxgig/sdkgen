@@ -5,7 +5,7 @@ import java.util.concurrent.{CompletableFuture, CompletionException, TimeUnit, T
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.Transfer
+import SCALAPACKAGE.utility.{Fetcher, Transfer}
 
 // Per-request timeout: races each attempt against a deadline.
 class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
@@ -57,15 +57,27 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
           if (deadline < arrived.get - start) throw timeout(ctx, deadline)
           throw unwrap(e)
       }
-      if (deadline < arrived.get - start) throw timeout(ctx, deadline)
+      if (deadline < arrived.get - start) {
+        abandon(fut)
+        throw timeout(ctx, deadline)
+      }
       out
     }
     catch {
-      case _: TimeoutException => throw timeout(ctx, deadline)
+      case _: TimeoutException =>
+        abandon(fut)
+        throw timeout(ctx, deadline)
       case _: InterruptedException =>
+        abandon(fut)
         Thread.currentThread().interrupt()
         throw new RuntimeException("interrupted")
     }
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands.
+  private def abandon(fut: CompletableFuture[Object]): Unit = {
+    val letGo: java.util.function.Consumer[Object] = (res: Object) => Fetcher.closeBody(res)
+    fut.thenAccept(letGo)
   }
 
   // The response, or the caller's cancel, whichever comes first.
@@ -75,7 +87,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     val end = System.nanoTime() + ms * 1000000L
     while (true) {
       if (signal.isDone) {
-        fut.cancel(true)
+        abandon(fut)
         throw ctx.makeError("request_aborted", "request aborted")
       }
       val left = (end - System.nanoTime()) / 1000000L
