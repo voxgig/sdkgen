@@ -37,6 +37,37 @@ final class FhRecorder {
   func url(_ i: Int) -> String { calls[i].entries["url"]?.asString ?? "" }
 }
 
+// FhLetGo: answers whose let-go is counted, from any thread.
+final class FhLetGo: @unchecked Sendable {
+  private let lock = NSLock()
+  private var n = 0
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return n
+  }
+
+  func held(_ status: Int) -> Value {
+    let res = Fh.response(status, mapv(("ok", .bool(status < 400))), nil)
+    let cancel: () -> Void = {
+      self.lock.lock()
+      self.n += 1
+      self.lock.unlock()
+    }
+    res.asMap!.entries["cancel"] = .nat(cancel)
+    return res
+  }
+
+  // Waits a second at most for a let-go another thread owes.
+  func settle() -> Int {
+    for _ in 0..<200 where 0 == count {
+      Thread.sleep(forTimeInterval: 0.005)
+    }
+    return count
+  }
+}
+
 struct FhOpSpec {
   var entity = ""
   var op = ""
@@ -438,6 +469,61 @@ final class FeatureRetryTest: XCTestCase {
     _ = h.op(FhOpSpec(op: "load"))
     XCTAssertEqual(rec.calls.count, 1)
   }
+
+  func testAnAnswerRetryTriesAgainAfterIsLetGoOnce() {
+    if Fh.skipWithout("retry") { return }
+    let clock = FhClock()
+    var bodies: [FhLetGo] = []
+    let server: FetcherFunc = { _, _, _ in
+      bodies.append(FhLetGo())
+      return bodies.last!.held(bodies.count < 3 ? 503 : 200)
+    }
+    let h = Fh.make(server, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(1)),
+      ("jitter", .bool(false)), ("sleep", .nat(clock.sleep)))))
+    let res = h.op(FhOpSpec(op: "load"))
+    XCTAssertTrue(res.ok, "expected success after retries: \(String(describing: res.err))")
+    XCTAssertEqual(bodies.map { $0.count }, [1, 1, 0])
+  }
+
+  func testAnAnswerASpentStreamIsNotSentAgainForIsLetGoOnce() {
+    if Fh.skipWithout("retry") { return }
+    let body = FhLetGo()
+    let server: FetcherFunc = { _, _, _ in body.held(503) }
+    let h = Fh.make(server, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(0)))))
+    var sent = false
+    let stream: () throws -> Data? = {
+      if sent { return nil }
+      sent = true
+      return Data([1])
+    }
+    let def = vm(("method", .string("PUT")), ("headers", .map(VMap())), ("body", .nat(stream)))
+    var err: Error? = nil
+    do {
+      _ = try h.utility.fetcher!(h.rootctx, "http://api.test/x", def)
+    } catch {
+      err = error
+    }
+    XCTAssertEqual(Fh.errCode(err), "binary_source_spent")
+    XCTAssertEqual(body.count, 1)
+  }
+
+  func testAnAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce() {
+    if Fh.skipWithout("retry") { return }
+    let body = FhLetGo()
+    var aborted = false
+    let server: FetcherFunc = { _, _, _ in body.held(503) }
+    let h = Fh.make(server, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(1)),
+      ("jitter", .bool(false)), ("sleep", .nat({ (_: Int) in aborted = true } as (Int) -> Void)))))
+    let def = vm(("method", .string("GET")), ("signal", .nat({ aborted } as () -> Bool)))
+    var err: Error? = nil
+    do {
+      _ = try h.utility.fetcher!(h.rootctx, "http://api.test/widget", def)
+    } catch {
+      err = error
+    }
+    XCTAssertEqual(Fh.errCode(err), "request_aborted")
+    XCTAssertEqual(body.count, 1)
+  }
 }
 
 // --- timeout -----------------------------------------------------------------
@@ -478,6 +564,61 @@ final class FeatureTimeoutTest: XCTestCase {
     let res = h.op(FhOpSpec(op: "load"))
     XCTAssertEqual(Fh.errCode(res.err), "timeout")
     XCTAssertEqual(f.count, 1)
+  }
+
+  // The caller's cancel, fired on the worker's thread.
+  private final class Cancel: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func fire() {
+      lock.lock()
+      done = true
+      lock.unlock()
+    }
+
+    var fired: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return done
+    }
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands: one
+  // late by the clock, one after the deadline, one after the caller's cancel,
+  // each from a transport that does not heed the cancel.
+  func testAnAnswerThatComesTooLateIsLetGoOnce() {
+    if Fh.skipWithout("timeout") { return }
+    var shapes: [String: Int] = [:]
+    for shape in ["late by the clock", "after the deadline", "after the cancel"] {
+      let body = FhLetGo()
+      let caller = Cancel()
+      let returned = DispatchSemaphore(value: 0)
+      let opts = "late by the clock" == shape
+        ? vm(("ms", .int(20)), ("now", .nat(workerClock(300))))
+        : vm(("ms", .int("after the deadline" == shape ? 10 : 2000)))
+      let server: FetcherFunc = { _, _, _ in
+        if "after the cancel" == shape {
+          caller.fire()
+        }
+        if "late by the clock" != shape {
+          _ = returned.wait(timeout: .now() + 5)
+        }
+        return body.held(200)
+      }
+      let h = Fh.make(server, (TimeoutFeature(), opts))
+      let def = vm(("method", .string("GET")), ("signal", .nat({ caller.fired } as () -> Bool)))
+      var err: Error? = nil
+      do {
+        _ = try h.utility.fetcher!(h.rootctx, "http://api.test/widget", def)
+      } catch {
+        err = error
+      }
+      returned.signal()
+      XCTAssertEqual(Fh.errCode(err), "after the cancel" == shape ? "request_aborted" : "timeout")
+      shapes[shape] = body.settle()
+    }
+    XCTAssertEqual(shapes, ["late by the clock": 1, "after the deadline": 1, "after the cancel": 1])
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.

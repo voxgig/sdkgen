@@ -1459,6 +1459,66 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
+  // The answers the exchange and its retry came by, each let go once unless
+  // it was read for its token. The direct() answer is let go too: direct()
+  // hands on no reader.
+  func testAnAnswerTheExchangeOrItsRetryDoesNotHandOnIsLetGoOnce() {
+    let retried = SecretsWire()
+    retried.apistatus = [401, 200]
+    let refused = SecretsWire()
+    refused.apistatus = [401]
+    refused.tokenok = 1
+    let moved = SecretsWire()
+    let movedfetch: SystemFetch = { url, fetchdef in
+      url.hasSuffix("/auth/token")
+        ? .map(vm(("status", .int(307)), ("statusText", .string("Temporary Redirect")),
+          ("headers", .map(vm(("location", .string("/api/moved/token")))))))
+        : moved.fetch(url.replacingOccurrences(of: "/moved/token", with: "/auth/token"), fetchdef)
+    }
+    let got = [
+      "retried": heldBy(retried.fetch, exchangeOn()),
+      "refused": heldBy(refused.fetch, exchangeOn()),
+      "moved": heldBy(movedfetch, exchangeOn([("redirect", .string("same-origin"))])),
+    ]
+    XCTAssertEqual(got, [
+      "retried": ["200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0", "200 /thing: 1"],
+      "refused": ["200 /auth/token: 0", "401 /thing: 1", "500 /auth/token: 1"],
+      "moved": ["307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 1"],
+    ])
+  }
+
+  // A count of the times one answer is let go.
+  private final class LetGo {
+    var count = 0
+  }
+
+  // Each answer a direct call came by, with the times it was let go.
+  private func heldBy(_ fetch: @escaping SystemFetch, _ exchange: (String, Value)) -> [String] {
+    var seen: [(String, LetGo)] = []
+    let counting: SystemFetch = { url, fetchdef in
+      let res = fetch(url, fetchdef)
+      if let m = res.asMap {
+        let held = LetGo()
+        let cancel: () -> Void = { held.count += 1 }
+        m.entries["cancel"] = .nat(cancel)
+        seen.append(("\(toInt(gp(m, "status"))) " + String(url.dropFirst(SecretsFeatureTest.BASE.count)), held))
+      }
+      return res
+    }
+    _ = withSecrets { extend in
+      let opts = VMap()
+      opts.entries["base"] = .string(SecretsFeatureTest.BASE)
+      opts.entries["allow"] = .map(vm(("op", .string("direct"))))
+      opts.entries["system"] = .map(vm(("fetch", .nat(counting))))
+      opts.entries["feature"] = chainOpts(working("REFRESH01"), [exchange])
+      if extend {
+        opts.entries["extend"] = .list([.nat(SecretsFeature())])
+      }
+      return ProjectNameSDK(keyed(opts))
+    }.direct(vm(("path", .string("/thing"))))
+    return seen.map { "\($0.0): \($0.1.count)" }
+  }
+
   // ===================================================================
   // Off by the config where it declares no auth, else by `auth: null`:
   // either way the feature places no credential, buys no token and retries

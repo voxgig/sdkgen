@@ -295,6 +295,8 @@ public final class ProjectNameSDK {
       if let bodyErr = bodyErr {
         r.entries["err"] = utility.clean(ctx, .nat(bodyErr))
       }
+      // No reader is handed on: a body direct() did not read is let go.
+      releaseBody(fetched)
       return r
     }
 

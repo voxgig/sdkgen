@@ -555,22 +555,41 @@ func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) t
   }
   let watch = TransferWatch(ctx, limits.connect, limits.idle)
 
+  // An answer that lands once the call has given up on it is let go, by
+  // whichever of the two comes second.
   final class Answer: @unchecked Sendable {
+    let lock = NSLock()
+    var gone = false
     var value: Value = .noval
     var error: Error? = nil
   }
   let answer = Answer()
   let arrived = DispatchSemaphore(value: 0)
   Thread.detachNewThread {
+    var value: Value = .noval
+    var failure: Error? = nil
     do {
-      answer.value = try send(fetchdef)
+      value = try send(fetchdef)
     } catch {
-      answer.error = error
+      failure = error
+    }
+    answer.lock.lock()
+    answer.value = value
+    answer.error = failure
+    let abandoned = answer.gone
+    answer.lock.unlock()
+    if abandoned {
+      releaseBody(value)
     }
     arrived.signal()
   }
   while arrived.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
     if let lapsed = watch.lapsed() {
+      answer.lock.lock()
+      answer.gone = true
+      let held = answer.value
+      answer.lock.unlock()
+      releaseBody(held)
       throw lapsed
     }
   }

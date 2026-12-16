@@ -564,6 +564,7 @@ public final class SecretsFeature: BaseFeature {
         }
       }
 
+      releaseBody(res)
       reauth(fetchdef, token)
 
       attempt += 1
@@ -754,12 +755,14 @@ public final class SecretsFeature: BaseFeature {
     var hops = 0
     while x.sameOrigin, hops < SecretsFeature.redirectMax, let next = SecretsFeature.moved(url, at, res) {
       at = next
+      releaseBody(res)
       res = try fetch(at)
       hops += 1
     }
 
     let (status, _) = fresStatus(res)
     if 200 > status || 300 <= status {
+      releaseBody(res)
       throw SekretoError(
         "secrets: token exchange failed: " + String(status) + " from " + url)
     }

@@ -1,8 +1,7 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// on its own background queue (its result is discarded), matching how the ts
-// feature lets the losing racer resolve unobserved.
+// on its own background queue, and the answer it still delivers is let go.
 
 import Foundation
 
@@ -37,13 +36,41 @@ public final class TimeoutFeature: BaseFeature {
     }
   }
 
-  // Captures the inner transport's outcome from the background queue. Marked
-  // @unchecked Sendable because the losing racer may still be writing when the
-  // deadline wins - that write is intentionally discarded.
+  // Captures the inner transport's outcome from the background queue. An
+  // answer no one waits for any more is let go by whichever of landing and
+  // abandoning comes second.
   private final class Box: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gone = false
     var result: Value = .noval
     var err: Error? = nil
     var arrived: Int64 = Int64.max
+
+    func land(_ result: Value, _ err: Error?, _ arrived: Int64) {
+      lock.lock()
+      self.result = result
+      self.err = err
+      self.arrived = arrived
+      let abandoned = gone
+      lock.unlock()
+      if abandoned {
+        releaseBody(result)
+      }
+    }
+
+    func landed() -> Int64 {
+      lock.lock()
+      defer { lock.unlock() }
+      return arrived
+    }
+
+    func abandon() {
+      lock.lock()
+      gone = true
+      let held = result
+      lock.unlock()
+      releaseBody(held)
+    }
   }
 
   private func withTimeout(_ ctx: Context, _ url: String, _ fetchdef: VMap,
@@ -69,23 +96,25 @@ public final class TimeoutFeature: BaseFeature {
     let sem = DispatchSemaphore(value: 0)
 
     DispatchQueue.global().async {
+      var result: Value = .noval
+      var err: Error? = nil
       do {
-        box.result = try inner(ctx, url, fetchdef)
+        result = try inner(ctx, url, fetchdef)
       } catch {
-        box.err = error
+        err = error
       }
-      box.arrived = now()
+      box.land(result, err, now())
       sem.signal()
     }
 
     let remaining = max(Int64(0), Int64(msLimit) - (now() - start))
     if waitOrCancel(sem, remaining, fetchdef) {
+      box.abandon()
       throw ctx.makeError("request_aborted", "request aborted")
     }
-    if Int64.max == box.arrived {
-      throw timeout(ctx, msLimit)
-    }
-    if Int64(msLimit) < box.arrived - start {
+    let arrived = box.landed()
+    if Int64.max == arrived || Int64(msLimit) < arrived - start {
+      box.abandon()
       throw timeout(ctx, msLimit)
     }
 

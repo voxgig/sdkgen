@@ -2268,6 +2268,7 @@ final class BinaryTest: XCTestCase {
       let lock = NSLock()
       var pulls = 0
       var closed = false
+      var closes = 0
     }
 
     let state: State
@@ -2292,6 +2293,7 @@ final class BinaryTest: XCTestCase {
       cancel = {
         made.lock.lock()
         made.closed = true
+        made.closes += 1
         made.lock.unlock()
       }
     }
@@ -2306,6 +2308,12 @@ final class BinaryTest: XCTestCase {
       state.lock.lock()
       defer { state.lock.unlock() }
       return state.closed
+    }
+
+    var closes: Int {
+      state.lock.lock()
+      defer { state.lock.unlock() }
+      return state.closes
     }
   }
 
@@ -2676,6 +2684,24 @@ final class BinaryTest: XCTestCase {
         }
         try check(plain == nil, "an entity that made no transfer outlived its scope")
         try check(moved == nil, "a transfer kept its entity alive")
+      }
+
+      // The transfer has no way to wake its sender, so the answer comes only
+      // once the call has given up on it.
+      add("H47: an answer that comes once the transfer timer has lapsed is let go") { _ in
+        let body = Counted(10, 100)
+        let returned = DispatchSemaphore(value: 0)
+        let s = Scripted { _, _, _ in
+          _ = returned.wait(timeout: .now() + 5)
+          return reply(200, typed(read), nil, body.reader, body.cancel)
+        }
+        let err = refused { _ = try handleOf(via(s, vm(("connect", .int(20)))), read).h.bytes(nil, nil) }
+        returned.signal()
+        try check(code(err) == "timeout", seenIn(err))
+        for _ in 0..<200 where 0 == body.closes {
+          Thread.sleep(forTimeInterval: 0.005)
+        }
+        try check(1 == body.closes, "the answer was let go \(body.closes) time(s)")
       }
 
       if has("stream") {
