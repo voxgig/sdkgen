@@ -421,7 +421,7 @@ private func testMultipartParts(_ bytes: Data, _ type: String) -> [(name: String
 }
 
 public final class TestFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var netcalls = 0
 
@@ -463,7 +463,7 @@ public final class TestFeature: BaseFeature {
 
     let entity = gp(options, "entity").asMap ?? VMap()
 
-    client!.mode = "test"
+    client?.mode = "test"
 
     lock.lock()
     stored = [:]

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, entityIdField, opRequestShape, javaMapOf, matchExampleItems, javaMapItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, opRequestShape, javaMapOf, matchExampleItems, javaMapItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaPackage, javaListMatch, javaLit } from './utility_java'
+import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -22,23 +22,13 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // - the SDK throws rather than request a URL with a literal
-  // {account_id} in it - so a quickstart that omits them is a quickstart
-  // that fails on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const javaServerLines = 0 === svars.length ? '' :
-    'Map<String, Object> server = new java.util.LinkedHashMap<>();\n' +
-    svars.map((v: any) =>
-      `server.put("${v.name}", "<${v.name}>");\n`).join('') +
-    'options.put("server", server);\n'
-
+  const options = quickOptions(model, showKey, showSecret)
 
   const shown = null == exampleEntity ? [] :
     ['list', 'load'].filter((op: string) => entityOps(exampleEntity).includes(op))
   const imports = [
     ...(shown.includes('list') ? ['java.util.List'] : []),
-    ...(showKey || '' !== javaServerLines || shown.includes('load') ? ['java.util.Map'] : []),
+    ...(0 < options.length || shown.includes('load') ? ['java.util.Map'] : []),
     `${javaPackage(model)}.core.${SDK}`,
     ...(0 < shown.length ? [`${javaPackage(model)}.core.SdkEntity`] : []),
   ]
@@ -48,20 +38,8 @@ ${imports.map((i: string) => 'import ' + i + ';').join('\n')}
 
 `)
 
-  if (showKey) {
-    Content(`Map<String, Object> options = new java.util.LinkedHashMap<>();
-options.put("apikey", System.getenv("${envName(model)}_APIKEY"));
-${showSecret ? `options.put("secret", System.getenv("${envName(model)}_SECRET"));\n` : ''}${javaServerLines}${SDK} client = new ${SDK}(options);
-
+  Content(`${quickClient(model, options)}
 `)
-  }
-  else {
-    Content(`${'' === javaServerLines
-      ? `${SDK} client = new ${SDK}();`
-      : `Map<String, Object> options = new java.util.LinkedHashMap<>();\n${javaServerLines}${SDK} client = new ${SDK}(options);`}
-
-`)
-  }
 
   if (exampleEntity) {
     const eVar = javaVarName(exampleEntity.name)

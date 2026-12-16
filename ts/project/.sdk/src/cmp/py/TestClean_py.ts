@@ -57,6 +57,7 @@ from ${pkg}.core.error import ${Name}Error
 from ${pkg}.feature.base_feature import ${Name}BaseFeature
 from ${pkg}.utility import fetcher as _fetcher
 from test.feature_harness import has_feature
+from test.runner import at_home, at_path, extended_client
 
 
 # Generated: the credential's wire placement is fixed when the SDK is built.
@@ -318,7 +319,7 @@ def _offline(opts):
 # A client the sweep cannot build leaves nothing swept: a harness error, not a leak.
 def _construct(opts):
     try:
-        return ${Name}SDK(_offline(opts))
+        return extended_client(_offline(opts))
     except Exception as e:
         raise RuntimeError(
             "clean harness: the client could not be constructed, so nothing was swept: "
@@ -328,8 +329,10 @@ def _construct(opts):
 # A signing scheme places no credential in the request: its signature is
 # written on the transport's own copy, which no diagnostic reads.
 def _signs():
-    options = _construct({"apikey": CANARY["apikey"], "secret": CANARY["secret"]}).options
-    return "hmac" == ((options.get("__derived__") or {}).get("scheme") or {}).get("kind")
+    sdk = _construct({"apikey": CANARY["apikey"], "secret": CANARY["secret"]})
+    name = (at_home(sdk.options_map()).get("auth") or {}).get("scheme")
+    schemes = (sdk.get_root_ctx().config or {}).get("schemes") or []
+    return "hmac" == next((s.get("kind") for s in schemes if name == s.get("name")), None)
 
 
 SIGNS = _signs()
@@ -648,7 +651,7 @@ def _capability_sdk(sinks, listed, cleanopts=None):
         feature["hmac"] = {"active": True}
     clean = {"values": CANARY["value"]}
     clean.update(cleanopts or {})
-    return ${Name}SDK({
+    return extended_client({
         "base": "https://api.example.test",
         "apikey": CANARY["apikey"],
         "secret": CANARY["secret"],
@@ -799,8 +802,8 @@ class TestClean:
         # message quotes the value it rejected.
         rejected = None
         try:
-            ${Name}SDK(_offline(
-                {"apikey": {"value": CANARY["apikey"]}, "clean": {"values": CANARY["value"]}}))
+            ${Name}SDK(at_path(_offline(
+                {"apikey": {"value": CANARY["apikey"]}, "clean": {"values": CANARY["value"]}})))
         except Exception as e:
             rejected = e
         assert rejected is not None, "a credential mistyped as a map should be rejected"
@@ -854,8 +857,8 @@ class TestClean:
         cfgclean = {"keys": "zzsens", "values": CANARY["config"]}
         cfgctx = util.make_context({
             "utility": util,
-            "config": {"options": {"clean": cfgclean}},
-            "options": {"clean": {"values": CANARY["value"]}},
+            "config": {"options": at_path({"clean": cfgclean})},
+            "options": at_path({"clean": {"values": CANARY["value"]}}),
         }, None)
         cfgctx.options = util.make_options(cfgctx)
         seeded = util.clean(cfgctx, "config " + CANARY["config"] + " caller " + CANARY["value"])
@@ -898,7 +901,7 @@ class TestClean:
         frule = fclean(froot, "rule PLAINRULE-k7j5h3g1")
 
         # The clean registry holds every credential in plain form, and is no option.
-        held = _construct({"apikey": CANARY["apikey"]}).options_map()
+        held = at_home(_construct({"apikey": CANARY["apikey"]}).options_map())
         optsjson = json.dumps(held, default=str)
         assert held.get("apikey") == CANARY["apikey"], optsjson
         assert _leaks(optsjson.replace(json.dumps(CANARY["apikey"]), "", 1)) == [], \\

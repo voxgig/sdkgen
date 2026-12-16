@@ -855,6 +855,36 @@ public class PrimaryUtilityTest
     }
 
     [Fact]
+    public void MakeFetchDefCompactBody()
+    {
+        var ctx = MakeTestFullCtx(GetClient(), GetUtil());
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["base"] = "http://localhost:8080", ["prefix"] = "", ["path"] = "items", ["suffix"] = "",
+            ["params"] = new Dictionary<string, object?>(), ["query"] = new Dictionary<string, object?>(),
+            ["headers"] = new Dictionary<string, object?>(), ["method"] = "POST", ["step"] = "start",
+            ["body"] = new Dictionary<string, object?>
+            {
+                ["thing"] = new Dictionary<string, object?>
+                {
+                    ["items"] = new List<object?> { 1, true, new Dictionary<string, object?> { ["box"] = "a  b" } },
+                },
+            },
+        });
+        ctx.Result = new Result(new Dictionary<string, object?>());
+
+        var fetchdef = GetUtil().MakeFetchDef(ctx);
+        Assert.Equal("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}", fetchdef["body"]);
+
+        // A string or bytes on a point that declares no JSON body go as given.
+        foreach (object given in new object[] { "{\n  \"box\": 1\n}", new byte[] { 123, 10, 32, 32, 125 } })
+        {
+            ctx.Spec!.Body = given;
+            Assert.Same(given, GetUtil().MakeFetchDef(ctx)["body"]);
+        }
+    }
+
+    [Fact]
     public void MakeOptionsBasic()
     {
         runsection("makeOptions", args =>

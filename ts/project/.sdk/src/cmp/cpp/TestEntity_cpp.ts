@@ -1,5 +1,6 @@
 import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
   fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -23,7 +24,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { cppVarName } from './utility_cpp'
+import { cppEntityTest, cppVarName } from './utility_cpp'
 
 
 type GenCtx = {
@@ -33,6 +34,18 @@ type GenCtx = {
 }
 
 type OpGen = (ctx: GenCtx, step: ModelEntityFlowStep, index: number) => void
+
+
+function basicFlow(model: Model, entity: ModelEntity): ModelEntityFlow | undefined {
+  const flow: ModelEntityFlow | undefined =
+    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
+  return null != flow && true === flow.active ? flow : undefined
+}
+
+
+function entityTestEmitted(model: Model, entity: ModelEntity): boolean {
+  return null != basicFlow(model, entity)
+}
 
 
 // Generates <entity>_entity_test.cpp: the model-driven basic-flow test, in
@@ -60,9 +73,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
     (0 === svars.length ? '' : `    map_put(liveopts, "server", vmap({${svars
       .map((v: any) => `{${JSON.stringify(v.name)}, getp(env, "${ENVVAR.server[v.name]}")}`).join(', ')}}));\n`)
 
-  const basicflow: ModelEntityFlow | undefined =
-    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+  const basicflow = basicFlow(model, entity)
+  if (null == basicflow) {
     return
   }
 
@@ -88,13 +100,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const method = cppVarName(entity.name)
   const evar = cppVarName(entity.name)
 
-  File({ name: entity.name + '_entity_test.cpp' }, () => {
+  const { file, suite } = cppEntityTest(entity, 'entity')
+
+  File({ name: file }, () => {
 
     Content(`// Generated basic-flow test for the ${entity.name} entity (model-driven,
 // unit mode; mirrors the rust/go TestEntity generator).
 
 #include "runner_support.hpp"
 ${dofile ? '#include "filecontent.hpp"\n' : ''}
+namespace ${suite} {
+
 using namespace sdk;
 using namespace sdk::rs;
 
@@ -264,11 +280,17 @@ static void ${evar}_entity_basic() {
     }
 
     Content(`
-int main() {
+int suite() {
   T_RUN(${evar}_entity_instance);
 ${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${[...failure.tests, ...route.tests, ...direct.tests].map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
 ${dofile ? `  T_RUN(${evar}_entity_file);\n` : ''}  return sdktest::summary("${entity.name}_entity_test");
 }
+
+} // namespace ${suite}
+
+#ifndef SDK_TEST_GROUPED
+int main() { return ${suite}::suite(); }
+#endif
 `)
   })
 })
@@ -825,8 +847,30 @@ const generateRemove: OpGen = (ctx, step: any, index) => {
   }
   Content(`  {
     Value ${matchvar} = vmap({{"id", getp(${srcdatavar}, ${rid(entity)})}});
-${parentMatch(step, matchvar, '    ')}    ${entvar}->remove(Struct::clone(${matchvar}), Value::undef());
+${parentMatch(step, matchvar, '    ', entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      ASSERT_EQ_VAL(getp(Helpers::toMapAny(${entvar}->load(Struct::clone(${matchvar}), Value::undef())->data()), ${rid(entity)}),
+          getp(${srcdatavar}, ${rid(entity)}), "the record loads before remove");
+    }
+`)
   }
+  Content(`    ${entvar}->remove(Struct::clone(${matchvar}), Value::undef());
+`)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      bool ${matchvar}_gone = false;
+      try {
+        ${entvar}->load(Struct::clone(${matchvar}), Value::undef());
+      } catch (const SdkErrorPtr& err) {
+        ${matchvar}_gone = err->notFound();
+      }
+      ASSERT_TRUE(${matchvar}_gone, "the removed record must not load");
+    }
+`)
+  }
+  Content(`  }
 `)
 }
 
@@ -857,10 +901,13 @@ function fixtureIdentity(entity: any): string {
 // A child's route names its parents, and an entity no earlier step has
 // filled knows none of them, so the call itself gives each parent id. A live
 // ENTID may key a parent by its field name, the fixture by its own name.
-function parentMatch(step: any, matchvar: string, indent: string): string {
+function parentMatch(step: any, matchvar: string, indent: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `${indent}{
+    .map(([key, val]: any) => own.includes(key) ? `${indent}setp(${matchvar}, "${key}", getp(${srcdatavar}, "${key}").is_undef() || getp(${srcdatavar}, "${key}").is_null() ?
+${indent}  getp(${srcdatavar}, ${rid(entity)}) : getp(${srcdatavar}, "${key}"));
+` : `${indent}{
 ${indent}  Value parent_id = getp(setup.idmap, "${key}");
 ${indent}  if (parent_id.is_undef() || parent_id.is_null()) parent_id = getp(setup.idmap, "${val}");
 ${indent}  setp(${matchvar}, "${key}", parent_id);
@@ -875,7 +922,7 @@ ${indent}}
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string, indent: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar, indent)
+    return parentMatch(step, matchvar, indent, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)
@@ -916,5 +963,6 @@ const GENERATE_OP: Record<string, OpGen> = {
 
 
 export {
+  entityTestEmitted,
   TestEntity
 }

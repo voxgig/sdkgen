@@ -55,7 +55,7 @@ public class Utility
     }
 
     // A shallow copy sharing the same delegates but with an independent
-    // Custom map, so per-entity utility views can diverge safely.
+    // Custom map, so a caller's copy can diverge safely.
     public static Utility Copy(Utility src)
     {
         var u = new Utility(true)

@@ -1,11 +1,12 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, javaMapItems,
   javaMapOf, entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { javaLit, javaPackage, javaVarName } from './utility_java'
+import { javaLit, javaOptionMap, javaPackage, javaVarName } from './utility_java'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -52,8 +53,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + ';\n' +
     (error ? 'import ' + pkg + '.core.SdkError;\n' : '') +
     'import ' + pkg + '.entity.' + cls + ';\n\n'
-  const opened = SDK + ' client = new ' + SDK + '(' + (feature ?
-    'Map.of("feature", Map.of("binary", Map.of("active", true)))' : '') + ');\n'
+  const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const opened = SDK + ' client = new ' + SDK + '(' +
+    (0 === switched.length ? '' : javaOptionMap(switched)) + ');\n'
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = cls + ' ' + eVar + ' = (' + cls + ') client.' + accessor + '(null);\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -113,9 +117,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts, ctrl)',
         returns: 'byte[]',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), ' +
-          'within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' +
+          within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

@@ -1,5 +1,5 @@
 
-import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -50,7 +50,7 @@ for (const ${eVar} of ${entityListVar(eVar, 'ts')}) {
     // to demonstrate (the parent key, e.g. page_id).
     const nestedEntity = Object.values(entity).find((e: any) =>
       e.active !== false &&
-      e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+      hasParamAncestors(e) &&
       entityOps(e).includes('load') &&
       opRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))

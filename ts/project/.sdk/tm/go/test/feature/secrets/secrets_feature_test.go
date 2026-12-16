@@ -20,6 +20,7 @@ import (
 
 	sdk "GOMODULE"
 	feat "GOMODULE/feature"
+	"GOMODULE/test/testsupport"
 )
 
 const envprefix = "PROJECTENV_TEST_SECRETS_"
@@ -29,7 +30,7 @@ const envprefix = "PROJECTENV_TEST_SECRETS_"
 // it places.
 func skipWithoutAuth(t *testing.T) {
 	t.Helper()
-	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == options["auth"] {
+	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == atHome(options)["auth"] {
 		t.Skip("this SDK's config declares no auth, so it places no credential")
 	}
 	if nil == keyed(nil) {
@@ -37,73 +38,28 @@ func skipWithoutAuth(t *testing.T) {
 	}
 }
 
-// keyed pins options whose client would sign to the first declared scheme
-// placing a key where the primary does, as the sdktest package's does: these
-// tests assert where the credential goes. Nil where the API declares none.
-func keyed(opts map[string]any) map[string]any {
-	if nil == opts {
-		opts = map[string]any{}
-	}
-	scope := map[string]any{}
-	for _, key := range []string{"auth", "server", "base"} {
-		if v, has := opts[key]; has {
-			scope[key] = v
-		}
-	}
-	derived, _ := sdk.TestSDK(nil, scope).OptionsMap()["__derived__"].(map[string]any)
-	if scheme, _ := derived["scheme"].(map[string]any); "hmac" != scheme["kind"] {
-		return opts
-	}
-	config := sdk.MakeConfig()
-	prop := func(m any, key string) any {
-		mm, _ := m.(map[string]any)
-		return mm[key]
-	}
-	where := func(auth any) any {
-		if in, _ := prop(auth, "in").(string); "" != in {
-			return in
-		}
-		return "header"
-	}
-	schemes, _ := config["schemes"].([]any)
-	for _, s := range schemes {
-		scheme, _ := s.(map[string]any)
-		if "hmac" != scheme["kind"] &&
-			where(prop(config["options"], "auth")) == where(scheme["auth"]) {
-			auth := map[string]any{}
-			if given, _ := opts["auth"].(map[string]any); nil != given {
-				for k, v := range given {
-					auth[k] = v
-				}
-			}
-			auth["scheme"] = scheme["name"]
-			out := map[string]any{}
-			for k, v := range opts {
-				out[k] = v
-			}
-			out["auth"] = auth
-			return out
-		}
-	}
-	return nil
-}
+var (
+	atPath         = testsupport.AtPath
+	atHome         = testsupport.AtHome
+	extendedClient = testsupport.ExtendedClient
+	keyed          = testsupport.Keyed
+)
 
-const unkeyed = "a client of these options signs, and this SDK declares no scheme " +
-	"placing a credential where its primary does"
+const unkeyed = testsupport.Unkeyed
 
 func keyedNew(opts map[string]any) (*sdk.ProjectNameSDK, error) {
-	return sdk.NewProjectNameSDK(keyed(opts))
+	return extendedClient(keyed(opts))
 }
 
 func keyedTest(opts map[string]any) *sdk.ProjectNameSDK {
-	return sdk.TestSDK(nil, keyed(opts))
+	return sdk.TestSDK(nil, atPath(keyed(opts)))
 }
 
 // credheader is the header the credential travels in: the DEFAULT
 // client's auth.name, lower-cased as prepare_auth sends it. Read from a
 // default client because a test's `auth: nil` leaves no name to read.
 var credheader = func() string {
-	auth, _ := keyedTest(nil).OptionsMap()["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
 	if name, _ := auth["name"].(string); "" != name {
 		return strings.ToLower(name)
 	}
@@ -114,7 +70,7 @@ var credheader = func() string {
 // under Basic the token is the key half of the encoded pair, and a prefix is
 // space-joined.
 var credform = func() authform {
-	auth, _ := keyedTest(nil).OptionsMap()["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
 	prefix, _ := auth["prefix"].(string)
 	basic, _ := auth["basic"].(bool)
 	return authform{prefix: prefix, basic: basic}
@@ -339,7 +295,7 @@ func secretsFeatureOf(client *sdk.ProjectNameSDK) *feat.SecretsFeature {
 func driveEntityOpUntil(t *testing.T, client *sdk.ProjectNameSDK, what string, stop func() bool) {
 	t.Helper()
 
-	entities, _ := client.OptionsMap()["entity"].(map[string]any)
+	entities, _ := atHome(client.OptionsMap())["entity"].(map[string]any)
 	clientval := reflect.ValueOf(client)
 
 	for name := range entities {
@@ -397,7 +353,7 @@ func routableOp(t *testing.T) (string, string) {
 		}},
 	})
 
-	entities, _ := client.OptionsMap()["entity"].(map[string]any)
+	entities, _ := atHome(client.OptionsMap())["entity"].(map[string]any)
 	clientval := reflect.ValueOf(client)
 
 	for name := range entities {
@@ -534,7 +490,7 @@ func TestSecretsChain(t *testing.T) {
 		client := secretsClient(w, map[string]any{"feature": secretsOpts(nil)})
 
 		// Before any op, nothing has been resolved.
-		if v, _ := client.OptionsMap()["apikey"].(string); "" != v {
+		if v, _ := atHome(client.OptionsMap())["apikey"].(string); "" != v {
 			t.Fatalf("apikey resolved before any operation: %q", v)
 		}
 
@@ -544,7 +500,7 @@ func TestSecretsChain(t *testing.T) {
 		if v := secretsFeatureOf(client).Credential(); "ENVKEY02" != v {
 			t.Fatalf("the entity op did not resolve the secret through PreSpec: %q", v)
 		}
-		if v, _ := client.OptionsMap()["apikey"].(string); "" != v {
+		if v, _ := atHome(client.OptionsMap())["apikey"].(string); "" != v {
 			t.Fatalf("the options map must stay unwritten (frozen after construction), got apikey=%q", v)
 		}
 	})
@@ -683,7 +639,7 @@ func TestSecretsChain(t *testing.T) {
 
 		// The suppression survives option validation rather than being
 		// replaced by the optspec's default auth map.
-		opts := client.OptionsMap()
+		opts := atHome(client.OptionsMap())
 		authval, authgiven := opts["auth"]
 		if !authgiven || nil != authval {
 			t.Fatalf("options.auth must stay a present null, got (%v, present=%v)", authval, authgiven)
@@ -1602,7 +1558,7 @@ func TestSecretsGateRecovery(t *testing.T) {
 // nil`: either way the feature places no credential, buys no token and
 // retries nothing.
 func authoff() (string, map[string]any) {
-	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == options["auth"] {
+	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == atHome(options)["auth"] {
 		return "config", map[string]any{}
 	}
 	return "option", map[string]any{"auth": nil}

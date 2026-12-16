@@ -36,12 +36,8 @@ var transportClients sync.Map
 // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 // the authority. Empty is unset.
 func tlsTrust(ctx *core.Context) ([]byte, string, error) {
-	var fingerprint, ca string
-	if nil != ctx && nil != ctx.Client {
-		options := ctx.Client.OptionsMap()
-		fingerprint, _ = vs.GetPath(options, []any{"tls", "fingerprint"}).(string)
-		ca, _ = vs.GetPath(options, []any{"tls", "ca"}).(string)
-	}
+	fingerprint, _ := core.Option(ctx, core.OPTION["tls.fingerprint"]).(string)
+	ca, _ := core.Option(ctx, core.OPTION["tls.ca"]).(string)
 	fingerprint = strings.TrimSpace(fingerprint)
 	ca = strings.TrimSpace(ca)
 	if "" == fingerprint {
@@ -51,7 +47,8 @@ func tlsTrust(ctx *core.Context) ([]byte, string, error) {
 	hexpin = strings.ReplaceAll(strings.TrimPrefix(hexpin, "sha256:"), ":", "")
 	pin, err := hex.DecodeString(hexpin)
 	if nil != err || 32 != len(pin) {
-		return nil, "", errors.New("tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+		return nil, "", errors.New(core.OptionPath("tls.fingerprint") +
+			" is not a SHA-256 fingerprint of 64 hex digits")
 	}
 	return pin, ca, nil
 }
@@ -67,7 +64,7 @@ func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
 	if "" != ca {
 		roots = x509.NewCertPool()
 		if !roots.AppendCertsFromPEM([]byte(ca)) {
-			return nil, errors.New("tls.ca holds no PEM certificate")
+			return nil, errors.New(core.OptionPath("tls.ca") + " holds no PEM certificate")
 		}
 		cfg.RootCAs = roots
 	}
@@ -82,7 +79,8 @@ func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
 		leaf := cs.PeerCertificates[0]
 		sum := sha256.Sum256(leaf.Raw)
 		if !bytes.Equal(sum[:], pin) {
-			return errors.New("the server's certificate is not the one tls.fingerprint names")
+			return errors.New("the server's certificate is not the one " +
+				core.OptionPath("tls.fingerprint") + " names")
 		}
 		anchors := roots
 		if nil == anchors {
@@ -94,7 +92,8 @@ func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
 			chain.AddCert(cert)
 		}
 		if "" == host {
-			return errors.New("tls.fingerprint has no host to verify the certificate against")
+			return errors.New(core.OptionPath("tls.fingerprint") +
+				" has no host to verify the certificate against")
 		}
 		_, err := leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: anchors, Intermediates: chain})
 		return err
@@ -748,14 +747,13 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 				"\" (URL was: \""+fullurl+"\")")
 	}
 
-	options := ctx.Client.OptionsMap()
-	if vs.GetPath(options, []any{"feature", "test", "active"}) == true {
+	if true == core.FeatureOption(ctx, "test", "active") {
 		return nil, ctx.MakeError("fetch_test_block",
 			"Request blocked as test feature is active"+
 				" (URL was: \""+fullurl+"\")")
 	}
 
-	sysFetch := vs.GetPath(options, []any{"system", "fetch"})
+	sysFetch := core.Option(ctx, core.OPTION["system.fetch"])
 
 	fetch := func(target string, def map[string]any) (any, error) {
 		if sysFetch == nil {
@@ -764,7 +762,8 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 		if fetchFunc, ok := sysFetch.(func(string, map[string]any) (map[string]any, error)); ok {
 			return fetchFunc(target, def)
 		}
-		return nil, ctx.MakeError("fetch_invalid", "system.fetch is not a valid function")
+		return nil, ctx.MakeError("fetch_invalid", core.OptionPath("system.fetch")+
+			" is not a valid function")
 	}
 
 	// A transfer, or a request carrying a file, is held to the hop rule

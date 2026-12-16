@@ -3,18 +3,20 @@ package sdktest
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 )
 
 // plClient builds a client + isolated utility + context factory for
 // pipeline utility tests.
 func plClient(t *testing.T, sdkopts map[string]any) (*sdk.ProjectNameSDK, *sdk.Utility) {
 	t.Helper()
-	client := sdk.TestSDK(nil, sdkopts)
+	client := sdk.TestSDK(nil, atPath(sdkopts))
 	return client, client.GetUtility()
 }
 
@@ -187,6 +189,137 @@ func TestPipelineMakeResult(t *testing.T) {
 		resdata, ok := result.Resdata.([]any)
 		if !ok || len(resdata) != 0 {
 			t.Errorf("expected empty resdata slice, got %v", result.Resdata)
+		}
+	})
+}
+
+// The first entity the client makes, whatever this API names it.
+func plAnEntity(t *testing.T, client *sdk.ProjectNameSDK) sdk.Entity {
+	t.Helper()
+	argType := reflect.TypeOf(map[string]any{})
+	entType := reflect.TypeOf((*sdk.Entity)(nil)).Elem()
+	accessors := reflect.ValueOf(client)
+	for i := 0; i < accessors.NumMethod(); i++ {
+		acc := accessors.Method(i)
+		at := acc.Type()
+		if 1 != at.NumIn() || argType != at.In(0) || 1 != at.NumOut() || !at.Out(0).Implements(entType) {
+			continue
+		}
+		if ent, ok := acc.Call([]reflect.Value{reflect.Zero(argType)})[0].Interface().(sdk.Entity); ok && nil != ent {
+			return ent
+		}
+	}
+	t.Skip("this SDK has no entity")
+	return nil
+}
+
+// A hook that records each name it fires, in front of the utility's own.
+func plRecording(utility *sdk.Utility) *[]string {
+	fired := []string{}
+	hook := utility.FeatureHook
+	utility.FeatureHook = func(ctx *sdk.Context, name string) {
+		fired = append(fired, name)
+		hook(ctx, name)
+	}
+	return &fired
+}
+
+// These records as a list operation's result, shaped by MakeResult.
+func plListed(t *testing.T, client *sdk.ProjectNameSDK, ent sdk.Entity, records []any) []any {
+	t.Helper()
+	utility := client.GetRootCtx().Utility
+	ctx := utility.MakeContext(map[string]any{"opname": "list", "entity": ent}, client.GetRootCtx())
+	ctx.Spec = sdk.NewSpec(map[string]any{"step": ""})
+	ctx.Result = sdk.NewResult(map[string]any{"resdata": records})
+	result, err := utility.MakeResult(ctx)
+	if err != nil {
+		t.Fatalf("MakeResult failed: %v", err)
+	}
+	listed, _ := result.Resdata.([]any)
+	return listed
+}
+
+// Whether an entity holds this utility, read off the entity.
+func plHolds(t *testing.T, ent any, utility *sdk.Utility) bool {
+	t.Helper()
+	held := reflect.Indirect(reflect.ValueOf(ent)).FieldByName("utility")
+	if !held.IsValid() || reflect.Pointer != held.Kind() {
+		t.Fatalf("%T holds no utility", ent)
+	}
+	return held.Pointer() == reflect.ValueOf(utility).Pointer()
+}
+
+func TestPipelineListedRecords(t *testing.T) {
+	items := func() []any {
+		return []any{
+			map[string]any{"id": "item0"},
+			map[string]any{"id": "item1"},
+			map[string]any{"id": "item2"},
+		}
+	}
+
+	t.Run("each-record-is-one-entity-on-the-client-utility-with-each-hook-once", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		utility := client.GetRootCtx().Utility
+		fired := plRecording(utility)
+
+		listed := plListed(t, client, ent, items())
+
+		count := func(name string) int {
+			n := 0
+			for _, f := range *fired {
+				if name == f {
+					n++
+				}
+			}
+			return n
+		}
+		counts := []int{count("PostConstructEntity"), count("SetData"), count("GetData")}
+		if !reflect.DeepEqual([]int{3, 3, 3}, counts) {
+			t.Errorf("PostConstructEntity, SetData and GetData fired %v times for 3 records", counts)
+		}
+		if 3 != len(listed) {
+			t.Fatalf("expected 3 entities, got %v", listed)
+		}
+		for i, e := range listed {
+			if !plHolds(t, e, utility) {
+				t.Errorf("listed record %d holds a utility of its own, not the client's", i)
+			}
+			if data := e.(sdk.Entity).Data(); !reflect.DeepEqual(items()[i], data) {
+				t.Errorf("listed record %d holds %v", i, data)
+			}
+		}
+	})
+
+	t.Run("an-entity-sees-a-utility-member-the-client-sets-after-the-entity-was-made", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		fired := plRecording(client.GetRootCtx().Utility)
+		ent.Data(map[string]any{"id": "item0"})
+		if !reflect.DeepEqual([]string{"SetData", "GetData"}, *fired) {
+			t.Errorf("expected SetData and GetData through the client's hook, got %v", *fired)
+		}
+	})
+
+	// Counted against a base lacking one of the two, so that only what
+	// differs between the runs is compared.
+	t.Run("a-context-makes-no-control-or-meta-it-takes-from-its-base", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		utility := client.GetRootCtx().Utility
+		ctxmap := map[string]any{"entity": ent}
+		made := func(base *sdk.Context) float64 {
+			return testing.AllocsPerRun(1000, func() { utility.MakeContext(ctxmap, base) })
+		}
+		base := utility.MakeContext(map[string]any{}, client.GetRootCtx())
+		noctrl, nometa := *base, *base
+		noctrl.Ctrl = nil
+		nometa.Meta = nil
+		taken, ctrl, meta := made(base), made(&noctrl), made(&nometa)
+		if taken >= ctrl || taken >= meta {
+			t.Errorf("a context taking its base's control and meta made %v objects, one making its "+
+				"control %v, one making its meta %v", taken, ctrl, meta)
 		}
 	})
 }
@@ -388,11 +521,13 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 		ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
 			"input": "match", "points": []any{plain, audio}})
 		options := map[string]any{}
-		for k, v := range ctx.Options {
+		for k, v := range atHome(ctx.Options) {
 			options[k] = v
 		}
 		options["allow"] = map[string]any{"op": allow}
-		ctx.Options = options
+		// A context built by hand reads its own options, not its client's table.
+		ctx.Options = atPath(options)
+		ctx.Optable = nil
 		ctx.Reqmatch = reqmatch
 		ctx.Match = map[string]any{}
 		got, err := utility.MakePoint(ctx)
@@ -436,7 +571,8 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
 		"input": "match", "points": []any{plain, audio}})
-	ctx.Options = map[string]any{"allow": map[string]any{"op": "list"}}
+	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": "list"}})
+	ctx.Optable = nil
 	ctx.Reqmatch = AUDIO()
 	if _, err := utility.MakePoint(ctx); err == nil ||
 		!regexp.MustCompile(`Operation "load:audio" not allowed`).MatchString(err.Error()) {
@@ -585,25 +721,15 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"client":  client,
 			"utility": utility,
 		}, client.GetRootCtx())
-		ctx.Options = map[string]any{"feature": feature}
+		ctx.Options = atPath(map[string]any{"feature": feature})
 		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
 			"cache": map[string]any{}, "metrics": map[string]any{},
 			"retry": map[string]any{}, "test": map[string]any{}}}
-		opts, err := utility.MakeOptions(ctx)
-		if err != nil {
+		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
-		derived, _ := opts["__derived__"].(map[string]any)
-		fo, _ := derived["featureorder"].([]any)
-		out := ""
-		for i, n := range fo {
-			if i > 0 {
-				out += ","
-			}
-			s, _ := n.(string)
-			out += s
-		}
-		return out
+		fo, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
+		return strings.Join(fo, ",")
 	}
 
 	t.Run("map-form-is-test-first", func(t *testing.T) {
@@ -828,7 +954,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	t.Run("missing-apikey-drops-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
 		client, _ := plClient(t, sdkopts)
-		options := client.OptionsMap()
+		options := atHome(client.OptionsMap())
 		if apikey, _ := options["apikey"].(string); apikey != "" {
 			t.Skip("SDK options carry a configured apikey; case not reproducible here")
 		}
@@ -840,7 +966,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	t.Run("public-api-no-auth-block-drops-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"apikey": "K"}
 		client, _ := plClient(t, sdkopts)
-		if client.OptionsMap()["auth"] != nil {
+		if atHome(client.OptionsMap())["auth"] != nil {
 			// Option validation supplies an auth shape for this SDK, so a
 			// truly auth-less client cannot be constructed here (the ts test
 			// fakes the client object; Go's prepareAuth reads the concrete

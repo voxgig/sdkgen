@@ -6,7 +6,7 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -110,7 +110,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
           }
 
           const typeName = opTypeName(Name, opname)
-          const { items } = opRequestShape(ent, opname)
+          const { items } = opTypeShape(ent, opname)
           const payloadOf = owned ? Name + '.' + opname : 'the ' + opname + ' operation'
 
           emitStruct(

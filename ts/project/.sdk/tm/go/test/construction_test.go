@@ -12,26 +12,27 @@ import (
 	"testing"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 )
 
 func constructOptions(options map[string]any) (map[string]any, error) {
 	client := sdk.TestSDK(nil, nil)
 	utility := client.GetUtility()
 	ctx := utility.MakeContext(map[string]any{
-		"options": options,
+		"options": atPath(options),
 		"config": map[string]any{
 			"main": map[string]any{"name": "Probe"},
 			"feature": map[string]any{"secrets": map[string]any{}, "test": map[string]any{}},
-			"options": map[string]any{
+			"options": atPath(map[string]any{
 				"base":   "https://{region}.api.example.test",
 				"server": map[string]any{"region": "eu"},
-			},
+			}),
 			"servers": []any{
 				map[string]any{"name": "production", "url": "https://{region}.api.example.test",
 					"variables": map[string]any{"region": "eu"}},
 				map[string]any{"name": "sandbox", "url": "https://sandbox.example.test"},
 			},
-			"credential": []any{"apikey", "secret"},
+			"credential": []any{pathOf("apikey"), pathOf("secret")},
 		},
 	}, nil)
 	ctx.Client = client
@@ -54,9 +55,11 @@ func constructRefused(t *testing.T, options map[string]any, code string, words .
 }
 
 func TestConstructionRefusesAClientWithNoCredential(t *testing.T) {
-	constructRefused(t, map[string]any{}, "auth_required", "apikey and secret options", `"auth": nil`)
-	constructRefused(t, map[string]any{"apikey": "k1"}, "auth_required", "the secret option")
-	constructRefused(t, map[string]any{"apikey": "k1", "secret": ""}, "auth_required", "the secret option")
+	constructRefused(t, map[string]any{}, "auth_required",
+		pathOf("apikey")+" and "+pathOf("secret")+" options", `"`+pathOf("auth")+`": nil`)
+	constructRefused(t, map[string]any{"apikey": "k1"}, "auth_required", "the "+pathOf("secret")+" option")
+	constructRefused(t, map[string]any{"apikey": "k1", "secret": ""}, "auth_required",
+		"the "+pathOf("secret")+" option")
 	constructRefused(t, map[string]any{"feature": map[string]any{"secrets": map[string]any{"active": false}}},
 		"auth_required")
 }
@@ -88,8 +91,8 @@ func TestConstructionNamesAServer(t *testing.T) {
 	} {
 		c.options["auth"] = nil
 		opts, err := constructOptions(c.options)
-		if nil != err || c.base != opts["base"] {
-			t.Errorf("%v: expected base %s, got %v %v", c.options, c.base, opts["base"], err)
+		if base := atHome(opts)["base"]; nil != err || c.base != base {
+			t.Errorf("%v: expected base %s, got %v %v", c.options, c.base, base, err)
 		}
 	}
 	constructRefused(t, map[string]any{"auth": nil, "server": "prod"}, "server_unknown",
@@ -111,11 +114,16 @@ func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 
 	carrier := sdk.NewBaseFeature()
 	carrier.Name = "nosuch"
-	for _, options := range []map[string]any{
+	cases := []map[string]any{
 		{"auth": nil, "feature": map[string]any{"nosuch": map[string]any{"active": false}}},
 		{"auth": nil, "feature": map[string]any{"nosuch": map[string]any{}}},
-		{"auth": nil, "feature": map[string]any{"nosuch": on()}, "extend": []any{carrier}},
-	} {
+	}
+	// Where this SDK retires extend, no instance can carry the name.
+	if nil == core.OPTION["extend"].Retired {
+		cases = append(cases,
+			map[string]any{"auth": nil, "feature": map[string]any{"nosuch": on()}, "extend": []any{carrier}})
+	}
+	for _, options := range cases {
 		if _, err := constructOptions(options); nil != err {
 			t.Errorf("%v: expected a client, got %v", options, err)
 		}
@@ -135,7 +143,7 @@ type keylessRequest struct {
 // project requires the credential, when construction is refused.
 func TestConstructionKeyless(t *testing.T) {
 	config := sdk.MakeConfig()
-	options, _ := config["options"].(map[string]any)
+	options := atHome(core.ToMapAny(config["options"]))
 	var scheme map[string]any
 	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
 		scheme, _ = schemes[0].(map[string]any)
@@ -176,12 +184,12 @@ func TestConstructionKeyless(t *testing.T) {
 		for _, one := range credential {
 			names = append(names, fmt.Sprint(one))
 		}
-		_, err := sdk.NewProjectNameSDK(opts)
+		_, err := sdk.NewProjectNameSDK(atPath(opts))
 		perr, ok := err.(*sdk.ProjectNameError)
 		if !ok || "auth_required" != perr.Code {
 			t.Fatalf("expected an auth_required error, got %#v", err)
 		}
-		for _, name := range append(names, `"auth": nil`) {
+		for _, name := range append(names, `"`+pathOf("auth")+`": nil`) {
 			if !strings.Contains(perr.Msg, name) {
 				t.Errorf("the error should name %s: %s", name, perr.Msg)
 			}
@@ -195,7 +203,7 @@ func TestConstructionKeyless(t *testing.T) {
 		return
 	}
 
-	client, err := sdk.NewProjectNameSDK(opts)
+	client, err := sdk.NewProjectNameSDK(atPath(opts))
 	if nil != err {
 		t.Fatalf("a client built without a credential was refused: %v", err)
 	}
@@ -241,7 +249,7 @@ func TestConstructionKeyless(t *testing.T) {
 // switched off it says that, and with a credential it reads as it always has.
 func TestConstructionKeyless401(t *testing.T) {
 	config := sdk.MakeConfig()
-	options, _ := config["options"].(map[string]any)
+	options := atHome(core.ToMapAny(config["options"]))
 	var scheme map[string]any
 	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
 		scheme, _ = schemes[0].(map[string]any)
@@ -285,7 +293,7 @@ func TestConstructionKeyless401(t *testing.T) {
 		for name, value := range set {
 			opts[name] = value
 		}
-		client, err := sdk.NewProjectNameSDK(opts)
+		client, err := sdk.NewProjectNameSDK(atPath(opts))
 		if nil != err {
 			t.Fatalf("%v: expected a client, got %v", set, err)
 		}
@@ -335,7 +343,7 @@ func TestConstructionKeyless401(t *testing.T) {
 		if 1 < len(names) {
 			only := map[string]any{}
 			for _, name := range names[1:] {
-				only[name] = "k1"
+				only[homeOf(name)] = "k1"
 			}
 			if want, got := bare+unset(names[:1]), answer(only); want != got {
 				t.Fatalf("expected %q, got %q", want, got)
@@ -356,7 +364,7 @@ func TestConstructionKeyless401(t *testing.T) {
 	}
 	set := map[string]any{}
 	for _, name := range keys {
-		set[name] = "k1"
+		set[homeOf(name)] = "k1"
 	}
 	keyed := answer(set)
 	if bare != keyed {

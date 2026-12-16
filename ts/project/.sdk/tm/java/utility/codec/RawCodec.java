@@ -16,6 +16,7 @@ import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -31,8 +32,8 @@ public final class RawCodec {
 
   public static long maxBuffer(Context ctx) {
     Object[] given = {
-        ctx.options == null ? null : ctx.options.get("maxBuffer"),
-        Schema.optspec().get("maxBuffer"),
+        Option.option(ctx, Option.OPTION.get("limit.buffer")),
+        Option.walk(Schema.optspec(), Option.path("limit.buffer")),
     };
     for (Object val : given) {
       if (val instanceof Number) {
@@ -58,7 +59,8 @@ public final class RawCodec {
 
   private static SdkError tooLarge(Context ctx, String code, long max, Long declared) {
     return ctx.makeError(code, "response: body " + (declared == null ? "is longer than"
-        : "of " + declared + " bytes exceeds") + " maxBuffer (" + max + " bytes)");
+        : "of " + declared + " bytes exceeds") + " " + Option.path("limit.buffer") + " ("
+        + max + " bytes)");
   }
 
   // The whole body, refused past the bound: by its declared length before a

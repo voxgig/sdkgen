@@ -3,8 +3,8 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
-import { sourceString, stringLiteral } from '../dist/sdkgen.js'
-import { DOLLAR } from '../dist/helpers/sourcestring.js'
+import { jvmStringChunks, sourceString, stringLiteral } from '../dist/sdkgen.js'
+import { DOLLAR, JVM_CHUNK_BYTES } from '../dist/helpers/sourcestring.js'
 
 
 // The SDK targets: each prints its configuration from a Config component.
@@ -55,5 +55,50 @@ describe('stringLiteral', () => {
 
   test('a language it does not know is refused', () => {
     throws(() => stringLiteral('cobol', 'x'))
+  })
+})
+
+
+// The bytes of a class-file string constant: modified UTF-8.
+function classFileBytes(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    bytes += 0 < code && code < 0x80 ? 1 : code < 0x800 ? 2 : 3
+  }
+  return bytes
+}
+
+
+describe('jvmStringChunks', () => {
+
+  test('a megabyte of JSON is a few dozen pieces, each well inside a string constant', () => {
+    const json = JSON.stringify(Array.from({ length: 20000 }, (_, i) =>
+      ({ name: 'field' + i, title: 'Título ' + i, note: 'ünïcødé € \u{1F600}' })))
+    ok(1000000 < json.length, 'the text is only ' + json.length + ' characters')
+    const chunks = jvmStringChunks(json)
+    strictEqual(chunks.join(''), json)
+    ok(chunks.length <= Math.ceil(classFileBytes(json) / JVM_CHUNK_BYTES),
+      chunks.length + ' pieces')
+    for (const chunk of chunks) {
+      ok(classFileBytes(chunk) < JVM_CHUNK_BYTES + 6, 'a piece of ' + classFileBytes(chunk) + ' bytes')
+    }
+  })
+
+  test('NUL takes two bytes, as a class file stores it', () => {
+    deepStrictEqual(jvmStringChunks('\u0000\u0000', 2), ['\u0000', '\u0000'])
+    deepStrictEqual(jvmStringChunks('aaaa', 2), ['aa', 'aa'])
+    deepStrictEqual(jvmStringChunks('\u20ac\u20ac', 3), ['\u20ac', '\u20ac'])
+  })
+
+  test('a surrogate pair is never cut', () => {
+    const astral = '\u{1F600}'.repeat(5)
+    const chunks = jvmStringChunks(astral, 3)
+    strictEqual(chunks.join(''), astral)
+    deepStrictEqual(chunks, Array(5).fill('\u{1F600}'))
+  })
+
+  test('an empty text is one empty piece', () => {
+    deepStrictEqual(jvmStringChunks(''), [''])
   })
 })

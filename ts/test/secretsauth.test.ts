@@ -58,7 +58,7 @@ const SUITES: Record<string, Suite> = {
   },
   go: {
     file: 'go/test/feature/secrets/secrets_feature_test.go',
-    gate: /if options, _ := sdk\.MakeConfig\(\)\["options"\]\.\(map\[string\]any\); nil == options\["auth"\] \{\s*t\.Skip\(/,
+    gate: /if options, _ := sdk\.MakeConfig\(\)\["options"\]\.\(map\[string\]any\); nil == atHome\(options\)\["auth"\] \{\s*t\.Skip\(/,
     each: {
       test: /^func Test(?!AuthOff\b)\w+\(t \*testing\.T\) \{$/gm,
       guarded: /^func Test\w+\(t \*testing\.T\) \{\n\tskipWithoutAuth\(t\)\n/gm,
@@ -66,7 +66,7 @@ const SUITES: Record<string, Suite> = {
   },
   py: {
     file: 'py/test/feature/secrets/test_secrets.py',
-    gate: /^NOAUTH = "auth" not in shared_config\(\)\.get\("options", \{\}\)\nplacing = pytest\.mark\.skipif\(\s*NOAUTH, reason=/m,
+    gate: /^NOAUTH = "auth" not in at_home\(shared_config\(\)\.get\("options"\) or \{\}\)\nplacing = pytest\.mark\.skipif\(\s*NOAUTH, reason=/m,
     whole: (src) => {
       const classes = count(src, /^class Test\w+\(unittest\.TestCase\):$/gm)
       const placed = count(src, /^@keying\n@placing\nclass Test\w+\(unittest\.TestCase\):$/gm)
@@ -97,7 +97,7 @@ const SUITES: Record<string, Suite> = {
   },
   java: {
     file: 'java/test/feature/secrets/SecretsFeatureTest.java',
-    gate: /@BeforeEach\s*public void \w+\(TestInfo test\) \{\s*if \(test\.getTestMethod\(\)\.map\(m -> m\.getName\(\)\.startsWith\("authOff_"\)\)\.orElse\(false\)\) \{\s*return;\s*\}\s*Map<String, Object> options = Helpers\.toMapAny\(Config\.sharedConfig\(\)\.get\("options"\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
+    gate: /@BeforeEach\s*public void \w+\(TestInfo test\) \{\s*if \(test\.getTestMethod\(\)\.map\(m -> m\.getName\(\)\.startsWith\("authOff_"\)\)\.orElse\(false\)\) \{\s*return;\s*\}\s*Map<String, Object> options =\s*RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\.get\("options"\)\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
     whole: (src) => 1 === count(src, /public void authOff_\w+\(\)/g) ? null : 'not one auth-off test',
   },
   kotlin: {

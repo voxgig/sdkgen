@@ -1,6 +1,7 @@
 package feature
 
 import (
+	"context"
 	"log/slog"
 	"os"
 
@@ -36,20 +37,9 @@ func (f *LogFeature) Init(ctx *core.Context, options map[string]any) {
 		if logger, ok := options["logger"].(*slog.Logger); ok && logger != nil {
 			f.logger = logger
 		} else {
-			level := slog.LevelInfo
-			if lvl, ok := options["level"].(string); ok {
-				switch lvl {
-				case "debug":
-					level = slog.LevelDebug
-				case "warn":
-					level = slog.LevelWarn
-				case "error":
-					level = slog.LevelError
-				}
-			}
-
+			level, _ := options["level"].(string)
 			f.logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-				Level: level,
+				Level: logLevel(level),
 			})).With("name", "log")
 		}
 	}
@@ -104,8 +94,10 @@ func (f *LogFeature) loghook(hook string, ctx *core.Context, level string) {
 		return
 	}
 
-	if level == "" {
-		level = "info"
+	// The handler's own answer, which the logger asks again before it writes.
+	lvl := logLevel(level)
+	if !f.logger.Enabled(context.Background(), lvl) {
+		return
 	}
 
 	// A log line leaves the pipeline, so it carries the cleaned record: the
@@ -125,14 +117,17 @@ func (f *LogFeature) loghook(hook string, ctx *core.Context, level string) {
 		"ctx", record["ctx"],
 	}
 
-	switch level {
+	f.logger.Log(context.Background(), lvl, "hook", attrs...)
+}
+
+func logLevel(name string) slog.Level {
+	switch name {
 	case "debug":
-		f.logger.Debug("hook", attrs...)
+		return slog.LevelDebug
 	case "warn":
-		f.logger.Warn("hook", attrs...)
+		return slog.LevelWarn
 	case "error":
-		f.logger.Error("hook", attrs...)
-	default:
-		f.logger.Info("hook", attrs...)
+		return slog.LevelError
 	}
+	return slog.LevelInfo
 }

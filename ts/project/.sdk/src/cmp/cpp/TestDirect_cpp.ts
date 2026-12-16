@@ -20,7 +20,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { cppVarName } from './utility_cpp'
+import { cppEntityTest, cppVarName } from './utility_cpp'
 
 
 const lit = (text: any): string => stringLiteral('cpp', String(text))
@@ -59,6 +59,12 @@ function normalizePathParams(
 }
 
 
+function directTestEmitted(entity: ModelEntity): boolean {
+  const opnames = Object.keys(entity.op || {})
+  return opnames.includes('load') || opnames.includes('list')
+}
+
+
 // Generates <entity>_direct_test.cpp: direct-call unit tests using a mock
 // system.fetch (mirrors the rust/go TestDirect generator).
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -69,12 +75,12 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   const ProjectName = model.const.Name
 
+  if (!directTestEmitted(entity)) {
+    return
+  }
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
   const hasList = opnames.includes('list')
-  if (!hasLoad && !hasList) {
-    return
-  }
 
   const loadOp = (entity.op as any)?.load
   const listOp = (entity.op as any)?.list
@@ -103,12 +109,16 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const listRest = hasList && null != listPoint && !pointIsGraphql(listPoint)
   const loadRest = hasLoad && null != loadPoint && !pointIsGraphql(loadPoint)
 
-  File({ name: entity.name + '_direct_test.cpp' }, () => {
+  const { file, suite } = cppEntityTest(entity, 'direct')
+
+  File({ name: file }, () => {
 
     Content(`// Generated direct-call tests for the ${entity.name} entity (unit mode;
 // a mock system.fetch records calls). Mirrors the rust/go TestDirect.
 
 #include "runner_support.hpp"
+
+namespace ${suite} {
 
 using namespace sdk;
 using namespace sdk::rs;
@@ -272,9 +282,8 @@ static void ${evar}_direct_load() {
 `)
     }
 
-    // main
     Content(`
-int main() {
+int suite() {
 `)
     if (hasList && listPoint) Content(`  T_RUN(${evar}_direct_list);
 `)
@@ -282,11 +291,18 @@ int main() {
 `)
     Content(`  return sdktest::summary("${entity.name}_direct_test");
 }
+
+} // namespace ${suite}
+
+#ifndef SDK_TEST_GROUPED
+int main() { return ${suite}::suite(); }
+#endif
 `)
   })
 })
 
 
 export {
+  directTestEmitted,
   TestDirect
 }

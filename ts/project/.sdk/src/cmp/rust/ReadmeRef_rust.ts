@@ -7,7 +7,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
+import { THREADS_TEXT, crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
 import { fileLang } from './fileexample_rust'
 
 
@@ -100,6 +100,12 @@ ${refusal}
 ${optionKeys}`)
 
     ReadmeRefServers({ target })
+
+
+    Content(`
+### Threads
+
+${THREADS_TEXT}`)
 
 
     Content(`

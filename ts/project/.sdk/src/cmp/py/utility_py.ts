@@ -2,6 +2,17 @@
 import * as Path from 'node:path'
 
 import {
+  envName,
+  fact,
+  optionPairs,
+  serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
+
+import {
   clone,
   walk,
 } from '@voxgig/struct'
@@ -106,9 +117,40 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// Option pairs as a python dict literal: inline, or with an indent one key
+// per line, each nested block on lines of its own.
+function pyObject(pairs: OptionPairs, indent?: string, step: string = '    '): string {
+  if (null == indent) {
+    return '{' + pairs.map(([k, v]) =>
+      JSON.stringify(k) + ': ' + (Array.isArray(v) ? pyObject(v) : v)).join(', ') + '}'
+  }
+  const inner = indent + step
+  return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '# ' + note) +
+    '\n' + inner + JSON.stringify(k) + ': ' + (Array.isArray(v) ? pyObject(v, inner, step) : v) + ',')
+    .join('') + '\n' + indent + '}'
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `os.environ.get("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ? [['password', `os.environ.get("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return `${model.const.Name}SDK(${0 === pairs.length ? '' : pyObject(pairs, '')})`
+}
+
+
 export {
   clean,
   formatPyDict,
   formatPyValue,
   projectPath,
+  pyObject,
+  quickClient,
 }

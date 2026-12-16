@@ -11,31 +11,37 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.schema import OPTION
+
+from test.runner import at_home, at_path, home_of, path_of
 
 
 CONFIG = {
     "main": {"name": "Probe"},
     "feature": {"secrets": {}, "test": {}},
-    "options": {
+    "options": at_path({
         "base": "https://{region}.api.example.test",
         "server": {"region": "eu"},
-    },
+    }),
     "servers": [
         {"name": "production", "url": "https://{region}.api.example.test",
          "variables": {"region": "eu"}},
         {"name": "sandbox", "url": "https://sandbox.example.test"},
     ],
-    "credential": ["apikey", "secret"],
+    "credential": [path_of("apikey"), path_of("secret")],
 }
+
+# The config's options where the generator sets them.
+CONFIGURED = at_home(shared_config().get("options") or {})
 
 
 def construct(options):
     client = ProjectNameSDK.test(None, None)
     utility = client._utility
-    ctx = utility.make_context({"options": options, "config": CONFIG}, None)
+    ctx = utility.make_context({"options": at_path(options), "config": CONFIG}, None)
     ctx.client = client
     ctx.utility = utility
-    return utility.make_options(ctx)
+    return at_home(utility.make_options(ctx))
 
 
 def refused(options, code, *words):
@@ -49,9 +55,10 @@ def refused(options, code, *words):
 
 
 def test_construction_refuses_a_client_with_no_credential():
-    refused({}, "auth_required", "apikey and secret options", '"auth": None')
-    refused({"apikey": "k1"}, "auth_required", "the secret option")
-    refused({"apikey": "k1", "secret": ""}, "auth_required", "the secret option")
+    both = path_of("apikey") + " and " + path_of("secret") + " options"
+    refused({}, "auth_required", both, '"' + path_of("auth") + '": None')
+    refused({"apikey": "k1"}, "auth_required", "the " + path_of("secret") + " option")
+    refused({"apikey": "k1", "secret": ""}, "auth_required", "the " + path_of("secret") + " option")
     refused({"feature": {"secrets": {"active": False}}}, "auth_required")
 
 
@@ -93,7 +100,11 @@ def test_construction_refuses_a_feature_the_sdk_does_not_generate():
             "feature_unknown", "no feature is named '[redacted]'")
     construct({"auth": None, "feature": {"nosuch": {"active": False}}})
     construct({"auth": None, "feature": {"nosuch": {}}})
-    construct({"auth": None, "feature": {"nosuch": on}, "extend": [_Carrier()]})
+    carried = {"auth": None, "feature": {"nosuch": on}, "extend": [_Carrier()]}
+    if OPTION["extend"].get("retired") is None:
+        construct(carried)
+    else:
+        refused(carried, "option_retired", "the extend option is retired")
 
 
 # A base of its own, so the client takes the first scheme, not a server's.
@@ -105,7 +116,7 @@ KEYLESS_BASE = "https://keyless.example.test"
 # project requires the credential, when construction is refused.
 def test_construction_keyless():
     config = shared_config()
-    options = config.get("options") or {}
+    options = CONFIGURED
     schemes = config.get("schemes") or []
     scheme = schemes[0] if schemes else {}
     credential = scheme.get("credential")
@@ -132,16 +143,16 @@ def test_construction_keyless():
 
     if credential:
         with pytest.raises(Exception) as caught:
-            ProjectNameSDK(opts)
+            ProjectNameSDK(at_path(opts))
         err = caught.value
         assert "auth_required" == getattr(err, "code", None), str(err)
-        for name in list(credential) + ['"auth": None']:
+        for name in list(credential) + ['"' + path_of("auth") + '": None']:
             assert name in str(err), str(err)
         assert 0 == len(sent), "a refused client sent a request"
         print("keyless: refused without " + ", ".join(credential))
         return
 
-    res = ProjectNameSDK(opts).direct({"path": "/keyless", "method": "GET"})
+    res = ProjectNameSDK(at_path(opts)).direct({"path": "/keyless", "method": "GET"})
     assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
     assert 1 == len(sent), "one request"
 
@@ -164,7 +175,7 @@ def test_construction_keyless():
 # switched off it says that, and with a credential it reads as it always has.
 def test_construction_keyless_401():
     config = shared_config()
-    options = config.get("options") or {}
+    options = CONFIGURED
     schemes = config.get("schemes") or []
     scheme = schemes[0] if schemes else {}
     credential = scheme.get("credential")
@@ -192,7 +203,7 @@ def test_construction_keyless_401():
     point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
 
     def answer(opts):
-        client = ProjectNameSDK(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}}, **opts))
+        client = ProjectNameSDK(at_path(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}}, **opts)))
         utility = client.get_utility()
         ctx = utility.make_context({"opname": "list", "point": point}, client.get_root_ctx())
         for step in (utility.make_spec, utility.make_request, utility.make_response):
@@ -214,12 +225,12 @@ def test_construction_keyless_401():
         assert answer({}) == (bare if 0 == len(needs) else bare + unset(needs))
         print("keyless: 401 names " + ("no option" if 0 == len(needs) else named))
         if 1 < len(needs):
-            assert answer({name: "k1" for name in needs[1:]}) == bare + unset(needs[:1])
+            assert answer({home_of(name): "k1" for name in needs[1:]}) == bare + unset(needs[:1])
             print("keyless: 401 with " + " and ".join(needs[1:]) + " set names " + needs[0])
     if 0 < len(needs):
         assert answer({"auth": None}) == bare + ": auth is switched off for this client"
         print("keyless: 401 with auth off says so")
-    keyed = answer({name: "k1" for name in (needs if 0 < len(needs) else ["apikey"])})
+    keyed = answer({home_of(name): "k1" for name in (needs if 0 < len(needs) else ["apikey"])})
     assert keyed == bare
     print("keyless: 401 with a credential reads " + keyed)
     if credential:

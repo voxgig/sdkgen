@@ -8,7 +8,7 @@ import time
 
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.option import feature_option
 
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -192,7 +192,7 @@ _REPEATABLE = ("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")
 def _repeatable(ctx, fetchdef):
     if str(fetchdef.get("method") or "GET").upper() in _REPEATABLE:
         return True
-    name = vs.getpath(getattr(ctx, "options", None), ["feature", "idempotency", "header"])
+    name = feature_option(ctx, "idempotency", "header")
     name = name.lower() if isinstance(name, str) and name else "idempotency-key"
     headers = fetchdef.get("headers")
     return isinstance(headers, dict) and any(

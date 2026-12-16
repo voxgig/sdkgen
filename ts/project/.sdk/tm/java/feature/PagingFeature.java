@@ -14,6 +14,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Spec;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -260,9 +261,8 @@ public class PagingFeature extends BaseFeature {
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
-    String base = ctx.spec != null ? ctx.spec.base
-        : ctx.options != null && ctx.options.get("base") instanceof String
-            ? (String) ctx.options.get("base") : "";
+    Object given = ctx.spec != null ? ctx.spec.base : Option.option(ctx, Option.OPTION.get("base"));
+    String base = given instanceof String ? (String) given : "";
     if (paging.get("next") instanceof String && ctx.spec != null) {
       paging.put("next", resolve((String) paging.get("next"), ctx.spec.url));
     }

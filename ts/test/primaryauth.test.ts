@@ -36,12 +36,12 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   go: {
     file: 'go/test/primary_utility_test.go',
-    reads: /sdk\.MakeConfig\(\)\["options"\]\.\(map\[string\]any\); nil == options\["auth"\] \{\s*t\.Skip\(/,
+    reads: /if nil == atHome\(core\.ToMapAny\(sdk\.MakeConfig\(\)\["options"\]\)\)\["auth"\] \{\s*t\.Skip\(/,
     runs: /runsection\(t, "prepareAuth"/,
   },
   py: {
     file: 'py/test/test_primary_utility.py',
-    reads: /if "auth" not in shared_config\(\)\.get\("options", \{\}\):\s*pytest\.skip\(/,
+    reads: /if "auth" not in at_home\(shared_config\(\)\.get\("options"\) or \{\}\):\s*pytest\.skip\(/,
     runs: /runsection\('prepareAuth'/,
   },
   rb: {
@@ -61,7 +61,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   java: {
     file: 'java/test/PrimaryUtilityTest.java',
-    reads: /Config\.sharedConfig\(\)\.get\("options"\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
+    reads: /RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\.get\("options"\)\)\);\s*Assumptions\.assumeTrue\(null != options && options\.containsKey\("auth"\),/,
     runs: /runsection\("prepareAuth"/,
   },
   lua: {
@@ -152,8 +152,9 @@ async function generateConfigs(targets: string[], extra?: string): Promise<Recor
   for (const [path, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
     const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
     const target = rel.split('/')[0]
+    // cpp's config.hpp declares what its config.cpp defines.
     if (targets.includes(target) && !rel.includes('feature/') &&
-      /(^|\/)(sdk_)?config\.[a-z]+$/i.test(rel)) {
+      /(^|\/)(sdk_)?config\.[a-z]+$/i.test(rel) && !rel.endsWith('.hpp')) {
       configs[target] = content
     }
   }

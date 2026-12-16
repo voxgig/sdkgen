@@ -61,6 +61,23 @@ type FetcherFunc func(ctx *Context, fullurl string, fetchdef map[string]any) (an
 // Deprecated: use ProjectNameEntityBase.
 type ProjectNameEntity = ProjectNameEntityBase
 
+// OptionEntry is one option as the generated table (schema.go's OPTION) holds it.
+type OptionEntry struct {
+	Slot     int      `json:"slot"`
+	Path     string   `json:"path"`
+	Home     string   `json:"home,omitempty"`
+	Was      []string `json:"was"`
+	Active   bool     `json:"active"`
+	Required bool     `json:"required"`
+	Secret   bool     `json:"secret"`
+	Retired  *string  `json:"retired,omitempty"`
+	Default  any      `json:"default,omitempty"`
+	Feature  string   `json:"feature,omitempty"`
+	Key      string   `json:"key,omitempty"`
+
+	derive func(options map[string]any) any
+}
+
 // ParamDef is one entry of a point's args.params, as the model declares it.
 type ParamDef struct {
 	Name    string

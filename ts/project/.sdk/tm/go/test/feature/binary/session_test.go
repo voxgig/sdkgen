@@ -110,8 +110,8 @@ func throughJSON(t *testing.T, token map[string]any) map[string]any {
 }
 
 func sessions() []sessionRef {
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil,
-		"feature": map[string]any{"binary": map[string]any{"active": true}}})
+	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil,
+		"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 	if nil != err {
 		panic(err)
 	}

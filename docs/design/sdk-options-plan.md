@@ -1484,6 +1484,25 @@ target they wrap and are checked with it. The defects of section 12 are
 fixed in the target's own pull request, and P2's amendments hold in each
 port.
 
+*Amended 2026-12-10 before P4 began.* The option lanes follow the target
+models: a target whose model declares `provides: { option: true }` runs its
+whole suite where the options moved, and its corpus runner, where it has
+one, reads the three option sections, so the target's own change turns its
+lanes on. Each whole-suite lane names the line that shows its tests ran.
+The work is carried on one branch, so the targets land in waves, one pull
+request per wave with a commit per target: go with go-cli and go-mcp, py
+with py-data, and java; then rb, php and perl; then rust, c and cpp; then
+the rest.
+
+*Amended 2026-12-10 as py was ported.* py reads its options through the
+table, and py-data sets and reads each option of the client it builds at
+the path the SDK's `OPTION` gives, so it works where a project moves one;
+its model says so with `provides: { option: true }`, and `option-unread`
+no longer names it.
+F16 stays open in py: the client's `options` remains assignable, since
+closing it would make an assignment that succeeds in 4.66.0 raise (R15),
+and a write there changes no request (D20). Closing it goes to P6.
+
 ### P5. Documents read the model
 
 The language-neutral components and the text guard: the options table by
@@ -1742,6 +1761,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - java rethrows an invalid option as `IllegalArgumentException`
   (`tm/java/utility/MakeOptions.java`), where the other targets raise the
   SDK's own error. Its comment gives the reason, so this may be a ruling.
+  *Amended 2026-12-10 from P4.* Left as it is in java's port: a caller may
+  catch that type, so changing it is a break no minor may make (R15), and
+  it waits for the canonical release. The refusals the design adds are the
+  SDK's own error there, as `auth_required` is.
 - swift ends the process with `fatalError` on an invalid option or a
   missing server variable, since its initialiser cannot throw
   (`tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift:136`).
@@ -1754,6 +1777,30 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - clojure copies the options on every operation in `op-allowed?`.
 - ocaml parses a dotted path on every `getpath_s` call.
 - F4's three options, in every target, retired in P6.
+- go's make-options differs from ts's in four places, each of which
+  changes what an SDK that moves nothing does, so each waits for the
+  canonical release (R15). *Filed 2026-12-11 from P4.* A caller's
+  `clean.keys` list replaces the config's, where ts merges the two by
+  index. `readWithin` (`tm/go/utility/media.go`) truncates a fractional
+  `limit.buffer`, where ts falls back to the default. An invalid option is
+  refused as `options_invalid`, where ts raises struct's error. And
+  `auth_required` ends `pass "<auth path>": nil` where ts ends
+  `pass auth: null`, while `server_var_required` prints the server map in
+  Go's syntax and does not clean it.
+- py-data named the `py` SDK it wraps with no version floor, and now
+  imports `schema.OPTION` and `utility.option`, which an older SDK lacks.
+  *Filed 2026-12-11 from P4, and fixed in P4:* its `pyproject.toml`
+  requires the SDK at the version the model declares for `py`, or later.
+- ts, js and java refuse an invalid option with the struct port's own
+  error (`IllegalArgumentException` in java), and a server variable they
+  cannot fill with a plain error, where go, c, cpp, csharp, kotlin, perl
+  and rust code the second as `server_var_required`. Coding both in every
+  target changes a type a caller may catch, so it waits for the canonical
+  release (R15). *Filed 2026-12-11 from P4.*
+- py's `client.options` still takes an assignment, which reaches no
+  request since D20 closed F16 in py. The canonical release makes it
+  read-only, so the assignment fails where it now does nothing. *Filed
+  2026-12-11 from P4.*
 
 ## 13. Risks
 

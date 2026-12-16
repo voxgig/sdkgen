@@ -1,5 +1,5 @@
 
-import { CANON_OP_ORDER, deriveEntityNames, entityClassNames, opTypeName } from './opShape'
+import { CANON_OP_ORDER, deriveEntityNames, entityClassNames, entityConstructorNames, opTypeName } from './opShape'
 
 
 const JS_RESERVED = new Set<string>([
@@ -370,20 +370,23 @@ function tsTypeName(ent: any, entityColl: any): string {
 }
 
 
-const _tsMatchTypeNames = new WeakMap<object, Record<string, string>>()
+const _matchTypeNames = new WeakMap<object, Record<string, Record<string, string>>>()
 
-// The type an entity's match() takes in ts, `<Name>Match`, numbered from 2
-// where a data, op or class name, or another match type, already holds it.
-function tsMatchTypeNames(entityColl: any): Record<string, string> {
-  const cached = _tsMatchTypeNames.get(entityColl)
-  if (null != cached) {
-    return cached
+// The type an entity's match takes, `<Name>Match`, numbered from 2 where a
+// data, op or class name, a go constructor, or another match type holds it.
+function matchTypeNames(entityColl: any, lang: 'ts' | 'go' | 'py'): Record<string, string> {
+  const byLang = _matchTypeNames.get(entityColl) || {}
+  if (null != byLang[lang]) {
+    return byLang[lang]
   }
 
   const ents = deriveEntityNames(entityColl)
   const held = new Set<string>(Object.values(entityClassNames(entityColl)))
+  if ('go' === lang) {
+    Object.values(entityConstructorNames(entityColl)).forEach((n) => held.add(n))
+  }
   for (const e of ents) {
-    held.add(tsTypeName(e, entityColl))
+    held.add('ts' === lang ? tsTypeName(e, entityColl) : e.Name)
     for (const op of TYPE_OPS) {
       if (e.op && e.op[op]) {
         held.add(opTypeName(e.Name, op))
@@ -401,15 +404,26 @@ function tsMatchTypeNames(entityColl: any): Record<string, string> {
     out[e.name] = name
   }
 
+  byLang[lang] = out
   if (null != entityColl && 'object' === typeof entityColl) {
-    _tsMatchTypeNames.set(entityColl, out)
+    _matchTypeNames.set(entityColl, byLang)
   }
   return out
 }
 
 
 function tsMatchTypeName(ent: any, entityColl: any): string {
-  return tsMatchTypeNames(entityColl)[ent?.name] ?? ent?.Name + 'Match'
+  return matchTypeNames(entityColl, 'ts')[ent?.name] ?? ent?.Name + 'Match'
+}
+
+
+function goMatchTypeName(ent: any, entityColl: any): string {
+  return matchTypeNames(entityColl, 'go')[ent?.name] ?? ent?.Name + 'Match'
+}
+
+
+function pyMatchTypeName(ent: any, entityColl: any): string {
+  return matchTypeNames(entityColl, 'py')[ent?.name] ?? ent?.Name + 'Match'
 }
 
 
@@ -600,6 +614,8 @@ export {
   elixirAccessor,
   tsTypeName,
   tsMatchTypeName,
+  goMatchTypeName,
+  pyMatchTypeName,
   rbTypeName,
   phpTypeName,
   swiftTypeName,

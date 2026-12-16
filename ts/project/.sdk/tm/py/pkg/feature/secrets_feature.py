@@ -10,6 +10,7 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
+from projectname_sdk.utility.option import OPTION, config_option, feature_path, option
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -122,7 +123,6 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     # Sync by contract: build the chain only, never look anything up here.
     def init(self, ctx, fopts):
         client = ctx.client
-        options = ctx.options if isinstance(ctx.options, dict) else {}
         fopts = fopts if isinstance(fopts, dict) else {}
 
         self._client = client
@@ -130,11 +130,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # What prepare_auth was generated from: the config declares auth only
         # where it places a credential, and composes Basic where the primary
         # or a scheme the caller may choose is Basic.
-        configopts = vs.getprop(ctx.config, "options")
-        declared = vs.getprop(configopts, "auth") if isinstance(configopts, dict) else None
-        self._declared = isinstance(declared, dict)
+        self._declared = isinstance(config_option(ctx, OPTION["auth"]), dict)
         schemes = vs.getprop(ctx.config, "schemes")
-        self._basic = (self._declared and declared.get("basic") is True) or any(
+        self._basic = (self._declared and config_option(ctx, OPTION["auth.basic"]) is True) or any(
             isinstance(s, dict) and "basic" == s.get("kind")
             for s in (schemes if isinstance(schemes, list) else []))
 
@@ -193,7 +191,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 given[envkey(name)] = value
 
         if self._exchange is None:
-            give(self._secretname, options.get("apikey"))
+            give(self._secretname, option(ctx, OPTION["apikey"]))
         elif _GRANT_CLIENT == self._exchange["grant"]:
             give(_CLIENT_ID, xopts.get("clientid"))
             give(_CLIENT_SECRET, xopts.get("clientsecret"))
@@ -253,7 +251,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     # prepare_auth's decision: auth the config declares, not suppressed by
     # `auth: None`.
     def _authon(self):
-        return self._declared and self._client.options.get("auth") is not None
+        return self._declared and option(self._client._rootctx, OPTION["auth"]) is not None
 
     # Every value this feature resolves or buys is a secret the SDK handles,
     # and none arrives under an option key the intake registration saw.
@@ -346,7 +344,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # the API answers 401 and the transport wrapper buys another, which
         # is the same path expiry takes anyway. It is read from the options,
         # and held here, so a token bought later never lands in them.
-        apikey = self._client.options.get("apikey")
+        apikey = option(self._client._rootctx, OPTION["apikey"])
         self._cred = apikey if isinstance(apikey, str) and "" != apikey \
             else self._buy()
 
@@ -376,32 +374,31 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         client = _GRANT_CLIENT == x["grant"]
 
         if client:
-            for value, name, option in (
+            for value, name, key in (
                     (self._clientid, _CLIENT_ID, "clientid"),
                     (self._clientsecret, _CLIENT_SECRET, "clientsecret")):
                 if value is None or "" == value:
                     raise Exception(
                         "secrets: no client credentials: the provider chain has no '"
-                        + name + "', and feature.secrets.exchange." + option
+                        + name + "', and " + feature_path("secrets", "exchange") + "." + key
                         + " is unset")
         elif self._refresh is None or "" == self._refresh:
             raise Exception(
                 "secrets: no refresh token: the provider chain has no '"
                 + self._secretname
-                + "', and feature.secrets.exchange.refresh is unset")
+                + "', and " + feature_path("secrets", "exchange") + ".refresh is unset")
 
-        options = self._client.options_map()
+        rootctx = getattr(self._client, "_rootctx", None)
 
         # Without exchange.url the token endpoint is RELATIVE to the base,
         # which already carries whatever account or tenant segment the
         # server URL declares.
-        base = str(options.get("base") or "").rstrip("/")
+        base = str(option(rootctx, OPTION["base"]) or "").rstrip("/")
         url = x["url"] or base + "/" + str(x["path"]).lstrip("/")
 
         # The SDK's own transport, beneath every feature's wrapper: it holds
         # the test feature's block and the GET-only guard, and the wrapped
         # one would recurse on the first 401.
-        rootctx = getattr(self._client, "_rootctx", None)
 
         def fetch(at, fd):
             return fetcher_util(rootctx, at, fd)
@@ -550,28 +547,28 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 not isinstance(fetchdef.get("headers"), dict):
             return
 
-        auth = self._client.options.get("auth")
-
         if not self._authon():
             fetchdef["headers"].pop("authorization", None)
             return
 
+        rootctx = self._client._rootctx
+
         # The header prepare_auth wrote: auth.name, lower-cased.
-        name = auth.get("name") if isinstance(auth, dict) else None
+        name = option(rootctx, OPTION["auth.name"])
         name = name.lower() if isinstance(name, str) and "" != name \
             else "authorization"
 
         value = token
-        if self._basic and isinstance(auth, dict) and auth.get("basic") is True:
+        if self._basic and option(rootctx, OPTION["auth.basic"]) is True:
             value = self._pair(token)
 
-        prefix = auth.get("prefix") if isinstance(auth, dict) else None
+        prefix = option(rootctx, OPTION["auth.prefix"])
         fetchdef["headers"][name] = \
             prefix + " " + value if prefix else value
 
     # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
     def _pair(self, token):
-        secret = self._client.options.get("secret")
+        secret = option(self._client._rootctx, OPTION["password"])
         pair = base64.b64encode(
             (str(token) + ":" + ("" if secret is None else str(secret))).encode("utf-8")
         ).decode("ascii")

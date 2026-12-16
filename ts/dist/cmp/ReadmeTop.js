@@ -19,6 +19,7 @@ const facts_1 = require("../helpers/facts");
 const optionkey_1 = require("../helpers/optionkey");
 const surface_1 = require("../helpers/surface");
 const copymerge_1 = require("../helpers/copymerge");
+const diagram_1 = require("../helpers/diagram");
 const packageMeta_1 = require("../helpers/packageMeta");
 const SDKGEN_REPO = 'https://github.com/voxgig/sdkgen';
 const VOXGIG_SDK = 'https://voxgig.com/sdk/';
@@ -146,6 +147,42 @@ ${tagline}
 
 `);
     }
+});
+const ReadmeTopEntityDiagram = (0, component_1.cmp)(function ReadmeTopEntityDiagram(props) {
+    const { model, activeEntities } = props.s;
+    const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
+    if ('none' === diagram.form) {
+        return;
+    }
+    const names = new Map(activeEntities.map((e) => [e.name, e.Name]));
+    const title = (name) => names.get(name) ?? name;
+    const id = (prefix, name) => prefix + name.replace(/\W/g, '_');
+    const label = (kind) => kind.replace(/\W/g, '') || 'link';
+    const node = (cell) => 'entity' === cell.kind ? id('e_', cell.name) :
+        'area' === cell.kind ? id('a_', cell.name) : 'm_rest';
+    (0, jostraca_1.Content)(`The semantic entities of the API are shown in this diagram:
+
+`);
+    // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
+    const lines = ['flowchart LR'];
+    diagram.boxes.forEach((box) => lines.push(`  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`));
+    diagram.areas.forEach((area) => lines.push(`  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`));
+    if (0 < diagram.rest) {
+        lines.push(`  m_rest("${diagram.rest} more ${1 === diagram.rest ? 'entity' : 'entities'}")`);
+    }
+    diagram.links.forEach((link) => lines.push(`  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`));
+    diagram.rows.forEach((row) => lines.push('  ' + row.map(node).join(' ~~~ ')));
+    // A relative link would load GitHub's diagram frame in place of the page.
+    if ('' !== diagram.href) {
+        diagram.boxes.forEach((box) => lines.push(`  click ${id('e_', box.name)} href "${diagram.href}#${(0, diagram_1.diagramAnchor)(box.name)}"`));
+        const counted = [...diagram.areas.map((area) => id('a_', area.name)), ...(0 < diagram.rest ? ['m_rest'] : [])];
+        counted.forEach((name) => lines.push(`  click ${name} href "${diagram.href}#entities"`));
+    }
+    (0, jostraca_1.Content)(`\`\`\`mermaid
+${lines.join('\n')}
+\`\`\`
+
+`);
 });
 const ReadmeTopSurfaceLine = (0, component_1.cmp)(function ReadmeTopSurfaceLine(props) {
     const { hasCli, hasMcp, sdkTargets, consumerTargets, external, langList, definition } = props.s;
@@ -447,6 +484,10 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 });
 const ReadmeTopEntities = (0, component_1.cmp)(function ReadmeTopEntities(props) {
     const { model, activeEntities } = props.s;
+    // Each box of the entity diagram leads to its entity's row.
+    const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
+    const anchor = (name) => 'none' !== diagram.form && '' !== diagram.href ?
+        `<a id="${(0, diagram_1.diagramAnchor)(name)}"></a>` : '';
     if (activeEntities.length > 0) {
         (0, jostraca_1.Content)(`## Entities
 
@@ -460,7 +501,7 @@ The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.le
             const entdesc = (0, facts_1.fact)(ent, 'desc').cell ||
                 `The ${ent.Name} entity${opNames.length ? ' (' + opNames.join(', ') + ')' : ''}.`;
             const path = (0, opShape_1.entityPath)(ent);
-            (0, jostraca_1.Content)(`| **${ent.Name}** | ${entdesc} | \`${path}\` |
+            (0, jostraca_1.Content)(`| ${anchor(ent.name)}**${ent.Name}** | ${entdesc} | \`${path}\` |
 `);
         });
         const opBold = (0, opShape_1.introOps)(model).map((o) => '**' + o + '**').join(', ');
@@ -677,13 +718,12 @@ The ${definition}(s) this SDK was generated from are kept in the
 
 `);
     if (upstream.raw) {
-        // A per-tenant server URL carries an OpenAPI server variable —
-        // `https://{instance}.dreamapply.com/api` — and is the right thing to
-        // SHOW, because it tells the reader the host is theirs to fill in. It is
-        // not a thing to LINK: the braces are not a resolvable address, so a
-        // markdown link renders as clickable and dead. Show it as code instead.
-        const templated = /[{}]/.test(upstream.raw);
-        (0, jostraca_1.Content)(templated
+        // A server URL is where a client sends its routes, not a page: many APIs
+        // answer 404 at it, and a templated one (`https://{instance}.example.com`)
+        // is not even an address. So it is shown as code, and only a contact URL
+        // or a home page is linked.
+        const server = upstream.raw === String((0, text_1.modelText)(model).servers?.[0]?.url ?? '');
+        (0, jostraca_1.Content)(server || /[{}]/.test(upstream.raw)
             ? `- Upstream API: ${upstream.code}
 `
             : `- Upstream API: [${upstream.inline}](${upstream.link})
@@ -790,6 +830,7 @@ const ReadmeTop = (0, component_1.cmp)(function ReadmeTop(props) {
     };
     (0, jostraca_1.File)({ name: 'README.md' }, () => {
         ReadmeTopTitle({ s });
+        ReadmeTopEntityDiagram({ s });
         ReadmeTopSurfaceLine({ s });
         ReadmeTopFeatureLine({ s });
         ReadmeTopAbout({ s });

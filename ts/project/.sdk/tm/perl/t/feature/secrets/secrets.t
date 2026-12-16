@@ -868,6 +868,8 @@ sub exchange_sdk {
   is_deeply(Voxgig::Struct::parse_json(token_calls($stub)->[0]{body}),
     { 'refresh_token' => 'REFRESH01' },
     'exchange: the refresh token is sent in the request field');
+  is(token_calls($stub)->[0]{body}, '{"refresh_token":"REFRESH01"}',
+    'exchange: the body has no indentation');
   is(token_calls($stub)->[0]{redirect}, 'manual',
     'exchange: system.fetch is asked to follow no redirect');
   is(scalar @{ api_calls($stub) }, 1, 'exchange: one API call');

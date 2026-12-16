@@ -1642,7 +1642,10 @@ logger. The logger is the `logger` option if given, else a built-in logger
 that writes one JSON line per record to standard output, with the level
 numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
 method, which the feature calls with each cleaned record; to log through
-pino, pass `logger: pino()`.
+pino, pass `logger: pino()`. The feature builds a record only for a line the
+logger writes. It asks a supplied logger's `isLevelEnabled` method, as pino's,
+or else reads the `level` the logger exposes, and calls a logger that has
+neither for every record. In Go it asks the `*slog.Logger`'s handler.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 

@@ -99,9 +99,9 @@ const Package = cmp(async function Package(props: any) {
           ' --test test/live.test.js',
       } : {}),
 
-      'test': 'node --test "test/**/*.test.js"',
+      'test': 'node --test-concurrency=1 --test "test/**/*.test.js"',
       'test-some': npmScriptTestSome(['--experimental-test-isolation=none'], 'test/**/*.test.js'),
-      'test-utility': 'node --test "test/utility/*.test.js"',
+      'test-utility': 'node --test-concurrency=1 --test "test/utility/*.test.js"',
 
       "clean": npmScriptRm(['node_modules', 'yarn.lock', 'package-lock.json']),
       "reset": "npm run clean && npm i && npm test",

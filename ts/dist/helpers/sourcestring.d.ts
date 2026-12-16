@@ -9,4 +9,6 @@ declare function cljString(s: string): string;
 declare function perlString(s: string): string;
 declare function csString(s: string): string;
 declare function stringLiteral(lang: string, text: string): string;
-export { DOLLAR, cString, cljString, csString, elixirString, ocamlString, perlString, sourceString, stringLiteral, swiftString, templateSafe, };
+declare const JVM_CHUNK_BYTES = 20000;
+declare function jvmStringChunks(text: string, maxBytes?: number): string[];
+export { DOLLAR, JVM_CHUNK_BYTES, cString, cljString, csString, elixirString, jvmStringChunks, ocamlString, perlString, sourceString, stringLiteral, swiftString, templateSafe, };

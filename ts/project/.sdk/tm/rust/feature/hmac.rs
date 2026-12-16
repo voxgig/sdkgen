@@ -78,7 +78,7 @@ impl Feature for HmacFeature {
         }
 
         // The base transport asks it to sign each redirect hop it follows itself.
-        if let Some(client) = ctx.client.borrow().as_ref() {
+        if let Some(client) = ctx.client() {
             let (record, format) = (record.clone(), format.clone());
             *client.signer.borrow_mut() =
                 Some(Rc::new(move |ctx2, url, fetchdef| sign(&record, &format, ctx2, url, fetchdef)));
@@ -272,7 +272,10 @@ fn body_bytes(ctx: &Rc<Context>, fetchdef: &Value) -> Result<Vec<u8>, &'static s
         Value::Noval | Value::Null => Ok(Vec::new()),
         Value::Str(s) => Ok(s.into_bytes()),
         other => Ok(crate::utility::media::body_bytes(&other)
-            .unwrap_or_else(|| crate::utility::voxgigstruct::jsonify(&other, None).into_bytes())),
+            .unwrap_or_else(|| {
+                let compact = crate::utility::voxgigstruct::JsonFlags { indent: 0, offset: 0 };
+                crate::utility::voxgigstruct::jsonify(&other, Some(&compact)).into_bytes()
+            })),
     }
 }
 

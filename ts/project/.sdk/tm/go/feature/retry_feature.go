@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	vs "github.com/voxgig/struct"
-
 	"GOMODULE/core"
 	"GOMODULE/utility"
 )
@@ -115,7 +113,7 @@ func retriableStream(ctx *core.Context, fetchdef map[string]any) bool {
 		return true
 	}
 	name := "idempotency-key"
-	if h, ok := vs.GetPath(ctx.Options, []any{"feature", "idempotency", "header"}).(string); ok && "" != h {
+	if h, ok := core.FeatureOption(ctx, "idempotency", "header").(string); ok && "" != h {
 		name = h
 	}
 	return "" != core.HeaderValue(fetchdef["headers"], name)

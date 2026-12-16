@@ -75,7 +75,7 @@ public final class CostPending {
 }
 
 public final class CostFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var seq = 0
 

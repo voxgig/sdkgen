@@ -264,6 +264,14 @@ function matchBodyFields(opname, pt) {
     return MATCH_OPS.includes(opname) && BODY_METHODS.includes(String(pt.m).toUpperCase()) &&
         Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
 }
+// A query argument's style and explode, where not OpenAPI's form and exploded.
+function querySerialization(arg) {
+    const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form';
+    return {
+        ...('form' === style ? {} : { style }),
+        ...('boolean' === typeof arg.explode && arg.explode !== ('form' === style) ? { explode: arg.explode } : {}),
+    };
+}
 // `alias` names the record field an entity keeps its identity in, where that is
 // not the parameter's own name, so an entity a list returned can address itself.
 function withPointParts(op, fields = [], entityName = '', ident) {
@@ -283,6 +291,7 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                         name: arg.n, orig: arg.or, type: arg.t, kind: arg.k,
                         reqd: arg.r, example: arg.ex,
                         ...(ROUTED_KINDS.includes(kind) && kept.includes(arg.n) ? { field: true } : {}),
+                        ...('query' === kind ? querySerialization(arg) : {}),
                     }))]));
                 // Runtime hooks expose descriptive names independently of the model schema.
                 return {

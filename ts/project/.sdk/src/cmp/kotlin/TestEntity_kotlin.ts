@@ -1,4 +1,5 @@
 import { stringLiteral, flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -685,8 +686,28 @@ const generateRemove: OpGen = (ctx, step, index) => {
   }
   Content(`    val ${matchvar} = linkedMapOf<String, Any?>()
     ${matchvar}["id"] = ${srcdatavar}[${rid(entity)}]
-${parentMatch(step, matchvar)}    ${entvar}.remove(${matchvar}, null)
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny((${entvar}.load(${matchvar}, null) as SdkEntity).data())?.get(${rid(entity)}), ${srcdatavar}[${rid(entity)}]), "the record loads before remove")
+    }
 `)
+  }
+  Content(`    ${entvar}.remove(${matchvar}, null)
+`)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      val ${matchvar}Gone = try {
+        ${entvar}.load(${matchvar}, null)
+        false
+      } catch (err: RuntimeException) {
+        err is SdkError && err.notFound
+      }
+      assertTrue(${matchvar}Gone, "the removed record must not load")
+    }
+`)
+  }
 }
 
 
@@ -764,10 +785,13 @@ ${indent}}
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    ${matchvar}[${lit(key)}] = setup.idmap?.get(${lit(key)}) ?: setup.idmap?.get(${lit(val)})
+    .map(([key, val]: any) => own.includes(key) ?
+      `    ${matchvar}[${lit(key)}] = ${srcdatavar}[${lit(key)}] ?: ${srcdatavar}[${rid(entity)}]
+` : `    ${matchvar}[${lit(key)}] = setup.idmap?.get(${lit(key)}) ?: setup.idmap?.get(${lit(val)})
 `).join('')
 }
 
@@ -778,7 +802,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)

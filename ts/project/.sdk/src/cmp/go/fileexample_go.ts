@@ -1,13 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_go'
+import { exampleValue, goObject } from './utility_go'
 
 
 // The names the file examples declare or call, which the entity's variable must not take.
@@ -61,10 +62,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString('go', slot)) + ')'
-  const opened = feature ?
-    'client, err := sdk.New' + Name + 'SDK(map[string]any{\n' +
-    '    "feature": map[string]any{"binary": map[string]any{"active": true}},\n' +
-    '})\n' + CHECK : ''
+  const opened = feature ? 'client, err := sdk.New' + Name + 'SDK(' +
+    goObject(optionPairs(model, [['feature.binary.active', 'true']]), '', '    ', 1) + ')\n' + CHECK : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = eVar + ' := client.' + ent.Name + '(nil).(*entity.' + cls + ')\n'
   const digest = plugins.includes('digest')
   const base = Name + 'EntityBase'
@@ -137,9 +138,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'Bytes(' + ctx + 'opts, ctrl map[string]any)',
         returns: '([]byte, error)',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), within ' +
-          '`maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' + within +
+          '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`Put()`',

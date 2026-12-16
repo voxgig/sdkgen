@@ -4,7 +4,8 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityConstructorName, entityCollection, entitySlots, entitySession, goModule
+  entityClassName, entityConstructorName, entityCollection, entitySlots, entitySession, goModule,
+  goMatchTypeName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -97,6 +98,7 @@ const Entity = cmp(function Entity(props: any) {
 
           EntyClass: cls,
           NewEntyClass: ctor,
+          EntyMatchType: goMatchTypeName(entity, entityColl),
 
           '#BinaryImport': ({ indent }: any) => 0 === slots.length ? undefined :
             Content({ indent }, `"${gomodule}/utility/codec"

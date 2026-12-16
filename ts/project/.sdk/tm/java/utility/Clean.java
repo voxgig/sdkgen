@@ -77,13 +77,17 @@ final class Clean {
   private Clean() {}
 
   // A context without a registry (makeError is reached with a bare one)
-  // falls back to the schema defaults, so nothing leaves raw for want of a
-  // constructor.
+  // falls back to the schema defaults, read where the option records put
+  // them, so nothing leaves raw for want of a constructor.
   static Map<String, Object> cleanConfig(Context ctx) {
     if (ctx != null && ctx.cleancfg != null) {
       return ctx.cleancfg;
     }
-    return makeCleanConfig(Helpers.toMapAny(Schema.optspec().get("clean")));
+    Map<String, Object> dflts = new LinkedHashMap<>();
+    for (String key : List.of("active", "keys", "mask", "hint", "min")) {
+      dflts.put(key, Option.walk(Schema.optspec(), Option.path("clean." + key)));
+    }
+    return makeCleanConfig(dflts);
   }
 
   static Map<String, Object> makeCleanConfig(Map<String, Object> cleanopts) {
@@ -271,6 +275,11 @@ final class Clean {
         addSensitive(cfg, "test".equals(key) ? plain(val, null) : val, under, 1, seen);
       }
     }
+  }
+
+  // A credential by its record: every scalar it holds, whatever its key.
+  static void addSecret(Map<String, Object> cfg, Object val) {
+    addSensitive(cfg, val, true, 0, new IdentityHashMap<>());
   }
 
   private static Object plain(Object block, String name) {

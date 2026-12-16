@@ -5,11 +5,12 @@ import { OPTION, option } from '../OptionUtility'
 import { isBytes, toBytes } from '../BinaryUtility'
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../MediaUtility'
 import { answeredFile, bodyFailure, lengthFailure, numericOption } from '../TransferUtility'
+import { getpath } from '../StructUtility'
 
 
 function maxBuffer(ctx: Context): number {
   return numericOption(option(ctx, OPTION['limit.buffer']),
-    numericOption((OPTSPEC as any)?.maxBuffer, 16777216))
+    numericOption(getpath(OPTSPEC, OPTION['limit.buffer'].path), 16777216))
 }
 
 

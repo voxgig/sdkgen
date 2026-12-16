@@ -7,7 +7,7 @@ import { KIT } from '@voxgig/apidef'
 import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
-import { hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
+import { diagramHref, hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
 import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
 import { providedBy, targetFeatures } from './applicability'
@@ -20,6 +20,7 @@ import {
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity } from './security'
+import { entityDiagram } from './diagram'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -120,6 +121,7 @@ function applyFacts(model: any): any {
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
+  kit.fact.diagram = entityDiagram(kit.entity, false !== kit.diagram?.active, diagramHref(model))
   kit.fact.package = projectPackages(model)
   kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
   kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined), undefined,

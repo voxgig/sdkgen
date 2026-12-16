@@ -1,4 +1,7 @@
 
+import { paramAncestors } from './ancestors'
+
+
 const COUNT = 3 // 3 ids per name: <name>01, <name>02, <name>03
 
 type FlowLike = {
@@ -24,8 +27,7 @@ function buildIdNames(entity: EntityLike, flow: FlowLike): string[] {
 
   for (let i = 1; i <= COUNT; i++) push(`${entity.name}0${i}`)
 
-  const ancestors: string[] = (entity.relations?.ancestors || []).flat()
-  for (const anc of ancestors) {
+  for (const anc of paramAncestors(entity).flat()) {
     for (let i = 1; i <= COUNT; i++) push(`${entityRelationName(anc)}0${i}`)
   }
 

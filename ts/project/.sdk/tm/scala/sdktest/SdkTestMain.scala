@@ -206,7 +206,7 @@ object SdkTestMain {
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
       // Serialised, as makeFetchDef serialises a structured body.
       if (ctx.spec.body != null) fetchdef.put("body",
-        if (Struct.isnode(ctx.spec.body)) Struct.jsonify(ctx.spec.body) else ctx.spec.body)
+        if (Struct.isnode(ctx.spec.body)) Struct.jsonify(ctx.spec.body, java.util.Map.of("indent", 0)) else ctx.spec.body)
       if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
       ctx.out.put("fetchdef", fetchdef)
 
@@ -1123,6 +1123,25 @@ object SdkTestMain {
     eq("explain.body.method", "POST", fetchdef.get("method"))
   }
 
+  private def testFetchDefCompactBody(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "create"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om(), "step" -> "s"))
+    ctx.spec.body = om("thing" -> om("items" -> jl(I(1), B(true), om("box" -> "a  b"))))
+    eq("fetchdef.body.compact", "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}",
+      utility.makeFetchDef(ctx).get("body"))
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (body <- Seq[Object]("{\n  \"box\": 1\n}", "{\n  }".getBytes("UTF-8"))) {
+      ctx.spec.body = body
+      check("fetchdef.body.given", body eq utility.makeFetchDef(ctx).get("body"), "expected the body as given")
+    }
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1475,11 +1494,13 @@ object SdkTestMain {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  // It gets this JVM's heap ceiling, which a larger test heap raises.
   private def testGetOnlyGuard(): Unit = {
     val out =
       if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) SdkGetOnlyProbe.probe()
       else {
         val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
+          s"-Xmx${Runtime.getRuntime.maxMemory / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
           "-cp", System.getProperty("java.class.path"), "SdkGetOnlyProbe")
         pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE")
         pb.redirectError(ProcessBuilder.Redirect.INHERIT)
@@ -1513,7 +1534,7 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
-      "explainBodySize" -> testExplainBodySize)
+      "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody)
 
     suites.foreach { case (name, fn) =>
       try fn()

@@ -150,7 +150,8 @@ sub is_json_request {
 sub request_body {
   my ($point, $body) = @_;
   return $body if ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'));
-  return Voxgig::Struct::jsonify($body) if Voxgig::Struct::isnode($body) || is_json_request($point);
+  return Voxgig::Struct::jsonify($body, { indent => 0 })
+    if Voxgig::Struct::isnode($body) || is_json_request($point);
   return $body;
 }
 

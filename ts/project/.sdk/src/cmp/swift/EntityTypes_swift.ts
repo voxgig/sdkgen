@@ -5,7 +5,7 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames, swiftTypeName, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, swiftTypeName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -97,7 +97,7 @@ import Foundation
                 }
 
                 const typeName = opTypeName(Name, opname)
-                const { items } = opRequestShape(ent, opname)
+                const { items } = opTypeShape(ent, opname)
 
                 emitStruct(
                   `/// ${typeName} is the typed request payload for ${Name}.${opname}.`,

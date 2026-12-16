@@ -7,7 +7,8 @@ import json
 import threading
 from urllib.parse import quote
 
-from projectname_sdk.schema import OPTSPEC
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.schema import OPTION, OPTSPEC
 from projectname_sdk.utility.media import RAW_BODY, header_value, is_binary_response
 
 
@@ -72,11 +73,14 @@ def _prop(obj: Any, name: str) -> Any:
 # The registry make_options builds; a context without one (make_error is
 # reached with a bare one) falls back to the schema defaults, so nothing
 # leaves raw for want of a constructor.
+# A context without options (make_error accepts a bare one) still masks by
+# the schema defaults, read where the option records put them.
 def _clean_config(ctx: Any) -> dict[str, Any]:
     cfg = _prop(ctx, "cleancfg")
     if isinstance(cfg, dict) and isinstance(cfg.get("values"), list):
         return cfg
-    return make_clean_config(OPTSPEC.get("clean"))
+    return make_clean_config({key: vs.getpath(OPTSPEC, (OPTION.get("clean." + key) or {}).get(
+        "path", "clean." + key)) for key in ["active", "keys", "mask", "hint", "min"]})
 
 
 def make_clean_config(cleanopts: Any) -> dict[str, Any]:

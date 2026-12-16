@@ -440,6 +440,8 @@ describe('prepareHeaders', () => {
 })
 
 
+const realStruct = loadTemplate('ts/src/utility/StructUtility.ts')
+
 const urlStruct = {
   escre: (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
   escurl: (v: any) => encodeURIComponent(String(v)),
@@ -447,9 +449,12 @@ const urlStruct = {
   join: (arr: any[], sep: string) => arr.filter((s) => 'string' === typeof s && '' !== s)
     .map((s, i, a) => (0 < i ? s.replace(/^\/+/, '') : s).replace(i < a.length - 1 ? /\/+$/ : /$^/, ''))
     .join(sep),
+  islist: realStruct.islist,
+  ismap: realStruct.ismap,
+  getpath: realStruct.getpath,
 }
 
-const realJoin = loadTemplate('ts/src/utility/StructUtility.ts').join
+const realJoin = realStruct.join
 
 function uctx(orig: string, spec: any) {
   return {
@@ -493,6 +498,24 @@ describe('makeUrl', () => {
         query: { limit: 2, 'a b': 'x&y', skip: null } })
       deepStrictEqual(makeUrl(c), 'https://api.test/pets/p%201?limit=2&a%20b=x%26y')
       deepStrictEqual(c.result, { resmatch: { id: 'p 1', limit: 2, 'a b': 'x&y' } })
+    })
+
+    test(lang + ': a list or map query value goes out as its style and explode say', () => {
+      const c = {
+        ...uctx('/pets', { path: 'pets', query: {
+          filter: { a: 'x', b: 'y' }, ids: ['1', '2'], include: ['a', 'b'], meta: { team: 'r&d' },
+          none: [], pipes: ['p', 'q'], 'tag-list': ['t'],
+        } }),
+        point: { orig: '/pets', args: { query: [
+          { name: 'filter', orig: 'filter', style: 'deepObject' },
+          { name: 'ids', orig: 'ids', explode: false },
+          { name: 'pipes', orig: 'pipes', style: 'pipeDelimited' },
+          { name: 'tag_list', orig: 'tag-list', explode: false },
+        ] } },
+      }
+      deepStrictEqual(makeUrl(c), 'https://api.test/pets?filter%5Ba%5D=x&filter%5Bb%5D=y' +
+        '&ids=1,2&include=a&include=b&team=r%26d&pipes=p%7Cq&tag-list=t')
+      deepStrictEqual((c.result as any).resmatch.ids, ['1', '2'])
     })
 
     test(lang + ': a declared trailing slash comes before the query', () => {

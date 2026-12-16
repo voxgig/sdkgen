@@ -91,7 +91,7 @@ public final class Param {
   // The client's params option for a parameter, under the model's name for
   // it, else the API's.
   static Object paramDefault(Context ctx, String name, String orig) {
-    Object params = Struct.getprop(ctx.options, "params", null);
+    Object params = Option.option(ctx, Option.OPTION.get("params"));
 
     Object val = Struct.getprop(params, name, null);
 

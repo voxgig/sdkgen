@@ -77,12 +77,18 @@ type ModelTarget = NameCases & {
   [extra: string]: any
 }
 
+type ModelAncestor = string | {
+  kind: 'param' | 'segment' | 'query' | 'body' | 'field'
+  via?: string
+  entity: string
+}
+
 type ModelEntity = NameCases & {
   active?: boolean
   short?: string
   desc?: string
   op?: Record<string, any>
-  relations?: { ancestors?: any }
+  relations?: { ancestors?: ModelAncestor[][], area?: string }
   [extra: string]: any
 }
 

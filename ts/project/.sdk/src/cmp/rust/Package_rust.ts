@@ -82,6 +82,15 @@ name = "${name}_feature"
 path = "${FEATURE_TESTS[name]}"
 `)
     }
+
+    // Cargo reads profiles from the workspace root's manifest alone, so this
+    // sets the SDK's own builds and tests and no build of an application.
+    Content(`
+# The SDK's own debug builds and tests keep file and line in a panic or a
+# backtrace, without full debug information.
+[profile.dev]
+debug = "line-tables-only"
+`)
   })
 })
 

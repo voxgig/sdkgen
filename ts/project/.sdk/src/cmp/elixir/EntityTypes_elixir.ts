@@ -8,7 +8,7 @@ import {
 
 import { elixirApp } from './app_elixir'
 
-import { opRequestShape, OP_SUFFIX, warnEntityTypeCollisions, deriveEntityNames, elixirTypeName, entityCollection } from '@voxgig/sdkgen'
+import { opTypeShape, OP_SUFFIX, warnEntityTypeCollisions, deriveEntityNames, elixirTypeName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -107,7 +107,7 @@ defmodule ${Name}.Types do
           }
 
           const typeName = elixirOpTypeName(ename, opname)
-          const { items } = opRequestShape(ent, opname)
+          const { items } = opTypeShape(ent, opname)
 
           emitType(
             typeName,

@@ -19,6 +19,8 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.feature.hmac_feature import hmac
 
+from test.runner import at_path
+
 
 # The vendor's published example request, and the same request as a POST.
 VENDOR = {
@@ -100,7 +102,7 @@ def client(feature=None, statuses=None, seam=None, test=True, apikey=None, secre
 
     system = dict({"fetch": fetch}, **({"now": VENDOR["now"], "nonce": VENDOR["nonce"]}
                                         if seam is None else seam))
-    sdk = ProjectNameSDK({
+    sdk = ProjectNameSDK(at_path({
         "test": {"active": test},
         "apikey": VENDOR["apikey"] if apikey is None else apikey,
         "secret": VENDOR["secret"] if secret is None else secret,
@@ -108,7 +110,7 @@ def client(feature=None, statuses=None, seam=None, test=True, apikey=None, secre
         "auth": {"scheme": None if SCHEME is None else SCHEME["name"]},
         "system": system,
         "feature": {"hmac": {"active": True}} if feature is None else feature,
-    })
+    }))
     return sdk, sent
 
 
@@ -187,14 +189,14 @@ def serving(redirects=None, seen=None):
 
 
 def live_client(base, **system):
-    return ProjectNameSDK({
+    return ProjectNameSDK(at_path({
         "test": {"active": False},
         "apikey": VENDOR["apikey"], "secret": VENDOR["secret"],
         "base": base, "prefix": "", "suffix": "",
         "auth": {"scheme": SCHEME["name"]},
         "system": system,
         "feature": {"hmac": {"active": True}},
-    })
+    }))
 
 
 def transports():

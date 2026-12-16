@@ -5,6 +5,7 @@ import {
   fact,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -26,6 +27,8 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = Object.fromEntries(optionTable(model, target.name)
+    .map(({ id, ...entry }: any) => [id, entry]))
 
   File({ name: 'schema.' + target.ext }, () => {
     Content(`package core
@@ -37,11 +40,16 @@ import (
 // ${model.const.Name} ${fact(target, 'title')} SDK: generated schemas. Do not edit.
 //
 // Generated from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for OPTSPEC; entity \`fields{}.type\` for ENTITYSPEC.
+// \`config.options\` for OPTSPEC; the option records for OPTION; entity
+// \`fields{}.type\` for ENTITYSPEC.
 
 const optspecJSON = ${formatGoString(JSON.stringify(optspec))}
 
 const entityspecJSON = ${formatGoString(JSON.stringify(entityspec))}
+
+// Each option by id: its slot in the table make-options builds, the path a
+// caller sets it at, the earlier paths a caller is refused at, and its flags.
+const optionJSON = ${formatGoString(JSON.stringify(option))}
 
 // Parsed ONCE, at package init. The spec is read on every client
 // construction and never mutated, so a per-call parse would be pure waste —
@@ -51,6 +59,7 @@ const entityspecJSON = ${formatGoString(JSON.stringify(entityspec))}
 var (
 	OPTSPEC    = mustSpec(optspecJSON)
 	ENTITYSPEC = mustSpec(entityspecJSON)
+	OPTION     = mustOption(optionJSON)
 )
 
 func mustSpec(src string) map[string]any {
@@ -60,6 +69,14 @@ func mustSpec(src string) map[string]any {
 		// edited by hand. Panic rather than hand back an empty spec, which
 		// would validate everything and fail far from the cause.
 		panic("${model.const.Name}: embedded schema is not valid JSON: " + err.Error())
+	}
+	return out
+}
+
+func mustOption(src string) map[string]*OptionEntry {
+	var out map[string]*OptionEntry
+	if err := json.Unmarshal([]byte(src), &out); err != nil {
+		panic("${model.const.Name}: embedded option table is not valid JSON: " + err.Error())
 	}
 	return out
 }

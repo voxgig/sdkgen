@@ -28,7 +28,7 @@ private extension Value {
 }
 
 public final class ValidateFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   var spec: Value = .map(VMap())
 

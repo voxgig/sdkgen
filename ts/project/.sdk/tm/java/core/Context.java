@@ -24,6 +24,8 @@ public class Context {
   public Map<String, Object> config;
   public Map<String, Object> entopts;
   public Map<String, Object> options;
+  // The option table make-options builds; read it through utility/Option.
+  public Object[] optable;
   // The clean registry, beside the options rather than in them.
   public Map<String, Object> cleancfg;
   public Map<String, Operation> opmap;
@@ -83,6 +85,10 @@ public class Context {
         Object acc = cm.get("accept");
         if (acc instanceof String) {
           this.ctrl.accept = (String) acc;
+        }
+        Object h = cm.get("headers");
+        if (h instanceof Map) {
+          this.ctrl.headers = (Map<String, Object>) h;
         }
         Object p = cm.get("paging");
         if (p instanceof Map) {
@@ -147,6 +153,13 @@ public class Context {
     }
     if (this.options == null && basectx != null) {
       this.options = basectx.options;
+    }
+    Object ot = Helpers.getCtxProp(ctxmap, "optable");
+    if (ot instanceof Object[]) {
+      this.optable = (Object[]) ot;
+    }
+    if (this.optable == null && basectx != null) {
+      this.optable = basectx.optable;
     }
     Object cc = Helpers.getCtxProp(ctxmap, "cleancfg");
     if (cc instanceof Map) {

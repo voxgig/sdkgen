@@ -1013,14 +1013,14 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	transfer.Total, transfer.HasTotal = expect.length, expect.hasLength
 
 	memory := "memory" == mode
-	max := optNumber(ctx.Options, "maxBuffer", 16777216)
+	max := core.NumericOption(core.Option(ctx, core.OPTION["limit.buffer"]), 16777216, 0)
 	if memory && expect.hasLength && expect.length > max {
 		return nil, ctx.MakeError("binary_too_large", "response: body of "+
-			strconv.FormatInt(expect.length, 10)+" bytes exceeds maxBuffer ("+
-			strconv.FormatInt(max, 10)+" bytes)")
+			strconv.FormatInt(expect.length, 10)+" bytes exceeds "+core.OptionPath("limit.buffer")+
+			" ("+strconv.FormatInt(max, 10)+" bytes)")
 	}
 	if memory {
-		expect.cap, expect.capName, expect.hasCap = max, "maxBuffer", true
+		expect.cap, expect.capName, expect.hasCap = max, core.OptionPath("limit.buffer"), true
 	} else if !expect.hasLength {
 		expect.cap, expect.capName, expect.hasCap = optNumber(f.options, "maxBytes", 1073741824), "maxBytes", true
 	}

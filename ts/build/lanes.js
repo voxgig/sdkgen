@@ -9,7 +9,7 @@
 
 //   node build/lanes.js fingerprint | weights <report.json>...
 //   node build/lanes.js plan [--force | --sample] [--offline]
-//   node build/lanes.js run <target> <k>/<n> [<report.json>]
+//   node build/lanes.js run <target> [<k>/<n> [<report.json>]]   (1/1 by default)
 //   node build/lanes.js rest
 
 const Fs = require('node:fs')
@@ -329,11 +329,11 @@ function say(line) {
 
 
 async function run(argv) {
-  const [target, part, reportPath] = argv
+  const [target, part = '1/1', reportPath] = argv
   const config = readConfig()
   const shard = parsePart(part)
   if (!Object.hasOwn(config, target) || null == shard) {
-    console.error('usage: node build/lanes.js run <target> <k>/<n> [<report.json>], ' +
+    console.error('usage: node build/lanes.js run <target> [<k>/<n> [<report.json>]], ' +
       'where <target> is one of: ' + Object.keys(config).join(', '))
     process.exitCode = 2
     return
@@ -467,7 +467,7 @@ async function main(argv) {
   }
   else {
     console.error('usage: node build/lanes.js fingerprint | plan [--force | --sample] [--offline] | ' +
-      'run <target> <k>/<n> [<report.json>] | rest | weights <report.json>...')
+      'run <target> [<k>/<n> [<report.json>]] | rest | weights <report.json>...')
     process.exitCode = 2
   }
 }

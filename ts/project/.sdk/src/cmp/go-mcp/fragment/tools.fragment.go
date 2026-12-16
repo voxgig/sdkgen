@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,9 +62,6 @@ func runOp(_ context.Context, client *sdk.ProjectNameSDK, op string, entity stri
 		return opError(err)
 	}
 
-	// SDK returns *Entity wrappers; unwrap each via .Data() to get a
-	// plain map[string]any (or []any of maps for list) suitable for
-	// JSON marshalling.
 	data := extractData(result)
 	// MCP requires structuredContent to be an object, so a list is wrapped.
 	switch items := data.(type) {
@@ -74,15 +72,30 @@ func runOp(_ context.Context, client *sdk.ProjectNameSDK, op string, entity stri
 			data = map[string]any{"items": []any{}}
 		}
 	}
-	body, err := json.MarshalIndent(data, "", "  ")
+	return answer(data)
+}
+
+// answer marshals data once: the MCP library sends structured content that is
+// already bytes as it is, and the text is those bytes indented. No data has
+// no structured content, as the library gives none for a nil value.
+func answer(data any) (*mcp.CallToolResult, any, error) {
+	structured, err := json.Marshal(data)
 	if err != nil {
 		return toolError(fmt.Sprintf("marshal: %v", err))
 	}
-	return &mcp.CallToolResult{
+	var text bytes.Buffer
+	if err := json.Indent(&text, structured, "", "  "); err != nil {
+		return toolError(fmt.Sprintf("marshal: %v", err))
+	}
+	res := &mcp.CallToolResult{
 		Content: []mcp.Content{
-			&mcp.TextContent{Text: string(body)},
+			&mcp.TextContent{Text: text.String()},
 		},
-	}, data, nil
+	}
+	if data != nil {
+		res.StructuredContent = json.RawMessage(structured)
+	}
+	return res, nil, nil
 }
 
 // entityFor dispatches on the lowercase entity name. The generator
@@ -94,20 +107,20 @@ func entityFor(client *sdk.ProjectNameSDK, name string) (sdk.ProjectNameEntityBa
 	return nil, fmt.Errorf("unknown entity %q", name)
 }
 
+// Data() already returns a copy, and only a list holds entities, so nothing
+// else is walked or copied.
 func extractData(x any) any {
 	switch v := x.(type) {
 	case sdk.Entity:
-		return extractData(v.Data())
+		return v.Data()
 	case []any:
 		out := make([]any, len(v))
-		for i, e := range v {
-			out[i] = extractData(e)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for k, vv := range v {
-			out[k] = extractData(vv)
+		for i, item := range v {
+			if ent, ok := item.(sdk.Entity); ok {
+				out[i] = ent.Data()
+			} else {
+				out[i] = item
+			}
 		}
 		return out
 	}

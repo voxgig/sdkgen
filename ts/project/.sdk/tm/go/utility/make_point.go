@@ -145,13 +145,11 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 	}
 
 	op := ctx.Op
-	options := ctx.Options
 
-	allowOpVal := vs.GetPath(options, []any{"allow", "op"})
-	allowOp, _ := allowOpVal.(string)
+	allowop := core.Option(ctx, core.DERIVED.AllowOp)
 	admitted := false
 	for _, key := range OpKeys(ctx) {
-		if core.Allowed(allowOpVal, key) {
+		if core.Allows(allowop, key) {
 			admitted = true
 			break
 		}
@@ -161,9 +159,10 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 		if action := OpAction(ctx); "" != action {
 			opname += ":" + action
 		}
+		allowOp, _ := core.Option(ctx, core.OPTION["allow.op"]).(string)
 		return nil, ctx.MakeError("point_op_allow",
 			"Operation \""+opname+
-				"\" not allowed by SDK option allow.op value: \""+allowOp+"\"")
+				"\" not allowed by SDK option "+core.OptionPath("allow.op")+" value: \""+allowOp+"\"")
 	}
 
 	if len(op.Points) == 0 {

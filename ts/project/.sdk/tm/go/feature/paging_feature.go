@@ -309,7 +309,7 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 	base := ""
 	if ctx.Spec != nil {
 		base = ctx.Spec.Base
-	} else if b, ok := ctx.Options["base"].(string); ok {
+	} else if b, ok := core.Option(ctx, core.OPTION["base"]).(string); ok {
 		base = b
 	}
 	if link, ok := paging["next"].(string); ok && ctx.Spec != nil {

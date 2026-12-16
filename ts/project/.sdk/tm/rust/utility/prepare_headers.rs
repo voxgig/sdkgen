@@ -8,7 +8,7 @@ use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
-    let options = match ctx.client.borrow().clone() {
+    let options = match ctx.client() {
         Some(client) => client.options_map(),
         None => ctx.options.borrow().clone(),
     };

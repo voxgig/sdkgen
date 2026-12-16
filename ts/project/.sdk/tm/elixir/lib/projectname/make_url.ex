@@ -85,12 +85,16 @@ defmodule ProjectName.MakeUrl do
         route = String.replace_prefix(url1, base, "")
         unfilled = Regex.scan(~r/\{[^{}\/]+\}/, route) |> Enum.map(&hd/1)
 
+        point = S.getprop(ctx, "point")
+
         {url2, _qsep} =
           Enum.reduce(H.entries(S.getprop(spec, "query")), {url1, "?"}, fn {key, val}, {acc, qsep} ->
             if val != nil and is_binary(key) do
-              vstr = if is_binary(val), do: val, else: S.stringify(val)
               if key not in authquery, do: S.setprop(resmatch, key, val)
-              {acc <> qsep <> S.escurl(key) <> "=" <> S.escurl(vstr), "&"}
+
+              Enum.reduce(query_pairs(point, key, val), {acc, qsep}, fn pair, {sofar, sep} ->
+                {sofar <> sep <> pair, "&"}
+              end)
             else
               {acc, qsep}
             end
@@ -110,6 +114,52 @@ defmodule ProjectName.MakeUrl do
             S.setprop(result, "resmatch", resmatch)
             {url2, nil}
         end
+    end
+  end
+
+  @query_delimiter %{"spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"}
+
+  defp esc(val), do: S.escurl(if is_binary(val), do: val, else: S.stringify(val))
+
+  # A query value as its parameter's style and explode send it, where OpenAPI's
+  # default is form and exploded. An empty list or map sends nothing.
+  defp query_pairs(point, key, val) do
+    list? = S.islist(val)
+    map? = S.ismap(val)
+
+    if not list? and not map? do
+      [S.escurl(key) <> "=" <> esc(val)]
+    else
+      aquery = if point != nil, do: S.getpath(point, "args.query"), else: nil
+      args = if S.islist(aquery), do: Enum.map(H.entries(aquery), fn {_, qd} -> qd end), else: []
+
+      arg =
+        Enum.find(args, &(S.getprop(&1, "orig") == key)) ||
+          Enum.find(args, &(S.getprop(&1, "name") == key))
+
+      style = S.getprop(arg, "style")
+      style = if is_binary(style), do: style, else: "form"
+      explode = S.getprop(arg, "explode")
+      explode = if is_boolean(explode), do: explode, else: style == "form"
+      entries = H.entries(val)
+
+      cond do
+        map? and style == "deepObject" ->
+          Enum.map(entries, fn {k, v} -> S.escurl(key <> "[" <> k <> "]") <> "=" <> esc(v) end)
+
+        explode ->
+          Enum.map(entries, fn {k, v} -> S.escurl(if list?, do: key, else: k) <> "=" <> esc(v) end)
+
+        true ->
+          parts =
+            Enum.flat_map(entries, fn {k, v} ->
+              if list?, do: [esc(v)], else: [S.escurl(k), esc(v)]
+            end)
+
+          if parts == [],
+            do: [],
+            else: [S.escurl(key) <> "=" <> Enum.join(parts, Map.get(@query_delimiter, style, ","))]
+      end
     end
   end
 end
