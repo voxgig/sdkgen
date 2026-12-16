@@ -176,7 +176,7 @@ src/cmp/clojure/Test_clojure.ts 44cced343fc8
 src/cmp/clojure/Wording_clojure.ts 69c265cc8bb9
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
 src/cmp/clojure/fileexample_clojure.ts 1ef43f89f22f
-src/cmp/clojure/fragment/Entity.fragment.clj 60f04b04b8f9
+src/cmp/clojure/fragment/Entity.fragment.clj 7d10657e21f9
 src/cmp/clojure/fragment/EntityCreateOp.fragment.clj 726d7256199e
 src/cmp/clojure/fragment/EntityListOp.fragment.clj b5b091a61737
 src/cmp/clojure/fragment/EntityLoadOp.fragment.clj 8564c1177a4c
@@ -262,7 +262,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj af9e1f59b826
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 7530e59680dc
-tm/clojure/src/sdk/core.clj cb366658c198
+tm/clojure/src/sdk/core.clj 44aedf94a2b0
 tm/clojure/src/sdk/features.clj b705365258b6
 tm/clojure/src/voxgig/struct.clj e8bc372f5819
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
@@ -276,7 +276,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj 80e0e2cd34a9
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj 8b587cebee49
+tm/clojure/test/sdk/test/pipeline.clj c154265569dc
 tm/clojure/test/sdk/test/primary.clj db59aa6f7086
 tm/clojure/test/sdk/test/struct_corpus.clj e740f6a9de77
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
@@ -884,7 +884,7 @@ src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/Wording_java.ts 320e487e2f34
 src/cmp/java/fileexample_java.ts b6b2b3d99199
 src/cmp/java/fragment/Entity.fragment.java fa23f61ec015
-src/cmp/java/fragment/EntityBase.fragment.java f9ad7bd6361e
+src/cmp/java/fragment/EntityBase.fragment.java 47ec5795fad3
 src/cmp/java/fragment/EntityCreateOp.fragment.java f7b39a1af33e
 src/cmp/java/fragment/EntityListOp.fragment.java fc4e8d49972a
 src/cmp/java/fragment/EntityLoadOp.fragment.java 16b098e88aa9
@@ -900,7 +900,7 @@ tm/java/core/BinaryDelegate.java 1d18089c97c5
 tm/java/core/BinarySource.java 99416d4847bd
 tm/java/core/BinarySourceBase.java 6bc35d0e606c
 tm/java/core/BinarySources.java 5d6cfc2e0b11
-tm/java/core/Context.java 2c6448b8b107
+tm/java/core/Context.java c8b6880be594
 tm/java/core/Control.java 6effb2336091
 tm/java/core/Entity.java 50d3208bc31e
 tm/java/core/Feature.java 41a6d3c2ba09
@@ -933,7 +933,7 @@ tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java 5338ed89dc20
 tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
-tm/java/test/PipelineTest.java b9da51e288bd
+tm/java/test/PipelineTest.java c7764d1b8cd8
 tm/java/test/PrimaryUtilityTest.java aab20eee6453
 tm/java/test/RunnerSupport.java 8abfbb3e1c67
 tm/java/test/StructCorpusTest.java b3679703f344
@@ -1163,7 +1163,7 @@ src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/Wording_kotlin.ts fcd07acdc5e3
 src/cmp/kotlin/fileexample_kotlin.ts cc417d433941
 src/cmp/kotlin/fragment/Entity.fragment.kt ccdda50be280
-src/cmp/kotlin/fragment/EntityBase.fragment.kt 62192be29691
+src/cmp/kotlin/fragment/EntityBase.fragment.kt bf2060414c01
 src/cmp/kotlin/fragment/EntityCreateOp.fragment.kt c09facf29596
 src/cmp/kotlin/fragment/EntityListOp.fragment.kt d609d7659afa
 src/cmp/kotlin/fragment/EntityLoadOp.fragment.kt c960d3525382
@@ -1179,7 +1179,7 @@ tm/kotlin/core/BinaryDelegate.kt fcbb923b4183
 tm/kotlin/core/BinarySource.kt 295a2160a972
 tm/kotlin/core/BinarySourceBase.kt 4681f1071e7e
 tm/kotlin/core/BinarySources.kt 7af5ab094b9c
-tm/kotlin/core/Context.kt daddb2174417
+tm/kotlin/core/Context.kt 7b100d8e9105
 tm/kotlin/core/Control.kt df0e5d4667dd
 tm/kotlin/core/Helpers.kt 8648bcb75c20
 tm/kotlin/core/Interfaces.kt 974e287e6bc4
@@ -1208,7 +1208,7 @@ tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 47295b1b8788
 tm/kotlin/test/OmniResolver.kt a2211c7bcc54
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
-tm/kotlin/test/PipelineTest.kt eb64fc2f0d74
+tm/kotlin/test/PipelineTest.kt f795443ba94e
 tm/kotlin/test/PrimaryUtilityTest.kt 54ae1b11a194
 tm/kotlin/test/RunnerSupport.kt ebed13f29503
 tm/kotlin/test/ServerVariableTest.kt cc48dc84c129
@@ -2176,7 +2176,7 @@ src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts 21191efe468e
 src/cmp/scala/fileexample_scala.ts 661c4f5b25d0
 src/cmp/scala/fragment/Entity.fragment.scala 99d6acc6fc57
-src/cmp/scala/fragment/EntityBase.fragment.scala b2ecf5463e37
+src/cmp/scala/fragment/EntityBase.fragment.scala 8715ec80c2f7
 src/cmp/scala/fragment/EntityCreateOp.fragment.scala e590dac67f21
 src/cmp/scala/fragment/EntityListOp.fragment.scala b67e9794e0ea
 src/cmp/scala/fragment/EntityLoadOp.fragment.scala cd8574cf6924
@@ -2188,7 +2188,7 @@ src/cmp/scala/tsconfig.json 720a3f229019
 src/cmp/scala/utility_scala.ts 3641705450bb
 tm/scala/Makefile 016522184cf3
 tm/scala/core/BinarySource.scala f850f34d7eca
-tm/scala/core/Context.scala 9a20737b9b8d
+tm/scala/core/Context.scala c3db5d018085
 tm/scala/core/Contracts.scala 0988ea4929ee
 tm/scala/core/Control.scala 478cb39bc039
 tm/scala/core/Helpers.scala 0bccab4b6754
@@ -2274,7 +2274,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala 0b0131a17b98
-tm/scala/sdktest/SdkTestMain.scala a068bbc486f5
+tm/scala/sdktest/SdkTestMain.scala a95abde77df7
 tm/scala/sdktest/SdkTestSupport.scala f13fcbe68b03
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c

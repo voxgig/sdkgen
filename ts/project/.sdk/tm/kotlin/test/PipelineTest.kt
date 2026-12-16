@@ -4,6 +4,9 @@ package KOTLINPACKAGE.sdktest
 // error and edge branches (missing spec/response/result, 4xx handling,
 // transport failures, feature add semantics, auth placement).
 
+import java.lang.management.ManagementFactory
+import java.lang.reflect.Modifier
+
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -277,6 +280,133 @@ class PipelineTest {
     val result = utility.makeResult(ctx)
     assertTrue(result.resdata is List<*>, "expected list resdata")
     assertEquals(0, (result.resdata as List<Any?>).size)
+  }
+
+  // --- listed records -------------------------------------------------------
+
+  // The first entity the client makes, whatever this API names it.
+  private fun plAnEntity(client: ProjectNameSDK): Entity? {
+    for (accessor in ProjectNameSDK::class.java.methods.sortedBy { it.name }) {
+      val args = accessor.parameterTypes
+      if (Modifier.isStatic(accessor.modifiers) || 1 != args.size || Map::class.java != args[0] ||
+        !Entity::class.java.isAssignableFrom(accessor.returnType)) {
+        continue
+      }
+      val ent = accessor.invoke(client, null)
+      if (ent is Entity) {
+        return ent
+      }
+    }
+    return null
+  }
+
+  // A hook that records each name it fires, in front of the utility's own.
+  private fun plRecording(utility: Utility): MutableList<String> {
+    val fired = mutableListOf<String>()
+    val hook = utility.featureHook
+    utility.featureHook = { ctx, name ->
+      fired.add(name)
+      hook(ctx, name)
+    }
+    return fired
+  }
+
+  // These records as a list operation's result, shaped by makeResult.
+  private fun plListed(client: ProjectNameSDK, ent: Entity, records: MutableList<Any?>): List<Any?> {
+    val utility = client.getRootCtx().utility!!
+    val ctx = utility.makeContext(fhMap("opname", "list", "entity", ent), client.getRootCtx())
+    ctx.spec = Spec(stepSpecMap())
+    ctx.result = Result(fhMap("resdata", records))
+    return utility.makeResult(ctx).resdata as? List<Any?> ?: listOf()
+  }
+
+  // Whether an entity holds this utility, read off the entity.
+  private fun plHolds(ent: Any, utility: Utility): Boolean {
+    var c: Class<*>? = ent.javaClass
+    while (c != null) {
+      try {
+        val held = c.getDeclaredField("utility")
+        held.isAccessible = true
+        return utility === held.get(ent)
+      } catch (e: NoSuchFieldException) {
+        c = c.superclass
+      }
+    }
+    throw AssertionError(ent.javaClass.name + " holds no utility")
+  }
+
+  private fun plItems(): MutableList<Any?> =
+    mutableListOf(fhMap("id", "item0"), fhMap("id", "item1"), fhMap("id", "item2"))
+
+  @Test
+  fun listedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce() {
+    val client = plClient(null)
+    val ent = plAnEntity(client)
+    Assumptions.assumeTrue(ent != null, "this SDK has no entity")
+    val utility = client.getRootCtx().utility!!
+    val fired = plRecording(utility)
+    val listed = plListed(client, ent!!, plItems())
+    val counts = listOf("PostConstructEntity", "SetData", "GetData").map { name -> fired.count { it == name } }
+    assertEquals(listOf(3, 3, 3), counts,
+      "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records")
+    assertEquals(3, listed.size)
+    for (i in listed.indices) {
+      assertTrue(plHolds(listed[i]!!, utility),
+        "listed record " + i + " holds a utility of its own, not the client's")
+      assertEquals(Struct.jsonify(plItems()[i]), Struct.jsonify((listed[i] as Entity).data()))
+    }
+  }
+
+  @Test
+  fun entitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade() {
+    val client = plClient(null)
+    val ent = plAnEntity(client)
+    Assumptions.assumeTrue(ent != null, "this SDK has no entity")
+    val fired = plRecording(client.getRootCtx().utility!!)
+    ent!!.data(fhMap("id", "item0"))
+    assertEquals(listOf("SetData", "GetData"), fired,
+      "expected SetData and GetData through the client's hook, got " + fired)
+  }
+
+  // A context's control and meta are never null, so each is made here by
+  // the context that cannot take it: one given a ctrl map, and one given
+  // every value of the base but its meta, with no base. The rounds
+  // alternate, so that only what differs is compared, however far the JIT
+  // has compiled the context.
+  @Test
+  fun contextMakesNoControlOrMetaItTakesFromItsBase() {
+    val bean = ManagementFactory.getThreadMXBean()
+    Assumptions.assumeTrue(bean is com.sun.management.ThreadMXBean && bean.isThreadAllocatedMemoryEnabled,
+      "this JVM counts no allocation per thread")
+    val counter = bean as com.sun.management.ThreadMXBean
+    val client = plClient(null)
+    val ent = plAnEntity(client)
+    Assumptions.assumeTrue(ent != null, "this SDK has no entity")
+    val base = client.getRootCtx()
+    val utility = base.utility!!
+    val taking = fhMap("entity", ent)
+    val ctrlmap = fhMap("entity", ent, "ctrl", linkedMapOf<String, Any?>())
+    val nobase = fhMap("entity", ent, "client", base.client, "utility", base.utility, "ctrl", base.ctrl,
+      "config", base.config, "entopts", base.entopts, "options", base.options, "cleancfg", base.cleancfg,
+      "shared", base.shared, "opmap", base.opmap, "point", base.point, "spec", base.spec,
+      "result", base.result, "response", base.response)
+    fun made(ctxmap: MutableMap<String, Any?>, from: Context?): Long {
+      val before = counter.currentThreadAllocatedBytes
+      for (i in 0 until 100) {
+        utility.makeContext(ctxmap, from)
+      }
+      return counter.currentThreadAllocatedBytes - before
+    }
+    var taken = Long.MAX_VALUE
+    var ctrl = Long.MAX_VALUE
+    var meta = Long.MAX_VALUE
+    for (round in 0 until 5) {
+      taken = minOf(taken, made(taking, base))
+      ctrl = minOf(ctrl, made(ctrlmap, base))
+      meta = minOf(meta, made(nobase, null))
+    }
+    assertTrue(taken < ctrl && taken < meta, "a context taking its base's control and meta allocated " +
+      taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
   // --- makeRequest ----------------------------------------------------------
