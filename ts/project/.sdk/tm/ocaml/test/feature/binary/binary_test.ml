@@ -1164,6 +1164,29 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
            released "stream() cancelled" (fun () -> reply media ["a"; "b"; "c"])
              (fun () -> let rd = h.bh_stream () in ignore (rd.br_read ()); rd.br_cancel ()));
 
+     add "H47: an answer that arrives at or after the transfer timer's lapse is let go" (fun () ->
+         let clock = ref 0. in
+         let cl = sclient ~opts:[("connect", Num 100.); ("now", Func (fun _ _ _ _ -> Num !clock))] () in
+         let (_, h) = handle cl r in
+         cancels := 0;
+         script := (fun _ _ _ -> clock := !clock +. 500.; reply media ["x"]);
+         check_eq "at the lapse" (code (fun () -> h.bh_bytes ())) "timeout";
+         let at = !cancels in
+         let after = match w with
+           | Some w when has "stream" ->
+             cancels := 0;
+             script := (fun _ _ def ->
+                 clock := !clock +. 500.;
+                 (match getp def "body" with Func _ as b -> (try ignore (call_vfn b Noval) with _ -> ()) | _ -> ());
+                 reply media ["x"]);
+             let (_, wh) = handle cl w in
+             check_eq "after the lapse" (code (fun () -> wh.bh_put (Sdk_binary.stream cl (fun () -> Some "abc"))))
+               "timeout";
+             !cancels
+           | _ -> 1 in
+         check (Printf.sprintf "the answers were let go at the lapse %d, after the lapse %d time(s)" at after)
+           (at = 1 && after = 1));
+
      add "H17: the feature knows its records weakly" (fun () ->
          script := (fun _ _ _ -> reply media [body]);
          let cl = sclient () in

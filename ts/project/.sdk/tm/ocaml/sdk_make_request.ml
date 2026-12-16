@@ -55,8 +55,8 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           (* A request that failed once its signal cancelled failed because of
              it, whatever the transport returned for it. *)
           (match fetch_err with
-           | Some _ when cancelled () -> (!response).rs_err <- Some (aborted ())
-           | Some fe -> (!response).rs_err <- Some fe
+           | Some _ when cancelled () -> Sdk_binary.cancel_answer fetched; (!response).rs_err <- Some (aborted ())
+           | Some fe -> Sdk_binary.cancel_answer fetched; (!response).rs_err <- Some fe
            | None ->
              if is_noval fetched || fetched = Null then begin
                response := new_response (empty_map ());

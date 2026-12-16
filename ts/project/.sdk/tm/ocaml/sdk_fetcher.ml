@@ -58,8 +58,6 @@ let follow_redirects (ctx : ctx) (options : value)
     (send : string -> value -> value * sdk_error option) (fullurl : string) (fetchdef : value)
   : value * sdk_error option =
   let copy m = let o = empty_map () in List.iter (fun k -> setp o k (getp m k)) (keysof m); o in
-  let cancel res = match getp res "cancel" with
-    | Func _ as c -> (try ignore (call_vfn c Noval) with _ -> ()) | _ -> () in
   let transfer = getp fetchdef "transfer" in
   let tracked = match transfer with Map _ -> true | _ -> false in
   let rec hop url def hops left =
@@ -73,7 +71,7 @@ let follow_redirects (ctx : ctx) (options : value)
                                   (match parse_url final with
                                    | Some f -> origin_of f <> origin_of h | None -> true)
                                 | _ -> false) in
-      let unfollowed why = cancel res; (Noval, Some (redirect_refused status why)) in
+      let unfollowed why = Sdk_binary.cancel_answer res; (Noval, Some (redirect_refused status why)) in
       if followed_itself then unfollowed "the transport followed a redirect itself"
       else begin
         (* A request that carries a file never resolves on a redirect it leaves. *)
@@ -127,7 +125,7 @@ let follow_redirects (ctx : ctx) (options : value)
                   (match body with
                    | Noval | Null -> ignore (delprop nextdef (Str "body"))
                    | b -> setp nextdef "body" b);
-                  cancel res;
+                  Sdk_binary.cancel_answer res;
                   (* A signature covers one request, so a hop is signed afresh
                      while the chain is on its first origin; once it has left,
                      no hop is signed. *)

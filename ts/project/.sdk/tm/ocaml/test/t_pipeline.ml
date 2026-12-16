@@ -265,6 +265,28 @@ let () =
       | (Some r, None) -> (match r.rs_err with Some e -> check_str "code" e.err_code "request_no_response" | None -> failwith "expected resp err")
       | _ -> failwith "unexpected");
 
+  test "make_request.lets_go_of_an_answer_beside_an_error" (fun () ->
+      let cl = client () in
+      let released = ref 0 in
+      let beside cancels =
+        released := 0;
+        let flag = ref false in
+        let ctx = mk_ctx cl "load" ~ctrl:(jo [("signal", vfunc0 (fun () -> Bool !flag))]) in
+        let u = copy_utility cl.cl_utility in
+        u.u_fetcher <- (fun c _ _ ->
+            flag := cancels;
+            (jo [("status", Num 500.); ("statusText", Str "ERR"); ("headers", empty_map ());
+                 ("cancel", vfunc0 (fun () -> incr released; Noval))],
+             Some (ctx_make_error c "boom" "boom")));
+        ctx.c_utility <- Some u;
+        ctx.c_spec <- Some (full_spec ());
+        ignore (u.u_make_request ctx);
+        !released in
+      let failed = beside false in
+      let cancelled = beside true in
+      check_str "let go" (Printf.sprintf "beside an error %d, once cancelled %d" failed cancelled)
+        "beside an error 1, once cancelled 1");
+
   test "done.explain_keeps_the_body_size_never_a_sensitive_field" (fun () ->
       let field = "CANARY-PW-j4k8m2n6p0" in
       let cl = client () in
@@ -514,4 +536,24 @@ let () =
           check "no text" (is_noval (getp res "text")))
         [Sdk_client.test ();
          Sdk_client.test_with
-           (jo [("net", jo [("failTimes", Num 1.); ("failStatus", Num 503.)])]) Noval])
+           (jo [("net", jo [("failTimes", Num 1.); ("failStatus", Num 503.)])]) Noval]);
+
+  test "direct.lets_go_of_a_body_it_does_not_read" (fun () ->
+      let cl = client () in
+      let released = ref 0 in
+      let answer ?(json = true) status =
+        jo ([("status", vint_of status); ("statusText", Str "OK"); ("headers", empty_map ());
+             ("cancel", vfunc0 (fun () -> incr released; Noval))]
+            @ (if json then [("json", json_thunk (jo [("ok", Bool true)]))] else [])) in
+      let let_go reply =
+        released := 0;
+        cl.cl_utility.u_fetcher <- (fun c _ _ -> reply c);
+        ignore (Sdk_client.direct cl (jo [("path", Str "/ping")]));
+        !released in
+      let beside = let_go (fun c -> (answer 500, Some (ctx_make_error c "boom" "boom"))) in
+      let no_content = let_go (fun _ -> (answer 204, None)) in
+      let no_json = let_go (fun _ -> (answer ~json:false 200, None)) in
+      let read = let_go (fun _ -> (answer 200, None)) in
+      check_str "let go"
+        (Printf.sprintf "beside an error %d, 204 %d, no json %d, read %d" beside no_content no_json read)
+        "beside an error 1, 204 1, no json 1, read 0")

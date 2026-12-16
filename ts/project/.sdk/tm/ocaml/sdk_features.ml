@@ -253,11 +253,13 @@ let retry_feature () : feature =
         result := (!res, !err); running := false
       end
       else if streamed && not (is_callable (getp fetchdef "reopen")) then begin
+        Sdk_binary.cancel_answer !res;
         result := (Noval, Some (spent !res !err !raised)); running := false
       end
       else begin
         let wait = backoff !res !attempt in
         track ctx;
+        Sdk_binary.cancel_answer !res;
         if wait_of !options fetchdef wait then begin
           result := (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted"));
           running := false
@@ -307,6 +309,7 @@ let timeout_feature () : feature =
       let (res, err) = inner ctx url fd in
       let elapsed = now_of !options -. start in
       if elapsed > ms then begin
+        Sdk_binary.cancel_answer res;
         track ctx ms;
         (Noval, Some (ctx_make_error ctx "timeout" ("Request exceeded timeout of " ^ string_of_int (int_of_float ms) ^ "ms")))
       end else (res, err)
@@ -2688,7 +2691,9 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
     let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
     let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
     (match fetch_err with
-     | Some fe -> jo [("ok", Bool false); ("err", u.u_clean ctx (err_to_value fe))]
+     | Some fe ->
+       Sdk_binary.cancel_answer fetched;
+       jo [("ok", Bool false); ("err", u.u_clean ctx (err_to_value fe))]
      | None ->
        if is_noval fetched || fetched = Null then
          jo [("ok", Bool false); ("err", err_to_value (ctx_make_error ctx "direct_no_response" "response: undefined"))]
@@ -2698,8 +2703,9 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
            let headers = match getp fetched "headers" with Map _ as m -> m | _ -> empty_map () in
            let content_length = match getp headers "content-length" with Str s -> s | Num n -> num_to_string n | _ -> "" in
            let no_body = status = 204 || status = 304 || content_length = "0" in
-           let json_data = if no_body then Noval
-             else (match getp fetched "json" with Func _ as jf -> (try call_json jf with _ -> Noval) | _ -> Noval) in
+           let json_data = match if no_body then Noval else getp fetched "json" with
+             | Func _ as jf -> (try call_json jf with _ -> Noval)
+             | _ -> Sdk_binary.cancel_answer fetched; Noval in
            let body_err =
              if not no_body && getp fetched "unreadable" = Bool true then begin
                let failed = if status >= 200 && status < 300 then None

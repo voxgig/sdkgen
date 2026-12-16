@@ -122,7 +122,7 @@ let timed_transfer (options : value) (fetchdef : value) (send : value -> value *
       match res with
       | Map _ ->
         (match tick () with
-         | exception Sdk_error_exc e -> (Noval, Some e)
+         | exception Sdk_error_exc e -> Sdk_binary.cancel_answer res; (Noval, Some e)
          | () ->
            (* The answer's body is let go once, whoever asks for it first. *)
            let given = getp res "cancel" and released = ref false in
