@@ -101,7 +101,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   kotlin: {
     file: 'kotlin/test/PrimaryUtilityTest.kt',
-    reads: /Assumptions\.assumeTrue\(\s*true == Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\)\?\.containsKey\("auth"\),/,
+    reads: /Assumptions\.assumeTrue\(\s*RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\) \?: linkedMapOf\(\)\)\s*\.containsKey\("auth"\),/,
     runs: /runsection\("prepareAuth", scheme\)/,
   },
   scala: {

@@ -102,7 +102,7 @@ const SUITES: Record<string, Suite> = {
   },
   kotlin: {
     file: 'kotlin/test/feature/secrets/SecretsTest.kt',
-    gate: /@BeforeEach\s*fun \w+\(test: TestInfo\) \{\s*if \(true == test\.testMethod\.map \{ it\.name\.startsWith\("authOff"\) \}\.orElse\(false\)\) \{\s*return\s*\}\s*Assumptions\.assumeTrue\(\s*true == Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\)\?\.containsKey\("auth"\),/,
+    gate: /@BeforeEach\s*fun \w+\(test: TestInfo\) \{\s*if \(true == test\.testMethod\.map \{ it\.name\.startsWith\("authOff"\) \}\.orElse\(false\)\) \{\s*return\s*\}\s*Assumptions\.assumeTrue\(\s*RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\) \?: linkedMapOf\(\)\)\s*\.containsKey\("auth"\),/,
     whole: (src) => 1 === count(src, /fun authOff\w+\(\)/g) ? null : 'not one auth-off test',
   },
   scala: {
