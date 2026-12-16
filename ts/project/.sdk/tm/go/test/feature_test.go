@@ -2,6 +2,7 @@ package sdktest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -390,6 +391,47 @@ func TestFeatureRetry(t *testing.T) {
 			t.Errorf("expected 1 call, got %d", len(rec.calls))
 		}
 	})
+
+	t.Run("an-answer-retry-tries-again-after-is-let-go-once", func(t *testing.T) {
+		clock := &fhClock{}
+		bodies := []*fhLetGo{}
+		server := func(_ *sdk.Context, _ string, _ map[string]any) (any, error) {
+			status := 200
+			if len(bodies) < 2 {
+				status = 503
+			}
+			bodies = append(bodies, &fhLetGo{})
+			return fhHeld(status, bodies[len(bodies)-1]), nil
+		}
+		h := fhMake(server, fhF(feat.NewRetryFeature(),
+			map[string]any{"retries": 3, "minDelay": 1, "jitter": false, "sleep": clock.sleep}))
+		if res := h.op(fhOpSpec{op: "load"}); !res.ok {
+			t.Fatalf("expected success after retries: %v", res.err)
+		}
+		released := []int{}
+		for _, body := range bodies {
+			released = append(released, body.count())
+		}
+		if !reflect.DeepEqual([]int{1, 1, 0}, released) {
+			t.Errorf("the answers were let go %v time(s)", released)
+		}
+	})
+
+	t.Run("an-answer-a-spent-stream-is-not-sent-again-for-is-let-go-once", func(t *testing.T) {
+		body := &fhLetGo{}
+		server := func(_ *sdk.Context, _ string, _ map[string]any) (any, error) {
+			return fhHeld(503, body), nil
+		}
+		h := fhMake(server, fhF(feat.NewRetryFeature(), map[string]any{"retries": 3, "minDelay": 0}))
+		_, err := h.utility.Fetcher(h.rootctx, "http://api.test/widget",
+			map[string]any{"method": "PUT", "body": bytes.NewReader([]byte{1})})
+		if fhErrCode(err) != "binary_source_spent" {
+			t.Fatalf("expected binary_source_spent, got %v", err)
+		}
+		if released := body.count(); 1 != released {
+			t.Errorf("the answer was let go %d time(s)", released)
+		}
+	})
 }
 
 // --- timeout ----------------------------------------------------------------
@@ -494,6 +536,57 @@ func TestFeatureTimeout(t *testing.T) {
 		h := fhMake(nil, fhF(feat.NewTimeoutFeature(), map[string]any{"active": false}))
 		if res := h.op(fhOpSpec{op: "load"}); !res.ok {
 			t.Errorf("expected success: %v", res.err)
+		}
+	})
+
+	// An answer no one waits for any more is let go, now or when it lands:
+	// one late by the clock, one after the deadline, one after the caller's
+	// cancel, each from a transport that does not heed the cancel.
+	t.Run("an-answer-that-comes-too-late-is-let-go-once", func(t *testing.T) {
+		shapes := map[string]int{}
+		for _, shape := range []string{"late by the clock", "after the deadline", "after the cancel"} {
+			body := &fhLetGo{}
+			caller, cancel := context.WithCancel(context.Background())
+			returned := make(chan struct{})
+			now, clocked := fhWorkerClock(300, nil)
+			opts := map[string]any{"ms": 2000}
+			server := func(ctx *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+				switch shape {
+				case "late by the clock":
+					res, err := clocked(ctx, url, fetchdef)
+					res.(map[string]any)["body"] = body
+					return res, err
+				case "after the cancel":
+					cancel()
+				}
+				<-returned
+				return fhHeld(200, body), nil
+			}
+			switch shape {
+			case "late by the clock":
+				opts = map[string]any{"ms": 20, "now": now}
+			case "after the deadline":
+				opts = map[string]any{"ms": 10}
+			}
+			h := fhMake(server, fhF(feat.NewTimeoutFeature(), opts))
+			res := h.op(fhOpSpec{op: "load", fetchdef: map[string]any{"signal": caller}})
+			close(returned)
+			cancel()
+			if "after the cancel" == shape {
+				if !errors.Is(res.err, context.Canceled) {
+					t.Fatalf("%s: expected the cancel, got %v", shape, res.err)
+				}
+			} else if fhErrCode(res.err) != "timeout" {
+				t.Fatalf("%s: expected timeout error, got %v", shape, res.err)
+			}
+			for i := 0; i < 200 && 0 == body.count(); i++ {
+				time.Sleep(5 * time.Millisecond)
+			}
+			shapes[shape] = body.count()
+		}
+		want := map[string]int{"late by the clock": 1, "after the deadline": 1, "after the cancel": 1}
+		if !reflect.DeepEqual(want, shapes) {
+			t.Errorf("the answers were let go %v time(s)", shapes)
 		}
 	})
 }

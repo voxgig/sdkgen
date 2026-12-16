@@ -3,6 +3,7 @@ package feature
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"GOMODULE/core"
@@ -12,8 +13,8 @@ import (
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// in its own goroutine (its result is discarded), matching how the ts
-// feature lets the losing racer resolve unobserved.
+// in its own goroutine and its answer is let go, as the ts feature lets go
+// of the losing racer's.
 type TimeoutFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
@@ -93,15 +94,39 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 		sent[k] = v
 	}
 	sent["signal"] = bounded
+	// An answer no one waits for any more is let go, now or when it lands.
+	var mu sync.Mutex
+	gone := false
 	go func() {
 		res, err := inner(ctx, url, sent)
-		out <- landed{res: res, err: err, at: now()}
+		at := now()
+		mu.Lock()
+		defer mu.Unlock()
+		if gone {
+			utility.CancelBody(res)
+			return
+		}
+		out <- landed{res: res, err: err, at: at}
 	}()
+	abandon := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		gone = true
+		for {
+			select {
+			case late := <-out:
+				utility.CancelBody(late.res)
+			default:
+				return
+			}
+		}
+	}
 
 	var got landed
 	select {
 	case got = <-out:
 	case <-parent.Done():
+		abandon()
 		return nil, parent.Err()
 	}
 	if got.deadline {
@@ -112,9 +137,8 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 	}
 	expired := got.err != nil && bounded.Err() == context.DeadlineExceeded && parent.Err() == nil
 	if got.deadline || expired || int64(ms) < got.at-start {
-		if nil != got.err {
-			utility.CancelBody(got.res)
-		}
+		abandon()
+		utility.CancelBody(got.res)
 		return nil, f.timeout(ctx, ms)
 	}
 	return got.res, got.err

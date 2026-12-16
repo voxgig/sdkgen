@@ -73,9 +73,7 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 				return res, err
 			}
 			if nil == reopen {
-				if nil != err {
-					utility.CancelBody(res)
-				}
+				utility.CancelBody(res)
 				return nil, spentRetry(ctx, res, err)
 			}
 		}
@@ -88,10 +86,7 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 
 		wait := f.backoff(res, attempt, minDelay, maxDelay, factor)
 		f.track(attempt+1, res, err, wait)
-		// A transport may return an answer beside its error.
-		if nil != err {
-			utility.CancelBody(res)
-		}
+		utility.CancelBody(res)
 		if werr := fwait(f.options, signal, wait); werr != nil {
 			return nil, werr
 		}
