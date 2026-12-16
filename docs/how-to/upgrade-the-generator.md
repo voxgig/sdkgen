@@ -3165,11 +3165,14 @@ says. The files of each target change as follows.
 
 4.77.0 makes an `ocaml` SDK wait when its `retry`, `ratelimit` or `netsim`
 feature asks it to and no `sleep` option is given, as every other target
-waits, and keeps a test-mode client from writing into the config that the
-clients of a process share, in each target named for it below. It changes
-nothing an application calls, but a test that counted on no wait now takes as
-long as each delay: read
+waits, lets a `go` client stream from several goroutines at once, and keeps a
+test-mode client from writing into the config that the clients of a process
+share, in each target named for it below. It changes nothing an application
+calls, but a test that counted on no wait now takes as long as each delay:
+read
 [Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
+A `go` hook finds a stream's options only on that stream's own context: read
+[Expect a `go` client to stream from several goroutines at once](#expect-a-go-client-to-stream-from-several-goroutines-at-once).
 A `go` project with a `TestMain` of its own in `test/` moves its setup into
 the new one: read
 [Expect a test-mode client to leave the shared config as built](#expect-a-test-mode-client-to-leave-the-shared-config-as-built).
@@ -3205,6 +3208,43 @@ and ending in `_without_sleep`, among them
 `cancel.retry_backoff_without_sleep`, and `ts/test/generatedcompile.test.ts`
 runs them in an SDK generated with every feature.
 
+### Expect a `go` client to stream from several goroutines at once
+
+An entity's `Stream` in a `go` SDK wrote the call's options into its
+context's `Meta` map, under `stream`. A context takes the meta map of the
+context it is made from, so a stream's context held the map of the client's
+root context, which every context of the client holds. Each `Stream` call,
+on any entity of the client, wrote into that one map. Two goroutines that
+streamed on one client at once could stop the program with
+`fatal error: concurrent map writes`, which `recover` cannot catch, and
+`go test -race` reported a data race inside the SDK. The options of the last
+stream also stayed in the client's meta for as long as the client lived.
+
+A stream's context now holds a meta map of its own: a copy of the one it
+takes, with the call's options under `stream`. Nothing writes into the map
+the client's contexts share. In the generated suite, twenty rounds of eight
+goroutines that each stream a `list` once on one client ended with
+`fatal error: concurrent map writes`, with and without the race detector,
+and now pass under it. The new `TestConcurrentStreams`, in
+`test/concurrency_test.go`, checks that, and that each stream's context
+carries its own call's options.
+
+A hook that reads `ctx.Meta["stream"]` on a stream's context finds the
+call's options there, as before. A hook that read them on another context of
+the client, such as that of an operation made after a stream, finds nothing
+there now. A value a hook writes into `ctx.Meta` on a stream's context stays
+on that context, where it went into the map every context of the client
+holds, and a value written into that map after the stream began does not
+reach the stream's context. A `meta` map passed in `Stream`'s `args` is
+copied, and gains no `stream` entry.
+
+The test defines `streamOptionsHook`, `listStream` and `listStreamer` in the
+`test` package. A test of the project's own in that package that defines
+one of those names renames it, or the package does not compile. A project
+that keeps an edited copy of `Entity.fragment.go` in its
+`.sdk/src/cmp/go/fragment/` takes this release's change to it, or its
+streams keep writing into the shared map.
+
 ### Expect a test-mode client to leave the shared config as built
 
 The `test` feature's mock found the required parameters of an operation
@@ -3237,6 +3277,8 @@ The files of each target change as follows.
 | --- | --- | --- |
 | `ocaml` | `sdk_features.ml` | A wait without a `sleep` option sleeps with `Unix.sleepf`, in slices of at most 10 milliseconds where the call has a signal. |
 | `ocaml` | `test/t_feature.ml` | Nine cases of waits without a `sleep` option. |
+| `go` | `entity/<entity>_entity.go` | `Stream` gives its context a meta map of its own, with the call's options under `stream`. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentStreams`, streams on one client from several goroutines at once. |
 | `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
 | `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
 | `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |
