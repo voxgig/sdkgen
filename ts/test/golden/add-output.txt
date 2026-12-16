@@ -1838,7 +1838,7 @@ model/target/target-index.aontu fab6a58fafb8
 src/cmp/py-data/Main_py-data.ts d84f97737a9e
 tm/py-data/Makefile 6902226e3011
 tm/py-data/pkg/auth.py c3d9f24cd480
-tm/py-data/pkg/fetch.py 22b1ba52bec5
+tm/py-data/pkg/fetch.py b9ed3f847cda
 tm/py-data/pkg/files.py 71a5c95c1a2a
 tm/py-data/pkg/frames.py ac33e1a16cb4
 tm/py-data/pkg/options.py a5fe1d57bb82
@@ -1848,7 +1848,7 @@ tm/py-data/src/feature/test/.gitkeep e3b0c44298fc
 tm/py-data/test/__init__.py e3b0c44298fc
 tm/py-data/test/conftest.py d824fc6fe45a
 tm/py-data/test/test_auth.py a68647d70c37
-tm/py-data/test/test_fetch.py d0ee27f4e819
+tm/py-data/test/test_fetch.py 67d353857eae
 tm/py-data/test/test_frames.py 1ca04ad46a4b
 tm/py-data/test/test_keyless.py 298bf6d4f818
 

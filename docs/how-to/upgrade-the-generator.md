@@ -2164,11 +2164,13 @@ Clojure clients of one process share one config, has the Java, Kotlin and C#
 tests read the shared config, has a Java, Kotlin or Scala config hold each key
 once, has the SDKs of seventeen targets send a JSON request body without
 indentation, frees a `rust` or `swift` client once the caller lets it go, has
-a `rust` SDK's README say what each thread's copy of the config costs, and has
-a `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
-each record. It changes nothing an application calls, but for a `rust`
-context's `client` field and a `swift` error's `ctx`. Each part below names
-its target and says who needs more than [the safe path](#the-safe-path).
+a `rust` SDK's README say what each thread's copy of the config costs, has a
+`list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
+each record, and has a `py-data` frame hold one page of entities at a time. It
+changes nothing an application calls, but for a `rust` context's `client`
+field, a `swift` error's `ctx`, and what `py-data`'s `drain` returns. Each part
+below names its target and says who needs more than
+[the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2568,6 +2570,28 @@ where it called `data()`: a project that keeps an edited copy of
 takes this release's change to it, or every `list` fails with
 `ent._absorb is not a function`.
 
+### Expect a `py-data` frame to hold one page of entities at a time
+
+A `py-data` frame accessor fetches every page of a `list` before it builds
+the frame. `drain`, in `<name>_data/fetch.py`, kept the entities of every page
+until the last page came, and the frame read their records at the end. It now
+reads each page's records as the page comes, and lets that page's entities go
+before it asks for the next. With `limit`, it reads only the records the
+frame keeps. `drain` now returns plain records where it returned entities,
+and the frame holds the same rows as before. Each record's `GetData` hook
+fires as its page comes, not after the last page, and still fires once for
+each record the frame keeps.
+
+For a frame of 10 pages of 1,000 records of about 150 bytes each, the
+process's peak resident size is 97 MB where it was 117 MB, and for 10 pages
+of 10,000 records it is 203 MB where it was 514 MB. With this release's
+change to the `py` SDK as well, those figures are 88 MB and 170 MB.
+
+A project that keeps an edited copy of `fetch.py` in its `.sdk/tm/py-data/pkg/`
+takes this release's change to it, or its frames keep every page's entities.
+Code of the project's own that calls `drain` and reads an entity from what it
+returns reads a plain record, the one the entity's `data_get()` returned.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2652,6 +2676,8 @@ takes this release's change to it, or every `list` fails with
 | `php` | `entity/<entity>_entity.php` | An entity holds the client's utility, not a copy. |
 | `php` | `test/PipelineTest.php` | Tests that each listed record is one entity on the client's utility, with each hook once, and that an entity uses a utility member set after it was made. |
 | `perl` | `entity/<entity>_entity.pm` and `t/pipeline.t` | The same as in `php`. |
+| `py-data` | `<name>_data/fetch.py` | `drain` reads each page into plain records before it fetches the next, and reads only the records a `limit` keeps. |
+| `py-data` | `test/test_fetch.py` | Tests that a page's items are let go before the next page is fetched, and that a `limit` reads only the records it keeps. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
