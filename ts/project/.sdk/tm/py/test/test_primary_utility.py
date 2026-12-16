@@ -882,6 +882,23 @@ class TestPrimaryUtility:
             assert err is None
             assert fetchdef["body"] is given
 
+    def test_make_fetch_def_number_digits(self):
+        client = ProjectNameSDK.test(None, None)
+        utility = client._utility
+        ctx = _make_test_full_ctx(client, utility)
+        body = {"n": [1234567.89, 0.1234567890123456, 9007199254740993]}
+        ctx.spec = ProjectNameSpec({
+            "base": "http://localhost:8080", "prefix": "", "path": "items", "suffix": "",
+            "params": {}, "query": {}, "headers": {}, "method": "POST", "step": "start",
+            "body": body,
+        })
+        ctx.result = ProjectNameResult({})
+
+        fetchdef, err = utility.make_fetch_def(ctx)
+        assert err is None
+        assert fetchdef["body"] == '{"n":[1234567.89,0.1234567890123456,9007199254740993]}'
+        assert json.loads(fetchdef["body"]) == body
+
     def test_make_options_basic(self):
         def subject(vin):
             if not isinstance(vin, dict):

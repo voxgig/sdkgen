@@ -304,6 +304,16 @@ function letGo(source: any, reason?: any): Promise<any> | undefined {
 }
 
 
+// An answer the SDK does not hand on, its body unread. The cancel is not
+// waited on: a teed body's settles only once its twin is cancelled or read.
+async function cancelBody(res: any): Promise<void> {
+  try {
+    Promise.resolve(letGo(res?.stream ?? res?.body)).catch(() => undefined)
+  }
+  catch (_e) { }
+}
+
+
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
 // `waiting` brackets each read, where only a pending read is timed.
 function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped: () => any,
@@ -407,13 +417,17 @@ async function timedTransfer(
   TIMED.add(def)
 
   arm('connect')
+  let sent: any
   let res: any
   try {
-    res = await Promise.race([send(def), lapse])
+    sent = send(def)
+    res = await Promise.race([sent, lapse])
   }
   catch (err) {
     settle()
     if (null != expired) {
+      // The answer may yet come; it is let go when it does.
+      Promise.resolve(sent).then(cancelBody, () => undefined)
       return expired
     }
     throw err
@@ -421,6 +435,7 @@ async function timedTransfer(
 
   if (null != expired) {
     settle()
+    await cancelBody(res)
     return expired
   }
   if (null == res || res instanceof Error) {
@@ -581,6 +596,7 @@ export {
   TRANSFER_CONNECT,
   answeredFile,
   bodyFailure,
+  cancelBody,
   contentCoding,
   declaredType,
   essence,

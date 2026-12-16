@@ -2265,6 +2265,26 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
       ok(feature._info instanceof WeakMap && feature._tokens instanceof WeakMap, 'slot records')
     })
 
+    add('H47: an answer that comes once the transfer timer has lapsed is let go', async () => {
+      const shapes: Record<string, number> = {}
+      for (const shape of ['after the lapse', 'at the lapse']) {
+        let released = 0
+        const body = counted(4, 100, () => released++)
+        let reply: () => void = () => undefined
+        const s = scripted((_url, def) => new Promise((resolve) => {
+          reply = () => resolve(answer(200, typed(), body.stream))
+          if ('at the lapse' === shape) def.signal?.addEventListener('abort', reply, { once: true })
+        }))
+        const err = await refused(handle(via(s.fetch, { connect: 20 }), read).h.bytes())
+        strictEqual(err.code, 'timeout', shape + ': ' + err.message)
+        if ('after the lapse' === shape) reply()
+        await settle(() => 0 < released)
+        shapes[shape] = released
+      }
+      deepStrictEqual(shapes, { 'after the lapse': 1, 'at the lapse': 1 },
+        'the answers were let go ' + JSON.stringify(shapes) + ' time(s)')
+    })
+
     if (has('stream')) {
       add('H42: a stream() that was never read is let go by cancel()', async () => {
         for (const times of [1, 2]) {
@@ -3629,6 +3649,47 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     add('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', async () => {
       await redirected((sdk, source) => sdk[write.accessor]()[write.op]({ ...needs(write.point).data,
         $body: source(sdk) }), String(write.point.body.media || 'application/octet-stream'))
+    })
+  }
+
+  // The same rule holds a file given as data, bytes or a string.
+  const REFUSED: [string | undefined, string][] = [
+    ['https://elsewhere.test/moved', 'an upload never follows a redirect to another origin'],
+    [undefined, 'it names no location'],
+  ]
+  const asData = async (send: (sdk: any, file: any) => Promise<any>) => {
+    for (const file of [new Uint8Array(FILE), FILE.toString()]) {
+      for (const status of [307, 308]) {
+        for (const [location, why] of REFUSED) {
+          const far = scripted(() => answer(status, null == location ? {} : { location }, ''))
+          const err = await refused(send(via(far.fetch), file))
+          strictEqual(err.code, 'binary_redirect_refused', status + ' ' + location)
+          ok(String(err.message).includes(why), err.message)
+          strictEqual(far.calls.length, 1)
+        }
+
+        const near = scripted((url) => url.endsWith('/moved') ? json('{"id":"p1"}') :
+          answer(status, { location: '/moved' }, ''))
+        await send(via(near.fetch), file)
+        deepStrictEqual(near.calls.map((c) => c.url).slice(1), ['http://api.test/moved'], String(status))
+        strictEqual(near.calls[1].size, near.calls[0].size, String(status))
+        ok(FILE.byteLength <= near.calls[1].size, String(status))
+      }
+    }
+  }
+
+  if (null != multi) {
+    add('H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, or fails', async () => {
+      const field = multi.point.body.fields.find((f: any) => true === f.binary)
+      await asData((sdk, file) => sdk[multi.accessor]()[multi.op]({ ...needs(multi.point).data,
+        [field.name]: file }))
+    })
+  }
+
+  if (null != write) {
+    add('H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails', async () => {
+      await asData((sdk, file) => sdk[write.accessor]()[write.op]({ ...needs(write.point).data,
+        $body: file }))
     })
   }
 

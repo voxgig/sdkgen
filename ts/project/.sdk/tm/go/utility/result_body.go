@@ -37,6 +37,8 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 		if response != nil && response.JsonFunc != nil && response.Body != nil {
 			json := response.JsonFunc()
 			result.Body = json
+		} else if response != nil && nil != result.Err {
+			core.LetGo(response.Stream, response.Body)
 		}
 		if response != nil {
 			if text, ok := response.Body.(string); ok {
@@ -63,13 +65,7 @@ func boundedText(response *core.Response, max int64) string {
 	if nil != response.Stream {
 		source = response.Stream
 	}
-	defer func() {
-		for _, body := range []any{response.Stream, response.Body} {
-			if closer, ok := body.(io.Closer); ok {
-				closer.Close()
-			}
-		}
-	}()
+	defer core.LetGo(response.Stream, response.Body)
 	switch body := source.(type) {
 	case string:
 		return core.CutUTF8(body, int(max))

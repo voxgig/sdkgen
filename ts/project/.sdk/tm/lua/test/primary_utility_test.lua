@@ -862,6 +862,23 @@ describe("PrimaryUtility", function()
   end)
 
 
+  it("makeFetchDef-number-digits", function()
+    local ctx = make_test_full_ctx(client, utility)
+    local body = { n = { 1234567.89, 0.1234567890123456, 9007199254740993 } }
+    ctx.spec = Spec.new({
+      base = "http://localhost:8080", prefix = "", path = "items", suffix = "",
+      params = {}, query = {}, headers = {}, method = "POST", step = "start",
+      body = body,
+    })
+    ctx.result = Result.new({})
+
+    local fetchdef, err = utility.make_fetch_def(ctx)
+    assert.is_nil(err, "should not be error")
+    assert.are.equal('{"n":[1234567.89,0.1234567890123456,9007199254740993]}', fetchdef["body"])
+    assert.are.same(body, require("dkjson").decode(fetchdef["body"]))
+  end)
+
+
   it("makeOptions-basic", function()
     runsection("makeOptions", function(vin)
       if type(vin) ~= "table" then

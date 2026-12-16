@@ -321,12 +321,9 @@ pub const REDIRECT_MAX: usize = 5;
 const REDIRECT_STATUS: [u16; 5] = [301, 302, 303, 307, 308];
 const FILE_REDIRECT: [u16; 4] = [301, 302, 307, 308];
 
-// A request whose body was built from a binary source.
+// A request that lifted a value under a binary name: a source, or data, null included.
 pub fn carries_file(ctx: &Context) -> bool {
-    ctx.sources
-        .borrow()
-        .as_ref()
-        .map_or(false, |s| s.iter().any(|(_, l)| matches!(l, crate::utility::binary::Lifted::Source(_))))
+    ctx.sources.borrow().as_ref().map_or(false, |s| !s.is_empty())
 }
 
 // A transfer, or a request that carries a file: held to the hop rule

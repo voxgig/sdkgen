@@ -1,7 +1,10 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
+const { cancelBody } = require('../../utility/TransferUtility')
 const { OPTION, configOption, featurePath, option } = require('../../utility/OptionUtility')
+const { cookieKeep } = require('../../utility/PrepareHeadersUtility')
+const { escurl } = require('../../utility/StructUtility')
 const { Sekreto, envkey } = require('./sekreto')
 
 
@@ -101,6 +104,19 @@ function moved(url, at, res) {
 }
 
 
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused.
+function requery(url, name, token) {
+  const key = escurl(name)
+  const at = url.indexOf('?')
+  const pairs = at < 0 ? [] : url.slice(at + 1).split('&')
+  const first = pairs.findIndex((pair) => key === pair.split('=')[0])
+  const kept = pairs.filter((pair) => key !== pair.split('=')[0])
+  kept.splice(first < 0 ? kept.length : first, 0, key + '=' + escurl(token))
+  return (at < 0 ? url : url.slice(0, at)) + '?' + kept.join('&')
+}
+
+
 class SecretsFeature extends BaseFeature {
   version = '0.1.0'
   name = 'secrets'
@@ -108,6 +124,8 @@ class SecretsFeature extends BaseFeature {
   _client
   _declared = false
   _basic = false
+  _where = 'header'
+  _credname = 'Authorization'
   _sekreto
   _secretname = 'apikey'
   _resolving
@@ -161,6 +179,10 @@ class SecretsFeature extends BaseFeature {
     this._declared = null != configOption(ctx, OPTION.auth)
     this._basic = true === configOption(ctx, OPTION['auth.basic']) ||
       (ctx.config?.schemes || []).some((s) => 'basic' === s?.kind)
+    const where = configOption(ctx, OPTION['auth.in'])
+    this._where = 'query' === where || 'cookie' === where ? where : 'header'
+    const credname = configOption(ctx, OPTION['auth.name'])
+    this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization'
 
     this._secretname = 'string' === typeof fopts.name &&
       '' !== fopts.name ? fopts.name : 'apikey'
@@ -521,12 +543,14 @@ class SecretsFeature extends BaseFeature {
         break
       }
       at = next
+      await cancelBody(res)
       res = await send(at)
     }
 
     const status = null == res ? 0 : res.status
 
     if (200 > status || 300 <= status) {
+      await cancelBody(res)
       throw new Error(
         'secrets: token exchange failed: ' + status + ' from ' + url)
     }
@@ -619,7 +643,8 @@ class SecretsFeature extends BaseFeature {
         this._cred = token
       }
 
-      this._reauth(fetchdef, token)
+      await cancelBody(res)
+      url = this._reauth(url, fetchdef, token)
 
       attempt++
     }
@@ -635,26 +660,34 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  _reauth(fetchdef, token) {
-    if (null == fetchdef || null == fetchdef.headers) {
-      return
-    }
-
-    if (!this._authon()) {
-      delete fetchdef.headers.authorization
-      return
-    }
-
+  // Where prepareAuth placed the credential the API refused: a header, the
+  // query of the URL sent again, or the cookie.
+  _reauth(url, fetchdef, token) {
     const rootctx = this._client._rootctx
-    const authname = option(rootctx, OPTION['auth.name'])
+    const given = option(rootctx, OPTION['auth.name'])
+    const name = 'string' === typeof given && '' !== given ? given : this._credname
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    const name = 'string' === typeof authname && '' !== authname ?
-      authname.toLowerCase() : 'authorization'
+    if ('query' === this._where) {
+      return requery(url, name, token)
+    }
+
+    const headers = null == fetchdef ? undefined : fetchdef.headers
+    if (null == headers) {
+      return url
+    }
+
+    if ('cookie' === this._where) {
+      const existing = headers.cookie
+      const kept = 'string' === typeof existing ? cookieKeep(existing, [name]) : []
+      kept.push(name + '=' + token)
+      headers.cookie = kept.join('; ')
+      return url
+    }
 
     const value = this._basic && true === option(rootctx, OPTION['auth.basic']) ? this._pair(token) : token
     const prefix = option(rootctx, OPTION['auth.prefix'])
-    fetchdef.headers[name] = prefix ? prefix + ' ' + value : value
+    headers[name.toLowerCase()] = prefix ? prefix + ' ' + value : value
+    return url
   }
 
 

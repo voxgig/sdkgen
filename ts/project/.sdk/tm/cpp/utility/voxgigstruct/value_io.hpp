@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.1 (cpp/src/value_io.hpp)
-// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/struct 0.2.2 (cpp/src/value_io.hpp)
+// Source: https://github.com/voxgig/struct @ 3e976d1eb66000e7c0e33f8854a37b0acc9d53bf  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 //
@@ -218,7 +218,7 @@ inline Value parse_number(State& p) {
   if (!has_dot && !has_exp) {
     return Value(static_cast<int64_t>(std::strtoll(tok.c_str(), nullptr, 10)));
   }
-  return Value(std::strtod(tok.c_str(), nullptr));
+  return Value(_strtod_c(tok.c_str(), nullptr));
 }
 
 inline Value parse_array(State& p) {

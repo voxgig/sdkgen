@@ -11,6 +11,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import OPTION, config_option, feature_path, option
+from projectname_sdk.utility.prepare_headers import cookie_keep
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -101,6 +102,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._client = None
         self._declared = False
         self._basic = False
+        self._where = "header"
+        self._credname = "Authorization"
         self._sekreto = None
         self._secretname = "apikey"
         self._resolved = False
@@ -135,6 +138,11 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._basic = (self._declared and config_option(ctx, OPTION["auth.basic"]) is True) or any(
             isinstance(s, dict) and "basic" == s.get("kind")
             for s in (schemes if isinstance(schemes, list) else []))
+        where = config_option(ctx, OPTION["auth.in"])
+        self._where = where if where in ("query", "cookie") else "header"
+        credname = config_option(ctx, OPTION["auth.name"])
+        self._credname = credname if isinstance(credname, str) and "" != credname \
+            else "Authorization"
 
         name = fopts.get("name")
         self._secretname = name if isinstance(name, str) and "" != name \
@@ -485,11 +493,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     # Buy a token and try the request again when the API says the current
     # one is spent. Wraps the transport; installed only when exchanging.
     #
-    # The retry rewrites the credential header IN PLACE on the
-    # fetchdef, because the header was built by the synchronous
-    # prepare_auth before this request left, and it carries the token that
-    # just failed. Rebuilt the way prepare_auth builds it, from the same
-    # options.auth name and prefix, so the two cannot drift.
+    # The retry places the credential again, because the synchronous
+    # prepare_auth placed it before this request left, and it carries the
+    # token that just failed. Rebuilt the way prepare_auth builds it, from
+    # the same options.auth name and prefix, so the two cannot drift.
     def _with_refresh(self, ctx, url, fetchdef, inner):
         x = self._exchange
         max_retries = 0 if x is None else x["retries"]
@@ -533,7 +540,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
                 self._cred = token
 
-            self._reauth(fetchdef, token)
+            url = self._reauth(url, fetchdef, token)
 
             attempt += 1
 
@@ -542,14 +549,35 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             return False
         return res.get("status") in self._exchange["statuses"]
 
-    def _reauth(self, fetchdef, token):
-        if not isinstance(fetchdef, dict) or \
-                not isinstance(fetchdef.get("headers"), dict):
-            return
+    # Where prepare_auth placed the credential the API refused: a header, the
+    # query of the URL sent again, or the cookie. With auth off it is taken away.
+    def _reauth(self, url, fetchdef, token):
+        headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
+
+        if "header" != self._where:
+            name = option(self._client._rootctx, OPTION["auth.name"])
+            name = name if isinstance(name, str) and "" != name else self._credname
+            if not self._authon():
+                token = None
+            if "query" == self._where:
+                return _requery(url, name, token)
+            if isinstance(headers, dict):
+                existing = headers.get("cookie")
+                kept = cookie_keep(existing, [name]) if isinstance(existing, str) else []
+                if token is not None:
+                    kept.append(name + "=" + token)
+                if kept:
+                    headers["cookie"] = "; ".join(kept)
+                else:
+                    headers.pop("cookie", None)
+            return url
+
+        if not isinstance(headers, dict):
+            return url
 
         if not self._authon():
-            fetchdef["headers"].pop("authorization", None)
-            return
+            headers.pop("authorization", None)
+            return url
 
         rootctx = self._client._rootctx
 
@@ -563,8 +591,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             value = self._pair(token)
 
         prefix = option(rootctx, OPTION["auth.prefix"])
-        fetchdef["headers"][name] = \
+        headers[name] = \
             prefix + " " + value if prefix else value
+        return url
 
     # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
     def _pair(self, token):
@@ -583,6 +612,21 @@ _GRANT_CLIENT = "client_credentials"
 # An env store holds these as CLIENT_ID and CLIENT_SECRET.
 _CLIENT_ID = "client.id"
 _CLIENT_SECRET = "client.secret"
+
+
+def _requery(url, name, token):
+    """The URL with the credential's pair in its query, as make_url writes
+    one, holding the token in place of the one the API refused; with no
+    token the pair is taken out."""
+    key = vs.escurl(name)
+    base, sep, query = url.partition("?")
+    pairs = query.split("&") if sep else []
+    kept = [pair for pair in pairs if key != pair.split("=", 1)[0]]
+    if token is not None:
+        first = next((at for at, pair in enumerate(pairs) if key == pair.split("=", 1)[0]),
+                     len(kept))
+        kept.insert(first, key + "=" + vs.escurl(token))
+    return base + "?" + "&".join(kept) if kept else base
 
 
 def _expiry(expires):

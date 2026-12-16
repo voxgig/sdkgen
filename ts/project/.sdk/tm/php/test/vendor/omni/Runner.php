@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/omni sdk-20261209-1102-0 (php/src/Runner.php)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/omni sdk-20261216-1154-0 (php/src/Runner.php)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -378,6 +378,9 @@ final class Runner
         if ($err instanceof \Throwable) {
             return ['name' => (new \ReflectionClass($err))->getShortName(), 'message' => $err->getMessage()];
         }
+        if (Util::ismap($err)) {
+            return array_merge(['name' => 'Error'], $err);
+        }
         return ['name' => 'Error', 'message' => (string) $err];
     }
 
@@ -393,7 +396,13 @@ final class Runner
 
     public static function errmessage($err): string
     {
-        return $err instanceof \Throwable ? $err->getMessage() : (string) $err;
+        if ($err instanceof \Throwable) {
+            return $err->getMessage();
+        }
+        if (is_array($err) && is_string($err['message'] ?? null)) {
+            return $err['message'];
+        }
+        return (string) $err;
     }
 
     /** The label of one entry, for failure messages. */
@@ -498,7 +507,8 @@ final class Runner
     /** Check that every leaf of `check` is present, and matches, in `base`. */
     public static function match(array $flags, int $index, array $entry, $check, $base): void
     {
-        $cbase = Util::clone($base);
+        // Read the base directly: a clone recurses forever on a cyclic base.
+        $cbase = $base;
 
         $at = function (array $path): string {
             return 0 === count($path) ? '<root>' : Util::pathify($path);

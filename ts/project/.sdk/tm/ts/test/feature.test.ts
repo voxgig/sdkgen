@@ -40,6 +40,19 @@ function slowServer(ms: number) {
 }
 
 
+// An answer whose body counts the times it is let go.
+function counting(answers: any[], status: number): any {
+  const res = makeResponse(status, { ok: status < 400 })
+  res.body = { released: 0, cancel() { this.released++; return Promise.resolve() } }
+  answers.push(res)
+  return res
+}
+
+function releases(answers: any[]): number[] {
+  return answers.map((res) => res.body.released)
+}
+
+
 // A subtest that drives a second feature (netsim as the simulated network)
 // can only run when this SDK was generated with it: the harness skips
 // absent features, which would leave the scenario unsimulated and the
@@ -177,6 +190,76 @@ describe('feature', () => {
       ] })
       strictEqual((await h.op({ op: 'load' })).ok, true)
     })
+
+    test('an answer retry tries again after is let go once', async () => {
+      const clock = makeClock()
+      const answers: any[] = []
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+        server: () => counting(answers, 2 > answers.length ? 503 : 200),
+      })
+      strictEqual((await h.op({ op: 'load' })).ok, true)
+      deepStrictEqual(releases(answers), [1, 1, 0], 'the answers were let go ' + releases(answers) + ' time(s)')
+    })
+
+    test('an answer a spent stream is not sent again for is let go once', async () => {
+      const answers: any[] = []
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false } }],
+        server: () => counting(answers, 503),
+      })
+      const res = await h.utility.fetcher(h.rootctx, 'http://api.test/widget',
+        { method: 'PUT', body: (async function* () { yield new Uint8Array(1) })() })
+      strictEqual(res.code, 'binary_source_spent')
+      deepStrictEqual(releases(answers), [1], 'the answer was let go ' + releases(answers) + ' time(s)')
+    })
+
+    test('an answer that comes as the caller aborts is let go once', async () => {
+      const ac = new AbortController()
+      const answers: any[] = []
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false } }],
+        server: () => {
+          ac.abort()
+          return counting(answers, 503)
+        },
+      })
+      const res = await h.op({ op: 'load', ctrl: { signal: ac.signal } })
+      strictEqual(res.error, ac.signal.reason)
+      deepStrictEqual(releases(answers), [1], 'the answer was let go ' + releases(answers) + ' time(s)')
+    })
+
+    // A teed body's cancel settles only once its twin is cancelled or read to the end.
+    test('an answer whose clone is kept unread does not hold up the next attempt', async () => {
+      const clock = makeClock()
+      const kept: any[] = []
+      let released = 0
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+        server: () => {
+          if (0 < kept.length) {
+            return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          const res: any = new Response('busy', { status: 503 })
+          kept.push(res.clone())
+          const cancel = res.body.cancel.bind(res.body)
+          res.body.cancel = (reason: any) => { released++; return cancel(reason) }
+          return res
+        },
+      })
+      let timer: any
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 2000) })
+      try {
+        const res: any = await Promise.race([h.op({ op: 'load' }), late])
+        ok('late' !== res, 'the call did not reach its second attempt within 2 s')
+        strictEqual(res.ok, true)
+        strictEqual(released, 1, 'the first answer was let go ' + released + ' time(s)')
+      }
+      finally {
+        clearTimeout(timer)
+        await kept[0]?.body?.cancel()
+      }
+    })
   })
 
 
@@ -201,6 +284,17 @@ describe('feature', () => {
     test('ms<=0 disables the timeout', async () => {
       const h = makeClient({ features: [{ name: 'timeout', options: { ms: 0 } }] })
       strictEqual((await h.op({ op: 'load' })).ok, true)
+    })
+
+    test('an answer that comes after the deadline is let go once', async () => {
+      const answers: any[] = []
+      let reply: () => void = () => undefined
+      const server = () => new Promise((resolve) => { reply = () => resolve(counting(answers, 200)) })
+      const h = makeClient({ features: [{ name: 'timeout', options: { ms: 10 } }], server })
+      strictEqual((await h.op({ op: 'load' })).error.code, 'timeout')
+      reply()
+      await new Promise((r) => setTimeout(r, 10))
+      deepStrictEqual(releases(answers), [1], 'the late answer was let go ' + releases(answers) + ' time(s)')
     })
   })
 

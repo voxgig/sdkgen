@@ -1776,9 +1776,10 @@ final class BinaryTest: XCTestCase {
     // what the save counted where it reports, and what it kept.
     func told(_ net: Server, _ dir: String, _ reports: Reports? = nil) -> String {
       let counted = reports.map { "counted " + jsonify(.map($0.last ?? VMap()), indent: 0) + ", " } ?? ""
-      return "asked [" + ranges(net).map { $0.isEmpty ? "the whole" : $0 }.joined(separator: ", ") +
-        "], served [" + net.answers.joined(separator: ", ") + "], " + counted +
-        (BinaryTest.read(dir + "/r.bin").map { "kept \($0.count) bytes" } ?? "kept no file")
+      let asked: String = ranges(net).map { $0.isEmpty ? "the whole" : $0 }.joined(separator: ", ")
+      let served: String = net.answers.joined(separator: ", ")
+      let kept: String = BinaryTest.read(dir + "/r.bin").map { "kept \($0.count) bytes" } ?? "kept no file"
+      return "asked [\(asked)], served [\(served)], \(counted)\(kept)"
     }
 
     if !has("resume") {

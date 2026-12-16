@@ -113,14 +113,14 @@ internal class Wire
         {
             var call = new WireCall { Url = url };
 
+            var auth = SecretsFeatureTest.Placed(url,
+                fetchdef.GetValueOrDefault("headers") as Dictionary<string, object?>);
+            call.HasAuth = null != auth;
+            call.Auth = auth ?? "";
+
             if (fetchdef.TryGetValue("headers", out var hraw) &&
                 hraw is Dictionary<string, object?> headers)
             {
-                if (headers.TryGetValue(SecretsFeatureTest.CredHeader, out var auth))
-                {
-                    call.HasAuth = true;
-                    call.Auth = auth as string ?? "";
-                }
                 call.Values = string.Join("\n", headers.Values);
                 call.ContentType = headers.GetValueOrDefault("content-type") as string ?? "";
                 call.Authorization = headers.GetValueOrDefault("authorization") as string ?? "";
@@ -202,17 +202,62 @@ public class SecretsFeatureTest
     private const string EnvPrefix = "PROJECTENV_TEST_SECRETS_";
     private const string SecretsBase = "http://secrets.test/api";
 
-    // The header the credential travels in: the DEFAULT client's auth.name,
-    // lower-cased as PrepareAuth sends it. Read from a default client because
-    // a test's `auth: null` leaves no name to read.
-    internal static readonly string CredHeader = DefaultCredHeader();
+    // Where the credential travels, as the config says PrepareAuth places it,
+    // and under the DEFAULT client's auth.name, a header's lower-cased. Read
+    // from a default client because a test's `auth: null` leaves no name to
+    // read.
+    internal static readonly string CredIn =
+        StructUtils.GetPath(SdkConfig.SharedConfig(), StructUtils.Jt("options", "auth", "in"))
+            as string ?? "header";
 
-    private static string DefaultCredHeader()
+    internal static readonly string CredName = DefaultCredName();
+
+    private static string DefaultCredName()
     {
         var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth");
-        return StructUtils.GetProp(auth, "name") is string name && "" != name
-            ? name.ToLowerInvariant() : "authorization";
+        return StructUtils.GetProp(auth, "name") is not string name || "" == name ? "authorization"
+            : "header" == CredIn ? name.ToLowerInvariant() : name;
     }
+
+    // The credential a request carries where the scheme places it. A request
+    // carrying it more than once reads as every copy, joined, so one still
+    // holding the refused credential fails.
+    internal static string? Placed(string? url, Dictionary<string, object?>? headers)
+    {
+        var found = new List<string>();
+        if ("query" == CredIn)
+        {
+            var at = null == url ? -1 : url.IndexOf('?');
+            foreach (var pair in at < 0 ? Array.Empty<string>() : url!.Substring(at + 1).Split('&'))
+            {
+                var kv = pair.Split('=', 2);
+                if (CredName == Uri.UnescapeDataString(kv[0]))
+                {
+                    found.Add(Uri.UnescapeDataString(1 < kv.Length ? kv[1] : ""));
+                }
+            }
+        }
+        else if ("cookie" == CredIn)
+        {
+            foreach (var piece in (headers?.GetValueOrDefault("cookie") as string ?? "").Split(';'))
+            {
+                var kv = piece.Trim().Split('=', 2);
+                if (CredName == kv[0])
+                {
+                    found.Add(1 < kv.Length ? kv[1] : "");
+                }
+            }
+        }
+        else if (null != headers && headers.TryGetValue(CredName, out var value))
+        {
+            found.Add(value as string ?? "");
+        }
+        return 0 == found.Count ? null : string.Join(", ", found);
+    }
+
+    private static string? CredentialOf(Dictionary<string, object?> fetchdef) =>
+        Placed(fetchdef.GetValueOrDefault("url") as string,
+            fetchdef.GetValueOrDefault("headers") as Dictionary<string, object?>);
 
     // Read from the config, never from a probe: an SDK whose config declares no
     // auth places no credential, and these tests assert on the one it places.
@@ -241,12 +286,14 @@ public class SecretsFeatureTest
     private static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts) =>
         TestRunner.Keyed(opts) ?? opts;
 
-    // The header value PrepareAuth writes for a token, in the form the
-    // DEFAULT client's auth gives: under Basic the token is the key half of
-    // the encoded pair, and a prefix is space-joined.
+    // The value PrepareAuth writes for a token, in the form the DEFAULT
+    // client's auth gives: under Basic the token is the key half of the
+    // encoded pair, and a prefix is space-joined. The query and the cookie
+    // take the key as it is.
     private static string Credential(string token, string secret)
     {
-        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth");
+        var auth = "header" == CredIn
+            ? StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth") : null;
         var prefix = StructUtils.GetProp(auth, "prefix") as string ?? "";
         var value = true.Equals(StructUtils.GetProp(auth, "basic"))
             ? Convert.ToBase64String(Encoding.UTF8.GetBytes(token + ":" + secret)) : token;
@@ -464,9 +511,8 @@ public class SecretsFeatureTest
             Keyed(new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" }));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
-        var headers = fetchdef["headers"] as Dictionary<string, object?>;
 
-        CredentialIs(headers![CredHeader] as string ?? "", "OPTKEY01");
+        CredentialIs(CredentialOf(fetchdef) ?? "", "OPTKEY01");
 
         Assert.True(null == SecretsOf(client),
             "no model activation and no extend: the feature must not be installed");
@@ -480,10 +526,10 @@ public class SecretsFeatureTest
         var client = ProjectNameSDK.TestSDK(null, Keyed(null));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
-        var headers = fetchdef["headers"] as Dictionary<string, object?>;
+        var found = CredentialOf(fetchdef);
 
-        Assert.False(headers!.ContainsKey(CredHeader),
-            "an SDK with no apikey must send no " + CredHeader + " header");
+        Assert.True(null == found,
+            "an SDK with no apikey must send no " + CredIn + " " + CredName + ": " + found);
     }
 
 
@@ -1509,7 +1555,8 @@ public class SecretsFeatureTest
         Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
         try
         {
-            foreach (var basic in new[] { false, true })
+            var basics = new[] { false, true };
+            foreach (var basic in basics)
             {
                 Dictionary<string, object?> Auth() => basic
                     ? new Dictionary<string, object?> { ["basic"] = true } : new Dictionary<string, object?>();
@@ -1527,13 +1574,15 @@ public class SecretsFeatureTest
                     ["auth"] = Auth(),
                     ["apikey"] = "ACCESS02",
                 })).Prepare(new Dictionary<string, object?> { ["path"] = "/" });
-                var placed = (fetchdef["headers"] as Dictionary<string, object?>)?.GetValueOrDefault(CredHeader);
+                var placed = CredentialOf(fetchdef);
 
                 Assert.True(2 == w.Api().Count,
                     "expected the request to be retried exactly once, got " + w.Api().Count);
                 Assert.True(Equals(placed, w.Api()[1].Auth), "auth basic=" + basic +
                     ": the re-placed token " + w.Api()[1].Auth + " differs from PrepareAuth's " + placed);
             }
+            Console.WriteLine("secrets: re-placed " + basics.Length + " bought token(s) in the " + CredIn +
+                " as prepareAuth places one");
         }
         finally
         {
@@ -1974,7 +2023,9 @@ public class SecretsFeatureTest
                     }
                     else
                     {
-                        gotauth = ctx.Request.Headers[CredHeader] ?? "";
+                        var heard = ctx.Request.Headers.AllKeys.OfType<string>().ToDictionary(
+                            k => k.ToLowerInvariant(), k => (object?)ctx.Request.Headers[k]);
+                        gotauth = Placed(ctx.Request.RawUrl, heard) ?? "";
                         payload = "{}";
                         served.Set();
                     }
@@ -2612,7 +2663,8 @@ public class SecretsFeatureTest
     {
         var declared = DeclaresAuth();
         var secrets = new[] { "OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01" };
-        bool Carries(WireCall call) => call.HasAuth || secrets.Any(call.Values.Contains);
+        bool Carries(WireCall call) =>
+            call.HasAuth || secrets.Any(s => call.Values.Contains(s) || call.Url.Contains(s));
         var sent = new List<WireCall>();
         var bought = 0;
 

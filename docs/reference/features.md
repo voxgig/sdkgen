@@ -619,7 +619,9 @@ a fresh copy its body plan supplies, and only on a method that may be
 repeated: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any
 method whose request carries the idempotency key. Without a fresh copy the
 first failure is final, and the call fails with `binary_source_spent`, its
-cause the failure itself. Nothing buffers a stream to make it re-sendable.
+cause the failure itself. Where that failure is an answer, its status and
+headers stay readable and its body is let go unread. Nothing buffers a
+stream to make it re-sendable.
 `retry` owns an attempt that failed before the response body; a download
 that fails inside its body is not requested again.
 
@@ -1806,6 +1808,13 @@ exchange buys, is the key half of the pair, as `apikey` is. The feature
 writes the header `prepareAuth` writes for it: `Basic` and the base64 of
 the value joined to the `secret` option by a colon, so the secret survives
 a token bought on a refusal.
+
+**Where the credential goes.** The value the chain resolves, and a token the
+exchange buys on a refusal, go where `prepareAuth` places a credential for
+the scheme the API declares: the header the scheme names, a parameter of the
+query, or a pair in the `cookie` header beside the request's other cookies.
+The request sent again after a refusal carries the new token there, and no
+longer the one refused.
 
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
