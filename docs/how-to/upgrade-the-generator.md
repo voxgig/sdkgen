@@ -2409,6 +2409,7 @@ new config calls `Json.parseModel`, which an older copy lacks, so the SDK
 does not compile. One that keeps an edited copy of `Config_java.ts`,
 `Config_kotlin.ts` or `Config_scala.ts` in its `.sdk/src/cmp/` takes the
 change to it, or its config keeps a string per key.
+
 ### Expect `zig build test` to compile the SDK fewer times
 
 A `zig` SDK's `zig build test` now builds one test artifact for the suites
