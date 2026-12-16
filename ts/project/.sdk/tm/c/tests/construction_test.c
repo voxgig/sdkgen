@@ -535,6 +535,74 @@ static void written(void) {
   if (fails == CT_FAILS) printf("options written: 3 writes, no request changed\n");
 }
 
+// Records the request as written_fetch does, with each header name sent,
+// lower-cased, in a list, so a name sent twice in two cases counts twice.
+static voxgig_value* call_fetch(void* ud, voxgig_value* args) {
+  voxgig_value* out = written_fetch(ud, args);
+  voxgig_list* al = v_is_list(args) ? voxgig_as_list(args) : NULL;
+  voxgig_value* given = NULL != al && 2 <= al->len ? getp(al->items[1], "headers") : NULL;
+  voxgig_value* names = v_list();
+  for (size_t i = 0; v_is_map(given) && i < voxgig_as_map(given)->len; i++) {
+    char* name = strdup(voxgig_as_map(given)->entries[i].key);
+    for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+    voxgig_list_push(voxgig_as_list(names), v_str(name));
+    free(name);
+  }
+  setp(WRITTEN_SENT, "names", names);
+  return out;
+}
+
+static size_t sent_named(const char* name) {
+  voxgig_value* names = getp(WRITTEN_SENT, "names");
+  size_t n = 0;
+  for (size_t i = 0; v_is_list(names) && i < voxgig_as_list(names)->len; i++) {
+    n += v_str_eq(voxgig_as_list(names)->items[i], name) ? 1 : 0;
+  }
+  return n;
+}
+
+// A call's own headers go with that call alone, over the client's of the same
+// name in any case; a null one leaves the client's out of that call, and a
+// credential among them is masked from then on.
+static void call_headers(void) {
+  int fails = CT_FAILS;
+  const char* token = "CALLTOKEN-q8w6e4r2";
+  PNError* err = NULL;
+  ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(4,
+    "auth", v_null(),
+    "base", v_str("http://call.example.test"),
+    "headers", cmap(2, "x-kept", v_str("kept"), "x-over", v_str("client")),
+    "system", cmap(1, "fetch", vfn(call_fetch, NULL)))), &err);
+  CHECK(NULL != client && NULL == err, "call headers: the client is created");
+  if (NULL == client) return;
+  for (int c = 0; c < 2; c++) {
+    voxgig_value* fetchargs = cmap(2, "path", v_str("/call"), "method", v_str("GET"));
+    if (0 == c) {
+      setp(fetchargs, "ctrl", cmap(1, "headers", cmap(3, "X-Over", v_str("call"),
+        "x-kept", v_null(), "x-call-token", v_str(token))));
+    }
+    WRITTEN_SENT = NULL;
+    sdk_direct(client, fetchargs, &err);
+    CHECK(NULL == err && NULL != WRITTEN_SENT, "call headers: the request is sent");
+    if (NULL == WRITTEN_SENT) continue;
+    voxgig_value* sent = getp(WRITTEN_SENT, "headers");
+    CHECK(1 == sent_named("x-over"), "call headers: a name goes once, in one case");
+    if (0 == c) {
+      CHECK(v_str_eq(getp(sent, "x-over"), "call"), "call headers: the call's replaces the client's");
+      CHECK(0 == sent_named("x-kept"), "call headers: a null one leaves the client's out");
+      CHECK(v_str_eq(getp(sent, "x-call-token"), token), "call headers: the call's own is sent");
+    } else {
+      CHECK(v_str_eq(getp(sent, "x-over"), "client"), "call headers: the next call sends the client's");
+      CHECK(v_str_eq(getp(sent, "x-kept"), "kept"), "call headers: the next call keeps the client's");
+      CHECK(0 == sent_named("x-call-token"), "call headers: the next call sends none of the first's");
+    }
+  }
+  voxgig_value* cleaned = clean_util(sdk_get_root_ctx(client), v_str(token));
+  CHECK(voxgig_is_string(cleaned) && NULL == strstr(voxgig_as_string(cleaned), token),
+    "call headers: a credential a call sends is masked from then on");
+  if (fails == CT_FAILS) printf("call headers: the first call's own went with it alone\n");
+}
+
 int main(void) {
   CLIENT = test_sdk(NULL, NULL);
 
@@ -599,6 +667,7 @@ int main(void) {
   keyless_401();
   option_refusals();
   written();
+  call_headers();
 
   TEST_SUMMARY("construction_test");
 }

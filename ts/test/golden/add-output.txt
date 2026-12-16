@@ -68,7 +68,7 @@ tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c 646956edad0e
-tm/c/tests/construction_test.c 170d59759b33
+tm/c/tests/construction_test.c cd889df06410
 tm/c/tests/ctest.h 76f93aaa2a49
 tm/c/tests/feature_harness.h c3293450f5f9
 tm/c/tests/filecontent.h 9054e222270b
