@@ -1,11 +1,11 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  fileMethods, entitySession, fileExampleVarName,
+  fileMethods, entitySession, fileExampleVarName, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cljString } from './utility_clojure'
+import { cljOptions, cljString } from './utility_clojure'
 
 import { LANG } from './Language_clojure'
 
@@ -64,8 +64,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const ns = 'e-' + ent.name
   const handle = (slot: string) =>
     '(' + ns + '/binary ' + eVar + ('' === slot ? '' : ' ' + cljString(slot)) + ')'
-  const opened = feature ?
-    '(def client (api/make-sdk (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true)))))\n' : ''
+  const opened = feature ? '(def client (api/make-sdk ' +
+    cljOptions(optionPairs(model, [['feature.binary.active', 'true']])) + '))\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const H = '\'[sdk.codec.handle :as handle]'
 
@@ -127,9 +129,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: '(handle/bytes h opts ctrl)',
         returns: 'byte array',
         desc: feature ?
-          'The content, whole or one `:range` (`{:start 0 :length 4}` or `{:last 4}`), within ' +
-          '`maxBuffer`. Options: `:range`, `:acceptWhole`, `:ifMatch`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `:range` (`{:start 0 :length 4}` or `{:last 4}`)' + within +
+          '. Options: `:range`, `:acceptWhole`, `:ifMatch`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`handle/put`',

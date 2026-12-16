@@ -19,7 +19,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   // prepare(): pure request-definition build, no transport.
   Content(`  (t/run-check rec "gen-prepare-${ename}"
-    (fn [] (let [client (api/make-sdk (vs/jm "auth" nil "base" "http://example.test"))
+    (fn [] (let [client (api/make-sdk (t/at-path (vs/jm "auth" nil "base" "http://example.test")))
                  fetchdef (api/prepare client (vs/jm "path" "/api/${ename}" "method" "GET"))]
              (t/is-true (vs/ismap fetchdef) "prepare returns a fetchdef map")
              (t/is-some (vs/getprop fetchdef "url") "fetchdef carries a url")
@@ -33,8 +33,8 @@ const TestDirect = cmp(function TestDirect(props: any) {
                  fetch (fn [_url _fetchdef]
                          [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
                                  "json" (fn [] (vs/jm "id" "d1")) "body" body) nil])
-                 client (api/make-sdk (vs/jm "auth" nil "base" "http://example.test"
-                                             "system" (vs/jm "fetch" fetch)))
+                 client (api/make-sdk (t/at-path (vs/jm "auth" nil "base" "http://example.test"
+                                                        "system" (vs/jm "fetch" fetch))))
                  result (api/direct client (vs/jm "path" "/api/${ename}" "method" "GET"))]
              (t/is-true (vs/ismap result) "direct returns a result map")
              (t/is-true (vs/getprop result "ok") "direct 200 => ok true")

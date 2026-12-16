@@ -62,7 +62,7 @@ const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(na
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth',
     'Transfer'),

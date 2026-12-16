@@ -90,8 +90,8 @@
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
   ([base opts sdkopts]
-   (client/make-sdk (jmap (concat [["base" base] ["auth" nil]] sdkopts
-                                  [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]])))))
+   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" nil]] sdkopts
+                                             [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]]))))))
 
 (defn- handle-of [c slot]
   (let [ent ((ens (:entity slot) "make") c nil)]
@@ -617,8 +617,8 @@
       (run-cases rec found))))
 
 (defn- run-cases [rec found]
-  (let [probe (client/make-sdk (jmap [["base" "http://127.0.0.1:1"] ["auth" nil]
-                                     ["feature" (jmap [["binary" (jmap [["active" true]])]])]]))
+  (let [probe (client/make-sdk (t/at-path (jmap [["base" "http://127.0.0.1:1"] ["auth" nil]
+                                                ["feature" (jmap [["binary" (jmap [["active" true]])]])]])))
         plugins (set (keys (:plugins @(core/client-track probe :_binary))))
         has (fn [p] (contains? plugins p))
         cases (concat (mapcat #(read-cases has %) (:read found))
@@ -670,7 +670,7 @@
          c (or client
                (client/test-sdk (vs/jm "entity" (vs/jm (:entity slot) (vs/jm "p1" ids))
                                        "binary" (vs/jm (:entity slot) (vs/jm "p1" (vs/jm (if (= "" (:slot slot)) "$body" (:slot slot)) content))))
-                                (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true)))))
+                                (t/at-path (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true))))))
          [ent h] (handle-of c slot)]
      [c ent h])))
 
@@ -1464,9 +1464,9 @@
             (when (let [fcfg (vs/getprop (config/shared-config) "feature")]
                     (and (some? (vs/getprop fcfg "metrics")) (some? (vs/getprop fcfg "audit"))))
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
-                    c (client/make-sdk (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
-                                              ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
-                                                                ["audit" (jmap [["active" true]])]])]]))
+                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                                                         ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
+                                                                           ["audit" (jmap [["active" true]])]])]])))
                     hh (h c)
                     track (fn [k] (or (core/client-track c k) (core/client-track c (keyword k))))
                     last-rec (fn [] (let [^java.util.List recs (vs/getprop (track "_audit") "records")] (.get recs (dec (.size recs)))))]
@@ -1816,11 +1816,11 @@
             (fn []
               (let [[f _] (scripted (fn [url _ _] (if (str/ends-with? url "/ping") (json-answer 200 "{\"x\":\"whole\"}")
                                                       (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE))))
-                    c (client/make-sdk (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
-                                              ["feature" (jmap [["binary" (jmap [["active" true]])]
-                                                                ["netsim" (jmap [["active" true]
-                                                                                 ["body" (jmap [["cut" (jmap [["after" 10]])]
-                                                                                                ["corrupt" (jmap [["at" 2]])]])]])]])]]))
+                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                                                         ["feature" (jmap [["binary" (jmap [["active" true]])]
+                                                                           ["netsim" (jmap [["active" true]
+                                                                                            ["body" (jmap [["cut" (jmap [["after" 10]])]
+                                                                                                           ["corrupt" (jmap [["at" 2]])]])]])]])]])))
                     res (client/direct c (jmap [["path" "/ping"]]))]
                 (t/is-eq (vs/getprop res "ok") true "the JSON call")
                 (t/is-eq (vs/getprop (vs/getprop res "data") "x") "whole" "the JSON call's data")
@@ -2094,7 +2094,7 @@
                                                    "binary" (vs/jm (:entity r) (vs/jm "p1" (vs/jm (if (= "" (:slot r)) "$body" (:slot r))
                                                                                                   (vs/jm "data" seed "type" (:media r)))))
                                                    "net" net)
-                                            (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true))))))]
+                                            (t/at-path (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true)))))))]
           (concat
            [["offline: a cut in the store's answer is resumed to the whole file"
              (fn []

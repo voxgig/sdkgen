@@ -71,6 +71,7 @@
             [voxgig.struct :as vs]
             [sdk.core :as core]
             [sdk.client :as client]
+            [sdk.testutil :as t]
             [clojure.string :as str])
   (:import [java.util LinkedHashMap ArrayList List Map IdentityHashMap]))
 
@@ -334,7 +335,7 @@
 
       ;; A DEF.client entry becomes another test SDK, rewrapped the same way.
       :client (fn [options]
-                (sdk-provider (client/test-sdk nil (->struct options))))
+                (sdk-provider (client/test-sdk nil (t/at-path (->struct options)))))
 
       ;; Decision 3: omni keeps this return value as BOTH args[0] and
       ;; entry.ctx, so making it a live view over one mutable map is what
