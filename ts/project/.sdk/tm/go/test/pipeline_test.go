@@ -3,6 +3,7 @@ package sdktest
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -188,6 +189,137 @@ func TestPipelineMakeResult(t *testing.T) {
 		resdata, ok := result.Resdata.([]any)
 		if !ok || len(resdata) != 0 {
 			t.Errorf("expected empty resdata slice, got %v", result.Resdata)
+		}
+	})
+}
+
+// The first entity the client makes, whatever this API names it.
+func plAnEntity(t *testing.T, client *sdk.ProjectNameSDK) sdk.Entity {
+	t.Helper()
+	argType := reflect.TypeOf(map[string]any{})
+	entType := reflect.TypeOf((*sdk.Entity)(nil)).Elem()
+	accessors := reflect.ValueOf(client)
+	for i := 0; i < accessors.NumMethod(); i++ {
+		acc := accessors.Method(i)
+		at := acc.Type()
+		if 1 != at.NumIn() || argType != at.In(0) || 1 != at.NumOut() || !at.Out(0).Implements(entType) {
+			continue
+		}
+		if ent, ok := acc.Call([]reflect.Value{reflect.Zero(argType)})[0].Interface().(sdk.Entity); ok && nil != ent {
+			return ent
+		}
+	}
+	t.Skip("this SDK has no entity")
+	return nil
+}
+
+// A hook that records each name it fires, in front of the utility's own.
+func plRecording(utility *sdk.Utility) *[]string {
+	fired := []string{}
+	hook := utility.FeatureHook
+	utility.FeatureHook = func(ctx *sdk.Context, name string) {
+		fired = append(fired, name)
+		hook(ctx, name)
+	}
+	return &fired
+}
+
+// These records as a list operation's result, shaped by MakeResult.
+func plListed(t *testing.T, client *sdk.ProjectNameSDK, ent sdk.Entity, records []any) []any {
+	t.Helper()
+	utility := client.GetRootCtx().Utility
+	ctx := utility.MakeContext(map[string]any{"opname": "list", "entity": ent}, client.GetRootCtx())
+	ctx.Spec = sdk.NewSpec(map[string]any{"step": ""})
+	ctx.Result = sdk.NewResult(map[string]any{"resdata": records})
+	result, err := utility.MakeResult(ctx)
+	if err != nil {
+		t.Fatalf("MakeResult failed: %v", err)
+	}
+	listed, _ := result.Resdata.([]any)
+	return listed
+}
+
+// Whether an entity holds this utility, read off the entity.
+func plHolds(t *testing.T, ent any, utility *sdk.Utility) bool {
+	t.Helper()
+	held := reflect.Indirect(reflect.ValueOf(ent)).FieldByName("utility")
+	if !held.IsValid() || reflect.Pointer != held.Kind() {
+		t.Fatalf("%T holds no utility", ent)
+	}
+	return held.Pointer() == reflect.ValueOf(utility).Pointer()
+}
+
+func TestPipelineListedRecords(t *testing.T) {
+	items := func() []any {
+		return []any{
+			map[string]any{"id": "item0"},
+			map[string]any{"id": "item1"},
+			map[string]any{"id": "item2"},
+		}
+	}
+
+	t.Run("each-record-is-one-entity-on-the-client-utility-with-each-hook-once", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		utility := client.GetRootCtx().Utility
+		fired := plRecording(utility)
+
+		listed := plListed(t, client, ent, items())
+
+		count := func(name string) int {
+			n := 0
+			for _, f := range *fired {
+				if name == f {
+					n++
+				}
+			}
+			return n
+		}
+		counts := []int{count("PostConstructEntity"), count("SetData"), count("GetData")}
+		if !reflect.DeepEqual([]int{3, 3, 3}, counts) {
+			t.Errorf("PostConstructEntity, SetData and GetData fired %v times for 3 records", counts)
+		}
+		if 3 != len(listed) {
+			t.Fatalf("expected 3 entities, got %v", listed)
+		}
+		for i, e := range listed {
+			if !plHolds(t, e, utility) {
+				t.Errorf("listed record %d holds a utility of its own, not the client's", i)
+			}
+			if data := e.(sdk.Entity).Data(); !reflect.DeepEqual(items()[i], data) {
+				t.Errorf("listed record %d holds %v", i, data)
+			}
+		}
+	})
+
+	t.Run("an-entity-sees-a-utility-member-the-client-sets-after-the-entity-was-made", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		fired := plRecording(client.GetRootCtx().Utility)
+		ent.Data(map[string]any{"id": "item0"})
+		if !reflect.DeepEqual([]string{"SetData", "GetData"}, *fired) {
+			t.Errorf("expected SetData and GetData through the client's hook, got %v", *fired)
+		}
+	})
+
+	// Counted against a base lacking one of the two, so that only what
+	// differs between the runs is compared.
+	t.Run("a-context-makes-no-control-or-meta-it-takes-from-its-base", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		utility := client.GetRootCtx().Utility
+		ctxmap := map[string]any{"entity": ent}
+		made := func(base *sdk.Context) float64 {
+			return testing.AllocsPerRun(1000, func() { utility.MakeContext(ctxmap, base) })
+		}
+		base := utility.MakeContext(map[string]any{}, client.GetRootCtx())
+		noctrl, nometa := *base, *base
+		noctrl.Ctrl = nil
+		nometa.Meta = nil
+		taken, ctrl, meta := made(base), made(&noctrl), made(&nometa)
+		if taken >= ctrl || taken >= meta {
+			t.Errorf("a context taking its base's control and meta made %v objects, one making its "+
+				"control %v, one making its meta %v", taken, ctrl, meta)
 		}
 	})
 }

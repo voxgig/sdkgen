@@ -2166,9 +2166,10 @@ once, has the SDKs of seventeen targets send a JSON request body without
 indentation, frees a `rust` or `swift` client once the caller lets it go, has
 a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
-each record, has a `py-data` frame hold one page of entities at a time, and
-has the `log` feature of a `ts`, `js` or `go` SDK build no record for a line
-its level leaves out. It changes nothing an application calls, but for a
+each record, has a `py-data` frame hold one page of entities at a time, has
+the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
+level leaves out, and has a `list` in a `go`, `csharp` or `swift` SDK make
+less for each record. It changes nothing an application calls, but for a
 `rust` context's `client` field, a `swift` error's `ctx`, and what
 `py-data`'s `drain` returns. A `ts` or `js` logger that reports a level as
 off is no longer handed that level's records. Each part below names its
@@ -2628,6 +2629,54 @@ A project that keeps an edited copy of `LogFeature.ts`, `LogFeature.js` or
 `log_feature.go` in its `.sdk/tm/` takes this release's change to it, or its
 SDK keeps building every record.
 
+### Expect a listed record in a `go`, `csharp` or `swift` SDK to hold the client's own utility
+
+A `list` operation makes one entity for each record. In a `go`, `csharp` or
+`swift` SDK each entity now holds the client's own `Utility`, the one its
+context already held. It held a copy, an object of more than 30 members that
+the client's `GetUtility()` (`getUtility()` in `swift`) made for each record.
+A context now makes a `Control` and a `Meta` map only where it does not take
+its base's, and in `csharp` its `Opmap` too. An entity's context takes them
+all, so it makes none of them, where it made each and then dropped it for its
+base's. A `csharp` or `swift` context also no longer makes a `Data`,
+`Reqdata`, `Match` or `Reqmatch` map that its constructor then replaces.
+These names are in lower case in `swift`.
+
+A context still makes its `Out`, `Data`, `Reqdata`, `Match` and `Reqmatch`
+maps when it is made. A hook on an entity's context, such as
+`PostConstructEntity`, may write to any of these fields, and in Go a write to
+a map that was never made panics. The hooks fire as before:
+`PostConstructEntity`, `SetData` and `GetData` once for each record.
+
+For a `list` of 10,000 records of about 160 bytes each, from a transport that
+holds the body in memory, a program that keeps the entities measures as
+follows. The live heap is the heap in use while the program holds the
+entities, the resident peak is the highest resident size of the process, and
+the last column is what the `list` allocates for each record.
+
+| Target | Live heap | Resident peak | Allocated per record |
+| --- | --- | --- | --- |
+| `go` | 18.5 MB, was 22.2 MB | about 44 MB, was 48 MB | 5.8 KB, was 6.3 KB |
+| `csharp` | 32.7 MB, was 36.5 MB | about 105 MB, was 109 MB | 8.4 KB, was 10.2 KB |
+| `swift` | 25.1 MB, was 31.0 MB | about 67 MB, was 73 MB | 8.7 KB, was 9.7 KB |
+
+An entity now uses a member that is set on the client's own utility after the
+entity was made, such as the `FeatureHook` that a test sets on the utility of
+the client's root context. It used the member its copy held when it was made.
+A request already went through the client's `Fetcher`, which the request step
+reads from the call's context. `GetUtility()` still returns a copy, and a
+member set on that copy reaches no entity. A `csharp` entity's `utility` field
+is protected: a member that a project's own entity subclass sets on it now
+reaches every entity of the client, as one set on its context's `Utility`
+already did.
+
+A project that keeps an edited copy of the entity fragment
+(`Entity.fragment.go`, `EntityBase.fragment.cs` or
+`EntityBase.fragment.swift`) in its `.sdk/src/cmp/<target>/fragment/`, or of
+the context template (`core/context.go`, `core/Context.cs` or
+`Sources/ProjectNameSDK/core/Context.swift`) in its `.sdk/tm/<target>/`,
+takes this release's change to it, or its SDK keeps the old cost.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2717,6 +2766,17 @@ SDK keeps building every record.
 | `ts` | `src/feature/log/LogFeature.ts` | The feature asks the logger whether a level is on before it builds a record, and the built-in logger answers through `isLevelEnabled`. |
 | `js` | `src/feature/log/LogFeature.js` | The same. |
 | `go` | `feature/log_feature.go` | The feature asks the logger's handler whether a level is on before it builds a record. |
+| `go` | `entity/<entity>_entity.go` | An entity holds the client's utility, not a copy. |
+| `go` | `core/context.go` | A context makes a `Control` and a `Meta` map only where it does not take its base's. |
+| `go` | `test/pipeline_test.go` | Tests that each listed record is one entity on the client's utility, with each hook once, that an entity uses a utility member set after it was made, and that a context makes no control or meta that it takes from its base. |
+| `csharp` | `core/<Name>EntityBase.cs` | An entity holds the client's utility, not a copy. |
+| `csharp` | `core/Context.cs` | A context makes a `Control`, a `Meta` map and an `Opmap` only where it does not take its base's, and its `Data`, `Reqdata`, `Match` and `Reqmatch` maps once. |
+| `csharp` | `core/Utility.cs` | A comment only. |
+| `csharp` | `test/PipelineTest.cs` | The tests of `go`, with the op map among what a context takes from its base. |
+| `swift` | `Sources/<Name>Sdk/core/<Name>EntityBase.swift` | An entity holds the client's utility, not a copy. |
+| `swift` | `Sources/<Name>Sdk/core/Context.swift` | A context makes a `Control` and a `Meta` map only where it does not take its base's, and its `Data`, `Reqdata`, `Match` and `Reqmatch` maps once. |
+| `swift` | `Sources/<Name>Sdk/core/Utility.swift` | A comment only. |
+| `swift` | `Tests/<Name>SdkTests/PipelineTest.swift` | Tests that each listed record is one entity on the client's utility, with each hook once, and that an entity uses a utility member set after it was made. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
