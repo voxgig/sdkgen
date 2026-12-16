@@ -375,7 +375,7 @@ let make ?(plugins : Defs.definition list = [])
            ^ (if "" = x.xscope then "" else "&scope=" ^ form_part x.xscope))
         end
         else (jo [("content-type", Str "application/json")],
-              jsonify (jo [(x.xrequest, Str !refresh)])) in
+              jsonify ~flags:(jo [("indent", Num 0.)]) (jo [(x.xrequest, Str !refresh)])) in
       let fetchdef = jo [
         ("method", Str x.xmethod);
         ("headers", headers);

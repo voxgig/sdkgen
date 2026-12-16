@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  opTypeName, entityClassName, entityCollection, tsTypeName, tsMatchTypeName, entitySlots,
+  opTypeName, entityClassName, entityCollection, entitySlots,
   entitySession,
 } from '@voxgig/sdkgen'
 
@@ -14,6 +14,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_ts'
+
+import { tsMatchTypeName, tsTypeName } from './Language_ts'
 
 
 const Entity = cmp(function Entity(props: any) {

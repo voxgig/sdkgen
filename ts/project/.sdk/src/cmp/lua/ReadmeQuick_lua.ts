@@ -1,11 +1,13 @@
 
-import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, luaKey, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { LANG, luaKey } from './Language_lua'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -20,7 +22,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
@@ -54,7 +56,7 @@ local client = ${ctor}
     const article = /^[aeiou]/i.test(eName) ? "an" : "a"
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Lua keyword (e.g. `end`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'lua')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: `idF` is the MATCH key (null when none). `dataIdF`
     // is the id on the RETURNED record's data type — an entity can key its match
@@ -73,7 +75,7 @@ local client = ${ctor}
       if ('INTEGER' === k || 'NUMBER' === k) return '1'
       if ('BOOLEAN' === k) return 'true'
       if ('ARRAY' === k || 'OBJECT' === k) return '{}'
-      return litString('lua', placeholder)
+      return litString(LANG, placeholder)
     }
 
     // MODEL-DRIVEN display field: the list example must reference a field
@@ -90,8 +92,8 @@ local client = ${ctor}
       fields.find((f: any) => f && !idNames.has(f.n) && isStringField(f)) ||
       fields.find((f: any) => f && !idNames.has(f.n))
     const displayField = displayFieldObj ? displayFieldObj.name : null
-    const idCol = dataIdF ? `rec[${litString('lua', dataIdF)}]` : null
-    const dispCol = displayField ? `rec[${litString('lua', displayField)}]` : null
+    const idCol = dataIdF ? `rec[${litString(LANG, dataIdF)}]` : null
+    const dispCol = displayField ? `rec[${litString(LANG, displayField)}]` : null
     const printCols = [idCol, dispCol].filter(Boolean).join(', ')
     // A record with neither column prints every field it holds.
     const printRecord = (v: string, cols: string, pad: string): string => cols
@@ -107,10 +109,10 @@ array of entities, one per record — iterate it directly (there is no
 wrapper), and read each record with \`data_get()\`.
 
 \`\`\`lua
-local ${entityListVar(eVar, 'lua')}, err = client:${eName}():list(${listMatchArg('lua', exampleEntity)})
+local ${entityListVar(eVar, LANG)}, err = client:${eName}():list(${listMatchArg(LANG, exampleEntity)})
 if err then error(err) end
 
-for _, item in ipairs(${entityListVar(eVar, 'lua')}) do
+for _, item in ipairs(${entityListVar(eVar, LANG)}) do
 ${printLine}
 end
 \`\`\`
@@ -121,7 +123,7 @@ end
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? "an" : "a"
-      const neVar = exampleVarName(neName.toLowerCase(), 'lua')
+      const neVar = exampleVarName(neName.toLowerCase(), LANG)
       const neDataIdF = entityDataIdField(nestedEntity)
 
       const neIdF = entityIdField(nestedEntity)
@@ -144,7 +146,7 @@ ${neName} is nested under ${parentName}, so provide the \`${parentParam}\`.
 \`\`\`lua
 local ${neVar}, err = client:${neName}():load({ ${neMatch.join(', ')} })
 if err then error(err) end
-${printRecord(neVar, neDataIdF ? `rec[${litString('lua', neDataIdF)}]` : '', '')}
+${printRecord(neVar, neDataIdF ? `rec[${litString(LANG, neDataIdF)}]` : '', '')}
 \`\`\`
 
 `)
@@ -190,7 +192,7 @@ ${printRecord(eVar, printCols, '')}
       return it && it.type
     }
     const idValueFor = (opname: string): string => (null != dataIdF && opnames.includes('create'))
-      ? `created:data_get()[${litString('lua', dataIdF)}]`
+      ? `created:data_get()[${litString(LANG, dataIdF)}]`
       : luaLit(idParamType(opname), 'example_id')
 
     if (opnames.includes('create') || opnames.includes('update') || opnames.includes('patch') ||

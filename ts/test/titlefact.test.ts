@@ -4,7 +4,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { applyFacts, fact } from '../dist/sdkgen.js'
-import { LANG_LABEL } from '../dist/helpers/title'
+import { LANG_LABEL } from '../dist/legacy/title'
 import { API_MODEL, graphqlOnly, makeModel } from './generateharness'
 
 

@@ -2,6 +2,7 @@
 import {
   Content,
   File,
+  Folder,
   cmp,
   collectDeps,
   packageVersion,
@@ -20,6 +21,11 @@ import type {
 // from collectDeps (the java target ships none by default — struct is
 // vendored and JSON/HTTP are JDK built-ins); JUnit is the only test-scope
 // dependency, mirroring the voxgig struct java port's testing approach.
+
+// Heap ceilings for Maven's own JVM, which runs javac, and the test JVM.
+const MAVEN_HEAP = '1g'
+const TEST_HEAP = '1g'
+
 const Package = cmp(async function Package(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -59,6 +65,8 @@ const Package = cmp(async function Package(props: any) {
     <maven.compiler.target>17</maven.compiler.target>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <junit.jupiter.version>6.1.0</junit.jupiter.version>
+    <!-- The test JVM's options. A larger heap: mvn test -DargLine=-Xmx2g -->
+    <argLine>-Xmx${TEST_HEAP} -XX:+UseSerialGC</argLine>
   </properties>
 
   <dependencies>
@@ -110,12 +118,22 @@ const Package = cmp(async function Package(props: any) {
         <version>3.5.2</version>
         <configuration>
           <useModulePath>false</useModulePath>
+          <forkCount>1</forkCount>
+          <reuseForks>true</reuseForks>
         </configuration>
       </plugin>
     </plugins>
   </build>
 </project>
 `)
+  })
+
+  // mvn reads this before MAVEN_OPTS, so MAVEN_OPTS=-Xmx2g overrides it.
+  Folder({ name: '.mvn' }, () => {
+    File({ name: 'jvm.config' }, () => {
+      Content(`-Xmx${MAVEN_HEAP} -XX:+UseSerialGC
+`)
+    })
   })
 })
 

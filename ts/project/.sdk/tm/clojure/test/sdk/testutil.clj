@@ -46,7 +46,7 @@
          _ (doseq [k ["auth" "server" "base"]]
              (when (and (vs/ismap opts) (.containsKey ^java.util.Map opts k))
                (.put ^java.util.Map scope k (.get ^java.util.Map opts k))))
-         schemes (let [s (vs/getprop (config/make-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
+         schemes (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
          name (vs/getpath (core/client-options-map (client/test-sdk nil scope)) "auth.scheme")
          chosen (first (filter #(and (some? name) (= name (vs/getprop % "name"))) schemes))]
      (boolean (and (some? chosen) (= "hmac" (vs/getprop chosen "kind")))))))
@@ -67,7 +67,7 @@
    (let [given (java.util.LinkedHashMap. ^java.util.Map (if (vs/ismap opts) opts (vs/jm)))]
      (if-not (signs? given)
        given
-       (let [config (config/make-config)
+       (let [config (config/shared-config)
              schemes (let [s (vs/getprop config "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
              primary (placement (vs/getpath config "options.auth"))
              placing (first (filter #(and (not= "hmac" (vs/getprop % "kind")) (= primary (placement (vs/getprop % "auth"))))
@@ -85,7 +85,7 @@
   ([] (signed nil))
   ([opts]
    (let [given (java.util.LinkedHashMap. ^java.util.Map (if (vs/ismap opts) opts (vs/jm)))
-         carried (vs/getprop (config/make-config) "feature")]
+         carried (vs/getprop (config/shared-config) "feature")]
      (if-not (and (vs/ismap carried) (some? (vs/getprop carried "hmac")) (signs? given))
        given
        (let [feature (java.util.LinkedHashMap. ^java.util.Map (let [f (.get given "feature")]

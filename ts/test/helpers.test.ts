@@ -10,20 +10,14 @@ import {
   collectDeps,
   optionalDeps,
   buildIdNames,
+  paramAncestors,
+  hasParamAncestors,
   getMatchEntries,
   safeVarName,
-  isRbCoreConstant,
-  isRbSdkConstant,
-  rbSafeTypeName,
-  isSwiftSdkType,
-  swiftSafeTypeName,
-  isPhpReservedType,
-  phpSafeTypeName,
   serverVariables,
   hasServerVariables,
   stationLibrary,
   originName,
-  goModule,
   packageName,
   hasPackageName,
   sdkName,
@@ -33,13 +27,27 @@ import {
   isPublished,
   installCommand,
   vendorCommand,
-  goPackageIdent,
-  luaKey,
-  luaString,
   tomlString,
   invalidRequest,
   applyFacts,
 } from '../dist/sdkgen.js'
+import { ancestorLinks } from '../dist/helpers/ancestors'
+import { bindBundled, bundledLanguage, bundledModule } from './generateharness'
+
+const { isRbCoreConstant, isRbSdkConstant, rbSafeTypeName } = bundledModule('rb')
+const { isSwiftSdkType, swiftSafeTypeName } = bundledModule('swift')
+const { isPhpReservedType, phpSafeTypeName } = bundledModule('php')
+const { goModule, goPackageIdent } = bundledModule('go')
+const { luaKey, luaString } = bundledModule('lua')
+
+const varName = (name: string, target: string): string =>
+  safeVarName(name, bundledLanguage(target))
+
+// A model naming the bundled targets asked about, bound to their modules.
+const withTargets = (model: any, targets: string[]): any => bindBundled({
+  ...model,
+  main: { kit: { target: Object.fromEntries(targets.map((t: string) => [t, { name: t }])) } },
+})
 
 
 describe('helpers', () => {
@@ -396,6 +404,144 @@ describe('helpers', () => {
     test('no relations and no steps yields just the entity ids', () => {
       deepStrictEqual(buildIdNames({ name: 'sun' }, {}), ['sun01', 'sun02', 'sun03'])
     })
+
+    test('a typed `param` ancestor contributes its three ids, as its string form does', () => {
+      const typed = { name: 'moon', relations: { ancestors: [[{ kind: 'param', entity: '$.main.kit.entity.planet' }]] } }
+      const plain = { name: 'moon', relations: { ancestors: [['$.main.kit.entity.planet']] } }
+      deepStrictEqual(buildIdNames(typed, { step: {} }),
+        ['moon01', 'moon02', 'moon03', 'planet01', 'planet02', 'planet03'])
+      deepStrictEqual(buildIdNames(typed, { step: {} }), buildIdNames(plain, { step: {} }))
+    })
+
+    test('an ancestor of any other kind contributes no ids', () => {
+      for (const kind of ['segment', 'query', 'body', 'field']) {
+        const entity = {
+          name: 'moon',
+          relations: { ancestors: [[{ kind, via: 'planet_id', entity: '$.main.kit.entity.planet' }]] },
+        }
+        deepStrictEqual(buildIdNames(entity, { step: {} }), ['moon01', 'moon02', 'moon03'], kind)
+      }
+    })
+
+    test('a chain of mixed kinds contributes its `param` ancestors, in order', () => {
+      const entity = {
+        name: 'crater',
+        relations: {
+          ancestors: [[
+            { kind: 'segment', entity: '$.main.kit.entity.atlas' },
+            { kind: 'param', entity: '$.main.kit.entity.planet' },
+            { kind: 'query', via: 'survey_id', entity: '$.main.kit.entity.survey' },
+            { kind: 'param', entity: '$.main.kit.entity.moon' },
+          ]],
+        },
+      }
+      deepStrictEqual(buildIdNames(entity, { step: {} }), [
+        'crater01', 'crater02', 'crater03',
+        'planet01', 'planet02', 'planet03',
+        'moon01', 'moon02', 'moon03',
+      ])
+    })
+  })
+
+
+  describe('paramAncestors', () => {
+    const PLANET = '$.main.kit.entity.planet'
+    const MOON = '$.main.kit.entity.moon'
+    const param = (entity: string) => ({ kind: 'param', entity })
+    const OTHERS = [
+      { kind: 'segment', entity: PLANET },
+      { kind: 'query', via: 'planet_id', entity: PLANET },
+      { kind: 'body', via: 'planet_id', entity: PLANET },
+      { kind: 'field', via: 'planet_id', entity: PLANET },
+    ]
+    const chains = (ancestors: any) => paramAncestors({ name: 'crater', relations: { ancestors } })
+
+    test('a string link is kept as the model holds it, a path or a bare name', () => {
+      deepStrictEqual(chains([[PLANET, MOON], ['star']]), [[PLANET, MOON], ['star']])
+    })
+
+    test('a record of kind `param` gives its entity, and reads as the string does', () => {
+      deepStrictEqual(chains([[param(PLANET), param(MOON)]]), [[PLANET, MOON]])
+      deepStrictEqual(chains([[param(PLANET), MOON]]), chains([[PLANET, MOON]]))
+    })
+
+    test('a link of any other kind is left out', () => {
+      for (const link of OTHERS) {
+        deepStrictEqual(chains([[link]]), [], link.kind)
+      }
+    })
+
+    test('a chain of mixed kinds keeps its `param` links in order', () => {
+      deepStrictEqual(
+        chains([[OTHERS[0], param(PLANET), OTHERS[1], param(MOON), OTHERS[3]]]), [[PLANET, MOON]])
+    })
+
+    test('a chain the filter empties is dropped, and the others keep their order', () => {
+      deepStrictEqual(chains([[param(PLANET)], OTHERS, [OTHERS[2]], [param(MOON)]]), [[PLANET], [MOON]])
+    })
+
+    test('a chain with no link is dropped', () => {
+      deepStrictEqual(chains([[]]), [])
+    })
+
+    test('no relations, no ancestors and no chains each give none', () => {
+      for (const entity of [undefined, null, {}, { relations: {} }, { relations: { ancestors: null } },
+        { relations: { ancestors: [] } }, { relations: { area: '$.main.kit.area.core' } }]) {
+        deepStrictEqual(paramAncestors(entity), [], JSON.stringify(entity))
+        strictEqual(hasParamAncestors(entity), false, JSON.stringify(entity))
+      }
+    })
+
+    test('an entry that is not a list reads as a chain of one', () => {
+      deepStrictEqual(chains([[PLANET], 'star', param(MOON), OTHERS[0]]), [[PLANET], ['star'], [MOON]])
+    })
+
+    test('a record is a `param` link only when it says so and names its entity', () => {
+      deepStrictEqual(chains([[null, 7, {}, { kind: 'param' }, { entity: PLANET }, [MOON], PLANET]]), [[PLANET]])
+    })
+
+    test('hasParamAncestors asks for one `param` link in any chain', () => {
+      const has = (ancestors: any) => hasParamAncestors({ name: 'crater', relations: { ancestors } })
+      strictEqual(has([[PLANET]]), true)
+      strictEqual(has([[param(PLANET)]]), true)
+      strictEqual(has([OTHERS, [OTHERS[0], param(PLANET)]]), true)
+      strictEqual(has([OTHERS, [OTHERS[2]]]), false)
+    })
+
+    test('the model is left as it was', () => {
+      const entity = { name: 'crater', relations: { ancestors: [[param(PLANET), OTHERS[0]], 'star'] } }
+      const before = JSON.stringify(entity)
+      paramAncestors(entity)
+      strictEqual(JSON.stringify(entity), before)
+    })
+
+    test('ancestorLinks keeps every kind, with its `via`, and reads a string as `param`', () => {
+      deepStrictEqual(ancestorLinks({ relations: { ancestors: [[PLANET, ...OTHERS], 'star', [null, { kind: 'param' }]] } }),
+        [[param(PLANET), ...OTHERS], [param('star')]])
+      deepStrictEqual(ancestorLinks({ relations: { ancestors: [[{ kind: 'query', via: 7, entity: MOON }]] } }),
+        [[{ kind: 'query', via: '7', entity: MOON }]])
+      deepStrictEqual(ancestorLinks({ relations: {} }), [])
+    })
+
+    // A reader of its own would count a link the others leave out.
+    test('no generator source or bundled component reads the chains itself', () => {
+      const root = Path.resolve(__dirname, '..')
+      const helper = Path.join('src', 'helpers', 'ancestors.ts')
+      const found: string[] = []
+      for (const top of ['src', Path.join('project', '.sdk', 'src', 'cmp')]) {
+        const files = (Fs.readdirSync(Path.join(root, top), { recursive: true }) as string[])
+          .map((rel) => Path.join(top, rel)).filter((file) => file.endsWith('.ts') && helper !== file)
+        ok(20 < files.length, 'too few sources under ' + top + ': ' + files.length)
+        for (const file of files) {
+          Fs.readFileSync(Path.join(root, file), 'utf8').split('\n').forEach((line, i) => {
+            if (/\.ancestors\b/.test(line) && !/^\s*(?:\/\/|\*)/.test(line)) {
+              found.push(file + ':' + (i + 1) + ': ' + line.trim())
+            }
+          })
+        }
+      }
+      deepStrictEqual(found, [], 'read the chains through helpers/ancestors')
+    })
   })
 
 
@@ -454,27 +600,27 @@ describe('helpers', () => {
 
 
     test('sanitises reserved words per language with a trailing _', () => {
-      strictEqual(safeVarName('self', 'rb'), 'self_')
-      strictEqual(safeVarName('end', 'rb'), 'end_')
-      strictEqual(safeVarName('class', 'py'), 'class_')
-      strictEqual(safeVarName('end', 'lua'), 'end_')
-      strictEqual(safeVarName('self', 'lua'), 'self')
-      strictEqual(safeVarName('delete', 'ts'), 'delete_')
-      strictEqual(safeVarName('type', 'go'), 'type_')
+      strictEqual(varName('self', 'rb'), 'self_')
+      strictEqual(varName('end', 'rb'), 'end_')
+      strictEqual(varName('class', 'py'), 'class_')
+      strictEqual(varName('end', 'lua'), 'end_')
+      strictEqual(varName('self', 'lua'), 'self')
+      strictEqual(varName('delete', 'ts'), 'delete_')
+      strictEqual(varName('type', 'go'), 'type_')
     })
 
     test('sanitises the names strict mode forbids binding in ts and js', () => {
       for (const lang of ['ts', 'js']) {
-        strictEqual(safeVarName('eval', lang), 'eval_')
-        strictEqual(safeVarName('arguments', lang), 'arguments_')
+        strictEqual(varName('eval', lang), 'eval_')
+        strictEqual(varName('arguments', lang), 'arguments_')
       }
-      strictEqual(safeVarName('eval', 'py'), 'eval')
+      strictEqual(varName('eval', 'py'), 'eval')
     })
 
     test('leaves non-reserved names untouched', () => {
-      strictEqual(safeVarName('component', 'rb'), 'component')
-      strictEqual(safeVarName('cargo', 'py'), 'cargo')
-      strictEqual(safeVarName('abort', 'lua'), 'abort')
+      strictEqual(varName('component', 'rb'), 'component')
+      strictEqual(varName('cargo', 'py'), 'cargo')
+      strictEqual(varName('abort', 'lua'), 'abort')
     })
   })
 
@@ -697,8 +843,8 @@ describe('helpers', () => {
 
     // `origname` is what `target add` stamps for an alias, and '' when the
     // target was installed under its own name.
-    function makeModel() {
-      return applyFacts({
+    function makeModel(more: any = {}) {
+      return applyFacts(bindBundled({
         name: 'demo',
         origin: 'acme',
         main: {
@@ -717,10 +863,11 @@ describe('helpers', () => {
               // An alias that declares nothing of its own: the fallbacks have
               // to follow the alias too, not just the declared overrides.
               bare: { name: 'bare', origname: 'go' },
+              ...more,
             },
           },
         },
-      })
+      }))
     }
 
 
@@ -806,7 +953,10 @@ describe('helpers', () => {
     test('vendorCommand installs go-cli and go-mcp from the proxy', () => {
       // Both require the SDK at its release tag with no replace, and each
       // main package is its module root.
-      const model: any = makeModel()
+      const model: any = makeModel({
+        'go-cli': { name: 'go-cli' },
+        'go-mcp': { name: 'go-mcp' },
+      })
 
       strictEqual(vendorCommand(model, 'go-cli'), 'go install github.com/acme/demo-sdk/go-cli@latest')
       strictEqual(vendorCommand(model, 'go-mcp'), 'go install github.com/acme/demo-sdk/go-mcp@latest')
@@ -849,10 +999,10 @@ describe('helpers', () => {
         strictEqual(printers.includes(origin), true, origin + ' no longer prints installCommand')
       }
       for (const t of printers) {
-        const model: any = applyFacts({
+        const model: any = applyFacts(bindBundled({
           name: 'demo', origin: 'acme',
           main: { kit: { target: { [t]: { name: t, publish: { registry: { name: 'reg', state: 'active' } } } } } },
-        })
+        }))
         // go installs from its tag whatever the registry, and prints that line.
         strictEqual(isPublished(model, t), 'go' !== t, t)
         strictEqual(0 < installCommand(model, t).length, true, t + ' prints an empty install command')
@@ -861,24 +1011,29 @@ describe('helpers', () => {
 
 
     test('registryNote says what the install section can say of the registry', () => {
-      const model = (state: string, name = 'npm'): any => applyFacts({
+      const model = (state: string, name = 'npm', t = 'ts'): any => applyFacts(bindBundled({
         name: 'demo', origin: 'acme',
-        main: { kit: { target: { ts: { name: 'ts', publish: { registry: { name, state } } } } } },
-      })
+        main: { kit: { target: { [t]: { name: t, publish: { registry: { name, state } } } } } },
+      }))
       strictEqual(registryNote(model('active'), 'ts'), 'This package is published to npm.')
       strictEqual(registryNote(model('pending'), 'ts'), 'This package is not yet published to npm.')
       strictEqual(registryNote(model('inactive'), 'ts'), 'This package is not published to npm.')
-      strictEqual(registryNote(model('pending', 'maven-central'), 'ts'),
-        'This package is not yet published to Maven Central.')
       strictEqual(registryNote(model('active', 'none'), 'ts'), 'This package is not published to a package registry.')
+
+      // The spelling is the target's own; a registry its language does not
+      // name reads as the model names it.
+      strictEqual(registryNote(model('pending', 'maven-central', 'java'), 'java'),
+        'This package is not yet published to Maven Central.')
+      strictEqual(registryNote(model('pending', 'maven-central'), 'ts'),
+        'This package is not yet published to maven-central.')
     })
 
 
     test('a registry named none is no registry', () => {
-      const model: any = {
+      const model: any = bindBundled({
         name: 'demo', origin: 'acme',
         main: { kit: { target: { c: { name: 'c', publish: { registry: { name: 'none', state: 'active' } } } } } },
-      }
+      })
       strictEqual(registryState(model, 'c'), 'tag')
       strictEqual(isPublished(model, 'c'), false)
       strictEqual(vendorCommand(model, 'c'), '')
@@ -892,7 +1047,7 @@ describe('helpers', () => {
     const off = { active: false }
     const phase = { entity: off, feature: off, readme: off, agentguide: off, test: off }
 
-    const model = applyFacts({
+    const model = applyFacts(bindBundled({
       name: 'demo',
       origin: 'acme',
       main: {
@@ -910,7 +1065,7 @@ describe('helpers', () => {
           },
         },
       },
-    })
+    }))
 
     test('an SDK target, and a consumer packageName derives a name for', () => {
       for (const target of ['ts', 'py-data', 'go-cli', 'cli2']) {
@@ -928,9 +1083,12 @@ describe('helpers', () => {
 
   describe('derived package names end in -sdk', () => {
 
-    const names = (model: any) => Object.fromEntries(
-      ['ts', 'js', 'py', 'rb', 'lua', 'php', 'py-data']
-        .map((t: string) => [t, packageName(model, t)]))
+    const DERIVED = ['ts', 'js', 'py', 'rb', 'lua', 'php', 'py-data']
+
+    const names = (model: any) => {
+      const bound = withTargets(model, DERIVED)
+      return Object.fromEntries(DERIVED.map((t: string) => [t, packageName(bound, t)]))
+    }
 
     test('under a scope that already ends in -sdk', () => {
       deepStrictEqual(names({ name: 'brontie', origin: 'voxgig-sdk' }), {
@@ -957,7 +1115,7 @@ describe('helpers', () => {
     })
 
     test('once, for a name that already ends in -sdk', () => {
-      strictEqual(packageName({ name: 'github-sdk', origin: 'voxgig-sdk' }, 'ts'),
+      strictEqual(packageName(withTargets({ name: 'github-sdk', origin: 'voxgig-sdk' }, ['ts']), 'ts'),
         '@voxgig-sdk/github-sdk')
       strictEqual(sdkName('github-sdk'), 'github-sdk')
       strictEqual(sdkName('github'), 'github-sdk')
@@ -966,10 +1124,10 @@ describe('helpers', () => {
     })
 
     test('a declared name is taken as given', () => {
-      const model = {
+      const model = bindBundled({
         name: 'brontie', origin: 'voxgig-sdk',
         main: { kit: { target: { ts: { publish: { registry: { package: '@b/c' } } } } } },
-      }
+      })
       strictEqual(packageName(model, 'ts'), '@b/c')
     })
   })

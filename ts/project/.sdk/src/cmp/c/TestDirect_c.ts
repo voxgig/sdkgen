@@ -22,8 +22,10 @@ import {
 
 import { cIdent, cVarName } from './utility_c'
 
+import { LANG } from './Language_c'
 
-const lit = (text: any): string => stringLiteral('c', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter

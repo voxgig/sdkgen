@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, entityCollection, exampleVarName, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+
+import { LANG, elixirAccessor } from './Language_elixir'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -23,7 +25,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // load op, and a required non-id load param to demonstrate (the parent key).
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
@@ -57,7 +59,7 @@ sdk = ${ctor}
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
-    const eVar = exampleVarName(exampleEntity.name, 'elixir')
+    const eVar = exampleVarName(exampleEntity.name, LANG)
     const eCall = elixirAccessor(exampleEntity, entityCollection(model))
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
@@ -73,9 +75,9 @@ an entity's record.
 \`\`\`elixir
 try do
   ${eVar} = ${Name}.${eCall}(sdk)
-  ${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${eName}.list(${eVar}${elixirListArgs(exampleEntity, Name)})
-  for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, 'elixir')}) - 1)//1 do
-    IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, 'elixir')}, i))))
+  ${entityListVar(eVar, LANG)} = ${Name}.Entity.${eName}.list(${eVar}${elixirListArgs(exampleEntity, Name)})
+  for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, LANG)}) - 1)//1 do
+    IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, LANG)}, i))))
   end
 rescue
   err -> IO.puts("list failed: " <> inspect(err))
@@ -88,7 +90,7 @@ end
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
-      const neVar = exampleVarName(nestedEntity.name, 'elixir')
+      const neVar = exampleVarName(nestedEntity.name, LANG)
       const neCall = elixirAccessor(nestedEntity, entityCollection(model))
 
       const neIdF = entityIdField(nestedEntity)

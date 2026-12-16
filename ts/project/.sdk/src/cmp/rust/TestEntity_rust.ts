@@ -1,4 +1,5 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entitySlots, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -201,18 +202,18 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const method = rustMethodName(entity.name)
   const evar = rustVarName(entity.name)
 
-  File({ name: entity.name + '_entity_test.' + target.ext }, () => {
+  const stem = entity.name + '_entity_test'
+
+  File({ name: stem + '.' + target.ext }, () => {
 
     Content(`// Generated basic-flow test for the ${entity.name} entity (model-driven;
 // mirrors the go TestEntity generator).
 
 #![allow(unused_variables, unused_mut, unused_imports)]
 
-mod common;
-
 use std::rc::Rc;
 
-use common::*;
+use crate::common::*;
 
 use ${rustcrate}::core::helpers::{getp, getpath, ja, jo, now_ms, setp, to_map};
 use ${rustcrate}::utility::voxgigstruct as vs;
@@ -228,7 +229,7 @@ fn ${evar}_entity_instance() {
     let ent = testsdk.${method}(Value::Noval);
     assert_eq!(ent.get_name(), "${entity.name}");
 }
-${freedTest(entity, evar, method)}`)
+${freedTest(entity, evar, method, rustcrate)}`)
 
     // The stream test drives the list op with no match; only emit it when a
     // bare call can reach a list route (see helpers/opShape opReachable).
@@ -470,6 +471,8 @@ ${fixtureIdentity(entity)}
 }
 `)
   })
+
+  props.stems?.push(stem)
 })
 
 
@@ -780,10 +783,31 @@ const generateRemove: OpGen = (ctx, step, index) => {
   }
   // Always match the prior-created entity by id to avoid mock-order flakes.
   Content(`    let ${matchvar} = jo(vec![("id", getp(&${srcdatavar}, ${rid(entity)}))]);
-${parentMatch(step, matchvar)}    ${entvar}
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if !setup.live {
+        let ${matchvar}_found = to_map(&${entvar}
+            .load(${matchvar}.clone(), Value::Noval)
+            .expect("load before remove failed")
+            .data(None));
+        assert!(live_same_id(&getp(&${matchvar}_found, ${rid(entity)}), &getp(&${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+    }
+`)
+  }
+  Content(`    ${entvar}
         .remove(${matchvar}.clone(), Value::Noval)
         .expect("remove failed");
 `)
+  if (checked) {
+    Content(`    if !setup.live {
+        match ${entvar}.load(${matchvar}.clone(), Value::Noval) {
+            Err(err) => assert!(err.not_found(), "the removed record must not load: {}", err),
+            Ok(_) => panic!("the removed record must not load"),
+        }
+    }
+`)
+  }
 }
 
 
@@ -1028,10 +1052,15 @@ ${indent}}
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    setp(&${matchvar}, "${key}", match getp(&setup.idmap, "${key}") {
+    .map(([key, val]: any) => own.includes(key) ? `    setp(&${matchvar}, "${key}", match getp(&${srcdatavar}, "${key}") {
+        v if v.is_nullish() => getp(&${srcdatavar}, ${rid(entity)}),
+        v => v,
+    });
+` : `    setp(&${matchvar}, "${key}", match getp(&setup.idmap, "${key}") {
         v if v.is_nullish() => getp(&setup.idmap, "${val}"),
         v => v,
     });
@@ -1045,7 +1074,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)
@@ -1183,8 +1212,10 @@ fn ${evar}_entity_validate() {
 
 
 // An entity the caller lets go is freed, and so is one that ran the first of
-// list and load its route parameters reach, with each entity a list made.
-function freedTest(entity: ModelEntity, evar: string, method: string): string {
+// list and load its route parameters reach, with each entity a list made, under
+// the streaming feature where the SDK has it. An entity keeps its client, which
+// goes with the last entity.
+function freedTest(entity: ModelEntity, evar: string, method: string, rustcrate: string): string {
   const freed = ['list', 'load'].map((op) => ({ op, params: routeParams((entity.op as any)?.[op]) }))
     .find(({ op, params }) => opReachable((entity.op as any)?.[op], params.map((p) => p.name)))
   const given = null == freed || 0 === freed.params.length ? 'Value::empty_map()' : 'jo(vec![' + freed.params
@@ -1204,7 +1235,12 @@ fn ${evar}_entity_freed() {
             ]),
         )]),
     )]);
-    let client = test_sdk(seed, Value::Noval);
+    let sdkopts = if getp(&getp(&${rustcrate}::make_config(), "feature"), "streaming").is_noval() {
+        Value::Noval
+    } else {
+        jo(vec![("feature", jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]))])
+    };
+    let client = test_sdk(seed, sdkopts);
 
     let made = {
         let ent = client.${method}(Value::Noval);
@@ -1227,7 +1263,17 @@ ${0 < freed.params.length ? '' : `    assert!(!items.is_empty(), "list made no e
         Rc::downgrade(&ent)
     };
     assert!(ran.upgrade().is_none(), "an entity that ran ${freed.op} outlived its scope");
-`) + `}
+`) + `
+    let ent = client.${method}(Value::Noval);
+    let kept = Rc::downgrade(&client);
+    drop(client);
+    assert!(kept.upgrade().is_some(), "an entity let its client go");
+` + (null == freed ? '' : `    if let Err(err) = ent.${freed.op}(${given}, Value::Noval) {
+        assert!(!["client_freed", "fetch_no_client"].contains(&err.code.as_str()), "{}", err.msg);
+    }
+`) + `    drop(ent);
+    assert!(kept.upgrade().is_none(), "a client outlived its last entity");
+}
 `
 }
 

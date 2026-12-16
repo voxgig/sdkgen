@@ -9,6 +9,8 @@ import {
 
 import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 // A type-correct C++ literal for a param.
 function cppLit(type: any, placeholder: string = 'example'): string {
@@ -67,8 +69,8 @@ ${ctor}
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(nom(exampleEntity, 'Name'))} (one entity per record, throws on error)
-std::vector<SdkEntityPtr> ${entityListVar(eVar, 'cpp')} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
-for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
+std::vector<SdkEntityPtr> ${entityListVar(eVar, LANG)} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
+for (const auto& ${eVar} : ${entityListVar(eVar, LANG)}) {
   std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
 }
 `)

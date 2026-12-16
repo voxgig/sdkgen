@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, opRequestShape, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue, goVarName, quickClient } from './utility_go'
+
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -41,11 +43,11 @@ if err != nil {
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (one entity per record; err is non-nil on failure)
-${entityListVar(eVar, 'go')}, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)
+${entityListVar(eVar, LANG)}, err := client.${eName}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)
 if err != nil {
     panic(err)
 }
-for _, ${eVar} := range ${entityListVar(eVar, 'go')}.([]any) {
+for _, ${eVar} := range ${entityListVar(eVar, LANG)}.([]any) {
     fmt.Println(${eVar}.(sdk.Entity).Data())
 }
 `)
@@ -54,7 +56,7 @@ for _, ${eVar} := range ${entityListVar(eVar, 'go')}.([]any) {
 
     const nestedEntity = Object.values(entity).find((e: any) =>
       e.active !== false &&
-      e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+      hasParamAncestors(e) &&
       entityOps(e).includes('load') &&
       opRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
@@ -73,7 +75,7 @@ for _, ${eVar} := range ${entityListVar(eVar, 'go')}.([]any) {
         .sort((a: any, b: any) =>
           (a.name === neIdF ? 1 : 0) - (b.name === neIdF ? 1 : 0))
         .map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(nestedEntity, neLoadOp, it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(nestedEntity, neLoadOp, it.name,
             it.name === neIdF ? 'example_id' : 'example_' + it.name)}`)
 
       Content(`
@@ -96,7 +98,7 @@ fmt.Println(${neVar}.(sdk.Entity).Data())
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `map[string]any{${loadItems.map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : 'nil'
       Content(`// Load a specific ${eName.toLowerCase()} (returns the entity; err is non-nil on failure)

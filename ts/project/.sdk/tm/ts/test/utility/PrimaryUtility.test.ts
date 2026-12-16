@@ -507,7 +507,30 @@ describe('PrimaryUtility', async () => {
     const fetchdef = utility.makeFetchDef(ctx)
     ok(!(fetchdef instanceof Error))
     equal(fetchdef.method, 'POST')
-    equal(fetchdef.body, JSON.stringify({ name: 'test' }, null, 2))
+    equal(fetchdef.body, '{"name":"test"}')
+  })
+
+
+  test('makeFetchDef-compact-body', () => {
+    const ctx = makeFullCtx()
+    const body = { thing: { items: [1, true, { box: 'a  b' }] } }
+    ctx.spec = {
+      base: 'http://localhost:8080', prefix: '', path: 'items', suffix: '',
+      params: {}, query: {}, headers: {}, method: 'POST', step: 'start', body,
+    } as any
+
+    const fetchdef = utility.makeFetchDef(ctx)
+    ok(!(fetchdef instanceof Error))
+    equal(fetchdef.body, '{"thing":{"items":[1,true,{"box":"a  b"}]}}')
+    deepStrictEqual(JSON.parse(fetchdef.body), body)
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (const given of ['{\n  "box": 1\n}', new Uint8Array([123, 10, 32, 32, 125])]) {
+      ctx.spec.body = given
+      const raw = utility.makeFetchDef(ctx)
+      ok(!(raw instanceof Error))
+      equal(raw.body, given)
+    }
   })
 
 

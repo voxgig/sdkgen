@@ -207,10 +207,16 @@ The npm package root is `ts/`. Run npm there, or use the top-level
 ```bash
 cd ts && npm install
 cd ts && npm run build   # tsc --build src test  (→ ts/dist/, ts/dist-test/)
-cd ts && npm test        # Node test runner over dist-test/**/*.test.js
+cd ts && npm test        # the pull-request suite, one test file at a time
+cd ts && npm run lanes -- go   # one target's toolchain lanes
 cd ts && npm run test-some --pattern="<name>"   # run a subset by test name
 cd ts && npm run watch   # incremental compile
 ```
+
+Run one of these at a time. The suite and a target's toolchain lanes each
+need most of the memory of a machine with 8 GB, so run the lanes of one
+target, then the next. `SDKGEN_TEST_JOBS` sets how many test files `npm test`
+runs at once, where there is memory for more than one.
 
 `ts/` is the self-contained npm package root: `package.json`, `bin/`,
 `build/`, `node_modules/`, and the shipped `project/` scaffold live under

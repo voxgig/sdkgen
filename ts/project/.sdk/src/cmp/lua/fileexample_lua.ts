@@ -1,12 +1,13 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  luaKey,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
+
+import { LANG, luaKey } from './Language_lua'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -24,7 +25,7 @@ function luaValue(type: any, placeholder: string): { code: string, value: any } 
   if ('INTEGER' === k || 'NUMBER' === k) return { code: '1', value: 1 }
   if ('BOOLEAN' === k) return { code: 'true', value: true }
   if ('ARRAY' === k || 'OBJECT' === k) return { code: '{}', value: {} }
-  return { code: litString('lua', placeholder), value: placeholder }
+  return { code: litString(LANG, placeholder), value: placeholder }
 }
 
 
@@ -52,9 +53,9 @@ function tableLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
-  const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString('lua', slot)) + ')'
+  const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   const opened = feature ?
     'local client = sdk.new({ feature = { binary = { active = true } } })\n' : ''
   const instance = 'local ' + eVar + ' = client:' + ent.Name + '()\n'
@@ -76,11 +77,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const write = null == writer ? undefined : opened + instance +
     eVar + ':data_set(' + tableLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
     'local source = client.binary.bytes("\\1\\2\\3\\4"' +
-    (null == writeType ? '' : ', { type = ' + litString('lua', writeType) + ' }') + ')\n' +
+    (null == writeType ? '' : ', { type = ' + litString(LANG, writeType) + ' }') + ')\n' +
     'assert(' + handle(writer.name) + ':put(source' +
     (feature && digest ? ', { digest = "sha-256" }' : '') + '))'
 
-  const file = litString('lua', ent.name + '.bin')
+  const file = litString(LANG, ent.name + '.bin')
   const resume = null == reader ? undefined : matched +
     'local handle = ' + handle(reader.name) + '\n' +
     'local _, err = handle:save(' + file + ', { keepPartial = true })\n' +

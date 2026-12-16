@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, luaKey, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,8 @@ import {
 } from '@voxgig/apidef'
 
 import { fileLang } from './fileexample_lua'
+
+import { LANG, luaKey } from './Language_lua'
 
 
 // A type-correct, executable Lua literal for a param: numeric/boolean/table
@@ -19,7 +21,7 @@ function luaLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k || 'OBJECT' === k) return '{}'
-  return litString('lua', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -62,7 +64,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const idF = entityIdField(entity)
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Lua keyword (e.g. `end`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(entity.name, 'lua')
+    const eVar = exampleVarName(entity.name, LANG)
 
     Content(`
 ### ${entity.Name}
@@ -106,7 +108,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'lua').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -136,7 +138,7 @@ local ${eVar}, err = client:${entity.Name}():load(${loadArg})
       Content(`#### Example: List
 
 \`\`\`lua
-local ${entityListVar(eVar, 'lua')}, err = client:${entity.Name}():list(${listMatchArg('lua', entity)})
+local ${entityListVar(eVar, LANG)}, err = client:${entity.Name}():list(${listMatchArg(LANG, entity)})
 \`\`\`
 
 `)
@@ -156,7 +158,7 @@ local ${entityListVar(eVar, 'lua')}, err = client:${entity.Name}():list(${listMa
 local ${eVar}, err = client:${entity.Name}():create({
 `)
       createItems.map((it: any) => {
-        Content(`  ${luaKey(it.name)} = ${luaLit(it.type, 'example_' + it.name)}, -- ${canonToType(it.type, 'lua')}
+        Content(`  ${luaKey(it.name)} = ${luaLit(it.type, 'example_' + it.name)}, -- ${canonToType(it.type, LANG)}
 `)
       })
       Content(`})

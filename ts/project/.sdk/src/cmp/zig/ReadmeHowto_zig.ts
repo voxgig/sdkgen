@@ -9,7 +9,9 @@ import {
 
 import { zigVarName } from './utility_zig'
 
-const lit = (text: any): string => stringLiteral('zig', String(text))
+import { LANG } from './Language_zig'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -66,8 +68,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list's .ok is one entity per mock record, .err the error.
 switch (client.${method}(h.vnull()).list(${testArg}, h.vnull())) {
-    .ok => |${entityListVar(eVar, 'zig')}| {
-        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
+    .ok => |${entityListVar(eVar, LANG)}| {
+        for (${entityListVar(eVar, LANG)}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

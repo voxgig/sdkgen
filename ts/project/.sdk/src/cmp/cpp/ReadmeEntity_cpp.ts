@@ -9,6 +9,8 @@ import {
 import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
 import { fileLang } from './fileexample_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 // Type names come from the shared canonToType 'cpp' column (single source of truth).
 
@@ -108,7 +110,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'cpp').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -141,8 +143,8 @@ std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
       Content(`#### Example: List
 
 \`\`\`cpp
-std::vector<SdkEntityPtr> ${entityListVar(eVar, 'cpp')} = client->${acc}()->list(${cppListMatch(entity)}, Value::undef());
-for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
+std::vector<SdkEntityPtr> ${entityListVar(eVar, LANG)} = client->${acc}()->list(${cppListMatch(entity)}, Value::undef());
+for (const auto& ${eVar} : ${entityListVar(eVar, LANG)}) {
   std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
 }
 \`\`\`
@@ -161,7 +163,7 @@ for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
 SdkEntityPtr ${eVar} = client->${acc}()->create(vmap({
 `)
       createItems.map((it: any) => {
-        Content(`    {"${cppEscape(it.name)}", ${cppLit(it.type, 'example_' + it.name)}},  // ${canonToType(it.type, 'cpp')}
+        Content(`    {"${cppEscape(it.name)}", ${cppLit(it.type, 'example_' + it.name)}},  // ${canonToType(it.type, LANG)}
 `)
       })
       Content(`}), Value::undef());

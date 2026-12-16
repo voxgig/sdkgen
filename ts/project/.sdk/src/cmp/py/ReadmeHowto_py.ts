@@ -9,7 +9,9 @@ import {
 
 import { pyObject } from './utility_py'
 
-const lit = (text: any): string => stringLiteral('py', String(text))
+import { LANG } from './Language_py'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 function pyLit(type: any): string {
@@ -44,7 +46,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   // Sanitise the local variable name — an entity whose lowercased name is a
   // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
-  const eVar = exampleVarName(eName.toLowerCase(), 'py')
+  const eVar = exampleVarName(eName.toLowerCase(), LANG)
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
   let testArg = ''
@@ -52,14 +54,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testArg = 0 < items.length
-      ? `{${items.map((it: any) => litPair('py', it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
+      ? `{${items.map((it: any) => litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
       : ''
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `{${chosen.map((it: any) => litPair('py', it.name, pyLit(it.type))).join(', ')}}`
+    testArg = `{${chosen.map((it: any) => litPair(LANG, it.name, pyLit(it.type))).join(', ')}}`
   }
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.

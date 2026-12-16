@@ -10,7 +10,7 @@
 import Foundation
 
 public final class NetsimFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var seed: Int64 = 0
   private var faults: (Context, Value, VMap?) -> Value = { _, res, _ in res }

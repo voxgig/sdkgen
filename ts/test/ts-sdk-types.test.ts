@@ -5,10 +5,13 @@ import { deepStrictEqual, strictEqual } from 'node:assert'
 import Path from 'node:path'
 import Fs from 'node:fs'
 
-import {
-  isTsSdkType, isTsReservedType, tsSafeTypeName, tsMatchTypeName, tsTypeName, entityClassName,
-  opTypeName,
-} from '../dist/sdkgen.js'
+import { entityClassName, opTypeName } from '../dist/sdkgen.js'
+
+import { bundledModule } from './generateharness'
+
+const { isTsSdkType, isTsReservedType, tsSafeTypeName, tsMatchTypeName, tsTypeName } = bundledModule('ts')
+const { goMatchTypeName, goConstructorName: entityConstructorName } = bundledModule('go')
+const { pyMatchTypeName } = bundledModule('py')
 
 
 
@@ -62,7 +65,7 @@ describe('ts SDK type guard', () => {
       bound.filter((n) => !isTsSdkType(n) && !isTsReservedType(n)),
       [],
       'The ts entity file binds these names beside the entity data type, but ' +
-      'TS_SDK_TYPES in helpers/naming.ts does not list them. An API entity of ' +
+      'TS_SDK_TYPES in src/cmp/ts/Language_ts.ts does not list them. An API entity of ' +
       'the same name fails the ts build with "Duplicate identifier". Add them.',
     )
   })
@@ -111,6 +114,65 @@ describe('ts match type names', () => {
     }
     const names = Object.keys(coll).map(match)
     deepStrictEqual(names.filter((n) => held.has(n) || isTsSdkType(n) || isTsReservedType(n)), [])
+    strictEqual(new Set(names).size, names.length)
+  })
+
+  test('a go match type meets no data, op or class name, constructor, or other match type', () => {
+    const ent = (name: string, ops: string[] = []) =>
+      ({ name, op: Object.fromEntries(ops.map((o) => [o, { points: [] }])) })
+    const coll: any = {
+      project: ent('project', ['load']),
+      project_match: ent('project_match'),
+      project_load: ent('project_load'),
+      record: ent('record'),
+      record_type_match: ent('record_type_match'),
+      new_widget_entity: ent('new_widget_entity'),
+      new_widget_entity_match: ent('new_widget_entity_match'),
+      widget: ent('widget'),
+    }
+    const match = (n: string) => goMatchTypeName(coll[n], coll)
+    strictEqual(match('project'), 'ProjectMatch2')
+    strictEqual(match('project_load'), 'ProjectLoadMatch2')
+    strictEqual(match('record'), 'RecordMatch')
+
+    const held = new Set<string>()
+    for (const e of Object.values(coll) as any[]) {
+      held.add(e.Name)
+      held.add(entityClassName(e, coll))
+      held.add(entityConstructorName(e, coll))
+      for (const op of Object.keys(e.op)) held.add(opTypeName(e.Name, op))
+    }
+    const names = Object.keys(coll).map(match)
+    deepStrictEqual(names.filter((n) => held.has(n)), [])
+    strictEqual(new Set(names).size, names.length)
+  })
+
+
+  test('a py match type meets no data, op or class name, or other match type', () => {
+    const ent = (name: string, ops: string[] = []) =>
+      ({ name, op: Object.fromEntries(ops.map((o) => [o, { points: [] }])) })
+    const coll: any = {
+      project: ent('project', ['load']),
+      project_match: ent('project_match'),
+      project_load: ent('project_load'),
+      new_widget_entity: ent('new_widget_entity'),
+      new_widget_entity_match: ent('new_widget_entity_match'),
+      widget: ent('widget'),
+    }
+    const match = (n: string) => pyMatchTypeName(coll[n], coll)
+    strictEqual(match('project'), 'ProjectMatch2')
+    strictEqual(match('project_load'), 'ProjectLoadMatch2')
+    strictEqual(match('new_widget_entity'), 'NewWidgetEntityMatch2')
+    strictEqual(match('widget'), 'WidgetMatch')
+
+    const held = new Set<string>()
+    for (const e of Object.values(coll) as any[]) {
+      held.add(e.Name)
+      held.add(entityClassName(e, coll))
+      for (const op of Object.keys(e.op)) held.add(opTypeName(e.Name, op))
+    }
+    const names = Object.keys(coll).map(match)
+    deepStrictEqual(names.filter((n) => held.has(n)), [])
     strictEqual(new Set(names).size, names.length)
   })
 })

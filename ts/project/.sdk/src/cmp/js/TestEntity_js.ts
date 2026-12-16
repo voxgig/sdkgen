@@ -1,5 +1,6 @@
 import { boundedFacts, pointFacts, fact } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 import { flowSteps, opReachable, invalidRequest, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
@@ -34,8 +35,6 @@ import {
   each,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  jsKey,
-  jsProp,
   hasLiveScenarios,
   liveStrict,
   liveStrictNote,
@@ -54,6 +53,8 @@ import {
   projectPath
 } from './utility_js'
 
+import { LANG, jsKey, jsProp } from './Language_js'
+
 
 // See TestEntity_ts.ts for the GenCtx/OpGen contract — this file mirrors
 // it exactly, the only difference being the language string emitted.
@@ -67,6 +68,13 @@ function excludedArg(entity: any, flow: any): string {
     Object.fromEntries((gate?.plan.excluded || []).map(({ id, reason }) => [id, reason])))
   return null != getOnly ? `, 'TRUE' === process.env.${LIVE_GETONLY_ENV} ? ${map(getOnly)} : ${map(any)}` :
     0 < (any?.plan.excluded.length || 0) ? ', ' + map(any) : ''
+}
+
+
+// A JSON string, as the ts target writes it: only a live run reads the value.
+function liveJson(value: any): string {
+  return undefined === value ? 'undefined' :
+    'JSON.parse(' + templateSafe(LANG, JSON.stringify(JSON.stringify(value))) + ')'
 }
 
 
@@ -103,7 +111,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe('js', JSON.stringify(v.dflt))},`).join('')
+    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
         server: {${svars
       .map((v: any) => `
@@ -176,7 +184,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ${hasLiveScenarios(model) ? `if (process.env.${ENVVAR.live} === 'TRUE') { t.skip('Covered by live operation scenarios'); return }` : ''}
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, ${templateSafe('js', JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe('js', JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe('js', JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
+      return runLiveEntity(setup, ${liveJson(liveEntity(ctx$, entity))}, ${liveJson(liveFlowRoutes(entity, basicflow))}, '${nom(entity, 'Name')}', ${liveJson(liveFacts)}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
     }
     const client = setup.client
     const struct = setup.struct
@@ -705,9 +713,22 @@ const generateRemove: OpGen = (ctx, step, index) => {
     Content(`    ${matchvar}.id = ${rid(entity, srcdatavar)}
 `)
   }
-  parentMatch(step, matchvar)
+  parentMatch(step, matchvar, entity, srcdatavar)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      assert.strictEqual(${rid(entity, `(await ${entvar}.load(${matchvar})).data()`)}, ${rid(entity, srcdatavar)})
+    }
+`)
+  }
   Content(`    await ${entvar}.remove(${matchvar})
   `)
+  if (checked) {
+    Content(`  if (!setup.live) {
+      await assert.rejects(${entvar}.load(${matchvar}), (err) => true === err.notFound)
+    }
+  `)
+  }
 }
 
 
@@ -731,9 +752,14 @@ function fixtureIdentity(entity: any): string {
 
 // A child's route names its parents, and an entity no earlier step has
 // filled knows none of them, so the call itself gives each parent id.
-function parentMatch(step: any, matchvar: string) {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string) {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   each(step.m, (mi: any) => {
-    if ('id' !== mi.key$ && !mi.key$.endsWith('$')) {
+    if (own.includes(mi.key$)) {
+      Content(`    ${matchvar}['${mi.key$}'] = ${srcdatavar}['${mi.key$}'] ?? ${rid(entity, srcdatavar as string)}
+`)
+    }
+    else if ('id' !== mi.key$ && !mi.key$.endsWith('$')) {
       Content(`    ${matchvar}['${mi.key$}'] = setup.idmap['${mi.key$}'] ?? setup.idmap['${mi.val$}']
 `)
     }
@@ -747,7 +773,7 @@ function parentMatch(step: any, matchvar: string) {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string) {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     parentMatch(step, matchvar)
@@ -853,7 +879,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
       return
     }
     const client = ${SDK}.test(undefined, atPath({ feature: { validate: { active: true } } }))
-    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('js', JSON.stringify(bad.args))}),
+    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe(LANG, JSON.stringify(bad.args))}),
       (err) => 'validate_failed' === err.code)
   })
 `

@@ -1,4 +1,5 @@
 import { stringLiteral, flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -26,7 +27,6 @@ import {
   getMatchEntries,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  phpEntityAccessor,
   invalidRequest,
   liveFlowNeeds, liveStrict, liveStrictNote,
   liveRouteExamples, liveStepExamples, flowLoadRoute, flowLoadReadsRecord,
@@ -36,8 +36,10 @@ import {
 
 import { formatPhpValue } from './utility_php'
 
+import { LANG, phpEntityAccessor } from './Language_php'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // The live prologue of a flow built from offline fixtures: blocked without
@@ -860,8 +862,28 @@ const generateRemove: OpGen = (ctx, step, index) => {
   Content(`        $${matchvar} = [
             "id" => $${srcdatavar}[${rid(entity)}],
         ];
-${parentMatch(step, matchvar)}        $${entvar}->remove($${matchvar}, null);
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`        if (empty($setup["live"])) {
+            $this->assertSame($${srcdatavar}[${rid(entity)}], Helpers::to_map($${entvar}->load($${matchvar}, null)->data_get())[${rid(entity)}] ?? null);
+        }
 `)
+  }
+  Content(`        $${entvar}->remove($${matchvar}, null);
+`)
+  if (checked) {
+    Content(`        if (empty($setup["live"])) {
+            $${matchvar}_gone = false;
+            try {
+                $${entvar}->load($${matchvar}, null);
+            } catch (\\Throwable $err) {
+                $${matchvar}_gone = method_exists($err, 'notFound') && $err->notFound();
+            }
+            $this->assertTrue($${matchvar}_gone, "the removed record must not load");
+        }
+`)
+  }
 }
 
 
@@ -928,10 +950,13 @@ ${indent}}
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `        $${matchvar}[${lit(key)}] = $setup["idmap"][${lit(key)}] ?? $setup["idmap"][${lit(val)}] ?? null;
+    .map(([key, val]: any) => own.includes(key) ?
+      `        $${matchvar}[${lit(key)}] = $${srcdatavar}[${lit(key)}] ?? $${srcdatavar}[${rid(entity)}];
+` : `        $${matchvar}[${lit(key)}] = $setup["idmap"][${lit(key)}] ?? $setup["idmap"][${lit(val)}] ?? null;
 `).join('')
 }
 
@@ -941,7 +966,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)

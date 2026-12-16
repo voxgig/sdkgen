@@ -9,7 +9,7 @@ import Foundation
 // feature. The first match wins; when no ordering option matches, the feature
 // is appended.
 func featureAddUtil(_ ctx: Context, _ f: BaseFeature) {
-  let client = ctx.client!
+  guard let client = ctx.client else { return }
 
   if let fopts = f.addOptions() {
     let before = fopts.entries["__before__"]?.asString

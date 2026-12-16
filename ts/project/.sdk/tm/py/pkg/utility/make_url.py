@@ -73,12 +73,41 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             key = item[0]
             val = item[1]
             if val is not None and isinstance(key, str):
-                val_str = val if isinstance(val, str) else str(val)
-                url += qsep + vs.escurl(key) + "=" + vs.escurl(val_str)
-                qsep = "&"
+                for pair in _query_pairs(ctx, key, val):
+                    url += qsep + pair
+                    qsep = "&"
                 if key not in authquery:
                     resmatch[key] = val
 
     result.resmatch = resmatch
 
     return url, None
+
+
+_QUERY_DELIMITER = {
+    "spaceDelimited": "%20", "pipeDelimited": "%7C", "tabDelimited": "%09",
+}
+
+
+def _esc(val: Any) -> str:
+    return vs.escurl(val if isinstance(val, str) else str(val))
+
+
+# A query value as its parameter's style and explode send it, where OpenAPI's
+# default is form and exploded. An empty list or map sends nothing.
+def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
+    if not vs.islist(val) and not vs.ismap(val):
+        return [_esc(key) + "=" + _esc(val)]
+    args = vs.getpath(ctx.point, "args.query") if ctx.point is not None else None
+    args = args if isinstance(args, list) else []
+    arg = next((a for a in args if isinstance(a, dict) and key == a.get("orig")), None) or \
+        next((a for a in args if isinstance(a, dict) and key == a.get("name")), None) or {}
+    style = arg.get("style") if isinstance(arg.get("style"), str) else "form"
+    explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style
+    entries = vs.items(val) or []
+    if vs.ismap(val) and "deepObject" == style:
+        return [_esc(key + "[" + k + "]") + "=" + _esc(v) for k, v in entries]
+    if explode:
+        return [_esc(key if vs.islist(val) else k) + "=" + _esc(v) for k, v in entries]
+    parts = [p for k, v in entries for p in ([_esc(v)] if vs.islist(val) else [_esc(k), _esc(v)])]
+    return [_esc(key) + "=" + _QUERY_DELIMITER.get(style, ",").join(parts)] if parts else []

@@ -4,6 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.guardModelNames = guardModelNames;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
+const ancestors_1 = require("./ancestors");
 const buildIdNames_1 = require("./buildIdNames");
 const naming_1 = require("./naming");
 function guardModelNames(model, log) {
@@ -72,9 +73,9 @@ function guardLeadingDigits(model, entity, log) {
     return renames;
 }
 // Names whose generated identifiers or files meet once case is ignored, as
-// they do on macOS and Windows file systems and among PHP class and method
-// names. One entity of each such group keeps its name and the rest gain a
-// numeric suffix, chosen against every name the model holds.
+// they do on macOS and Windows file systems and in a language that folds the
+// case of names. One entity of each such group keeps its name and the rest
+// gain a numeric suffix, chosen against every name the model holds.
 function guardFoldedNames(model, entity, guarded, log) {
     const keys = Object.keys(entity).sort();
     const members = keys
@@ -119,8 +120,8 @@ function guardFoldedNames(model, entity, guarded, log) {
     return renames;
 }
 // The forms a target derives from an entity name, as a case-insensitive
-// comparison sees them: the PascalCase class form, and the snake form the
-// C-family targets build by turning every other character into `_`.
+// comparison sees them: the PascalCase class form, and the snake form a
+// target builds by turning every other character into `_`.
 function foldKeys(name) {
     return [
         'Name:' + pascalName(name).toLowerCase(),
@@ -204,7 +205,8 @@ function foldNote(ranked, renames, routes) {
     return `entity names ${ranked.map((m) => m.name).join(', ')} derive the ` +
         `same identifier or file name once case is ignored ` +
         `(${ranked.map((m) => pascalName(m.name)).join(', ')}): one file on a ` +
-        `case-insensitive filesystem (macOS, Windows), and one class in PHP. ` +
+        `case-insensitive filesystem (macOS, Windows), and one class where a ` +
+        `language ignores case in a class name. ` +
         `Renamed ${renames.map((r) => `${r.from} -> ${r.to}`).join(', ')}; the ` +
         `routes are unchanged. To choose the name yourself, move the operations ` +
         `of ${moves.join(' and ')} to an entity named as you want in the guide ` +
@@ -259,19 +261,12 @@ function renameReferences(model, renames) {
             }
         }
     }
+    const renamed = (ref) => {
+        const to = map.get((0, buildIdNames_1.entityRelationName)(ref));
+        return null == to ? ref : ref.startsWith('$.') ? '$.main.kit.entity.' + to : to;
+    };
     const entity = model?.main?.[apidef_1.KIT]?.entity;
-    (0, jostraca_1.each)(entity).forEach((ent) => {
-        const ancestors = ent?.relations?.ancestors;
-        if (!Array.isArray(ancestors)) {
-            return;
-        }
-        ent.relations.ancestors = ancestors.map((a) => Array.isArray(a)
-            ? a.map((n) => {
-                const renamed = map.get((0, buildIdNames_1.entityRelationName)(n));
-                return renamed == null ? n : n.startsWith('$.') ? '$.main.kit.entity.' + renamed : renamed;
-            })
-            : (map.get(a) ?? a));
-    });
+    (0, jostraca_1.each)(entity).forEach((ent) => (0, ancestors_1.mapAncestorEntities)(ent, renamed));
 }
 // The keys of an entity's basic and file flows, as the Test components rebuild
 // them (`Basic${nom(entity, 'Name')}Flow`, `File...Flow`), through jostraca's

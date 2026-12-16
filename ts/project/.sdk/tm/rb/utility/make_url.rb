@@ -63,9 +63,10 @@ module ProjectNameUtilities
         key = item[0]
         val = item[1]
         if val && key.is_a?(String)
-          val_str = val.is_a?(String) ? val : val.to_s
-          url += qsep + ProjectNameStruct.escurl(key) + "=" + ProjectNameStruct.escurl(val_str)
-          qsep = "&"
+          MakeUrlQueryPairs.call(ctx, key, val).each do |pair|
+            url += qsep + pair
+            qsep = "&"
+          end
           resmatch[key] = val unless authquery.include?(key)
         end
       end
@@ -73,5 +74,33 @@ module ProjectNameUtilities
 
     result.resmatch = resmatch
     return url, nil
+  }
+
+  MAKE_URL_QUERY_DELIMITER = {
+    "spaceDelimited" => "%20", "pipeDelimited" => "%7C", "tabDelimited" => "%09"
+  }.freeze
+
+  # A query value as its parameter's style and explode send it, where OpenAPI's
+  # default is form and exploded. An empty list or map sends nothing.
+  MakeUrlQueryPairs = ->(ctx, key, val) {
+    esc = ->(v) { ProjectNameStruct.escurl(v.is_a?(String) ? v : v.to_s) }
+    islist = ProjectNameStruct.islist(val)
+    ismap = ProjectNameStruct.ismap(val)
+    return [esc.(key) + "=" + esc.(val)] unless islist || ismap
+    ql = ctx.point ? ProjectNameStruct.getpath(ctx.point, "args.query") : nil
+    ql = [] unless ql.is_a?(Array)
+    arg = ql.find { |a| key == ProjectNameStruct.getprop(a, "orig") } ||
+      ql.find { |a| key == ProjectNameStruct.getprop(a, "name") }
+    style = ProjectNameStruct.getprop(arg, "style")
+    style = "form" unless style.is_a?(String)
+    explode = ProjectNameStruct.getprop(arg, "explode")
+    explode = "form" == style unless [true, false].include?(explode)
+    entries = ProjectNameStruct.items(val)
+    if ismap && "deepObject" == style
+      return entries.map { |k, v| esc.(key + "[" + k + "]") + "=" + esc.(v) }
+    end
+    return entries.map { |k, v| esc.(islist ? key : k) + "=" + esc.(v) } if explode
+    parts = entries.flat_map { |k, v| islist ? [esc.(v)] : [esc.(k), esc.(v)] }
+    parts.empty? ? [] : [esc.(key) + "=" + parts.join(MAKE_URL_QUERY_DELIMITER.fetch(style, ","))]
   }
 end

@@ -6,15 +6,14 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'lua'
+import { LANG } from './Language_lua'
 
 
 function propKey(name: string): string {
@@ -38,7 +37,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
   warnEntityTypeCollisions(entity, log, LANG)
 
-  File({ name: model.name + '_types.' + (target.ext || LANG) }, () => {
+  File({ name: model.name + '_types.' + (target.ext || LANG.name) }, () => {
 
     Content(`-- Typed models for the ${model.const.Name} SDK (LuaLS annotations).
 --
@@ -72,7 +71,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
+        const { items } = opTypeShape(ent, opname)
 
         Content(`---@class ${typeName}
 `)

@@ -69,10 +69,11 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 		ctx.Utility = basectx.Utility
 	}
 
-	// Ctrl
-	ctx.Ctrl = &Control{}
+	// A control or meta is made only where the base's is not taken: an
+	// entity's context, made for every listed record, takes both.
 	if c := getCtxProp(ctxmap, "ctrl"); c != nil {
 		if cm, ok := c.(map[string]any); ok {
+			ctx.Ctrl = &Control{}
 			if t, ok := cm["throw"]; ok {
 				if b, ok := t.(bool); ok {
 					ctx.Ctrl.Throw = &b
@@ -106,19 +107,26 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 			ctx.Ctrl.Headers = headersOf(cm["headers"])
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
+		} else {
+			ctx.Ctrl = &Control{}
 		}
 	} else if basectx != nil && basectx.Ctrl != nil && getCtxProp(ctxmap, "opname") == nil {
 		ctx.Ctrl = basectx.Ctrl
+	} else {
+		ctx.Ctrl = &Control{}
 	}
 
 	// Meta
-	ctx.Meta = map[string]any{}
 	if m := getCtxProp(ctxmap, "meta"); m != nil {
 		if mm, ok := m.(map[string]any); ok {
 			ctx.Meta = mm
+		} else {
+			ctx.Meta = map[string]any{}
 		}
 	} else if basectx != nil && basectx.Meta != nil {
 		ctx.Meta = basectx.Meta
+	} else {
+		ctx.Meta = map[string]any{}
 	}
 
 	// Config

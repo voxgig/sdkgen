@@ -87,10 +87,10 @@ describe('nightly parts', () => {
     }
   })
 
-  test('run in rest each command npm test runs beside the test files', () => {
+  test('run in rest each command the whole suite runs beside the test files', () => {
     const pkg = JSON.parse(Fs.readFileSync(Path.join(TS, 'package.json'), 'utf8'))
     const rest = stepArgs(NIGHTLY.REST)
-    for (const command of pkg.scripts.test.split(' && ')) {
+    for (const command of pkg.scripts['test-whole'].split(' && ')) {
       const [node, ...args] = command.split(' ')
       strictEqual(node, 'node', command)
       if (args.includes(NIGHTLY.TESTS)) {
@@ -105,6 +105,20 @@ describe('nightly parts', () => {
     }
   })
 
+  test('run in the order named, and refuse a name that is unknown or repeated', () => {
+    const names = [...Object.keys(PARTS), NIGHTLY.REST]
+    deepStrictEqual(NIGHTLY.plan(names).map((r: any) => r.part), names)
+    for (const run of NIGHTLY.plan(names)) {
+      deepStrictEqual(run.steps, NIGHTLY.steps(run.part), run.part)
+    }
+    const reversed = [...names].reverse()
+    deepStrictEqual(NIGHTLY.plan(reversed).map((r: any) => r.part), reversed)
+    strictEqual(NIGHTLY.plan([]), null)
+    strictEqual(NIGHTLY.plan(['nope']), null)
+    strictEqual(NIGHTLY.plan([names[0], 'nope']), null)
+    strictEqual(NIGHTLY.plan([names[0], names[0]]), null)
+  })
+
   test('are each named by no target of another part', () => {
     for (const [part, targets] of Object.entries(PARTS)) {
       const named = part.split('-').filter((w) => TARGETS.includes(w))
@@ -116,7 +130,7 @@ describe('nightly parts', () => {
 
 describe('nightly.yml', () => {
 
-  // The parts are the toolchains job's; the windows job runs the whole suite.
+  // The toolchains job runs one part per job.
   const job = WORKFLOW.split(/^(?=  \S)/m).find((b) => b.startsWith('  toolchains:')) ?? ''
   const steps = job.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
 
@@ -131,5 +145,29 @@ describe('nightly.yml', () => {
     ok(/^ +name: .*\$\{\{ matrix\.part \}\}/m.test(steps), 'the job name does not say its part')
     ok(/^ +- run: node build\/nightly-parts\.js \$\{\{ matrix\.part \}\}$/m.test(steps))
     ok(!/\bnpm (run )?test\b|\bnode\b[^\n]* --test\b/.test(steps), 'a step runs a suite of its own')
+  })
+
+  // One windows job runs the whole suite; several run every part between them.
+  test('runs the whole suite on windows, in one job or every part once across several', () => {
+    const win = (WORKFLOW.split(/^(?=  \S)/m).find((b) => b.startsWith('  windows:')) ?? '')
+      .split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+    ok(/^ +runs-on: windows-latest$/m.test(win), 'no windows job')
+
+    const whole = /^ +- run: npm run test-whole$/m.test(win)
+    const split = /^ +- run: node build\/nightly-parts\.js \$\{\{ matrix\.parts \}\}$/m.test(win)
+    ok(whole !== split, 'the windows job runs the whole suite, or the parts its matrix names, and not both')
+
+    if (split) {
+      const m = /^( +)parts:\n((?:\1  - .+\n)+)/m.exec(win)
+      ok(null != m, 'no parts list in the windows matrix')
+      const jobs = m[2].trim().split('\n').map((l) => l.trim().replace(/^- /, '').split(/\s+/))
+      ok(1 < jobs.length, 'a split that is one job')
+      deepStrictEqual(jobs.flat().sort(), [...Object.keys(PARTS), NIGHTLY.REST].sort())
+      for (const parts of jobs) {
+        ok(null != NIGHTLY.plan(parts), parts.join(' '))
+      }
+      ok(/^ +name: .*\$\{\{ matrix\.parts \}\}/m.test(win), 'the job name does not say its parts')
+      ok(!/\bnpm (run )?test\b|\bnode\b[^\n]* --test\b/.test(win), 'a step runs a suite of its own')
+    }
   })
 })

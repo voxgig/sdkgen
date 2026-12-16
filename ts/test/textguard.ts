@@ -11,7 +11,7 @@ import {
   Changelog,
 } from '../dist/sdkgen.js'
 import {
-  FENCES, mention, linkFindings, markerFindings, fenceFindings, offFindings,
+  mention, linkFindings, markerFindings, fenceFindings, offFindings,
 } from '../dist/helpers/textguard.js'
 import type { GuardFinding } from '../dist/helpers/textguard.js'
 import { REQUIRED_FEATURE } from '../dist/helpers/targetguard.js'
@@ -19,6 +19,7 @@ import { providedBy } from '../dist/helpers/applicability.js'
 
 import {
   API_MODEL, KIT, STAGE, SCAFFOLD, makeModel, makeRoot, docsRoot, layeredFs, makeLog,
+  bundledLanguage, bundledTargets,
 } from './generateharness'
 
 
@@ -503,8 +504,22 @@ function marker(run: Run): Finding[] {
 }
 
 
+// Each bundled target's own tag, by its directory; a consumer has none.
+const FENCES: Record<string, string> = Object.fromEntries(bundledTargets()
+  .map((t: string) => [t, bundledLanguage(t).fence]).filter(([, fence]) => null != fence))
+
+
+// The reference target's print call, which a row copied from it keeps under
+// any tag: no other target's language has a console object.
+const REFERENCE = {
+  fences: ['ts', 'js', 'typescript', 'javascript'],
+  content: /\bconsole\.(log|error|warn|info|debug)\(/,
+  cause: 'content:ts',
+}
+
+
 function codeFences(run: Run): Finding[] {
-  return tagged(run, fenceFindings(run.lines, FENCES))
+  return tagged(run, fenceFindings(run.lines, FENCES, REFERENCE))
 }
 
 
@@ -745,6 +760,17 @@ function findings(base: Run, run: Run, v: Variation, full: boolean): Finding[] {
 }
 
 
+// The memory each worker of the full matrix is allowed, which leaves the rest
+// of a small machine to the parent and everything else on it.
+const WORKER_MEMORY = 3 * 1024 ** 3
+
+// One worker per core, as far as the memory this process may use allows.
+function workerCount(cores: number, total: number, constrained: number): number {
+  const memory = 0 < constrained ? Math.min(total, constrained) : total
+  return Math.max(1, Math.min(cores, Math.floor(memory / WORKER_MEMORY)))
+}
+
+
 type Survey = { ran: string[], found: Finding[], written: Map<string, Set<string>> }
 
 // Workers take the variations in turn, each against its own baseline run. The
@@ -800,6 +826,8 @@ export type {
 }
 
 export {
+  WORKER_MEMORY,
+  workerCount,
   TARGETS,
   SDK_TARGETS,
   FEATURES,

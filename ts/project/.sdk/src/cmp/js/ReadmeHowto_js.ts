@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, jsObject, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,9 @@ import {
 
 import { exampleValue } from './utility_js'
 
-const lit = (text: any): string => stringLiteral('js', String(text))
+import { LANG, jsKey, jsObject, jsProp } from './Language_js'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -24,7 +26,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // only when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
-  const eVar = exampleVarName(eName.toLowerCase(), 'js')
+  const eVar = exampleVarName(eName.toLowerCase(), LANG)
 
   const primaryOpDef = exampleEntity && primaryOp && exampleEntity.op && exampleEntity.op[primaryOp]
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
@@ -62,9 +64,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead
   // and omits the stateful section (there is no op to retain state across).
   const testModeExample = 'list' === primaryOp
-    ? `const ${entityListVar(eVar, 'js')} = await client.${eName}().list(${testCallArg})
-// ${entityListVar(eVar, 'js')} is an array of ${eName} entities, one per mock record
-console.log(${entityListVar(eVar, 'js')}.map((${eVar}) => ${eVar}.data()))`
+    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testCallArg})
+// ${entityListVar(eVar, LANG)} is an array of ${eName} entities, one per mock record
+console.log(${entityListVar(eVar, LANG)}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
     ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record

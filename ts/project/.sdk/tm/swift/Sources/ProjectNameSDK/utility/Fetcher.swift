@@ -470,6 +470,7 @@ private func sendOnce(
     if let e = box.err { throw e }
 
     respData = box.data
+    box.data = nil
     http = box.resp as? HTTPURLResponse
   }
 
@@ -505,8 +506,10 @@ private func sendOnce(
     respData = all
   }
 
-  // Bytes that are not text still reach the unreadable-body error.
+  // Bytes that are not text still reach the unreadable-body error. Only the
+  // text is read from here on, so the bytes go before the parse copies it.
   let bodyText = respData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+  respData = nil
 
   var jsonBody: Value = .noval
   var unreadable = false
@@ -526,12 +529,21 @@ private func sendOnce(
 }
 
 func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> Value {
-  if ctx.client!.mode != "live" {
+  guard let client = ctx.client else {
+    throw ctx.clientFreed
+      ? ctx.makeError("client_freed",
+        "Client freed: the ProjectNameSDK client of this context has been dropped (URL was: \"\(fullurl)\")")
+      : ctx.makeError("fetch_no_client", "Expected context client.")
+  }
+  // The steps below read the client from the context again.
+  defer { withExtendedLifetime(client) {} }
+
+  if client.mode != "live" {
     throw ctx.makeError("fetch_mode_block",
-      "Request blocked by mode: \"\(ctx.client!.mode)\" (URL was: \"\(fullurl)\")")
+      "Request blocked by mode: \"\(client.mode)\" (URL was: \"\(fullurl)\")")
   }
 
-  let options = ctx.client!.optionsMap()
+  let options = client.optionsMap()
   if gpath(options, "feature", "test", "active") == .bool(true) {
     throw ctx.makeError("fetch_test_block",
       "Request blocked as test feature is active (URL was: \"\(fullurl)\")")

@@ -716,6 +716,28 @@ runsection('makeContext', sub {
   like($body_str, qr/"name"/, 'make_fetch_def body: body content');
 }
 
+{
+  my $ctx = make_test_full_ctx($client, $utility);
+  $ctx->{spec} = ProjectNameSpec->new({
+    'base' => 'http://localhost:8080', 'prefix' => '', 'path' => 'items', 'suffix' => '',
+    'params' => {}, 'query' => {}, 'headers' => {}, 'method' => 'POST', 'step' => 'start',
+    'body' => { 'thing' => { 'items' => [1, Voxgig::Struct::JTRUE(), { 'box' => 'a  b' }] } },
+  });
+  $ctx->{result} = ProjectNameResult->new({});
+
+  my ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  ok(!defined $err, 'make_fetch_def compact body: no error');
+  is($fetchdef->{body}, '{"thing":{"items":[1,true,{"box":"a  b"}]}}',
+    'make_fetch_def compact body: no indentation');
+
+  # A string on a point that declares no JSON body goes as given.
+  my $given = qq({\n  "box": 1\n});
+  $ctx->{spec}{body} = $given;
+  ($fetchdef, $err) = $utility->{make_fetch_def}->($ctx);
+  ok(!defined $err, 'make_fetch_def string body: no error');
+  is($fetchdef->{body}, $given, 'make_fetch_def string body: as given');
+}
+
 
 # === makeOptions ===
 

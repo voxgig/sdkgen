@@ -121,7 +121,7 @@ voxgig-sdkgen -y target add go        # dry run: logs the plan, writes nothing
 ## Verify
 
 ```bash
-cd ../ts && npm install && npm run build && npm test
+cd ../ts && npm install && npm test
 ```
 
 ## See also

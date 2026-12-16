@@ -327,6 +327,63 @@ sub is_sdk_error {
   is($out, $preset, 'make_result short-circuits a preset result');
 }
 
+# The first entity the client makes, whatever this API names it.
+sub an_entity {
+  my ($sdk) = @_;
+  my $pkg = ref $sdk;
+  no strict 'refs';
+  for my $sym (sort keys %{"${pkg}::"}) {
+    next unless $sym =~ /^[A-Z]/ && $sym ne 'TO_JSON';
+    next unless defined &{"${pkg}::${sym}"};
+    my $ent = eval { $sdk->$sym() };
+    return $ent if Scalar::Util::blessed($ent) && $ent->can('make');
+  }
+  return undef;
+}
+
+# A hook that records each name it fires, in front of the client's own.
+sub recording {
+  my ($u, $fired) = @_;
+  my $hook = $u->{feature_hook};
+  $u->{feature_hook} = sub {
+    my ($ctx, $name) = @_;
+    push @$fired, $name;
+    return $hook->($ctx, $name);
+  };
+}
+
+SKIP: {
+  my $sdk = ProjectNameSDK->test(undef, undef);
+  my $ent = an_entity($sdk);
+  skip 'this SDK has no entity', 3 unless defined $ent;
+  my $u = $sdk->get_root_ctx->{utility};
+  my @fired;
+  recording($u, \@fired);
+
+  my @items = ({ 'id' => 'item0' }, { 'id' => 'item1' }, { 'id' => 'item2' });
+  my $ctx = $u->{make_context}->({ 'opname' => 'list' }, $ent->{_entctx});
+  $ctx->{spec} = spec_of();
+  $ctx->{result} = ProjectNameResult->new({ 'ok' => 1, 'resdata' => [map { +{ %$_ } } @items] });
+  my ($result, $err) = $u->{make_result}->($ctx);
+  ok(!defined $err, 'make_result listed records: no error');
+
+  my @counts = map { my $name = $_; scalar grep { $_ eq $name } @fired }
+    qw(PostConstructEntity SetData GetData);
+  is_deeply(\@counts, [3, 3, 0], 'make_result fires each entity hook once per listed record');
+  my @apart = grep { $_->{_utility} != $u } @{ $result->{resdata} };
+  is(scalar @apart, 0, 'each listed record holds the client utility');
+}
+
+SKIP: {
+  my $sdk = ProjectNameSDK->test(undef, undef);
+  my $ent = an_entity($sdk);
+  skip 'this SDK has no entity', 1 unless defined $ent;
+  my @seen;
+  recording($sdk->get_root_ctx->{utility}, \@seen);
+  $ent->data_set({ 'id' => 'item0' });
+  is_deeply(\@seen, ['SetData'], 'an entity sees a utility member the client sets after it was made');
+}
+
 
 # === make_request ===
 

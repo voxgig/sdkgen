@@ -1,11 +1,12 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath, nom } from '@voxgig/apidef'
 
 import { phpOptionArray } from './utility_php'
+import { LANG, phpEntityAccessor } from './Language_php'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -47,11 +48,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
   const listed = exampleEntity && 'list' === primaryOp
-    ? seededList('php', exampleEntity, idF, 'test01') : null
+    ? seededList(LANG, exampleEntity, idF, 'test01') : null
   const seedSentence = idF
     ? '. Seed fixture\ndata via the `entity` option so offline calls resolve without a live server'
     : ''
-  const record = idF ? (listed ? listed.record : [litPair('php', idF, '"test01"')]).join(', ') : ''
+  const record = idF ? (listed ? listed.record : [litPair(LANG, idF, '"test01"')]).join(', ') : ''
   const testCtor = idF
     ? `${model.const.Name}SDK::test([\n    "entity" => ["${exampleEntity.name}" => ["test01" => [${record}]]],\n])`
     : `${model.const.Name}SDK::test()`
@@ -62,14 +63,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = matchExampleItems(exampleEntity, primaryOp, idF)
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testCallArg = 0 < items.length
-      ? `[${items.map((it: any) => litPair('php', it.name, it.name === idF ? '"test01"' : phpLit(it.type))).join(', ')}]`
+      ? `[${items.map((it: any) => litPair(LANG, it.name, it.name === idF ? '"test01"' : phpLit(it.type))).join(', ')}]`
       : ''
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testCallArg = `[${chosen.map((it: any) => litPair('php', it.name, phpLit(it.type))).join(', ')}]`
+    testCallArg = `[${chosen.map((it: any) => litPair(LANG, it.name, phpLit(it.type))).join(', ')}]`
   }
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.

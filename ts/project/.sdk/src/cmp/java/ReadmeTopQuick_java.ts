@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, opRequestShape, javaMapOf, matchExampleItems, javaMapItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
+
+import { javaMapItems, javaMapOf } from './Language_java'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {

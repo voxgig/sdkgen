@@ -667,6 +667,7 @@ class PrimaryUtilityTest {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  // It gets this JVM's heap ceiling, which a larger test heap raises.
   @Test
   fun fetcherGetOnlyGuard() {
     val out = if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) {
@@ -674,6 +675,7 @@ class PrimaryUtilityTest {
     } else {
       val pb = ProcessBuilder(
         ProcessHandle.current().info().command().orElse("java"),
+        "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
         "-cp", System.getProperty("java.class.path"), PrimaryUtilityTest::class.java.name,
       )
       pb.environment()["VOXGIG_GETONLY_GUARD"] = "TRUE"
@@ -757,6 +759,31 @@ class PrimaryUtilityTest {
     assertEquals("POST", fetchdef["method"])
     assertTrue(fetchdef["body"] is String, "expected body string, got ${fetchdef["body"]}")
     assertTrue((fetchdef["body"] as String).contains("\"name\""), "expected body to contain name")
+  }
+
+  @Test
+  fun makeFetchDefCompactBody() {
+    val client = client()
+    val utility = utility()
+    val ctx = makeTestFullCtx(client, utility)
+    ctx.spec = Spec(
+      fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", linkedMapOf<String, Any?>(), "query", linkedMapOf<String, Any?>(),
+        "headers", linkedMapOf<String, Any?>(), "method", "POST", "step", "start",
+        "body", fhMap("thing", fhMap("items", listOf(1, true, fhMap("box", "a  b")))),
+      ),
+    )
+    ctx.result = Result(linkedMapOf())
+
+    val fetchdef = utility.makeFetchDef(ctx)
+    assertEquals("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}", fetchdef["body"])
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (given in listOf<Any>("{\n  \"box\": 1\n}", "{\n  }".toByteArray())) {
+      ctx.spec!!.body = given
+      assertTrue(given === utility.makeFetchDef(ctx)["body"], "expected the body as given")
+    }
   }
 
   @Test

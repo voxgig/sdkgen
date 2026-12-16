@@ -30,8 +30,10 @@ import {
   stringLiteral,
 } from '@voxgig/sdkgen'
 
+import { LANG } from './Language_py'
 
-const lit = (text: any): string => stringLiteral('py', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 function normalizePathParams(

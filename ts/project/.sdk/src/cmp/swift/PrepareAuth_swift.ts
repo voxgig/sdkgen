@@ -111,7 +111,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   }
 
   let headers = spec.headers
-  let options = ctx.client!.optionsMap()
+  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()
 
   // A call passing the credential header as an argument its operation
   // declares sends that value, under the declared or the run-time name.
@@ -233,7 +233,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   }
 
   let query = spec.query
-  let options = ctx.client!.optionsMap()
+  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()
 
   // Public APIs that need no auth omit the options.auth block entirely.
   let auth = getprop(.map(options), .string("auth"))
@@ -315,7 +315,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   }
 
   let headers = spec.headers
-  let options = ctx.client!.optionsMap()
+  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()
 
   // Public APIs that need no auth omit the options.auth block entirely.
   let auth = getprop(.map(options), .string("auth"))

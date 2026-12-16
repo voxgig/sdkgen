@@ -47,7 +47,8 @@
 
 (defn- new-entity [client entarg]
   (let [[entopts start] (split-entarg entarg)
-        utility (core/get-utility client)
+        ;; The client's own utility, as every context of the client holds it.
+        utility (core/client-utility client)
         data (atom (vs/jm))
         match (atom (vs/clone start))
         ;; Set when a remove marks this instance deleted.

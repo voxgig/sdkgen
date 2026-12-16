@@ -2,7 +2,7 @@
 import { each } from 'jostraca'
 
 import { canonKey } from './canonType'
-import { opRequestShape } from './opShape'
+import { opTypeShape } from './opShape'
 
 
 // Backtick-wrapped, as the model and struct write an injection. Built per
@@ -153,7 +153,7 @@ function entityDataSpec(ent: any): Record<string, any> {
 
 
 function entityOpSpec(ent: any, opname: string): Record<string, any> | null {
-  const { items } = opRequestShape(ent, opname)
+  const { items } = opTypeShape(ent, opname)
   if (0 === items.length) {
     return null
   }
