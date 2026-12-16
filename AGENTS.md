@@ -1446,6 +1446,24 @@ emitted broken source reached the fleet unchallenged.
   address is not a key for it either, because a finished call's address is
   reused. The "per-call feature state ends with the call" lane in
   `generatedcompile.test.ts` runs each target's own pin.
+- **An elixir call runs in a struct scope, and what the scope made is freed
+  when it ends.** The elixir struct port keeps a node as a row in an ETS
+  table that nothing collects, so each entity operation, `direct`,
+  `graphql`, `prepare` and `stream` runs inside `Pipeline.scoped/1`
+  (`Voxgig.Struct.scope/1`, voxgig/struct#209). The scope frees every row
+  the call made that its result does not reach and that it did not write
+  into an older node. Three rules follow for a change to the target. A node
+  the SDK caches outside the heap goes through `keep/1` where it is stored,
+  as the config, the schema, the option spec and the secrets feature do, or
+  the next call reads a freed row. Work moved to another process joins the
+  call's scope with `scope_token/0` and `scope_join/2`, as `timeout.ex` and
+  `transfer.ex` do, or the rows that process makes belong to no scope and
+  stay. And what the SDK hands a callback is freed with the call, so a
+  generated test whose callback stores a node keeps it (`S.keep/1`), and the
+  README tells an application the same. `test/heap_test.exs` measures the
+  rows calls leave against an unscoped control, and the lane `elixir:
+  operations leave only what their results and the client hold` requires
+  its lines.
 
 ---
 

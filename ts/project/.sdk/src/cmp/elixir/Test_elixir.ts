@@ -9,6 +9,7 @@ import { cmp, each, Folder, File, Content, entityCollection } from '@voxgig/sdkg
 import { TestEntity } from './TestEntity_elixir'
 import { TestDirect } from './TestDirect_elixir'
 import { TestClean } from './TestClean_elixir'
+import { TestHeap } from './TestHeap_elixir'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_elixir'
 
 
@@ -42,6 +43,9 @@ end
 
     // The canary sweep (test/clean_test.exs), picked up by `mix test`.
     TestClean({ target, entity })
+
+    // The struct heap after many calls (test/heap_test.exs).
+    TestHeap({ target, entity })
 
     // Validate the documented elixir examples in the README/REFERENCE docs.
     ReadmeExamplesTest({ target })

@@ -4,9 +4,11 @@ package sdktest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	neturl "net/url"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	sdk "GOMODULE"
@@ -58,6 +60,34 @@ func fhResponse(status int, data any, headers map[string]any) map[string]any {
 		"json":       (func() any)(func() any { return data }),
 		"headers":    h,
 	}
+}
+
+// fhLetGo is a body that counts the times it is let go.
+type fhLetGo struct {
+	mu       sync.Mutex
+	released int
+}
+
+func (b *fhLetGo) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (b *fhLetGo) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.released++
+	return nil
+}
+
+func (b *fhLetGo) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.released
+}
+
+// fhHeld is fhResponse with a body that counts the times it is let go.
+func fhHeld(status int, body *fhLetGo) map[string]any {
+	res := fhResponse(status, map[string]any{"ok": status < 400}, nil)
+	res["body"] = body
+	return res
 }
 
 // fhRecorder is a mock transport recording every call, replying via an

@@ -167,7 +167,7 @@ defect more than once.
 ## What is NOT covered here
 
 `@voxgig/sdkgen-langpack` (dart, haskell, lean) is outside this tool's write
-root. Its vendored sekreto and plugin trees keep their `VENDORED:` headers
-but have no route table, no manifest and no guard of their own — resyncing
-them is a manual copy. That gap is recorded in the routes.json note, and
-is a known limit rather than an oversight.
+root, as the routes.json note records. The pack has a route table of its
+own, `vendor/routes.json`, and the same tool: `make vendor` there writes its
+manifest and `make vendor-check` verifies it. Point that table at the same
+checkpoint and resync the pack in its own repository.

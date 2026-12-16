@@ -316,9 +316,18 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 		err error
 	}
 	out := make(chan landed, 1)
+	// An answer that lands once the limit has lapsed is let go.
+	var mu sync.Mutex
+	gone := false
 	t.arm("connect")
 	go func() {
 		res, err := send(def)
+		mu.Lock()
+		defer mu.Unlock()
+		if gone {
+			CancelBody(res)
+			return
+		}
 		out <- landed{res, err}
 	}()
 
@@ -327,13 +336,19 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	case got = <-out:
 	case <-t.lapse:
 		release()
+		mu.Lock()
+		gone = true
+		select {
+		case late := <-out:
+			CancelBody(late.res)
+		default:
+		}
+		mu.Unlock()
 		return nil, t.stopped()
 	}
 	if expired := t.stopped(); nil != expired {
 		release()
-		if nil != got.err {
-			CancelBody(got.res)
-		}
+		CancelBody(got.res)
 		return nil, expired
 	}
 	if nil != got.err {

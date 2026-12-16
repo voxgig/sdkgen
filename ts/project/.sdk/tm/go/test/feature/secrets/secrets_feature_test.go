@@ -1378,6 +1378,108 @@ func TestSecretsDirectPath(t *testing.T) {
 	}
 }
 
+// heldBody is an answer's body that counts the times it is let go.
+type heldBody struct {
+	mu       sync.Mutex
+	released int
+}
+
+func (b *heldBody) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (b *heldBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.released++
+	return nil
+}
+
+func (b *heldBody) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.released
+}
+
+// An answer the exchange or its retry does not hand on is let go once: a
+// refusal retried, a purchase refused, a hop followed, an answer beside an
+// error. One handed on, or read for its token, is not.
+func TestSecretsExchangeLetsGo(t *testing.T) {
+	skipWithoutAuth(t)
+	os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+	defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+	held := func(fetch func(string, map[string]any) (map[string]any, error),
+		exchange map[string]any) []string {
+		names := []string{}
+		bodies := []*heldBody{}
+		counting := func(url string, fetchdef map[string]any) (map[string]any, error) {
+			res, err := fetch(url, fetchdef)
+			if nil != res {
+				body := &heldBody{}
+				res["body"] = body
+				names = append(names, fmt.Sprint(res["status"])+" "+
+					strings.TrimPrefix(url, "http://secrets.test/api"))
+				bodies = append(bodies, body)
+			}
+			return res, err
+		}
+		client := secretsClient(makewire(), map[string]any{
+			"allow":  map[string]any{"op": "direct"},
+			"system": map[string]any{"fetch": counting},
+			"feature": secretsOpts(map[string]any{
+				"name":     "refresh_token",
+				"exchange": exchange,
+			}),
+		})
+		client.Direct(map[string]any{"path": "/thing"})
+		out := []string{}
+		for i, name := range names {
+			out = append(out, name+": "+strconv.Itoa(bodies[i].count()))
+		}
+		return out
+	}
+
+	retried := makewire()
+	retried.apistatus = []int{401, 200}
+
+	refused := makewire()
+	refused.apistatus = []int{401}
+	refused.tokenok = 1
+
+	moved := makewire()
+	movedfetch := func(url string, fetchdef map[string]any) (map[string]any, error) {
+		if strings.HasSuffix(url, "/auth/token") {
+			return map[string]any{"status": 307, "statusText": "Temporary Redirect",
+				"headers": map[string]any{"location": "/api/moved/token"}}, nil
+		}
+		return moved.fetch(strings.Replace(url, "/moved/token", "/auth/token", 1), fetchdef)
+	}
+
+	beside := makewire()
+	besidefetch := func(url string, fetchdef map[string]any) (map[string]any, error) {
+		res, err := beside.fetch(url, fetchdef)
+		if strings.HasSuffix(url, "/auth/token") {
+			return res, errors.New("read: connection reset by peer")
+		}
+		return res, err
+	}
+
+	got := map[string][]string{
+		"retried": held(retried.fetch, map[string]any{"active": true}),
+		"refused": held(refused.fetch, map[string]any{"active": true}),
+		"moved":   held(movedfetch, map[string]any{"active": true, "redirect": "same-origin"}),
+		"beside":  held(besidefetch, map[string]any{"active": true}),
+	}
+	want := map[string][]string{
+		"retried": {"200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0", "200 /thing: 0"},
+		"refused": {"200 /auth/token: 0", "401 /thing: 0", "500 /auth/token: 1"},
+		"moved":   {"307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 0"},
+		"beside":  {"200 /auth/token: 1"},
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("the answers were let go %v time(s), not %v", got, want)
+	}
+}
+
 func TestSecretsMalformedProviderEntry(t *testing.T) {
 	skipWithoutAuth(t)
 	// A kind NAME where a provider or spec belongs.

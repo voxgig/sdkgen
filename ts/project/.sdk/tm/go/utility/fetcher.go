@@ -282,11 +282,7 @@ func carriesFile(ctx *core.Context) bool {
 
 // A body that is not read is let go.
 func cancelBody(res map[string]any) {
-	for _, body := range []any{res["stream"], res["body"]} {
-		if closer, ok := body.(io.Closer); ok {
-			closer.Close()
-		}
-	}
+	core.LetGo(res["stream"], res["body"])
 }
 
 // CancelBody lets go of an answer a feature does not keep.
