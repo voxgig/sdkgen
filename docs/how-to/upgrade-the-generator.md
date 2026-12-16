@@ -3007,31 +3007,6 @@ A target's install section names its registry by the spelling its language
 module gives. A registry the module does not list is printed as the model
 names it.
 
-### Word a surface of the target's own with `term`
-
-The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
-words any other surface with `term`. Its `word` names the surface in a list
-of surfaces, and its `noun` follows the target's title in the documents.
-The bundled `py-data` now declares
-`term: { word: 'data', noun: 'data package' }`, and the safe path brings
-that line into the project's copy. A copy of `py-data` from an earlier
-release keeps the same words without it.
-
-A target in a package that declares any other surface gives it a `term`:
-
-```aontu
-# .sdk/model/target/<name>.aontu
-surface: 'plugin'
-term: { word: 'plugin', noun: 'plugin' }
-```
-
-Earlier releases also worded `data` and `seneca-provider`. 4.76.0 words
-them only for a copy of the bundled `py-data`. Any other target that
-declares one of them, or any other word, without a `term` is named by its
-title, and `package check` warns about it. A release before 4.76.0 ignores
-`term`, and `package check` notes that when the package's `engines.sdkgen`
-admits one.
-
 ### Read placeholders from the target in a package's suite
 
 `PLACEHOLDERS`, which the test kit exports, no longer lists `GOMODULE`.
@@ -3194,6 +3169,11 @@ waits. It changes nothing an application calls, but a test that counted on
 no wait now takes as long as each delay: read
 [Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
 
+4.77.0 also lets a target word a surface of its own with `term`. A project
+on the safe path needs no edit for it. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
 ### Expect the `ocaml` SDK to wait without a `sleep` option
 
 Until 4.77.0 an `ocaml` SDK waited only through a feature's `sleep` option.
@@ -3224,6 +3204,31 @@ Nine cases of the feature suite pin the default, each named for its wait
 and ending in `_without_sleep`, among them
 `cancel.retry_backoff_without_sleep`, and `ts/test/generatedcompile.test.ts`
 runs them in an SDK generated with every feature.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.77.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.77.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ### Know which generated files change in 4.77.0
 

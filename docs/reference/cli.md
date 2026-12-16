@@ -444,7 +444,7 @@ gate. What it checks:
 | `manifest-parity-surface` | error | A target's `parity` tier disagrees with its surface: `CONSUMER` on an SDK, or another tier on a target that is not one. A target is graded `CONSUMER` exactly when its surface is not `sdk`. |
 | `target-surface-unknown` | warn | The target declares a `surface` word the generator does not word itself (`sdk`, `cli`, `mcp`), and no `term` with both a `word` and a `noun` words it. Generation reads it as unknown and names the target by its title. Give a surface of the target's own a `term`; any other word is a misspelling. |
 | `target-surface-since` | info | The target declares `sdk`, `cli` or `mcp`, and `engines.sdkgen` admits releases older than the one that first reads it. Those releases ignore the slot. |
-| `target-term-since` | info | The target words its own surface with `term`, and `engines.sdkgen` admits releases older than 4.76.0, the first that reads it. Those releases ignore `term`. |
+| `target-term-since` | info | The target words its own surface with `term`, and `engines.sdkgen` admits releases older than 4.77.0, the first that reads it. Those releases ignore `term`. |
 | `target-term-ignored` | warn | The target gives a `term` to `sdk`, `cli` or `mcp`. The generator words those itself, so generation ignores the `term`. |
 | `target-facts` | error | The fact rules fail on the target's model alone, so a project that installs it cannot generate. |
 | `target-entity-off` | error | An SDK target switches its entity phase off. Its main module and documents still name the entity classes that phase writes, so the SDK does not build, and `generate` refuses it. |
