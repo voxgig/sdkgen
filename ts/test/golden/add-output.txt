@@ -841,7 +841,7 @@ src/cmp/java/CodecIndex_java.ts 981d4b98d904
 src/cmp/java/Config_java.ts 57e6095c2cb0
 src/cmp/java/EntityBase_java.ts ac3da23ea6f8
 src/cmp/java/EntityOperation_java.ts e66863d4a002
-src/cmp/java/EntityTypes_java.ts 9c166e7e0bb7
+src/cmp/java/EntityTypes_java.ts f67c56cf9b29
 src/cmp/java/Entity_java.ts c3fbb2070c8d
 src/cmp/java/Gitignore_java.ts 549792550319
 src/cmp/java/MainEntity_java.ts 3f146ec80ca7
@@ -1116,7 +1116,7 @@ src/cmp/kotlin/CodecIndex_kotlin.ts a2e674651b98
 src/cmp/kotlin/Config_kotlin.ts 95af0032622a
 src/cmp/kotlin/EntityBase_kotlin.ts afa36713ef4c
 src/cmp/kotlin/EntityOperation_kotlin.ts ea019cd45fe0
-src/cmp/kotlin/EntityTypes_kotlin.ts 208fad4da0d2
+src/cmp/kotlin/EntityTypes_kotlin.ts e190536626f8
 src/cmp/kotlin/Entity_kotlin.ts 9144c8c2de2a
 src/cmp/kotlin/Gitignore_kotlin.ts f164b2f3bdde
 src/cmp/kotlin/MainEntity_kotlin.ts bca2e71d5f00
@@ -2112,7 +2112,7 @@ src/cmp/scala/CodecIndex_scala.ts f17a9b687ee8
 src/cmp/scala/Config_scala.ts b150d7585b33
 src/cmp/scala/EntityBase_scala.ts 95d5e61aa06f
 src/cmp/scala/EntityOperation_scala.ts 5de61f269ee2
-src/cmp/scala/EntityTypes_scala.ts f771dae06c03
+src/cmp/scala/EntityTypes_scala.ts 736df72d97a1
 src/cmp/scala/Entity_scala.ts a4cf4f25b027
 src/cmp/scala/Gitignore_scala.ts 4c75b5801ca5
 src/cmp/scala/MainEntity_scala.ts 911328e9d2ca

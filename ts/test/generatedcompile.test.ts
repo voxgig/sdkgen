@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -22728,3 +22728,124 @@ describe('a model past what one JVM method holds compiles', () => {
       'clojure: the literal is one function, so this model no longer tests the limit')
   })
 })
+
+
+// Each target's widest type that keeps its shape, beside one a field wider.
+// Each width is the fields beside the id.
+const WIDE_TYPES: Record<string, { widths: number[], kept: RegExp, past: RegExp }> = {
+  java: { widths: [253, 254], kept: /^ {2}public record Widea\(/m, past: /^ {2}public static final class Wideb \{$/m },
+  kotlin: { widths: [244, 245], kept: /^ {2}data class Widea\(/m, past: /^ {2}class Wideb \{$/m },
+  scala: { widths: [253, 254], kept: /^ {2}final case class Widea\(/m, past: /^ {2}final class Wideb \{$/m },
+}
+
+
+// Loads every class of the typed model in `dir`, as a caller naming one does.
+const TYPES_PROBE_JAVA = `import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.stream.Collectors;
+
+public class TypesProbe {
+  public static void main(String[] args) throws Exception {
+    Path root = Paths.get(args[0]);
+    List<String> names;
+    try (var walk = Files.walk(root)) {
+      names = walk.map((p) -> root.relativize(p).toString().replace('\\\\', '/'))
+        .filter((n) -> n.matches(".*Types\\\\$[^/]*\\\\.class"))
+        .map((n) -> n.substring(0, n.length() - 6).replace('/', '.'))
+        .sorted().collect(Collectors.toList());
+    }
+    try (URLClassLoader loader = new URLClassLoader(new URL[] { root.toUri().toURL() }, null)) {
+      for (String name : names) {
+        Class.forName(name, false, loader);
+      }
+    }
+    System.out.println("types: " + names.size() + " loaded");
+  }
+}
+`
+
+
+function wideTypes(target: string, files: Record<string, string>): void {
+  const path = Object.keys(files).find((p) => /^core\/\w+Types\.(java|kt|scala)$/.test(p))
+  ok(null != path, target + ': no typed model was generated')
+  const { kept, past } = WIDE_TYPES[target]
+  ok(kept.test(files[path!]) && past.test(files[path!]),
+    target + ': the model no longer puts one type at the limit and one past it')
+}
+
+
+describe('a type past what a JVM method takes compiles', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wide-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('java: a type past what a record holds compiles', async (t) => {
+    const mvn = toolchain('mvn')
+    if (null == mvn || null == toolchain('javac')) return t.skip('needs maven and a JDK')
+
+    const sdkroot = Path.join(tmp, 'java')
+    const files = await generateTo('java', sdkroot, wideModel(WIDE_TYPES.java.widths))
+
+    const built = run(mvn, ['-B', '-q', '-DskipTests', 'compile'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('java: ' + tail(built.out, 3))
+    ok(built.ok, 'java: the SDK does not compile:\n' + tail(built.out))
+    wideTypes('java', files)
+  })
+
+
+  test('kotlin: a type past what a data class holds compiles and loads', async (t) => {
+    const gradle = toolchain('gradle')
+    const javac = toolchain('javac')
+    const java = toolchain('java')
+    if ('win32' === process.platform || null == gradle || null == javac || null == java) {
+      return t.skip('needs gradle and a JDK (and not windows, where gradle hangs)')
+    }
+
+    const sdkroot = Path.join(tmp, 'kotlin')
+    const files = await generateTo('kotlin', sdkroot, wideModel(WIDE_TYPES.kotlin.widths))
+
+    const built = run(gradle, ['--console=plain', 'compileKotlin'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('kotlin: ' + tail(built.out, 3))
+    ok(built.ok, 'kotlin: the SDK does not compile:\n' + tail(built.out))
+
+    // kotlinc writes a class the JVM refuses to load, so the check is a load.
+    const probe = Path.join(sdkroot, 'zz-probe')
+    Fs.mkdirSync(probe, { recursive: true })
+    Fs.writeFileSync(Path.join(probe, 'TypesProbe.java'), TYPES_PROBE_JAVA)
+    const compiled = run(javac, ['-d', probe, Path.join(probe, 'TypesProbe.java')], sdkroot)
+    ok(compiled.ok, 'kotlin: the probe does not compile:\n' + tail(compiled.out))
+    const ran = run(java, ['-cp', probe, 'TypesProbe', Path.join(sdkroot, 'build', 'classes', 'kotlin', 'main')],
+      sdkroot)
+    ok(ran.ok && /^types: [1-9]\d* loaded$/m.test(ran.out), 'kotlin: a type does not load:\n' + tail(ran.out))
+    wideTypes('kotlin', files)
+  })
+
+
+  test('scala: a type past what a case class holds compiles', async (t) => {
+    const make = toolchain('make')
+    if (null == make || null == toolchain('javac') || null == toolchain('scala-cli')) {
+      return t.skip('needs make, javac and scala-cli')
+    }
+
+    const sdkroot = Path.join(tmp, 'scala')
+    const files = await generateTo('scala', sdkroot, wideModel(WIDE_TYPES.scala.widths))
+
+    const built = run(make, ['build'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('scala: ' + tail(built.out, 3))
+    ok(built.ok, 'scala: the SDK does not compile:\n' + tail(built.out))
+    wideTypes('scala', files)
+  })
+})
+

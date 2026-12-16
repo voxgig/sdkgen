@@ -3006,6 +3006,14 @@ function largeModel(entities: number, fields: number): string {
 }
 
 
+// One CRUD entity per width, named wide and a letter from a on, each with that
+// many fields beside its id.
+function wideModel(widths: number[]): string {
+  return entityOnly(widths.map((fields, i) => crudEntity('wide' + String.fromCharCode(97 + i),
+    Array.from({ length: fields }, (_, f) => 'f' + f))).join(''))
+}
+
+
 // Named to sort after the fixture's own entities.
 const OPLESS_ENTITY = `
 main: kit: entity: zone: {
@@ -3182,6 +3190,7 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
 export {
   KIT,
   largeModel,
+  wideModel,
   matchSlotModel,
   STAGE,
   SCAFFOLD,

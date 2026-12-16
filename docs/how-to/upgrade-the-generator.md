@@ -2304,6 +2304,31 @@ a program makes its client with a private copy instead:
 `Sdk_features.make_client_base ~config:(Sdk_config.make_config ())
 ~make_feature:Sdk_config.make_feature options`.
 
+### Expect a wide Java, Kotlin or Scala type to compile and load
+
+A type of the typed model whose fields take more parameters than a JVM
+method can is now a plain class. A JVM method takes at most 255 parameter
+slots. A Java record and a Scala case class pass that limit at 255 fields,
+in their constructors, so the SDK did not compile: `javac` reported `too
+many parameters`, and the Scala compiler `a parameter list's length cannot
+exceed 254`. A Kotlin data class passes it at 246 fields, in the `copy`
+method it generates. `kotlinc` compiled that SDK, and the JVM then refused
+to load the type, with `ClassFormatError: Too many arguments in method
+signature`. A type's fields are an entity's fields, or a request type's
+fields and path parameters.
+
+Past those limits, a type has a constructor that takes no arguments and one
+mutable member per field, null until it is set: a `public static final
+class` of public fields in Java, a `class` of `var` properties in Kotlin,
+and a `final class` of `var` fields in Scala. It has none of what a record,
+data class or case class adds: no constructor that takes the fields, no
+`copy`, no accessor per component and no equality by value. A type within
+the limits keeps its shape. No operation takes or returns a type of the
+typed model, so nothing changes for an application that names no such type. A
+project that keeps an edited copy of `EntityTypes_java.ts`,
+`EntityTypes_kotlin.ts` or `EntityTypes_scala.ts` in its `.sdk/src/cmp/`
+takes this release's change to it, or its SDK keeps the old shape.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2322,6 +2347,9 @@ a program makes its client with a private copy instead:
 | `ocaml` | `sdk_client.ml` | The constructors pass `Sdk_config.shared_config ()`. |
 | `ocaml` | `sdk_features.ml` | The `test` feature's mock reads a copy of a point's arguments. |
 | `ocaml` | `test/t_construction.ml` and `test/t_main.ml` | Test that clients share one config, and that the suite leaves it as built. |
+| `java` | `core/<Name>Types.java` | A type of more than 254 fields is a class of public fields, not a record. |
+| `kotlin` | `core/<Name>Types.kt` | A type of more than 245 fields is a class of `var` properties, not a data class. |
+| `scala` | `core/<Name>Types.scala` | A type of more than 254 fields is a class of `var` fields, not a case class. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
