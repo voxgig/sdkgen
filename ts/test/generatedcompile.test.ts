@@ -169,7 +169,8 @@ const BACKSTOP_MS = 30 * 1000
 
 
 // Off CI, a tree a test writes where nothing stood goes when the test ends,
-// with its build output; one a suite's before() writes stays for the suite.
+// with its build output; one a suite's before() writes stays for the suite,
+// as does one a test makes before it writes it.
 const testTrees: string[][] = []
 
 function claimTree(root: string): void {
@@ -820,6 +821,15 @@ describe('a lane child off CI', () => {
     })
     strictEqual(Fs.existsSync(made), !LANE_LEAN, made)
     ok(Fs.existsSync(Path.join(kept, 'b.txt')), 'a tree that stood before the test was removed')
+  })
+
+  test('keeps a tree its test made before writing it, once that test ends', async (t) => {
+    const first = Path.join(tmp, 'first')
+    await t.test('makes it, then writes it', () => {
+      Fs.mkdirSync(first)
+      materialise({ 'c.txt': 'c' }, first)
+    })
+    ok(Fs.existsSync(Path.join(first, 'c.txt')), 'a tree its test made before writing it went with that test')
   })
 })
 
@@ -16119,6 +16129,8 @@ describe('probes driven through a generated SDK', () => {
       ('' === extra ? '' : '-agent')
     if (!generated.has(key)) {
       const sdkroot = Path.join(tmp, key)
+      // Made first, so claimTree leaves to after() a tree later tests reuse.
+      Fs.mkdirSync(sdkroot, { recursive: true })
       generated.set(key, generateTo(target, sdkroot, MEDIA_MODEL + extra, features).then(() => sdkroot))
     }
     return generated.get(key)!
