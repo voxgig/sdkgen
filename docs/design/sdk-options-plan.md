@@ -2009,6 +2009,43 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the member a method, as ts's `options()` is, so the assignment fails to
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
+- csharp's make-options differs from ts's in three places beyond the
+  `server_var_required` code filed above, none of them made by its port,
+  and each is what an SDK that moves nothing does, so each waits for the
+  canonical release (R15). *Filed 2026-12-16 from P4.* An invalid option
+  whose message holds a value clean masks is refused as `options_invalid`,
+  the SDK's own error carrying the masked message, where ts raises struct's
+  error masked; one whose message holds nothing to mask is struct's own
+  `InvalidOperationException`, as in ts. `auth_required` ends
+  `pass ["auth"] = null` where ts ends `pass auth: null`, which the
+  generated construction test pins; it is how a csharp caller writes the
+  pair, as cpp's `{"auth", Value(nullptr)}` is. And `server_var_required`
+  writes `- pass` where ts writes `— pass`, as java, perl, c and cpp do,
+  and names the map to pass in csharp's syntax. The port places the chosen
+  scheme's name at `auth.scheme` as ts does, where 4.77.0 placed it only
+  where the auth option held a map, as rb, php and perl did; a generated
+  config holds that map wherever it declares a scheme, so no generated SDK
+  sees the difference. Two stay, each for a reason of the language. A
+  `utility` key that names no member of the `Utility` class, or whose value
+  is not that member's delegate type, is kept in `Utility.Custom`, since
+  the class has no open set of members to add one to, as ts's object has.
+  And no `system.fetch` default is placed, since .NET has no runtime fetch
+  function: the fetcher sends with an `HttpClient` of its own where the
+  option is unset.
+- csharp's root context still takes a write into its `Options`, a public
+  field that a context built by hand needs, and `GetRootCtx()` hands that
+  context to any caller (F16). Since D20 closed F16 in csharp it holds a
+  copy made at construction, so no write into it reaches a request. In
+  4.77.0 it was the map the client read: a header written inside `headers`
+  was sent and a replaced `base` was called, by `Direct()` and by an
+  operation's steps alike, and a map assigned in place of the whole reached
+  every context made after it, so an operation's steps refused each method,
+  that map holding no `allow`. `OptionsMap()` copies the map the client
+  reads, as it did. The construction test pins all three writes, each sent
+  both ways, and the same writes, spelled for 4.77.0's templates, reach a
+  request there. The canonical release can close the field to callers, so
+  the assignment fails to compile where it now does nothing. *Filed
+  2026-12-16 from P4.*
 
 ## 13. Risks
 
