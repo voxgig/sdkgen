@@ -9,6 +9,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 
+from projectname_sdk.core.response import let_go
 from projectname_sdk.utility.option import feature_options
 
 if TYPE_CHECKING:
@@ -240,6 +241,12 @@ def register_location(ctx: Any, requested: Any, response: Any) -> None:
         pass
 
 
+# An answer a step does not keep is let go.
+def cancel_body(res: Any) -> None:
+    if isinstance(res, dict):
+        let_go(res.get("stream"), res.get("body"))
+
+
 def _loopback(parts: SplitResult) -> bool:
     return (parts.hostname or "").lower() in _LOOPBACK
 
@@ -417,27 +424,40 @@ def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
 
     landed: dict[str, Any] = {}
     done = threading.Event()
+    lock = threading.Lock()
 
     def run() -> None:
         try:
-            landed["out"] = send(fdef)
+            out = send(fdef)
         except BaseException as err:
-            landed["out"] = (None, err)
+            out = (None, err)
+        # An answer that lands once the limit has lapsed is let go.
+        with lock:
+            if landed.get("gone"):
+                cancel_body(out[0])
+                return
+            landed["out"] = out
         done.set()
 
     threading.Thread(target=run, daemon=True).start()
     while not done.is_set():
         kind, ms, left = timer.remaining()
         if left is not None and left <= 0:
+            with lock:
+                landed["gone"] = True
+                if "out" in landed:
+                    cancel_body(landed["out"][0])
             return None, timer.expire(kind, ms)
         done.wait(0.05 if left is None else min(left, 0.05))
 
-    if timer.expired is not None:
-        return None, timer.expired
     res, err = landed["out"]
+    if timer.expired is not None:
+        cancel_body(res)
+        return None, timer.expired
     if err is not None:
         failed = _timeout_kind(err)
         if failed is not None and not getattr(err, "is_sdk_error", False):
+            cancel_body(res)
             return None, timer.expire(failed, connect if failed == "connect" else idle)
         return res, err
     timer.moved()

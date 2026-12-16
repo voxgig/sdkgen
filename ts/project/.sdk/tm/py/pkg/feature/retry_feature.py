@@ -9,6 +9,7 @@ import time
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.option import feature_option
+from projectname_sdk.utility.transfer import cancel_body
 
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -103,6 +104,7 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
                         raise raised
                     return res, err
                 if not callable(reopen):
+                    cancel_body(res)
                     return None, _spent(ctx, res, err, raised)
 
             if cancelled or not self._retryable(res, err, raised) or attempt >= retries:
@@ -114,6 +116,7 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
 
             wait = self._backoff(res, attempt, min_delay, max_delay, factor)
             self._track(ctx, attempt + 1, res, err, raised, wait)
+            cancel_body(res)
             if self._sleep(wait, fetchdef):
                 return None, self._aborted(ctx)
             attempt += 1

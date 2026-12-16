@@ -11,6 +11,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import OPTION, config_option, feature_path, option
+from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -430,9 +431,12 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             if nxt is None:
                 break
             at = nxt
+            cancel_body(res)
             res, err = fetch(at, fetchdef)
             hops += 1
 
+        if err is not None:
+            cancel_body(res)
         if isinstance(err, ProjectNameError):
             raise err
         if err is not None:
@@ -442,6 +446,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         status = 0 if not isinstance(res, dict) else (res.get("status") or 0)
 
         if 200 > status or 300 <= status:
+            cancel_body(res)
             raise Exception(
                 "secrets: token exchange failed: " + str(status)
                 + " from " + url)
@@ -533,6 +538,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
                 self._cred = token
 
+            cancel_body(res)
             self._reauth(fetchdef, token)
 
             attempt += 1
