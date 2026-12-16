@@ -84,18 +84,80 @@ static Value keyedOr(const Value& opts) {
   return pinned.is_undef() ? opts : pinned;
 }
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepareAuth sends it. Read from a default client because a
-// test's `auth: null` leaves no name to read.
-static const std::string& credHeader() {
+// Where the credential travels, as the config says prepareAuth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: null` leaves no name to read.
+static const std::string& credIn() {
+  static const std::string in =
+    fhPlacement(getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")));
+  return in;
+}
+
+static const std::string& credName() {
   static const std::string name = [] {
     std::string n = as_str(Struct::getpath(sdktest::atHome(ProjectNameSDK::testSDK(
         Value::undef(), sdktest::atPath(keyedOr(Value::undef())))->options), {"auth", "name"}));
     if (n.empty()) return std::string("authorization");
-    for (auto& c : n) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    if ("header" == credIn()) {
+      for (auto& c : n) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
     return n;
   }();
   return name;
+}
+
+static std::string pctDecode(const std::string& text) {
+  auto hex = [](char c) {
+    return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
+      'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
+  };
+  std::string out;
+  for (size_t i = 0; i < text.size(); i++) {
+    if ('%' == text[i] && i + 2 < text.size() && 0 <= hex(text[i + 1]) && 0 <= hex(text[i + 2])) {
+      out += static_cast<char>(hex(text[i + 1]) * 16 + hex(text[i + 2]));
+      i += 2;
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+// The credential a request carries where the scheme places it, or undef. A
+// request carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+static Value placed(const std::string& url, const Value& headers) {
+  std::vector<std::string> found;
+  if ("query" == credIn()) {
+    for (size_t from = url.find('?'); std::string::npos != from;) {
+      size_t end = url.find('&', from + 1);
+      std::string pair = url.substr(from + 1, std::string::npos == end ? end : end - from - 1);
+      size_t eq = pair.find('=');
+      if (credName() == pctDecode(pair.substr(0, eq))) {
+        found.push_back(std::string::npos == eq ? "" : pctDecode(pair.substr(eq + 1)));
+      }
+      from = end;
+    }
+  } else if ("cookie" == credIn()) {
+    std::string cookie = as_str(getp(headers, "cookie"));
+    for (size_t from = 0; from <= cookie.size();) {
+      size_t end = std::min(cookie.find(';', from), cookie.size());
+      std::string piece = cookie.substr(from, end - from);
+      size_t a = piece.find_first_not_of(' ');
+      piece = std::string::npos == a ? "" : piece.substr(a, piece.find_last_not_of(' ') - a + 1);
+      size_t eq = piece.find('=');
+      if (credName() == piece.substr(0, eq)) {
+        found.push_back(std::string::npos == eq ? "" : piece.substr(eq + 1));
+      }
+      from = end + 1;
+    }
+  } else if (headers.is_map() && !mapget(headers, credName()).is_undef()) {
+    found.push_back(as_str(mapget(headers, credName())));
+  }
+  if (found.empty()) return Value::undef();
+  std::string joined;
+  for (size_t i = 0; i < found.size(); i++) joined += (0 < i ? ", " : "") + found[i];
+  return Value(joined);
 }
 
 // ---- the recording live transport ------------------------------------------
@@ -116,7 +178,8 @@ struct Rec {
     // SNAPSHOT the fetchdef: the exchange retry rewrites the credential
     // header of the same map in place (as go does), so a recorded reference
     // would show every attempt carrying the LAST token.
-    calls.push_back(vmap({{"url", Value(url)}, {"fetchdef", Struct::clone(fetchdef)}}));
+    calls.push_back(vmap({{"url", Value(url)}, {"fetchdef", Struct::clone(fetchdef)},
+                          {"auth", placed(url, getp(fetchdef, "headers"))}}));
 
     if (std::string::npos != url.find(tokenpath)) {
       int n = ++token;
@@ -134,19 +197,13 @@ struct Rec {
     return fhResponse(status, vmap({{"ok", Value(true)}, {"n", Value(n)}}), Value::undef());
   }
 
-  // The credential header the i-th call left with ("" when none).
+  // The credential the i-th call left with ("" when none).
   std::string auth(size_t i) const {
-    if (i >= calls.size()) return "";
-    Value fd = getp(calls[i], "fetchdef");
-    Value h = getp(fd, "headers");
-    Value a = getp(h, credHeader());
-    return a.is_string() ? a.as_string() : "";
+    return i < calls.size() ? as_str(getp(calls[i], "auth")) : "";
   }
 
   bool hasAuth(size_t i) const {
-    if (i >= calls.size()) return false;
-    Value h = getp(getp(calls[i], "fetchdef"), "headers");
-    return h.is_map() && !mapget(h, credHeader()).is_undef();
+    return i < calls.size() && !mapget(calls[i], "auth").is_undef();
   }
 
   std::string body(size_t i) const {
@@ -209,11 +266,13 @@ static Value secretsOpts(const Value& providers, const Value& more = Value::unde
   return o;
 }
 
-// The header prepareAuth would build for this client and token: the model
+// The value prepareAuth would place for this client and token: the model
 // decides the prefix and Basic, so both are read off the live options rather
 // than assumed. Under Basic the token is the key half of the encoded pair.
+// The query and the cookie take the key as it is.
 static std::string expectAuth(SdkClient* client, const std::string& token,
                               const std::string& secret = "") {
+  if ("header" != credIn()) return token;
   Value options = sdktest::atHome(client->options);
   std::string prefix = as_str(Struct::getpath(options, {"auth", "prefix"}));
   std::string value = is_true(Struct::getpath(options, {"auth", "basic"}))
@@ -428,7 +487,7 @@ static void t_provider_error_fails_entity_op() {
   FhOpResult cr = ch->op(fhOp("load"));
   ASSERT_TRUE(cr.ok, "entity control: op failed: " + (cr.err ? cr.err->msg : std::string("")));
   ASSERT_EQ(crec->calls.size(), (size_t)1, "entity control: exactly one call");
-  Value auth = getp(crec->headers(0), credHeader());
+  Value auth = placed(crec->url(0), crec->headers(0));
   ASSERT_EQ(as_str(auth), expectAuth(ch->client.get(), "CHAINKEY"),
             "entity control: the chain credential reached the header");
 }
@@ -700,6 +759,8 @@ static void t_exchange_retry_paired() {
 // Whichever scheme the client chose, and whatever it says of Basic, the
 // re-placed token is what prepareAuth places with it as the credential.
 static void t_exchange_retry_as_prepare_auth() {
+  int fails = sdktest::fails();
+  int checked = 0;
   for (bool basic : {false, true}) {
     std::string what = basic ? "auth {basic: true}" : "auth {}";
     auto auth = [basic] { return basic ? vmap({{"basic", Value(true)}}) : vmap(); };
@@ -713,8 +774,13 @@ static void t_exchange_retry_as_prepare_auth() {
       {"apikey", Value(std::string("ACCESS02"))}}))))->prepare(vmap({{"path", Value(std::string("/"))}}));
     ASSERT_EQ(rec->api, 2, what + ": retried once");
     // calls: token, api(401), token, api(200)
-    ASSERT_EQ(rec->auth(3), as_str(getp(getp(fetchdef, "headers"), credHeader())),
+    ASSERT_EQ(rec->auth(3), as_str(placed(as_str(getp(fetchdef, "url")), getp(fetchdef, "headers"))),
               what + ": the re-placed token differs from prepareAuth's");
+    checked++;
+  }
+  if (fails == sdktest::fails()) {
+    std::printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
+                checked, credIn().c_str());
   }
 }
 
@@ -907,7 +973,7 @@ static void t_exchange_test_mode_buys_nothing() {
   FhOpResult r = h->op(fhOp("load"));
   ASSERT_TRUE(r.ok, "test mode: op failed: " + (r.err ? r.err->msg : std::string("")));
   ASSERT_EQ(rec->calls.size(), (size_t)1, "test mode: exactly one call, and it is the API call");
-  Value auth = getp(rec->headers(0), credHeader());
+  Value auth = placed(rec->url(0), rec->headers(0));
   ASSERT_EQ(as_str(auth), expectAuth(h->client.get(), "test-access_token"),
             "test mode: the deterministic fake token");
 }
@@ -924,7 +990,7 @@ static void t_entity_op_gets_chain_credential() {
   FhOpResult r = h->op(fhOp("list"));
   ASSERT_TRUE(r.ok, "entity: op failed: " + (r.err ? r.err->msg : std::string("")));
   ASSERT_EQ(rec->calls.size(), (size_t)1, "entity: one call");
-  ASSERT_EQ(as_str(getp(rec->headers(0), credHeader())), expectAuth(h->client.get(), "CHAINKEY"),
+  ASSERT_EQ(as_str(placed(rec->url(0), rec->headers(0))), expectAuth(h->client.get(), "CHAINKEY"),
             "entity: the chain credential on the entity path");
 }
 
@@ -1168,7 +1234,9 @@ static void t_exchange_redirect_same_origin() {
       std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
       Value fd = vs::getelem(args, Value(int64_t(1)));
       if (0 != url.rfind("http://api.test/", 0)) elsewhere++;
-      if (base + "/thing" == url) return fhResponse(200, vmap({{"ok", Value(true)}}), Value::undef());
+      if (base + "/thing" == url.substr(0, url.find('?'))) {
+        return fhResponse(200, vmap({{"ok", Value(true)}}), Value::undef());
+      }
       calls.push_back(url + " " + as_str(getp(fd, "method")) + " " +
                       as_str(getp(fd, "redirect")) + " " + as_str(getp(fd, "body")));
       if (base + "/auth/token" != url) {
@@ -1394,9 +1462,13 @@ static void t_exchange_client_credentials() {
 
 // Off by the config where it declares no auth, else by `auth: null`: either
 // way the feature places no credential, buys no token and retries nothing.
+// The credential prepareAuth places, or a header or URL holding a secret.
 static bool carries(const Rec& rec, size_t i) {
   static const std::vector<std::string> SECRETS = {"OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"};
   if (rec.hasAuth(i)) return true;
+  for (const auto& secret : SECRETS) {
+    if (contains(rec.url(i), secret)) return true;
+  }
   Value headers = getp(getp(rec.calls[i], "fetchdef"), "headers");
   if (!headers.is_map()) return false;
   for (const auto& kv : *headers.as_map()) {

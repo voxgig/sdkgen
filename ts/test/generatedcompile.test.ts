@@ -6103,38 +6103,8 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
           lane.target + ': the gated secrets suite was not generated')
 
-        const cmd = lane.command(sdkroot)
-        if (null == cmd) {
-          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-        }
-
-        if (null != lane.prepare) {
-          const built = lane.prepare(sdkroot)
-          if (built.timedOut) return t.skip(lane.target + ': ' + built.out)
-          const unbuildable = lane.unbuildable
-          const gap = built.ok || null == unbuildable ? undefined
-            : built.out.split('\n').find((line) => unbuildable.test(line))
-          if (null != gap) return t.skip(lane.target + ': not buildable here: ' + gap.trim())
-          ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
-        }
-
-        const probe = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
-        if (probe.unlaunchable) {
-          return t.skip(lane.target + ': the toolchain could not be started here: ' +
-            tail(probe.out, 3))
-        }
-        if (probe.timedOut) return t.skip(lane.target + ': ' + probe.out)
-        const gap = unusable(probe.out)
-        if (null != gap && !probe.ok) {
-          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
-            tail(probe.out))
-        }
-
-        const out = probe.out.replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '')
-        ok(probe.ok, lane.target + ' secrets suite failed where the primary signs:\n' +
-          failureExcerpt(out))
-        const unrun = lane.unrun?.(out)
-        if (null != unrun) return t.skip(lane.target + ': ' + unrun)
+        const out = secretsSuiteOut(t, lane, sdkroot, 'where the primary signs')
+        if (undefined === out) return
         ok(!out.includes(UNKEYED_REASON),
           lane.target + ': the secrets suite found no scheme to pin:\n' + tail(out))
         authOff(lane.target, out, 'option')
@@ -6142,10 +6112,99 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         refreshExpiry(lane.target, out)
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
+        replaced(lane.target, out, 'header')
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
       })
+  }
+})
+
+
+// Builds and runs a lane's secrets suite: its output, or undefined where the
+// test skipped, saying why.
+function secretsSuiteOut(t: TestContext, lane: SecretsSuiteLane, sdkroot: string,
+  where: string): string | undefined {
+  const skip = (why: string) => { t.skip(why); return undefined }
+
+  const cmd = lane.command(sdkroot)
+  if (null == cmd) {
+    return skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  if (null != lane.prepare) {
+    const built = lane.prepare(sdkroot)
+    if (built.timedOut) return skip(lane.target + ': ' + built.out)
+    const unbuildable = lane.unbuildable
+    const gap = built.ok || null == unbuildable ? undefined
+      : built.out.split('\n').find((line) => unbuildable.test(line))
+    if (null != gap) return skip(lane.target + ': not buildable here: ' + gap.trim())
+    ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
+  }
+
+  const probe = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+  if (probe.unlaunchable) {
+    return skip(lane.target + ': the toolchain could not be started here: ' +
+      tail(probe.out, 3))
+  }
+  if (probe.timedOut) return skip(lane.target + ': ' + probe.out)
+  const gap = unusable(probe.out)
+  if (null != gap && !probe.ok) {
+    return skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+      tail(probe.out))
+  }
+
+  const out = probe.out.replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '')
+  ok(probe.ok, lane.target + ' secrets suite failed ' + where + ':\n' + failureExcerpt(out))
+  const unrun = lane.unrun?.(out)
+  if (null != unrun) return skip(lane.target + ': ' + unrun)
+  return out
+}
+
+
+// Each secrets suite says where it found a token the exchange bought on a
+// refusal: where prepareAuth places the credential for the same options.
+function replaced(target: string, out: string, place: string) {
+  ok(new RegExp('secrets: re-placed [1-9]\\d* bought token\\(s\\) in the ' + place +
+    ' as prepareAuth places one').test(out),
+  target + ': the secrets suite did not re-place a bought token in the ' + place + ':\n' +
+    tail(out))
+}
+
+
+const SECRETS_PLACE_MODELS = [
+  { place: 'query', extra: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }" },
+  { place: 'cookie', extra: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }" },
+]
+
+describe('a secrets suite re-places a bought token where the scheme carries the credential', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-secrets-place-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of SECRETS_SUITE_LANES) {
+    for (const { place, extra } of SECRETS_PLACE_MODELS) {
+      test(lane.target + ': the secrets suite passes with the credential in the ' + place,
+        async (t) => {
+          const sdkroot = Path.join(tmp, lane.target + '-' + place)
+          await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + extra,
+            ['test', 'log', 'secrets'])
+          ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
+            lane.target + ': the gated secrets suite was not generated')
+
+          const out = secretsSuiteOut(t, lane, sdkroot, 'with the credential in the ' + place)
+          if (undefined === out) return
+          replaced(lane.target, out, place)
+          removeTree(sdkroot)
+        })
+    }
   }
 })
 

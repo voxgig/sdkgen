@@ -22,9 +22,9 @@
 // race every concurrent operation - and readers would see a torn map, not
 // a stale value. So the resolved credential is held HERE and injected into
 // each request at the transport seam; the options map stays frozen after
-// construction and every raw read on it is safe. The header the wire sees
-// is identical, because the wrapper rebuilds it exactly the way PrepareAuth
-// does, from the same options.auth.prefix.
+// construction and every raw read on it is safe. The credential the wire
+// sees is identical, because the wrapper places it exactly where and as
+// PrepareAuth does, from the same options.auth.
 //
 // WHY RESOLUTION HAPPENS AT THE TRANSPORT, not in the PreSpec hook.
 // `Direct()` and `Graphql()` both funnel through RawRequest, and the
@@ -98,6 +98,8 @@ public class SecretsFeature : BaseFeature
     // scheme the caller may choose is Basic.
     private bool _declared;
     private bool _basic;
+    private string _where = "header";
+    private string _credname = "Authorization";
 
     private string _secretname = "apikey";
     private bool _cache = true;
@@ -165,6 +167,10 @@ public class SecretsFeature : BaseFeature
                 }
             }
         }
+        var authin = StructUtils.GetPath(ctx.Config, StructUtils.Jt("options", "auth", "in")) as string;
+        _where = authin is "query" or "cookie" ? authin : "header";
+        var credname = StructUtils.GetPath(ctx.Config, StructUtils.Jt("options", "auth", "name")) as string;
+        _credname = string.IsNullOrEmpty(credname) ? "Authorization" : credname;
 
         if (!Active)
         {
@@ -576,15 +582,15 @@ public class SecretsFeature : BaseFeature
         Resolve();
         Renew();
 
-        // Inject the resolved credential into THIS request's header. The
-        // header was built by PrepareAuth from the options apikey; the
-        // chain-resolved value lives in feature state instead, so the
-        // wrapper writes it here - same construction, same suppression
-        // rules - and the shared options map stays untouched.
+        // Inject the resolved credential into THIS request, where
+        // PrepareAuth placed the options apikey; the chain-resolved value
+        // lives in feature state instead, so the wrapper writes it here -
+        // same construction, same suppression rules - and the shared options
+        // map stays untouched.
         var token = Credential();
         if ("" != token)
         {
-            Reauth(fetchdef, token);
+            url = Reauth(url, fetchdef, token);
         }
 
         if (null == _exchange)
@@ -621,11 +627,11 @@ public class SecretsFeature : BaseFeature
     // Buy a token and try the request again when the API says the current
     // one is spent.
     //
-    // The retry rewrites the credential header IN PLACE on the fetchdef,
-    // because the header was built by the synchronous PrepareAuth before
-    // this request left and carries the token that just failed. Rebuilt the
-    // way PrepareAuth builds it, from the same options auth name and prefix,
-    // so the two cannot drift.
+    // The retry rewrites the credential where the synchronous PrepareAuth
+    // placed it before this request left, holding the token that just
+    // failed: a header or the cookie IN PLACE on the fetchdef, or the query
+    // of the URL sent again. Rebuilt the way PrepareAuth builds it, from the
+    // same options auth name and prefix, so the two cannot drift.
     private object? WithRefresh(Context ctx, string url,
         Dictionary<string, object?> fetchdef, FetcherFunc inner)
     {
@@ -683,7 +689,7 @@ public class SecretsFeature : BaseFeature
                 }
             }
 
-            Reauth(fetchdef, token);
+            url = Reauth(url, fetchdef, token);
 
             attempt++;
         }
@@ -719,27 +725,43 @@ public class SecretsFeature : BaseFeature
         return !opts.TryGetValue("auth", out var auth) || null == auth;
     }
 
-    private void Reauth(Dictionary<string, object?>? fetchdef, string token)
+    // Where PrepareAuth placed the credential the API refused: a header, the
+    // query of the URL sent again, or the cookie.
+    private string Reauth(string url, Dictionary<string, object?>? fetchdef, string token)
     {
+        // Suppressed auth means NO credential, the same answer PrepareAuth
+        // gives. Reached defensively - WithRefresh does not retry at all
+        // when auth is suppressed - but this is the function that writes
+        // the credential, so it is where the rule has to hold.
+        var on = !AuthSuppressed();
+        var given = StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "name")) as string;
+        var name = string.IsNullOrEmpty(given) ? _credname : given;
+
+        if ("query" == _where)
+        {
+            return Requery(url, name, on ? token : null);
+        }
+
         if (null == fetchdef ||
             !fetchdef.TryGetValue("headers", out var hraw) ||
             hraw is not Dictionary<string, object?> headers)
         {
-            return;
+            return url;
+        }
+
+        if ("cookie" == _where)
+        {
+            Recookie(headers, name, on ? token : null);
+            return url;
         }
 
         // The header PrepareAuth writes: auth.name, lower-cased.
-        var name = StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "name"))
-            is string n && "" != n ? n.ToLowerInvariant() : "authorization";
+        var header = string.IsNullOrEmpty(given) ? "authorization" : given.ToLowerInvariant();
 
-        // Suppressed auth means NO header, the same answer PrepareAuth
-        // gives. Reached defensively - WithRefresh does not retry at all
-        // when auth is suppressed - but this is the function that writes
-        // the credential, so it is where the rule has to hold.
-        if (AuthSuppressed())
+        if (!on)
         {
-            headers.Remove(name);
-            return;
+            headers.Remove(header);
+            return url;
         }
 
         var value = _basic && true.Equals(StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "basic")))
@@ -748,7 +770,47 @@ public class SecretsFeature : BaseFeature
         var prefix = StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "prefix"))
             as string ?? "";
 
-        headers[name] = "" == prefix ? value : prefix + " " + value;
+        headers[header] = "" == prefix ? value : prefix + " " + value;
+        return url;
+    }
+
+    // The URL with the credential's pair in its query, as MakeUrl writes one,
+    // holding the token in place of the one the API refused; without a
+    // token, the URL with no such pair.
+    private static string Requery(string url, string name, string? token)
+    {
+        var key = StructUtils.EscUrl(name);
+        var at = url.IndexOf('?');
+        var pairs = at < 0 ? new List<string>() : url.Substring(at + 1).Split('&').ToList();
+        var first = pairs.FindIndex(pair => key == pair.Split('=')[0]);
+        var kept = pairs.FindAll(pair => key != pair.Split('=')[0]);
+        if (null != token)
+        {
+            kept.Insert(first < 0 ? kept.Count : first, key + "=" + StructUtils.EscUrl(token));
+        }
+        var bare = at < 0 ? url : url.Substring(0, at);
+        return 0 == kept.Count ? bare : bare + "?" + string.Join("&", kept);
+    }
+
+    // The cookie header as PrepareAuth's cookie helper writes it: the other
+    // cookies kept in order, the credential's replaced, and no header when
+    // none is left.
+    private static void Recookie(Dictionary<string, object?> headers, string name, string? token)
+    {
+        var kept = SdkUtility.CookieKeep(headers.GetValueOrDefault("cookie") as string ?? "",
+            new List<string> { name });
+        if (null != token)
+        {
+            kept.Add(name + "=" + token);
+        }
+        if (0 == kept.Count)
+        {
+            headers.Remove("cookie");
+        }
+        else
+        {
+            headers["cookie"] = string.Join("; ", kept);
+        }
     }
 
     // Under Basic the token is the key half, as apikey is: PrepareAuth's pair.

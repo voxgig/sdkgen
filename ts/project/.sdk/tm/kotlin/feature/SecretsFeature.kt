@@ -22,6 +22,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
+import KOTLINPACKAGE.utility.cookieKeep
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.resolveLocation
@@ -49,9 +50,9 @@ import KOTLINPACKAGE.utility.struct.Struct
 // LinkedHashMap while another mutated it: a ConcurrentModificationException,
 // not merely a torn read. The credential is therefore held in FEATURE STATE
 // behind a lock, the options map stays frozen after construction, and the
-// credential header is rewritten per request at the transport - built
-// the same way prepareAuth builds it, from the same options.auth name and
-// prefix, so the two cannot drift. This is go's structural deviation, adopted for a
+// credential is placed per request at the transport - where and as
+// prepareAuth places it, from the same options.auth name and prefix, so
+// the two cannot drift. This is go's structural deviation, adopted for a
 // sharper version of go's own reason.
 //
 // WHERE RESOLUTION HAPPENS. At the TRANSPORT SEAM, not in the PreSpec hook.
@@ -102,6 +103,38 @@ private fun expiry(expires: Any?): Long? {
 // the grant is chosen at run time, so its serialisation is repeated here.
 private fun formPart(value: String): String = java.net.URLEncoder.encode(value, Charsets.UTF_8)
 
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused; without a token,
+// the URL with no such pair.
+private fun requery(url: String, name: String, token: String?): String {
+  val key = Struct.escurl(name)
+  val at = url.indexOf('?')
+  val pairs = if (at < 0) listOf<String>() else url.substring(at + 1).split("&")
+  val first = pairs.indexOfFirst { key == it.substringBefore("=") }
+  val kept = pairs.filter { key != it.substringBefore("=") }.toMutableList()
+  if (null != token) {
+    kept.add(if (first < 0) kept.size else first, key + "=" + Struct.escurl(token))
+  }
+  val bare = if (at < 0) url else url.substring(0, at)
+  return if (kept.isEmpty()) bare else bare + "?" + kept.joinToString("&")
+}
+
+// The cookie header as prepareAuth's cookie helper writes it: the other
+// cookies kept in order, the credential's replaced, and no header when
+// none is left.
+private fun recookie(headers: MutableMap<String, Any?>, name: String, token: String?) {
+  val existing = headers["cookie"]
+  val kept = if (existing is String) cookieKeep(existing, listOf(name)) else mutableListOf<String>()
+  if (null != token) {
+    kept.add("$name=$token")
+  }
+  if (kept.isEmpty()) {
+    headers.remove("cookie")
+  } else {
+    headers["cookie"] = kept.joinToString("; ")
+  }
+}
+
 @Suppress("UNCHECKED_CAST")
 class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
@@ -125,6 +158,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // scheme the caller may choose is Basic.
   private var declared: Boolean = false
   private var basic: Boolean = false
+  private var where: String = "header"
+  private var credname: String = "Authorization"
 
   private var secretname: String = "apikey"
   private var cache: Boolean = true
@@ -212,6 +247,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.declared = null != authdecl
     this.basic = true == authdecl?.get("basic") ||
       (ctx.config?.get("schemes") as? List<*>).orEmpty().any { "basic" == (it as? Map<*, *>)?.get("kind") }
+    val where = authdecl?.get("in")
+    this.where = if ("query" == where || "cookie" == where) where.toString() else "header"
+    val credname = authdecl?.get("name")
+    this.credname = if (credname is String && "" != credname) credname else "Authorization"
 
     if (!this.active) {
       return
@@ -519,21 +558,22 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     resolve()
     renew()
 
-    // Inject the resolved credential into THIS request's header. The header
-    // was built by prepareAuth from the options apikey; the chain-resolved
-    // value lives in feature state instead (see `cred`), so the wrapper
-    // writes it here - same construction, same suppression rules - and the
-    // shared options map stays untouched.
+    // Inject the resolved credential into THIS request, where prepareAuth
+    // placed the options apikey; the chain-resolved value lives in feature
+    // state instead (see `cred`), so the wrapper writes it here - same
+    // construction, same suppression rules - and the shared options map
+    // stays untouched.
+    var sendurl = url
     val token = getcred()
     if ("" != token) {
-      reauth(fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, token)
     }
 
     if (null == this.exchange) {
-      return inner(ctx, url, fetchdef)
+      return inner(ctx, sendurl, fetchdef)
     }
 
-    return withrefresh(ctx, url, fetchdef, inner)
+    return withrefresh(ctx, sendurl, fetchdef, inner)
   }
 
   // renew replaces a token past the life its purchase stated. A failed
@@ -552,9 +592,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // withrefresh buys a token and tries the request again when the API says
   // the current one is spent.
   //
-  // The retry rewrites the credential header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left, and it carries the token that just failed.
+  // The retry rewrites the credential where the synchronous prepareAuth
+  // placed it before this request left, holding the token that just failed:
+  // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
+  // sent again.
   private fun withrefresh(
     ctx: Context,
     url: String,
@@ -569,13 +610,14 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     val x = this.exchange!!
     var attempt = 0
+    var sendurl = url
 
     while (true) {
       // The credential THIS attempt goes out with, captured before it
       // leaves: it is what tells a stale refusal apart from a fresh one.
       val used = getcred()
 
-      val res = inner(ctx, url, fetchdef)
+      val res = inner(ctx, sendurl, fetchdef)
 
       if (attempt >= x.retries || !spent(res)) {
         return res
@@ -603,7 +645,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         }
       }
 
-      reauth(fetchdef, token)
+      sendurl = reauth(sendurl, fetchdef, token)
 
       attempt++
     }
@@ -621,31 +663,47 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return this.lock.withLock { this.cred }
   }
 
-  private fun reauth(fetchdef: MutableMap<String, Any?>, token: String) {
-    val headers = Helpers.toMapAny(fetchdef["headers"]) ?: return
-
-    // Suppressed auth means NO header, the same answer prepareAuth gives.
+  // Where prepareAuth placed the credential the API refused: a header, the
+  // query of the URL sent again, or the cookie.
+  private fun reauth(url: String, fetchdef: MutableMap<String, Any?>, token: String): String {
+    // Suppressed auth means NO credential, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // null - but this is the function that writes the credential, so it is
     // where the rule has to hold. The options map is FROZEN after
     // construction (this feature never writes it), so the raw read is safe
     // on any thread.
     val auth = this.liveopts["auth"]
+    val on = authon() && auth is Map<*, *>
+    val given = (auth as? Map<*, *>)?.get("name")
+    val name = if (given is String && "" != given) given else this.credname
+
+    if ("query" == this.where) {
+      return requery(url, name, if (on) token else null)
+    }
+
+    val headers = Helpers.toMapAny(fetchdef["headers"]) ?: return url
+
+    if ("cookie" == this.where) {
+      recookie(headers, name, if (on) token else null)
+      return url
+    }
+
     if (!authon() || auth !is Map<*, *>) {
       headers.remove("authorization")
-      return
+      return url
     }
 
     // The header prepareAuth wrote: auth.name, lower-cased.
     val rawname = (auth as Map<String, Any?>)["name"]
-    val name =
+    val header =
       if (rawname is String && "" != rawname) rawname.lowercase() else "authorization"
 
     val value = if (this.basic && true == auth["basic"]) pair(token) else token
 
     val prefix = auth["prefix"]
-    headers[name] =
+    headers[header] =
       if (prefix is String && "" != prefix) "$prefix $value" else value
+    return url
   }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.

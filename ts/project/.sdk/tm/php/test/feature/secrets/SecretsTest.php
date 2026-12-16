@@ -39,21 +39,60 @@ use PHPUnit\Framework\TestCase;
 // exchange tests.
 class ProjectNameSecretsWire
 {
-    private static ?string $credheader = null;
+    private static ?string $credin = null;
+    private static ?string $credname = null;
 
-    // The header the credential travels in: the DEFAULT client's auth.name,
-    // lower-cased as prepare_auth sends it. Read from a default client
-    // because a test's `auth: null` leaves no name to read.
-    public static function credheader(): string
+    // Where the credential travels, as the config says prepare_auth places it.
+    public static function credin(): string
     {
-        if (null === self::$credheader) {
+        if (null === self::$credin) {
+            $in = ProjectNameTestRunner::atHome(
+                ProjectNameConfig::shared_config()['options'] ?? [])['auth']['in'] ?? null;
+            self::$credin = is_string($in) && '' !== $in ? $in : 'header';
+        }
+        return self::$credin;
+    }
+
+    // The name the credential travels under: the DEFAULT client's auth.name,
+    // a header's lower-cased as prepare_auth sends it. Read from a default
+    // client because a test's `auth: null` leaves no name to read.
+    public static function credname(): string
+    {
+        if (null === self::$credname) {
             $client = ProjectNameSDK::test(null,
                 ProjectNameTestRunner::atPath(ProjectNameTestRunner::keyed([]) ?? []));
             $name = ProjectNameTestRunner::atHome($client->options_map())['auth']['name'] ?? null;
-            self::$credheader = is_string($name) && '' !== $name
-                ? strtolower($name) : 'authorization';
+            self::$credname = !is_string($name) || '' === $name ? 'authorization'
+                : ('header' === self::credin() ? strtolower($name) : $name);
         }
-        return self::$credheader;
+        return self::$credname;
+    }
+
+    // The credential a request carries where the scheme places it, null where
+    // it carries none. A second copy reads as both, joined, so a request
+    // still holding the refused one fails.
+    public static function placed(?string $url, array $headers): ?string
+    {
+        $found = [];
+        if ('query' === self::credin()) {
+            $at = strpos((string)$url, '?');
+            foreach (false === $at ? [] : explode('&', substr((string)$url, $at + 1)) as $pair) {
+                $kv = explode('=', $pair, 2);
+                if (self::credname() === rawurldecode($kv[0])) {
+                    $found[] = rawurldecode($kv[1] ?? '');
+                }
+            }
+        } elseif ('cookie' === self::credin()) {
+            foreach (explode(';', (string)($headers['cookie'] ?? '')) as $piece) {
+                $kv = explode('=', trim($piece), 2);
+                if (self::credname() === $kv[0]) {
+                    $found[] = $kv[1] ?? '';
+                }
+            }
+        } elseif (array_key_exists(self::credname(), $headers)) {
+            $found[] = (string)$headers[self::credname()];
+        }
+        return [] === $found ? null : implode(', ', $found);
     }
 
     /** @var array<int,array<string,mixed>> */
@@ -83,10 +122,11 @@ class ProjectNameSecretsWire
     public function record(string $fullurl, array $fetchdef): array
     {
         $headers = is_array($fetchdef['headers'] ?? null) ? $fetchdef['headers'] : [];
+        $auth = self::placed($fullurl, $headers);
         $this->calls[] = [
             'url' => $fullurl,
-            'auth' => $headers[self::credheader()] ?? null,
-            'has' => array_key_exists(self::credheader(), $headers),
+            'auth' => $auth,
+            'has' => null !== $auth,
             'values' => implode("\n", array_map(fn($v) => is_scalar($v) ? (string)$v : '', $headers)),
             'body' => $fetchdef['body'] ?? null,
             'redirect' => $fetchdef['redirect'] ?? null,
@@ -197,13 +237,14 @@ class ProjectNameSecretsTest extends TestCase
     // -----------------------------------------------------------------
     // Support.
 
-    // The header value prepare_auth writes for a token, in the form the
-    // DEFAULT client's auth gives: under Basic the token is the key half of
-    // the encoded pair, and a prefix is space-joined.
+    // The value prepare_auth places for a token, in the form the DEFAULT
+    // client's auth gives: under Basic the token is the key half of the
+    // encoded pair, and a prefix is space-joined. The query and the cookie
+    // take the key as it is.
     private function credential(string $token, string $secret = ''): string
     {
-        $auth = ProjectNameTestRunner::atHome(
-            ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])))->options_map())['auth'] ?? [];
+        $auth = 'header' === ProjectNameSecretsWire::credin() ? (ProjectNameTestRunner::atHome(
+            ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])))->options_map())['auth'] ?? []) : [];
         $prefix = is_string($auth['prefix'] ?? null) ? $auth['prefix'] : '';
         $value = true === ($auth['basic'] ?? null)
             ? base64_encode($token . ':' . $secret) : $token;
@@ -213,8 +254,14 @@ class ProjectNameSecretsTest extends TestCase
     private function assertCredential(mixed $header, string $token, string $secret = ''): void
     {
         $this->assertSame($this->credential($token, $secret), $header,
-            'expected the ' . ProjectNameSecretsWire::credheader() .
-            ' header to carry ' . $token);
+            'expected the ' . ProjectNameSecretsWire::credin() . ' ' .
+            ProjectNameSecretsWire::credname() . ' to carry ' . $token);
+    }
+
+    private function credentialOf(array $fetchdef): ?string
+    {
+        return ProjectNameSecretsWire::placed($fetchdef['url'] ?? null,
+            is_array($fetchdef['headers'] ?? null) ? $fetchdef['headers'] : []);
     }
 
     private function secretsFeatureOf($client): ?ProjectNameSecretsFeature
@@ -367,7 +414,7 @@ class ProjectNameSecretsTest extends TestCase
     {
         $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed(['apikey' => 'OPTKEY01'])));
         $fetchdef = $client->prepare(['path' => '/']);
-        $this->assertCredential($fetchdef['headers'][ProjectNameSecretsWire::credheader()] ?? null, 'OPTKEY01');
+        $this->assertCredential($this->credentialOf($fetchdef), 'OPTKEY01');
 
         $this->assertNull($this->secretsFeatureOf($client),
             'no activation and no extend: the feature must not be installed');
@@ -377,8 +424,7 @@ class ProjectNameSecretsTest extends TestCase
     {
         $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])));
         $fetchdef = $client->prepare(['path' => '/']);
-        $this->assertArrayNotHasKey(ProjectNameSecretsWire::credheader(),
-            $fetchdef['headers']);
+        $this->assertNull($this->credentialOf($fetchdef));
     }
 
     // -----------------------------------------------------------------
@@ -471,8 +517,7 @@ class ProjectNameSecretsTest extends TestCase
 
         // Nor may it surface through the fetchdef prepare() builds.
         $fetchdef = $client->prepare(['path' => '/']);
-        $this->assertArrayNotHasKey(ProjectNameSecretsWire::credheader(),
-            $fetchdef['headers']);
+        $this->assertNull($this->credentialOf($fetchdef));
     }
 
     public function testCustomProvidersAreAcceptedVerbatim(): void
@@ -899,7 +944,8 @@ class ProjectNameSecretsTest extends TestCase
     public function testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
-        foreach ([[], ['basic' => true]] as $auth) {
+        $auths = [[], ['basic' => true]];
+        foreach ($auths as $auth) {
             $sdkopts = ['secret' => 'PASS01', 'auth' => $auth];
             $wire = new ProjectNameSecretsWire();
             $wire->apistatus = [401, 200];
@@ -914,9 +960,12 @@ class ProjectNameSecretsTest extends TestCase
 
             $api = $wire->api();
             $this->assertCount(2, $api, 'expected the request to be retried');
-            $this->assertSame($fetchdef['headers'][ProjectNameSecretsWire::credheader()] ?? null,
+            $this->assertSame($this->credentialOf($fetchdef),
                 $api[1]['auth'], 'auth ' . json_encode($auth) . ': the re-placed token differs from prepare_auth\'s');
         }
+
+        print("\nsecrets: re-placed " . count($auths) . ' bought token(s) in the ' .
+            ProjectNameSecretsWire::credin() . " as prepareAuth places one\n");
     }
 
     // The refresh grant renews a token past its expires_in before it is sent,
@@ -1604,7 +1653,7 @@ ROUTER;
                 return true;
             }
             foreach ($secrets as $secret) {
-                if (str_contains((string)$call['values'], $secret)) {
+                if (str_contains($call['url'] . "\n" . $call['values'], $secret)) {
                     return true;
                 }
             }
@@ -1736,17 +1785,18 @@ if (str_ends_with($path, '/auth/token')) {
     echo '{"access_token": "RAWTOK01"}';
     return;
 }
-$auth = '';
+$seen = ['uri' => (string)($_SERVER['REQUEST_URI'] ?? '/')];
 foreach ($_SERVER as $k => $v) {
-    if ('CREDKEY' === $k) { $auth = (string)$v; }
+    if ('CREDKEY' === $k) { $seen['header'] = (string)$v; }
+    if ('HTTP_COOKIE' === $k) { $seen['cookie'] = (string)$v; }
 }
-file_put_contents($dir . '/auth.txt', $auth);
+file_put_contents($dir . '/auth.txt', json_encode($seen));
 header('content-type: application/json');
 echo '{}';
 ROUTER;
         // The server sees the credential header under its CGI name.
         $router = str_replace('CREDKEY', 'HTTP_' . strtoupper(
-            str_replace('-', '_', ProjectNameSecretsWire::credheader())), $router);
+            str_replace('-', '_', ProjectNameSecretsWire::credname())), $router);
         file_put_contents($this->dir . '/router.php', $router);
 
         // A free port: bind, read it, release it. The window between release
@@ -1878,9 +1928,19 @@ ROUTER;
         return $this->slurp('refresh.txt') ?? $this->refresh;
     }
 
+    // The credential the request carried where the scheme places it.
     public function auth(): ?string
     {
-        return $this->slurp('auth.txt') ?? $this->auth;
+        $seen = json_decode((string)($this->slurp('auth.txt') ?? $this->auth), true);
+        if (!is_array($seen)) {
+            return null;
+        }
+        $headers = array_key_exists('header', $seen)
+            ? [ProjectNameSecretsWire::credname() => $seen['header']] : [];
+        if (array_key_exists('cookie', $seen)) {
+            $headers['cookie'] = $seen['cookie'];
+        }
+        return ProjectNameSecretsWire::placed($seen['uri'] ?? null, $headers);
     }
 
     private function slurp(string $file): ?string
