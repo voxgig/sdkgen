@@ -264,6 +264,20 @@ module ProjectNameUtilities
     nil
   end
 
+  # An answer the SDK does not hand on, its body unread.
+  # @param res [Hash, ProjectNameResponse, nil]
+  # @return [void]
+  def self.cancel_body(res)
+    body = if res.is_a?(Hash)
+             res["stream"].nil? ? res["body"] : res["stream"]
+           elsif res.respond_to?(:stream) && res.respond_to?(:body)
+             res.stream.nil? ? res.body : res.stream
+           end
+    body.close if !body.is_a?(String) && body.respond_to?(:close)
+  rescue StandardError
+    nil
+  end
+
   # @param uri [URI::Generic]
   # @return [Array]
   def self.transfer_origin(uri)

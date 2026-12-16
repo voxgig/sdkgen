@@ -481,6 +481,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         end
       end
 
+      ProjectNameUtilities.cancel_body(res)
       _inject(fetchdef, token)
 
       attempt += 1
@@ -582,9 +583,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       break if nxt.nil?
       at = nxt
       hops += 1
+      ProjectNameUtilities.cancel_body(res)
       res, err = fetch.call(at, fetchdef)
     end
 
+    ProjectNameUtilities.cancel_body(res) unless err.nil?
     raise err if err.is_a?(ProjectNameError)
     unless err.nil?
       raise VoxgigSekreto::SekretoError,
@@ -594,6 +597,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     status = res.is_a?(Hash) ? res["status"].to_i : 0
 
     if 200 > status || 300 <= status
+      ProjectNameUtilities.cancel_body(res)
       raise VoxgigSekreto::SekretoError,
         "secrets: token exchange failed: #{status} from #{url}"
     end

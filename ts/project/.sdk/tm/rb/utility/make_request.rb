@@ -45,8 +45,10 @@ module ProjectNameUtilities
     # The transport runs to its end: a request whose signal cancelled
     # meanwhile is cancelled, whatever the transport returned for it.
     if ProjectNameControl.cancelled?(signal)
+      ProjectNameUtilities.cancel_body(fetched)
       response.err = ctx.make_error("request_aborted", "request aborted")
     elsif fetch_err
+      ProjectNameUtilities.cancel_body(fetched)
       response.err = fetch_err
     elsif fetched.nil?
       response = ProjectNameResponse.new({ "err" => ctx.make_error("request_no_response", "response: undefined") })
