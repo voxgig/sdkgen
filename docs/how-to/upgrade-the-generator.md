@@ -3452,15 +3452,13 @@ describes. A project with a `haskell` or `lean` target also reads
 [Move a `haskell` or `lean` target to the language pack 0.11.0](#move-a-haskell-or-lean-target-to-the-language-pack-0110).
 
 4.78.0 also lets each feature of a `go` client count every request the client
-makes at once, from several goroutines, and lets the `secrets` feature send
-its credential where the API's scheme carries one: in a header, in the query
-or in a cookie. It corrects two things as well. A feature option that a
-project's model moves out of its feature takes, at its new path, the values
-its feature declares, and a `c` request that outlives the `timeout`
-feature's deadline fails with that feature's error, whichever clock reaches
-the deadline first. None of them changes what an application calls, but a
-`go` program reads a feature's record once the requests it describes have
-returned: read
+makes at once, from several goroutines. It corrects two things as well. A
+feature option that a project's model moves out of its feature takes, at its
+new path, the values its feature declares, and a `c` request that outlives
+the `timeout` feature's deadline fails with that feature's error, whichever
+clock reaches the deadline first. None of the three changes what an
+application calls, but a `go` program reads a feature's record once the
+requests it describes have returned: read
 [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
 A test that caught the `c` transport's own failure for such a request
 catches the timeout instead: read
@@ -3704,6 +3702,41 @@ same holds at the feature's default of 30 seconds, which is also the
 transport's own limit. A file transfer's connect and idle limits are
 unchanged, and their errors still carry the limit in `timeout`.
 
+### Know which generated files change in 4.78.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
+| Each SDK target, in a project that moves a feature option | its generated `Schema` module | The moved option takes its feature's type, and a client made without it is built. |
+| `c` | `utility/http.c` | A lapse of the `timeout` feature's deadline is reported as that feature's `timeout`. |
+| `c` | `feature/timeout.c` | The feature counts the lapse its transport reports. |
+| `c` | `core/sdk.h` | It declares `request_timeout_error`, the error both report. |
+| `c` | `tests/transport_test.c` and `tests/feature_test.c` | Three checks of a lapse, one on a clock that never moves. |
+| `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
+| `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
+| `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<name>/make_options.ex`, and `lib/<name>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
+| `elixir` | `lib/<name>/transfer.ex`, and `lib/<name>/feature/timeout.ex` in a project that has the `timeout` feature | The process that sends the request joins the call's scope. |
+| `elixir` | `test/heap_test.exs`, new | Measures the rows that calls leave, against a control that runs without scopes. |
+| `elixir` | `test/codec_test.exs`, and `test/feature/binary/binary_test.exs` and `test/feature/hmac/hmac_test.exs` in a project that has those features | Each keeps what its callback stores. |
+| `elixir` | `README.md` | Gains "Memory: struct scopes". |
+| `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock reads and writes its records for one request at a time. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
+| `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
+| `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+
+## Upgrade to 4.78.1
+
+4.78.1 lets the `secrets` feature send its credential where the API's
+scheme carries one: in a header, in the query, or in a cookie. Nothing an
+application calls changes, and under a scheme that carries the credential
+in a header every target sends what it sent before. An API whose scheme
+carries it in the query or in a cookie now receives the feature's
+credential where it reads one: read
+[Expect the `secrets` feature to send its credential where the scheme carries it](#expect-the-secrets-feature-to-send-its-credential-where-the-scheme-carries-it).
+
 ### Expect the `secrets` feature to send its credential where the scheme carries it
 
 An API's scheme carries the credential in a header, in a parameter of the
@@ -3735,30 +3768,12 @@ copy of a secrets feature file in its `.sdk/tm/` takes this release's
 change to it, or its feature keeps writing a header under a query or cookie
 scheme.
 
-### Know which generated files change in 4.78.0
+### Know which generated files change in 4.78.1
 
 The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
-| Every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
-| Each SDK target, in a project that moves a feature option | its generated `Schema` module | The moved option takes its feature's type, and a client made without it is built. |
-| `c` | `utility/http.c` | A lapse of the `timeout` feature's deadline is reported as that feature's `timeout`. |
-| `c` | `feature/timeout.c` | The feature counts the lapse its transport reports. |
-| `c` | `core/sdk.h` | It declares `request_timeout_error`, the error both report. |
-| `c` | `tests/transport_test.c` and `tests/feature_test.c` | Three checks of a lapse, one on a clock that never moves. |
-| `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
-| `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
-| `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<name>/make_options.ex`, and `lib/<name>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
-| `elixir` | `lib/<name>/transfer.ex`, and `lib/<name>/feature/timeout.ex` in a project that has the `timeout` feature | The process that sends the request joins the call's scope. |
-| `elixir` | `test/heap_test.exs`, new | Measures the rows that calls leave, against a control that runs without scopes. |
-| `elixir` | `test/codec_test.exs`, and `test/feature/binary/binary_test.exs` and `test/feature/hmac/hmac_test.exs` in a project that has those features | Each keeps what its callback stores. |
-| `elixir` | `README.md` | Gains "Memory: struct scopes". |
-| `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
-| `go` | `feature/test_feature.go` | The `test` feature's mock reads and writes its records for one request at a time. |
-| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
-| `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
-| `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
 | `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
 | `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
 | `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
