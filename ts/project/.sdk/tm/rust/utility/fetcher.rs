@@ -9,8 +9,9 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{call_vfn, get_str, getp, getpath, ja, jo, json_thunk, setp};
+use crate::core::helpers::{call_vfn, get_str, getp, ja, jo, json_thunk, setp};
 use crate::core::response::header_value;
+use crate::utility::option::{entry, feature_option, option, path};
 use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
 
@@ -66,13 +67,13 @@ struct TlsTrust {
     ca: String,
 }
 
-fn tls_trust(options: &Value) -> Result<Option<TlsTrust>, ProjectNameError> {
-    let text = |key: &str| match getpath(&["tls", key], options) {
+fn tls_trust(ctx: &Context) -> Result<Option<TlsTrust>, ProjectNameError> {
+    let text = |id: &str| match option(ctx, entry(id)) {
         Value::Str(s) => s.trim().to_string(),
         _ => String::new(),
     };
-    let fingerprint = text("fingerprint");
-    let ca = text("ca");
+    let fingerprint = text("tls.fingerprint");
+    let ca = text("tls.ca");
     if fingerprint.is_empty() && ca.is_empty() {
         return Ok(None);
     }
@@ -85,7 +86,7 @@ fn tls_trust(options: &Value) -> Result<Option<TlsTrust>, ProjectNameError> {
     } else {
         return Err(ProjectNameError::new(
             "fetch_tls",
-            "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits",
+            &format!("{} is not a SHA-256 fingerprint of 64 hex digits", path("tls.fingerprint")),
         ));
     };
     Ok(Some(TlsTrust { pin, ca }))
@@ -130,9 +131,10 @@ impl ServerCertVerifier for PinnedVerifier {
         }
         if let Some(pin) = &self.pin {
             if sha256(end_entity.as_ref()) != *pin {
-                return Err(rustls::Error::General(
-                    "the server's certificate is not the one tls.fingerprint names".to_string(),
-                ));
+                return Err(rustls::Error::General(format!(
+                    "the server's certificate is not the one {} names",
+                    path("tls.fingerprint")
+                )));
             }
         }
         if !named {
@@ -327,8 +329,7 @@ fn default_http_fetch(
         return Err(refused);
     }
 
-    let options = ctx.client().map(|c| c.options_map()).unwrap_or(Value::Noval);
-    let trust = tls_trust(&options)?;
+    let trust = tls_trust(ctx)?;
     let transfer = ctx.transfer();
     let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
     let agent = agent_for(fetchdef, &trust, limits)?;
@@ -671,8 +672,7 @@ pub fn fetcher_util(
         ));
     }
 
-    let options = client.options_map();
-    if getpath(&["feature", "test", "active"], &options) == Value::Bool(true) {
+    if feature_option(ctx, "test", "active") == Value::Bool(true) {
         return Err(ctx.make_error(
             "fetch_test_block",
             &format!(
@@ -682,7 +682,7 @@ pub fn fetcher_util(
         ));
     }
 
-    let sys_fetch = getpath(&["system", "fetch"], &options);
+    let sys_fetch = option(ctx, entry("system.fetch"));
 
     if sys_fetch.is_noval() || sys_fetch.is_null() {
         return default_http_fetch(ctx, fullurl, fetchdef);
@@ -706,7 +706,7 @@ pub fn fetcher_util(
             if max < bytes.len() {
                 return Err(ctx.make_error(
                     "binary_too_large",
-                    &format!("request: body is longer than maxBuffer ({} bytes)", max),
+                    &format!("request: body is longer than {} ({} bytes)", path("limit.buffer"), max),
                 ));
             }
             let body = match String::from_utf8(bytes) {
@@ -725,7 +725,7 @@ pub fn fetcher_util(
         return supplied_hops(ctx, &sys_fetch, fullurl, fetchdef);
     }
 
-    Err(ctx.make_error("fetch_invalid", "system.fetch is not a valid function"))
+    Err(ctx.make_error("fetch_invalid", &format!("{} is not a valid function", path("system.fetch"))))
 }
 
 fn copy_map(map: &Value) -> Value {

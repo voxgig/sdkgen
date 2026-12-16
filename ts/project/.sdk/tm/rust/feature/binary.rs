@@ -27,6 +27,7 @@ use crate::utility::binary::{
     BinaryExt, BinaryReadStream, BinarySource, SessionCall, Sink, SlotInfos,
 };
 use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::option::{entry, path};
 use crate::utility::transfer::{
     answered_file, body_failure, content_coding, content_range, header_integer, length_failure,
     numeric_option, range_answered, HeaderInt, SAFE_MAX,
@@ -912,7 +913,7 @@ impl BinaryCore {
             if length > max {
                 return refuse(info, err(
                     "binary_too_large",
-                    &format!("response: body of {} bytes exceeds maxBuffer ({} bytes)", length, max),
+                    &format!("response: body of {} bytes exceeds {} ({} bytes)", length, path("limit.buffer"), max),
                 ));
             }
         }
@@ -958,7 +959,7 @@ impl BinaryCore {
         Ok(Expect {
             length,
             cap: if memory { Some(max) } else if length.is_none() { Some(max_bytes) } else { None },
-            cap_name: if memory { "maxBuffer" } else { "maxBytes" },
+            cap_name: if memory { entry("limit.buffer").map_or("maxBuffer", |e| e.path) } else { "maxBytes" },
             digest: if self.plugins.digest.is_some() { digest.map(|d| (d.algorithm, d.value)) } else { None },
             coded: encoded,
         })

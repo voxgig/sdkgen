@@ -81,7 +81,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   rust: {
     file: 'rust/tests/primary_utility_test.rs',
-    reads: /if !matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\) \{\s*println!\("SKIP prepareAuth: /,
+    reads: /if !matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\) \{\s*println!\("SKIP prepareAuth: /,
     runs: /runsection\(&mut run, "prepareAuth"/,
   },
   zig: {

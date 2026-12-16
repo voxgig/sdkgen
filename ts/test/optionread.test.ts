@@ -82,6 +82,19 @@ const PERL_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\boptspec\(\)\s*->\s*\{/],
 ]
 
+// A rust context holds its options in a RefCell, and a borrow_mut builds it.
+// A feature reads its own options by key, so only the client's map is a form.
+const RUST_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options\.borrow\(\)/],
+  ['the copy options_map() hands a caller', /\.options_map\(\)/],
+  ['an option by a literal key in a map', /\bvs::get_prop\(\s*&?options\b|\bgetpath\(&\[[^\]]*\],\s*&?options\b/],
+  ['a config default by its id',
+    /\bgetpath\(&\["options"|\bgetp\(\s*&?(ctx\.)?config(\.borrow\(\))?\s*,\s*"options"\s*\)/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\boptspec\(\)\s*,\s*"/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -173,6 +186,15 @@ const READERS: Record<string, Reader> = {
     boundary: /[\\/]utility[\\/](make_options|option)\.pm$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.pm$/,
     roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: PERL_CLIENT_MAP,
+  },
+  // A rust template's runtime sits in its module folders; the vendored libraries are not read.
+  rust: {
+    forms: RUST_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.rs$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.rs$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\bget(p|path)\([^;]*\bself\.options\b/,
+    skip: /^tm[\\/]rust[\\/](utility[\\/]voxgigstruct|feature[\\/]secrets[\\/](plugins?|sekreto))[\\/]/,
   },
   // go's sources sit at the top of its tree, beside its tests.
   go: {
@@ -414,6 +436,30 @@ describe('options are read through the table', () => {
       "  ProjectNameOption::walk(ProjectNameSchema::optspec(), $path);",
     ]) {
       assert.ok(!PERL_FORMS.some(([, form]) => form.test(line)) && !PERL_CLIENT_MAP.test(line), line)
+    }
+  })
+
+
+  test('rust: each form finds the read it names', () => {
+    const old = [
+      '        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {',
+      '    let base = getp(&ctx.options.borrow(), "base");',
+      '    let options = client.options_map();',
+      '    let apikey = vs::get_prop(&options, &Value::str(OPTION_APIKEY), Value::str(NOT_FOUND));',
+      '        let declared = getpath(&["options", "auth"], &config);',
+      '        &getp(&crate::core::schema::optspec(), "maxBuffer"),',
+    ]
+    for (const line of old) {
+      assert.ok(RUST_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(READERS.rust.client?.test('        allowed(&getpath(&["allow", "op"], &self.options.borrow()), op)'))
+    for (const line of [
+      '        *rootctx.options.borrow_mut() = vs::clone(&opts);',
+      '        vs::clone(&self.options.borrow())',
+      '        &walk(&crate::core::schema::optspec(), &path("limit.buffer")),',
+      '    let cb = getp(options, "onInvalid");',
+    ]) {
+      assert.ok(!RUST_FORMS.some(([, form]) => form.test(line)) && !READERS.rust.client?.test(line), line)
     }
   })
 

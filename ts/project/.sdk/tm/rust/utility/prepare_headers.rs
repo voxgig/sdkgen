@@ -1,40 +1,37 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{getp, setp};
+use crate::core::helpers::{jo, setp};
+use crate::utility::clean::clean_add_sensitive;
 use crate::utility::media::media_headers;
+use crate::utility::option::{entry, option};
 use crate::utility::param::call_args;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
-    let options = match ctx.client() {
-        Some(client) => client.options_map(),
-        None => ctx.options.borrow().clone(),
+    // A call's own headers replace the client's of the same name, whatever its case.
+    let own = match option(ctx, entry("headers")) {
+        Value::Map(m) => Value::Map(m),
+        _ => Value::empty_map(),
     };
-
-    let headers = getp(&options, "headers");
-    let out = if headers.is_noval() || headers.is_null() {
-        Value::empty_map()
-    } else {
-        match vs::clone(&headers) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
+    let call = ctx.ctrl.borrow().borrow().headers.clone();
+    if let Value::Map(call) = &call {
+        clean_add_sensitive(ctx, &jo(vec![("headers", Value::Map(call.clone()))]));
+        for (name, val) in call.borrow().iter() {
+            remove_named(&own, &name.to_lowercase());
+            if !val.is_noval() && !val.is_null() {
+                setp(&own, name, val.clone());
+            }
         }
-    };
-    let out = media_headers(&ctx.point.borrow(), out);
+    }
+    let out = media_headers(&ctx.point.borrow(), own);
 
     // A header argument replaces a default of the same name, whatever its case.
     for (_, wire, val) in call_args(ctx, "header") {
         if !val.is_noval() && !val.is_null() {
             let key = wire.to_lowercase();
-            if let Value::Map(m) = &out {
-                let same: Vec<String> =
-                    m.borrow().keys().filter(|k| k.to_lowercase() == key).cloned().collect();
-                for k in same {
-                    m.borrow_mut().shift_remove(&k);
-                }
-            }
+            remove_named(&out, &key);
             setp(&out, &key, Value::Str(vs::stringify(&val, None, false)));
         }
     }
@@ -79,6 +76,16 @@ pub fn prepare_headers_util(ctx: &Rc<Context>) -> Value {
     }
 
     out
+}
+
+fn remove_named(headers: &Value, lower: &str) {
+    if let Value::Map(m) = headers {
+        let same: Vec<String> =
+            m.borrow().keys().filter(|k| k.to_lowercase() == lower).cloned().collect();
+        for k in same {
+            m.borrow_mut().shift_remove(&k);
+        }
+    }
 }
 
 // The form style of a cookie parameter: a list repeats the name, a map sends
