@@ -136,7 +136,7 @@ let body_bytes (ctx : ctx) (fetchdef : value) : (string, string) Stdlib.result =
     | Func _ -> Error "stream"
     | Noval | Null -> Ok ""
     | Str s -> Ok s
-    | v -> Ok (jsonify v)
+    | v -> Ok (jsonify ~flags:(jo [("indent", Num 0.)]) v)
 
 (* A copy, so the signature never lands in the spec a later attempt starts from. *)
 let with_header (fetchdef : value) (name : string) (value : string) : value =

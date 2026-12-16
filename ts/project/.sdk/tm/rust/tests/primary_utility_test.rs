@@ -829,6 +829,49 @@ fn primary_make_fetch_def_with_body() {
 }
 
 #[test]
+fn primary_make_fetch_def_compact_body() {
+    let (client, utility) = base_client();
+    let ctx = make_test_full_ctx(&client, &utility);
+    let item = jo(vec![("box", Value::str("a  b"))]);
+    let body = jo(vec![(
+        "thing",
+        jo(vec![("items", ja(vec![Value::Num(1.0), Value::Bool(true), item]))]),
+    )]);
+    *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+        ("base", Value::str("http://localhost:8080")),
+        ("prefix", Value::str("")),
+        ("path", Value::str("items")),
+        ("suffix", Value::str("")),
+        ("params", Value::empty_map()),
+        ("query", Value::empty_map()),
+        ("headers", Value::empty_map()),
+        ("method", Value::str("POST")),
+        ("step", Value::str("start")),
+        ("body", body),
+    ])))));
+    *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(
+        &Value::empty_map(),
+    ))));
+
+    let fetchdef = utility.make_fetch_def(&ctx).expect("should not error");
+    assert_eq!(
+        get_str(&fetchdef, "body").as_deref(),
+        Some("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}")
+    );
+
+    // A string goes as given on a point that declares no JSON body, and bytes
+    // on a point that declares a raw one.
+    let bytes = ja(vec![Value::Num(123.0), Value::Num(10.0), Value::Num(125.0)]);
+    for (kind, given) in [("", Value::str("{\n  \"box\": 1\n}")), ("raw", bytes)] {
+        *ctx.point.borrow_mut() = jo(vec![("body", jo(vec![("kind", Value::str(kind))]))]);
+        let spec = ctx.spec.borrow().clone().expect("spec");
+        spec.borrow_mut().body = given.clone();
+        let fetchdef = utility.make_fetch_def(&ctx).expect("should not error");
+        assert_eq!(getp(&fetchdef, "body"), given);
+    }
+}
+
+#[test]
 fn primary_make_options_basic() {
     let (client, utility) = base_client();
     let mut run = primary_run();

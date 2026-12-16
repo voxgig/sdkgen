@@ -105,7 +105,7 @@ def request_body(point: dict[str, Any] | None, body: Any) -> Any:
     if isinstance(body, (bytes, bytearray, memoryview)) or callable(getattr(body, "read", None)):
         return body
     if vs.isnode(body) or is_json_request(point):
-        return vs.jsonify(body)
+        return vs.jsonify(body, {"indent": 0})
     return body
 
 

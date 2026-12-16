@@ -247,7 +247,7 @@ object FeatureHarness {
       if (ctx.spec!!.body != null) {
         // Serialised, as makeFetchDef serialises a structured body.
         val body = ctx.spec!!.body
-        fetchdef["body"] = if (Struct.isnode(body)) Struct.jsonify(body) else body
+        fetchdef["body"] = if (Struct.isnode(body)) Struct.jsonify(body, mapOf("indent" to 0)) else body
       }
       ctx.ctrl.signal?.let { fetchdef["signal"] = it }
       ctx.out["fetchdef"] = fetchdef

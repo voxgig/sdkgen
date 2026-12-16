@@ -318,7 +318,7 @@ defmodule ProjectName.FeatureHarness do
               "url", S.getprop(spec, "url"),
               "method", S.getprop(spec, "method"),
               "headers", S.getprop(spec, "headers"),
-              "body", if(S.isnode(body), do: S.jsonify(body), else: body)
+              "body", if(S.isnode(body), do: S.jsonify(body, S.jm(["indent", 0])), else: body)
             ])
 
           signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")

@@ -346,7 +346,8 @@ class Harness:
                     "method": ctx.spec.method,
                     "headers": ctx.spec.headers,
                     # Serialised, as make_fetch_def serialises a structured body.
-                    "body": json.dumps(body) if isinstance(body, (dict, list)) else body,
+                    "body": (json.dumps(body, separators=(",", ":"))
+                             if isinstance(body, (dict, list)) else body),
                 }
                 fetchdef.update(extra or {})
                 ctx.out["fetchdef"] = fetchdef

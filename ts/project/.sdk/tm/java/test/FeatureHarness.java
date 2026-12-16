@@ -322,7 +322,7 @@ public final class FeatureHarness {
       if (ctx.spec.body != null) {
         // Serialised, as makeFetchDef serialises a structured body.
         fetchdef.put("body", Struct.isnode(ctx.spec.body)
-            ? Struct.jsonify(ctx.spec.body) : ctx.spec.body);
+            ? Struct.jsonify(ctx.spec.body, Map.of("indent", 0)) : ctx.spec.body);
       }
       ctx.out.put("fetchdef", fetchdef);
 

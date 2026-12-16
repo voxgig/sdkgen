@@ -566,6 +566,32 @@ class PrimaryUtilityTest extends TestCase
         $this->assertTrue(str_contains($body_str, '"name"'), "expected body to contain name, got {$body_str}");
     }
 
+    public function test_make_fetch_def_compact_body(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_utility();
+        $ctx = self::make_test_full_ctx($client, $utility);
+        $body = ['thing' => ['items' => [1, true, ['box' => 'a  b']]]];
+        $ctx->spec = new ProjectNameSpec([
+            'base' => 'http://localhost:8080', 'prefix' => '', 'path' => 'items', 'suffix' => '',
+            'params' => [], 'query' => [], 'headers' => [], 'method' => 'POST', 'step' => 'start',
+            'body' => $body,
+        ]);
+        $ctx->result = new ProjectNameResult([]);
+
+        [$fetchdef, $err] = ($utility->make_fetch_def)($ctx);
+        $this->assertNull($err, 'should not be error');
+        $this->assertSame('{"thing":{"items":[1,true,{"box":"a  b"}]}}', $fetchdef['body']);
+        $this->assertSame($body, json_decode($fetchdef['body'], true));
+
+        // A string on a point that declares no JSON body goes as given.
+        $given = "{\n  \"box\": 1\n}";
+        $ctx->spec->body = $given;
+        [$fetchdef, $err] = ($utility->make_fetch_def)($ctx);
+        $this->assertNull($err, 'should not be error');
+        $this->assertSame($given, $fetchdef['body']);
+    }
+
 
     // === Test: makeOptions-basic ===
 

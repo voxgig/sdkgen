@@ -149,7 +149,7 @@
           ;; The body serialised, as make-fetch-def serialises a structured body.
           (let [fetchdef (vs/jm "url" url "method" (core/oget spec :method)
                                 "headers" (core/oget spec :headers)
-                                "body" (let [b (core/oget spec :body)] (if (vs/isnode b) (vs/jsonify b) b)))
+                                "body" (let [b (core/oget spec :body)] (if (vs/isnode b) (vs/jsonify b (vs/jm "indent" 0)) b)))
                 _ (when-let [signal (core/oget (core/oget ctx :ctrl) :signal)]
                     (.put ^java.util.Map fetchdef "signal" signal))
                 _ (core/out-set! ctx "fetchdef" fetchdef)
