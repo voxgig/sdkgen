@@ -2153,6 +2153,171 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 | `rb` | `test/primary_utility_test.rb` | The `prepareAuth` test puts its retargeted cases in its own copy of the section. |
 | `ts`, `js` | each entity's test in `test/entity/` | Passes `runLiveEntity` its live model, flow and facts as JSON strings. |
 
+## Upgrade to 4.76.0
+
+4.76.0 takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
+libraries from a newer checkpoint, and two of the changes reach an
+application. In `ts`, `js`, `py`, `rb` and `php` a request body's keys now
+go out in the order the caller gave them, and in `py`, `rb` and `php` an
+entity's data keeps the order of the response, as
+[Expect a map's keys in the order they arrived](#expect-a-maps-keys-in-the-order-they-arrived)
+describes. An `elixir` SDK now frees the struct rows each call made, which
+breaks a callback that stores what the SDK hands it, as
+[Keep what an `elixir` callback stores](#keep-what-an-elixir-callback-stores)
+describes. A project with a `haskell` or `lean` target also reads
+[Move a `haskell` or `lean` target to the language pack 0.11.0](#move-a-haskell-or-lean-target-to-the-language-pack-0110).
+A project that none of the three describes need do nothing beyond
+[the safe path](#the-safe-path).
+
+### Expect a map's keys in the order they arrived
+
+Most vendored files change by their header alone, which names the new
+checkpoint. One change reaches what an application reads: `transform`
+copies a map whole in the order of its keys, at every depth, where it
+sorted them by name. The SDK builds a request body from the caller's data
+with `transform`, and in `py`, `rb` and `php` it builds an entity's data
+from the response the same way. So the keys now come out in the order the
+caller or the server gave them:
+
+| Where | Targets | 4.75.0 | 4.76.0 |
+| --- | --- | --- | --- |
+| The request body of a create called with `{"zeta":1,"alpha":2}` | `ts`, `js`, `py`, `rb`, `php` | `{"alpha":2,"zeta":1}` | `{"zeta":1,"alpha":2}` |
+| An entity's data from the response `{"z":1,"a":2}` | `py`, `rb`, `php` | `{"a":2,"z":1}` | `{"z":1,"a":2}` |
+
+The values are the same. In `ts` and `js` an entity's data already kept
+the response's order, and a `perl` SDK still sends its keys sorted. A test
+of the project's own that compares a request body, or an entity's data, as
+serialized text with its keys in sorted order needs its expected text
+reordered, or a comparison that ignores key order.
+
+The table holds the targets checked through a generated SDK for this
+release. The same library change is in the `go`, `rust`, `csharp`,
+`elixir`, `ocaml`, `clojure` and `scala` copies, so an SDK in one of those
+targets shows it wherever its maps keep the order their keys were added in.
+
+The rest of the library change is additions and corrections:
+
+- `struct`'s `validate` gains the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
+  `$IF` and `$DEFS` commands in every target.
+- `struct`'s `select` reads the `$KEY` tag as the record's alone: a map
+  inside a record keeps a `$KEY` key of its own, and `$LEN` no longer
+  counts the tag.
+- The mini vault plugin carried with the `secrets` feature gains `rekey`,
+  in every target that carries the plugin. It puts one of the vault's keys
+  under a new passphrase and keeps the key's id, role, grants and secrets.
+- The `plugin` host keeps an option value that is not a plain map or list
+  as given, in `ts`, `js`, `elixir` and `clojure`. It used to copy a class
+  instance or a `Date` as a plain map, and to merge a struct or a record
+  into a map at the same key.
+- The `omni` runner carried with the generated tests reads a cyclic or
+  live value in `match`, `jsonstr` and `errify` in the ports that failed on
+  one, and its `ts` and `js` copies move to 0.3.0.
+
+### Keep what an `elixir` callback stores
+
+This part breaks one kind of code in an `elixir` SDK's application: a
+function you supply that stores a struct node the SDK hands it, and reads
+that node after the call returns. Code that reads what it is handed and
+returns, as a transport does, needs no change.
+
+Struct nodes are rows in an ETS table, and nothing collects them. Until
+4.76.0 every call left the rows it made there for as long as the program
+ran. Each entity operation, `direct/2`, `graphql/4`, `prepare/2` and an
+entity's `stream` now runs in a struct scope, `Voxgig.Struct.scope/1`. When
+the call returns, the scope frees the rows the call made. Two kinds of row
+stay: those the call's result reaches, and those the call wrote into a node
+that outlives it. The client is such a node.
+
+The SDK's own `test/heap_test.exs` measures this against a control. In an
+SDK with every feature on, 20 rounds of 11 calls left no row that neither a
+result nor a client holds. Three rounds of the same calls with the scopes
+switched off left 160,707 such rows.
+
+What the SDK hands a callback is among the rows the call frees: the fetch
+definition that `system.fetch` receives, the arguments of a function in the
+`utility` option, the context a feature's hooks receive, the record the
+`log` logger receives and the counters the `metrics` sink receives. A
+callback that puts such a node somewhere outside the struct heap, such as
+an Agent, an ETS table of its own or the process dictionary, finds it gone
+after the call: the read raises `ArgumentError` with `3rd argument: not a
+list` from `Voxgig.Struct.getprop/2`. Pass the node through
+`Voxgig.Struct.keep/1` where you store it, or store plain data taken from
+it:
+
+| 4.75.0 | 4.76.0 |
+| --- | --- |
+| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.keep(fetchdef) end)` |
+| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.jsonify(fetchdef) end)` |
+
+`keep/1` makes the node, and everything it reaches, permanent. A callback
+that keeps one node per call therefore grows the heap as every call did
+before, which suits a test. A callback that runs in production stores plain
+data.
+
+Three generated test files keep what their callbacks store:
+`test/codec_test.exs`, `test/feature/binary/binary_test.exs` and
+`test/feature/hmac/hmac_test.exs`. A project that keeps an edited copy of
+one in `.sdk/tm/elixir/test/` takes this release's change to it, or the
+test fails with that `ArgumentError`.
+
+Two more rules follow from the scope, and the generated README states both
+under "Memory: struct scopes":
+
+- Build a client outside every scope, or return it from the scope that
+  builds it. A client a scope does not return is freed with the scope.
+- A long-running program wraps each unit of its own work in
+  `Voxgig.Struct.scope/1` and returns plain Elixir data from it. The rows a
+  result reaches stay while the program runs, so an entity returned from
+  each call still adds its rows to the heap.
+
+### Move a `haskell` or `lean` target to the language pack 0.11.0
+
+The language pack takes the same checkpoint in its 0.11.0, so the library
+change to key order is in its `dart`, `haskell` and `lean` copies too. Its
+`haskell` and `lean` targets also change for code a project wrote itself.
+Update the pack as
+[Move apidef, the language pack and docgen with the generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes, then regenerate.
+
+A `haskell` SDK now holds a string as `Data.Text`. The `VStr` constructor
+of the struct value type takes a `Text`, and so does each key of a map, so
+code that builds or matches a `VStr` with a `String` no longer compiles.
+Write the `Str` pattern in its place, which takes and gives a `String`:
+
+| 0.10.2 | 0.11.0 |
+| --- | --- |
+| `VStr "mercury"` | `Str "mercury"` |
+| `case v of VStr s -> s` | `case v of Str s -> s` |
+
+A module that names `Str` turns on `PatternSynonyms` and imports it as
+`import VoxgigStruct (Value (..), pattern Str)`. A `VStr` with a literal
+also compiles under `OverloadedStrings`. The helpers `jo` and `getp` still
+take `String` keys, and the generated cabal file now depends on `text`.
+
+A `lean` SDK now releases what each operation made when the operation
+returns, apart from its result and what it wrote into a node that existed
+before the call. A `Value` handle kept past its operation, in an `IO.Ref`,
+a closure or a structure field, raises `struct: a node handle ... was used
+after the scope that made it ended` when it is next used. The same holds
+for a transport passed to `SdkRuntime.mkClientWith` and for a feature the
+project defines: each may keep strings, numbers, and its own Lean data
+between operations, and may not keep a node it was handed. The generated
+README states the rules under "Memory", among them one struct context for
+each thread.
+
+### Know which generated files change in 4.76.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261215-2315-0`, and a file that a library change in this section reaches changes in content. |
+| `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
+| `elixir` | `lib/<app>.ex`, `lib/<app>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
+| `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<app>/make_options.ex`, and `lib/<app>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
+| `elixir` | `lib/<app>/transfer.ex`, and `lib/<app>/feature/timeout.ex` in a project that has the `timeout` feature | The process that sends the request joins the call's scope. |
+| `elixir` | `test/heap_test.exs`, new | Measures the rows that calls leave, against a control that runs without scopes. |
+| `elixir` | `test/codec_test.exs`, and `test/feature/binary/binary_test.exs` and `test/feature/hmac/hmac_test.exs` in a project that has those features | Each keeps what its callback stores. |
+| `elixir` | `README.md` | Gains "Memory: struct scopes". |
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
