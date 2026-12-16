@@ -58,7 +58,7 @@ tm/c/core/point.c 4506270208a4
 tm/c/core/response.c 13e05c0aa59c
 tm/c/core/result.c f5dab9470adb
 tm/c/core/resume_token.c d9e47a4be7c8
-tm/c/core/sdk.h 60936120b162
+tm/c/core/sdk.h c41f826ddc62
 tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 7e076c1ebc8e
 tm/c/feature/base.c bb9766d14bfc
