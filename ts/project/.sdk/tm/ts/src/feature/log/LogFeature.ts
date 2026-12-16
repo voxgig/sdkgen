@@ -82,7 +82,7 @@ class LogFeature extends BaseFeature {
   // it is handed.
   _loghook(this: any, hook: any, ctx: any, level: any) {
     level = level || 'info'
-    if (this._logger) {
+    if (this._logger && levelEnabled(this._logger, level)) {
       const clean = ctx.utility.clean
       this._logger[level](clean(ctx, {
         hook,
@@ -97,17 +97,41 @@ class LogFeature extends BaseFeature {
 
 // One JSON line per record on stdout, with the conventional level numbers.
 function consoleLogger(level: string): any {
-  const floor = LEVELS[level]
-  if (null == floor && 'silent' !== level) {
+  if (null == LEVELS[level] && 'silent' !== level) {
     throw new Error('log: unknown level: ' + level)
   }
 
-  const logger: any = { level }
+  const logger: any = { level, isLevelEnabled: (name: string) => writes(level, name) }
   for (const [name, num] of Object.entries(LEVELS)) {
-    logger[name] = (null == floor || num < floor) ? () => { } :
+    logger[name] = !writes(level, name) ? () => { } :
       (rec: any) => console.log(jsonLine({ level: num, time: Date.now(), name: 'log', ...rec }))
   }
   return logger
+}
+
+
+// The built-in logger picks its methods by this comparison, and answers
+// isLevelEnabled by it.
+function writes(threshold: string, level: string): boolean {
+  const floor = LEVELS[threshold]
+  return null != floor && !(LEVELS[level] < floor)
+}
+
+
+// A logger that cannot say, or fails to, is called as before: a wrong guess
+// would lose a line it was meant to write.
+function levelEnabled(logger: any, level: string): boolean {
+  try {
+    if ('function' === typeof logger.isLevelEnabled) {
+      return false !== logger.isLevelEnabled(level)
+    }
+    const threshold = logger.level
+    return !('silent' === threshold || 'number' === typeof LEVELS[threshold]) ||
+      writes(threshold, level)
+  }
+  catch (_e) {
+    return true
+  }
 }
 
 
