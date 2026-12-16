@@ -1,5 +1,6 @@
 import { CANON_OP_ORDER, deriveEntityNames, entityClassNames, opTypeName } from './opShape'
 import type { Language } from './language'
+import { trimCharEnd } from './text'
 
 
 // The name each entity takes over a whole collection: a reserved one takes
@@ -207,7 +208,7 @@ function entityItemsPhrase(name: string): string {
 
 // The variable holding a list result, from the variable for one of its items.
 function entityListVar(name: string, language: Language): string {
-  const base = String(name).replace(/_+$/, '')
+  const base = trimCharEnd(String(name), '_')
   if ('kebab' === language.words) return base + '-list'
   if ('snake' === language.words) return base + '_list'
   return base + 'List'

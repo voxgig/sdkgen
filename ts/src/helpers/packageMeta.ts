@@ -6,6 +6,7 @@ import { KIT, nom } from '@voxgig/apidef'
 import { surfaceName, surfaceOf } from './surface'
 import { fact } from './facts'
 import { kindCollection } from './kindCollection'
+import { trimChar } from './text'
 import { languageFor } from './targetLanguage'
 import type { LanguagePackage, PackageInput } from './language'
 
@@ -219,8 +220,8 @@ function vendorCommand(model: any, target: string): string {
 
 // The API's name fact without a trailing "API", for "the <name> public API".
 function apiName(model: any): string {
-  const stripped = String(fact(model.main[KIT], 'apiName').raw).trim()
-    .replace(/\s*API\s*$/i, '').trim()
+  const raw = String(fact(model.main[KIT], 'apiName').raw).trim()
+  const stripped = (/api$/i.test(raw) ? raw.slice(0, -3) : raw).trim()
   return stripped || nom(model, 'Name') || model.name
 }
 
@@ -372,7 +373,7 @@ function contributorList(model: any): { name: string, url: string }[] {
 }
 
 function envToken(name: any): string {
-  return String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  return trimChar(String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_'), '_')
 }
 
 

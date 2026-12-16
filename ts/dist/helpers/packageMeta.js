@@ -36,6 +36,7 @@ const apidef_1 = require("@voxgig/apidef");
 const surface_1 = require("./surface");
 const facts_1 = require("./facts");
 const kindCollection_1 = require("./kindCollection");
+const text_1 = require("./text");
 const targetLanguage_1 = require("./targetLanguage");
 const PUBLISHER = 'Voxgig';
 exports.PUBLISHER = PUBLISHER;
@@ -216,8 +217,8 @@ function vendorCommand(model, target) {
 }
 // The API's name fact without a trailing "API", for "the <name> public API".
 function apiName(model) {
-    const stripped = String((0, facts_1.fact)(model.main[apidef_1.KIT], 'apiName').raw).trim()
-        .replace(/\s*API\s*$/i, '').trim();
+    const raw = String((0, facts_1.fact)(model.main[apidef_1.KIT], 'apiName').raw).trim();
+    const stripped = (/api$/i.test(raw) ? raw.slice(0, -3) : raw).trim();
     return stripped || (0, apidef_1.nom)(model, 'Name') || model.name;
 }
 // The name a target publishes under: the one its model declares under the
@@ -336,7 +337,7 @@ function contributorList(model) {
     }));
 }
 function envToken(name) {
-    return String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return (0, text_1.trimChar)(String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_'), '_');
 }
 function envName(model) {
     return envToken(model.name);

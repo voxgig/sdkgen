@@ -14,6 +14,7 @@ exports.prefixLeadingDigit = prefixLeadingDigit;
 exports.safeNames = safeNames;
 exports.typeNames = typeNames;
 const opShape_1 = require("./opShape");
+const text_1 = require("./text");
 // The name each entity takes over a whole collection: a reserved one takes
 // `suffix`, and one another entity holds the lowest free number from 2.
 function safeNames(all, taken, reserved, suffix, fold = false) {
@@ -174,7 +175,7 @@ function entityItemsPhrase(name) {
 }
 // The variable holding a list result, from the variable for one of its items.
 function entityListVar(name, language) {
-    const base = String(name).replace(/_+$/, '');
+    const base = (0, text_1.trimCharEnd)(String(name), '_');
     if ('kebab' === language.words)
         return base + '-list';
     if ('snake' === language.words)

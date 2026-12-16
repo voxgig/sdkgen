@@ -80,7 +80,7 @@ function tidy(msg: string): string {
     .replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", 'g'), '')
     .split('\n')
 
-  const cut = lines.findIndex((l: string) => /^\s*-->/.test(l))
+  const cut = lines.findIndex((l: string) => l.trimStart().startsWith('-->'))
 
   return (cut < 0 ? lines : lines.slice(0, cut))
     .map((l: string) => l.trim())
