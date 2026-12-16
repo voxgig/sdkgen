@@ -2169,11 +2169,12 @@ a `rust` SDK's README say what each thread's copy of the config costs, has a
 each record, has a `py-data` frame hold one page of entities at a time, has
 the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
 level leaves out, and has a `list` in a `go`, `csharp`, `swift`, `java`,
-`kotlin` or `scala` SDK make less for each record. It changes nothing an
-application calls, but for a `rust` context's `client` field, a `swift` error's
-`ctx`, and what `py-data`'s `drain` returns. A `ts` or `js` logger that reports
-a level as off is no longer handed that level's records. Each part below names
-its target and says who needs more than [the safe path](#the-safe-path).
+`kotlin`, `scala` or `clojure` SDK make less for each record. It changes
+nothing an application calls, but for a `rust` context's `client` field, a
+`swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts` or `js`
+logger that reports a level as off is no longer handed that level's records.
+Each part below names its target and says who needs more than
+[the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2677,25 +2678,33 @@ the context template (`core/context.go`, `core/Context.cs` or
 `Sources/ProjectNameSDK/core/Context.swift`) in its `.sdk/tm/<target>/`,
 takes this release's change to it, or its SDK keeps the old cost.
 
-### Expect a listed record in a `java`, `kotlin` or `scala` SDK to hold the client's own utility
+### Expect a listed record in a `java`, `kotlin`, `scala` or `clojure` SDK to hold the client's own utility
 
 A `list` operation makes one entity for each record. In a `java`, `kotlin` or
 `scala` SDK each entity now holds the client's own `Utility`, the one its
 context already held. It held a copy, an object of 36 or 37 members, among
 them one or two maps, that the client's `getUtility()` made for each record.
 A context now makes a `Control` and a `meta` map only where it does not take
-its base's. An entity's context takes both, so it makes neither,
-where it made each and then dropped it for its base's. A `kotlin` context
-also no longer makes a `data`, `reqdata`, `match` or `reqmatch` map that its
+its base's. An entity's context takes both, so it makes neither, where it
+made each and then dropped it for its base's. A `kotlin` context also no
+longer makes a `data`, `reqdata`, `match` or `reqmatch` map that its
 constructor then replaces.
+
+A `clojure` entity now holds the client's own utility atom as its
+`:_utility`. It held a copy that `get-utility` made for each record: a new
+atom over the utility map, with its own clone of the map's `custom` map. A
+`clojure` context already made no control or `meta` that it took from its
+base, and is unchanged.
 
 A context still makes its `out`, `data`, `reqdata`, `match` and `reqmatch`
 maps when it is made. A hook on an entity's context, such as
 `PostConstructEntity`, may write to any of these fields. In `java` and
 `scala` a write to a field that holds no map throws a
 `NullPointerException`, and in `kotlin` each of these fields is typed to hold
-one. The hooks fire as before:
-`PostConstructEntity`, `SetData` and `GetData` once for each record.
+one. The hooks fire as before: `PostConstructEntity`, `SetData` and
+`GetData` once for each record. A `clojure` `list` reads no record's data
+back, so it fires `PostConstructEntity` and `SetData` once for each record,
+and no `GetData`.
 
 For a `list` of 10,000 records of about 160 bytes each, from a transport that
 holds the body in memory, a program that keeps the entities measures as
@@ -2708,14 +2717,16 @@ the last column is what the `list` allocates for each record.
 | `java` | 21.4 MB, was 24.3 MB | 5.8 KB, was 6.3 KB |
 | `kotlin` | 21.5 MB, was 24.4 MB | 5.7 KB, was 6.6 KB |
 | `scala` | 22.6 MB, was 24.8 MB | 5.9 KB, was 6.3 KB |
+| `clojure` | 54.6 MB, was 58.3 MB | 23.2 KB, was 23.7 KB |
 
 The resident peak of the process moves less than the JIT compiler moves it
-from one run to the next, which is between 115 and 191 MB before and after.
-With the C1 compiler alone, which moves it little, a `java` program peaks at
-96.2 to 97.3 MB, where it peaked at 97.6 to 98.4 MB, and a `scala` one at
-106.1 to 106.4 MB, where it peaked at 107.3 to 107.4 MB. A `kotlin`
-program's peak does not move: it is 101.9 to 103.3 MB, where it was 102.8 to
-103.0 MB.
+from one run to the next, which is between 115 and 191 MB before and after,
+and between 226 and 251 MB in `clojure`. With the C1 compiler alone, which
+moves it little, a `java` program peaks at 96.2 to 97.3 MB, where it peaked
+at 97.6 to 98.4 MB, a `scala` one at 106.1 to 106.4 MB, where it peaked at
+107.3 to 107.4 MB, and a `clojure` one at 175.9 to 176.5 MB, where it peaked
+at 180.8 to 181.9 MB. A `kotlin` program's peak does not move: it is 101.9 to
+103.3 MB, where it was 102.8 to 103.0 MB.
 
 An entity now uses a member that is set on the client's own utility after the
 entity was made, such as the `featureHook` that a test sets on the utility of
@@ -2727,12 +2738,19 @@ protected: a member that a project's own entity subclass sets on it now
 reaches every entity of the client, as one set on its context's `utility`
 already did.
 
+Nothing in a `clojure` SDK reads an entity's `:_utility`: its hooks and
+operations already went through its context's `:utility`, the client's own
+atom. A `swap!` that a project makes on an entity's `:_utility` now reaches
+every entity of the client, as one on its context's `:utility` already did,
+and `get-utility` still returns a copy.
+
 A project that keeps an edited copy of the entity fragment
-(`EntityBase.fragment.java`, `EntityBase.fragment.kt` or
-`EntityBase.fragment.scala`) in its `.sdk/src/cmp/<target>/fragment/`, or of
-the context template (`core/Context.java`, `core/Context.kt` or
-`core/Context.scala`) in its `.sdk/tm/<target>/`, takes this release's change
-to it, or its SDK keeps the old cost.
+(`EntityBase.fragment.java`, `EntityBase.fragment.kt`,
+`EntityBase.fragment.scala` or `Entity.fragment.clj`) in its
+`.sdk/src/cmp/<target>/fragment/`, or of the context template
+(`core/Context.java`, `core/Context.kt` or `core/Context.scala`) in its
+`.sdk/tm/<target>/`, takes this release's change to it, or its SDK keeps the
+old cost.
 
 ### Know which generated files change in 4.76.0
 
@@ -2843,6 +2861,9 @@ to it, or its SDK keeps the old cost.
 | `scala` | `entity/EntityBase.scala` | An entity holds the client's utility, not a copy. |
 | `scala` | `core/Context.scala` | A context makes a `Control` and a `meta` map only where it does not take its base's. |
 | `scala` | `sdktest/SdkTestMain.scala` | The tests of `java`, as the `listedRecord`, `utilityMemberSetLater` and `contextTakesBase` suites. |
+| `clojure` | `src/sdk/entity/<entity>.clj` | An entity holds the client's utility, not a copy. |
+| `clojure` | `src/sdk/core.clj` | A comment only. |
+| `clojure` | `test/sdk/test/pipeline.clj` | Tests that each listed record is one entity on the client's utility, with `PostConstructEntity` and `SetData` once each. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

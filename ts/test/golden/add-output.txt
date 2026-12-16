@@ -172,7 +172,7 @@ src/cmp/clojure/TestEntity_clojure.ts 4c6588466115
 src/cmp/clojure/Test_clojure.ts 44cced343fc8
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
 src/cmp/clojure/fileexample_clojure.ts a8cc97f6f28c
-src/cmp/clojure/fragment/Entity.fragment.clj 60f04b04b8f9
+src/cmp/clojure/fragment/Entity.fragment.clj 7d10657e21f9
 src/cmp/clojure/fragment/EntityCreateOp.fragment.clj 726d7256199e
 src/cmp/clojure/fragment/EntityListOp.fragment.clj b5b091a61737
 src/cmp/clojure/fragment/EntityLoadOp.fragment.clj 8564c1177a4c
@@ -258,7 +258,7 @@ tm/clojure/src/sdk/codec/form.clj 69ceb7c35238
 tm/clojure/src/sdk/codec/handle.clj af9e1f59b826
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 7530e59680dc
-tm/clojure/src/sdk/core.clj cb366658c198
+tm/clojure/src/sdk/core.clj 44aedf94a2b0
 tm/clojure/src/sdk/features.clj b705365258b6
 tm/clojure/src/voxgig/struct.clj e8bc372f5819
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
@@ -272,7 +272,7 @@ tm/clojure/test/sdk/test/feature/secrets.clj 80e0e2cd34a9
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
-tm/clojure/test/sdk/test/pipeline.clj 8b587cebee49
+tm/clojure/test/sdk/test/pipeline.clj c154265569dc
 tm/clojure/test/sdk/test/primary.clj db59aa6f7086
 tm/clojure/test/sdk/test/struct_corpus.clj e740f6a9de77
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
