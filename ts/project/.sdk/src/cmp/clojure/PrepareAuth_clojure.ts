@@ -83,7 +83,7 @@ ${authName('HEADER-AUTH', true)}
 ;; knows.
 (defn- own-header? [ctx]
   (let [named (auth-names ctx)
-        lower (fn [k] (.toLowerCase (str k) java.util.Locale/ROOT))
+        lower (fn [k] (let [s (str k)] (.toLowerCase s java.util.Locale/ROOT)))
         args (keep (fn [[_ wire v]] (when (and (some? v) (contains? named (lower wire))) v))
                    (call-args ctx "header"))
         call (let [h (some-> (oget ctx :ctrl) (oget :headers))]
