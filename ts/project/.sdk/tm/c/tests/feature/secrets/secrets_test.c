@@ -83,7 +83,8 @@ static voxgig_value* keyed_or(voxgig_value* opts) {
 static const char* cred_header(void) {
   static char* name = NULL;
   if (NULL != name) return name;
-  voxgig_value* v = getpath2(sdk_options_map(test_sdk(NULL, keyed_or(NULL))), "auth", "name");
+  voxgig_value* v = getpath2(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))),
+    "auth", "name");
   const char* given = voxgig_is_string(v) ? voxgig_as_string(v) : "";
   name = strdup('\0' == given[0] ? "authorization" : given);
   for (char* c = name; '\0' != *c; c++) {
@@ -179,7 +180,8 @@ static const char* call_auth(Rec* r, int i, bool* present) {
 // pair, and a prefix is space-joined.
 static bool paired_is(const char* header, const char* token, const char* secret) {
   if (NULL == header) return false;
-  voxgig_value* auth = getp(sdk_options_map(test_sdk(NULL, keyed_or(NULL))), "auth");
+  voxgig_value* auth = getp(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))),
+    "auth");
   const char* prefix = get_str(auth, "prefix");
   bool basic = false;
   get_bool(auth, "basic", &basic);
@@ -228,7 +230,7 @@ static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* 
     voxgig_map* m = voxgig_as_map(extra);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  return projectname_sdk_new(keyed_or(opts), err);
+  return projectname_sdk_new(at_path(keyed_or(opts)), err);
 }
 
 static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
@@ -350,7 +352,7 @@ static void t_omitted_apikey_defers(void) {
   CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an OMITTED apikey defers to the chain");
   // The options map is FROZEN: the feature never writes the credential
   // into it, so the raw paths and the entity path agree by construction.
-  voxgig_value* opts = sdk_options_map(sdk);
+  voxgig_value* opts = at_home(sdk_options_map(sdk));
   const char* held = get_str(opts, "apikey");
   CHECK(NULL == held || '\0' == held[0], "active: options.apikey is never written by the feature");
   CHECK_STR_EQ(feature_secrets_credential(sdk_feature_secrets(sdk)), "CHAIN01",
@@ -386,7 +388,7 @@ static void t_auth_null_suppresses(void) {
   call_auth(r, 0, &present);
   CHECK(!present, "auth null: suppresses the credential, chain or no chain");
   // ...and the suppression survives make_options as a present null.
-  voxgig_value* opts = sdk_options_map(sdk);
+  voxgig_value* opts = at_home(sdk_options_map(sdk));
   voxgig_value* auth = voxgig_map_get(voxgig_as_map(opts), "auth");
   CHECK(NULL != auth && voxgig_is_null(auth), "auth null: options.auth survives as a present null");
 }
@@ -721,8 +723,9 @@ static void t_exchange_retry_as_prepare_auth(void) {
     direct(sdk);
     PNError* pe = NULL;
     voxgig_value* fetchdef = sdk_prepare(
-      test_sdk(NULL, keyed_or(cmap(3, "secret", v_str("PASS01"), "apikey", v_str("ACCESS02"),
-                                   "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map()))),
+      test_sdk(NULL, at_path(keyed_or(cmap(3, "secret", v_str("PASS01"),
+        "apikey", v_str("ACCESS02"),
+        "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map())))),
       cmap(1, "path", v_str("/")), &pe);
     char why[128];
     snprintf(why, sizeof(why), "%s: the re-placed token differs from prepare_auth's", what);
@@ -976,13 +979,13 @@ static void t_exchange_redirect_query_supplied(void) {
   QueryFetch q = { v_list(), "http://api.test/auth/token", "http://api.test/auth/token?step=2" };
   voxgig_value* exchange = cmap(3, "active", v_bool(true), "refresh", v_str("REFRESH01"),
                                 "redirect", v_str("same-origin"));
-  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(cmap(3,
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(keyed_or(cmap(3,
     "base", v_str("http://api.test"),
     "system", cmap(1, "fetch", vfn(query_fetch, &q)),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
       "name", v_str("refresh_token"),
-      "exchange", exchange)))), NULL);
+      "exchange", exchange))))), NULL);
   voxgig_value* res = direct(sdk);
   voxgig_value* first = voxgig_getelem(q.calls, v_int(0), voxgig_new_undef());
   voxgig_value* second = voxgig_getelem(q.calls, v_int(1), voxgig_new_undef());
@@ -1139,12 +1142,12 @@ static void redirect_run(int status, int where, const char* redirect, RedirectRu
   snprintf(r->base, sizeof(r->base), "http://127.0.0.1:%d/api", port);
   voxgig_value* exchange = cmap(2, "active", v_bool(true), "refresh", v_str("REFRESH01"));
   if (NULL != redirect) setp(exchange, "redirect", v_str(redirect));
-  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(cmap(2,
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(keyed_or(cmap(2,
     "base", v_str(r->base),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
       "name", v_str("refresh_token"),
-      "exchange", exchange)))), NULL);
+      "exchange", exchange))))), NULL);
   r->res = direct(sdk);
 
   kill(origin, SIGTERM);
@@ -1403,9 +1406,9 @@ static void t_exchange_client_credentials(void) {
 #endif
   voxgig_value* guardopts = grant_opts(v_undef());
   setp(guardopts, "active", v_bool(true));
-  ProjectNameSDK* guarded = projectname_sdk_new(keyed_or(cmap(2,
+  ProjectNameSDK* guarded = projectname_sdk_new(at_path(keyed_or(cmap(2,
     "base", v_str("http://127.0.0.1:9/api"),
-    "feature", cmap(1, "secrets", guardopts))), NULL);
+    "feature", cmap(1, "secrets", guardopts)))), NULL);
   res = direct(guarded);
 #if defined(_WIN32)
   _putenv_s("VOXGIG_GETONLY_GUARD", "");
@@ -1476,7 +1479,7 @@ static bool carries(Rec* r, int i) {
 }
 
 static void t_auth_off(void) {
-  bool declared = voxgig_is_map(getpath2(shared_config(), "options", "auth"));
+  bool declared = voxgig_is_map(getp(at_home(getp(shared_config(), "options")), "auth"));
   int sent = 0;
   int credentials = 0;
   int bought = 0;
@@ -1585,7 +1588,7 @@ static void t_refusal_reads_bare(void) {
 int main(void) {
   // Read from the config, never from a probe: an SDK whose config declares no
   // auth places no credential, and these tests assert on the one it places.
-  if (!voxgig_is_map(getpath2(shared_config(), "options", "auth"))) {
+  if (!voxgig_is_map(getp(at_home(getp(shared_config(), "options")), "auth"))) {
     printf("SKIP [secrets]: this SDK's config declares no auth, so it places no credential\n");
     RUN(t_auth_off);
     TEST_SUMMARY("secrets");

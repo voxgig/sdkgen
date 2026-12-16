@@ -2,9 +2,12 @@
 // its features, after a call that failed too; a context kept past its client
 // sends nothing.
 
+mod common;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use common::at_path;
 use RUSTCRATE::core::helpers::{getp, jo, setp, vfn};
 use RUSTCRATE::{make_config, test_sdk, CtxSpec, ProjectNameSDK, Spec, Value};
 
@@ -25,7 +28,7 @@ fn every_feature() -> Value {
 #[test]
 fn client_freed_with_every_feature() {
     let (client, root, utility, features) = {
-        let client = test_sdk(Value::Noval, every_feature());
+        let client = test_sdk(Value::Noval, at_path(&every_feature()));
         let _ = client.direct(jo(vec![("path", Value::str("/thing"))]));
         let root = client.get_root_ctx();
         let utility = root.utility.borrow().clone().expect("the root context has the utility");
@@ -68,7 +71,7 @@ fn client_freed_context_sends_nothing() {
             ("maxDelay", Value::Num(0.0)),
         ]))]));
     }
-    let client = ProjectNameSDK::new(opts).unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
     let root = client.get_root_ctx();
     let utility = client.get_utility();
     let call = || utility.make_context(CtxSpec { opname: Some("direct".to_string()), ..Default::default() }, Some(&root));

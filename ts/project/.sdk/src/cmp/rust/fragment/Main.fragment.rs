@@ -6,10 +6,11 @@ use std::rc::Rc;
 use crate::core::config::{make_feature, shared_config};
 use crate::core::context::{Context, CtxSpec};
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{allowed, call_json, get_bool, get_str, getp, getpath, jo, setp, to_int, to_map};
+use crate::core::helpers::{call_json, get_str, getp, getpath, jo, setp, to_int, to_map};
 use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn};
 use crate::core::utility_type::Utility;
+use crate::utility::option::{allows, entry, feature_option, feature_path, option, path, DERIVED};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -57,15 +58,15 @@ impl ProjectNameSDK {
         let opts = sdk.utility.make_options(&rootctx)?;
         *sdk.options.borrow_mut() = opts.clone();
 
-        if getpath(&["feature", "test", "active"], &opts) == Value::Bool(true) {
+        if Value::Bool(true) == feature_option(&rootctx, "test", "active") {
             *sdk.mode.borrow_mut() = "test".to_string();
         }
 
-        *rootctx.options.borrow_mut() = opts.clone();
+        // A copy, so a write into the context's options reaches no request.
+        *rootctx.options.borrow_mut() = vs::clone(&opts);
         *sdk.rootctx.borrow_mut() = Some(rootctx.clone());
 
-        let feature_opts = to_map(&getp(&opts, "feature"));
-        if let Value::List(order) = getpath(&["__derived__", "featureorder"], &opts) {
+        if let Value::List(order) = option(&rootctx, &DERIVED.featureorder) {
             let names: Vec<String> = order
                 .borrow()
                 .iter()
@@ -75,11 +76,8 @@ impl ProjectNameSDK {
                 })
                 .collect();
             for fname in names {
-                let fopts = getp(&feature_opts, &fname);
-                if let Value::Map(_) = fopts {
-                    if get_bool(&fopts, "active") == Some(true) {
-                        sdk.utility.feature_add(&rootctx, make_feature(&fname));
-                    }
+                if Value::Bool(true) == feature_option(&rootctx, &fname, "active") {
+                    sdk.utility.feature_add(&rootctx, make_feature(&fname));
                 }
             }
         }
@@ -121,6 +119,11 @@ impl ProjectNameSDK {
 
     pub fn options_map(&self) -> Value {
         vs::clone(&self.options.borrow())
+    }
+
+    // The table make_options built, for a context made without one.
+    pub(crate) fn optable(&self) -> Option<Rc<Vec<Value>>> {
+        self.rootctx.borrow().as_ref().and_then(|ctx| ctx.optable.borrow().clone())
     }
 
     pub fn get_utility(&self) -> Rc<Utility> {
@@ -170,30 +173,28 @@ impl ProjectNameSDK {
             Some(&self.get_root_ctx()),
         );
 
-        let options = self.options.borrow().clone();
-
-        let path = get_str(&fetchargs, "path").unwrap_or_default();
+        let urlpath = get_str(&fetchargs, "path").unwrap_or_default();
         let method = get_str(&fetchargs, "method")
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "GET".to_string())
             .to_uppercase();
 
-        let allow_method = getpath(&["allow", "method"], &options);
-        if !allowed(&allow_method, &method) {
+        if !allows(&option(&ctx, &DERIVED.allowmethod), &method) {
             return Err(ctx.make_error(
                 "spec_method_allow",
                 &format!(
-                    "Method \"{}\" not allowed by SDK option allow.method value: \"{}\"",
+                    "Method \"{}\" not allowed by SDK option {} value: \"{}\"",
                     method,
-                    match &allow_method {
-                        Value::Str(s) => s.as_str(),
-                        _ => "",
+                    path("allow.method"),
+                    match option(&ctx, entry("allow.method")) {
+                        Value::Str(s) => s,
+                        _ => String::new(),
                     }
                 ),
             ));
         }
 
-        let params = crate::utility::param::direct_params(&ctx, &path, &to_map(&getp(&fetchargs, "params")));
+        let params = crate::utility::param::direct_params(&ctx, &urlpath, &to_map(&getp(&fetchargs, "params")));
         let query = match to_map(&getp(&fetchargs, "query")) {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),
@@ -202,10 +203,10 @@ impl ProjectNameSDK {
         let headers = utility.prepare_headers(&ctx);
 
         let specmap = jo(vec![
-            ("base", getp(&options, "base")),
-            ("prefix", getp(&options, "prefix")),
-            ("suffix", getp(&options, "suffix")),
-            ("path", Value::str(path)),
+            ("base", option(&ctx, entry("base"))),
+            ("prefix", option(&ctx, entry("path.prefix"))),
+            ("suffix", option(&ctx, entry("path.suffix"))),
+            ("path", Value::str(urlpath)),
             ("method", Value::str(method)),
             ("params", params),
             ("query", query),
@@ -257,19 +258,19 @@ impl ProjectNameSDK {
 
     // Is this raw-access op permitted by the SDK's allow.op option?
     fn op_allowed(&self, op: &str) -> bool {
-        allowed(&getpath(&["allow", "op"], &self.options_map()), op)
+        allows(&option(&self.get_root_ctx(), &DERIVED.allowop), op)
     }
 
     fn op_denied(&self, op: &str) -> Value {
-        let allow = match getpath(&["allow", "op"], &self.options_map()) {
+        let allow = match option(&self.get_root_ctx(), entry("allow.op")) {
             Value::Str(s) => s,
             _ => String::new(),
         };
         jo(vec![
             ("ok", Value::Bool(false)),
             ("err", Value::str(format!(
-                "ProjectNameSDK: {}: operation not allowed by SDK option \
-                 allow.op value: \"{}\"", op, allow))),
+                "ProjectNameSDK: {}: operation not allowed by SDK option {} value: \"{}\"",
+                op, path("allow.op"), allow))),
         ])
     }
 
@@ -469,14 +470,13 @@ pub fn test_sdk(testopts: Value, sdkopts: Value) -> Rc<ProjectNameSDK> {
     };
     setp(&testopts, "active", Value::Bool(true));
 
-    // set_path mutates `sdkopts` in place and returns the inner parent node;
-    // vs.SetPath(sdkopts, ...) which does not rebind).
-    vs::set_path(
-        &sdkopts,
-        &Value::list(vec![Value::str("feature"), Value::str("test")]),
-        testopts,
-        None,
-    );
+    // Each test option at its own path, wherever the model places it.
+    vs::set_path(&sdkopts, &Value::str(path("feature") + ".test"), Value::empty_map(), None);
+    if let Value::Map(given) = &testopts {
+        for (key, val) in given.borrow().iter() {
+            vs::set_path(&sdkopts, &Value::str(feature_path("test", key)), val.clone(), None);
+        }
+    }
 
     // Test mode fills every server variable, so construction cannot refuse.
     let sdk = ProjectNameSDK::new(sdkopts).expect("a test-mode client");

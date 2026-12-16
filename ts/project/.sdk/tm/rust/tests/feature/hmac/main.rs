@@ -1,9 +1,13 @@
+#[path = "../../common/mod.rs"]
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use RUSTCRATE::core::helpers::{get_str, getp, getpath, ja, jo, json_thunk, setp, vfn};
+use common::at_path;
+use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, json_thunk, setp, vfn};
 use RUSTCRATE::core::types::FetcherFn;
-use RUSTCRATE::feature::hmac::{crypto, hmac};
+use RUSTCRATE::feature::hmac::{crypto, hmac, signing_format};
 use RUSTCRATE::utility::jsonparse::json_parse;
 use RUSTCRATE::utility::make_options::{digest_refusal, uncarried_digest};
 use RUSTCRATE::utility::voxgigstruct::jsonify;
@@ -164,12 +168,12 @@ fn client(over: Over) -> (Result<Rc<ProjectNameSDK>, String>, Rc<RefCell<Vec<Sen
         ("system", system),
         ("feature", over.feature),
     ]);
-    (ProjectNameSDK::new(opts).map_err(|e| e.msg.clone()), sent)
+    (ProjectNameSDK::new(at_path(&opts)).map_err(|e| e.msg.clone()), sent)
 }
 
 // The client signing with the format given in place of its API's.
 fn signing_as(sdk: &Rc<ProjectNameSDK>, format: &Value) {
-    let held = getpath(&["__derived__", "scheme", "hmac"], &sdk.get_root_ctx().options.borrow());
+    let held = signing_format(&sdk.get_root_ctx()).unwrap_or(Value::Noval);
     if let Value::Map(m) = format {
         for (k, v) in m.borrow().iter() {
             setp(&held, k, v.clone());
@@ -386,7 +390,7 @@ fn a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path() {
         }
     });
 
-    let sdk = ProjectNameSDK::new(jo(vec![
+    let sdk = ProjectNameSDK::new(at_path(&jo(vec![
         ("test", jo(vec![("active", Value::Bool(false))])),
         ("apikey", Value::str(APIKEY)),
         ("secret", Value::str(SECRET)),
@@ -396,7 +400,7 @@ fn a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path() {
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
         ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
         ("feature", jo(vec![("hmac", active())])),
-    ])).map_err(|e| e.msg.clone()).unwrap();
+    ]))).map_err(|e| e.msg.clone()).unwrap();
     signing_as(&sdk, &vendor_format());
     let res = sdk.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/first"))]))
         .expect("direct");
@@ -455,7 +459,7 @@ fn a_redirect_chain_that_has_left_its_first_origin_is_never_signed_again() {
         });
     }
 
-    let sdk = ProjectNameSDK::new(jo(vec![
+    let sdk = ProjectNameSDK::new(at_path(&jo(vec![
         ("test", jo(vec![("active", Value::Bool(false))])),
         ("apikey", Value::str(APIKEY)),
         ("secret", Value::str(SECRET)),
@@ -465,7 +469,7 @@ fn a_redirect_chain_that_has_left_its_first_origin_is_never_signed_again() {
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
         ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
         ("feature", jo(vec![("hmac", active())])),
-    ])).map_err(|e| e.msg.clone()).unwrap();
+    ]))).map_err(|e| e.msg.clone()).unwrap();
     signing_as(&sdk, &vendor_format());
     let res = sdk.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/first"))]))
         .expect("direct");

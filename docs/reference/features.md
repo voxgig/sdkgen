@@ -523,6 +523,13 @@ of the way of your API's own surface.
 `onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
 instead of polled.
 
+A record belongs to the client rather than to one call, so every request the
+client makes updates the same record. Where requests run at once, each one
+is still counted once, and a field that holds a last value (`last`,
+`lastRequestId`, `ms`) holds the value of the request that updated the
+record most recently, which need not be the request that started last. Read
+a record once the requests it describes have returned.
+
 ### Deterministic tests
 
 Every feature that measures time or invents an identifier takes an

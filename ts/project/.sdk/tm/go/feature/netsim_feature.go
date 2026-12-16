@@ -2,6 +2,7 @@ package feature
 
 import (
 	"fmt"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -10,10 +11,12 @@ type NetsimFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
 	options map[string]any
-	seed    int64
 	faults  func(*core.Context, any, map[string]any) any
 
-	// Activity tracking (mirrors the ts client._netsim record).
+	// The generator's seed and the activity tracking (mirrors the ts
+	// client._netsim record) change under mu.
+	mu      sync.Mutex
+	seed    int64
 	Calls   int
 	Applied []map[string]any
 }
@@ -55,8 +58,10 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 	inner core.FetcherFunc) (any, error) {
 
 	opts := f.options
+	f.mu.Lock()
 	f.Calls++
 	call := f.Calls
+	f.mu.Unlock()
 
 	// Record the simulated conditions for test/debug inspection.
 	applied := map[string]any{}
@@ -159,16 +164,21 @@ func (f *NetsimFeature) sleep(ms int, fetchdef map[string]any) error {
 // rand yields a deterministic 0..1 pseudo-random via a linear congruential
 // generator.
 func (f *NetsimFeature) rand() float64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.seed = (f.seed*1103515245 + 12345) & 0x7fffffff
 	return float64(f.seed) / float64(0x7fffffff)
 }
 
 func (f *NetsimFeature) track(ctx *core.Context, applied map[string]any) {
+	f.mu.Lock()
 	f.Applied = append(f.Applied, applied)
+	calls, all := f.Calls, f.Applied
+	f.mu.Unlock()
 	if ctx.Ctrl != nil && ctx.Ctrl.Explain != nil {
 		ctx.Ctrl.Explain["netsim"] = map[string]any{
-			"calls":   f.Calls,
-			"applied": f.Applied,
+			"calls":   calls,
+			"applied": all,
 		}
 	}
 }

@@ -8,6 +8,7 @@ use crate::core::response::{header_value, is_binary_response, Response};
 use crate::core::spec::Spec;
 use crate::utility::binary::Lifted;
 use crate::utility::media::{is_raw_request, RAW_BODY};
+use crate::utility::option::{path, walk};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -119,14 +120,19 @@ pub fn make_clean_config(cleanopts: &Value) -> Value {
 }
 
 // A context without a registry (make_error is reached with a bare one) falls
-// back to the schema defaults, so nothing leaves raw for want of a
-// constructor.
+// back to the schema defaults, read where the option records put them, so
+// nothing leaves raw for want of a constructor.
 fn config_block(ctx: &Context) -> Value {
     let cfg = ctx.cleancfg.borrow().clone();
     if let Value::Map(_) = cfg {
         return cfg;
     }
-    make_clean_config(&getp(&crate::core::schema::optspec(), "clean"))
+    let spec = crate::core::schema::optspec();
+    let block = Value::empty_map();
+    for key in ["active", "keys", "mask", "hint", "min"] {
+        setp(&block, key, walk(&spec, &path(&format!("clean.{}", key))));
+    }
+    make_clean_config(&block)
 }
 
 fn read_config(block: &Value) -> CleanConfig {
@@ -539,6 +545,15 @@ pub fn clean_add_sensitive_cfg(block: &Value, val: &Value) {
     }
     let cfg = read_config(block);
     add_sensitive(&cfg, block, val, false, 0, &mut Vec::new());
+}
+
+/// Every scalar of a value that is itself a secret, whatever its names.
+pub fn clean_add_secret_cfg(block: &Value, val: &Value) {
+    if !matches!(block, Value::Map(_)) {
+        return;
+    }
+    let cfg = read_config(block);
+    add_sensitive(&cfg, block, val, true, 0, &mut Vec::new());
 }
 
 pub fn clean_add_sensitive(ctx: &Rc<Context>, val: &Value) {

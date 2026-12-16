@@ -113,6 +113,7 @@
 #include <vector>
 
 #include "../core/types.hpp"
+#include "../utility/option.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -214,16 +215,14 @@ public:
     if (!active) return;
 
     client = ctx->client;
-    // The LIVE options map (the root context's, which IS client->options):
-    // read for `apikey` and `auth`, never written.
-    liveopts_ = (nullptr != client && client->options.is_map()) ? client->options : ctx->options;
+    // A context built without a client keeps its own options: read them there.
+    initctx_ = nullptr == client ? ctx : CtxPtr();
 
     // What prepareAuth was generated from: the config declares auth only
     // where it places a credential, and composes Basic where the primary or
     // a scheme the caller may choose is Basic.
-    Value declared = Struct::getpath(ctx->config, {"options", "auth"});
-    declared_ = declared.is_map();
-    basic_ = declared_ && is_true(mapget(declared, "basic"));
+    declared_ = !is_nullish(util::configOption(ctx, util::OPTION("auth")));
+    basic_ = is_true(util::configOption(ctx, util::OPTION("auth.basic")));
     Value schemes = Struct::getpath(ctx->config, {"schemes"});
     for (size_t i = 0; schemes.is_list() && i < schemes.as_list()->size(); i++) {
       if ("basic" == as_str(getp((*schemes.as_list())[i], "kind"))) basic_ = true;
@@ -278,12 +277,12 @@ public:
     // explicit seat belongs to `exchange.refresh`, and apikey is left alone
     // to serve as the starting access token (see resolve).
     //
-    // Read with mapget, not foptStr: an explicitly EMPTY apikey means
+    // Read as set, not through foptStr: an explicitly EMPTY apikey means
     // "defer to the chain", and foptStr would answer its default for it.
     // The client grant seats its client id and secret there instead.
     std::vector<std::pair<std::string, Value>> seated;
     if (!exchange_) {
-      seated.push_back({secretname_, mapget(liveopts_, "apikey")});
+      seated.push_back({secretname_, util::option(ctx, util::OPTION("apikey"))});
     } else if (exchange_->client) {
       seated.push_back({CLIENT_ID, getp(xopts, "clientid")});
       seated.push_back({CLIENT_SECRET, getp(xopts, "clientsecret")});
@@ -439,7 +438,7 @@ public:
   }
 
 private:
-  Value liveopts_ = Value::undef();
+  CtxPtr initctx_;
   bool declared_ = false;
   bool basic_ = false;
   std::string secretname_ = "apikey";
@@ -555,7 +554,7 @@ private:
     if (!headers.is_map()) return;
 
     // The header prepareAuth writes: auth.name, lower-cased.
-    std::string name = as_str(Struct::getpath(liveopts_, {"auth", "name"}));
+    std::string name = as_str(util::option(rootctx(), util::OPTION("auth.name")));
     if (name.empty()) name = "authorization";
     for (auto& c : name) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 
@@ -567,25 +566,28 @@ private:
     if (cred_.empty()) return;
 
     std::string value = cred_;
-    if (basic_ && is_true(Struct::getpath(liveopts_, {"auth", "basic"}))) {
+    if (basic_ && is_true(util::option(rootctx(), util::OPTION("auth.basic")))) {
       value = pair(cred_);
     }
 
-    std::string prefix = as_str(Struct::getpath(liveopts_, {"auth", "prefix"}));
+    std::string prefix = as_str(util::option(rootctx(), util::OPTION("auth.prefix")));
     map_put(headers, name, Value(prefix.empty() ? value : prefix + " " + value));
   }
 
   // prepareAuth's decision: suppressed where the config declares no auth,
   // or where `auth` is null.
   bool authSuppressed() const {
-    return !declared_ || is_nullish(mapget(liveopts_, "auth"));
+    return !declared_ || is_nullish(util::option(rootctx(), util::OPTION("auth")));
   }
+
+  // The client's root context, which carries its option table.
+  CtxPtr rootctx() const { return nullptr != client ? client->getRootCtx() : initctx_; }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   std::string pair(const std::string& token) {
     static const char* ALPHABET =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string in = token + ":" + as_str(mapget(liveopts_, "secret"));
+    std::string in = token + ":" + as_str(util::option(rootctx(), util::OPTION("password")));
     std::string out;
     out.reserve(((in.size() + 2) / 3) * 4);
     for (size_t i = 0; i < in.size(); i += 3) {
@@ -692,19 +694,20 @@ private:
       for (int i = 0; i < 2; i++) {
         if (held[i]->empty()) {
           return std::string("secrets: no client credentials: the provider chain has no '") +
-                 names[i] + "', and feature.secrets.exchange." + given[i] + " is unset";
+                 names[i] + "', and " + util::featurePath("secrets", "exchange") + "." +
+                 given[i] + " is unset";
         }
       }
     } else if (refresh_.empty()) {
       return "secrets: no refresh token: the provider chain has no '" + secretname_ +
-             "', and feature.secrets.exchange.refresh is unset";
+             "', and " + util::featurePath("secrets", "exchange") + ".refresh is unset";
     }
 
-    Value opts = client->optionsMap();
+    CtxPtr root = rootctx();
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    std::string base = as_str(getp(opts, "base"));
+    std::string base = as_str(util::option(root, util::OPTION("base")));
     while (!base.empty() && '/' == base.back()) base.pop_back();
     std::string path = x.path;
     while (!path.empty() && '/' == path.front()) path.erase(0, 1);
@@ -742,7 +745,7 @@ private:
     // which knows nothing about it. options.system.fetch when the caller
     // supplied one (the seam every live cpp request already uses), else the
     // bundled transport of last resort from the generated kinds.cpp.
-    Value sysFetch = Struct::getpath(opts, {"system", "fetch"});
+    Value sysFetch = util::option(root, util::OPTION("system.fetch"));
     Value res;
     auto send = [&](const std::string& at) -> std::string {
       if (sysFetch.is_injector()) {
@@ -942,9 +945,8 @@ private:
 
   std::string hold() {
     if (cred_.empty()) {
-      // A starting access token supplied as the OPTION: read from the frozen
-      // options map (no feature ever writes it).
-      Value held = mapget(liveopts_, "apikey");
+      // A starting access token supplied as the OPTION (no feature ever writes it).
+      Value held = util::option(rootctx(), util::OPTION("apikey"));
       if (held.is_string()) cred_ = held.as_string();
     }
     if (!cred_.empty()) {

@@ -3,6 +3,7 @@ package feature
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -13,6 +14,7 @@ type DebugFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._debug record).
+	mu      sync.Mutex
 	Entries []map[string]any
 }
 
@@ -215,11 +217,13 @@ func (f *DebugFeature) finish(ctx *core.Context, ok bool) {
 	// above never saw.
 	entry = fclean(ctx, entry)
 
+	f.mu.Lock()
 	f.Entries = append(f.Entries, entry)
 	max := foptInt(f.options, "max", 100)
 	for len(f.Entries) > max {
 		f.Entries = f.Entries[1:]
 	}
+	f.mu.Unlock()
 
 	fsink(f.options["onEntry"], entry)
 }

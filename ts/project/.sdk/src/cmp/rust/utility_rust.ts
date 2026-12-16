@@ -4,7 +4,10 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 
 // Rust keywords (strict + reserved) that are illegal as an identifier.
@@ -155,6 +158,34 @@ function rustListMatch(entity: any): string {
 }
 
 
+// Option pairs as a map of `jo` calls; with an indent, one pair to a line and
+// a nested map on its key's line.
+function rustOptions(pairs: OptionPairs, indent?: string): string {
+  const pair = ([k, v]: [string, any, string?]): string =>
+    '(' + JSON.stringify(k) + ', ' + (Array.isArray(v) ? rustOptions(v) : v) + ')'
+  if (null == indent) {
+    return 'jo(vec![' + pairs.map(pair).join(', ') + '])'
+  }
+  return 'jo(vec![' + pairs.map((p) => (null == p[2] ? '' : '\n' + indent + '    // ' + p[2]) +
+    '\n' + indent + '    ' + pair(p) + ',').join('') + '\n' + indent + '])'
+}
+
+
+// The constructor refuses a templated URL it has no value for.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const env = (name: string) => `Value::str(std::env::var("${envName(model)}_${name}").unwrap_or_default())`
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
+    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `Value::str(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
+  ])
+  return `${model.const.Name}SDK::new(` + (0 === pairs.length ? 'Value::Noval' : rustOptions(pairs, '')) +
+    ').expect("valid client options")'
+}
+
+
 const THREADS_TEXT = `A client, its entities and each \`Value\` are built on \`Rc\` and
 \`RefCell\`, so none of them moves to another thread, and each thread that
 calls the API makes a client of its own. Each thread that makes a client holds
@@ -179,5 +210,7 @@ export {
   clean,
   crateIdent,
   formatRustValue,
+  quickClient,
+  rustOptions,
   rustVarName,
 }

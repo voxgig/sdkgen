@@ -86,7 +86,7 @@ static void runsection(const std::string& name, const res::Subject& subject,
   if (name == "prepareAuth") {
     // Read from the config, never from a probe: a probe that finds no
     // credential is the regression this section exists to catch.
-    if (!getp(getp(sharedConfig(), Value("options")), Value("auth")).is_map()) {
+    if (!getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")).is_map()) {
       std::cout << "  SKIP [prepareAuth]: this SDK's config declares no auth, so it places no credential\n";
       return;
     }
@@ -298,7 +298,8 @@ static void featureInitBasic() {
   auto initClient = client();
   UtilityPtr initUtility = initClient->getUtility();
   CtxPtr ctx = makeTestCtx(initClient, initUtility);
-  map_put(ctx->options, "feature", fhMap({{"initfeat", fhMap({{"active", Value(true)}})}}));
+  map_put(util::optionWalk(ctx->options, util::optionPath("feature")), "initfeat",
+          fhMap({{"active", Value(true)}}));
 
   bool initCalled = false;
   auto feature = std::make_shared<TestInitFeature>("initfeat", true, &initCalled);
@@ -310,7 +311,8 @@ static void featureInitInactive() {
   auto initClient = client();
   UtilityPtr initUtility = initClient->getUtility();
   CtxPtr ctx = makeTestCtx(initClient, initUtility);
-  map_put(ctx->options, "feature", fhMap({{"nofeat", fhMap({{"active", Value(false)}})}}));
+  map_put(util::optionWalk(ctx->options, util::optionPath("feature")), "nofeat",
+          fhMap({{"active", Value(false)}}));
 
   bool initCalled = false;
   auto feature = std::make_shared<TestInitFeature>("nofeat", false, &initCalled);
@@ -333,7 +335,7 @@ static void fetcherLive() {
   // templated base URL declares; a literal base sidesteps the requirement.
   Value opts = fhMap({{"auth", Value(nullptr)}, {"base", Value("http://localhost:8080")},
                       {"system", fhMap({{"fetch", Value(fetchFn)}})}});
-  auto liveClient = std::make_shared<ProjectNameSDK>(opts);
+  auto liveClient = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
   UtilityPtr liveUtility = liveClient->getUtility();
 
   CtxSpec cs;
@@ -354,7 +356,7 @@ static void fetcherBlockedTestMode() {
   };
   Value opts = fhMap({{"auth", Value(nullptr)}, {"base", Value("http://localhost:8080")},
                       {"system", fhMap({{"fetch", Value(fetchFn)}})}});
-  auto blockedClient = std::make_shared<ProjectNameSDK>(opts);
+  auto blockedClient = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
   blockedClient->mode = "test";
 
   UtilityPtr blockedUtility = blockedClient->getUtility();
@@ -397,8 +399,8 @@ static void unsetEnv(const char* key) {
 // Nothing listens on port 9; this target has no transport of its own, so a
 // request the guard let through fails as fetch_no_transport.
 static void fetcherGetOnlyGuard() {
-  auto liveClient = std::make_shared<ProjectNameSDK>(fhMap({{"base", Value("http://127.0.0.1:9")},
-                                                              {"auth", Value(nullptr)}}));
+  auto liveClient = std::make_shared<ProjectNameSDK>(
+      sdktest::atPath(fhMap({{"base", Value("http://127.0.0.1:9")}, {"auth", Value(nullptr)}})));
   UtilityPtr liveUtility = liveClient->getUtility();
   CtxSpec cs;
   cs.setOpname("create");
@@ -538,14 +540,18 @@ static void makeOptionsBasic() {
     CtxSpec cs;
     if (in.is_map()) {
       Value opt = Helpers::toMapAny(getp(in, "options"));
-      if (opt.is_map()) cs.options = opt;
+      if (opt.is_map()) cs.options = sdktest::atPath(opt);
       Value cfg = Helpers::toMapAny(getp(in, "config"));
-      if (cfg.is_map()) cs.config = cfg;
+      if (cfg.is_map()) {
+        cs.config = sdktest::copyMaps(cfg);
+        Value copts = Helpers::toMapAny(getp(cfg, "options"));
+        if (copts.is_map()) map_put(cs.config, "options", sdktest::atPath(copts));
+      }
     }
     CtxPtr ctx = utility->makeContext(cs, nullptr);
     ctx->client = c.get();
     ctx->utility = utility;
-    return utility->makeOptions(ctx);
+    return sdktest::atHome(utility->makeOptions(ctx));
   });
 }
 
@@ -647,7 +653,7 @@ static void makeSpecBasic() {
   // client cannot be read back out of the ctx map: this section's
   // specially-optioned client is constructed here (resolver decision 5).
   Value setupOpts = rs::get_spec(primaryRun().spec, {"makeSpec", "DEF", "setup", "a"});
-  auto specClient = ProjectNameSDK::testSDK(Value::undef(), setupOpts);
+  auto specClient = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(setupOpts));
   UtilityPtr specUtility = specClient->getUtility();
 
   runsection("makeSpec", [&](std::vector<Value>& args) -> Value {
@@ -740,7 +746,7 @@ static void paramBasic() {
 static void prepareAuthBasic() {
   // Constructed at the call site: see the note on makeSpec above.
   Value setupOpts = fhKeyed(rs::get_spec(primaryRun().spec, {"prepareAuth", "DEF", "setup", "a"}));
-  auto authClient = ProjectNameSDK::testSDK(Value::undef(), setupOpts);
+  auto authClient = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(setupOpts));
   UtilityPtr authUtility = authClient->getUtility();
 
   runsection("prepareAuth", [&](std::vector<Value>& args) -> Value {

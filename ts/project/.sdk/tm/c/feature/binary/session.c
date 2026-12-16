@@ -101,10 +101,11 @@ static bool code_is(PNError* err, const char* code) {
 
 // ---- origins --------------------------------------------------------------------
 
-static char* api_origin(Entity* e) {
+static char* api_origin(Context* ctx) {
   char origin[300];
-  const char* base = get_str(e->vt->client(e)->options, "base");
-  return NULL != base && transfer_origin(base, origin, sizeof(origin)) ? strdup(origin) : NULL;
+  voxgig_value* base = option_value(ctx, option_entry("base"));
+  return voxgig_is_string(base) && transfer_origin(voxgig_as_string(base), origin, sizeof(origin))
+    ? strdup(origin) : NULL;
 }
 
 // The API's own origin, or a host the hosts option names.
@@ -837,7 +838,7 @@ Entity* binary_session_resume(const BinarySessionHost* host, Entity* e,
     *err = invalid(ctx, "holds a digest that is not a SHA-256 value");
     return NULL;
   }
-  char* origin = api_origin(e);
+  char* origin = api_origin(ctx);
   if (NULL != token->url) {
     const char* why = !http_url(token->url) ? "holds a session URL that is not http or https" :
       has_userinfo(token->url) ? "holds a session URL with credentials in it" :

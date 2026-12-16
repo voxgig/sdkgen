@@ -10669,6 +10669,8 @@ type ConcurrencyLane = {
   shares?: string,
   // Model source generated beside the fixture's.
   extra?: string,
+  // Generated with every feature, where the suite races each one's state.
+  every?: boolean,
   prepare?: (sdkroot: string) => string | null,
   command: () => Command | null,
   // Builds and runs the suite with the command's toolchain, naming the build.
@@ -10885,13 +10887,17 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == go ? null : { bin: go, args: GO_CONCURRENCY_ARGS }
     },
     exec: goConcurrency,
+    every: true,
     ran: [
       /^--- PASS: TestConcurrentFirstRequests /m,
       /^--- PASS: TestConcurrentOperationResolution /m,
       /^--- PASS: TestConcurrentCleanRegistry /m,
       /^--- PASS: TestConcurrentRequestsWhileRegistering /m,
       /^--- PASS: TestConcurrentTestModeClients /m,
+      /^--- PASS: TestConcurrentTestModeRequests /m,
       /^--- PASS: TestConcurrentStreams /m,
+      /^--- PASS: TestConcurrentFeatures /m,
+      /: features: ran ([1-9]\d*) of \1$/m,
     ],
     race: GO_RACE_REPORT,
   },
@@ -11068,7 +11074,8 @@ describe('concurrent requests on one client share its state', () => {
       (lane.shares ?? 'its operation cache and secret registry'),
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
-        const files = await generateTo(lane.target, sdkroot, lane.extra)
+        const files = await generateTo(lane.target, sdkroot, lane.extra,
+          true === lane.every ? FULLSET_FEATURES : undefined)
 
         ok(null != files[lane.runner],
           'the concurrency test was not generated into the SDK: expected ' + lane.runner)
@@ -21006,6 +21013,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'rust',
     needs: 'make and cargo',
     command: () => null == toolchain('cargo') ? null : makeTest(),
+    ran: /^test result: ok\. [1-9]\d* passed;/m,
   },
   {
     target: 'c',
@@ -21014,6 +21022,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cc = cCompiler()
       return null == cc ? null : makeTest(['CC=' + cc])
     },
+    ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },
   {
     target: 'cpp',
@@ -21022,6 +21031,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cxx = cxxCompiler()
       return null == cxx ? null : makeTest(['-j2', 'CXX=' + cxx])
     },
+    ran: /^[\w.-]+: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m,
   },
   {
     target: 'zig',
