@@ -356,16 +356,23 @@ private fun sameOrigin(a: String, b: String): Boolean = try {
   false
 }
 
-// A hop's answer, followed or refused, lets its body go.
-private fun release(res: Any?) {
-  for (key in listOf("stream", "body")) {
-    val body = Struct.getprop(res, key, null)
-    if (body is java.io.Closeable) {
-      try {
-        body.close()
-      } catch (e: IOException) {
-        // Nothing more is read from it either way.
-      }
+// An answer the SDK does not hand on lets its body go: a reader held as both
+// its stream and its body is closed once.
+fun release(res: Any?) {
+  val stream = Struct.getprop(res, "stream", null)
+  val body = Struct.getprop(res, "body", null)
+  close(stream)
+  if (body !== stream) {
+    close(body)
+  }
+}
+
+private fun close(body: Any?) {
+  if (body is java.io.Closeable) {
+    try {
+      body.close()
+    } catch (e: IOException) {
+      // Nothing more is read from it either way.
     }
   }
 }

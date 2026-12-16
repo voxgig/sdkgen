@@ -66,6 +66,26 @@ object FeatureHarness {
     return out
   }
 
+  // FhLetGo is a body that counts the times it is let go.
+  class FhLetGo : java.io.InputStream() {
+    private val released = java.util.concurrent.atomic.AtomicInteger()
+
+    override fun read(): Int = -1
+
+    override fun close() {
+      released.incrementAndGet()
+    }
+
+    fun count(): Int = released.get()
+  }
+
+  // fhHeld is fhResponse with a body that counts the times it is let go.
+  fun fhHeld(status: Int, body: FhLetGo): MutableMap<String, Any?> {
+    val res = fhResponse(status, fhMap("ok", status < 400), null)
+    res["body"] = body
+    return res
+  }
+
   // FhRecorder is a mock transport recording every call.
   class FhRecorder {
     val calls: MutableList<MutableMap<String, Any?>> = mutableListOf()

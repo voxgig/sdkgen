@@ -24,6 +24,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.getOnlyRefusal
+import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -603,6 +604,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         }
       }
 
+      release(res)
       reauth(fetchdef, token)
 
       attempt++
@@ -827,12 +829,14 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var hops = 0
     while ("same-origin" == x.redirect && hops < REDIRECT_MAX) {
       at = moved(url, at, res) ?: break
+      release(res)
       res = ask(at)
       hops++
     }
 
     val status = FeatureOptions.fresStatus(res)
     if (200 > status || 300 <= status) {
+      release(res)
       throw SekretoError(
         "secrets: token exchange failed: " + status + " from " + url)
     }

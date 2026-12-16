@@ -10,10 +10,12 @@ import java.util.concurrent.atomic.AtomicLong
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.release
 
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
-// `timeout` error instead of hanging.
+// `timeout` error instead of hanging, and the answer the inner transport
+// still delivers on its own thread is let go.
 class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
 
   private var client: SdkClient? = null
@@ -78,15 +80,23 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
         throw unwrap(e)
       }
       if (deadline < arrived.get() - start) {
+        abandon(fut)
         throw timeout(ctx, deadline)
       }
       return out
     } catch (e: TimeoutException) {
+      abandon(fut)
       throw timeout(ctx, deadline)
     } catch (e: InterruptedException) {
+      abandon(fut)
       Thread.currentThread().interrupt()
       throw RuntimeException(e)
     }
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands.
+  private fun abandon(fut: CompletableFuture<Any?>) {
+    fut.thenAccept { res -> release(res) }
   }
 
   // The response, or the caller's cancel, whichever comes first.
@@ -98,7 +108,7 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     val end = System.nanoTime() + ms * 1_000_000L
     while (true) {
       if (signal.isDone) {
-        fut.cancel(true)
+        abandon(fut)
         throw ctx.makeError("request_aborted", "request aborted")
       }
       val left = (end - System.nanoTime()) / 1_000_000L

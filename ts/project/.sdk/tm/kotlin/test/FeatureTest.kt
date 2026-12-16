@@ -4,6 +4,9 @@ package KOTLINPACKAGE.sdktest
 // cache, rbac, telemetry, ...), driven through the offline feature-test
 // harness (FeatureHarness). Each block runs only when its feature is present.
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
 import java.util.function.Function
 import java.util.function.IntConsumer
@@ -40,11 +43,13 @@ import KOTLINPACKAGE.feature.TimeoutFeature
 import KOTLINPACKAGE.feature.ValidateFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhClock
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhHarness
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhOpSpec
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhRecorder
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhF
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhHasFeature
+import KOTLINPACKAGE.sdktest.FeatureHarness.fhHeld
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMake
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMakeWith
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhMap
@@ -339,6 +344,56 @@ class FeatureTest {
     val res = h.op(fhOp("load"))
     assertEquals("timeout", fhErrCode(res.err), "expected timeout error, got ${res.err}")
     assertEquals(1, f.count, "expected 1 timeout")
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands: one
+  // late by the clock, one after the deadline, one after the caller's cancel,
+  // each from a transport that does not heed the cancel.
+  @Test
+  fun timeout_anAnswerThatComesTooLateIsLetGoOnce() {
+    assumeFeatures("timeout")
+    val shapes = linkedMapOf<String, Int>()
+    for (shape in listOf("late by the clock", "after the deadline", "after the cancel")) {
+      val body = FhLetGo()
+      val caller = CompletableFuture<Any?>()
+      val returned = CountDownLatch(1)
+      val opts = if ("late by the clock" == shape) {
+        fhMap("ms", 20, "now", workerClock(300L))
+      } else {
+        fhMap("ms", if ("after the deadline" == shape) 10 else 2000)
+      }
+      val h = fhMake({ _, _, _ ->
+        if ("after the cancel" == shape) {
+          caller.complete(null)
+        }
+        if ("late by the clock" != shape) {
+          try {
+            returned.await(5, TimeUnit.SECONDS)
+          } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+          }
+        }
+        fhHeld(200, body)
+      }, fhF(TimeoutFeature(), opts))
+      var err: RuntimeException? = null
+      try {
+        h.utility.fetcher(h.rootctx, "http://api.test/widget",
+          fhMap("method", "GET", "signal", caller))
+      } catch (e: RuntimeException) {
+        err = e
+      }
+      returned.countDown()
+      assertEquals(if ("after the cancel" == shape) "request_aborted" else "timeout",
+        fhErrCode(err), "$shape: $err")
+      var i = 0
+      while (i < 200 && 0 == body.count()) {
+        Thread.sleep(5)
+        i++
+      }
+      shapes[shape] = body.count()
+    }
+    assertEquals(mapOf("late by the clock" to 1, "after the deadline" to 1, "after the cancel" to 1),
+      shapes, "the answers were let go $shapes time(s)")
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.
@@ -1614,6 +1669,56 @@ class FeatureTest {
     assertTrue(err.message!!.contains("cannot be sent again"), err.message)
     assertEquals(503, (err.cause as KOTLINPACKAGE.core.SdkError).status)
     assertEquals(1, rec.calls.size)
+  }
+
+  @Test
+  fun retry_anAnswerRetryTriesAgainAfterIsLetGoOnce() {
+    assumeFeatures("retry")
+    val bodies = mutableListOf<FhLetGo>()
+    val clock = FhClock()
+    val h = fhMake({ _, _, _ ->
+      bodies.add(FhLetGo())
+      fhHeld(if (bodies.size < 3) 503 else 200, bodies[bodies.size - 1])
+    }, fhF(RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+      "sleep", sleepFn(clock))))
+    val res = h.op(fhOp("load"))
+    assertTrue(res.ok, "expected success after retries: ${res.err}")
+    val released = bodies.map { it.count() }
+    assertEquals(listOf(1, 1, 0), released, "the answers were let go $released time(s)")
+  }
+
+  @Test
+  fun retry_anAnswerASpentStreamIsNotSentAgainForIsLetGoOnce() {
+    assumeFeatures("retry")
+    val body = FhLetGo()
+    val h = fhMake({ _, _, _ -> fhHeld(503, body) },
+      fhF(RetryFeature(), fhMap("retries", 3, "minDelay", 0)))
+    var err: RuntimeException? = null
+    try {
+      send(h, transferDef("PUT", java.io.ByteArrayInputStream(byteArrayOf(1)), "write"))
+    } catch (e: RuntimeException) {
+      err = e
+    }
+    assertEquals("binary_source_spent", fhErrCode(err), err.toString())
+    assertEquals(1, body.count(), "the answer was let go ${body.count()} time(s)")
+  }
+
+  @Test
+  fun retry_anAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce() {
+    assumeFeatures("retry")
+    val body = FhLetGo()
+    val signal = CompletableFuture<Any?>()
+    val h = fhMake({ _, _, _ -> fhHeld(503, body) },
+      fhF(RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+        "sleep", IntConsumer { signal.complete(null) })))
+    var err: RuntimeException? = null
+    try {
+      send(h, fhMap("method", "GET", "signal", signal))
+    } catch (e: RuntimeException) {
+      err = e
+    }
+    assertEquals("request_aborted", fhErrCode(err), err.toString())
+    assertEquals(1, body.count(), "the answer was let go ${body.count()} time(s)")
   }
 
   @Test

@@ -493,7 +493,10 @@ object Transfer {
       clock.stop()
       throw err
     }
-    clock.sent()?.let { return it }
+    clock.sent()?.let {
+      release(res)
+      return it
+    }
     if (res !is Map<*, *>) {
       clock.stop()
       return res

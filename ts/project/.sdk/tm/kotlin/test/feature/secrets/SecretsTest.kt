@@ -62,6 +62,7 @@ import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.feature.SecretsFeature
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 
 @Suppress("UNCHECKED_CAST")
 class SecretsTest {
@@ -1743,6 +1744,78 @@ class SecretsTest {
       // A redirect to itself stops at the hop limit.
       assertEquals(6, looped)
     }
+  }
+
+  // An answer the exchange or its retry does not hand on is let go once: a
+  // refusal retried, a purchase refused, a hop followed. One read for its
+  // token is not. direct() hands on no reader, so it lets go of the answer
+  // the call ends with.
+  @Test
+  fun anAnswerTheExchangeOrItsRetryDoesNotHandOnIsLetGoOnce() {
+    val retried = Wire()
+    retried.apistatus = listOf(401, 200)
+    val refused = Wire()
+    refused.apistatus = listOf(401)
+    refused.tokenok = 1
+    val moved = Wire()
+    val movedfetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      if (url.endsWith("/auth/token")) {
+        map("status" to 307, "statusText" to "Temporary Redirect",
+          "headers" to map("location" to "/api/moved/token"))
+      } else {
+        moved.fetch.apply(url.replace("/moved/token", "/auth/token"), fetchdef)
+      }
+    }
+
+    val got = map(
+      "retried" to heldBy(retried.fetch, map()),
+      "refused" to heldBy(refused.fetch, map()),
+      "moved" to heldBy(movedfetch, map("redirect" to "same-origin")))
+    assertEquals(map(
+      "retried" to listOf("200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0",
+        "200 /thing: 1"),
+      "refused" to listOf("200 /auth/token: 0", "401 /thing: 1", "500 /auth/token: 1"),
+      "moved" to listOf("307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 1")),
+      got, "the answers were let go $got time(s)")
+  }
+
+  // Each answer a direct call came by, with the times it was let go.
+  private fun heldBy(fetch: BiFunction<String, MutableMap<String, Any?>, Any?>,
+    exchange: Map<String, Any?>): List<String> {
+    val names = mutableListOf<String>()
+    val bodies = mutableListOf<FhLetGo>()
+    val counting = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      val res = fetch.apply(url, fetchdef)
+      if (res is MutableMap<*, *>) {
+        val body = FhLetGo()
+        (res as MutableMap<String, Any?>)["body"] = body
+        names.add("${res["status"]} ${url.substring(BASE.length)}")
+        bodies.add(body)
+      }
+      res
+    }
+    val x = map("active" to true)
+    x.putAll(exchange)
+    val opts = keyed(map(
+      "base" to BASE,
+      "allow" to map("op" to "direct,graphql"),
+      "system" to map("fetch" to counting),
+      "feature" to map("secrets" to map(
+        "active" to true,
+        "name" to "refresh_token",
+        "providers" to mutableListOf<Any?>(TestProvider(
+          { name -> if ("refresh_token" == name) "REFRESH01" else null }, "refresh:test")),
+        "exchange" to x,
+      )),
+    ))
+    withSecrets { extend ->
+      val use = LinkedHashMap(opts)
+      if (extend) {
+        use["extend"] = mutableListOf<Any?>(SecretsFeature())
+      }
+      ProjectNameSDK(use)
+    }.direct(map("path" to "/thing"))
+    return names.indices.map { "${names[it]}: ${bodies[it].count()}" }
   }
 
   // -------------------------------------------------------------------
