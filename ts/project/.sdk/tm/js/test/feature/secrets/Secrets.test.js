@@ -1092,6 +1092,52 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
+  // A teed body's cancel settles only once its twin is cancelled or read to the end.
+  test('an answer whose clone is kept unread holds up neither the retry nor the refusal', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const teed = (stub, status) => {
+      const kept = []
+      return {
+        kept,
+        fetch: async (url, init) => {
+          const res = await stub.fetch(url, init)
+          if (status !== res.status) {
+            return res
+          }
+          const real = new Response('{}', { status, headers: { 'content-type': 'application/json' } })
+          kept.push(real.clone())
+          return real
+        },
+      }
+    }
+    const settled = async (call) => {
+      let timer
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 2000) })
+      try {
+        return await Promise.race([call, late])
+      }
+      finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const retried = teed(stubfetch({ apiStatus: [401, 200] }), 401)
+    const refused = teed(stubfetch({ apiStatus: [401], tokenok: 1 }), 500)
+    const shapes = {
+      retried: await settled(exchangeSdk(retried).direct({ path: '/thing' })),
+      refused: await settled(exchangeSdk(refused).direct({ path: '/thing' })),
+    }
+    for (const res of [...retried.kept, ...refused.kept]) {
+      await res.body.cancel()
+    }
+
+    assert.deepEqual(
+      Object.entries(shapes).map(([k, v]) => k + ': ' + ('late' === v ? 'late' : v.status)),
+      ['retried: 200', 'refused: 401'])
+  })
+
+
   test('auth: null suppresses the credential, refusal or not', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
