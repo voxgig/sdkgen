@@ -11121,11 +11121,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     runner: 'test/concurrency_test.rb',
     needs: 'ruby with minitest',
     command: () => minitest(['test/concurrency_test.rb', '-v']),
+    every: true,
     ran: [
       /ConcurrencyTest#test_concurrent_resolutions_share_one_cached_operation = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_registration_keeps_every_secret_masked = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_requests_survive_registration = [\d.]+ s = \./,
-      /^3 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      // The features line is printed between the test's name and its result.
+      /ConcurrencyTest#test_concurrent_features_count_each_request_once = [^=]*[\d.]+ s = \./,
+      /ConcurrencyTest#test_concurrent_test_mode_requests_succeed = [\d.]+ s = \./,
+      /^features: ran ([1-9]\d*) of \1$/m,
+      /^5 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {

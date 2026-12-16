@@ -19,6 +19,7 @@ class ProjectNameStreamingFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -40,12 +41,14 @@ class ProjectNameStreamingFeature < ProjectNameBaseFeature
       feature.iterate(result, y)
     end
 
-    track = @client.instance_variable_get(:@_streaming)
-    if track.nil?
-      track = { "opened" => 0 }
-      @client.instance_variable_set(:@_streaming, track)
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_streaming)
+      if track.nil?
+        track = { "opened" => 0 }
+        @client.instance_variable_set(:@_streaming, track)
+      end
+      track["opened"] += 1
     end
-    track["opened"] += 1
   end
 
   def iterate(result, y)
