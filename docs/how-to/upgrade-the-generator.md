@@ -3451,11 +3451,18 @@ breaks a callback that stores what the SDK hands it, as
 describes. A project with a `haskell` or `lean` target also reads
 [Move a `haskell` or `lean` target to the language pack 0.11.0](#move-a-haskell-or-lean-target-to-the-language-pack-0110).
 
-4.78.0 also lets each feature of a `go` client count every request the
-client makes at once, from several goroutines. Nothing an application calls
-changes there, but a `go` program reads a feature's record once the
+4.78.0 also lets each feature of a `go` client count every request the client
+makes at once, from several goroutines. It corrects two things as well. A
+feature option that a project's model moves out of its feature takes, at its
+new path, the values its feature declares, and a `c` request that outlives
+the `timeout` feature's deadline fails with that feature's error, whichever
+clock reaches the deadline first. None of the three changes what an
+application calls, but a `go` program reads a feature's record once the
 requests it describes have returned: read
 [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+A test that caught the `c` transport's own failure for such a request
+catches the timeout instead: read
+[Catch a lapsed `c` deadline as the feature's timeout](#catch-a-lapsed-c-deadline-as-the-features-timeout).
 
 ### Expect a map's keys in the order they arrived
 
@@ -3670,13 +3677,43 @@ that keeps an edited copy of one of these feature files in its
 `.sdk/tm/go/` takes this release's change to it, or that feature keeps
 racing.
 
+### Give a moved feature option the values it takes at home
+
+A feature option that a project's model moves out of `feature.<name>` was
+typed by its default at its new path, and was required there. A client
+refused a value its feature takes at home: a fraction at a moved
+`retry.delay.min`, whose default is the whole number `50`, in every target
+that reads options through the table. The option now takes the type its
+feature declares, and a client made without it is built, at any path the
+model gives it. Its default is what it was, since the config holds it at
+that path. The change reaches only a project that moves a feature option,
+and only where a value refused before is now taken.
+
+### Catch a lapsed `c` deadline as the feature's timeout
+
+The `c` transport bounds a record request by the deadline the `timeout`
+feature gives it, and reported a lapse of that deadline as its own failure,
+`fetch_transport`, with `the request failed: timed out`. The feature times
+the call by its own clock, so the error a request met at the deadline
+depended on which clock reached it first, and the feature counted only the
+lapses its own clock measured. Such a request now fails with `timeout`,
+`Request exceeded timeout of <ms>ms`, and the feature counts each lapse. The
+same holds at the feature's default of 30 seconds, which is also the
+transport's own limit. A file transfer's connect and idle limits are
+unchanged, and their errors still carry the limit in `timeout`.
+
 ### Know which generated files change in 4.78.0
 
 The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
-| every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
+| Every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
+| Each SDK target, in a project that moves a feature option | its generated `Schema` module | The moved option takes its feature's type, and a client made without it is built. |
+| `c` | `utility/http.c` | A lapse of the `timeout` feature's deadline is reported as that feature's `timeout`. |
+| `c` | `feature/timeout.c` | The feature counts the lapse its transport reports. |
+| `c` | `core/sdk.h` | It declares `request_timeout_error`, the error both report. |
+| `c` | `tests/transport_test.c` and `tests/feature_test.c` | Three checks of a lapse, one on a clock that never moves. |
 | `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
 | `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
 | `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<name>/make_options.ex`, and `lib/<name>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
