@@ -3,6 +3,7 @@ package feature
 import (
 	"strconv"
 	"strings"
+	"sync"
 
 	vs "github.com/voxgig/struct"
 
@@ -15,7 +16,8 @@ type CostFeature struct {
 	client  *core.ProjectNameSDK
 	options map[string]any
 
-	// Aggregates (mirrors the ts client._cost record).
+	// Aggregates (mirrors the ts client._cost record), changed under mu.
+	mu       sync.Mutex
 	Currency string
 	Total    *CostTotal
 	Ops      map[string]*CostBucket
@@ -122,11 +124,15 @@ func (f *CostFeature) PrePoint(ctx *core.Context) {
 	if limit <= 0 {
 		return
 	}
-	if f.Total.Amount < limit {
+	f.mu.Lock()
+	spent := f.Total.Amount
+	if spent >= limit {
+		f.Budget.Exceeded = true
+	}
+	f.mu.Unlock()
+	if spent < limit {
 		return
 	}
-
-	f.Budget.Exceeded = true
 
 	if foptStr(f.options, "onBudget", "warn") != "deny" {
 		return
@@ -134,7 +140,7 @@ func (f *CostFeature) PrePoint(ctx *core.Context) {
 
 	err := ctx.MakeError("cost_budget",
 		"Cost budget of "+fcostNumStr(limit)+" "+f.Currency+" is spent ("+
-			fcostNumStr(f.Total.Amount)+" "+f.Currency+" used)")
+			fcostNumStr(spent)+" "+f.Currency+" used)")
 
 	// Short-circuit endpoint resolution; MakePoint surfaces this error
 	// before any network activity.
@@ -164,7 +170,9 @@ func (f *CostFeature) charge(ctx *core.Context, url string, fetchdef map[string]
 	}
 	pending.source = source
 
+	f.mu.Lock()
 	f.Total.Attempts++
+	f.mu.Unlock()
 
 	if !pending.piped {
 		f.commit(ctx, pending, costCall{key: "_.direct", entity: "_", op: "direct"})
@@ -231,8 +239,6 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 		source = "body"
 	}
 
-	f.spend(amount, reported, estimated)
-
 	actor := "anonymous"
 	if a := foptStr(f.options, "actor", ""); a != "" {
 		actor = a
@@ -241,13 +247,7 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 		actor = ctx.Ctrl.Actor
 	}
 
-	f.Total.Calls++
-	f.bump(f.Ops, call.key, amount)
-	f.bump(f.Actors, actor, amount)
-
-	f.seq++
 	entry := map[string]any{
-		"seq":      f.seq,
 		"entity":   call.entity,
 		"op":       call.op,
 		"actor":    actor,
@@ -260,7 +260,17 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 		entry["action"] = call.action
 	}
 	record := fclean(ctx, entry)
+
+	// The spend, its sequence number and the last record change together.
+	f.mu.Lock()
+	f.spend(amount, reported, estimated)
+	f.Total.Calls++
+	f.bump(f.Ops, call.key, amount)
+	f.bump(f.Actors, actor, amount)
+	f.seq++
+	record["seq"] = f.seq
 	f.Last = record
+	f.mu.Unlock()
 
 	fsink(f.options["sink"], record)
 }
@@ -336,6 +346,7 @@ func (f *CostFeature) body(ctx *core.Context) (float64, bool) {
 	return 0, false
 }
 
+// spend and bump run under mu.
 func (f *CostFeature) spend(amount, reported, estimated float64) {
 	f.Total.Amount += amount
 	f.Total.Reported += reported

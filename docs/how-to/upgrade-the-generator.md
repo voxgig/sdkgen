@@ -3165,9 +3165,10 @@ says. The files of each target change as follows.
 
 4.77.0 makes an `ocaml` SDK wait when its `retry`, `ratelimit` or `netsim`
 feature asks it to and no `sleep` option is given, as every other target
-waits, lets a `go` client stream from several goroutines at once, and keeps a
-test-mode client from writing into the config that the clients of a process
-share, in each target named for it below. It changes nothing an application
+waits, lets a `go` client stream from several goroutines at once and count
+in its features each of the requests it makes at once, and keeps a test-mode
+client from writing into the config that the clients of a process share, in
+each target named for it below. It changes nothing an application
 calls, but a test that counted on no wait now takes as long as each delay:
 read
 [Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
@@ -3176,6 +3177,9 @@ A `go` hook finds a stream's options only on that stream's own context: read
 A `go` project with a `TestMain` of its own in `test/` moves its setup into
 the new one: read
 [Expect a test-mode client to leave the shared config as built](#expect-a-test-mode-client-to-leave-the-shared-config-as-built).
+A `go` program reads a feature's record once the requests it describes have
+returned: read
+[Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
 
 ### Expect the `ocaml` SDK to wait without a `sleep` option
 
@@ -3269,6 +3273,46 @@ project with its own in `test/` moves its setup into the new one, in an edited
 copy of `test/shared_config_test.go` in its `.sdk/tm/go/`, or its tests do not
 compile.
 
+### Expect a `go` client's features to count requests made at once
+
+Each feature of a `go` client keeps one record of what it did for the
+client, such as the request count and last request id of `clienttrack` or
+the records of `audit`, and every request the client makes updates it.
+Requests made at once on one client, from several goroutines, updated it
+with no lock between them: counts came out short, records went missing, and
+`go test -race` reported a data race inside the SDK. In one run of the
+generated suite, twenty rounds of eight list requests at once on one client
+left `clienttrack` counting 151 of the 160 requests and `audit` holding 136
+of their records. Fifteen features raced in that way: `audit`, `cache`,
+`clienttrack`, `cost`, `debug`, `idempotency`, `metrics`, `netsim`,
+`paging`, `proxy`, `rbac`, `retry`, `streaming`, `telemetry` and `timeout`.
+
+Each of those features now updates its record under a lock of its own, so
+it counts each request once. A field that holds a last value, such as
+`LastRequestID` or `Last`, holds the value of the request that updated the
+record most recently, which need not be the request that started last. The
+fields stay exported, and a program reads them once the requests they
+describe have returned, since a read takes no lock.
+
+The `test` feature's mock kept the records of a test-mode client in maps
+that every request of the client read and wrote, so requests made at once on
+one test-mode client could stop the program with
+`fatal error: concurrent map read and map write`. The mock now reads and
+writes those records for one request of the client at a time.
+
+Two new tests check this. `TestConcurrentFeatures`, in
+`test/concurrency_test.go`, makes requests at once on a client with each
+feature of the SDK active in turn, and checks the count each one keeps.
+`TestConcurrentTestModeRequests`, in `test/concurrency_testmode_test.go`,
+loads a record from one test-mode client on eight goroutines at once. The
+first defines `concurrentFeature`, `concurrentFeatures`, `concurrentFetch`,
+`concurrentList`, `concurrentLister`, `concurrentCount` and
+`concurrentFeatureClient` in the `test` package, and a test of the project's
+own in that package that defines one of those names renames it. A project
+that keeps an edited copy of one of these feature files in its
+`.sdk/tm/go/` takes this release's change to it, or that feature keeps
+racing.
+
 ### Know which generated files change in 4.77.0
 
 The files of each target change as follows.
@@ -3278,10 +3322,11 @@ The files of each target change as follows.
 | `ocaml` | `sdk_features.ml` | A wait without a `sleep` option sleeps with `Unix.sleepf`, in slices of at most 10 milliseconds where the call has a signal. |
 | `ocaml` | `test/t_feature.ml` | Nine cases of waits without a `sleep` option. |
 | `go` | `entity/<entity>_entity.go` | `Stream` gives its context a meta map of its own, with the call's options under `stream`. |
-| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentStreams`, streams on one client from several goroutines at once. |
-| `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `go` | `test/concurrency_test.go` | New tests: `TestConcurrentStreams` streams on one client from several goroutines at once, and `TestConcurrentFeatures` makes requests at once on a client with each feature active. |
+| `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy, and reads and writes its records for one request at a time. |
 | `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
-| `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |
+| `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once, and `TestConcurrentTestModeRequests` from one test-mode client on eight goroutines. |
 | `java` | `feature/TestFeature.java` | The `test` feature's mock selects a point's required parameters from a copy. |
 | `java` | `pom.xml` | Surefire runs the test classes in the order their `@Order` annotations give. |
 | `java` | `test/SharedConfigTest.java` | New: runs after every other test class, and fails where they changed the shared config. |
