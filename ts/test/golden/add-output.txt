@@ -1435,7 +1435,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml 3037288fdb81
-tm/ocaml/sdk_features.ml a7417c8101a2
+tm/ocaml/sdk_features.ml c189b0517d2a
 tm/ocaml/sdk_fetcher.ml 1b1716124668
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml 620b85785cb8
@@ -1482,7 +1482,7 @@ tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/primary_utility_test.ml b2083c2c19b0
 tm/ocaml/test/struct_corpus.ml 594f9fc91102
 tm/ocaml/test/t_construction.ml 879cd7c835f9
-tm/ocaml/test/t_feature.ml c2536cf472c5
+tm/ocaml/test/t_feature.ml ed240850dfdf
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
 tm/ocaml/test/t_pipeline.ml 2e0589cba596
 tm/ocaml/test/t_transfer.ml 60bf7af5d177
