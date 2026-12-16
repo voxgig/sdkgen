@@ -27,6 +27,11 @@ Updated again at about 20:25 UTC: main at `efb0e398` merged in as
 that one of next step 1's lanes met. Every lane runs again. The rows and
 steps that changed say so.
 
+Updated again at about 21:00 UTC: main at `239a5892` merged in as
+`5543c410`. It vendors a new checkpoint, so the generator's struct copy
+moves to it too, and struct 0.5.3 still holds the expression CodeQL flags.
+Every lane runs again. The rows and steps that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -79,7 +84,7 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, and main at `efb0e398` as `8f44f1d5`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
 | The release after it | 4.77.0, tag `v4.77.0` at `8cfa981f` | Published to npm at 19:30 UTC, without next step 1, which now goes in 4.78.0. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. The pack's next release carries it. See next step 3. |
@@ -164,7 +169,9 @@ does not. The maintainer has ruled:
      the vendoring rules forbid editing the file here. The maintainer rules:
      merge with the alert open, a declared backport in `ts/vendor/routes.json`
      that names an upstream struct issue, or a new struct tag. The session's
-     token cannot dismiss an alert.
+     token cannot dismiss an alert. The 2026-12-16 checkpoint,
+     `sdk-20261216-1154-0`, is such a tag, but its struct 0.5.3 keeps the
+     expression, so the alert stands on the head that merges it.
    - **4.77.0 shipped** at 19:30 UTC from main at `8cfa981f`, the version
      bump that merged in as `7924d146`, without this change. `42899dfc`
      moves `TERM_SINCE`, `package check`'s note and the CLI
@@ -184,6 +191,18 @@ does not. The maintainer has ruled:
      Main at `efb0e398` merged in as `8f44f1d5`; its `option.ts` change
      applies unchanged beside this one, and "Upgrade to 4.78.0" keeps
      main's parts first. Every lane runs again on the head that follows.
+   - **The lanes on `21adf8db`**, run 49896791516: `java 2/4` failed on
+     Maven Central's `429 Too Many Requests` before anything compiled, as
+     `java 1/4` had in the first run. Main at `239a5892` then merged in as
+     `5543c410`, with voxgig/sdkgen#810, which vendors the 2026-12-16
+     checkpoint, and voxgig/sdkgen#850. The generator's struct route
+     follows the typescript port to 0.5.3, and `make vendor` rewrites
+     `ts/src/vendor/StructUtility.ts` and its manifest entry at the new tag;
+     the copy matches the scaffold's ts copy below its header, and
+     `option.test.ts`'s two pinned verdicts hold. "Upgrade to 4.78.0"
+     takes main's text, with the `term` paragraph after main's two and the
+     `term` part before the list of changed files. Every lane runs again on
+     the head that follows.
 2. **The release.** 4.76.0 shipped at 16:44 UTC with #834, and 4.77.0 at
    19:30 UTC without step 1. The next one, 4.78.0 by the upgrade guide,
    carries step 1. The maintainer starts it, or asks for it.
