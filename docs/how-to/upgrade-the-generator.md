@@ -3441,6 +3441,11 @@ changes, but a `go` program reads a feature's record once the requests it
 describes have returned: read
 [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
 
+In `ts` and `js`, a redirect from the client's base to a server that an
+operation declares for itself now keeps the client's credential, as a
+redirect on one origin does: read
+[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server).
+
 ### Expect a `go` client's features to count requests made at once
 
 Each feature of a `go` client keeps one record of what it did for the
@@ -3481,6 +3486,28 @@ that keeps an edited copy of one of these feature files in its
 `.sdk/tm/go/` takes this release's change to it, or that feature keeps
 racing.
 
+### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
+
+A `ts` or `js` client follows a redirect itself. A hop that changes origin
+goes without the `authorization`, `cookie` and `proxy-authorization` headers
+and without any header the SDK holds as a secret, such as the header an
+`hmac` scheme signs into, so a redirect from the client's base to another
+server of the same API arrived there without the credential.
+
+An operation's definition can declare servers of its own, and apidef records
+them from 10.1.0. The generated config of every SDK target now carries them
+on the operation's point, as `servers`, each with its `url` and the defaults
+of its variables. In `ts` and `js` those servers are origins of the API for
+that operation's requests: a hop from the client's base to one of them, from
+one of them to the base, or between two of them keeps those headers. The
+hop is not signed again, so it carries the signature of the request that
+drew it. A hop to any other origin goes without them as before, and a
+`direct()` call, which has no operation, counts the client's base alone.
+
+The operation is still sent to the client's base. A model that an apidef
+older than 10.1.0 built declares no such servers, and the client generated
+from it behaves as before.
+
 ### Know which generated files change in 4.78.0
 
 The files of each target change as follows.
@@ -3492,6 +3519,14 @@ The files of each target change as follows.
 | `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
 | `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
 | `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+| `ts` | `src/utility/OriginUtility.ts` | New: `apiOrigin`, which returns true where a URL is at one of the API's origins for a request, and the mark that a request to any other origin carries. |
+| `ts` | `src/utility/FetcherUtility.ts` | A redirect between two of the API's origins keeps the credential, and the signature of the request that drew it. New: `bareRequest`, which sends a request to an origin outside the API with only the headers it is given, and no credential, cookie or default user agent; nothing in the SDK calls it yet. The transport refuses such a request with `binary_link_refused` where its headers changed after it was built. |
+| `ts` | `src/Point.ts` | A point holds the servers its operation declares, as `servers`. |
+| `ts` | `src/feature/hmac/HmacFeature.ts` | Signs no request that `bareRequest` built. |
+| `ts` | `src/feature/secrets/SecretsFeature.ts` | Places no credential on a request that `bareRequest` built, and buys no token on its `401` or `403`. |
+| `ts` | `src/feature/binary/BinarySession.ts` | A private method is renamed; nothing a caller reads changes. |
+| `js` | `src/utility/OriginUtility.js`, `src/utility/FetcherUtility.js`, `src/Point.js`, `src/feature/hmac/HmacFeature.js`, `src/feature/secrets/SecretsFeature.js` and `src/feature/binary/BinarySession.js` | As in `ts`. |
+| Every SDK target | The generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`, where apidef 10.1.0 or later built the model. Only `ts` and `js` read them. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
