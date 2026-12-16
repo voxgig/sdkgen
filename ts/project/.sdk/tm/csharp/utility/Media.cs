@@ -156,7 +156,8 @@ public static partial class SdkUtility
             var max = MaxBuffer(ctx);
             return ReadWithin(body, max) ?? throw ctx.MakeError("binary_too_large",
                 "A stream given as the body is read into memory before it is sent, and this one " +
-                "is longer than maxBuffer (" + max + " bytes): send it as BinarySource.Stream(...), " +
+                "is longer than " + SdkOption.Path("limit.buffer") + " (" + max + " bytes): " +
+                "send it as BinarySource.Stream(...), " +
                 "which the binary feature streams.");
         }
         return body;
@@ -164,11 +165,11 @@ public static partial class SdkUtility
 
     private const long RawMaxBuffer = 16777216;
 
-    // The bound on a body held in memory: the client's maxBuffer, else the schema's.
+    // The bound on a body held in memory: the client's limit.buffer option, else the schema's.
     internal static long MaxBuffer(Context ctx)
     {
-        var fallback = NumericOption(SdkSchema.Optspec.GetValueOrDefault("maxBuffer"), RawMaxBuffer);
-        return NumericOption(StructUtils.GetProp(ctx.Options, "maxBuffer"), fallback);
+        var fallback = NumericOption(SdkOption.Walk(SdkSchema.Optspec, SdkOption.Path("limit.buffer")), RawMaxBuffer);
+        return NumericOption(SdkOption.Option(ctx, SdkOption.OPTION["limit.buffer"]), fallback);
     }
 
     // The whole of a bare stream, or null once past `max` bytes, read no further.

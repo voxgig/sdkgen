@@ -20973,6 +20973,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'csharp',
     needs: 'make and dotnet',
     command: () => null == toolchain('dotnet') ? null : makeTest(),
+    ran: /Passed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]/,
   },
   {
     target: 'java',

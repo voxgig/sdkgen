@@ -126,7 +126,7 @@ const SUITES: Record<string, Suite> = {
   },
   csharp: {
     file: 'csharp/test/feature/secrets/SecretsFeatureTest.cs',
-    gate: /if \(DeclaresAuth\(\)\)\s*\{\s*return false;\s*\}\s*Console\.WriteLine\("SKIP " \+ test \+ ": [^"]+"\);\s*return true;\s*\}\s*private static bool DeclaresAuth\(\) =>\s*SdkConfig\.SharedConfig\(\)\["options"\] is Dictionary<string, object\?> options &&\s*options\.ContainsKey\("auth"\);/,
+    gate: /if \(DeclaresAuth\(\)\)\s*\{\s*return false;\s*\}\s*Console\.WriteLine\("SKIP " \+ test \+ ": [^"]+"\);\s*return true;\s*\}\s*private static bool DeclaresAuth\(\) =>\s*SdkConfig\.SharedConfig\(\)\["options"\] is Dictionary<string, object\?> options &&\s*TestRunner\.AtHome\(options\)\.ContainsKey\("auth"\);/,
     each: {
       test: /^ {4}\[(Fact|Theory)\b[^\n]*\n {4}public void (?!AuthOff)/gm,
       guarded: /^ {4}\[Fact\]\n {4}public void \w+\(\)\n {4}\{\n {8}if \(SkippedWithoutAuth\(\)\) return;\n/gm,

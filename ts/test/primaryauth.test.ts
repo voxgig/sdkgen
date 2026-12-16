@@ -96,7 +96,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   csharp: {
     file: 'csharp/test/PrimaryUtilityTest.cs',
-    reads: /if \(SdkConfig\.SharedConfig\(\)\["options"\] is not Dictionary<string, object\?> options \|\|\s*!options\.ContainsKey\("auth"\)\)\s*\{\s*Console\.WriteLine\("SKIP PrepareAuthBasic: /,
+    reads: /if \(SdkConfig\.SharedConfig\(\)\["options"\] is not Dictionary<string, object\?> options \|\|\s*!TestRunner\.AtHome\(options\)\.ContainsKey\("auth"\)\)\s*\{\s*Console\.WriteLine\("SKIP PrepareAuthBasic: /,
     runs: /runsection\("prepareAuth"/,
   },
   kotlin: {
