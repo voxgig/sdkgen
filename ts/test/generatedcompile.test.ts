@@ -14426,6 +14426,38 @@ describe('the README examples run for a slug carrying the word client', () => {
         'that does not load:\n' + tail(ran.out, 60))
     })
   }
+
+  // The check compiles in its own process where RubyVM is, and runs ruby -c
+  // on each block where it is not; both name the block that does not parse.
+  test('rb: the README syntax check fails a block that does not parse, and names its document and block',
+    async (t) => {
+      const sdkroot = Path.join(tmp, 'rb-broken-block', 'rb')
+      const files = await generateTo('rb', sdkroot, undefined, undefined, { name: README_SLUG, top: true })
+      const before = (String(files['README.md']).match(/^```ruby$/gm) ?? []).length
+      // Blocks that would end or mark the process were one of them run: the
+      // check runs none, so the block after them is still checked.
+      const stoppers = ['puts "RAN-1"', 'exit 3', 'abort "RAN-2"', 'raise "RAN-3"',
+        'BEGIN { puts "RAN-4"; exit 5 }', 'at_exit { puts "RAN-5" }']
+      const broken = 'puts("broken block, " +'
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+        [...stoppers, broken].map((code) => '\n```ruby\n' + code + '\n```\n').join(''))
+      const norubyvm = Path.join(sdkroot, 'no_rubyvm.rb')
+      Fs.writeFileSync(norubyvm, 'Object.send(:remove_const, :RubyVM)\n')
+
+      const runs: [string, string[]][] = [['compiled in process', []], ['with ruby -c', ['-r' + norubyvm]]]
+      for (const [how, pre] of runs) {
+        const cmd = minitest([...pre, 'test/readme_examples_test.rb', '-n', 'test_ruby_snippets_have_valid_syntax'])
+        if (null == cmd) return t.skip('no usable rb toolchain here (ruby with minitest)')
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) return t.skip('rb: the toolchain could not be started here: ' + tail(ran.out, 3))
+        ok(!ran.ok && /\b1 runs, \d+ assertions, 1 failures, 0 errors/.test(ran.out),
+          'rb: the syntax check ' + how + ' passed a block that does not parse:\n' + tail(ran.out, 40))
+        ok(ran.out.includes('rb README #' + (before + stoppers.length) + ':\n') && ran.out.includes(broken) &&
+          /syntax error/.test(ran.out),
+        'rb: the syntax check ' + how + ' does not name the block:\n' + tail(ran.out, 40))
+        ok(!/RAN-\d/.test(ran.out), 'rb: the syntax check ' + how + ' ran a block:\n' + tail(ran.out, 40))
+      }
+    })
 })
 
 
