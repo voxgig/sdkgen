@@ -1455,6 +1455,10 @@ Most projects need do nothing beyond [the safe path](#the-safe-path). A
 writes it in the new form, and a project that moves to apidef 9 reads the
 next section first.
 
+4.68.0 also has a `rust` SDK send bytes given to a file field as one file,
+where it sent a part for each byte: read
+[Expect bytes in a `rust` file field to go as one file](#expect-bytes-in-a-rust-file-field-to-go-as-one-file).
+
 ### Move apidef to 9 with this release, not before
 
 The generator accepts `@voxgig/apidef` from 8.25.0 up to 10.0.0, which it
@@ -1553,6 +1557,20 @@ A class of the project's own that extends the entity base with one type
 argument still compiles: the match type is a second argument that
 defaults to `Partial<D>`.
 
+### Expect bytes in a `rust` file field to go as one file
+
+A `rust` SDK carries bytes as a list of byte values, the whole numbers from
+0 to 255 that `bytes_value` makes. Before 4.68.0, a form field the model
+marks as a file, given such bytes in the call's data, went out as one part
+for each byte, holding the byte's number as text. A list of several such
+values went out as one part for each, holding the value's JSON text, and
+empty bytes went out as no part at all. From 4.68.0 each such value goes as
+one file part holding its bytes, and empty bytes as one empty file part.
+
+The `validate` feature refused bytes in a file field as a list holding other
+values. From 4.68.0 it checks them as the field's content. A string in the
+data, and a source the call passes, go as before.
+
 ### Know which generated files change in 4.68.0
 
 For the bundled targets, regenerating an SDK from a model the same apidef
@@ -1565,6 +1583,10 @@ built changes these files, and no other:
 | `ts`, `js` | `README.md` | The row for `match` in the table of an entity's methods. |
 | `php`, `rb`, `perl` | each entity's file | The comment on `match` names the path parameters beside the fields. |
 | `c`, `cpp`, `csharp`, `java`, `kotlin`, `ocaml`, `rust`, `scala`, `swift` | its README examples test | The check of each example's delimiters reads a string, a character literal and a comment as the language reads them. |
+| `rust` | `utility/binary.rs` | Bytes given to a file field go as one file part, where each byte went as a part of its own. |
+| `rust` | `tests/codec_test.rs` | Tests the parts a multipart body sends for bytes in a file field. |
+| `rust`, in a project that has the `validate` feature | `feature/validate.rs` | The feature checks bytes in a file field as the field's content, where it refused them. |
+| `rust`, in a project with every feature active | `tests/feature_test.rs` | Tests that the `validate` feature takes bytes in a file field as content. |
 
 An API with an operation whose endpoints send different body fields changes
 these as well:
