@@ -2364,6 +2364,51 @@ To be confirmed and filed, and fixed in P4 unless noted.
   assigns it a new map changes what `optionsMap()` copies and no request.
   The canonical release can make the member private, so the assignment
   fails to compile where it now does nothing. *Filed 2026-12-16 from P4.*
+- zig's make-options differs from ts's in two places, none of them made by
+  its port, and each is what an SDK that moves nothing does, so each waits
+  for the canonical release (R15). *Filed 2026-12-16 from P4.* An invalid
+  option is refused as `options_invalid`, as in go, where ts raises
+  struct's error. And `server_var_required`, coded as the item above says,
+  writes `- pass` where ts writes `— pass`, as java, perl, c and cpp do. It
+  merges `clean.keys` by index and falls back to the default on a
+  fractional `limit.buffer`, as ts does, and its crypto carries both
+  digests the generator accepts, so it needs no `hmac_digest`. Five stay,
+  each for a reason of the language. `auth_required` ends
+  `pass .auth = null` where ts ends `pass auth: null`, and the
+  server-variable refusal names `.server = .{ .<name> = "..." }`, each
+  nested at the option's path in the syntax a zig caller writes. The
+  options are a closed value union, so a `utility` entry is kept by name in
+  `custom` rather than replacing a member, and no `system.fetch` default is
+  placed, since a `Value` holds no native function. There is no `extend`
+  option: the features a caller adds are the second argument of
+  `new_with`, and `feature_unknown` accepts their names as ts accepts those
+  in `extend`. And `feature_options` leaves out a key whose value is null,
+  where ts keeps it, since an absent key reads as null in the same union,
+  so no feature tells the two apart.
+- zig's `option()` returns a copy of the value the table holds, as rust's
+  does, where ts's makes no copy (D14): generated code writes into maps it
+  reads, as the headers step writes a call's headers into the map of the
+  client's. *Filed 2026-12-16 from P4.* `held()` returns the table's own
+  value, and the readers that only inspect one take it: the auth step, the
+  `allow` checks, the feature order and the `hmac` and `secrets` features.
+  A reader that writes into what `held()` gives changes every later
+  request, so a new reader takes `option()` unless it only inspects.
+- zig's `client.options` is a field of the client's struct and still takes
+  an assignment (F16). Since D20 closed F16 in zig it holds a copy made at
+  construction, as the root context's `options` does, so neither an
+  assignment there nor a write inside either reaches a request, and
+  `options_map()` copies the map the client reads, `sdkOptions`. Before
+  the port each of the three writes did: the field was the map the
+  pipeline read, shared with the root context, so a header added to its
+  `headers` map and a replaced `base` went out on the next request; and
+  the headers step read the field through `options_map()`, and `direct()`
+  read it for its base URL and `allow` lists, so an assigned map reached
+  the next request too. A construction test pins all three writes, in the
+  client's options and the root context's. zig has no private field, so
+  `sdkOptions` is the client's own by its comment, and by the capital
+  letter no entity accessor is spelled with. The canonical release can
+  drop the public field, so the assignment fails to compile where it now
+  does nothing. *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

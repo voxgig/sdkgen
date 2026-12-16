@@ -26,6 +26,7 @@ const schema = @import("schema.zig");
 const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
+const option = @import("../utility/option.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -292,11 +293,15 @@ pub fn clean_splitvalues(values: Value) [][]const u8 {
 }
 
 // A context without a registry (make_error accepts a bare one) still masks
-// by the schema defaults.
+// by the schema defaults, each at its option's path.
 fn clean_config(ctx: *Context) Value {
     const cfg = ctx.cleancfg;
     if (cfg == .object and h.getp(cfg, "values") == .array) return cfg;
-    return make_clean_config(h.getp(schema.shared_optspec(), "clean"));
+    const block = h.omap();
+    inline for (.{ "active", "keys", "mask", "hint", "min" }) |key| {
+        h.setp(block, key, option.walk(schema.shared_optspec(), option.path("clean." ++ key)));
+    }
+    return make_clean_config(block);
 }
 
 fn clean_view(cfg: Value) CleanCfg {
@@ -364,6 +369,10 @@ fn clean_mask_value(c: CleanCfg, value: []const u8) []const u8 {
         return fmt("{s}{s}", .{ c.mask, value[value.len - keep ..] });
     }
     return c.mask;
+}
+
+pub fn clean_cfg_string(cfg: Value, text: []const u8) []const u8 {
+    return clean_string(clean_view(cfg), text);
 }
 
 fn clean_string(c: CleanCfg, text: []const u8) []const u8 {
@@ -533,6 +542,12 @@ pub fn clean_key_util(ctx: *Context, key: []const u8) bool {
 pub fn clean_add_sensitive_cfg(cfg: Value, val: Value) void {
     var seen: std.ArrayList(usize) = .empty;
     clean_add_sensitive_in(cfg, clean_view(cfg), val, false, 0, &seen);
+}
+
+// A value an option record marks secret, registered whatever its keys are named.
+pub fn clean_add_secret_cfg(cfg: Value, val: Value) void {
+    var seen: std.ArrayList(usize) = .empty;
+    clean_add_sensitive_in(cfg, clean_view(cfg), val, true, 0, &seen);
 }
 
 pub fn clean_add_sensitive_util(ctx: *Context, val: Value) void {
@@ -726,16 +741,7 @@ pub fn feature_hook_util(ctx: *Context, name: []const u8) void {
 }
 
 pub fn feature_init_util(ctx: *Context, f: Feature) void {
-    const fname = f.name();
-    var fopts = h.omap();
-    const options = ctx.options;
-    if (options == .object) {
-        const feature_opts = h.to_map(h.getp(options, "feature"));
-        if (feature_opts == .object) {
-            const fo = h.to_map(h.getp(feature_opts, fname));
-            if (fo == .object) fopts = fo;
-        }
-    }
+    const fopts = option.feature_options(ctx, f.name());
     if (h.get_bool(fopts, "active") orelse false) {
         f.callInit(ctx, fopts);
     }
@@ -745,643 +751,7 @@ pub fn feature_init_util(ctx: *Context, f: Feature) void {
 // make_options
 // ============================================================================
 
-// The model's options for a feature sit beneath the caller's, key by key: a
-// key the caller sets replaces the default whole, so a list is never merged.
-fn mo_feature_defaults(opts: Value, cfgfeature: Value) void {
-    if (cfgfeature != .object) return;
-    const given = h.getp(opts, "feature");
-    if (given != .object and given != .null and !h.is_noval(given)) return;
-    const out = h.omap();
-    if (given == .object) {
-        var git = given.object.iterator();
-        while (git.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
-    }
-    var cit = cfgfeature.object.iterator();
-    while (cit.next()) |kv| {
-        const dflt = h.getp(kv.value_ptr.*, "options");
-        const fopts = h.getp(out, kv.key_ptr.*);
-        const named = fopts == .object;
-        if (dflt != .object) continue;
-        if (!named and fopts != .null and !h.is_noval(fopts)) continue;
-        if (!named and !is_true(h.getp(dflt, "active"))) continue;
-        const merged = h.clone(dflt);
-        if (named) {
-            var fit = fopts.object.iterator();
-            while (fit.next()) |f| h.setp(merged, f.key_ptr.*, f.value_ptr.*);
-        }
-        h.setp(out, kv.key_ptr.*, merged);
-    }
-    h.setp(opts, "feature", out);
-}
-
-fn mo_str_less(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.order(u8, a, b) == .lt;
-}
-
-fn mo_plain(val: Value, name: ?[]const u8) Value {
-    if (val != .object) return val;
-    const rbac = if (name) |n| std.mem.eql(u8, n, "rbac") else false;
-    const out = h.omap();
-    var it = val.object.iterator();
-    while (it.next()) |kv| {
-        const k = kv.key_ptr.*;
-        if (std.mem.eql(u8, k, "entity") or (rbac and std.mem.eql(u8, k, "rules"))) continue;
-        h.setp(out, k, kv.value_ptr.*);
-    }
-    return out;
-}
-
-// The options to scan for secrets. The feature map is keyed by feature
-// names, not field names, so it is scanned as a list: `secrets` must not
-// make every setting of that feature a secret. Entity blocks hold entity
-// settings and seeded records, never a credential, so none is scanned, and
-// nor are rbac's rules, keyed by entity and operation names. The raw scan
-// still sees the feature list form, whose entries each carry `name`.
-fn mo_without(opts: Value, keys: []const []const u8) Value {
-    const out = h.omap();
-    if (opts != .object) return out;
-    var it = opts.object.iterator();
-    outer: while (it.next()) |kv| {
-        const key = kv.key_ptr.*;
-        if (std.mem.eql(u8, key, "entity")) continue;
-        for (keys) |k| {
-            if (std.mem.eql(u8, key, k)) continue :outer;
-        }
-        const v = kv.value_ptr.*;
-        if (std.mem.eql(u8, key, "feature") and (v == .object or v == .array)) {
-            const list = h.olist();
-            if (v == .object) {
-                var fit = v.object.iterator();
-                while (fit.next()) |f| list.array.append(mo_plain(f.value_ptr.*, f.key_ptr.*)) catch {};
-            } else {
-                for (v.array.data.items) |f| list.array.append(mo_plain(f, h.get_str(f, "name"))) catch {};
-            }
-            h.setp(out, key, list);
-        } else if (std.mem.eql(u8, key, "test")) {
-            h.setp(out, key, mo_plain(v, null));
-        } else {
-            h.setp(out, key, v);
-        }
-    }
-    return out;
-}
-
-// The spec less the optional entries the options leave out, one per set:
-// validating their alternatives is the bulk of a client's construction.
-// Per thread, so no lock.
-threadlocal var mo_given_optspecs: ?std.StringHashMap(Value) = null;
-
-fn mo_given_optspec(optspec: Value, opts: Value) Value {
-    const top = mo_unused_optional(optspec, opts);
-    const named = mo_unused_optional(h.getp(optspec, "feature"), h.getp(opts, "feature"));
-    if (0 == top.len and 0 == named.len) return optspec;
-    var key: std.ArrayList(u8) = .empty;
-    for (top) |name| {
-        key.appendSlice(h.A(), name) catch {};
-        key.append(h.A(), 0x1f) catch {};
-    }
-    key.append(h.A(), 0x1e) catch {};
-    for (named) |name| {
-        key.appendSlice(h.A(), name) catch {};
-        key.append(h.A(), 0x1f) catch {};
-    }
-    if (null == mo_given_optspecs) mo_given_optspecs = std.StringHashMap(Value).init(h.A());
-    const memo = &mo_given_optspecs.?;
-    if (memo.get(key.items)) |spec| return spec;
-    const spec = h.clone(optspec);
-    for (top) |name| h.del_prop(spec, h.vstr(name));
-    const feature = h.getp(spec, "feature");
-    for (named) |name| h.del_prop(feature, h.vstr(name));
-    memo.put(key.items, spec) catch {};
-    return spec;
-}
-
-// An absent value gives no keys. A map spec left with no named key validates
-// as open, unless its `$CHILD` names every given key anyway.
-fn mo_unused_optional(spec: Value, given_in: Value) []const []const u8 {
-    const given = if (given_in == .null) h.omap() else given_in;
-    if (spec != .object or given != .object) return &.{};
-    const keys = vs.keysof(h.A(), spec) catch return &.{};
-    var drop: std.ArrayList([]const u8) = .empty;
-    var named = false;
-    for (keys.array.data.items) |k| {
-        if (null != std.mem.indexOfScalar(u8, k.string, '$')) continue;
-        if (null == given.object.get(k.string) and mo_optional_entry(h.getp(spec, k.string))) {
-            drop.append(h.A(), k.string) catch {};
-        } else {
-            named = true;
-        }
-    }
-    const child = vs.haskey(h.A(), spec, h.vstr("`$CHILD`")) catch false;
-    return if (named or child) drop.items else &.{};
-}
-
-// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
-fn mo_optional_entry(spec: Value) bool {
-    const count = h.get_elem(spec, .{ .integer = 1 }, h.vnull());
-    const first = h.get_elem(spec, .{ .integer = 0 }, h.vnull());
-    const last = h.get_elem(spec, .{ .integer = -1 }, h.vnull());
-    const nkeys = if (vs.keysof(h.A(), count)) |keys| keys.array.data.items.len else |_| 0;
-    const least = h.getp(count, "min");
-    return spec == .array and first == .string and std.mem.eql(u8, "`$NOF`", first.string) and
-        last == .string and std.mem.eql(u8, "`$NIL`", last.string) and count == .object and
-        1 == nkeys and switch (least) {
-        .integer => |n| 1 == n,
-        .float => |n| 1 == n,
-        else => false,
-    };
-}
-
-pub fn make_options_util(ctx: *Context) E!Value {
-    const options: Value = switch (ctx.options) {
-        .object => ctx.options,
-        else => h.omap(),
-    };
-
-    // Merge custom utility overrides onto the utility object (function values
-    // are shared by reference).
-    const custom_utils = h.to_map(h.getp(options, "utility"));
-    if (custom_utils == .object) {
-        if (ctx.utility) |utility| {
-            const custom = utility.custom;
-            var it = custom_utils.object.iterator();
-            while (it.next()) |kv| h.setp(custom, kv.key_ptr.*, kv.value_ptr.*);
-        }
-    }
-
-    // `auth: null` is the documented way to suppress auth outright, and
-    // prepare_auth honours it before it ever reads the apikey. It cannot
-    // survive validate: a stored null reads as "no value", so the optspec
-    // `auth` default fires and the suppression becomes "use the default auth"
-    // - transmitting the credential the caller withheld. Withhold the key for
-    // validate, then put the null back. Same fix as ts/js/go make_options.
-    //
-    // Value has no separate undefined variant (is_noval IS `== .null`), so
-    // getp cannot tell an absent key from a stored null. The raw MapRef.get
-    // optional can: a null OPTIONAL is absent, a `.null` payload is a stored
-    // JSON null.
-    const auth_suppressed = switch (options) {
-        .object => |m| if (m.get("auth")) |a| a == .null else false,
-        else => false,
-    };
-
-    var opts = h.clone(options);
-
-    const config = ctx.config;
-    var cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {
-        .object => h.to_map(h.getp(config, "options")),
-        else => h.omap(),
-    };
-    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
-        .string => |s| if (0 < s.len) s else "SDK",
-        else => "SDK",
-    };
-
-    // The secret registry exists BEFORE validation, fed from the raw input, so
-    // the constructor's own rejection of a mistyped credential is clean too.
-    const cfgclean = h.to_map(h.getp(cfgopts, "clean"));
-    const rawclean = h.to_map(h.getp(opts, "clean"));
-    const cleancfg = make_clean_config(h.merge(h.ja(&.{
-        h.omap(),
-        h.clone(h.getp(schema.shared_optspec(), "clean")),
-        if (cfgclean == .object) h.clone(cfgclean) else h.omap(),
-        if (rawclean == .object) h.clone(rawclean) else h.omap(),
-    })));
-    clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{"clean"}));
-    for (clean_splitvalues(h.getp(cfgclean, "values"))) |raw| clean_add_cfg(cleancfg, raw);
-    for (clean_splitvalues(h.getp(rawclean, "values"))) |raw| clean_add_cfg(cleancfg, raw);
-
-    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    const scheme = try auth_scheme(ctx, cleancfg, config, options, sdkname);
-    if (scheme) |sc| {
-        const scheme_auth = h.getp(sc, "auth");
-        if (scheme_auth == .object) {
-            cfgopts = h.clone(cfgopts);
-            h.setp(cfgopts, "auth", h.clone(scheme_auth));
-        }
-    }
-
-    if (auth_suppressed) h.del_prop(opts, h.vstr("auth"));
-
-    // Feature add-order. options.feature may be an ordered list of
-    // { name, active, ...opts } entries (the list position IS the order in
-    // which features are added), or a { name: {opts} } map. Normalize a list
-    // to a map (so merge/validate are unchanged) and remember the explicit
-    // order; a map defaults to test-first so the `test` mock transport is
-    // installed as the base of the transport wrapper chain.
-    const feature_order = h.olist();
-    const raw_feature = h.getp(opts, "feature");
-    if (raw_feature == .array) {
-        const fmap = h.omap();
-        for (raw_feature.array.data.items) |entry| {
-            if (entry == .object) {
-                if (h.get_str(entry, "name")) |nm| {
-                    const fopts = h.clone(entry);
-                    h.del_prop(fopts, h.vstr("name"));
-                    h.setp(fmap, nm, fopts);
-                    feature_order.array.append(h.vstr(nm)) catch {};
-                }
-            }
-        }
-        h.setp(opts, "feature", fmap);
-    }
-
-    mo_feature_defaults(opts, h.getp(config, "feature"));
-
-    // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-    //
-    // Built from the model: `main.kit.optspec` for the standard options, plus
-    // one entry per feature this target carries, from that feature's own
-    // `config.options` / `config.optspec`. Editing this file to add an option
-    // would put it back where it was - one of twenty hand-maintained copies of
-    // a schema nothing cross-checked - so add it to the model instead and
-    // every ported target validates it.
-    //
-    // Parsed once and shared: make_options validates AGAINST the spec and
-    // writes into the options, never into the spec.
-    const optspec = schema.shared_optspec();
-
-    // Preserve system.fetch before merge/validate (validation strips it).
-    const sys_fetch = h.getpath(&.{ "system", "fetch" }, opts);
-
-    // CLONE the config side: `config` is a process-wide singleton
-    // (config.shared_config) and merge uses its nested maps as merge TARGETS,
-    // so without this one client's options (headers, server, ...) are written
-    // into the shared config and inherited by every client built after it.
-    const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
-    const vres = vs.validate(h.A(), merged, mo_given_optspec(optspec, merged)) catch null;
-    if (vres) |vr| {
-        if (vr.err) |msg| {
-            return ctx.fail("options_invalid", clean_string(clean_view(cleancfg), msg));
-        }
-        if (vr.out == .object) opts = vr.out;
-    }
-
-    // Restore the suppression the optspec default would otherwise erase. setp
-    // does a direct map put, so the explicit null is STORED, not treated as a
-    // delete.
-    if (auth_suppressed) h.setp(opts, "auth", h.vnull());
-
-    const testmode =
-        is_true(h.getpath(&.{ "test", "active" }, opts)) or
-        is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
-
-    // A server named by the caller gives the base URL, unless the caller gave
-    // one, and its own variables' defaults.
-    var server = h.getp(opts, "server");
-    switch (h.getp(options, "server")) {
-        .string => |wanted| {
-            var named: Value = h.vnull();
-            var found = false;
-            var names: std.ArrayList(u8) = .empty;
-            switch (h.getp(config, "servers")) {
-                .array => |l| {
-                    for (l.data.items) |sv| {
-                        switch (h.getp(sv, "name")) {
-                            .string => |sn| {
-                                if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
-                                names.appendSlice(h.A(), sn) catch {};
-                                if (!found and std.mem.eql(u8, sn, wanted)) {
-                                    named = sv;
-                                    found = true;
-                                }
-                            },
-                            else => {},
-                        }
-                    }
-                },
-                else => {},
-            }
-            if (!found) {
-                const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
-                return ctx.fail("server_unknown", clean_string(clean_view(cleancfg), fmt(
-                    "{s}: no server is named '{s}': the API declares {s}",
-                    .{ sdkname, wanted, declared },
-                )));
-            }
-            const based = switch (h.getp(options, "base")) {
-                .string => |b| 0 < b.len,
-                else => false,
-            };
-            if (!based) h.setp(opts, "base", h.getp(named, "url"));
-            server = h.getp(named, "variables");
-        },
-        else => {},
-    }
-
-    // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    // Every placeholder must resolve to a non-empty value: from the server
-    // variables. A placeholder that resolves to "" is a construction ERROR in
-    // live mode - the URL cannot work - but in test mode substitutes the
-    // deterministic value "test-<name>" so offline tests need no configuration.
-    //
-    // Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and `}`;
-    // anything else is literal text, so a stray brace in a URL is left alone.
-    switch (h.getp(opts, "base")) {
-        .string => |base| {
-            if (null != std.mem.indexOfScalar(u8, base, '{')) {
-                var out: std.ArrayList(u8) = .empty;
-                var i: usize = 0;
-                while (i < base.len) {
-                    if ('{' != base[i]) {
-                        out.append(h.A(), base[i]) catch {};
-                        i += 1;
-                        continue;
-                    }
-                    var j = i + 1;
-                    while (j < base.len and (std.ascii.isAlphanumeric(base[j]) or '_' == base[j])) {
-                        j += 1;
-                    }
-                    if (j >= base.len or '}' != base[j] or j == i + 1) {
-                        out.append(h.A(), base[i]) catch {};
-                        i += 1;
-                        continue;
-                    }
-                    const name = base[i + 1 .. j];
-                    const val: []const u8 = switch (h.getp(server, name)) {
-                        .string => |s| s,
-                        else => "",
-                    };
-                    if (0 == val.len) {
-                        if (testmode) {
-                            out.appendSlice(h.A(), "test-") catch {};
-                            out.appendSlice(h.A(), name) catch {};
-                        } else {
-                            return ctx.fail("server_var_required", fmt(
-                                "{s}: the server variable '{s}' is required: the API " ++
-                                    "base URL is '{s}' - pass .server = .{{ .{s} = \"...\" }} " ++
-                                    "in the SDK options",
-                                .{ sdkname, name, base, name },
-                            ));
-                        }
-                    } else {
-                        out.appendSlice(h.A(), val) catch {};
-                    }
-                    i = j + 1;
-                }
-                h.setp(opts, "base", h.vstr(out.toOwnedSlice(h.A()) catch base));
-            }
-        },
-        else => {},
-    }
-
-    // An active feature is one this SDK generates, or one an extension
-    // carries (station's adopt path): new_with names those in shared.
-    {
-        var generated: std.ArrayList([]const u8) = .empty;
-        const genv = h.getp(config, "feature");
-        if (genv == .object) {
-            var git = genv.object.iterator();
-            while (git.next()) |kv| generated.append(h.A(), kv.key_ptr.*) catch {};
-        }
-        std.mem.sort([]const u8, generated.items, {}, mo_str_less);
-        var unknown: ?[]const u8 = null;
-        const fmapv = h.getp(opts, "feature");
-        if (fmapv == .object) {
-            var fit = fmapv.object.iterator();
-            while (fit.next()) |kv| {
-                if (!is_true(h.getp(kv.value_ptr.*, "active"))) continue;
-                var known = false;
-                for (generated.items) |g| {
-                    if (std.mem.eql(u8, g, kv.key_ptr.*)) known = true;
-                }
-                if (is_true(h.getp(h.getp(ctx.shared, "extend$"), kv.key_ptr.*))) known = true;
-                if (!known and (null == unknown or mo_str_less({}, kv.key_ptr.*, unknown.?))) {
-                    unknown = kv.key_ptr.*;
-                }
-            }
-        }
-        if (unknown) |fname| {
-            var names: std.ArrayList(u8) = .empty;
-            for (generated.items) |g| {
-                if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
-                names.appendSlice(h.A(), g) catch {};
-            }
-            const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
-            return ctx.fail("feature_unknown", clean_string(clean_view(cleancfg), fmt(
-                "{s}: no feature is named '{s}': the SDK generates {s}",
-                .{ sdkname, fname, declared },
-            )));
-        }
-    }
-
-    // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets feature supplies it later.
-    if (!auth_suppressed and !testmode and !h.secrets_active(opts)) {
-        var missing: std.ArrayList(u8) = .empty;
-        var count: usize = 0;
-        const credential = if (scheme) |sc| h.getp(sc, "credential") else h.getp(config, "credential");
-        switch (if (credential == .array) credential else h.getp(config, "credential")) {
-            .array => |l| {
-                for (l.data.items) |item| {
-                    if (item != .string) continue;
-                    const have = switch (h.getp(opts, item.string)) {
-                        .string => |v| 0 < v.len,
-                        else => false,
-                    };
-                    if (!have) {
-                        if (0 < count) missing.appendSlice(h.A(), " and ") catch {};
-                        missing.appendSlice(h.A(), item.string) catch {};
-                        count += 1;
-                    }
-                }
-            },
-            else => {},
-        }
-        if (0 < count) {
-            const plural: []const u8 = if (1 < count) "s" else "";
-            return ctx.fail("auth_required", clean_string(clean_view(cleancfg), fmt(
-                "{s}: the API requires a credential: set the {s} option{s}, or, for a " ++
-                    "client that calls only endpoints needing no credential, pass .auth = null",
-                .{ sdkname, missing.items, plural },
-            )));
-        }
-    }
-
-    if (scheme) |sc| {
-        if (!auth_suppressed) {
-            const authv = h.getp(opts, "auth");
-            if (authv == .object) h.setp(authv, "scheme", h.getp(sc, "name"));
-            const signs = switch (h.getp(sc, "kind")) {
-                .string => |k| std.mem.eql(u8, k, "hmac"),
-                else => false,
-            };
-            if (signs and !testmode and !is_true(h.getpath(&.{ "feature", "hmac", "active" }, opts))) {
-                const name = h.scalar_str(h.getp(sc, "name"));
-                const why: []const u8 = if (h.getp(h.getp(config, "feature"), "hmac") == .object)
-                    "is not active: set feature.hmac.active, or"
-                else
-                    "is not in this SDK:";
-                return ctx.fail("hmac_inactive", clean_string(clean_view(cleancfg), fmt(
-                    "{s}: the auth scheme '{s}' signs every request, and the hmac feature " ++
-                        "that signs {s} choose another scheme with auth.scheme",
-                    .{ sdkname, name, why },
-                )));
-            }
-        }
-    }
-
-    // Restore system.fetch.
-    if (!h.is_noval(sys_fetch)) {
-        const sysv = h.getp(opts, "system");
-        if (sysv == .object) {
-            h.setp(sysv, "fetch", sys_fetch);
-        } else {
-            h.setp(opts, "system", h.jo(&.{.{ "fetch", sys_fetch }}));
-        }
-    }
-
-    // Resolve the feature add-order: an explicit list order (above) wins, and
-    // the names it leaves out follow it test-first, then sorted, so the outcome
-    // is deterministic and `test` is the base transport of a map.
-    {
-        const fmapv = h.getp(opts, "feature");
-        if (fmapv == .object) {
-            var names: std.ArrayList([]const u8) = .empty;
-            var nit = fmapv.object.iterator();
-            while (nit.next()) |kv| {
-                var ordered = false;
-                for (feature_order.array.data.items) |g| {
-                    if (g == .string and std.mem.eql(u8, g.string, kv.key_ptr.*)) ordered = true;
-                }
-                if (!ordered) names.append(h.A(), kv.key_ptr.*) catch {};
-            }
-            std.mem.sort([]const u8, names.items, {}, mo_str_less);
-            var rest: std.ArrayList([]const u8) = .empty;
-            var has_test = false;
-            for (names.items) |nm| {
-                if (std.mem.eql(u8, nm, "test")) has_test = true;
-            }
-            if (has_test) rest.append(h.A(), "test") catch {};
-            for (names.items) |nm| {
-                if (!std.mem.eql(u8, nm, "test")) rest.append(h.A(), nm) catch {};
-            }
-            // Station's transport wrap sits just outside the base transport, so a
-            // map-form activation hoists it to just after test, or first.
-            var si: ?usize = null;
-            for (rest.items, 0..) |nm, i| {
-                if (std.mem.eql(u8, nm, "station")) si = i;
-            }
-            if (si) |i| {
-                _ = rest.orderedRemove(i);
-                rest.insert(h.A(), if (has_test) 1 else 0, "station") catch {};
-            }
-            for (rest.items) |nm| feature_order.array.append(h.vstr(nm)) catch {};
-        }
-    }
-
-    const derived = h.jo(&.{
-        .{ "featureorder", feature_order },
-        .{ "testmode", h.vbool(testmode) },
-    });
-    if (scheme) |sc| {
-        if (!auth_suppressed) h.setp(derived, "scheme", h.clone(sc));
-    }
-    h.setp(opts, "__derived__", derived);
-
-    // Beside the options, not in them: options_map hands them to callers.
-    ctx.cleancfg = cleancfg;
-
-    // Again over the merged result: the config's own defaults can carry one.
-    clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{ "clean", "__derived__" }));
-
-    return opts;
-}
-
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkname: []const u8) E!?Value {
-    const schemes = h.getp(config, "schemes");
-    if (schemes != .array or 0 == schemes.array.data.items.len) return null;
-    const given_auth: ?Value = if (given == .object) given.object.get("auth") else null;
-    if (given_auth) |a| {
-        if (a == .null) return null;
-    }
-
-    var server: Value = h.vnull();
-    const servers = h.getp(config, "servers");
-    const given_server = h.getp(given, "server");
-    const given_base = h.getp(given, "base");
-    if (servers == .array) {
-        if (given_server == .string) {
-            for (servers.array.data.items) |sv| {
-                const sn = h.getp(sv, "name");
-                if (sn == .string and std.mem.eql(u8, sn.string, given_server.string)) {
-                    server = sv;
-                    break;
-                }
-            }
-        } else if (given_base != .string or 0 == given_base.string.len) {
-            if (0 < servers.array.data.items.len) server = servers.array.data.items[0];
-        }
-    }
-
-    const asked = h.getpath(&.{ "auth", "scheme" }, given);
-    const named = h.getp(server, "scheme");
-    const name: []const u8 = if (asked == .string and 0 < asked.string.len)
-        asked.string
-    else if (named == .string)
-        named.string
-    else
-        "";
-    if (0 == name.len) return schemes.array.data.items[0];
-
-    // A declared name, else a kind exactly one scheme has.
-    var found: ?Value = null;
-    var kinded: std.ArrayList(Value) = .empty;
-    var names: std.ArrayList(u8) = .empty;
-    for (schemes.array.data.items) |sc| {
-        const sn = h.getp(sc, "name");
-        const kind = h.getp(sc, "kind");
-        if (null == found and sn == .string and std.mem.eql(u8, sn.string, name)) found = sc;
-        if (kind == .string and std.mem.eql(u8, kind.string, name)) kinded.append(h.A(), sc) catch {};
-        if (sn == .string and 0 < sn.string.len) {
-            if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
-            names.appendSlice(h.A(), sn.string) catch {};
-        }
-    }
-    if (null == found and 1 == kinded.items.len) found = kinded.items[0];
-    if (null == found and 1 < kinded.items.len) {
-        var choices: std.ArrayList(u8) = .empty;
-        for (kinded.items) |sc| {
-            if (0 < choices.items.len) choices.appendSlice(h.A(), ", ") catch {};
-            choices.appendSlice(h.A(), h.scalar_str(h.getp(sc, "name"))) catch {};
-        }
-        return ctx.fail("scheme_ambiguous", clean_string(clean_view(cleancfg), fmt(
-            "{s}: the API declares {d} '{s}' schemes: name one of {s}",
-            .{ sdkname, kinded.items.len, name, choices.items },
-        )));
-    }
-    const sc = found orelse {
-        const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
-        return ctx.fail("scheme_unknown", clean_string(clean_view(cleancfg), fmt(
-            "{s}: no auth scheme is named '{s}': the API declares {s}",
-            .{ sdkname, name, declared },
-        )));
-    };
-
-    // PrepareAuth places a credential where the primary scheme does, and nowhere else.
-    const placed = scheme_where(h.getp(sc, "auth"));
-    const primary = scheme_where(h.getpath(&.{ "options", "auth" }, config));
-    const signs = switch (h.getp(sc, "kind")) {
-        .string => |k| std.mem.eql(u8, k, "hmac"),
-        else => false,
-    };
-    if (!signs and !std.mem.eql(u8, placed, primary)) {
-        return ctx.fail("scheme_placement", clean_string(clean_view(cleancfg), fmt(
-            "{s}: the auth scheme '{s}' sends its credential in the {s}, " ++
-                "and this client places one in the {s}",
-            .{ sdkname, name, placed, primary },
-        )));
-    }
-
-    return sc;
-}
-
-fn scheme_where(auth: Value) []const u8 {
-    const in = h.getp(auth, "in");
-    return if (in == .string and 0 < in.string.len) in.string else "header";
-}
+pub const make_options_util = @import("../utility/make_options.zig").make_options_util;
 
 // ============================================================================
 // make_point (and the rbac PrePoint short-circuit)
@@ -1524,19 +894,18 @@ fn select_point(ctx: *Context) E!Value {
     }
 
     const op = ctx.op;
-    const options = ctx.options;
 
-    const allow_op: []const u8 = switch (h.getpath(&.{ "allow", "op" }, options)) {
-        .string => |s| s,
-        else => "",
-    };
-    const allow_val = h.getpath(&.{ "allow", "op" }, options);
+    const allowop = option.held(ctx, &option.DERIVED.allowop);
     const admitted = for (h.op_keys(ctx)) |key| {
-        if (h.allow_list_has(allow_val, key)) break true;
+        if (option.allows(allowop, key)) break true;
     } else false;
     if (!admitted) {
         const opname = if (h.op_action(ctx)) |action| fmt("{s}:{s}", .{ op.name, action }) else op.name;
-        return ctx.fail("point_op_allow", fmt("Operation \"{s}\" not allowed by SDK option allow.op value: \"{s}\"", .{ opname, allow_op }));
+        const allow_op: []const u8 = switch (option.held(ctx, option.entry("allow.op"))) {
+            .string => |s| s,
+            else => "",
+        };
+        return ctx.fail("point_op_allow", fmt("Operation \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ opname, option.path("allow.op"), allow_op }));
     }
 
     const points = op.points;
@@ -1675,12 +1044,11 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     }
 
     const point = ctx.point;
-    const options = ctx.options;
 
     const specmap = h.omap();
-    h.setp(specmap, "base", h.getp(options, "base"));
-    h.setp(specmap, "prefix", h.getp(options, "prefix"));
-    h.setp(specmap, "suffix", h.getp(options, "suffix"));
+    h.setp(specmap, "base", option.option(ctx, option.entry("base")));
+    h.setp(specmap, "prefix", option.option(ctx, option.entry("path.prefix")));
+    h.setp(specmap, "suffix", option.option(ctx, option.entry("path.suffix")));
     h.setp(specmap, "parts", h.getp(point, "parts"));
     h.setp(specmap, "step", h.vstr("start"));
 
@@ -1690,12 +1058,12 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     const method = prepare_method_util(ctx);
     spec.method = method;
 
-    const allow_method: []const u8 = switch (h.getpath(&.{ "allow", "method" }, options)) {
-        .string => |s| s,
-        else => "",
-    };
-    if (!h.allow_list_has(h.getpath(&.{ "allow", "method" }, options), method)) {
-        return ctx.fail("spec_method_allow", fmt("Method \"{s}\" not allowed by SDK option allow.method value: \"{s}\"", .{ method, allow_method }));
+    if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
+        const allow_method: []const u8 = switch (option.held(ctx, option.entry("allow.method"))) {
+            .string => |s| s,
+            else => "",
+        };
+        return ctx.fail("spec_method_allow", fmt("Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), allow_method }));
     }
 
     spec.params = prepare_params_util(ctx);
@@ -2251,7 +1619,7 @@ pub fn param_value(ctx: *Context, point: Value, key: []const u8) Value {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 pub fn param_default(ctx: *Context, name: []const u8, orig: []const u8) Value {
-    const params = h.getp(ctx.options, "params");
+    const params = option.option(ctx, option.entry("params"));
 
     var val = h.getp(params, name);
     if (h.is_noval(val) and orig.len != 0) val = h.getp(params, orig);
@@ -2563,26 +1931,25 @@ fn encode_body(ctx: *Context, kind: []const u8, data: Value) E!Value {
 }
 
 pub fn prepare_headers_util(ctx: *Context) Value {
-    const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;
-
-    const headers = h.getp(options, "headers");
-    const out: Value = if (h.is_noval(headers)) h.omap() else switch (h.clone(headers)) {
-        .object => h.clone(headers),
-        else => h.omap(),
-    };
+    // A call's own headers replace the client's of the same name, whatever its case.
+    const own = option.option(ctx, option.entry("headers"));
+    const out: Value = if (own == .object) own else h.omap();
+    const call = ctx.ctrl.headers;
+    if (call == .object) {
+        clean_add_sensitive_util(ctx, h.jo(&.{.{ "headers", call }}));
+        var cit = call.object.iterator();
+        while (cit.next()) |kv| {
+            remove_named(out, kv.key_ptr.*);
+            if (kv.value_ptr.* != .null) h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+        }
+    }
     media_headers(ctx.point, out);
 
     // A header argument replaces a default of the same name, whatever its case.
     for (call_args(ctx, "header")) |arg| {
         if (h.is_noval(arg.val)) continue;
         const key = std.ascii.allocLowerString(h.A(), arg.wire) catch arg.wire;
-        while (true) {
-            var kit = out.object.iterator();
-            const same: ?[]const u8 = while (kit.next()) |kv| {
-                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, key)) break kv.key_ptr.*;
-            } else null;
-            _ = out.object.fetchOrderedRemove(same orelse break);
-        }
+        remove_named(out, key);
         h.setp(out, key, h.vstr(h.stringify(arg.val)));
     }
 
@@ -2623,6 +1990,17 @@ pub fn prepare_headers_util(ctx: *Context) Value {
     }
 
     return out;
+}
+
+// Removes each key of a map that names the header, whatever its case.
+fn remove_named(map: Value, name: []const u8) void {
+    while (true) {
+        var kit = map.object.iterator();
+        const same: ?[]const u8 = while (kit.next()) |kv| {
+            if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name)) break kv.key_ptr.*;
+        } else null;
+        _ = map.object.fetchOrderedRemove(same orelse break);
+    }
 }
 
 fn keyLessThan(_: void, a: []const u8, b: []const u8) bool {
@@ -3447,12 +2825,11 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
         return ctx.fail("fetch_mode_block", fmt("Request blocked by mode: \"{s}\" (URL was: \"{s}\")", .{ mode, fullurl }));
     }
 
-    const options = client.options_map();
-    if (h.veq(h.getpath(&.{ "feature", "test", "active" }, options), h.vbool(true))) {
+    if (h.veq(option.feature_option(ctx, "test", "active"), h.vbool(true))) {
         return ctx.fail("fetch_test_block", fmt("Request blocked as test feature is active (URL was: \"{s}\")", .{fullurl}));
     }
 
-    const sys_fetch = h.getpath(&.{ "system", "fetch" }, options);
+    const sys_fetch = option.option(ctx, option.entry("system.fetch"));
 
     if (h.is_noval(sys_fetch)) {
         return default_http_fetch(ctx, fullurl, fetchdef);
@@ -3463,7 +2840,7 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
         return suppliedHops(ctx, sys_fetch, fullurl, fetchdef);
     }
 
-    return ctx.fail("fetch_invalid", "system.fetch is not a valid function");
+    return ctx.fail("fetch_invalid", fmt("{s} is not a valid function", .{option.path("system.fetch")}));
 }
 
 fn sendOnce(ctx: *Context, fetch: Value, url: []const u8, def: Value) E!Value {

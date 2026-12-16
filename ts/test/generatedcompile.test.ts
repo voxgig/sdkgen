@@ -21097,6 +21097,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'zig',
     needs: 'make and zig 0.16',
     command: () => null == zigTest('') ? null : makeTest(),
+    ran: /^Build Summary: \d+\/\d+ steps succeeded; [1-9]\d*\/\d+ tests passed/m,
   },
   {
     target: 'clojure',

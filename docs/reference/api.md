@@ -811,8 +811,8 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin`, `elixir` and `scala`
-targets read their options through the table, so a template or component
+`clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin`, `elixir`, `scala` and
+`zig` targets read their options through the table, so a template or component
 written for one of them, a package's included, reads an option the same way.
 It then reads the option wherever a project sets it. The names below are those
 of `ts` and `js`.
@@ -835,8 +835,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `csharp` template](#in-a-csharp-template),
 [an `ocaml` template](#in-an-ocaml-template),
 [a `kotlin` template](#in-a-kotlin-template),
-[an `elixir` template](#in-an-elixir-template) and
-[a `scala` template](#in-a-scala-template) have names of their own.
+[an `elixir` template](#in-an-elixir-template),
+[a `scala` template](#in-a-scala-template) and
+[a `zig` template](#in-a-zig-template) have names of their own.
 
 ### `OPTION`
 
@@ -1061,6 +1062,23 @@ the accessors as functions, in snake case:
 the client is in test mode. `path(id)` gives the path a caller sets an
 option at, and `feature_path(name, key)` the path of a feature's option,
 which a message that names the option prints.
+
+### In a `zig` template
+
+The generated `core/schema.zig` holds the entries as `OPTION`, an array in
+slot order, and `utility/option.zig` holds the accessors as functions, in
+snake case: `option.option(ctx, option.entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`, with
+the derived entries in `DERIVED`: `option.option(ctx,
+&option.DERIVED.testmode)` says whether the client is in test mode.
+`entry(id)` gives an option's entry, or `null` where the target carries no
+record of that id. A read returns a copy of the value the table holds, since
+generated code changes the maps it reads, and `held` returns the table's own
+value, for a read that only inspects it. `path(id)` gives the path a caller
+sets an option at, and `feature_path(name, key)` the path of a feature's
+option, which a message that names the option prints. The SDK's root module
+exports the accessors as `option`, so code that imports the SDK reads
+`sdk.option.path("base")`.
 
 ### A call's `headers`
 

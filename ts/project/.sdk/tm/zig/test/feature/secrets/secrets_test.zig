@@ -38,12 +38,12 @@
 // names it only when the model activates `secrets`, alongside the feature
 // source and the vendored library.
 //
-// ONE MODULE. A zig test module reaches only its own directory subtree, so
-// this file cannot `@import("../../fh.zig")`; the small harness it needs is
-// here, and the SDK is reached by module name.
+// A zig test module reaches only its own directory subtree, so the SDK and
+// the shared harness, test/fh.zig, are reached by module name.
 
 const std = @import("std");
 const sdk = @import("sdk");
+const fh = @import("fh");
 const h = sdk.h;
 const Value = sdk.Value;
 const testing = std.testing;
@@ -73,71 +73,22 @@ fn present() bool {
 // Read from the config, never from a probe: an SDK whose config declares no
 // auth places no credential, and these tests assert on the one it places.
 fn placesCredential() bool {
-    if (h.getp(h.getp(sdk.make_config(), "options"), "auth") == .object) return placesKey();
+    if (h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth") == .object) return placesKey();
     std.debug.print("\n  SKIP secrets: this SDK's config declares no auth, so it places no credential\n", .{});
     return false;
 }
 
 // An SDK whose clients sign, and that declares no scheme to pin, places no key.
 fn placesKey() bool {
-    if (keyed(vnull()) != null) return true;
-    std.debug.print("\n  SKIP secrets: {s}\n", .{UNKEYED});
+    if (fh.keyed(vnull()) != null) return true;
+    std.debug.print("\n  SKIP secrets: {s}\n", .{fh.UNKEYED});
     return false;
 }
 
-// fh.zig's keyed, which this module cannot import: where a client of these
-// options would sign, they are pinned to the first declared scheme placing a
-// key where the primary does; null where there is none.
-const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
-    "placing a credential where its primary does";
-
-fn placement(auth: Value) []const u8 {
-    const in = h.get_str(auth, "in") orelse "";
-    return if (0 == in.len) "header" else in;
-}
-
-fn keyed(opts: Value) ?Value {
-    const given = h.omap();
-    if (opts == .object) {
-        var it = opts.object.iterator();
-        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
-    }
-    const scope = h.omap();
-    for ([_][]const u8{ "auth", "server", "base" }) |key| {
-        if (given.object.get(key)) |val| h.setp(scope, key, val);
-    }
-    const config = sdk.make_config();
-    const schemes = h.getp(config, "schemes");
-    if (schemes != .array) return given;
-    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return given;
-    var signs = false;
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
-            signs = std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
-            break;
-        }
-    }
-    if (!signs) return given;
-    const primary = placement(h.getpath(&.{ "options", "auth" }, config));
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
-        if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
-        const auth = h.omap();
-        const was = h.getp(given, "auth");
-        if (was == .object) {
-            var it = was.object.iterator();
-            while (it.next()) |kv| h.setp(auth, kv.key_ptr.*, kv.value_ptr.*);
-        }
-        h.setp(auth, "scheme", h.getp(s, "name"));
-        h.setp(given, "auth", auth);
-        return given;
-    }
-    return null;
-}
-
-// Where the API's scheme signs, each client is pinned to one placing a key.
+// Where the API's scheme signs, each client is pinned to one placing a key,
+// and the options go where this SDK's model sets them.
 fn keyed_or(opts: Value) Value {
-    return keyed(opts) orelse opts;
+    return fh.at_path(fh.keyed(opts) orelse opts);
 }
 
 // The header the credential travels in: the DEFAULT client's auth.name,
@@ -148,7 +99,7 @@ var credheader: ?[]const u8 = null;
 fn cred_header() []const u8 {
     if (credheader) |name| return name;
     const client = sdk.test_sdk(vnull(), keyed_or(vnull()));
-    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, client.options_map())) {
+    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, fh.at_home(client.options_map()))) {
         .string => |s| if (s.len == 0) "authorization" else std.ascii.allocLowerString(h.A(), s) catch "authorization",
         else => "authorization",
     };
@@ -353,7 +304,7 @@ fn count_named(client: *sdk.SDK, name: []const u8) usize {
 // client's auth gives: under Basic the token is the key half of the encoded
 // pair, and a prefix is space-joined.
 fn credential(token: []const u8, secret: []const u8) []const u8 {
-    const auth = h.getp(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map(), "auth");
+    const auth = h.getp(fh.at_home(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map()), "auth");
     const prefix: []const u8 = switch (h.getp(auth, "prefix")) {
         .string => |p| p,
         else => "",
@@ -518,7 +469,7 @@ test "secrets active: an omitted apikey defers to the chain at the transport sea
 
     // The options map is never written: the credential lives in feature
     // state and is injected on the wire.
-    try testing.expectEqualStrings("", h.get_str(client.options_map(), "apikey") orelse "");
+    try testing.expectEqualStrings("", h.get_str(fh.at_home(client.options_map()), "apikey") orelse "");
 }
 
 test "secrets active: the env provider reads the environment handed in" {
@@ -763,7 +714,7 @@ test "secrets active: auth null suppresses the credential, chain or no chain" {
     try testing.expect(w.api()[0].auth == null);
 
     // And options.auth survives validate as a PRESENT null, not a default.
-    const opts = client.options_map();
+    const opts = fh.at_home(client.options_map());
     try testing.expect(opts == .object);
     const raw = opts.object.get("auth") orelse return error.TestUnexpectedResult;
     try testing.expect(raw == .null);
@@ -1526,8 +1477,9 @@ test "secrets client credentials: the grant buys a token with the client's own c
     w = Wire.new();
     res = direct_probe(secrets_client(w, h.omap(), grant_opts(vnull(), h.ja(&.{}))));
     try testing.expect(!(h.get_bool(res, "ok") orelse true));
-    try testing.expect(contains(h.get_str(res, "err") orelse "", "no client credentials: the provider chain has no " ++
-        "'client.id', and feature.secrets.exchange.clientid is unset"));
+    const unset = std.fmt.allocPrint(h.A(), "no client credentials: the provider chain has no " ++
+        "'client.id', and {s}.clientid is unset", .{sdk.option.feature_path("secrets", "exchange")}) catch unreachable;
+    try testing.expect(contains(h.get_str(res, "err") orelse "", unset));
     try testing.expect(w.calls.items.len == 0);
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1606,7 +1558,7 @@ fn carries(c: Call) bool {
 
 test "auth off: the feature places no credential and buys no token" {
     if (!present()) return error.SkipZigTest;
-    const declared = h.getp(h.getp(sdk.make_config(), "options"), "auth") == .object;
+    const declared = h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth") == .object;
     var sent: usize = 0;
     var credentials: usize = 0;
     var bought: usize = 0;

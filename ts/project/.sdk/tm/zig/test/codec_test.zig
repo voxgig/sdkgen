@@ -76,7 +76,7 @@ fn client() *sdk.SDK {
         .{ "base", h.vstr("http://codec.local") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
     });
-    return switch (sdk.SDK.new(opts)) {
+    return switch (sdk.SDK.new(fh.at_path(opts))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -718,7 +718,7 @@ test "codec: core read" {
         .{ "base", h.vstr("http://codec.local") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), coreFetch) }}) },
     });
-    const cl = switch (sdk.SDK.new(opts)) {
+    const cl = switch (sdk.SDK.new(fh.at_path(opts))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -843,7 +843,7 @@ fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows:
         .{ "clean", h.jo(&.{.{ "values", h.vstr(ORIGIN_SECRET) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },
     });
-    const cl = switch (sdk.SDK.new(fh.signed(opts))) {
+    const cl = switch (sdk.SDK.new(fh.at_path(fh.signed(opts)))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };

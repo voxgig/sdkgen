@@ -111,9 +111,9 @@ test "gotcha8: custom utility callable survives" {
 // ---- gotcha #8 (test_sdk): set_path must keep other sdkopts keys --------
 
 test "gotcha8: test_sdk keeps root sdkopts" {
-    const sdkopts = h.jo(&.{.{ "base", h.vstr("http://example.test") }});
+    const sdkopts = fh.at_path(h.jo(&.{.{ "base", h.vstr("http://example.test") }}));
     const client = sdk.test_sdk(vnull(), sdkopts);
-    const opts = client.options_map();
+    const opts = fh.at_home(client.options_map());
     try testing.expect(std.mem.eql(u8, h.get_str(opts, "base") orelse "", "http://example.test"));
     try testing.expect(h.veq(h.getpath(&.{ "feature", "test", "active" }, opts), h.vbool(true)));
     try testing.expect(std.mem.eql(u8, client.mode, "test"));
