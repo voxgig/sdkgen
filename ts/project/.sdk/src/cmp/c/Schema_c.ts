@@ -4,6 +4,7 @@ import {
   cmp,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -14,6 +15,7 @@ import {
 
 import {
   cStringLiteral,
+  cText,
 } from './utility_c'
 
 
@@ -25,6 +27,29 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = optionTable(model, target.name)
+
+  // A list of paths shares one NULL-terminated array, named once for each.
+  const was = option.filter((entry: any) => 0 < entry.was.length)
+    .map((entry: any) => `static const char* const WAS_${entry.slot}[] = { ${entry.was.map(cText).join(', ')}, NULL };
+`).join('')
+
+  const entries = option.map((entry: any) => {
+    const fields = [
+      `.id = ${cText(entry.id)}`,
+      `.slot = ${entry.slot}`,
+      `.path = ${cText(entry.path)}`,
+      ...(null == entry.home ? [] : [`.home = ${cText(entry.home)}`]),
+      ...(0 === entry.was.length ? [] : [`.was = WAS_${entry.slot}`]),
+      ...(entry.active ? ['.active = true'] : []),
+      ...(entry.required ? ['.required = true'] : []),
+      ...(entry.secret ? ['.secret = true'] : []),
+      ...(null == entry.retired ? [] : [`.retired = ${cText(entry.retired)}`]),
+      ...(undefined === entry.default ? [] : [`.dflt = ${cText(JSON.stringify(entry.default))}`]),
+      ...(null == entry.feature ? [] : [`.feature = ${cText(entry.feature)}`, `.key = ${cText(entry.key)}`]),
+    ]
+    return '  { ' + fields.join(', ') + ' },\n'
+  }).join('')
 
   // Beside config.c, in core, and for the same reason: core owns the
   // generated data, so nothing in utility or feature has to reach up for it.
@@ -35,8 +60,8 @@ const Schema = cmp(async function Schema(props: any) {
     Content(`// ${model.const.Name} SDK: generated schemas. Do not edit.
 //
 // Built from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for the option spec; entity \`fields{}.type\` for the
-// entity specs.
+// \`config.options\` for the option spec; the option records for the option
+// table; entity \`fields{}.type\` for the entity specs.
 
 #include "api.h"
 
@@ -45,6 +70,15 @@ ${cStringLiteral(JSON.stringify(optspec))};
 
 static const char ENTITYSPEC_DATA[] =
 ${cStringLiteral(JSON.stringify(entityspec))};
+
+${was}
+// Each option, in slot order: its slot in the table make_options builds, the
+// path a caller sets it at, the earlier paths a caller is refused at, its
+// flags, and the default, as JSON, of an option that is off.
+const OptionEntry OPTION_ENTRIES[] = {
+${entries}};
+
+const size_t OPTION_COUNT = sizeof(OPTION_ENTRIES) / sizeof(OPTION_ENTRIES[0]);
 
 voxgig_value* make_optspec(void) {
   return json_parse(OPTSPEC_DATA);

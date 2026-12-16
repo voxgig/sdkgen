@@ -556,6 +556,8 @@ typedef struct Control {
   // such as cancel_signal() over a flag another thread sets. Else Noval.
   voxgig_value* signal;
   char* accept;          // One of the point's declared response types; NULL when none.
+  // Headers for this call alone, over the client's: Map when supplied, else Noval.
+  voxgig_value* headers;
 } Control;
 
 Control* control_new(void);
@@ -903,6 +905,8 @@ struct Context {
   voxgig_value* options;
   // The clean registry, beside the options rather than in them.
   voxgig_value* cleancfg;
+  // The option table make_options builds, a List; NULL on a context built by hand.
+  voxgig_value* optable;
   Response* response;
   SdkResult* result;
   Spec* spec;
@@ -946,7 +950,10 @@ void ctx_out_extra_set(Context* ctx, const char* key, voxgig_value* v);
 
 struct ProjectNameSDK {
   char* mode;             // "live" | "test"
+  // A copy of the options, made at construction: a write to it reaches no
+  // request. The client reads _options, its own.
   voxgig_value* options;
+  voxgig_value* _options;
   Utility* utility;
   // feature list (dynamic array of Feature*).
   Feature** features;
@@ -965,7 +972,7 @@ void sdk_features_push(ProjectNameSDK* sdk, Feature* f);
 void sdk_features_insert(ProjectNameSDK* sdk, size_t i, Feature* f);
 void sdk_features_replace(ProjectNameSDK* sdk, size_t i, Feature* f);
 
-voxgig_value* sdk_options_map(ProjectNameSDK* sdk); // deep clone of options
+voxgig_value* sdk_options_map(ProjectNameSDK* sdk); // a copy of what the client reads
 Utility* sdk_get_utility(ProjectNameSDK* sdk);      // utility_copy
 Context* sdk_get_root_ctx(ProjectNameSDK* sdk);
 
@@ -991,6 +998,84 @@ voxgig_value* shared_optspec(void);
 voxgig_value* make_entityspec(void);
 voxgig_value* shared_entityspec(void);
 Feature* make_feature(const char* name);
+
+// ===========================================================================
+// Option table (core/schema.c, utility/option.c)
+// ===========================================================================
+
+// An option as the generated table holds it, by its record: its slot in the
+// table make_options builds, the path a caller sets it at, and, where the
+// model moved it, the generator's path as `home`.
+typedef struct OptionEntry {
+  const char* id;
+  size_t slot;
+  const char* path;
+  const char* home;        // NULL: not moved
+  const char* const* was;  // Earlier paths a caller is refused at, NULL-terminated; or NULL
+  bool active;
+  bool required;
+  bool secret;
+  const char* retired;     // Why a caller may not set it, else NULL
+  const char* dflt;        // An off option's default, as JSON, else NULL
+  const char* feature;     // A feature option's feature, and the key its source reads
+  const char* key;
+  int derived;             // 1 + the place of a derived value; 0 for an option
+} OptionEntry;
+
+extern const OptionEntry OPTION_ENTRIES[];
+extern const size_t OPTION_COUNT;
+
+// The values make_options derives, read as an option is:
+// option_value(ctx, DERIVED.testmode) says whether the client is in test mode.
+typedef struct OptionDerivedEntries {
+  const OptionEntry* featureorder;
+  const OptionEntry* testmode;
+  const OptionEntry* scheme;
+  const OptionEntry* allowmethod;
+  const OptionEntry* allowop;
+} OptionDerivedEntries;
+
+extern const OptionDerivedEntries DERIVED;
+
+typedef struct OptionDerived {
+  voxgig_value* featureorder;
+  voxgig_value* testmode;
+  voxgig_value* scheme;
+  voxgig_value* allowmethod;
+  voxgig_value* allowop;
+} OptionDerived;
+
+// The entry of an option by its id; NULL where the SDK carries none.
+const OptionEntry* option_entry(const char* id);
+// The path a caller sets an option at, by its id.
+const char* option_path(const char* id);
+// Each read returns an owned ref, Noval where the option is unset.
+voxgig_value* option_value(Context* ctx, const OptionEntry* entry);
+voxgig_value* config_option(Context* ctx, const OptionEntry* entry);
+voxgig_value* option_at(Context* ctx, const char* path);
+voxgig_value* feature_option(Context* ctx, const char* name, const char* key);
+// The path of a feature's option, malloc'd.
+char* feature_path(const char* name, const char* key);
+bool secrets_active(Context* ctx);
+// A feature's options keyed as its source reads them: what its init receives.
+voxgig_value* feature_options(Context* ctx, const char* name);
+voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived);
+
+typedef struct OptionRefusal {
+  const OptionEntry* entry;
+  const char* at;
+  bool moved;
+} OptionRefusal;
+
+bool refused_option(voxgig_value* opts, OptionRefusal* out);
+// A map of the names a comma-separated allow option lists, upper-cased.
+voxgig_value* allow_set(voxgig_value* list);
+bool allows(voxgig_value* set, const char* item);
+// A value at a dotted path: borrowed by option_lookup, which says whether it
+// is set, null included; owned from option_walk.
+bool option_lookup(voxgig_value* node, const char* path, voxgig_value** out);
+voxgig_value* option_walk(voxgig_value* node, const char* path);
+void option_place(voxgig_value* map, const char* path, voxgig_value* val);
 
 // The plugin DEFINITIONS the model selected for one feature's chain - the c
 // peer of go's core.FeaturePlugins(name). Each entry is a `Definition*` from
