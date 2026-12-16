@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`
+and `ocaml` targets read their options through the table, so a template or
 component written for one of them, a package's included, reads an option
 the same way. It then reads the option wherever a project sets it. The
 names below are those of `ts` and
@@ -826,8 +826,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
-[a `c` template](#in-a-c-template) and
-[a `cpp` template](#in-a-cpp-template) have names of their own.
+[a `c` template](#in-a-c-template),
+[a `cpp` template](#in-a-cpp-template) and
+[an `ocaml` template](#in-an-ocaml-template) have names of their own.
 
 ### `OPTION`
 
@@ -940,6 +941,22 @@ derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
 the client is in test mode. `util::optionPath(id)` gives the path a caller
 sets an option at, and `util::featurePath(name, key)` the same for a
 feature's option, which a message that names the option prints.
+
+### In an `ocaml` template
+
+The generated `sdk_schema.ml` holds the entries in `Sdk_schema.option_table`,
+an array of `option_entry` records, and `sdk_option.ml` holds the accessors
+as functions of the `Sdk_option` module, in snake case:
+`Sdk_option.option ctx (Sdk_option.entry "base")`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`. The
+derived entries are `derived_featureorder`, `derived_testmode`,
+`derived_scheme`, `derived_allowmethod` and `derived_allowop`:
+`Sdk_option.option ctx Sdk_option.derived_testmode` says whether the client
+is in test mode. `entry id` gives an option's entry, and an id the target
+carries no record of reads as unset. An entry's `oe_keys` holds its path
+split at each dot, so a read splits no string. `Sdk_option.path id` gives
+the path a caller sets an option at, and `feature_path name key` the path
+of a feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 
