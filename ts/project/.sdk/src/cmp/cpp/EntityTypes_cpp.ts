@@ -4,7 +4,7 @@
 import {
   cmp, each, names,
   File, Content,
-  canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions,
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions,
   deriveEntityNames,
 } from '@voxgig/sdkgen'
 
@@ -15,8 +15,7 @@ import {
 
 import { CPP_RESERVED } from './utility_cpp'
 
-
-const LANG = 'cpp'
+import { LANG } from './Language_cpp'
 
 
 function cppIdent(name: string): boolean {
@@ -130,7 +129,7 @@ namespace types {
           return
         }
         const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
+        const { items } = opTypeShape(ent, opname)
         emitStruct(typeName, items, log)
       })
     })

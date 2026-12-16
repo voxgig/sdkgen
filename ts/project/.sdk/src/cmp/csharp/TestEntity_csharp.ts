@@ -1,4 +1,5 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 import { fileContentDigest, entitySlots, entityClassName, entityCollection } from '@voxgig/sdkgen'
 
 import {
@@ -967,8 +968,33 @@ const generateRemove: OpGen = (ctx, step, index) => {
         {
             ["id"] = ${srcdatavar}![${rid(entity)}],
         };
-${parentMatch(step, matchvar)}        ${entvar}.Remove(${matchvar}, null);
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`        if (!setup.Live)
+        {
+            Assert.True(TestRunner.LiveSameId(StructUtils.GetProp(Helpers.ToMapAny(((IEntity)${entvar}.Load(${matchvar}, null)!).Data()), ${rid(entity)}), StructUtils.GetProp(${srcdatavar}, ${rid(entity)})), "the record loads before remove");
+        }
 `)
+  }
+  Content(`        ${entvar}.Remove(${matchvar}, null);
+`)
+  if (checked) {
+    Content(`        if (!setup.Live)
+        {
+            var ${matchvar}Gone = false;
+            try
+            {
+                ${entvar}.Load(${matchvar}, null);
+            }
+            catch (Exception err)
+            {
+                ${matchvar}Gone = err is ${ctx.model.const.Name}Error ${matchvar}Err && ${matchvar}Err.NotFound;
+            }
+            Assert.True(${matchvar}Gone, "the removed record must not load");
+        }
+`)
+  }
 }
 
 
@@ -1046,10 +1072,13 @@ ${indent}}
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `        ${matchvar}["${key}"] = StructUtils.GetProp(setup.Idmap, "${key}") ?? StructUtils.GetProp(setup.Idmap, "${val}");
+    .map(([key, val]: any) => own.includes(key) ?
+      `        ${matchvar}["${key}"] = StructUtils.GetProp(${srcdatavar}, "${key}") ?? StructUtils.GetProp(${srcdatavar}, ${rid(entity)});
+` : `        ${matchvar}["${key}"] = StructUtils.GetProp(setup.Idmap, "${key}") ?? StructUtils.GetProp(setup.Idmap, "${val}");
 `).join('')
 }
 
@@ -1060,7 +1089,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)

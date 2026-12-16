@@ -6,6 +6,10 @@
 // many processes, which test/testpart.ts divides its tests between. Units are
 // dealt round the shards in order, as `node --test --test-shard` deals files.
 // test/prshards.test.ts guards the partition and the workflow's matrix.
+//
+// `node build/pr-shards.js all` is `npm test`: the gates, then every unit of
+// every shard, SDKGEN_TEST_JOBS of them at once (one when it is unset), so a
+// run fits a small machine and the jobs are raised only where memory allows.
 
 const Fs = require('node:fs')
 const Os = require('node:os')
@@ -13,6 +17,8 @@ const Path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const SHARDS = 4
+const ALL = 'all'
+const JOBS = 'SDKGEN_TEST_JOBS'
 
 const SKIP = {
   'dist-test/generatedcompile.test.js': 'the toolchain lanes run in the nightly',
@@ -47,7 +53,14 @@ function units() {
 
 
 function shardUnits(shard) {
-  return units().filter((_, i) => shard - 1 === i % SHARDS)
+  return ALL === shard ? units() : units().filter((_, i) => shard - 1 === i % SHARDS)
+}
+
+
+// The number of test files `all` runs at once: a positive integer, else null.
+function jobs(env) {
+  const text = env[JOBS] || '1'
+  return /^[1-9]\d*$/.test(text) ? Number(text) : null
 }
 
 
@@ -66,11 +79,12 @@ function writeParts(shard, dir) {
 }
 
 
-function steps(shard, dir) {
+function steps(shard, dir, env = process.env) {
   const files = shardUnits(shard).map((u) => null == u.part ? u.file : partFile(dir, u))
   return [
-    ...(1 === shard ? GATES.map((args) => ({ args })) : []),
-    { args: ['--enable-source-maps', '--test', ...files] },
+    ...(1 === shard || ALL === shard ? GATES.map((args) => ({ args })) : []),
+    { args: ['--enable-source-maps', '--test',
+      ...(ALL === shard ? ['--test-concurrency=' + jobs(env)] : []), ...files] },
   ]
 }
 
@@ -81,10 +95,17 @@ function say(line) {
 }
 
 
-async function main(arg) {
-  const shard = Number(arg)
-  if (!(Number.isInteger(shard) && 1 <= shard && shard <= SHARDS)) {
-    console.error('usage: node build/pr-shards.js <shard>, where <shard> is 1 to ' + SHARDS)
+async function main(arg, env = process.env) {
+  const shard = ALL === arg ? ALL : Number(arg)
+  if (!(ALL === shard || (Number.isInteger(shard) && 1 <= shard && shard <= SHARDS))) {
+    console.error('usage: node build/pr-shards.js <shard>, where <shard> is 1 to ' + SHARDS +
+      ', or ' + ALL)
+    process.exitCode = 2
+    return
+  }
+  if (ALL === shard && null == jobs(env)) {
+    console.error(JOBS + ' must be a whole number of test files to run at once, 1 or more: ' +
+      JSON.stringify(env[JOBS]))
     process.exitCode = 2
     return
   }
@@ -112,4 +133,6 @@ if (require.main === module) {
   main(process.argv[2])
 }
 
-module.exports = { SHARDS, SKIP, PARTS, TESTS, GATES, testFiles, units, shardUnits, steps }
+module.exports = {
+  SHARDS, ALL, JOBS, SKIP, PARTS, TESTS, GATES, testFiles, units, shardUnits, jobs, steps, main,
+}

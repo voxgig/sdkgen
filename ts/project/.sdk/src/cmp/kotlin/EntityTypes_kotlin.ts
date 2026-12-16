@@ -5,7 +5,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -13,6 +13,8 @@ import {
 } from '@voxgig/apidef'
 
 import { kotlinPackage } from './utility_kotlin'
+
+import { LANG } from './Language_kotlin'
 
 
 // Kotlin hard keywords, which a property takes backquoted.
@@ -34,7 +36,10 @@ function kotlinProp(name: string): string {
 }
 
 
-const LANG = 'kotlin'
+// A data class's copy$default takes the instance, each field, an int mask for
+// every 32 of them and a marker, and the JVM caps a method's parameter slots at
+// 255. Past that kotlinc still compiles the class, and the JVM refuses to load it.
+const DATA_CLASS_MAX_FIELDS = 245
 
 
 function emitRecord(typeName: string, items: any[], log?: any): void {
@@ -63,6 +68,19 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
 
   if (0 === usable.length) {
     Content(`  class ${typeName}
+
+`)
+    return
+  }
+
+  if (DATA_CLASS_MAX_FIELDS < usable.length) {
+    const props = usable
+      .map((it: any) => `    var ${kotlinProp(it.name)}: ${canonToType(it.type, LANG)} = null\n`)
+      .join('')
+    Content(`  // More fields than a data class holds: its copy method would take more
+  // parameters than a JVM method can.
+  class ${typeName} {
+${props}  }
 
 `)
     return
@@ -134,7 +152,7 @@ object ${model.const.Name}Types {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
+        const { items } = opTypeShape(ent, opname)
 
         emitRecord(typeName, items, log)
       })

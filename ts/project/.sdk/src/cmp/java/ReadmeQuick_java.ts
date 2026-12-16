@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps , javaMapOf, matchExampleItems, requiredItems, javaMapItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps , matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, javaPackage, javaListMatch, javaLit, quickClient, quickOptions } from './utility_java'
+
+import { javaMapItems, javaMapOf } from './Language_java'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -25,7 +27,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // param to demonstrate (the parent key, e.g. page_id).
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))

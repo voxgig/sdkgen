@@ -6,7 +6,7 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,8 +15,7 @@ import {
 
 import { cVarName } from './utility_c'
 
-
-const LANG = 'c'
+import { LANG } from './Language_c'
 
 
 // One C struct member line. `optional` -> a trailing marker (C has no
@@ -110,7 +109,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
           }
 
           const typeName = opTypeName(Name, opname)
-          const { items } = opRequestShape(ent, opname)
+          const { items } = opTypeShape(ent, opname)
           const payloadOf = owned ? Name + '.' + opname : 'the ' + opname + ' operation'
 
           emitStruct(

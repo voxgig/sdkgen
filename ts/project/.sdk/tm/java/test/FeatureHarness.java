@@ -35,7 +35,7 @@ public final class FeatureHarness {
 
   // fhHasFeature is true when this SDK was generated with the named feature.
   public static boolean fhHasFeature(String name) {
-    Map<String, Object> config = Config.makeConfig();
+    Map<String, Object> config = Config.sharedConfig();
     Map<String, Object> fm = Helpers.toMapAny(config.get("feature"));
     return fm != null && fm.get(name) != null;
   }
@@ -322,7 +322,7 @@ public final class FeatureHarness {
       if (ctx.spec.body != null) {
         // Serialised, as makeFetchDef serialises a structured body.
         fetchdef.put("body", Struct.isnode(ctx.spec.body)
-            ? Struct.jsonify(ctx.spec.body) : ctx.spec.body);
+            ? Struct.jsonify(ctx.spec.body, Map.of("indent", 0)) : ctx.spec.body);
       }
       ctx.out.put("fetchdef", fetchdef);
 

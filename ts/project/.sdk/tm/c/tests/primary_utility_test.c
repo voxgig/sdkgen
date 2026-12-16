@@ -259,6 +259,29 @@ static void test_primary_make_fetch_def_with_body(void) {
   CHECK(strstr(get_str(fd, "body"), "name") != NULL, "make_fetch_def body has name");
 }
 
+static void test_primary_make_fetch_def_compact_body(void) {
+  base_client();
+  Context* ctx = full_ctx();
+  ctx->spec = spec_new(cmap(8, "base", v_str("http://localhost:8080"), "prefix", v_str(""),
+                            "path", v_str("items"), "suffix", v_str(""), "params", v_map(),
+                            "query", v_map(), "headers", v_map(), "method", v_str("POST")));
+  ctx->spec->body = cmap(1, "thing", cmap(1, "items", clist(3, v_int(1), v_bool(true),
+                                                             cmap(1, "box", v_str("a  b")))));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  voxgig_value* fd = make_fetch_def_util(ctx, &err);
+  CHECK(err == NULL, "make_fetch_def compact: no error");
+  CHECK_STR_EQ(get_str(fd, "body"), "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}",
+               "make_fetch_def compact: no indentation");
+
+  // A string on a point that declares no JSON body goes as given.
+  const char* given = "{\n  \"box\": 1\n}";
+  ctx->spec->body = v_str(given);
+  fd = make_fetch_def_util(ctx, &err);
+  CHECK(err == NULL, "make_fetch_def string: no error");
+  CHECK_STR_EQ(get_str(fd, "body"), given, "make_fetch_def string: as given");
+}
+
 static void test_primary_make_point_basic(void) {
   base_client();
   Context* ctx = test_ctx();
@@ -591,6 +614,7 @@ int main(void) {
   RUN(test_primary_make_url_basic);
   RUN(test_primary_make_fetch_def_basic);
   RUN(test_primary_make_fetch_def_with_body);
+  RUN(test_primary_make_fetch_def_compact_body);
   RUN(test_primary_make_point_basic);
   RUN(test_primary_make_request_basic);
   RUN(test_primary_make_response_basic);

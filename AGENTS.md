@@ -106,6 +106,9 @@ model is the only input**, is the one most easily broken by accident,
 because reading the spec here always looks like the shorter path.
 **ADR-007 — the ts target is the archetype of every target's code
 structure** — decides which way a difference between targets is resolved.
+**ADR-008 — a target's language is known only to that target** — is why
+the generator's own source names no target; see
+[The generator names no target](#the-generator-names-no-target).
 
 **Building an SDK, not modifying the generator?** If your goal is to
 produce an SDK for your own API — i.e. *consume* this tool rather than
@@ -153,10 +156,38 @@ runs from the repo root.
 ```bash
 cd ts && npm install
 cd ts && npm run build       # tsc --build src test  → ts/dist/ (committed) + ts/dist-test/ (gitignored)
-cd ts && npm test            # node --test over dist-test/**/*.test.js
+cd ts && npm test            # the gates, then the pull-request suite, one test file at a time
+cd ts && npm run lanes -- <target>              # one target's toolchain lanes
 cd ts && npm run test-some --pattern="<name>"   # subset by test name
 cd ts && npm run watch       # incremental compile
 ```
+
+**Never run everything at once.** The suite, a target's toolchain lanes and
+the full text guard each take most of the memory of a small machine (four
+cores, 8 GB): a JVM or .NET lane starts compilers of a gigabyte or more, and
+each text guard worker generates every target's documents. Two of them side
+by side, or `npm run test-whole`, which runs every test file at once with the
+lanes, have run such a machine out of memory. So:
+
+- `npm test` (`node build/pr-shards.js all`) runs the gates, then the units
+  of all four pull-request shards, one test file at a time.
+  `SDKGEN_TEST_JOBS=<n>` runs n at once where the memory allows it.
+- The lanes of `generatedcompile.test.ts` are not in it. Run the lanes of the
+  target you changed, one target at a time: `npm run lanes -- <target>` runs
+  `node build/lanes.js run <target>`, the target whole. It judges as CI does,
+  so a skip a provisioned runner would not give, such as a missing
+  toolchain, fails it. `node build/lanes.js rest` runs the tests of that file
+  that no target owns.
+- Off CI a lane starts no build daemon (Gradle, the Kotlin compiler, MSBuild
+  node reuse, the C# compiler server), builds on two cores, runs each command
+  in a process group of its own that is stopped at its timeout and swept of
+  what is left when it exits, and removes the tree each test generates when
+  the test ends. Every workflow sets `SDKGEN_LANE_LEAN=0`, which keeps each
+  toolchain's own defaults on a runner.
+- `npm run test-whole` is every test file at the runner's default
+  concurrency, the lanes and the text guard subset included. The nightly
+  Windows job runs it. Do not run it on a small machine, nor `make all` beside
+  anything else, nor `npm run textguard` (the full matrix) at all there.
 
 `ts/` is the self-contained npm package root: `package.json`,
 `node_modules/`, `bin/`, `build/`, and the shipped `project/` scaffold all
@@ -270,6 +301,77 @@ source) which delegate to the per-language ones via `requirePath`.
 > component.*
 
 Full explanation: [components-and-templates](./docs/explanation/components-and-templates.md).
+
+---
+
+## The generator names no target
+
+**What a target's language is, only that target says** (ADR-008). The
+generator's own source — `ts/src`, `ts/model` and `ts/bin` — holds no table,
+switch or branch keyed by a target's name or a language's. A language is
+added, fixed or renamed in the target's own files and nowhere else, which is
+what lets a package supply one with no change and no release here.
+
+Where a language's knowledge goes:
+
+| Knowledge | Lives in |
+| --- | --- |
+| Type names, the string literal, reserved words, taken globals, the phrasing of an example call, the package's name and install line, the build and test commands, the placeholders its templates take, its rank in a list | `src/cmp/<t>/Language_<t>.ts`, which exports `LANG: Language` and the language-named helpers the target's own components call (`goModule`, `rbSafeTypeName`, `luaKey`, …) |
+| The words of a README section whose structure every target shares: errors, explanation, the station library, the root README's first example | `src/cmp/<t>/Wording_<t>.ts`, which exports `WORDING: Wording` |
+| Text only this target writes | a component of the target |
+| What the target IS: its title, registry, `provides`, `consumes`, module slots | `model/target/<t>.aontu` |
+
+How the generator reads it:
+
+- **It defines the questions, never an answer.** The questions are the
+  `Language` and `Wording` types (`ts/src/helpers/language.ts`,
+  `ts/src/helpers/wording.ts`), and every field is optional.
+- **A target's component passes its own `LANG`** to the helper it calls:
+  `canonToType(t, LANG)`, `safeVarName(name, LANG)`, `stringLiteral(LANG, s)`.
+- **A shared component asks for the target's.** `targetLanguage(ctx$, target)`
+  and `targetWording(ctx$, target)` in a component of `ts/src/cmp/`;
+  `languageFor(model, name)` and `wordingFor(model, name)` in a helper that
+  holds only the model. `generate()` loads every target's modules once
+  (`bindTargets`), before the fact pass.
+- **A part a target does not supply is left out, or reads the neutral
+  form.** It is never another language's.
+
+Rules:
+
+- **A new difference between languages is a new question.** Add an optional
+  field to `Language` or `Wording`, answer it in each target's module that
+  needs it, and read it in the shared code. Never `'go' === target.name`,
+  and never a record keyed by target, anywhere under `ts/src`.
+- **`ts/src/legacy/` is fenced and frozen.** It holds the tables as they
+  were, for a target that supplies no module (a pack not yet moved, a
+  project's older copy) and for a caller that still passes a name to a
+  public helper. Only `helpers/targetLanguage.ts`, `sdkgen.ts` and
+  `testkit.ts` import it. A fix to a language goes to that target's module
+  and never there. Deleting it is a major release, on the maintainer's
+  ruling.
+- **A consumer carries the language of the target it wraps, in its own
+  module.** `go-cli` and `go-mcp` each hold `goModule` beside `go`'s;
+  `test/languagemodule.test.ts` fails when a function two modules share by
+  name differs in text.
+- **An alias reads as its origin.** `target add go~go2` copies the origin's
+  modules with its other components, so `LANG.name` stays `go`: the
+  language, not the install name.
+- **`test/targetneutral.test.ts` enforces the rule.** It scans the three
+  trees for a target's name; each mention left is pinned in
+  `test/targetneutral-pins.json` with a reason (`pending:`, `legacy:` or
+  `not a target:`). A new mention fails, and so does a pin that matches
+  nothing. `npm run targetneutral-update` rewrites the counts and keeps the
+  reasons; a new pin reads `TODO` and fails until it has one.
+- **The scan reads names, so read for what it cannot see.** A rule with no
+  name in it passes: `'New' + cls`, a manifest's file name in a recipe, an
+  example fixed to one registry, a two-letter name inside prose. Ask of each
+  line of a shared component whether it would stand for a language nobody
+  has written yet.
+- **Test a language's helper through its target's module.**
+  `bundledModule(t)` and `bundledLanguage(t)` in `test/generateharness.ts`
+  load it as staged, and `bindBundled(model)` binds a hand-built model as a
+  generation does. The same helper imported from `dist/sdkgen.js` is the
+  frozen copy.
 
 ---
 
@@ -501,8 +603,9 @@ Rules:
   divergence — otherwise a reader can't tell a bug from a decision. (The
   typed-model emitters themselves are deliberately UNIFORM: every
   `EntityTypes_<lang>` emits for every entity — active or not — via
-  `only_active: false`, and maps sentinels through the shared `canonToType`
-  column; see [docs/reference/typed-models](./docs/reference/typed-models.md).)
+  `only_active: false`, and maps sentinels through the shared `canonToType`,
+  each with the type names of its own `LANG`; see
+  [docs/reference/typed-models](./docs/reference/typed-models.md).)
 
 > **Cautionary example (real):** the typed-model emitter filtered structs on the
 > lazily-derived `Name` (`filter(null != e.Name)`), silently dropping fieldless
@@ -632,6 +735,8 @@ shipped in 4.61.0), and the pull request says so in its first lines.
 | Change a target's deps / ext / module | `ts/project/.sdk/model/target/<lang>.aontu` | propagate |
 | Change a feature's hooks / deps | `ts/project/.sdk/model/feature/<name>.aontu` | propagate |
 | Change the **generator core** (CLI, actions, neutral components, helpers) | `ts/src/…` | `cd ts && npm run build && npm test` |
+| Change what the generator knows of a **language** (a type name, a reserved word, an example's phrasing, a package's name or install line, a build command) | that target's `ts/project/.sdk/src/cmp/<lang>/Language_<lang>.ts`, or `Wording_<lang>.ts` for README text | propagate; never `ts/src`, and never `ts/src/legacy/` — see [The generator names no target](#the-generator-names-no-target) |
+| Make shared code differ by language | an optional field on `Language` or `Wording` (`ts/src/helpers/`), answered in each target's module | `ts/test/targetneutral.test.ts` fails on a target's name in `ts/src`, `ts/model` or `ts/bin` |
 | Change the base model schema | `ts/model/sdkgen.aontu` (authoritative) | `make check-model build test` |
 | Add a **fact** generated text or code depends on | a rule in `ts/model/fact.aontu` | components read it with `fact(node, name)`; see [Facts are computed once](#facts-are-computed-once-in-the-model-templates-only-read-them) |
 | Add or retype an **SDK client option** | its record under `main: kit: option` in `ts/model/sdkgen.aontu`: `type` and/or `default`, `desc`, `group`, and `path` where a caller sets it somewhere other than its id | one place, not twenty: the fact pass assembles the spec from the records (the `optspec` fact, read by `optionSpec`) and the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. The record's `desc` is its one line of meaning, and `when.required.desc` the line a project that requires its credential prints instead: every REFERENCE's Client options table derives its rows from the records, so a new option gets a row with no other change. `main: kit: optspec` and `main: kit: optdoc` are only READ now, as records, with a generation warning naming the record to write; see [reference/model](./docs/reference/model.md#mainkitoptionid) for the fields and what the fact pass refuses |
@@ -765,7 +870,8 @@ for a build.
 Validation sequence for a template/component change:
 
 ```bash
-cd sdkgen && make build test                    # generator healthy (npm runs in ts/)
+cd sdkgen && make build test                    # generator healthy: the pull-request suite (npm runs in ts/)
+cd sdkgen/ts && npm run lanes -- <lang>         # that target's toolchain lanes, then the next target's
 cd <project>/.sdk && npm run add-target <lang> && npm run generate
 cd ../<lang> && <lang-test-command>             # target builds + tests
 # re-run ts/js target tests too (reference parity)
@@ -793,7 +899,8 @@ every fourth unit of the suite: a test file, or a part of one listed in
 `PARTS`, whose tests `test/testpart.ts` divides between that many processes.
 Two files are left out: `generatedcompile.test.ts`, whose toolchain lanes run
 in `lanes.yml` and the nightly, and `textguard.test.ts`, which the textguard
-job runs over its whole matrix. On Windows a pull request runs only the recipes job, its lanes
+job runs over its whole matrix. `npm test` runs the units of every shard, one
+test file at a time (`node build/pr-shards.js all`). On Windows a pull request runs only the recipes job, its lanes
 in two halves, and the whole suite runs there in the nightly. A file that
 grows past a few minutes is divided by taking `test` from `./testpart` and
 listing it in `PARTS`; `test/prshards.test.ts` fails until both are done, and
@@ -862,12 +969,15 @@ reports:
 Each finding is keyed on (relation, the chain of labelled components that
 wrote the line, cause) and must match a pin in `test/textguard-pins.json`,
 which carries a reason. A pin that matches nothing fails, so fixing a writer
-means deleting its pin. `npm test` runs `link`, `fence` and `numbering` on a
-fixed subset; `npm run textguard` runs the full matrix, which is a CI lane.
+means deleting its pin. `node --test dist-test/textguard.test.js` runs `link`,
+`fence` and `numbering` on a fixed subset, as `npm run test-whole` does (the
+pull-request suite leaves the file to the textguard job); `npm run textguard`
+runs the full matrix, which is a CI lane.
 `npm run textguard-update` rewrites the pins from what it finds, keeping each
 reason; a new pin reads `TODO` and fails until it has one. Both spread the
-matrix over one worker process per core (`SDKGEN_TEXTGUARD_JOBS` sets the
-count, and 1 runs it in-process). Each worker generates its own baseline, and
+matrix over worker processes, one per core and at most one per 3 GiB of the
+memory the process may use (`SDKGEN_TEXTGUARD_JOBS` sets the count, and 1
+runs it in-process; the CI job sets one per core). Each worker generates its own baseline, and
 the findings merge back in matrix order, so a pin's first line and its
 variations do not depend on the count.
 
@@ -1036,11 +1146,11 @@ emitted broken source reached the fleet unchallenged.
 - **An entity type can collide with the SDK'S OWN scaffolding, not just with a
   language keyword.** Where a target has one flat namespace, a generated type
   meets every unprefixed name the templates and components declare — the test
-  tree included, because the suite loads both into one process. `naming.ts`
-  carries a set per exposed language (`RB_SDK_CONSTANTS`, `SWIFT_SDK_TYPES`,
-  `PHP_SDK_CLASSES`), each with a test that RE-DERIVES the list from
-  `tm/<lang>/**` and `src/cmp/<lang>/*.ts` and fails on drift. These are the
-  second half of "already taken"; the `*_RESERVED_*` sets beside them cover
+  tree included, because the suite loads both into one process. Each exposed
+  target's `Language_<lang>.ts` carries its set (`RB_SDK_CONSTANTS`,
+  `SWIFT_SDK_TYPES`, `PHP_SDK_CLASSES`), each with a test that RE-DERIVES the
+  list from `tm/<lang>/**` and `src/cmp/<lang>/*.ts` and fails on drift. These
+  are the second half of "already taken"; the reserved sets beside them cover
   what the LANGUAGE owns, which is the half a scaffolding list cannot see. Add a
   top-level declaration to one of those trees and the guard test tells you to
   register it. Do not hand-maintain the list: the swift one missed three names
@@ -1101,6 +1211,20 @@ emitted broken source reached the fleet unchallenged.
 - **An entity need not declare `op`.** Read it as `entity.op || {}` /
   `entity.op?.load`; an unguarded `Object.keys(entity.op)` aborts generation
   for every target. `ts/test/entityname.test.ts` fails if one is reintroduced.
+- **`relations.ancestors` is read through `helpers/ancestors`, never
+  directly.** A link in a chain is a string or a record `{ kind, via?,
+  entity }`, and to every reader here but the two below an ancestor is a
+  link by PATH PARAMETER alone: a string, or a record of kind `param`.
+  `paramAncestors` and `hasParamAncestors` give that reading to the test ids
+  (`buildIdNames`), the `quick` fact and each quick-start component. A
+  reader that tests the list's length counts a `field` link as a parent, and
+  one that takes a link for a string throws on a record. Two readers take
+  every kind: the name guards (`mapAncestorEntities`), because a rename
+  moves every reference, and the README's entity diagram (`ancestorLinks`,
+  through `entityDiagram`), because it labels each arrow with its kind.
+  `ts/test/helpers.test.ts` fails on a direct read in `ts/src` or a bundled
+  component; a pack's component reads the same way, inline while its floor
+  predates the two exports.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's
@@ -1265,10 +1389,13 @@ emitted broken source reached the fleet unchallenged.
   live and left the rest mocked, green either way. In templates the placeholder
   is `PROJECTENV` (added by `ensureStdrep`), NOT `PROJECTNAME` — that one is
   the class-name form.
-- **The go module path has ONE implementation: `goModule(model, target)`.**
-  Twelve components used to re-derive it inline, so fixing it in one place
-  fixed nothing — and `ReadmeTop` prints it from inside node_modules, where a
-  consumer cannot patch it at all.
+- **The go module path has ONE implementation per Go target:
+  `goModule(model, target)` in its `Language_<t>.ts`.** Twelve components
+  used to re-derive it inline, so fixing it in one place fixed nothing. `go`,
+  `go-cli` and `go-mcp` each carry the function, since a target shares no
+  code with another (ADR-008), and `test/languagemodule.test.ts` fails when
+  the three differ. A shared component such as `ReadmeTop` never calls it:
+  it asks `packageName(model, target)`, which reads the target's `LANG`.
 - **Feature source lives somewhere different in every language.** Only `ts`
   and `js` use `src/feature/<name>/`; go uses `feature/<name>_feature.go`,
   py `pkg/feature/`, dart `lib/feature/<name>/`, swift
@@ -1360,6 +1487,9 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       action.ts        index maintenance
     cmp/               language-neutral components (delegate per-language)
     helpers/           collectDeps, buildIdNames, getMatchEntries
+      ancestors.ts     `relations.ancestors` as its readers mean it: the
+                       links by path parameter or every link, from either
+                       form of a link
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate
@@ -1368,13 +1498,21 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       featureSource.ts per-feature source discovery in a target's tm tree
       modelcheck.ts    the .aontu rules: strict parse, schema unify, probes
       shipped.ts       where THIS generator's own model/ and project/ are
+      language.ts      the `Language` type: what the generator asks a target
+                       of its language
+      wording.ts       the `Wording` type: the README text a target words
+      targetLanguage.ts loads each target's `LANG` and `WORDING`
+    legacy/            the per-language tables as they were; fenced, frozen,
+                       read only for a target that supplies no module
   test/                Node test runner suites (including model compilation)
   dist/ (committed)    dist-test/ (gitignored)
   project/             an sdkgen package, like any other
     sdkgen-package.json   its manifest (pinned to the listings by a guard)
     .sdk/              the scaffold copied into consumer projects
       model/{target,feature}/   target & feature definitions
-      src/cmp/<lang>/  per-language COMPONENTS
+      src/cmp/<lang>/  per-language COMPONENTS, with `Language_<lang>.ts`
+                       and `Wording_<lang>.ts`: all the generator knows of
+                       the language
       tm/<lang>/       per-language TEMPLATES
 ```
 
@@ -1579,11 +1717,11 @@ The FULL run, every target's toolchain installed, is
 macOS, since a single job outruns the hosted runner's job time limit:
 `ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
 its `rest` part runs every other test and the comment and dependency gates of
-`npm test`. Its windows job runs the whole `npm test` in one job, with only
-the toolchains the runner image carries. It is the only run on macOS and
+`npm test`. Its windows job runs the whole suite in one job
+(`npm run test-whole`), with only the toolchains the runner image carries. It is the only run on macOS and
 Windows, and the first of a lane changed only in its test: read it before a
-release that follows such a change. The local `make all` takes over an hour where every toolchain is
-present, and a release does not wait for it.
+release that follows such a change. The local `make all` runs the
+pull-request suite, not the lanes, and a release does not wait for it.
 
 To drive the dispatch by hand — same mechanism, without the bump:
 

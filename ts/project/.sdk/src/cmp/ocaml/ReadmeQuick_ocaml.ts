@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+
+import { LANG } from './Language_ocaml'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -22,7 +24,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // op, and a required non-id load param to demonstrate (the parent key).
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
@@ -84,8 +86,8 @@ record with \`e_data_get\`.
 
 \`\`\`ocaml
 (try
-   let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
-   List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, 'ocaml')}
+   let ${entityListVar(fn, LANG)} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
+   List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, LANG)}
  with Sdk_error.E err -> Printf.eprintf "list failed: %s\\n" (Sdk_error.message err))
 \`\`\`
 

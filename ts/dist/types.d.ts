@@ -36,9 +36,7 @@ type ModelTarget = NameCases & {
     base?: string;
     module?: {
         name?: string;
-        path?: string;
-        package?: string;
-        goversion?: string;
+        [key: string]: any;
     };
     srcfeature?: boolean;
     output?: {
@@ -54,13 +52,19 @@ type ModelTarget = NameCases & {
     }>;
     [extra: string]: any;
 };
+type ModelAncestor = string | {
+    kind: 'param' | 'segment' | 'query' | 'body' | 'field';
+    via?: string;
+    entity: string;
+};
 type ModelEntity = NameCases & {
     active?: boolean;
     short?: string;
     desc?: string;
     op?: Record<string, any>;
     relations?: {
-        ancestors?: any;
+        ancestors?: ModelAncestor[][];
+        area?: string;
     };
     [extra: string]: any;
 };

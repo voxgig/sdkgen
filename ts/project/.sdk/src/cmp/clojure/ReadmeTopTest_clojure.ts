@@ -8,6 +8,8 @@ import {
 
 import { cljString } from './utility_clojure'
 
+import { LANG } from './Language_clojure'
+
 
 // A type-correct Clojure literal for a field's canonical type.
 function cljLit(type: any): string {
@@ -64,8 +66,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
       arg = `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
     }
     Content('list' === primaryOp
-      ? `(def ${entityListVar(eLow, 'clojure')} (e-${eLow}/list (api/${eLow} client nil) ${arg} nil))
-(doseq [item ${entityListVar(eLow, 'clojure')}]
+      ? `(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${arg} nil))
+(doseq [item ${entityListVar(eLow, LANG)}]
   (println ((:data-get item))))
 `
       : `(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${arg} nil))

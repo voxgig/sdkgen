@@ -393,6 +393,69 @@ class PipelineTest < Minitest::Test
     assert_equal preset, out
   end
 
+  ITEMS = [{ "id" => "item0" }, { "id" => "item1" }, { "id" => "item2" }].freeze
+
+  # The first entity the client makes, whatever this API names it.
+  def an_entity(client)
+    client.public_methods(false).sort.each do |m|
+      next unless m.to_s.match?(/\A[A-Z]/)
+      ent = begin
+        client.public_send(m)
+      rescue StandardError, ArgumentError
+        next
+      end
+      return ent if ent.respond_to?(:make)
+    end
+    skip("this SDK has no entity")
+  end
+
+  # A hook that records each name it fires, in front of the client's own.
+  def recording(utility, fired)
+    hook = utility.feature_hook
+    utility.feature_hook = lambda do |ctx, name|
+      fired << name
+      hook.call(ctx, name)
+    end
+  end
+
+  def test_make_result_each_listed_record_is_one_entity_on_the_client_utility
+    ent = an_entity(@client)
+    utility = @client.get_root_ctx.utility
+    fired = []
+    recording(utility, fired)
+
+    ctx = utility.make_context.call({ "opname" => "list" }, ent.instance_variable_get(:@_entctx))
+    ctx.spec = spec_of
+    ctx.result = ProjectNameResult.new({ "ok" => true, "resdata" => ITEMS.map(&:dup) })
+    result, err = utility.make_result.call(ctx)
+    assert_nil err
+
+    counts = %w[PostConstructEntity SetData GetData].map { |name| fired.count(name) }
+    assert_equal [3, 3, 0], counts
+    result.resdata.each do |listed|
+      assert_same utility, listed.instance_variable_get(:@_utility)
+    end
+    assert_equal ITEMS, result.resdata.map(&:data_get)
+  end
+
+  def test_an_entity_context_makes_its_maps_when_first_read
+    ctx = an_entity(@client).instance_variable_get(:@_entctx)
+    %i[out data reqdata match reqmatch].each do |name|
+      assert_nil ctx.instance_variable_get(:"@#{name}"), "#{name} was made before it was read"
+      made = ctx.public_send(name)
+      assert_equal({}, made)
+      assert_same made, ctx.public_send(name)
+    end
+  end
+
+  def test_an_entity_sees_a_utility_member_the_client_sets_after_the_entity_was_made
+    ent = an_entity(@client)
+    seen = []
+    recording(@client.get_root_ctx.utility, seen)
+    ent.data_set({ "id" => "item0" })
+    assert_equal ["SetData"], seen
+  end
+
 
   # === make_request ===
 

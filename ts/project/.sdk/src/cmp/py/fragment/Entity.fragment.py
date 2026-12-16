@@ -30,7 +30,8 @@ class EntyClass:
 
         self._name = "entityname"
         self._client = client
-        self._utility = client.get_utility()
+        # The client's own utility, as every context of the client holds it.
+        self._utility = client.get_root_ctx().utility
         self._entopts = entopts
         self._data = {}
         self._deleted = False
@@ -82,12 +83,12 @@ class EntyClass:
         self._utility.feature_hook(self._entctx, "GetData")
         return vs.clone(self._data)
 
-    def match_set(self, args=None):
+    def match_set(self, args: Optional[EntyMatchType] = None):
         if args is not None:
             self._match = helpers.to_map(vs.clone(args)) or {}
             self._utility.feature_hook(self._entctx, "SetMatch")
 
-    def match_get(self) -> EntityName:
+    def match_get(self) -> EntyMatchType:
         self._utility.feature_hook(self._entctx, "GetMatch")
         return vs.clone(self._match)
 

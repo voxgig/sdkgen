@@ -1,11 +1,13 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, luaKey, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { LANG, luaKey } from './Language_lua'
 
 
 // A type-correct, executable Lua literal for a param: numeric/boolean/table
@@ -17,7 +19,7 @@ function luaLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k || 'OBJECT' === k) return '{}'
-  return litString('lua', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -56,7 +58,7 @@ local client = ${ctor}
     const eName = nom(exampleEntity, 'Name')
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Lua keyword (e.g. `end`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'lua')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
@@ -64,9 +66,9 @@ local client = ${ctor}
 
     if (opnames.includes('list')) {
       Content(`-- List all ${entityItemsPhrase(eName)} (an array of entities, one per record; err on failure)
-local ${entityListVar(eVar, 'lua')}, err = client:${eName}():list(${listMatchArg('lua', exampleEntity)})
+local ${entityListVar(eVar, LANG)}, err = client:${eName}():list(${listMatchArg(LANG, exampleEntity)})
 if err then error(err) end
-for _, ${eVar} in ipairs(${entityListVar(eVar, 'lua')}) do
+for _, ${eVar} in ipairs(${entityListVar(eVar, LANG)}) do
   print(json.encode(${eVar}:data_get()))
 end
 `)

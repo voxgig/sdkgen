@@ -526,7 +526,7 @@ impl Feature for TestFeature {
             _ => Value::empty_map(),
         };
 
-        if let Some(client) = ctx.client.borrow().clone() {
+        if let Some(client) = ctx.client() {
             *client.mode.borrow_mut() = "test".to_string();
         }
 

@@ -1,4 +1,4 @@
-import { LANG_LABEL, langLabel } from './title';
+import type { PackageInput } from './language';
 declare const PUBLISHER = "Voxgig";
 declare const PUBLISHER_URL = "https://voxgig.com";
 declare const SECURITY_EMAIL = "security@voxgig.com";
@@ -20,18 +20,18 @@ declare function repoInfo(model: any, target?: string): {
 };
 declare function releaseBranch(model: any): string;
 declare function docsSiteUrl(model: any): string;
-declare function goModule(model: any, target: string): string;
+declare function diagramHref(model: any): string;
 declare function packageVersion(model: any, target: string): string;
-declare function goVersion(model: any, target: string, fallback?: string): string;
-declare function goPackageIdent(model: any, target: string): string;
+declare function packageInput(model: any, target: string): PackageInput;
 declare function registryState(model: any, target: string): 'tag' | 'pending' | 'active' | 'inactive';
 declare function isPublished(model: any, target: string): boolean;
 declare function registryName(model: any, target: string): string;
-declare function registryLabel(name: string): string;
+declare function registryLabel(model: any, target: string): string;
 declare function registryNote(model: any, target: string): string;
 declare function vendorCommand(model: any, target: string): string;
 declare function apiName(model: any): string;
-declare function packageName(model: any, eco: string): string;
+declare function packageName(model: any, target: string): string;
+declare function mainPackage(model: any): string;
 declare function hasPackageName(model: any, target: string): boolean;
 declare function installCommand(model: any, target: string): string;
 declare function pkgDescription(model: any, target: string): string;
@@ -56,4 +56,4 @@ declare function contributorList(model: any): {
 }[];
 declare function envToken(name: any): string;
 declare function envName(model: any): string;
-export { sdkName, PUBLISHER, PUBLISHER_URL, SECURITY_EMAIL, GENERATOR_URL, LANG_LABEL, langLabel, originName, repoInfo, releaseBranch, apiName, packageName, hasPackageName, installCommand, registryState, isPublished, registryName, registryLabel, registryNote, vendorCommand, pkgDescription, tomlString, nonAffiliation, keywords, publisherInfo, isDefaultPublisher, securityContact, authorInfo, contributorList, envName, envToken, goModule, goVersion, goPackageIdent, packageVersion, docsSiteUrl, };
+export { sdkName, PUBLISHER, PUBLISHER_URL, SECURITY_EMAIL, GENERATOR_URL, originName, repoInfo, diagramHref, releaseBranch, apiName, packageName, packageInput, mainPackage, hasPackageName, installCommand, registryState, isPublished, registryName, registryLabel, registryNote, vendorCommand, pkgDescription, tomlString, nonAffiliation, keywords, publisherInfo, isDefaultPublisher, securityContact, authorInfo, contributorList, envName, envToken, packageVersion, docsSiteUrl, };

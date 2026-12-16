@@ -285,7 +285,7 @@ fn sign_hop(
     method: &str,
     headers: Vec<(String, String)>,
 ) -> Result<Vec<(String, String)>, ProjectNameError> {
-    let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+    let signer = ctx.client().and_then(|c| c.signer.borrow().clone());
     let Some(signer) = signer else {
         return Ok(headers);
     };
@@ -327,7 +327,7 @@ fn default_http_fetch(
         return Err(refused);
     }
 
-    let options = ctx.client.borrow().as_ref().map(|c| c.options_map()).unwrap_or(Value::Noval);
+    let options = ctx.client().map(|c| c.options_map()).unwrap_or(Value::Noval);
     let trust = tls_trust(&options)?;
     let transfer = ctx.transfer();
     let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
@@ -658,11 +658,7 @@ pub fn fetcher_util(
     fullurl: &str,
     fetchdef: &Value,
 ) -> Result<Value, ProjectNameError> {
-    let client = ctx
-        .client
-        .borrow()
-        .clone()
-        .ok_or_else(|| ctx.make_error("fetch_no_client", "Expected context client."))?;
+    let client = ctx.live_client(fullurl)?;
 
     let mode = client.mode.borrow().clone();
     if mode != "live" {
@@ -810,7 +806,7 @@ fn supplied_hops(
                 // A signature covers one request, so a hop is signed afresh while the
                 // chain is on its first origin; once it has left, no hop is signed.
                 left = left || cross;
-                let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+                let signer = ctx.client().and_then(|c| c.signer.borrow().clone());
                 let nextdef = match (left, signer) {
                     (false, Some(signer)) => signer(ctx, &next, &nextdef)?,
                     _ => nextdef,

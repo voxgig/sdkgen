@@ -977,7 +977,7 @@ public class FeatureCorpusTest {
    * declares.
    */
   private static SlotRef slotFor(ProjectNameSDK client) {
-    Object entraw = Config.makeConfig().get("entity");
+    Object entraw = Config.sharedConfig().get("entity");
     Map<String, Object> entities = entraw instanceof Map ? (Map<String, Object>) entraw : Map.of();
     Map<String, Method> accessor = new LinkedHashMap<>();
     for (Op op : candidates(client)) {

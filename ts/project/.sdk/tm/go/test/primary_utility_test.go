@@ -677,6 +677,37 @@ func TestPrimaryUtility(t *testing.T) {
 		}
 	})
 
+	t.Run("makeFetchDef-compact-body", func(t *testing.T) {
+		ctx := makeTestFullCtx(client, utility)
+		ctx.Spec = sdk.NewSpec(map[string]any{
+			"base": "http://localhost:8080", "prefix": "", "path": "items", "suffix": "",
+			"params": map[string]any{}, "query": map[string]any{}, "headers": map[string]any{},
+			"method": "POST", "step": "start",
+			"body": map[string]any{"thing": map[string]any{"items": []any{1, true, map[string]any{"box": "a  b"}}}},
+		})
+		ctx.Result = sdk.NewResult(map[string]any{})
+
+		fetchdef, err := utility.MakeFetchDef(ctx)
+		if err != nil {
+			t.Fatalf("should not be error: %v", err)
+		}
+		if want := `{"thing":{"items":[1,true,{"box":"a  b"}]}}`; fetchdef["body"] != want {
+			t.Errorf("expected %s, got %v", want, fetchdef["body"])
+		}
+
+		// A string or bytes on a point that declares no JSON body go as given.
+		for _, given := range []any{"{\n  \"box\": 1\n}", []byte("{\n  }")} {
+			ctx.Spec.Body = given
+			fetchdef, err = utility.MakeFetchDef(ctx)
+			if err != nil {
+				t.Fatalf("should not be error: %v", err)
+			}
+			if fmt.Sprintf("%T %q", given, given) != fmt.Sprintf("%T %q", fetchdef["body"], fetchdef["body"]) {
+				t.Errorf("expected %q as given, got %q", given, fetchdef["body"])
+			}
+		}
+	})
+
 	t.Run("makeOptions-basic", func(t *testing.T) {
 		runsection(t, "makeOptions", func(args ...any) (any, error) {
 			in, _ := args[0].(map[string]any)

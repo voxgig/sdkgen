@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { zigVarName, zigListMatch } from './utility_zig'
+
+import { LANG } from './Language_zig'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -23,7 +25,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // param to demonstrate (the parent key, e.g. page_id).
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
@@ -86,8 +88,8 @@ it. \`asEntity().data(null)\` reads an entity's record.
 
 \`\`\`zig
 switch (client.${method}(h.vnull()).list(${zigListMatch(exampleEntity)}, h.vnull())) {
-    .ok => |${entityListVar(eVar, 'zig')}| {
-        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
+    .ok => |${entityListVar(eVar, LANG)}| {
+        for (${entityListVar(eVar, LANG)}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

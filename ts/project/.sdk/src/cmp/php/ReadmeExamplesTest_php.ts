@@ -1,6 +1,6 @@
 
 import {
-  cmp, File, Content, fact, featureDocs, entitySession, phpEntityAccessor, optionPairs, optionPath,
+  cmp, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import {
@@ -10,6 +10,8 @@ import {
 
 import { fileSeed } from './fileexample_php'
 import { formatPhpArray, phpOptionArray, phpPair } from './utility_php'
+
+import { phpEntityAccessor } from './Language_php'
 
 
 // A PHP single-quoted literal: no interpolation, whatever the name holds.

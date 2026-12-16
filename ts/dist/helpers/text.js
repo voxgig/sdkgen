@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionName = definitionName;
 exports.modelText = modelText;
 exports.seriesList = seriesList;
+exports.trimChar = trimChar;
+exports.trimCharEnd = trimCharEnd;
 exports.wrapText = wrapText;
 const apidef_1 = require("@voxgig/apidef");
 // The prose a project writes under `main.kit.text`, over `main.kit.info`,
@@ -62,5 +64,18 @@ function wrapText(text, width = 72, first = '', rest = '') {
     }
     lines.push(line);
     return lines.join('\n');
+}
+// Loops where a pattern such as /_+$/ backtracks on a long run of `ch`.
+function trimCharEnd(text, ch) {
+    let to = text.length;
+    while (0 < to && ch === text[to - 1])
+        to--;
+    return text.slice(0, to);
+}
+function trimChar(text, ch) {
+    let from = 0;
+    while (from < text.length && ch === text[from])
+        from++;
+    return trimCharEnd(text.slice(from), ch);
 }
 //# sourceMappingURL=text.js.map

@@ -159,7 +159,9 @@ ${freedTest(Name, entity)}`)
 
 
 // An entity the caller lets go is freed, and so is one that ran the first of
-// list and load its route parameters reach, with each entity a list made.
+// list and load its route parameters reach, with each entity a list made, under
+// the streaming feature where the SDK has it. An entity keeps its client, which
+// goes with the last entity.
 function freedTest(Name: string, entity: any): string {
   const freed = ['list', 'load'].map((op) => ({ op, params: routeParams(entity.op?.[op]) }))
     .find(({ op, params }) => opReachable(entity.op?.[op], params.map((p) => p.name)))
@@ -170,9 +172,11 @@ function freedTest(Name: string, entity: any): string {
   return `
   func testFreed() throws {
     struct Held { weak var ent: ${Name}EntityBase? }
+    let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : vm(
+      ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true)))))))))
     let sdk = ${Name}SDK.testSDK(vm(("entity", .map(vm(("${entity.name}", .map(vm(
       ("f1", .map(vm(("id", .string("f1"))))),
-      ("f2", .map(vm(("id", .string("f2")))))))))))), nil)
+      ("f2", .map(vm(("id", .string("f2")))))))))))), sdkopts)
 
     var made = Held()
     do {
@@ -192,7 +196,24 @@ function freedTest(Name: string, entity: any): string {
     XCTAssertNil(ran.ent, "an entity that ran ${freed.op} outlived its scope")
 ` + (!listed ? '' : (0 < freed.params.length ? '' : `    XCTAssertFalse(items.isEmpty, "list made no entity")
 `) + `    XCTAssertTrue(items.allSatisfy { nil == $0.ent }, "an entity list made outlived its scope")
-`)) + `  }
+`)) + `
+    weak var kept: ${Name}SDK? = nil
+    var ent: ${Name}EntityBase? = nil
+    do {
+      let client = ${Name}SDK.testSDK(nil, nil)
+      kept = client
+      ent = client.${entity.Name}()
+    }
+    XCTAssertNotNil(kept, "an entity let its client go")
+` + (null == freed ? '' : `    do {
+      _ = try ent!.${freed.op}(${args}, nil)
+    } catch {
+      let code = (error as? ${Name}Error)?.code ?? ""
+      XCTAssertFalse(["client_freed", "fetch_no_client"].contains(code), "\\(error)")
+    }
+`) + `    ent = nil
+    XCTAssertNil(kept, "a client outlived its last entity")
+  }
 `
 }
 

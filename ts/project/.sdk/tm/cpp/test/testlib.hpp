@@ -54,6 +54,15 @@ inline int summary(const std::string& name) {
   return fails() > 0 ? 1 : 0;
 }
 
+// Runs one test file's suite inside a grouped program (test/entities_<k>_test.cpp),
+// counting from zero so that its summary reports that file alone.
+inline int grouped(int (*suite)()) {
+  fails() = 0;
+  checks() = 0;
+  tests() = 0;
+  return suite();
+}
+
 } // namespace sdktest
 
 // Run a void() test function, catching escaped exceptions as failures.

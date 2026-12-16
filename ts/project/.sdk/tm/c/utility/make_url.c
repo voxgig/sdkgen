@@ -37,6 +37,104 @@ static char* placeholders(const char* text) {
   return out;
 }
 
+// A text escaped for a URL, malloc'd.
+static char* url_esc_text(const char* text) {
+  voxgig_value* v = v_str(text);
+  char* out = voxgig_escurl(v);
+  voxgig_release(v);
+  return NULL == out ? strdup("") : out;
+}
+
+// A query value escaped for a URL as a scalar is printed, malloc'd.
+static char* url_esc_value(voxgig_value* val) {
+  char* text = voxgig_stringify(val, -1);
+  char* out = url_esc_text(NULL == text ? "" : text);
+  free(text);
+  return out;
+}
+
+static const char* url_query_delimiter(const char* style) {
+  if (0 == strcmp(style, "spaceDelimited")) return "%20";
+  if (0 == strcmp(style, "pipeDelimited")) return "%7C";
+  if (0 == strcmp(style, "tabDelimited")) return "%09";
+  return ",";
+}
+
+// The point's query argument that travels under key: by its orig, else its name.
+static voxgig_value* url_query_arg(voxgig_value* point, const char* key) {
+  voxgig_value* aquery = NULL == point ? NULL : getpath2(point, "args", "query");
+  if (!voxgig_is_list(aquery)) return NULL;
+  voxgig_list* ql = voxgig_as_list(aquery);
+  const char* fields[2] = {"orig", "name"};
+  for (int f = 0; f < 2; f++) {
+    for (size_t i = 0; i < ql->len; i++) {
+      voxgig_value* wire = getp(ql->items[i], fields[f]);
+      if (voxgig_is_string(wire) && 0 == strcmp(voxgig_as_string(wire), key)) return ql->items[i];
+    }
+  }
+  return NULL;
+}
+
+// Appends name=value after the separator, and frees both.
+static char* url_append_pair(char* url, const char** qsep, char* name, char* value) {
+  url = str_append(url, *qsep);
+  url = str_append(url, name);
+  url = str_append(url, "=");
+  url = str_append(url, value);
+  *qsep = "&";
+  free(name);
+  free(value);
+  return url;
+}
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+static char* url_append_query(char* url, const char** qsep, voxgig_value* point,
+                              const char* key, voxgig_value* val) {
+  bool is_list = voxgig_is_list(val);
+  bool is_map = voxgig_is_map(val);
+  if (!is_list && !is_map) return url_append_pair(url, qsep, url_esc_text(key), url_esc_value(val));
+  voxgig_value* arg = url_query_arg(point, key);
+  voxgig_value* style_v = NULL == arg ? NULL : getp(arg, "style");
+  const char* style = voxgig_is_string(style_v) ? voxgig_as_string(style_v) : "form";
+  voxgig_value* explode_v = NULL == arg ? NULL : getp(arg, "explode");
+  bool explode = voxgig_is_bool(explode_v) ? voxgig_as_bool(explode_v) : 0 == strcmp(style, "form");
+  voxgig_strvec keys;
+  voxgig_strvec_init(&keys);
+  if (is_map) keys = voxgig_keysof(val);
+  size_t n = is_list ? voxgig_as_list(val)->len : keys.len;
+  char* joined = NULL;
+  for (size_t i = 0; i < n; i++) {
+    const char* k = is_map ? keys.data[i] : NULL;
+    voxgig_value* v = is_map ? getp(val, k) : voxgig_as_list(val)->items[i];
+    if (is_map && 0 == strcmp(style, "deepObject")) {
+      size_t size = strlen(key) + strlen(k) + 3;
+      char* name = (char*)malloc(size);
+      snprintf(name, size, "%s[%s]", key, k);
+      url = url_append_pair(url, qsep, url_esc_text(name), url_esc_value(v));
+      free(name);
+    }
+    else if (explode) {
+      url = url_append_pair(url, qsep, url_esc_text(is_list ? key : k), url_esc_value(v));
+    }
+    else {
+      if (is_map) {
+        char* ek = url_esc_text(k);
+        if (NULL != joined) joined = str_append(joined, url_query_delimiter(style));
+        joined = str_append(joined, ek);
+        free(ek);
+      }
+      char* ev = url_esc_value(v);
+      if (NULL != joined) joined = str_append(joined, url_query_delimiter(style));
+      joined = str_append(joined, ev);
+      free(ev);
+    }
+  }
+  voxgig_strvec_free(&keys);
+  if (NULL != joined) url = url_append_pair(url, qsep, url_esc_text(key), joined);
+  return url;
+}
+
 char* make_url_util(Context* ctx, PNError** err) {
   *err = NULL;
   Spec* spec = ctx->spec;
@@ -131,16 +229,7 @@ char* make_url_util(Context* ctx, PNError** err) {
       const char* key = qm->entries[i].key;
       voxgig_value* val = qm->entries[i].value;
       if (!v_is_noval(val) && !v_is_null(val)) {
-        char* ekey = voxgig_escurl(v_str(key));
-        char* valstr = voxgig_stringify(val, -1);
-        char* eval = voxgig_escurl(v_str(valstr ? valstr : ""));
-        free(valstr);
-        char frag[1024];
-        snprintf(frag, sizeof(frag), "%s%s=%s", qsep, ekey ? ekey : key, eval ? eval : "");
-        free(ekey);
-        free(eval);
-        url = str_append(url, frag);
-        qsep = "&";
+        url = url_append_query(url, &qsep, ctx->point, key, val);
         // Sent with the request, never recorded as the entity's match.
         if (!spec_authquery_has(spec, key)) setp(resmatch, key, v_share(val));
       }

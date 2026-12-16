@@ -407,13 +407,12 @@ pub fn make_ctx_from_map(
                 Value::Map(m) => Some(Value::Map(m)),
                 _ => None,
             },
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
             ..Default::default()
         },
         None,
     );
-
-    *ctx.client.borrow_mut() = Some(client.clone());
-    *ctx.utility.borrow_mut() = Some(utility.clone());
 
     if ctx.options.borrow().is_noval() {
         *ctx.options.borrow_mut() = client.options_map();
@@ -972,7 +971,8 @@ impl FhHarness {
             let body = spec.borrow().body.clone();
             if let Value::Map(_) = body {
                 // Serialised, as make_fetch_def serialises a structured body.
-                setp(&fetchdef, "body", Value::str(vs::jsonify(&body, None)));
+                let compact = vs::JsonFlags { indent: 0, offset: 0 };
+                setp(&fetchdef, "body", Value::str(vs::jsonify(&body, Some(&compact))));
             } else if !body.is_noval() {
                 setp(&fetchdef, "body", body);
             }

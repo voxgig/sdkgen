@@ -2,7 +2,7 @@
 
 
 import { test, describe } from 'node:test'
-import { equal, deepEqual, ok } from 'node:assert'
+import { equal, deepEqual, deepStrictEqual, ok } from 'node:assert'
 
 import { guardModelNames, prefixLeadingDigit } from '../dist/sdkgen'
 
@@ -138,6 +138,35 @@ describe('guard-model-names', () => {
 
     deepEqual(model.main[KIT].entity.planet.relations.ancestors,
       [['n3ds_session'], 'other'])
+  })
+
+
+  test('rewrites the entity of a typed ancestor link, whatever its kind, and keeps the rest', () => {
+    const model = digitModel()
+    const from = '$.main.kit.entity.3ds_session'
+    const to = '$.main.kit.entity.n3ds_session'
+    const links = (entity: string) => [
+      { kind: 'param', entity },
+      { kind: 'segment', entity },
+      { kind: 'query', via: '3ds_session_id', entity },
+      { kind: 'body', via: '3ds_session', entity },
+      { kind: 'field', via: '3ds_session_id', entity },
+    ]
+    const kept = { kind: 'param', entity: '$.main.kit.entity.planet' }
+    model.main[KIT].entity.planet.relations = {
+      ancestors: [links(from), [kept, from], { kind: 'param', entity: '3ds_session' }],
+      area: '$.main.kit.area.3ds_session',
+    }
+    guardModelNames(model)
+
+    const relations = model.main[KIT].entity.planet.relations
+    deepStrictEqual(relations.ancestors[0].map((link: any) => Object.keys(link)),
+      links(from).map((link: any) => Object.keys(link)), 'a record keeps its keys in order')
+    equal(relations.ancestors[1][0], kept, 'a link to an entity that kept its name is left alone')
+    deepStrictEqual(relations, {
+      ancestors: [links(to), [kept, to], { kind: 'param', entity: 'n3ds_session' }],
+      area: '$.main.kit.area.3ds_session',
+    })
   })
 
 
@@ -331,6 +360,23 @@ describe('guard-model-names: names that meet once case is ignored', () => {
 
     deepEqual(model.main[KIT].entity.planet.relations.ancestors,
       [['$.main.kit.entity.contactsfield2']])
+  })
+
+
+  test('moves a typed ancestor reference with it', () => {
+    const model = foldModel()
+    model.main[KIT].entity.planet.relations.ancestors = [[
+      { kind: 'param', entity: '$.main.kit.entity.contactsfield' },
+      { kind: 'field', via: 'contactsfield_id', entity: '$.main.kit.entity.contactsfield' },
+      { kind: 'segment', entity: '$.main.kit.entity.contacts_field' },
+    ]]
+    guardModelNames(model)
+
+    deepStrictEqual(model.main[KIT].entity.planet.relations.ancestors, [[
+      { kind: 'param', entity: '$.main.kit.entity.contactsfield2' },
+      { kind: 'field', via: 'contactsfield_id', entity: '$.main.kit.entity.contactsfield2' },
+      { kind: 'segment', entity: '$.main.kit.entity.contacts_field' },
+    ]])
   })
 
 

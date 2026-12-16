@@ -20,6 +20,7 @@ import base64
 import hashlib
 import http.server
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -856,6 +857,30 @@ class TestPrimaryUtility:
         body_str = fetchdef.get("body")
         assert isinstance(body_str, str)
         assert '"name"' in body_str
+
+    def test_make_fetch_def_compact_body(self):
+        client = ProjectNameSDK.test(None, None)
+        utility = client._utility
+        ctx = _make_test_full_ctx(client, utility)
+        body = {"thing": {"items": [1, True, {"box": "a  b"}]}}
+        ctx.spec = ProjectNameSpec({
+            "base": "http://localhost:8080", "prefix": "", "path": "items", "suffix": "",
+            "params": {}, "query": {}, "headers": {}, "method": "POST", "step": "start",
+            "body": body,
+        })
+        ctx.result = ProjectNameResult({})
+
+        fetchdef, err = utility.make_fetch_def(ctx)
+        assert err is None
+        assert fetchdef["body"] == '{"thing":{"items":[1,true,{"box":"a  b"}]}}'
+        assert json.loads(fetchdef["body"]) == body
+
+        # A string or bytes on a point that declares no JSON body go as given.
+        for given in ['{\n  "box": 1\n}', b'{\n  }']:
+            ctx.spec.body = given
+            fetchdef, err = utility.make_fetch_def(ctx)
+            assert err is None
+            assert fetchdef["body"] is given
 
     def test_make_options_basic(self):
         def subject(vin):

@@ -32,8 +32,10 @@ import {
 
 import { formatRubyValue } from './utility_rb'
 
+import { LANG } from './Language_rb'
 
-const lit = (text: any): string => stringLiteral('rb', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Blocked without the ids its request needs, rather than sent with nil.

@@ -313,4 +313,12 @@ describe('lane workflows', () => {
     ok(/^  workflow_call:/m.test(workflow('build.yml')))
     ok(!/\bnpm (run )?test\b/.test(job(publish, 'publish')), 'the publish job runs a suite of its own')
   })
+
+  // The lean defaults are for a small machine; a runner keeps each toolchain's own.
+  test('run every lane with the lean defaults off', () => {
+    for (const name of ['build.yml', 'lanes.yml', 'nightly.yml', 'publish.yml']) {
+      const env = /^env:\n((?: .*\n|\n)*)/m.exec(workflow(name))?.[1] ?? ''
+      ok(/^  SDKGEN_LANE_LEAN: '0'$/m.test(env), name + ' does not set SDKGEN_LANE_LEAN to 0 for every job')
+    }
+  })
 })

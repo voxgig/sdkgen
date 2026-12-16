@@ -1,11 +1,13 @@
 
-import { cmp, Content, phpEntityAccessor, introOps } from '@voxgig/sdkgen'
+import { cmp, Content, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { phpEntityAccessor } from './Language_php'
 
 
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {

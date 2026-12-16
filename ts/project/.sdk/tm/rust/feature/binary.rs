@@ -458,7 +458,7 @@ impl Feature for BinaryFeature {
         *self.core.options.borrow_mut() = options.clone();
         self.active = fopt_bool(options, "active", false);
         if self.active {
-            if let Some(client) = ctx.client.borrow().clone() {
+            if let Some(client) = ctx.client() {
                 client.set_binary_ext(self.core.clone());
             }
         }

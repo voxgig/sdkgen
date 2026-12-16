@@ -4,7 +4,8 @@ import { flowSteps } from './buildIdNames'
 import { pointIsGraphql, primaryPoint } from './graphqlPoint'
 import { getMatchEntries } from './getMatchEntries'
 import { pointFacts } from './resolved'
-import { entityRecordIdField } from './opShape'
+import { entityRecordIdField, opReachable } from './opShape'
+import { pointParts } from './pointPath'
 
 
 function liveStrict(model: any, target?: string): boolean {
@@ -365,6 +366,24 @@ function flowLoadReadsRecord(entity: any, step: any): boolean {
 }
 
 
+// The entity's own id as a step binds it under the route's name for it.
+function flowOwnIdParams(entity: any, step: any): string[] {
+  const own = new Set(plainPoints(entity, step?.o).map((point: any) => {
+    const parts = pointParts(point)
+    const last = parts[parts.length - 1] ?? ''
+    return last.startsWith('{') ? last.slice(1, -1) : ''
+  }))
+  return getMatchEntries(step).map(([name]) => name)
+    .filter((name) => 'id' !== name && !name.endsWith('$') && own.has(name))
+}
+
+
+function flowRemoveChecked(entity: any, step: any): boolean {
+  return 'remove' === step?.o && null != entity?.id &&
+    opReachable(entity?.op?.load, ['id', ...getMatchEntries(step).map(([name]) => name)])
+}
+
+
 // The flow, each load of a known record naming its route and record fields.
 function liveFlowRoutes(entity: any, flow: any): any {
   if (!Array.isArray(flow?.step)) return flow
@@ -582,7 +601,7 @@ export {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
   liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
-  flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes,
+  flowLoadRoute, flowLoadReadsRecord, flowOwnIdParams, flowRemoveChecked, liveFlowRoutes,
   liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason,
   liveFlowPlan, liveGates,
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary,

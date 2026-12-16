@@ -31,6 +31,11 @@
 
 (defn- fake-client-opts [opts] {:options (atom opts) :mode (atom "test") :features (atom []) :store (atom {})})
 
+;; The first entity the client makes, whatever this API names it.
+(defn- an-entity [sdk]
+  (some (fn [ename] (when-let [accessor (requiring-resolve (symbol "sdk.api" ename))] (accessor sdk nil)))
+        (vs/keysof (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "entity"))))
+
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
 ;; "sent" for a request it let through.
 (defn getonly-probe []
@@ -171,9 +176,12 @@
     (t/is-eq (mapv :path api-seen) (vec (repeat 6 "/loop")) "requests")))
 
 ;; A JVM cannot set its own environment, so the probe runs in a child JVM.
+;; It gets this JVM's heap ceiling, which a larger test heap raises.
 (defn- getonly-child []
   (let [pb (ProcessBuilder. ^java.util.List
             [(.orElse (.command (.info (java.lang.ProcessHandle/current))) "java")
+             (str "-Xmx" (quot (.maxMemory (Runtime/getRuntime)) 1048576) "m")
+             "-XX:+UseSerialGC" "-XX:TieredStopAtLevel=1"
              "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
              "(require 'sdk.test.pipeline) (print (sdk.test.pipeline/getonly-probe)) (flush) (System/exit 0)"])
         _ (.put (.environment pb) "VOXGIG_GETONLY_GUARD" "TRUE")
@@ -328,6 +336,35 @@
                     (core/oset! ctx :result (core/make-result (vs/jm "ok" true "resdata" (vs/jt))))
                     (let [[result _] ((core/uget ctx :make-result) ctx)]
                       (t/is-eq (vs/size (core/oget result :resdata)) 0 "empty")))))
+
+      ;; ---- listed records ----
+      (chk "list-record-holds-the-client-utility"
+           (fn [] (let [sdk (client/test-sdk nil nil)
+                        ent (an-entity sdk)]
+                    (if (nil? ent)
+                      (println "list-record-holds-the-client-utility: skipped, this SDK has no entity")
+                      (let [fired (atom [])
+                            hook (fn [name] (fn [_ctx] (swap! fired conj name)))
+                            _ (swap! (core/client-features sdk) conj
+                                     (atom {:name "listed" :active true
+                                            "PostConstructEntity" (hook "PostConstructEntity")
+                                            "SetData" (hook "SetData") "GetData" (hook "GetData")}))
+                            ctx (core/make-context (vs/jm "opname" "list" "entity" ent) (core/client-root-ctx sdk))
+                            items (fn [] (vs/jt (vs/jm "id" "item0") (vs/jm "id" "item1") (vs/jm "id" "item2")))]
+                        (core/oset! ctx :spec (spec-of))
+                        (core/oset! ctx :result (core/make-result (vs/jm "ok" true "resdata" (items))))
+                        (let [[result err] ((core/uget ctx :make-result) ctx)
+                              listed (vec (core/oget result :resdata))
+                              counts (mapv (fn [name] (count (filter #{name} @fired)))
+                                           ["PostConstructEntity" "SetData" "GetData"])]
+                          (t/is-nil err "no err")
+                          (t/is-eq counts [3 3 0] "PostConstructEntity, SetData and GetData for 3 records")
+                          (t/is-eq (count listed) 3 "3 entities")
+                          (doseq [[i e] (map-indexed vector listed)]
+                            (t/is-true (identical? (core/client-utility sdk) (:_utility e))
+                                       (str "listed record " i " holds a utility of its own, not the client's"))
+                            (t/is-eq (vs/jsonify ((:data-get e))) (vs/jsonify (vs/getelem (items) i))
+                                     (str "listed record " i)))))))))
 
       ;; ---- make-request ----
       (chk "request-guards-missing-spec"

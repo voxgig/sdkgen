@@ -52,9 +52,13 @@ Edit the template or component under `ts/project/.sdk/`. Then confirm sdkgen
 itself still builds and tests:
 
 ```bash
-cd sdkgen
+cd sdkgen/ts
 npm run build && npm test
+npm run lanes -- <lang>   # the toolchain lanes of the target you changed
 ```
+
+Run the lanes of one target at a time: each needs most of the memory of a
+small machine.
 
 ## Step 3 — propagate into the generated SDK
 
@@ -99,8 +103,9 @@ against them. Test-runner logic (e.g. regex matching in Go's
 ## Step 5 — validate
 
 ```bash
-# in sdkgen
+# in sdkgen/ts
 npm run build && npm test
+npm run lanes -- <lang>
 
 # in the consumer .sdk
 npm run add-target <lang>

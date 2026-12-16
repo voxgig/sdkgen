@@ -17,7 +17,12 @@ every other SDK implements.
 | --- | --- | --- |
 | Target definition | `ts/project/.sdk/model/target/<lang>.aontu` | name, ext, comment token, module name, deps |
 | Templates | `ts/project/.sdk/tm/<lang>/` | the language-neutral runtime, as real source |
-| Components | `ts/project/.sdk/src/cmp/<lang>/` | API-specific generators (entities, main, tests, readme) |
+| Components | `ts/project/.sdk/src/cmp/<lang>/` | API-specific generators (entities, main, tests, readme), and the language module, which states the language as the generator reads it |
+
+Everything the generator knows of your language comes from these three
+places. Its own source names no target, so a new language changes nothing
+under `ts/src`, and a target in a package of your own is written the same
+way as a bundled one.
 
 ## Step 1 — the target definition
 
@@ -80,10 +85,53 @@ are loaded *without* `ignore`, so a missing one is a hard error):
 `Package_<lang>` (the manifest), `Config_<lang>`, `MainEntity_<lang>`,
 `EntityBase_<lang>`, `SdkError_<lang>`, `EntityOperation_<lang>`, and
 `EntityTypes_<lang>` (the typed-model emitter — see
-[typed models](../reference/typed-models.md) and the PORT RECIPE header in
-`EntityTypes_ts.ts`; add the language's `CANON_TYPE` column in
-`ts/src/helpers/canonType.ts` first, and extend `canontype.test.ts` /
-`entitytypes.test.ts` to cover it).
+[typed models](../reference/typed-models.md); give the language module its
+`type` part first, and extend `canontype.test.ts` / `entitytypes.test.ts`
+to cover it).
+
+### The language module
+
+`Language_<lang>.ts` exports `LANG`, which answers what the generator's
+shared helpers and components ask of a language. Every part but the name is
+optional, and a missing part reads as a neutral form or leaves its text out:
+
+```ts
+// ts/project/.sdk/src/cmp/<lang>/Language_<lang>.ts
+import type { Language } from '@voxgig/sdkgen'
+
+const LANG: Language = {
+  name: '<lang>',
+
+  // One type name per model type, for the typed models and the tables.
+  type: {
+    canon: { STRING: 'string', INTEGER: 'int', NUMBER: 'float', BOOLEAN: 'bool',
+      NULL: 'null', ARRAY: 'list', OBJECT: 'map', ANY: 'any' },
+    any: 'any',
+  },
+
+  // How a string is written in source.
+  string: { literal: JSON.stringify },
+
+  // Words an example's variable cannot be named.
+  reserved: new Set(['class', 'end']),
+
+  // The fence its code blocks carry in a document.
+  fence: '<lang>',
+}
+
+export { LANG }
+```
+
+Your components import it and pass it to the helper they call:
+`canonToType(field.t, LANG)`, `safeVarName(name, LANG)`,
+`stringLiteral(LANG, text)`. A shared component loads it for your target
+by itself. Helpers only your target needs, such as the form of its module
+path, live in the same file as plain functions.
+
+`Wording_<lang>.ts` is optional and exports `WORDING`: the text of the
+README sections whose structure every target shares, in your language's
+words. The [project layout reference](../reference/project-layout.md)
+lists each part of both modules and how a missing one reads.
 
 ### Optional README components
 
@@ -107,7 +155,8 @@ the default and no warning: `ReadmeModel_<lang>` and
 `ReadmeFeatures_<lang>` replace the README's model summary and features
 section, `AgentGuide_<lang>` adds a section to the target's agent
 guide, and `ReadmeErrors_<lang>` writes the error handling section, which
-otherwise shows code only for a bundled target. It receives the target,
+otherwise shows code only where the target's wording module words it. It
+receives the target,
 the example `entity` with its `op` and `idF` (null when no entity has an
 operation) and the `route` a `direct()` example calls.
 
@@ -145,8 +194,9 @@ the [API reference](../reference/api.md).
 ## Step 4 — exercise it
 
 ```bash
-# in sdkgen
+# in sdkgen/ts
 npm run build && npm test
+npm run lanes -- <lang>   # the toolchain lanes of the new target
 
 # in a scaffolded project's .sdk
 voxgig-sdkgen target add <lang>

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { cIdent, cVarName, cListMatch, cString } from './utility_c'
+
+import { LANG } from './Language_c'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -24,7 +26,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // param to demonstrate (the parent key, e.g. page_id).
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
@@ -97,12 +99,12 @@ reads an entity's record.
 
 \`\`\`c
 Entity* ${evar} = ${acc}(client, NULL);
-Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${cListMatch(exampleEntity)}, NULL, &err);
+Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${cListMatch(exampleEntity)}, NULL, &err);
 if (err) {
     fprintf(stderr, "list failed: %s\\n", err->msg);
 } else {
-    for (size_t i = 0; ${entityListVar(evar, 'c')}[i]; i++) {
-        printf("%s\\n", voxgig_to_json(${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL)));
+    for (size_t i = 0; ${entityListVar(evar, LANG)}[i]; i++) {
+        printf("%s\\n", voxgig_to_json(${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL)));
     }
 }
 \`\`\`

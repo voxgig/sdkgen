@@ -240,7 +240,7 @@ sub recording_server {
         'method' => $ctx->{spec}{method},
         'headers' => $ctx->{spec}{headers},
         # Serialised, as make_fetch_def serialises a structured body.
-        'body' => Voxgig::Struct::isnode($body) ? Voxgig::Struct::jsonify($body) : $body,
+        'body' => Voxgig::Struct::isnode($body) ? Voxgig::Struct::jsonify($body, { indent => 0 }) : $body,
       };
       $fetchdef->{reopen} = $args{reopen} if ref $args{reopen} eq 'CODE';
       $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';

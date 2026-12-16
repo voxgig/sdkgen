@@ -1483,12 +1483,13 @@ class SecretsTest {
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
     // Nothing listens on port 9, so a purchase the guard let through fails
-    // there.
+    // there. The probe runs in a child JVM, with this JVM's heap ceiling.
     val out = if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) {
       getOnlyGrantProbe()
     } else {
       val pb = ProcessBuilder(
         ProcessHandle.current().info().command().orElse("java"),
+        "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
         "-cp", System.getProperty("java.class.path"), SecretsTest::class.java.name,
       )
       pb.environment()["VOXGIG_GETONLY_GUARD"] = "TRUE"

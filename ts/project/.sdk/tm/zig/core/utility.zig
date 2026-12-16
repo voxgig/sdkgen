@@ -1831,8 +1831,10 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
             const key = kv.key_ptr.*;
             const val = kv.value_ptr.*;
             if (!h.is_noval(val)) {
-                url = fmt("{s}{s}{s}={s}", .{ url, qsep, h.esc_url(key), h.esc_url(h.scalar_str(val)) });
-                qsep = "&";
+                for (query_pairs(ctx.point, key, val)) |pair| {
+                    url = fmt("{s}{s}{s}", .{ url, qsep, pair });
+                    qsep = "&";
+                }
                 // Sent with the request, never recorded as the entity's match.
                 if (!spec.authquery_has(key)) h.setp(resmatch, key, val);
             }
@@ -1841,6 +1843,66 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
 
     result.resmatch = resmatch;
     return url;
+}
+
+fn query_delimiter(style: []const u8) []const u8 {
+    if (std.mem.eql(u8, style, "spaceDelimited")) return "%20";
+    if (std.mem.eql(u8, style, "pipeDelimited")) return "%7C";
+    if (std.mem.eql(u8, style, "tabDelimited")) return "%09";
+    return ",";
+}
+
+// The point's query argument that travels under key: by its orig, else its name.
+fn query_arg(point: Value, key: []const u8) Value {
+    const ql: Value = h.getpath(&.{ "args", "query" }, point);
+    if (ql != .array) return h.vnull();
+    for ([_][]const u8{ "orig", "name" }) |field| {
+        for (ql.array.data.items) |qd| {
+            const wire = h.getp(qd, field);
+            if (wire == .string and std.mem.eql(u8, wire.string, key)) return qd;
+        }
+    }
+    return h.vnull();
+}
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+fn query_pairs(point: Value, key: []const u8, val: Value) []const []const u8 {
+    var pairs = std.array_list.Managed([]const u8).init(h.A());
+    const is_list = val == .array;
+    const is_map = val == .object;
+    if (!is_list and !is_map) {
+        pairs.append(fmt("{s}={s}", .{ h.esc_url(key), h.esc_url(h.scalar_str(val)) })) catch {};
+        return pairs.items;
+    }
+    const arg = query_arg(point, key);
+    const style_v = h.getp(arg, "style");
+    const style: []const u8 = if (style_v == .string) style_v.string else "form";
+    const explode_v = h.getp(arg, "explode");
+    const explode = if (explode_v == .bool) explode_v.bool else std.mem.eql(u8, style, "form");
+    var parts = std.array_list.Managed([]const u8).init(h.A());
+    const entries = vs.items(h.A(), val) catch h.ja(&.{});
+    for (entries.array.data.items) |entry| {
+        const k = entry.array.data.items[0].string;
+        const v = entry.array.data.items[1];
+        if (is_map and std.mem.eql(u8, style, "deepObject")) {
+            const name = fmt("{s}[{s}]", .{ key, k });
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), h.esc_url(h.scalar_str(v)) })) catch {};
+        } else if (explode) {
+            const name = if (is_list) key else k;
+            pairs.append(fmt("{s}={s}", .{ h.esc_url(name), h.esc_url(h.scalar_str(v)) })) catch {};
+        } else if (is_list) {
+            parts.append(h.esc_url(h.scalar_str(v))) catch {};
+        } else {
+            parts.append(h.esc_url(k)) catch {};
+            parts.append(h.esc_url(h.scalar_str(v))) catch {};
+        }
+    }
+    if (0 < parts.items.len) {
+        const joined = std.mem.join(h.A(), query_delimiter(style), parts.items) catch "";
+        pairs.append(fmt("{s}={s}", .{ h.esc_url(key), joined })) catch {};
+    }
+    return pairs.items;
 }
 
 pub fn make_fetch_def_util(ctx: *Context) E!Value {

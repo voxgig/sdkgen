@@ -152,8 +152,9 @@ async function generateConfigs(targets: string[], extra?: string): Promise<Recor
   for (const [path, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
     const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
     const target = rel.split('/')[0]
+    // cpp's config.hpp declares what its config.cpp defines.
     if (targets.includes(target) && !rel.includes('feature/') &&
-      /(^|\/)(sdk_)?config\.[a-z]+$/i.test(rel)) {
+      /(^|\/)(sdk_)?config\.[a-z]+$/i.test(rel) && !rel.endsWith('.hpp')) {
       configs[target] = content
     }
   }

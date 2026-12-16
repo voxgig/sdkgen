@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { perlListArgs, perlStringLiteral, quickClient } from './utility_perl'
+
+import { LANG } from './Language_perl'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -23,7 +25,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // param to demonstrate (the parent key, e.g. page_id).
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
@@ -73,12 +75,12 @@ my $client = ${ctor};
 error; \`data_get\` reads each record.
 
 \`\`\`perl
-my $${entityListVar(eVar, 'perl')} = eval { $client->${eName}->list${perlListArgs(exampleEntity)} };
+my $${entityListVar(eVar, LANG)} = eval { $client->${eName}->list${perlListArgs(exampleEntity)} };
 if (my $err = $@) {
     print "list failed: $err\\n";
 }
 else {
-    for my $${eVar} (@$${entityListVar(eVar, 'perl')}) {
+    for my $${eVar} (@$${entityListVar(eVar, LANG)}) {
         print $${eVar}->data_get->{id}, "\\n";
     }
 }

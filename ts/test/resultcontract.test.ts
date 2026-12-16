@@ -91,7 +91,7 @@ describe('list result shaping', () => {
     const ctx: any = {
       out: {}, ctrl: {},
       op: { name: 'list', entity: 'planet' },
-      entity: { make: () => ({ data: (d: any) => made.push(d) }) },
+      entity: { make: () => ({ _absorb: (d: any) => made.push(d) }) },
       spec: { step: '' },
       result: { ok: true, resdata: records },
       utility: { transformResponse: () => { } },
@@ -113,7 +113,7 @@ describe('list result shaping', () => {
       const ctx: any = {
         out: {}, ctrl: {},
         op: { name: 'list', entity: 'planet' },
-        entity: { make: () => ({ data: () => { } }) },
+        entity: { make: () => ({ _absorb: () => { } }) },
         spec: { step: '' },
         result: { ok: true, resdata },
         utility: { transformResponse: () => { } },

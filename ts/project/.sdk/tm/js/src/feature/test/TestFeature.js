@@ -27,6 +27,66 @@ function declaredIdField(config, getpath, entityName) {
 }
 
 
+function ownIdField(config, getpath, entityName) {
+  return declaredIdField(config, getpath, entityName) ?? routeIdField(config, getpath, entityName)
+}
+
+
+// The keys besides `id` a record is found by: declared field, then route param.
+function ownIdFields(config, getpath, entityName) {
+  const fields = [ownIdField(config, getpath, entityName), routeIdField(config, getpath, entityName)]
+  return fields.filter((f, i) => 'id' !== f && i === fields.indexOf(f))
+}
+
+
+function routeIdField(config, getpath, entityName) {
+  let fallback = ''
+
+  for (const opname of ['load', 'remove', 'update', 'patch']) {
+    const points = getpath(config, ['entity', entityName, 'op', opname, 'points']) || []
+    const canonical = points.filter((pt) =>
+      null == (pt && pt.select && pt.select['$action']))
+    const use = 0 < canonical.length ? canonical : points
+    let best = use[0]
+    for (const pt of use) {
+      if (null == pt || null == pt.parts || null == best || null == best.parts) continue
+      const ptterm = 0 < pt.parts.length && String(pt.parts[pt.parts.length - 1]).startsWith('{')
+      const bestterm = 0 < best.parts.length && String(best.parts[best.parts.length - 1]).startsWith('{')
+      if (ptterm !== bestterm ? ptterm : pt.parts.length < best.parts.length) best = pt
+    }
+    const parts = (best && best.parts) || []
+    const lastPart = 0 < parts.length ? String(parts[parts.length - 1]) : ''
+    if (lastPart.startsWith('{')) return lastPart.slice(1, -1)
+
+    // No path param at all (or the route ends in a literal, e.g.
+    // /orgs/{org}/private-registries/public-key): a single required QUERY
+    // param can still be the record's own key (e.g. GET /result?trace_id=).
+    // The config omits `reqd` where it is false, so only `true` is required.
+    const query = (best && best.args && best.args.query) || []
+    const reqdQuery = query.filter((q) => true === q.reqd)
+    if (1 === reqdQuery.length) return String(reqdQuery[0].name)
+
+    // The last path parameter of a literal-terminal route is remembered as
+    // a LAST RESORT, but not returned yet — see below.
+    if ('' === fallback) {
+      for (let i = parts.length - 1; 0 <= i; i--) {
+        const part = String(parts[i])
+        if (part.startsWith('{')) {
+          fallback = part.slice(1, -1)
+          break
+        }
+      }
+    }
+  }
+
+  if ('' !== fallback) {
+    return fallback
+  }
+
+  return 'id'
+}
+
+
 // The record the mock keeps: the request data without `$body`, which only the
 // wire carries.
 function recordOf(reqdata) {
@@ -310,8 +370,7 @@ class TestFeature extends BaseFeature {
     walk(entity, (k, v, _parent, path) => {
       if (2 === size(path)) {
         setprop(v, 'id', k)
-        const idField = declaredIdField(ctx.config, struct.getpath, String(path[0]))
-        if (null != idField) {
+        for (const idField of ownIdFields(ctx.config, struct.getpath, String(path[0]))) {
           setprop(v, idField, k)
         }
       }
@@ -463,9 +522,10 @@ class TestFeature extends BaseFeature {
 
         const ent = clone(recordOf(ctx.reqdata))
         setprop(ent, 'id', id)
-        const idField = declaredIdField(ctx.config, struct.getpath, getprop(op, 'entity'))
-        if (null != idField && null == getprop(ent, idField)) {
-          setprop(ent, idField, id)
+        for (const idField of ownIdFields(ctx.config, struct.getpath, getprop(op, 'entity'))) {
+          if (null == getprop(ent, idField)) {
+            setprop(ent, idField, id)
+          }
         }
         setprop(entmap, id, ent)
         delprop(ent, '$KEY')

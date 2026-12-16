@@ -206,7 +206,7 @@ object SdkTestMain {
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
       // Serialised, as makeFetchDef serialises a structured body.
       if (ctx.spec.body != null) fetchdef.put("body",
-        if (Struct.isnode(ctx.spec.body)) Struct.jsonify(ctx.spec.body) else ctx.spec.body)
+        if (Struct.isnode(ctx.spec.body)) Struct.jsonify(ctx.spec.body, java.util.Map.of("indent", 0)) else ctx.spec.body)
       if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
       ctx.out.put("fetchdef", fetchdef)
 
@@ -1123,6 +1123,25 @@ object SdkTestMain {
     eq("explain.body.method", "POST", fetchdef.get("method"))
   }
 
+  private def testFetchDefCompactBody(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "create"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om(), "step" -> "s"))
+    ctx.spec.body = om("thing" -> om("items" -> jl(I(1), B(true), om("box" -> "a  b"))))
+    eq("fetchdef.body.compact", "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}",
+      utility.makeFetchDef(ctx).get("body"))
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (body <- Seq[Object]("{\n  \"box\": 1\n}", "{\n  }".getBytes("UTF-8"))) {
+      ctx.spec.body = body
+      check("fetchdef.body.given", body eq utility.makeFetchDef(ctx).get("body"), "expected the body as given")
+    }
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1475,11 +1494,13 @@ object SdkTestMain {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  // It gets this JVM's heap ceiling, which a larger test heap raises.
   private def testGetOnlyGuard(): Unit = {
     val out =
       if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) SdkGetOnlyProbe.probe()
       else {
         val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
+          s"-Xmx${Runtime.getRuntime.maxMemory / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
           "-cp", System.getProperty("java.class.path"), "SdkGetOnlyProbe")
         pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE")
         pb.redirectError(ProcessBuilder.Redirect.INHERIT)
@@ -1492,6 +1513,125 @@ object SdkTestMain {
       out.startsWith("fetch_getonly_block [GET-ONLY GUARD] blocked POST /planet/p1\n"), out)
     check("getonly.get", out.trim.endsWith("\nsent"), out)
     check("getonly.query", !out.contains("GUARDKEY01"), out)
+  }
+
+  // ---- listed records ------------------------------------------------------
+
+  // The first entity the client makes, whatever this API names it.
+  private def plAnEntity(client: ProjectNameSDK): Entity =
+    classOf[ProjectNameSDK].getMethods.sortBy(_.getName).iterator
+      .filter { accessor =>
+        val args = accessor.getParameterTypes
+        !java.lang.reflect.Modifier.isStatic(accessor.getModifiers) && 1 == args.length &&
+          classOf[JMap[?, ?]] == args(0) && classOf[Entity].isAssignableFrom(accessor.getReturnType)
+      }
+      .map(_.invoke(client, null.asInstanceOf[Object]))
+      .collectFirst { case e: Entity => e }
+      .orNull
+
+  // A hook that records each name it fires, in front of the utility's own.
+  private def plRecording(utility: Utility): JList[String] = {
+    val fired = new ArrayList[String]()
+    val hook = utility.featureHook
+    utility.featureHook = (ctx: Context, name: String) => { fired.add(name); hook(ctx, name) }
+    fired
+  }
+
+  // These records as a list operation's result, shaped by makeResult.
+  private def plListed(client: ProjectNameSDK, ent: Entity, records: JList[Object]): JList[Object] = {
+    val utility = client.getRootCtx().utility
+    val ctx = utility.makeContext(om("opname" -> "list", "entity" -> ent), client.getRootCtx())
+    ctx.spec = new Spec(om("step" -> "s"))
+    ctx.result = new Result(om("resdata" -> records))
+    utility.makeResult(ctx).resdata match {
+      case l: JList[_] => l.asInstanceOf[JList[Object]]
+      case _ => new ArrayList[Object]()
+    }
+  }
+
+  // Whether an entity holds this utility, read off the entity.
+  private def plHolds(ent: Object, utility: Utility): Boolean = {
+    var c: Class[?] = ent.getClass
+    while (c != null) {
+      try {
+        val held = c.getDeclaredField("utility")
+        held.setAccessible(true)
+        return utility eq held.get(ent)
+      } catch { case _: NoSuchFieldException => c = c.getSuperclass }
+    }
+    throw new AssertionError(ent.getClass.getName + " holds no utility")
+  }
+
+  private def plItem(i: Int): JMap[String, Object] = om("id" -> ("item" + i))
+
+  private def testListedRecord(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val ent = plAnEntity(client)
+    if (null == ent) { println("listedRecord: skipped, this SDK has no entity"); return }
+    val utility = client.getRootCtx().utility
+    val fired = plRecording(utility)
+    val listed = plListed(client, ent, jl(plItem(0), plItem(1), plItem(2)))
+    val counts = Seq("PostConstructEntity", "SetData", "GetData").map(n => fired.stream().filter(n == _).count())
+    check("listedRecord.hooks", Seq(3L, 3L, 3L) == counts,
+      "PostConstructEntity, SetData and GetData fired " + counts.mkString(", ") + " times for 3 records")
+    eqI("listedRecord.size", 3, listed.size())
+    var i = 0
+    while (i < listed.size()) {
+      check("listedRecord.utility." + i, plHolds(listed.get(i), utility),
+        "listed record " + i + " holds a utility of its own, not the client's")
+      eq("listedRecord.data." + i, Struct.jsonify(plItem(i)),
+        Struct.jsonify(listed.get(i).asInstanceOf[Entity].data()))
+      i += 1
+    }
+  }
+
+  private def testUtilityMemberSetLater(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val ent = plAnEntity(client)
+    if (null == ent) { println("utilityMemberSetLater: skipped, this SDK has no entity"); return }
+    val fired = plRecording(client.getRootCtx().utility)
+    ent.data(plItem(0))
+    check("utilityMemberSetLater", "SetData,GetData" == String.join(",", fired),
+      "expected SetData and GetData through the client's hook, got " + fired)
+  }
+
+  // Counted against a base lacking one of the two, in rounds that alternate,
+  // so that only what differs between the bases is compared, however far
+  // the JIT has compiled the context.
+  private def testContextTakesBase(): Unit = {
+    val counter = java.lang.management.ManagementFactory.getThreadMXBean() match {
+      case c: com.sun.management.ThreadMXBean if c.isThreadAllocatedMemoryEnabled() => c
+      case _ => null
+    }
+    if (null == counter) { println("contextTakesBase: skipped, this JVM counts no allocation per thread"); return }
+    val client = ProjectNameSDK.testSDK()
+    val ent = plAnEntity(client)
+    if (null == ent) { println("contextTakesBase: skipped, this SDK has no entity"); return }
+    val utility = client.getRootCtx().utility
+    val ctxmap = om("entity" -> ent)
+    def made(base: Context): Long = {
+      val before = counter.getCurrentThreadAllocatedBytes()
+      var i = 0
+      while (i < 100) { utility.makeContext(ctxmap, base); i += 1 }
+      counter.getCurrentThreadAllocatedBytes() - before
+    }
+    val base = utility.makeContext(new LinkedHashMap[String, Object](), client.getRootCtx())
+    val noctrl = utility.makeContext(new LinkedHashMap[String, Object](), client.getRootCtx())
+    noctrl.ctrl = null
+    val nometa = utility.makeContext(new LinkedHashMap[String, Object](), client.getRootCtx())
+    nometa.meta = null
+    var taken = Long.MaxValue
+    var ctrl = Long.MaxValue
+    var meta = Long.MaxValue
+    var round = 0
+    while (round < 5) {
+      taken = math.min(taken, made(base))
+      ctrl = math.min(ctrl, made(noctrl))
+      meta = math.min(meta, made(nometa))
+      round += 1
+    }
+    check("contextTakesBase", taken < ctrl && taken < meta, "a context taking its base's control and meta allocated " +
+      taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
   def main(args: Array[String]): Unit = {
@@ -1513,7 +1653,9 @@ object SdkTestMain {
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
-      "explainBodySize" -> testExplainBodySize)
+      "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
+      "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
+      "contextTakesBase" -> testContextTakesBase)
 
     suites.foreach { case (name, fn) =>
       try fn()

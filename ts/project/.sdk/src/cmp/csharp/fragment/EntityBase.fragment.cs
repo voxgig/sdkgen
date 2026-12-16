@@ -67,7 +67,8 @@ public abstract class ProjectNameEntityBase : IEntity
 
         this.name = name;
         this.client = client;
-        this.utility = client.GetUtility();
+        // The client's own utility, as every context of the client holds it.
+        this.utility = client.GetRootCtx().Utility!;
         this.entopts = entopts;
 
         this.entctx = utility.MakeContext(new Dictionary<string, object?>

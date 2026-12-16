@@ -85,7 +85,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
                    items (vec (e-${e.name}/stream (api/${e.name} sdk nil) "list" (vs/jm) (vs/jm "signal" sig)))]
                (t/is-eq (count items) 1 "stream signal stops after first yield"))
              ;; Streaming feature active: yields from the streaming iterator.
-             (when (vs/getpath (config/make-config) "feature.streaming")
+             (when (vs/getpath (config/shared-config) "feature.streaming")
                (let [ssdk (api/test-sdk (vs/jm "entity" seed) (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true))))]
                  (t/is-eq (count (vec (e-${e.name}/stream (api/${e.name} ssdk nil) "list" (vs/jm) nil))) 3
                           "stream (streaming active) yields all items"))
@@ -104,7 +104,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
              (t/is-eq (count (vec (e-${e.name}/stream (api/${e.name} (api/test-sdk offline nil) nil) "list" (vs/jm)
                                                  (vs/jm "ctrl" (vs/jm "throw" false)))))
                       0 "throw false ends the stream quietly")
-             (when (vs/getpath (config/make-config) "feature.rbac")
+             (when (vs/getpath (config/shared-config) "feature.rbac")
                (let [denied (api/test-sdk nil (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "deny" true))))]
                  (t/is-throws (fn [] (vec (e-${e.name}/stream (api/${e.name} denied nil) "list" (vs/jm) nil)))
                               "rbac_denied" "the rbac denial raises from the stream"))))))
@@ -142,7 +142,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     const args = Object.entries(bad.args)
       .map(([k, v]) => JSON.stringify(k) + ' ' + JSON.stringify(v)).join(' ')
     Content(`  (t/run-check rec "gen-validate-${e.name}"
-    (fn [] (when (vs/getpath (config/make-config) "feature.validate")
+    (fn [] (when (vs/getpath (config/shared-config) "feature.validate")
              (let [client (api/test-sdk nil (vs/jm "feature" (vs/jm "validate" (vs/jm "active" true))))]
                (t/is-throws (fn [] (e-${e.name}/${bad.op} (api/${e.name} client nil) (vs/jm ${args}) nil))
                             "validate_failed" "validate refuses an invalid request")))))

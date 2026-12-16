@@ -4,7 +4,9 @@ import { deepStrictEqual } from 'node:assert'
 import Path from 'node:path'
 import Fs from 'node:fs'
 
-import { isRbCoreConstant, isRbSdkConstant } from '../dist/sdkgen.js'
+import { bundledModule } from './generateharness'
+
+const { isRbCoreConstant, isRbSdkConstant } = bundledModule('rb')
 
 
 
@@ -71,7 +73,7 @@ describe('rb SDK constant guard', () => {
 
     deepStrictEqual(unguarded, [],
       'These constants are declared at the top level by the rb target but ' +
-      'are missing from RB_SDK_CONSTANTS in helpers/naming.ts. An API entity ' +
+      'are missing from RB_SDK_CONSTANTS in src/cmp/rb/Language_rb.ts. An API entity ' +
       'of the same name will silently REPLACE them at require time — Ruby ' +
       'warns and carries on. Add them.')
   })

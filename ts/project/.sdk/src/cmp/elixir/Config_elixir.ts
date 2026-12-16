@@ -10,6 +10,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -24,6 +25,8 @@ import {
   formatElixir,
   elixirString,
 } from './utility_elixir'
+
+import { LANG } from './Language_elixir'
 
 
 const Config = cmp(async function Config(props: any) {
@@ -80,7 +83,7 @@ const Config = cmp(async function Config(props: any) {
 
   Folder({ name: 'lib' }, () => {
     const { def: configDef, json } = configDefinition(model, target.name)
-    const configJson = templateSafe('json', json)
+    const configJson = templateSafe(JSON_LANG, json)
     const asData = isConfigData(configJson, configReprSetting(model))
 
     const entityClean = configDef.entity
@@ -194,8 +197,8 @@ defmodule ${Name}.Config do
       // so a templated server URL described a different config either side of
       // the threshold. Same fix as dart, rust and zig.
       Content(`      },
-      "options" => ${templateSafe('elixir', formatElixir(configDef.options, 3))},
-      "entity" => ${templateSafe('elixir', formatElixir(entityClean, 3))}${constructEntries(configDef)}
+      "options" => ${templateSafe(LANG, formatElixir(configDef.options, 3))},
+      "entity" => ${templateSafe(LANG, formatElixir(entityClean, 3))}${constructEntries(configDef)}
     })
   end
 
@@ -237,13 +240,13 @@ ${featurePluginsBlock}end
 // between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
-    `,\n      "servers" => ${templateSafe('elixir', formatElixir(configDef.servers, 3))}`) +
+    `,\n      "servers" => ${templateSafe(LANG, formatElixir(configDef.servers, 3))}`) +
     (null == configDef.credential ? '' :
       `,\n      "credential" => ${formatElixir(configDef.credential, 3)}`) +
     (null == configDef.needs ? '' :
       `,\n      "needs" => ${formatElixir(configDef.needs, 3)}`) +
     (null == configDef.schemes ? '' :
-      `,\n      "schemes" => ${templateSafe('elixir', formatElixir(configDef.schemes, 3))}`)
+      `,\n      "schemes" => ${templateSafe(LANG, formatElixir(configDef.schemes, 3))}`)
 }
 
 

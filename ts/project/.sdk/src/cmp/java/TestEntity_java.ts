@@ -1,4 +1,5 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -920,8 +921,28 @@ const generateRemove: OpGen = (ctx, step, index) => {
   // Always match the prior-created entity by id to avoid mock-order flakes.
   Content(`    Map<String, Object> ${matchvar} = new LinkedHashMap<>();
     ${matchvar}.put("id", ${srcdatavar}.get(${rid(entity)}));
-${parentMatch(step, matchvar)}    ${entvar}.remove(${matchvar}, null);
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny(((SdkEntity) ${entvar}.load(${matchvar}, null)).data()).get(${rid(entity)}), ${srcdatavar}.get(${rid(entity)})), "the record loads before remove");
+    }
 `)
+  }
+  Content(`    ${entvar}.remove(${matchvar}, null);
+`)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      boolean ${matchvar}Gone = false;
+      try {
+        ${entvar}.load(${matchvar}, null);
+      } catch (RuntimeException err) {
+        ${matchvar}Gone = err instanceof SdkError && ((SdkError) err).notFound();
+      }
+      assertTrue(${matchvar}Gone, "the removed record must not load");
+    }
+`)
+  }
 }
 
 
@@ -1002,10 +1023,14 @@ function unsupplied(key: string): string {
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    ${matchvar}.put("${key}", null != setup.idmap.get("${key}")
+    .map(([key, val]: any) => own.includes(key) ?
+      `    ${matchvar}.put("${key}", null != ${srcdatavar}.get("${key}")
+        ? ${srcdatavar}.get("${key}") : ${srcdatavar}.get(${rid(entity)}));
+` : `    ${matchvar}.put("${key}", null != setup.idmap.get("${key}")
         ? setup.idmap.get("${key}") : setup.idmap.get("${val}"));
 `).join('')
 }
@@ -1017,7 +1042,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)
@@ -1063,7 +1088,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
   }
 
   let out = `  static boolean hasFeature(String name) {
-    Map<String, Object> fm = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    Map<String, Object> fm = Helpers.toMapAny(Config.sharedConfig().get("feature"));
     return fm != null && fm.get(name) != null;
   }
 

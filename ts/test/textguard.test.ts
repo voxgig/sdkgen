@@ -7,7 +7,7 @@ import Path from 'node:path'
 
 import {
   FEATURES, variations, generateDocs, link, off, marker, codeFences, startsOff,
-  emptyTables, numbering, negativeControl, key, survey,
+  emptyTables, numbering, negativeControl, key, survey, workerCount, WORKER_MEMORY,
 } from './textguard'
 import type { Finding, Pin, Variation } from './textguard'
 import { makeRoot } from './generateharness'
@@ -24,8 +24,9 @@ const UPDATE = '1' === process.env.SDKGEN_TEXTGUARD_UPDATE
 const SUBSET = ['baseline', 'phase-top-off', 'phase-readme-off-ts', 'phase-agentguide-off-ts',
   'root-ts', 'external-go-cli', 'external-ts', 'targets-lone']
 
-// The full matrix runs in one worker process per core.
-const JOBS = parseInt(process.env.SDKGEN_TEXTGUARD_JOBS ?? '', 10) || Os.availableParallelism()
+// The full matrix runs in worker processes, one per core where memory allows.
+const JOBS = parseInt(process.env.SDKGEN_TEXTGUARD_JOBS ?? '', 10) ||
+  workerCount(Os.availableParallelism(), Os.totalmem(), process.constrainedMemory())
 
 
 function report(found: Finding[], limit = 40): string {
@@ -192,5 +193,18 @@ describe('textguard', () => {
     const extra = controlled.filter((f: Finding) => 'GUARD.md' === f.doc)
     deepStrictEqual(extra.map((f: Finding) => f.relation).sort(), ['link', 'marker', 'off'])
     strictEqual(controlled.length - plain.length, 3)
+  })
+})
+
+
+describe('textguard workers', () => {
+
+  test('one per core, as far as the memory this process may use allows', () => {
+    const per = WORKER_MEMORY
+    strictEqual(workerCount(4, 16 * per, 0), 4)
+    strictEqual(workerCount(4, 2 * per + per / 2, 0), 2)
+    strictEqual(workerCount(4, 16 * per, per + 1), 1)
+    strictEqual(workerCount(4, per / 2, 0), 1)
+    strictEqual(workerCount(2, 16 * per, 32 * per), 2)
   })
 })

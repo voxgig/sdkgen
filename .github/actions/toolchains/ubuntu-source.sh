@@ -2,6 +2,8 @@
 # Updates apt's package lists and makes sure it has a candidate for each
 # package named. Some runner images ship an empty Ubuntu source, and apt then
 # reads only the other sources: that one state is repaired, and no other.
+# A source that refuses the update fails apt-get though the others answered,
+# so the update's status is reported and the candidates decide.
 
 set -euo pipefail
 
@@ -20,13 +22,18 @@ candidates() {
   done
 }
 
+update() {
+  sudo apt-get update || echo "::warning::apt-get update failed with status $?:" \
+    "going on if apt has a candidate for $*"
+}
+
 refuse() {
   echo "::error::the runner (image ${ImageOS:-unknown} version ${ImageVersion:-unknown}) has no" \
     "Ubuntu package source: apt has no candidate for $*" >&2
   exit 1
 }
 
-sudo apt-get update
+update "$@"
 candidates "$@" && exit 0
 [ -s "$SOURCE" ] && refuse "$@"
 
@@ -50,5 +57,5 @@ Components: main universe restricted multiverse
 Signed-By: $KEYRING
 EOF
 
-sudo apt-get update
+update "$@"
 candidates "$@" || refuse "$@"

@@ -10,6 +10,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -24,6 +25,8 @@ import {
   cStringLiteral,
   formatCValue,
 } from './utility_c'
+
+import { LANG } from './Language_c'
 
 
 function pluginDefinitions(model: Model, target: any):
@@ -209,7 +212,7 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
   const asData = isConfigData(configJson, configReprSetting(model))
 
   // The feature block comes from configDefinition's def, not from f.config,
@@ -310,7 +313,7 @@ voxgig_value* shared_config(void) {
 #include <string.h>
 
 voxgig_value* make_config(void) {
-  return ${templateSafe('c', formatCValue(config, 1))};
+  return ${templateSafe(LANG, formatCValue(config, 1))};
 }
 
 // SHARED CONFIG (sdkgen rung L2).

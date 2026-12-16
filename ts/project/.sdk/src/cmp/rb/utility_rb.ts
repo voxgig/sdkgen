@@ -18,10 +18,12 @@ import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
+import { LANG } from './Language_rb'
+
 
 // A list's required route and query parameters, as its call's arguments.
 function rbListArgs(entity: any): string {
-  const arg = listMatchArg('rb', entity)
+  const arg = listMatchArg(LANG, entity)
   return '' === arg ? '' : `(${arg})`
 }
 
