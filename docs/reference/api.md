@@ -810,11 +810,11 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
-component written for one of them, a package's included, reads an option
-the same way. It then reads the option wherever a project sets it. The
-names below are those of `ts` and
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`,
+`cpp` and `elixir` targets read their options through the table, so a
+template or component written for one of them, a package's included,
+reads an option the same way. It then reads the option wherever a
+project sets it. The names below are those of `ts` and
 `js`. A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -826,8 +826,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
-[a `c` template](#in-a-c-template) and
-[a `cpp` template](#in-a-cpp-template) have names of their own.
+[a `c` template](#in-a-c-template),
+[a `cpp` template](#in-a-cpp-template) and
+[an `elixir` template](#in-an-elixir-template) have names of their own.
 
 ### `OPTION`
 
@@ -940,6 +941,20 @@ derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
 the client is in test mode. `util::optionPath(id)` gives the path a caller
 sets an option at, and `util::featurePath(name, key)` the same for a
 feature's option, which a message that names the option prints.
+
+### In an `elixir` template
+
+Every module of an `elixir` SDK takes the SDK's name as a prefix, written
+`<Name>` here. The generated `lib/schema.ex` returns the entries from
+`<Name>.Schema.option()`, keyed by id, and the module `<Name>.Option` holds
+the accessors as functions, in snake case:
+`<Name>.Option.option(ctx, <Name>.Option.entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active?`.
+`entry(id)` gives an option's entry, and `derived(name)` a derived one:
+`<Name>.Option.option(ctx, <Name>.Option.derived("testmode"))` says whether
+the client is in test mode. `path(id)` gives the path a caller sets an
+option at, and `feature_path(name, key)` the path of a feature's option,
+which a message that names the option prints.
 
 ### A call's `headers`
 
