@@ -9,6 +9,8 @@ import {
 
 import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
@@ -95,8 +97,8 @@ ${ctor}
 
 \`\`\`cpp
 try {
-  std::vector<SdkEntityPtr> ${entityListVar(eVar, 'cpp')} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
-  for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
+  std::vector<SdkEntityPtr> ${entityListVar(eVar, LANG)} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
+  for (const auto& ${eVar} : ${entityListVar(eVar, LANG)}) {
     std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
   }
 } catch (const SdkErrorPtr& err) {

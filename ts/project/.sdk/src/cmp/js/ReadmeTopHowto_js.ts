@@ -1,7 +1,9 @@
 
-import { cmp, Content, directRoute, jsKey, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
-const lit = (text: any): string => stringLiteral('js', String(text))
+import { LANG, jsKey } from './Language_js'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

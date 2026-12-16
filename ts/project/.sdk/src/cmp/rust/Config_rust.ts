@@ -9,6 +9,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -23,6 +24,8 @@ import {
   formatRustValue,
   rustRawString,
 } from './utility_rust'
+
+import { LANG } from './Language_rust'
 
 
 // core/config.rs: make_config() builds the embedded API model as a Value;
@@ -41,7 +44,7 @@ const Config = cmp(async function Config(props: any) {
   const feature = targetFeatures(model, target)
 
   const { def: config, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
 
   const asData = isConfigData(configJson, configReprSetting(model))
 
@@ -108,7 +111,7 @@ use crate::core::types::FeatureRef;
 use crate::utility::voxgigstruct::Value;
 
 pub fn make_config() -> Value {
-    ${templateSafe('rust', formatRustValue(config, 1))}
+    ${templateSafe(LANG, formatRustValue(config, 1))}
 }
 
 // SHARED CONFIG (sdkgen rung L2).

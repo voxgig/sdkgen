@@ -6,7 +6,9 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, jvmStringChunks, requiredItems } from '@voxgig/sdkgen'
+import { canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+
+import { jvmStringChunks } from './Language_clojure'
 
 
 function projectPath(suffix?: string): string {

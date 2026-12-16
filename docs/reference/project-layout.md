@@ -60,6 +60,8 @@ holds the **two layers** described in
 | `model/target/<lang>.aontu` | model | the target definition (deps, ext, module) |
 | `model/feature/<name>.aontu` | model | the feature definition (hooks, deps) |
 | `src/cmp/<lang>/*.ts` | components | API-specific source (entities, README, tests) |
+| `src/cmp/<lang>/Language_<lang>.ts` | components | the target's language, which the generator's helpers are given |
+| `src/cmp/<lang>/Wording_<lang>.ts` | components | how the target's language words the sections every target's documents share |
 | `src/cmp/<lang>/fragment/*` | components | reusable source fragments |
 | `tm/<lang>/**` | templates | language-neutral runtime, copied with substitution |
 
@@ -76,6 +78,111 @@ features `retry`, `timeout`, `ratelimit`, `cache`, `cost`, `idempotency`,
 `paging`, `streaming`, `proxy`, `telemetry`, `metrics`, `debug`, `audit`,
 `clienttrack`, `rbac`, `secrets`, `hmac`, `validate`, and `netsim`, all
 inactive by default.
+
+### The language module
+
+The generator holds nothing about a language. A target states what the
+generator needs to know in `src/cmp/<lang>/Language_<lang>.ts`, which exports
+it as `LANG`. The target's components pass `LANG` to the helpers that write
+source, and a shared component loads it with `targetLanguage`. Every part
+but the name is optional, and the last column says how a part reads when the
+module leaves it out.
+
+| Part | Holds | When left out |
+| --- | --- | --- |
+| `name` | the language's short name, as a message prints it | required |
+| `type.canon` | the type name for each canonical type: `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `NULL`, `ARRAY`, `OBJECT`, `ANY` | every type reads as `type.any` |
+| `type.any` | the type of a value of unknown type | `any` |
+| `type.union` | the text that joins the members of a union type | a union reads as `type.any` |
+| `type.fold` | `true` where type names compare without regard to case | names compare as written |
+| `string.dollar` | a `$` as the inside of a double-quoted string literal writes it | `sourceString` and `templateSafe` throw |
+| `string.literal` | a function from a text to its whole string literal, quotes included | `stringLiteral` throws |
+| `reserved` | the set of words the language reserves | no name is reserved |
+| `globals` | the names an example's variable must not take, beside `client` | none |
+| `words` | how a variable name of two words is joined: `camel`, `snake` or `kebab` | `camel` |
+| `example` | how the shared example helpers spell a call | the neutral spelling of each part |
+| `call` | the variable, the factory call and the literals of the sections that show one call for each entity | `exampleParts` throws |
+| `fence` | the tag of a code block in the language | the block has no tag |
+| `rank` | the language's place among the targets a document lists first, lowest first, in a project that sets no `docs_order` | listed after the ranked languages |
+| `placeholders` | the tokens the target's own templates take on copy, beside those every target takes, each with what it stands for | the guide for agents lists none for the target, and the test kit scans its output for none |
+| `package` | how the language names, installs and releases a package | the neutral form of each part |
+| `sdk` | what the generated client offers | each part reads as below |
+| `commands` | the commands a guide for agents gives for the target's directory | `make build` and `make test` |
+
+The parts of `example`, which `litFor`, `matchArg`, `dataArg` and
+`primaryOpCall` read:
+
+| Part | Holds | When left out |
+| --- | --- | --- |
+| `nul` | the null literal | `null` |
+| `truth` | the true literal | `true` |
+| `array` | the empty array literal | `[]` |
+| `object` | the empty map literal | `{}` |
+| `pair` | a function from a member's name and value to the member as a map holds it | `"name": value` |
+| `match` | the text that opens and closes a match map | `{ ` and ` }` |
+| `noMatch` | the argument of a call that needs no match | no argument |
+| `data` | the text that opens and closes a data map | `{ ` and ` }` |
+| `method` | a function from an operation's name to the method that runs it | the operation's name |
+| `factory` | a function from an entity's class name to the call that makes one | `client.<Name>()` |
+| `sep` | the text between an entity and its method | `.` |
+| `noArg` | the argument of an operation that takes none | no argument |
+| `args` | a function from the argument to the whole argument list | the argument alone |
+
+The parts of `package`, which `packageName`, `installCommand` and the
+release files read. A function among them takes the name and a
+`PackageInput`: the model, the target's name, the project's `slug`, its
+`origin`, the `base` name of the SDK and the `tagsUrl` of its repository.
+
+| Part | Holds | When left out |
+| --- | --- | --- |
+| `name` | a function from the `PackageInput` to the package's name | `<origin>-<base>` |
+| `declared` | a function that completes a name the model declares | the declared name as written |
+| `install` | a function from the name to the command that installs a published package | no command |
+| `vendor` | a function from the name to the command that installs from the release tag | a pointer to the repository's tags, for a target that declares a registry |
+| `registries` | each registry's name as prose writes it, keyed by the name the model gives | the model's name |
+| `tagged` | `true` where a release is its git tag and no registry carries it | the target's declared registry decides |
+| `home` | where a package is published when no registry carries it | the registry, else the git tags |
+| `named` | `true` where a target that is not an SDK still has a package name | only a declared name counts |
+| `requiresTag` | the manifest that requires the wrapped SDK at its release tag, for a target that wraps one | its tag is pushed without that check |
+| `main` | `true` for the language whose target declares the project's main package | the project's scoped name is used |
+
+The parts of `sdk`:
+
+| Part | Holds | When left out |
+| --- | --- | --- |
+| `testClient` | a function from the SDK's name to the call that makes a test-mode client | a guide points at the README's test section |
+| `direct` | `false` where the client has no `direct` call | the client has one |
+| `entity` | `false` where an operation returns no entity instance | it returns one |
+| `ordered` | `false` where features do not run in the order they were added | they run in that order |
+| `recipes` | `true` where the target runs declarative live recipes | it does not |
+
+`commands` holds `install`, `build` and `test` as the commands themselves,
+`viaMake: true` to give `make build` and `make test` in their place, and a
+`note` for a guide to print.
+
+A consumer target writes the language of the target it wraps and carries its
+own module for it. A target that has no module at all, such as one a project
+installed before modules existed, reads as the bundled language of its
+origin did then.
+
+### The wording module
+
+The sections every target's documents share are written by shared
+components, and a target states how its own language words them in
+`src/cmp/<lang>/Wording_<lang>.ts`, which exports `WORDING`. A shared
+component loads it with `targetWording`. Every part is optional, and a
+section whose part is left out is written in neutral prose with no code.
+
+| Part | Holds | When left out |
+| --- | --- | --- |
+| `errors.entity` | a function from an entity's example call to the error handling section's example | the section shows no entity example |
+| `errors.direct` | the `direct` paragraph and its example, as text or as a function of the direct route | required where `errors` is given |
+| `explanation.featureKind` | the paragraph on what a feature is in the language | required where `explanation` is given |
+| `explanation.entityState` | a function from an entity's example to the paragraph on entity state | the paragraph is left out |
+| `explanation.direct` | the paragraph on `direct` and `prepare` | the neutral paragraph |
+| `station` | flags for what the language's station port does, and functions for its install, loader and bootstrap lines; `port: false` leaves the section out | the section is written with each flag at its default |
+| `intro.rank` | the target's place among those that can write the root README's first example, lowest first | the target never writes it |
+| `intro.example` | a function from the first entity and its operation to that example | the target never writes it |
 
 ## An sdkgen package
 

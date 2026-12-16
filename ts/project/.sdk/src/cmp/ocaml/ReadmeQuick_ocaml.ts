@@ -9,6 +9,8 @@ import {
 
 import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
 
+import { LANG } from './Language_ocaml'
+
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
@@ -84,8 +86,8 @@ record with \`e_data_get\`.
 
 \`\`\`ocaml
 (try
-   let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
-   List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, 'ocaml')}
+   let ${entityListVar(fn, LANG)} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
+   List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, LANG)}
  with Sdk_error.E err -> Printf.eprintf "list failed: %s\\n" (Sdk_error.message err))
 \`\`\`
 

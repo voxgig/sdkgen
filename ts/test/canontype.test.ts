@@ -4,7 +4,10 @@ import { strictEqual, deepStrictEqual, ok } from 'node:assert'
 
 import { canonToType, canonKey, canonScalarKey } from '../dist/sdkgen.js'
 
-const { CANON_TYPE, CANON_ANY } = require('../dist/helpers/canonType.js')
+import { bundledLanguage, bundledTargets } from './generateharness'
+
+const { CANON_TYPE, CANON_ANY } = require('../dist/legacy/canon.js')
+const { canonToType: canonToTypeOf } = require('../dist/helpers/canonType.js')
 
 
 const LANGS = [
@@ -134,6 +137,35 @@ describe('canonToType — every sentinel across every language', () => {
 
   test('unknown language -> ts-style any, never throws', () => {
     strictEqual(canonToType('`$STRING`', 'cobol'), 'any')
+  })
+})
+
+
+describe('canonToType — each bundled target\'s own language', () => {
+  const typed = bundledTargets().filter((t) => null != bundledLanguage(t).type?.canon)
+
+  test('the typed targets are the pinned columns but dart, which a package supplies', () => {
+    deepStrictEqual(typed, LANGS.filter((l) => 'dart' !== l).sort())
+  })
+
+  for (const sentinel of Object.keys(EXPECT)) {
+    test(`$${sentinel}`, () => {
+      for (const lang of typed) {
+        strictEqual(canonToTypeOf('`$' + sentinel + '`', bundledLanguage(lang)),
+          EXPECT[sentinel][lang], `${sentinel} / ${lang}`)
+      }
+    })
+  }
+
+  test('a union joins where the language can, and is its any where it cannot', () => {
+    const u = UNION('`$STRING`', '`$INTEGER`')
+    for (const lang of typed) {
+      strictEqual(canonToTypeOf(u, bundledLanguage(lang)), canonToType(u, lang), lang)
+    }
+  })
+
+  test('a language that says nothing of types reads as any', () => {
+    strictEqual(canonToTypeOf('`$STRING`', { name: 'cobol' }), 'any')
   })
 })
 

@@ -15,8 +15,7 @@ import {
 
 import { rustVarName } from './utility_rust'
 
-
-const LANG = 'rust'
+import { LANG } from './Language_rust'
 
 
 // One rust struct field line. `optional` -> Option<T>. Field names are

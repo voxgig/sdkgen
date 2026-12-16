@@ -13,8 +13,8 @@ const PublishWorkflow = (0, component_1.cmp)(function PublishWorkflow(props) {
     const { model } = ctx$;
     const targetMap = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.target`) || {};
     // npm ONLY. The mechanics here are npm's — `npm publish`, `npm trust`,
-    // npm's OIDC exchange — and a PyPI or RubyGems target needs a different
-    // workflow rather than this one with a word changed. Emitting nothing for
+    // npm's OIDC exchange — and a target of another registry needs a workflow
+    // of its own rather than this one with a word changed. Emitting nothing for
     // them is the honest answer until those exist.
     const npmTargets = (0, facts_1.fact)(model.main[types_1.KIT], 'active')
         .map((name) => targetMap[name])

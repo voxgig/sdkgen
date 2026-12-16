@@ -3,13 +3,15 @@ import {
   Content,
   File,
   cmp,
-  collectDeps, goModule, goVersion
+  collectDeps
 } from '@voxgig/sdkgen'
 
 
 import type {
   Model,
 } from '@voxgig/apidef'
+
+import { goModule, goVersion } from './Language_go'
 
 
 const Package = cmp(async function Package(props: any) {

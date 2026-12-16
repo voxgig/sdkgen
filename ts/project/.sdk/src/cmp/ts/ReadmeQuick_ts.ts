@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, packageName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, requiredItems, jsProp, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, each, Content, packageName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue, quickClient } from './utility_ts'
+
+import { LANG, jsKey, jsProp } from './Language_ts'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -43,7 +45,7 @@ const client = ${ctor}
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
-    const eVar = exampleVarName(eName.toLowerCase(), 'ts')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
@@ -61,9 +63,9 @@ resolves to entities, not raw records. Iterate them directly, and call
 \`.data()\` on one for the record it holds:
 
 \`\`\`ts
-const ${entityListVar(eVar, 'ts')} = await client.${eName}().list(${listMatchArg('ts', exampleEntity)})
+const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
 
-for (const ${eVar} of ${entityListVar(eVar, 'ts')}) {
+for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
   console.log(${eVar}.data())
 }
 \`\`\`
@@ -73,7 +75,7 @@ for (const ${eVar} of ${entityListVar(eVar, 'ts')}) {
 
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
-      const neVar = exampleVarName(neName.toLowerCase(), 'ts')
+      const neVar = exampleVarName(neName.toLowerCase(), LANG)
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const loadOp = nestedEntity.op && nestedEntity.op.load
 

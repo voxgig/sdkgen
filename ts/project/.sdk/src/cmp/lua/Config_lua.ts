@@ -14,6 +14,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -29,6 +30,8 @@ import {
   formatLuaTable,
   luaLongString,
 } from './utility_lua'
+
+import { LANG } from './Language_lua'
 
 
 function pluginRequires(feature: any): { locals: string[], defs: Record<string, string[]> } {
@@ -80,7 +83,7 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
   const asData = isConfigData(configJson, configReprSetting(model))
 
   const auth = configDef.options.auth
@@ -169,7 +172,7 @@ ${serverBlock}${authBlock}      headers = ${formatLuaTable(headers, 3)},
 
     Content(`      },
     },
-    entity = ${templateSafe('lua', formatLuaTable(
+    entity = ${templateSafe(LANG, formatLuaTable(
 configDef.entity, 2))},
 ${constructEntries(configDef)}  }
 end
@@ -261,13 +264,13 @@ end
 // options that set its credential, and the schemes it may choose among.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
-    `    servers = ${templateSafe('lua', formatLuaTable(configDef.servers, 2))},\n`) +
+    `    servers = ${templateSafe(LANG, formatLuaTable(configDef.servers, 2))},\n`) +
     (null == configDef.credential ? '' :
       `    credential = ${formatLuaTable(configDef.credential, 2)},\n`) +
     (null == configDef.needs ? '' :
       `    needs = ${formatLuaTable(configDef.needs, 2)},\n`) +
     (null == configDef.schemes ? '' :
-      `    schemes = ${templateSafe('lua', formatLuaTable(configDef.schemes, 2))},\n`)
+      `    schemes = ${templateSafe(LANG, formatLuaTable(configDef.schemes, 2))},\n`)
 }
 
 

@@ -9,7 +9,9 @@ import {
 
 import { csVarName, csStringLiteral } from './utility_csharp'
 
-const lit = (text: any): string => stringLiteral('csharp', String(text))
+import { LANG } from './Language_csharp'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

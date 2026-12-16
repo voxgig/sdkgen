@@ -8,6 +8,8 @@ import {
 
 import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
 
+import { LANG } from './Language_ocaml'
+
 
 // A type-correct OCaml `value` literal for a param: numeric/boolean/array/
 // object params render a typed literal; strings render the quoted placeholder.
@@ -60,8 +62,8 @@ let () =
 
     if (opnames.includes('list')) {
       Content(`  (* List all ${fn} records (one ENTITY per record; raises on error) *)
-  let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
-  List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, 'ocaml')};
+  let ${entityListVar(fn, LANG)} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
+  List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, LANG)};
 `)
     }
 

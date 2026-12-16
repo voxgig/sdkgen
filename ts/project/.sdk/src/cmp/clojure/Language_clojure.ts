@@ -1,0 +1,79 @@
+
+import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
+
+
+function literal(s: string): string {
+  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n').replace(/\t/g, '\\t').replace(/\r/g, '\\r') + '"'
+}
+
+
+const varName: LanguageCall['varName'] = (name) => name
+
+
+const factory: LanguageCall['factory'] = (x) => `(api/${x.ent.name} client nil)`
+
+
+const grammar: Grammar = {
+  str: literal, int: '1', float: '1', bool: 'true', nul: 'nil', arr: '(vs/jt)', obj: '(vs/jm)',
+  map: (pairs) => `(vs/jm ${pairs.map(([k, v]) => `${literal(k)} ${v}`).join(' ')})`,
+  none: () => 'nil',
+}
+
+
+const LANG: Language = {
+  name: 'clojure',
+
+  string: {
+    dollar: '\\u0024',
+    literal,
+  },
+
+  words: 'kebab',
+
+  call: { varName, factory, grammar },
+
+  fence: 'clojure',
+
+  package: {
+    name: (x) => `org.clojars.${x.origin}/${x.base}`,
+    registries: { clojars: 'Clojars' },
+  },
+
+  sdk: {
+    testClient: () => '(api/test-sdk nil nil)',
+  },
+}
+
+
+// A class-file string constant holds under 64 KB of modified UTF-8. Pieces
+// this size keep a method of one append per piece small at any model size.
+const JVM_CHUNK_BYTES = 20000
+
+// Counted as modified UTF-8, which writes NUL in a two-byte form and each half
+// of a surrogate pair in three; a pair is never cut.
+function jvmStringChunks(text: string, maxBytes: number = JVM_CHUNK_BYTES): string[] {
+  const chunks: string[] = []
+  let start = 0
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    bytes += 0 < code && code < 0x80 ? 1 : code < 0x800 ? 2 : 3
+    if (maxBytes <= bytes && !(0xd800 <= code && code <= 0xdbff)) {
+      chunks.push(text.slice(start, i + 1))
+      start = i + 1
+      bytes = 0
+    }
+  }
+  if (start < text.length) {
+    chunks.push(text.slice(start))
+  }
+  return 0 === chunks.length ? [''] : chunks
+}
+
+
+export {
+  JVM_CHUNK_BYTES,
+  LANG,
+  jvmStringChunks,
+}

@@ -29,8 +29,10 @@ import {
 
 import { kotlinVarName, kotlinString } from './utility_kotlin'
 
+import { LANG } from './Language_kotlin'
 
-const lit = (text: any): string => stringLiteral('kotlin', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Convert snake_case to camelCase for Kotlin variable names.

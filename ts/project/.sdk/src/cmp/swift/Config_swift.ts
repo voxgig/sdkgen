@@ -7,6 +7,7 @@ import {
   each,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -32,7 +33,7 @@ const Config = cmp(async function Config(props: any) {
 
   const { json } = configDefinition(model, target.name)
 
-  const configJson = templateSafe('json', json).replace(/ProjectName/g, model.const.Name)
+  const configJson = templateSafe(JSON_LANG, json).replace(/ProjectName/g, model.const.Name)
 
   const featurePlugins: Record<string, string[]> = {}
   each(feature, (f: any) => {

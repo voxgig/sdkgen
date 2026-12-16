@@ -4,8 +4,8 @@ exports.alongsideNote = alongsideNote;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
 const surface_1 = require("./surface");
-// Names only the active surfaces, so a project with go-mcp off is not promised
-// one. `link` is the root README from this target's folder, and without one
+// Names only the active surfaces, so a project with one off is not promised
+// it. `link` is the root README from this target's folder, and without one
 // there is no note.
 function alongsideNote(model, self, link) {
     const target = model?.main?.[apidef_1.KIT]?.target || {};

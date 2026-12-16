@@ -4,7 +4,9 @@ import { deepStrictEqual } from 'node:assert'
 import Path from 'node:path'
 import Fs from 'node:fs'
 
-import { isPhpReservedType, isPhpSdkClass } from '../dist/sdkgen.js'
+import { bundledModule } from './generateharness'
+
+const { isPhpReservedType, isPhpSdkClass } = bundledModule('php')
 
 
 
@@ -72,7 +74,7 @@ describe('php SDK class guard', () => {
 
     deepStrictEqual(unguarded, [],
       'These classes are declared with no namespace by the php target but ' +
-      'are missing from PHP_SDK_CLASSES in helpers/naming.ts. An API entity ' +
+      'are missing from PHP_SDK_CLASSES in src/cmp/php/Language_php.ts. An API entity ' +
       'of the same name emits a second class with that name, and composer ' +
       'classmaps both — a fatal redeclaration. Add them.')
   })

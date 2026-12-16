@@ -32,8 +32,10 @@ import {
 
 import { formatPhpValue } from './utility_php'
 
+import { LANG } from './Language_php'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Blocked without the ids its request needs, rather than sent with null.

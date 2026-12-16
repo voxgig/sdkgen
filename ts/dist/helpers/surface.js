@@ -7,9 +7,9 @@ exports.surfaceName = surfaceName;
 exports.surfaceOf = surfaceOf;
 const types_1 = require("../types");
 const facts_1 = require("./facts");
-// What the `surface` slot may hold, each word with the release that first
-// reads it. The schema leaves the slot open; package check holds it to these,
-// and a document names a target with any other word by its title alone.
+const targetLanguage_1 = require("./targetLanguage");
+// What the `surface` slot may hold, with the release that first reads each
+// word. A document names a target with any other word by its title alone.
 const SURFACE_SINCE = {
     sdk: '4.47.0',
     cli: '4.47.0',
@@ -45,7 +45,7 @@ function surfaceName(target) {
     return titledSurface(String((0, facts_1.fact)(target, 'title')), surfaceOf(target));
 }
 // The title and the noun for what the target is, with the noun's words the
-// title already ends with said once: "Go CLI", "Python Data package".
+// title already ends with said once: "<title> CLI", not "<title> CLI CLI".
 function titledSurface(titleText, surface) {
     const title = titleText.split(' ');
     const noun = (SURFACE_NOUN[knownSurface(surface)] ?? 'package').split(' ');
@@ -62,20 +62,22 @@ function externalName(target) {
     const name = titledSurface(target.title, target.surface);
     return '' === target.url ? name : `[${name}](${target.url})`;
 }
-// The configured languages by origin, then the rest, then the CLI and MCP server.
+// The languages in the project's order, by origin, or by their own ranks
+// where it gives none; then the rest, then the CLI and MCP server.
 function documentOrder(model, targets) {
     const order = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.config.docs_order`, { only_active: false, required: false }) || [];
-    const rank = (t) => {
-        const i = order.indexOf((0, facts_1.fact)(t, 'origin'));
-        if (-1 !== i)
-            return i;
+    const place = (t) => {
+        const at = 0 < order.length ? order.indexOf((0, facts_1.fact)(t, 'origin')) :
+            ((0, targetLanguage_1.languageFor)(model, t.name).rank ?? -1);
+        if (-1 !== at)
+            return [0, at];
         const surface = surfaceOf(t);
-        if ('cli' === surface)
-            return order.length + 1;
-        if ('mcp' === surface)
-            return order.length + 2;
-        return order.length;
+        return ['cli' === surface ? 2 : 'mcp' === surface ? 3 : 1, 0];
     };
-    return targets.slice().sort((a, b) => rank(a) - rank(b));
+    return targets.slice().sort((a, b) => {
+        const x = place(a);
+        const y = place(b);
+        return x[0] - y[0] || x[1] - y[1];
+    });
 }
 //# sourceMappingURL=surface.js.map

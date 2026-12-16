@@ -15,6 +15,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -29,6 +30,8 @@ import {
 import {
   formatPyDict,
 } from './utility_py'
+
+import { LANG } from './Language_py'
 
 
 function pluginImports(feature: any, pkg: string) {
@@ -78,7 +81,7 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
   const asData = isConfigData(configJson, configReprSetting(model)) ||
     configPlaced(model, target.name)
 
@@ -207,7 +210,7 @@ ${serverBlock}${authBlock}            "headers": ${formatPyDict(headers, 3)},
 
     Content(`            },
         },
-        "entity": ${templateSafe('py', formatPyDict(
+        "entity": ${templateSafe(LANG, formatPyDict(
 configDef.entity, 2))},
 ${constructEntries(configDef)}    }
 `)
@@ -221,13 +224,13 @@ ${constructEntries(configDef)}    }
 // between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
-    `        "servers": ${templateSafe('py', formatPyDict(configDef.servers, 2))},\n`) +
+    `        "servers": ${templateSafe(LANG, formatPyDict(configDef.servers, 2))},\n`) +
     (null == configDef.credential ? '' :
       `        "credential": ${formatPyDict(configDef.credential, 2)},\n`) +
     (null == configDef.needs ? '' :
       `        "needs": ${formatPyDict(configDef.needs, 2)},\n`) +
     (null == configDef.schemes ? '' :
-      `        "schemes": ${templateSafe('py', formatPyDict(configDef.schemes, 2))},\n`)
+      `        "schemes": ${templateSafe(LANG, formatPyDict(configDef.schemes, 2))},\n`)
 }
 
 

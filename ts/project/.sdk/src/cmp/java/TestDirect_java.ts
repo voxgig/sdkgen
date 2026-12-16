@@ -30,8 +30,10 @@ import {
   stringLiteral,
 } from '@voxgig/sdkgen'
 
+import { LANG } from './Language_java'
 
-const lit = (text: any): string => stringLiteral('java', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter names.

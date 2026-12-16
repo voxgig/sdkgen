@@ -1,0 +1,169 @@
+# Handover: delivery langpack-0, OpenAPI Generator's targets and each target's language
+
+Written on 2026-12-16 at about 14:00 UTC, so that a new session can continue
+this delivery. Every state below is a fact about that moment: check each
+against GitHub before acting on it. The companion file
+`handover-langpack-0-appendix.md` holds the scripts that compared generated
+output, branch against main.
+
+## Read first
+
+- `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
+  where, the four stages a new language passes through, prerequisites P1 to
+  P8, the suggested waves, and the ten rulings R1 to R10 that are still open.
+- ADR-008 in `ADR.md`: a target's language is known only to that target.
+  `AGENTS.md`, "The generator names no target", is the working summary.
+- `docs/how-to/upgrade-the-generator.md`, "Upgrade to 4.76.0", the parts from
+  "Let the upgrade add each target's language module" to "Read placeholders
+  from the target in a package's suite": what that change asks of a project,
+  a package and a component.
+- ADR-007: the ts target is the archetype of every target's structure. The
+  plan ports each new language from a nearest target, which follows ts.
+
+## The delivery and its rulings
+
+Delivery `langpack-0` covers what OpenAPI Generator generates and sdkgen
+does not. The maintainer has ruled:
+
+| Subject | Ruling |
+| --- | --- |
+| Languages | The language pack, `@voxgig/sdkgen-langpack`, takes each client language OpenAPI Generator has and sdkgen lacks. |
+| Other targets | The infrastructure pack, `@voxgig/sdkgen-infrapack`, takes OpenAPI Generator's other targets, documentation excepted. |
+| Documentation | docgen takes the documentation outputs, since it renders editions from templates as sdkgen renders targets. |
+| Servers | OpenAPI Generator's server generators are left out, except the two WireMock generators, `java-wiremock` and `kotlin-wiremock`, which go to the infrastructure pack. |
+| F# | F# joins the language pack as a target, although OpenAPI Generator has F# only as servers. |
+| The plan | An implementation plan goes in sdkgen's `sketch` folder. Merged as voxgig/sdkgen#796; nothing in it is built. It assigns 17 languages to the language pack, 19 targets to the infrastructure pack, and 9 outputs, as 6 editions, to docgen. |
+| A target's language | What a target's language is belongs only to that target's templates and builders, and this was to be fixed in general before anything else proceeds. sdkgen's per-language tables, with a column of Dart type names in sdkgen although the dart target lives in the pack, were ruled a fundamental design flaw. Done in sdkgen as ADR-008, merged as voxgig/sdkgen#834. |
+
+## Standing instructions from the maintainer
+
+- Releases go through the publish workflow's dispatch only, as `AGENTS.md`
+  "Releasing" describes, and only when the maintainer asks for one.
+- Every merge into a main branch in this delivery has been on the
+  maintainer's word for that pull request. They have given it for a whole
+  chain at once: open the pull request, run every target's lanes, answer the
+  automated review, merge once all of it passes, then record it. Ask for the
+  chain in one question that names each merge, rather than stopping at each
+  step.
+- A pull request for this work opens with "Delivery `langpack-0`, task
+  `<task>`.": task `language` for next steps 1 to 4 below, and task
+  `rulings` for step 5.
+- The session's own instructions also say where progress is recorded and
+  which branches may be pushed. Follow them.
+
+## Where everything is
+
+| Work | Where | State |
+| --- | --- | --- |
+| The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
+| Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Not released: `ts/package.json` reads 4.75.0. |
+| Two places in sdkgen that still name a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Pinned `pending:` in `ts/test/targetneutral-pins.json`. Not started. |
+| The release that carries #834 | 4.76.0, by the upgrade guide | The maintainer's to start. Other merged fixes ship in it too. |
+| The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack, branch `claude/sharp-hypatia-qjibkt` at `d5f2a6e` | One commit on `7b8efc2`, no pull request. The pack's main has moved 22 commits since, through 0.10.3; the two merge without conflict. Waits on 4.76.0. |
+| docgen's example table | voxgig/docgen, `ts/src/examples.ts` | Untouched: P8 in the plan. |
+| The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, `Catalogue_postman.ts` and `Standalone_seneca-provider.ts` | Untouched. |
+| The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
+| A question to the maintainer | the last turn of the previous session | Asked, not answered: whether to build the second sdkgen pull request (next step 1) and merge it once its checks and lanes pass. |
+
+## Next steps, in order
+
+1. **The second sdkgen pull request**, so that 4.76.0 carries the whole rule.
+   It waits on the maintainer's answer. Each pin names what is left:
+   - `option.ts`, `structValidate`, loads the struct port vendored into the
+     js templates (`tm/js/src/utility/StructUtility.js`) to validate an
+     option's default, because the published struct package gives other
+     verdicts. The pin asks for a copy of the generator's own.
+   - `surface.ts` holds a closed vocabulary of surfaces, `sdk`, `cli`, `mcp`,
+     `data` and `seneca-provider`, with a version, word and noun for each.
+     The last is a packaged target's. The pin asks that a target supply the
+     word and noun of a surface the generator does not branch on.
+
+   Fix each, delete its pin (a pin that matches nothing fails), and verify
+   as #834 was verified (below).
+2. **The release.** The maintainer starts it, or asks for it:
+   `make publish V=4.76.0`, or the next free version if another release
+   takes that one first. Then the upgrade guide's heading and the language
+   pack's floor move with it.
+3. **The language pack's pull request.** Merge the pack's main into its
+   branch. Then read each component main added or changed since `7b8efc2`
+   (nine files under `.sdk/src/cmp`): it must pass its own target's `LANG`
+   to a helper where it passed a language's name, as the branch did for the
+   rest. The branch adds `Language_<t>.ts` and `Wording_<t>.ts` for `dart`,
+   `haskell` and `lean`, and raises the floor to sdkgen 4.76.0 in
+   `package.json` and `sdkgen-package.json`. Its suite runs against the
+   published generator, so it can pass only once 4.76.0 is on npm.
+4. **docgen and the infrastructure pack**, where the rule is not yet met:
+   - docgen's `examples.ts` phrases an example call from a table keyed by
+     seven languages. It should read the phrasing from the target's
+     language module (the plan's P8).
+   - In the infrastructure pack, `postman` calls `primaryOpCall('ts', …)`,
+     and `seneca-provider` calls `packageName(model, 'npm')` and
+     `packageVersion(model, 'ts')`. A consumer target carries the language
+     of the target it wraps in its own module, as `go-cli` and `go-mcp`
+     carry `goModule`.
+
+   Both read sdkgen's frozen tables until they move.
+5. **The plan's ten rulings.** Each question in "Rulings needed" carries a
+   recommendation. Put them to the maintainer.
+6. **P2, then F#**, by the plan's waves 0 and 1: a target declares the
+   features it carries, and F# is the first new language, ported from
+   `csharp`.
+
+## How #834 was verified, and how to verify the next change
+
+- **The pull-request suite.** `cd ts && npm run build && npm test` runs the
+  gates, then every unit of the four shards, one test file at a time. It
+  took about 40 minutes where it last ran, so run it in the background with
+  a limit to match. On #834's head it ran 4,823 tests: none failed, 5
+  skipped and 1 to do. The skips need `dotnet`, `erl` or `elixir`, which
+  that environment lacked. Check yours with the loop in `AGENTS.md`.
+- **Generated output against main.** The appendix's `baseline.js` generates
+  every bundled target under 89 model variants through the test harness.
+  Run it on a build of the branch and on a build of main in a second
+  worktree, and compare the trees. #834 changed 266 of 178,336 files, every
+  one in five lines of generated documents it meant to change, and no
+  generated code. With `BASELINE_LEGACY=1` the generator loads no language
+  module, so the run shows whether the modules and the frozen tables agree.
+  `outtree.js` generates each target out of tree in turn, beside the rest.
+- **Toolchain lanes.** Dispatch `lanes.yml` on the branch with every shard
+  forced:
+  `gh api -X POST repos/voxgig/sdkgen/actions/workflows/lanes.yml/dispatches -f ref=<branch> -F 'inputs[force]=true'`.
+  A run is 88 jobs: one plan job and 87 lanes across the 23 targets. A
+  dispatched run's concurrency group is its own run id, so a newer dispatch
+  does not cancel an older one; cancel a superseded run by its id. One java
+  lane failed once when Maven Central answered 429 Too Many Requests, and
+  passed when the job ran again.
+- **Review.** Codex reviews a pull request when it opens, not after later
+  pushes. Its two findings on #834 were both real.
+- **Code scanning.** On a pull request as large as #834, CodeQL reports
+  alerts on lines the pull request touches, whoever wrote them. It flagged
+  four helper expressions there, three of which could backtrack; they are
+  now plain scans.
+
+## What to know before changing the binding
+
+- `generate()` reloads the Root, then loads and binds every target's
+  modules (`bindTargets`), then runs the fact pass. Binding before the reload
+  left a rebuild holding the modules of the previous load.
+- The binding is a lookup function on the model, under
+  `Symbol.for('@voxgig/sdkgen/targets')`. Three readers must reach it:
+  - a spread copy of the model, which the Root of a project with a target
+    out of tree runs on, and which `ExternalTarget` makes;
+  - a fresh load of the binding module, after a Root reload evicts it;
+  - a reader that wraps every object the model holds, as one test of the
+    suite does, which passes a function through unchanged.
+
+  A `WeakMap` keyed by the model lost the first two, and a `Map` on the model
+  broke under the third. `test/languagemodule.test.ts` covers all three.
+- Test a language's helper through its target's module: `bundledModule(t)`,
+  `bundledLanguage(t)` and `bindBundled(model)` in `test/generateharness.ts`.
+  The same helper imported from `dist/sdkgen.js` reads the frozen tables.
+- A function that two targets' modules share by name must match in text:
+  `jvmStringChunks` in `clojure`, `java`, `kotlin` and `scala`; `goModule` in
+  `go`, `go-cli` and `go-mcp`. `test/languagemodule.test.ts` fails otherwise.
+- `npm run targetneutral-update` rewrites the pins' counts and keeps their
+  reasons. `SDKGEN_GOLDEN_UPDATE=1 node --test dist-test/characterize.test.js`
+  rewrites the golden of what an add writes.
+- Run locally, the `py` lane's eight `mypy --strict` checks failed with
+  mypy 2.3.1 on main and on the branch alike. CI's runners install no mypy,
+  so the checks skip there.

@@ -13,6 +13,8 @@ import {
   requiredItems,
 } from '@voxgig/sdkgen'
 
+import { LANG } from './Language_elixir'
+
 
 // Map a canonical type sentinel ($STRING, $INTEGER, ...) to an idiomatic
 // Elixir typespec. Unknown/missing sentinels fall back to `any()` (never
@@ -20,7 +22,7 @@ import {
 // single source of truth per language — do not keep a local table here);
 // kept as an exported function so existing importers keep working.
 function elixirType(sentinel: unknown): string {
-  return canonToType(sentinel, 'elixir')
+  return canonToType(sentinel, LANG)
 }
 
 
