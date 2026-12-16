@@ -579,6 +579,28 @@ describe('option records: the table a target reads them through', () => {
     throws(() => validate({ retry: { delay: { min: 'soon' } } }, spec), /retry\.delay\.min/)
   })
 
+  test('a moved feature option of a map type keeps its fields when an option is placed beneath it', () => {
+    const moved: any = optionSpec(model(`
+main: kit: feature: custom: {
+  name: 'custom'
+  title: "Custom"
+  description: "A project's own feature"
+  version: '0.0.1'
+  active: true
+  config: options: active: *false | boolean
+  config: optspec: settings: { enabled: '${BT}$BOOLEAN${BT}' }
+}
+main: kit: option: {
+  'feature.custom.settings': path: 'customSettings'
+  'customSettings.label': { default: 'none', desc: 'A label.' }
+}`), 'ts')
+    const spec = { customSettings: moved.customSettings }
+    deepStrictEqual(validate({ customSettings: { enabled: true, label: 'x' } }, spec),
+      { customSettings: { enabled: true, label: 'x' } })
+    deepStrictEqual(validate({}, spec).customSettings, undefined)
+    throws(() => validate({ customSettings: { enabled: 'yes' } }, spec), /field customSettings .*enabled:boolean/)
+  })
+
   test('the config holds each default where the project sets its option, and the model keeps its own', () => {
     const moved = model(`main: kit: option: {
   base: path: 'endpoint.base'
