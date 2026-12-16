@@ -6,6 +6,9 @@ against GitHub before acting on it. The companion file
 `handover-langpack-0-appendix.md` holds the scripts that compared generated
 output, branch against main.
 
+Updated on the same day at about 15:47 UTC, once next step 1 was built.
+The rows and the step that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -57,18 +60,19 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Not released: `ts/package.json` reads 4.75.0. |
-| Two places in sdkgen that still name a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Pinned `pending:` in `ts/test/targetneutral-pins.json`. Not started. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`, on main at `9be3af27`. No pull request yet. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, by the upgrade guide | The maintainer's to start. Other merged fixes ship in it too. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack, branch `claude/sharp-hypatia-qjibkt` at `d5f2a6e` | One commit on `7b8efc2`, no pull request. The pack's main has moved 22 commits since, through 0.10.3; the two merge without conflict. Waits on 4.76.0. |
 | docgen's example table | voxgig/docgen, `ts/src/examples.ts` | Untouched: P8 in the plan. |
 | The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, `Catalogue_postman.ts` and `Standalone_seneca-provider.ts` | Untouched. |
 | The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
-| A question to the maintainer | the last turn of the previous session | Asked, not answered: whether to build the second sdkgen pull request (next step 1) and merge it once its checks and lanes pass. |
+| A question to the maintainer | the last turn of the session that built next step 1 | Asked, not answered: open its pull request, run every target's lanes, answer the automated review, and merge once all of it passes. The session took the user's "continue the work" as the word to build it, not to merge it. |
 
 ## Next steps, in order
 
 1. **The second sdkgen pull request**, so that 4.76.0 carries the whole rule.
-   It waits on the maintainer's answer. Each pin names what is left:
+   Built; its pull request waits on the maintainer's answer. Each pin named
+   what was left:
    - `option.ts`, `structValidate`, loads the struct port vendored into the
      js templates (`tm/js/src/utility/StructUtility.js`) to validate an
      option's default, because the published struct package gives other
@@ -80,6 +84,29 @@ does not. The maintainer has ruled:
 
    Fix each, delete its pin (a pin that matches nothing fails), and verify
    as #834 was verified (below).
+
+   **Built** on branch `claude/pensive-ride-09ve7m`, not yet a pull request:
+   - `option.ts` validates with struct's TypeScript port at the targets'
+     tag. The vendor tool writes that file for the generator itself, by a
+     route whose `root` is `generator` (`ts/src/vendor/StructUtility.ts`),
+     and the build compiles it into the committed `ts/dist/vendor/`. Over
+     the bundled option records, the ts and js ports give the same verdict
+     and error text for all 3,013 (default, type) pairs; the installed
+     struct package differs on 50, and `test/option.test.ts` pins two.
+   - The surface words are the `term` fact. The generator words `sdk`,
+     `cli` and `mcp`; a target words any other with `term: { word, noun }`
+     in its model, as `py-data` now does. An older copy of the bundled
+     `py-data` keeps its words through `ts/src/legacy/consumer.ts`.
+     `package check` gained `target-term-since` and `target-term-ignored`.
+     The infrastructure pack's `seneca-provider` declares no surface, so
+     nothing changes for it.
+   - Verified: the baseline matches main byte for byte (89 variants,
+     178,336 files), and so does the out-of-tree run (23 variants, 66,562
+     files) once the checkout's path is normalised. The pull-request suite
+     ran 4,832 tests in 27 minutes: none failed, 5 skipped (no `erl`,
+     `elixir` or `dotnet`) and 1 to do, as on #834. The comment, prose,
+     dependency and vendor gates are clean. The lanes wait on the pull
+     request's chain.
 2. **The release.** The maintainer starts it, or asks for it:
    `make publish V=4.76.0`, or the next free version if another release
    takes that one first. Then the upgrade guide's heading and the language

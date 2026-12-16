@@ -2882,10 +2882,11 @@ term: { word: 'plugin', noun: 'plugin' }
 ```
 
 Earlier releases also worded `data` and `seneca-provider`. 4.76.0 words
-neither for a target other than `py-data`: without a `term`, generation
-reads the surface as unknown and names the target by its title, and
-`package check` warns about it. A release before 4.76.0 ignores `term`, and
-`package check` notes that when the package's `engines.sdkgen` admits one.
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.76.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ### Read placeholders from the target in a package's suite
 
