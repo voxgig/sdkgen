@@ -2671,7 +2671,7 @@ that outlives it. The client is such a node.
 The SDK's own `test/heap_test.exs` measures this against a control. In an
 SDK with every feature on, 20 rounds of 11 calls left no row that neither a
 result nor a client holds. Three rounds of the same calls with the scopes
-switched off left 160,707 such rows.
+switched off left more than 160,000 such rows.
 
 What the SDK hands a callback is among the rows the call frees: the fetch
 definition that `system.fetch` receives, the arguments of a function in the
