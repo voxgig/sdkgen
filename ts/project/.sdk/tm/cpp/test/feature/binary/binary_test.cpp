@@ -269,7 +269,7 @@ bool slotted(const std::vector<BinarySlotDef>& defs, const std::string& op, cons
 
 void findSlots() {
   Value entities = getp(sharedConfig(), "entity");
-  ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) } }));
+  ProjectNameSDK probe(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) } })));
   for (const auto& ename : sortedKeys(entities)) {
     SdkEntityPtr e = probe.entityByName(ename);
     if (!e) continue;

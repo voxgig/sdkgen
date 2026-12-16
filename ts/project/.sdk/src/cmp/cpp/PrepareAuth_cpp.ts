@@ -89,7 +89,7 @@ function render(spec: AuthSpec): string {
 
 ${own ? `#include <algorithm>
 ` : ''}#include <string>
-${cookie ? `#include <vector>
+${own || cookie ? `#include <vector>
 ` : ''}
 ${own ? `#include "clean.hpp"
 ` : ''}#include "option.hpp"
@@ -138,7 +138,8 @@ SpecPtr prepareAuth(CtxPtr ctx) {
   Value ${bag} = spec->${bag};
 ${'header' !== spec.where ? '' : `
   // A call passing the credential header as an argument its operation
-  // declares sends that value, under the declared or the run-time name.
+  // declares, or in its own headers, sends that value, under the declared
+  // or the run-time name.
   std::string declared = as_str(option(ctx, OPTION("auth.name")));
   std::transform(declared.begin(), declared.end(), declared.begin(),
     [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
@@ -282,20 +283,28 @@ void credentialMark(CtxPtr ctx, bool sent) {
 
 
 function ownHelper(): string {
-  return `// Whether the call passes a value for a header argument its point declares
-// under either lower-cased name, registering each such value: a redirect to
-// another origin drops what the registry knows.
+  return `// Whether the call passes a value under either lower-cased name, for a header
+// argument its point declares or in its own headers, registering each such
+// value: a redirect to another origin drops what the registry knows.
 bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b) {
-  bool own = false;
+  auto fold = [](std::string s) {
+    for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    return s;
+  };
+  std::vector<Value> own;
   for (const auto& arg : callArgs(ctx, "header")) {
-    if (is_nullish(arg.val)) continue;
-    std::string wire = arg.wire;
-    for (auto& c : wire) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    if (wire != a && wire != b) continue;
-    cleanAdd(ctx, Value(Struct::stringify(arg.val)));
-    own = true;
+    std::string wire = fold(arg.wire);
+    if (!is_nullish(arg.val) && (wire == a || wire == b)) own.push_back(arg.val);
   }
-  return own;
+  Value call = ctx->ctrl ? ctx->ctrl->headers : Value::undef();
+  if (call.is_map()) {
+    for (const auto& kv : *call.as_map()) {
+      std::string key = fold(kv.first);
+      if (!is_nullish(kv.second) && (key == a || key == b)) own.push_back(kv.second);
+    }
+  }
+  for (const auto& val : own) cleanAdd(ctx, Value(Struct::stringify(val)));
+  return !own.empty();
 }
 
 `

@@ -899,8 +899,8 @@ a feature's option, which a message that names the option prints.
 ### In a `cpp` template
 
 The generated `core/schema.hpp` holds the entries, and `util::OPTION(id)`
-gives the one for an id. The accessors are functions of the namespace
-`sdk::util`: `core/types.hpp` declares `option`, `featureOption` and
+gives the one for an id. The accessors are functions in `sdk::util`:
+`core/types.hpp` declares `option`, `featureOption` and
 `OPTION`, and `utility/option.hpp` declares `featureOptions`, `optionAt`,
 `configOption` and `secretsActive`. A read is
 `util::option(ctx, util::OPTION("base"))`, and `util::DERIVED()` holds the

@@ -425,15 +425,16 @@ static void a_write_into_the_options_changes_no_request() {
   ASSERT_EQ((int)sent->size(), 4, "one request a call");
   for (const auto& line : *sent) ASSERT_EQ(line, std::string("base x-probe-a"), "a write reached a request");
   Value held = util::optionWalk(client->optionsMap(), sdktest::pathOf("headers"));
-  ASSERT_TRUE(held.is_map() && 1 == held.as_map()->size() && map_contains(held, "x-probe-a"),
-              "the options hold the caller's headers: " + sdktest::vstr(held));
+  ASSERT_TRUE(held.is_map() && map_contains(held, "x-probe-a") && !map_contains(held, "x-probe-b") &&
+              !map_contains(held, "x-probe-c"), "the options hold the caller's headers: " + sdktest::vstr(held));
   ASSERT_EQ_VAL(util::optionWalk(client->optionsMap(), sdktest::pathOf("base")), Value(KEYLESS_BASE),
                 "the options hold the caller's base");
 }
 
 // D21: a call's control headers replace the client's of the same name,
-// whatever its case, for that call alone; a null removes one, and a value
-// under a credential name is masked from then on.
+// whatever its case, for that call alone; a null removes one, a value under
+// a credential name is masked from then on, and one under the scheme's
+// header name is sent in place of the client's credential.
 static void headers_in_a_call_s_control_reach_that_call_alone() {
   auto sent = std::make_shared<std::vector<std::string>>();
   vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
@@ -472,6 +473,37 @@ static void headers_in_a_call_s_control_reach_that_call_alone() {
   ASSERT_EQ((*sent)[1], std::string("x-probe-a=1 x-probe-b=2"), "the next call's headers");
   std::string seen = textOf(client->getUtility()->clean(client->getRootCtx(), Value("sent Bearer " + token)));
   ASSERT_TRUE(std::string::npos == seen.find(token), "a call's credential header is masked: " + seen);
+
+  // Where the scheme places its credential in a header, a call's own goes in its place.
+  Value config = makeConfig();
+  Value schemes = getp(config, "schemes");
+  Value scheme = schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
+  Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth")
+                                             : getp(sdktest::atHome(getp(config, "options")), "auth");
+  std::string where = textOf(getp(auth, "in"));
+  const OptionEntry* key = util::OPTION("apikey");
+  if (!auth.is_map() || "hmac" == textOf(getp(scheme, "kind")) || !(where.empty() || "header" == where) ||
+      nullptr == key || !key->active) {
+    std::cout << "construction: no scheme sends a credential header, so a call's own goes unpinned\n";
+    return;
+  }
+  Value keyed = sdktest::atPath(vmap({
+    {"base", Value(KEYLESS_BASE)}, {"apikey", Value("client-key-q7")},
+    {"auth", vmap({{"name", Value("x-probe-key")}})},
+    {"feature", vmap({{"secrets", vmap({{"active", Value(false)}})}})},
+    {"system", vmap({{"fetch", Value(fetch)}})}}));
+  Value credential = getp(scheme, "credential").is_list() ? getp(scheme, "credential") : getp(config, "credential");
+  if (credential.is_list()) {
+    for (const Value& name : *credential.as_list()) vs::setpath_v(keyed, name, Value("client-key-q7"));
+  }
+  sent->clear();
+  client = std::make_shared<ProjectNameSDK>(keyed);
+  call(vmap({{"X-Probe-Key", Value("call-key-w2")}}));
+  ASSERT_EQ((int)sent->size(), 1, "one request a call");
+  if (1 == sent->size()) {
+    ASSERT_EQ((*sent)[0], std::string("x-probe-key=call-key-w2"),
+              "a call's credential header goes in place of the client's");
+  }
 }
 
 int main() {
