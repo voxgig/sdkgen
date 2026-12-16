@@ -20,10 +20,11 @@ from projectname_sdk.features import _has_feature, _make_feature
 
 
 class ProjectNameSDK:
-    # The options hold the credential. A slot keeps them reachable as
-    # `client.options` and out of `vars(client)` and every attribute dump;
-    # the dict entry keeps the instance open for everything else.
-    __slots__ = ("_options", "__dict__")
+    # The options hold the credential. Slots keep the map the client reads
+    # and the copy `client.options` returns out of `vars(client)` and every
+    # attribute dump; the dict entry keeps the instance open for everything
+    # else.
+    __slots__ = ("_options", "_options_copy", "__dict__")
 
     def __init__(self, options=None):
         self.mode = "live"
