@@ -18,14 +18,14 @@ import { aliasCmpText } from '../dist/action/target.js'
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
-  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
+  KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
-  REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
+  REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
-import { CODEC_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -331,6 +331,29 @@ function findFile(out: Record<string, string>, suffix: string): string | undefin
 }
 
 
+// A ts or js entity test's call to runLiveEntity, whose entity, flow and facts
+// are each a JSON string.
+const LIVE_STRING = '("(?:[^"\\\\]|\\\\.)*")'
+const LIVE_CALL = new RegExp('return runLiveEntity\\(setup, JSON\\.parse\\(' + LIVE_STRING +
+  '\\), JSON\\.parse\\(' + LIVE_STRING + '\\), \'\\w+\', JSON\\.parse\\(' + LIVE_STRING + '\\), ')
+
+function liveArgs(src: string): { entity: any, flow: any, facts: any } | undefined {
+  const m = LIVE_CALL.exec(src)
+  return null == m ? undefined : {
+    entity: JSON.parse(JSON.parse(m[1])),
+    flow: JSON.parse(JSON.parse(m[2])),
+    facts: JSON.parse(JSON.parse(m[3])),
+  }
+}
+
+// The test with each live argument written out as its JSON, for a pattern to read.
+function liveSource(src: string): string {
+  return src.replace(new RegExp(LIVE_CALL.source, 'g'), (call: string) =>
+    call.replace(new RegExp('JSON\\.parse\\(' + LIVE_STRING + '\\)', 'g'),
+      (_: string, text: string) => JSON.parse(text)))
+}
+
+
 // The lines of the layout tree a README draws under its `### ... structure`
 // heading, each with the path it names below the tree's root.
 function structureTree(readme: string): { line: string, path: string }[] {
@@ -607,9 +630,13 @@ describe('generate', () => {
   })
 
 
+  // Each generation is kept for the target's own tree alone.
   const foldOut = new Map<string, Promise<Record<string, string>>>()
   const generateFold = (target: string) => {
-    if (!foldOut.has(target)) foldOut.set(target, generate([target], undefined, FOLD_ENTITY))
+    if (!foldOut.has(target)) {
+      foldOut.set(target, generate([target], undefined, FOLD_ENTITY)
+        .then((out) => Object.fromEntries(filesFor(out, target))))
+    }
     return foldOut.get(target)!
   }
 
@@ -947,6 +974,50 @@ describe('generate', () => {
     ok(!structure(none['clojure/README.md']).includes('sdk.entity.'),
       'with no active entity the namespace paragraph still names an entity namespace')
   })
+
+
+  // A function is one JVM method, whose code has a fixed limit, so the
+  // generated run grows by one call per entity and not by each check.
+  test('clojure: the generated test run calls a function per entity, which holds that entity\'s checks', async () => {
+    const gentest = (await generate(['clojure']))['clojure/test/sdk/gentest.clj']
+    const fns = gentest.split(/^(?=\(defn)/m).slice(1)
+      .map((block: string) => [/^\(defn-? (\S+) \[rec\]/.exec(block)![1], block] as [string, string])
+    const run = fns.find(([name]) => 'run' === name)
+    ok(null != run, 'no run function')
+    ok(!/\(t\/run-check rec "/.test(run![1]), 'run holds a check of its own:\n' + run![1])
+
+    const own = fns.filter(([name]) => name.startsWith('run-'))
+    ok(0 < own.length, 'no function of an entity\'s checks')
+    for (const [name, block] of own) {
+      const labels = [...block.matchAll(/\(t\/run-check rec "([^"]+)"/g)].map((m) => m[1])
+      ok(0 < labels.length && labels.every((label) => label.endsWith('-' + name.slice(4))),
+        name + ' holds another entity\'s checks: ' + labels.join(', '))
+      ok(run![1].includes('  (' + name + ' rec)\n'), 'run does not call ' + name)
+    }
+  })
+
+
+  // A test that only reads the config reads the one every client shares, as
+  // the construction test alone changes what it reads.
+  const FRESH_CONFIG: Record<string, string[]> = {
+    java: ['java/test/ConstructionTest.java'],
+    kotlin: ['kotlin/test/ConstructionTest.kt'],
+    scala: ['scala/sdktest/ConstructionTest.scala'],
+    csharp: ['csharp/test/ConstructionTest.cs'],
+  }
+  const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))
+    .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+    .map((f: string) => f.replace(/\.aontu$/, ''))
+  for (const [target, fresh] of Object.entries(FRESH_CONFIG)) {
+    test(target + ': only the construction test builds a config of its own', async () => {
+      const files = await generate([target], undefined, undefined, undefined, everyFeature)
+      const builders = Object.keys(files)
+        .filter((path) => path.startsWith(target + '/') && /\b(makeConfig|MakeConfig)\(\)/.test(files[path]))
+        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$/.test(path))
+        .sort()
+      deepStrictEqual(builders, fresh)
+    })
+  }
 
 
   // A bundled target leaves some optional components to a shared default, and
@@ -1456,10 +1527,12 @@ describe('generate', () => {
       ['doc-link-dangling README.md notes.md', 'doc-link-dangling SKILL.md notes.md'])
     const readme = out['README.md']
     deepStrictEqual(wellFormed(readme), [])
-    const row = readme.split('\n').find((line: string) => line.startsWith('| **Planet** |')) || ''
-    strictEqual(row, '| **Planet** | Planets \\| moons.<br><br>&#96;&#96;&#96;python<br>raise SystemExit(3)<br>' +
+    // Each row starts with the anchor the entity diagram's box leads to.
+    const row = readme.split('\n').find((line: string) => line.startsWith('| <a id="entity-planet"></a>**Planet** |')) || ''
+    strictEqual(row, '| <a id="entity-planet"></a>**Planet** | Planets \\| moons.<br><br>&#96;&#96;&#96;python<br>raise SystemExit(3)<br>' +
       '&#96;&#96;&#96;<br>See guide and $&#36;name$&#36;. | `/planet` |')
-    ok(readme.includes('| **Record** | Own [notes](notes.md) \\| here |'), 'the project\'s own link was unwrapped')
+    ok(readme.includes('| <a id="entity-record"></a>**Record** | Own [notes](notes.md) \\| here |'),
+      'the project\'s own link was unwrapped')
     ok(readme.includes('Summary with a page and [the site](https://example.com/a_(b))'), 'the spec summary')
     ok(readme.includes('at [example.com/a_(b) c](https://example.com/a_%28b%29%20c/).'), 'the website link')
     ok(!/^```python$/m.test(readme), 'a fence from the spec opened in the root README')
@@ -2002,7 +2075,7 @@ main: kit: feature: station: {
     ['swift', /Config\.swift$/],
     ['perl', /config\.pm$/],
     // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
-    ['cpp', /core\/config\.hpp$/],
+    ['cpp', /core\/config\.cpp$/],
   ]
 
   test('every SDK target\'s config is checked for the feature transport role', () => {
@@ -2220,9 +2293,21 @@ main: kit: feature: station: {
   })
 
 
+  // go writes the setup every entity and direct test calls once, in a file
+  // of its own: there, not in each test file, is where the live client is made.
+  const SHARED_SETUP: Record<string, string> = { go: 'go/test/setup_test.go' }
+
+  function setupFiles(out: Record<string, string>, target: string): [string, string][] {
+    const shared = SHARED_SETUP[target]
+    return null == shared ? testFiles(out, target) :
+      filesFor(out, target).filter(([n]) => shared === n)
+  }
+
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
+      // rust's crate root of the entity tests holds module lines alone.
+      .filter(([n]) => 'rust/tests/entity/main.rs' !== n)
       .filter(([n]) => /(entity|direct)/i.test(n) &&
         (/test/i.test(n) || /\.t$/.test(n)) &&
         !/\.(json|md|txt|ya?ml)$/i.test(n))
@@ -2238,7 +2323,7 @@ main: kit: feature: station: {
       // cpp's direct tests run against a mock fetch alone.
       const ENTITY_ONLY = ['cpp']
       const liveFiles = (files: Record<string, string>, target: string) =>
-        testFiles(files, target).filter(([n]) => !ENTITY_ONLY.includes(target) || /entity/i.test(n))
+        setupFiles(files, target).filter(([n]) => !ENTITY_ONLY.includes(target) || /entity/i.test(n))
 
       const servers =
         "main: kit: info: servers: [ { url: 'https://{tenant}.example.com/{region}'," +
@@ -2324,6 +2409,69 @@ main: kit: feature: station: {
     })
 
 
+  // go compiles every test file of a package as one unit, so the setup each
+  // entity and direct test calls is written once rather than into each file.
+  test('go: the entity and direct tests call one shared setup', async () => {
+    const out = await generate(['go'], undefined, BASIC_TEMPLATED)
+    const tests = filesFor(out, 'go').filter(([n]) => /_(entity|direct)_test\.go$/.test(n))
+    ok(0 < tests.length, 'go: no entity or direct tests')
+    const gaps: string[] = []
+    for (const [name, text] of tests) {
+      if (/envOverride\(|loadEnvLocal\(|liveClientOptions\(/.test(text)) {
+        gaps.push(name + ' carries a setup of its own')
+      }
+      if (!/return setup(Entity|Direct)\(/.test(text)) {
+        gaps.push(name + ' does not call the shared setup')
+      }
+      if (/_direct_test\.go$/.test(name) && !/^type \w+DirectSetupResult = directTestSetup$/m.test(text)) {
+        gaps.push(name + ' drops the name of its setup\'s type')
+      }
+    }
+    deepStrictEqual(gaps, [])
+    const setup = out['go/test/setup_test.go']
+    ok(null != setup, 'go: no shared setup file')
+    for (const fn of ['setupEntity', 'setupDirect']) {
+      strictEqual((setup.match(new RegExp('^func ' + fn + '\\(', 'gm')) || []).length, 1, fn)
+    }
+  })
+
+
+  // go refuses to compile a package that imports what it does not use, and an
+  // entity's test file is written when either of its flows is active. With the
+  // setup in a file of its own, what a test file reads depends on its flows:
+  // a file flow that creates, one that only reads, and one whose entity takes
+  // nothing a request could get wrong each read different packages.
+  test('go: a test file uses every package it imports, whichever flows are active', async () => {
+    const gaps: string[] = []
+    const shapes: [string, string, string[]][] = [
+      ['both flows', CODEC_MODEL, ['episode', 'artwork']],
+      ['the file flow alone', FILE_ALONE_MODEL, ['episode', 'artwork', 'logo']],
+    ]
+    for (const [label, model, entities] of shapes) {
+      const out = await generate(['go'], undefined, model)
+      for (const ent of entities) {
+        const text = out['go/test/' + ent + '_entity_test.go'] ?? ''
+        ok(/t\.Run\("file"/.test(text), label + ': ' + ent + ' has no file test')
+        strictEqual(/t\.Run\("basic"/.test(text), 'both flows' === label, label + ': ' + ent)
+      }
+      for (const [name, text] of filesFor(out, 'go').filter(([n]) => /_test\.go$/.test(n))) {
+        const block = /^import \(\n([\s\S]*?)^\)\n/m.exec(text)
+        if (null == block) continue
+        const body = text.slice(block.index + block[0].length)
+        for (const line of block[1].split('\n')) {
+          const named = /^\s*(?:(\w+) )?"([^"]+)"$/.exec(line)
+          if (null == named) continue
+          const pkg = named[1] ?? named[2].split('/').pop() as string
+          if (!new RegExp('\\b' + pkg + '\\.').test(body)) {
+            gaps.push(label + ': ' + name + ' imports ' + pkg + ' and does not use it')
+          }
+        }
+      }
+    }
+    deepStrictEqual(gaps, [])
+  })
+
+
   // A README names the environment its generated files read, and that alone.
   // Its own example programs may read what they like; every other name it
   // gives is read by a generated file. Every name the env fact spells that a
@@ -2378,8 +2526,10 @@ main: kit: feature: station: {
 
     const gaps: string[] = []
     for (const target of targets) {
+      // cpp's config.hpp declares what its config.cpp defines.
       const configs = filesFor(out, target).filter(([path]) =>
-        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path))
+        /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path) &&
+        !/\.hpp$/.test(path))
       if (1 !== configs.length) {
         gaps.push(target + ': expected one config file, found ' +
           JSON.stringify(configs.map(([path]) => path)))
@@ -3168,6 +3318,81 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  // Every program that includes the SDK compiles config.hpp, so the config's
+  // JSON lives in a source of the library instead, compiled once.
+  test('cpp: the config JSON is defined in core/config.cpp, not in config.hpp', async () => {
+    const out = await generate(['cpp'])
+
+    const header = findFile(out, 'cpp/core/config.hpp')
+    const source = findFile(out, 'cpp/core/config.cpp')
+    ok(null != header, 'cpp: no core/config.hpp generated')
+    ok(null != source, 'cpp: no core/config.cpp generated')
+
+    ok(/^const char\* config_json\(\);$/m.test(header!),
+      'cpp: config.hpp does not declare config_json():\n' + header)
+    ok(!header!.includes('\\"'),
+      'cpp: config.hpp still holds a JSON literal:\n' + header)
+
+    const body = /const char\* config_json\(\) \{\n {2}return\n([\s\S]*?);\n\}/.exec(source!)
+    ok(null != body, 'cpp: config.cpp does not define config_json():\n' + source)
+    const json = body![1].split('\n')
+      .map((line: string) => line.trim().slice(1, -1))
+      .join('')
+      .replace(/\\(["\\])/g, '$1')
+    ok(null != JSON.parse(json).entity?.planet,
+      'cpp: the JSON in config.cpp is not the config: ' + json.slice(0, 200))
+
+    ok(/^LIB_SRCS := \$\(sort \$\(wildcard core\/\*\.cpp /m.test(findFile(out, 'cpp/Makefile')!),
+      'cpp: the Makefile does not compile core/*.cpp into libsdk.a')
+  })
+
+
+  // Every test program compiles the SDK's headers, each entity's among them,
+  // so the entity and direct tests build in groups, not one program each.
+  test('cpp: the test programs do not grow with the entity count', async () => {
+    const MORE = ['thing', 'box', 'item', 'widget', 'carton', 'parcel', 'tray', 'shelf', 'rack',
+      'pallet', 'bundle', 'crate']
+
+    const programs = (out: Record<string, string>) => {
+      const mk = findFile(out, 'cpp/test/entities.mk') || ''
+      const grouped: string[] = (mk.split('GROUPED_TEST_SRCS :=')[1] || '').match(/test\/\S+\.cpp/g) || []
+      const sources = Object.keys(out)
+        .filter((p: string) => /^cpp\/test\/[^/]+\.cpp$/.test(p))
+        .map((p: string) => p.slice('cpp/'.length))
+      for (const test of grouped) {
+        ok(sources.includes(test), 'cpp: entities.mk names a test that was not generated: ' + test)
+      }
+      const groups = sources.filter((p: string) => /^test\/entities_\d+_test\.cpp$/.test(p)).sort()
+      const members = groups.map((p: string) =>
+        [...out['cpp/' + p].matchAll(/^#include "([^"]+)"$/gm)].map((m) => 'test/' + m[1]))
+      deepStrictEqual(members.flat().sort(), [...grouped].sort(),
+        'cpp: the groups do not include exactly the tests entities.mk names')
+      for (const [i, group] of groups.entries()) {
+        const runs = out['cpp/' + group].match(/sdktest::grouped\(\w+::suite\)/g) || []
+        strictEqual(runs.length, members[i].length, 'cpp: ' + group + ' does not run each test it includes')
+      }
+      return {
+        programs: sources.filter((p: string) => !grouped.includes(p)),
+        sizes: members.map((m: string[]) => m.length),
+      }
+    }
+
+    const fixture = programs(await generate(['cpp']))
+    ok(0 < fixture.sizes.length, 'cpp: the fixture\'s entity tests are not grouped')
+
+    const sixteen = programs(await generate(['cpp'], undefined,
+      MORE.slice(0, 9).map(namedEntity).join('')))
+    deepStrictEqual(sixteen.programs, fixture.programs,
+      'cpp: nine more entities changed the programs make test compiles')
+    deepStrictEqual(sixteen.sizes, [32])
+
+    const nineteen = programs(await generate(['cpp'], undefined, MORE.map(namedEntity).join('')))
+    strictEqual(nineteen.programs.length, fixture.programs.length + 1,
+      'cpp: nineteen entities should take two group programs')
+    deepStrictEqual(nineteen.sizes, [18, 20])
+  })
+
+
   // --- Reserved-name collisions ---------------------------------------------
   //
   // Every one of these shipped a broken SDK to the corpus. They are pinned per
@@ -3361,6 +3586,61 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(/Inputs\b/.test(create) && /Title\b/.test(create) &&
       !/\b(Id|CreatedAt|Status)\b/.test(create),
     'go: AssetCreateData is not the request body:\n' + create)
+  })
+
+
+  test('go: MatchTyped takes a match type that holds every route parameter', async () => {
+    const out = await generate(['go'], undefined, matchSlotModel())
+
+    const types = findFile(out, 'go/entity/types.go') ?? ''
+    const struct = (name: string) =>
+      (new RegExp('type ' + name + ' struct \\{[^}]*\\}').exec(types) ?? [''])[0]
+    strictEqual(struct('ProjectMatch'), 'type ProjectMatch struct {\n' +
+      '\tId any `json:"id,omitempty"`\n' +
+      '\tTitle *string `json:"title,omitempty"`\n' +
+      '}', 'go: a parameter typed otherwise than its field is not any')
+    strictEqual(struct('ItemPageMatch'), 'type ItemPageMatch struct {\n' +
+      '\tId *string `json:"id,omitempty"`\n' +
+      '\tTitle *string `json:"title,omitempty"`\n' +
+      '\tBoxId *string `json:"box_id,omitempty"`\n' +
+      '\tItemId *string `json:"item_id,omitempty"`\n' +
+      '\tPageNumber *int `json:"page_number,omitempty"`\n' +
+      '}', 'go: the parent route parameters are not in the match type')
+
+    for (const [file, cls, match] of [['project', 'ProjectEntity', 'ProjectMatch'],
+      ['photo', 'PhotoEntity', 'PhotoMatch']]) {
+      const ent = findFile(out, 'go/entity/' + file + '_entity.go') ?? ''
+      ok(ent.includes('func (e *' + cls + ') MatchTyped(match ...' + match + ') ' + match + ' {'),
+        'go: ' + cls + '.MatchTyped does not take ' + match)
+    }
+  })
+
+
+  test('py: match_get and match_set name a match type that holds every route parameter', async () => {
+    const out = await generate(['py'], undefined, matchSlotModel())
+
+    const types = findFile(out, 'demo_types.py') ?? ''
+    const dict = (name: string) =>
+      (new RegExp('class ' + name + '\\(TypedDict, total=False\\):\\n(    .*\\n)*').exec(types) ?? [''])[0]
+    strictEqual(dict('ProjectMatch'), 'class ProjectMatch(TypedDict, total=False):\n' +
+      '    id: Any\n' +
+      '    title: str\n', 'py: a parameter typed otherwise than its field is not Any')
+    strictEqual(dict('ItemPageMatch'), 'class ItemPageMatch(TypedDict, total=False):\n' +
+      '    id: str\n' +
+      '    title: str\n' +
+      '    box_id: str\n' +
+      '    item_id: str\n' +
+      '    page_number: int\n', 'py: the parent route parameters are not in the match type')
+
+    for (const [file, match] of [['project', 'ProjectMatch'], ['photo', 'PhotoMatch']]) {
+      const ent = findFile(out, 'entity/' + file + '_entity.py') ?? ''
+      ok(ent.includes('    def match_get(self) -> ' + match + ':'),
+        'py: ' + file + ' match_get does not return ' + match)
+      ok(ent.includes('    def match_set(self, args: Optional[' + match + '] = None):'),
+        'py: ' + file + ' match_set does not take ' + match)
+      ok(ent.includes('from typing import Optional\n') && ent.includes('    ' + match + ',\n)'),
+        'py: ' + file + ' does not import Optional and ' + match)
+    }
   })
 
 
@@ -4096,10 +4376,14 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 
 
   // A quick start leads with the first active entity, so each model shows a
-  // different operation.
+  // different operation. Each generation is kept for its documents alone.
+  const DOC_PAGE = /^(?:README\.md|[^/]+\/(?:README|REFERENCE)\.md)$/
   const modelOut = new Map<string, Promise<Record<string, string>>>()
   const generateModel = (shape: string, extra: string | undefined) => {
-    if (!modelOut.has(shape)) modelOut.set(shape, generate(sdkTargets(), undefined, extra))
+    if (!modelOut.has(shape)) {
+      modelOut.set(shape, generate(sdkTargets(), undefined, extra).then((out) =>
+        Object.fromEntries(Object.entries(out).filter(([path]) => DOC_PAGE.test(path)))))
+    }
     return modelOut.get(shape)!
   }
 
@@ -4340,7 +4624,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     for (const [shape, extra] of DOC_MODELS) {
       const out = await generateModel(shape, extra)
       for (const [path, text] of Object.entries(out)) {
-        if (!/^(?:README\.md|[^/]+\/(?:README|REFERENCE)\.md)$/.test(path)) continue
+        if (!DOC_PAGE.test(path)) continue
         const flat = text.replace(/`/g, '').replace(/\s+/g, ' ')
         for (const re of RECORD_RESULT) {
           const m = re.exec(flat)
@@ -4513,6 +4797,30 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       }
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // tsc types an object literal key by key, and only a live run reads these.
+  test('ts and js entity tests pass runLiveEntity its model as JSON strings', async () => {
+    const out = await generate(['ts', 'js'], undefined, getOnlyFlows(), undefined, undefined,
+      getOnlyBuildctx())
+    const passed: Record<string, Record<string, any>> = { ts: {}, js: {} }
+    const gaps: string[] = []
+    for (const target of ['ts', 'js']) {
+      for (const [name, src] of testFiles(out, target)) {
+        if (!String(src).includes('return runLiveEntity(setup, ')) continue
+        const args = liveArgs(String(src))
+        if (null == args) gaps.push(`${target}:${name} passes runLiveEntity an object literal`)
+        else passed[target][args.entity.name] = args
+      }
+    }
+    deepStrictEqual(gaps, [])
+    ok(Object.values(passed.ts).some((args: any) => 0 < Object.keys(args.facts).length),
+      'no entity test carries definition facts, so the fixture tests nothing of them')
+    // The ts flow steps also carry the model's index$, which no live run reads.
+    const data = (value: any) => JSON.parse(JSON.stringify(value,
+      (key: string, v: any) => key.endsWith('$') ? undefined : v))
+    deepStrictEqual(data(passed.js), data(passed.ts), 'ts and js pass runLiveEntity different values')
   })
 
 
@@ -4751,7 +5059,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
           gaps.push(`${target}:${file[0]} does not read ${field} from the listed record`)
         }
         if (['ts', 'js'].includes(target) &&
-          !text.includes(`"route":${JSON.stringify(route)},"record":{"${field}":"${field}"}`)) {
+          !liveSource(text).includes(`"route":${JSON.stringify(route)},"record":{"${field}":"${field}"}`)) {
           gaps.push(`${target}:${file[0]} does not name ${route} to the live harness`)
         }
       }
@@ -4792,7 +5100,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         if (null != offline[target] && !text.includes(offline[target])) {
           gaps.push(`${target}:${file[0]} reads the fixture record in a live run`)
         }
-        if (['ts', 'js'].includes(target) && (/LOAD: skipped/.test(text) || /"route":"GET \/(colleges|rates)/.test(text))) {
+        if (['ts', 'js'].includes(target) && (/LOAD: skipped/.test(text) || null == liveArgs(text) ||
+          /"route":"GET \/(colleges|rates)/.test(liveSource(text)))) {
           gaps.push(`${target}:${file[0]} skips the load, or names an offline route to the live harness`)
         }
       }
@@ -4855,6 +5164,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       new RegExp(`ref01_?data(\\.${field}\\b|[^\\n]{0,12}["']${field}["']|\\}\\{${field}\\})`, 'i').test(text)
     const seeds = (text: string) => text.split('\n').some((line: string) =>
       /\bslug\b/.test(line) && /(["']id["']|\.id\b|\{id\})/.test(line) && /(=|put\(|setp\()/.test(line))
+    // go's entity test names the field, and its shared setup copies the key there.
+    const sharedSeeds = (target: string, text: string) => null != SHARED_SETUP[target] &&
+      /\bidfield:\s*"slug"/.test(text) && setupFiles(out, target).some(([, setup]) =>
+        /recMap\[spec\.idfield\] = recMap\["id"\]/.test(setup))
     for (const target of targets) {
       for (const name of ['device', 'article']) {
         const file = testFiles(out, target).find(([n]) => new RegExp(name + '_?entity', 'i').test(n))
@@ -4865,7 +5178,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         const text = String(file[1])
         if (!reads(text, 'slug')) gaps.push(`${target}:${file[0]} does not read the slug`)
         if (reads(text, 'id')) gaps.push(`${target}:${file[0]} reads the identity from id`)
-        if (!seeds(text)) gaps.push(`${target}:${file[0]} leaves the fixture key out of the slug`)
+        if (!seeds(text) && !sharedSeeds(target, text)) {
+          gaps.push(`${target}:${file[0]} leaves the fixture key out of the slug`)
+        }
       }
     }
     const config = filesFor(out, 'ts').find(([n]) => /(^|\/)src\/Config\.ts$/.test(n))
@@ -5012,7 +5327,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       for (const kind of ['direct', 'entity'] as const) {
         const found = files.find(([n]) => new RegExp('quote_?' + kind, 'i').test(n))
         if (null == found) gaps.push(`${target}: no quote ${kind} test`)
-        else if (!/["']?asset["']?\W[^\n]*["']BTC["']/.test(found[1])) {
+        else if (!/["']?asset["']?\W[^\n]*["']BTC["']/.test(liveSource(found[1]))) {
           gaps.push(`${target}:${found[0]} does not send asset BTC`)
         }
         // The ts and js harness also carries the definition, enum and all.
@@ -6177,7 +6492,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: the Makefile does not include the feature fragments')
     ok(!/secrets/i.test(makefile!),
       'ocaml: the template Makefile must stay feature-agnostic (it names secrets)')
-    ok(/\$\(FEATURE_LIB\) \$\(SDK_TEST\) \$\(FEATURE_OBJ\) \$\(FEATURE_LINK\)/.test(makefile!),
+    ok(/\$\(FEATURE_LIB\) \$\(SDK_TEST:\.ml=\.cmo\) \$\(FEATURE_OBJ\) \$\(FEATURE_LINK\)/.test(makefile!),
       'ocaml: run_sdk_test does not link the secrets tier')
     ok(/depexts: \[\n  \["libssl-dev"\]/.test(findFile(out, '.opam')!),
       'ocaml: a transport-needing group must declare the OpenSSL depext in the opam file')
@@ -6276,6 +6591,46 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/^let feature_plugins \(_name : string\) = \[\]$/m.test(findFile(plain, 'ocaml/sdk_config.ml')!),
       'ocaml: a model without secrets must emit the EMPTY polymorphic accessor')
   })
+
+
+  // Every test executable links the whole SDK, entities included, so a
+  // compile per executable multiplies the build by their count.
+  test('ocaml: make test compiles each module once and links every executable from the compiled modules',
+    async (t) => {
+      const make = toolchain('make')
+      if (null == make) return t.skip('needs make')
+      const out = await generate(['ocaml'])
+      const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ocaml-make-'))
+      try {
+        for (const [file, text] of filesFor(out, 'ocaml')) {
+          Fs.mkdirSync(Path.dirname(Path.join(dir, file)), { recursive: true })
+          writeFileSync(Path.join(dir, file), text)
+        }
+        const run = spawnSync(make, ['-n', 'test'], { encoding: 'utf8', cwd: Path.join(dir, 'ocaml') })
+        strictEqual(run.status, 0, 'ocaml: make -n test failed:\n' + run.stderr)
+        const commands = run.stdout.replace(/\\\n/g, ' ').split('\n').filter((line) => /^ocamlc\s/.test(line))
+        const compiled: Record<string, number> = {}
+        for (const command of commands) {
+          for (const word of command.split(/\s+/).filter((w) => w.endsWith('.ml'))) {
+            compiled[word] = (compiled[word] ?? 0) + 1
+          }
+        }
+        strictEqual(compiled['sdk_config.ml'], 1, 'ocaml: sdk_config.ml is not compiled exactly once:\n' + run.stdout)
+        deepStrictEqual(Object.entries(compiled).filter(([, n]) => 1 < n), [],
+          'ocaml: make test compiles these modules more than once')
+        const links = commands.filter((command) => / -o run_\w+$/.test(command))
+        deepStrictEqual(links.map((link) => link.replace(/^.* -o /, '')).sort(),
+          ['run_concurrency_test', 'run_omni_smoke', 'run_primary_corpus', 'run_sdk_test', 'run_struct_corpus'])
+        for (const link of links) {
+          ok(!/\.ml\b/.test(link), 'ocaml: an executable is linked from source:\n' + link)
+        }
+        ok(commands.every((command) => links.includes(command) || / -c \S+\.ml$/.test(command)),
+          'ocaml: a command other than a link compiles more than one module:\n' + commands.join('\n'))
+      }
+      finally {
+        Fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
 
 
   test('csharp: active secrets emits plugin defs and trims inactive groups', async () => {
@@ -6562,7 +6917,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     // Makefile of its own, and findFile matches on a path SUFFIX.
     const make = findFile(out, 'scala/Makefile')
     ok(null != make, 'scala: no Makefile generated')
-    ok(/--main-class SecretsTestMain/.test(make!),
+    ok(/^\t\$\(main\) SecretsTestMain$/m.test(make!),
       'scala: the secrets suite is not run by `make test`')
     ok(null != findFile(out, 'sdktest/feature/secrets/SecretsTestMain.scala'),
       'scala: the secrets suite is named by the Makefile but was not generated')
@@ -7071,6 +7426,33 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A process per block makes the check grow with the docs, a few blocks an entity.
+  test('rb: the README syntax check compiles every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['rb'])
+      const suite = findFile(out, 'test/readme_examples_test.rb')
+      ok(null != suite, 'rb: no readme_examples_test.rb generated')
+      const method = (name: string) => {
+        const m = new RegExp('\\n  def ' + name + '\\b[\\s\\S]*?\\n  end\\n').exec(suite!)
+        ok(null != m, 'rb: readme_examples_test.rb defines no ' + name)
+        return m![0]
+      }
+      const check = method('test_ruby_snippets_have_valid_syntax')
+      ok(/ruby_blocks\.each do \|blk\|[\s\S]*syntax_error\(blk\)/.test(check),
+        'rb: the syntax test does not check each block through syntax_error:\n' + check)
+      ok(!/Open3|Tempfile|system\(|spawn|`/.test(check),
+        'rb: the syntax test starts a process for each block:\n' + check)
+      const compile = method('syntax_error')
+      ok(/if defined\?\(RubyVM::InstructionSequence\)\s+begin\s+RubyVM::InstructionSequence\.compile\(blk\[:code\], "#\{blk\[:doc\]\} ##\{blk\[:n\]\}"\)/
+        .test(compile), 'rb: syntax_error does not compile the block in process, under its label:\n' + compile)
+      ok(/\n    else\n      ruby_c_error\(blk\[:code\]\)\n    end\n/.test(compile),
+        'rb: only a Ruby without RubyVM may fall back to ruby -c:\n' + compile)
+      strictEqual(suite!.split('"ruby", "-c"').length - 1, 1,
+        'rb: ruby -c is started from more than the fallback')
+      ok(method('ruby_c_error').includes('"ruby", "-c"'), 'rb: the fallback does not run ruby -c')
+    })
+
+
   // lua runner swap: the omni resolver, its vendored port and the
   // must-fail smoke test are generated; the superseded struct runner is
   // not. The struct resync rides along: the vendored struct is now the
@@ -7256,6 +7638,52 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // Each test artifact compiles every module it reaches, so an artifact per
+  // suite compiles the whole SDK once per suite. A test process holds what its
+  // tests allocated until it exits, so a suite whose memory grows with the
+  // model stays an artifact of its own.
+  test('zig: zig build test runs each suite that grows with the model alone, and the other suites that use the SDK in one artifact',
+    async () => {
+      const out = await generate(['zig'], undefined,
+        'main: kit: feature: secrets: { active: true plugin: vault: active: true }', undefined,
+        ['test', 'log', 'secrets'])
+      const build = findFile(out, 'zig/build.zig')!
+      const steps = (build.match(/test_step\.dependOn\(&(\w+)\.step\)/g) ?? []).sort()
+      deepStrictEqual(steps, ['test_step.dependOn(&run_sdk_test.step)', 'test_step.dependOn(&run_secrets.step)',
+        'test_step.dependOn(&run_t.step)', 'test_step.dependOn(&run_t.step)'],
+      'zig: the test step runs other artifacts than the shared one, the model-sized suites\', the feature suite\'s and the engine\'s')
+      ok(/const sdk_test_mod = b\.createModule\(\.\{\s*\.root_source_file = b\.path\("test\/sdk_test\.zig"\)/.test(build),
+        'zig: the shared artifact is not rooted at test/sdk_test.zig')
+      const listed = (name: string): string[] => {
+        const loop = new RegExp('const ' + name + ' = \\[_\\]\\[\\]const u8\\{([^}]*)\\};\\s*for \\(' + name + '\\)').exec(build)
+        ok(null != loop, 'zig: build.zig has no ' + name + ' loop:\n' + build)
+        return [...loop![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()
+      }
+      const alone = listed('model_files')
+      deepStrictEqual(alone, ['test/clean_test.zig', 'test/feature_test.zig', 'test/generated_test.zig'],
+        'zig: the suites whose memory grows with the model are not each an artifact of their own')
+
+      // A gated feature's suite ships with the feature's source, and runs
+      // only where build.zig gives it a step, as an artifact of its own.
+      const gated = (path: string) => /^zig\/test\/feature\/(\w+)\//.exec(path)?.[1]
+      const suites = filesFor(out, 'zig')
+        .filter(([path, text]) => path.startsWith('zig/test/') && /^test "/m.test(text) &&
+          (null == gated(path) || build.includes('b.step("test-' + gated(path) + '"')))
+        .map(([path, text]) => ({ path: path.slice('zig/'.length), sdk: /@import\("sdk"\)/.test(text),
+          feature: gated(path) }))
+      deepStrictEqual(listed('engine_files'), suites.filter((s) => !s.sdk).map((s) => s.path).sort(),
+        'zig: an engine artifact is not exactly a suite that imports no SDK')
+      deepStrictEqual(suites.filter((s) => null != s.feature).map((s) => s.feature), ['secrets'],
+        'zig: the secrets suite is not the one gated suite with a step')
+      const root = out['zig/test/sdk_test.zig']
+      ok(null != root, 'zig: no test/sdk_test.zig generated')
+      const imported = [...root.matchAll(/_ = @import\("([^"]+)"\);/g)].map((m) => 'test/' + m[1]).sort()
+      deepStrictEqual(imported, suites.filter((s) => s.sdk && null == s.feature && !alone.includes(s.path))
+        .map((s) => s.path).sort(),
+      'zig: test/sdk_test.zig does not import exactly the other suites that use the SDK')
+    })
+
+
   test('rust: feature/mod.rs declares exactly the model features', async () => {
     const out = await generate(['rust'])
 
@@ -7276,6 +7704,72 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ok(!mod!.includes('pub mod ' + unselected + ';'),
         'rust: feature/mod.rs declares ' + unselected + ', which the model ' +
         'never selected — the crate will not compile without its source')
+    }
+  })
+
+
+  // The files cargo builds as test crates, each its own binary: every file
+  // directly under tests/, every tests/<dir>/main.rs, and every [[test]] path.
+  function rustTestCrates(out: Record<string, string>): string[] {
+    const files = filesFor(out, 'rust').map(([p]) => p.slice('rust/'.length))
+    const declared = [...(out['rust/Cargo.toml'] ?? '').matchAll(/^path = "(tests\/[^"]+)"$/gm)]
+      .map((m) => m[1])
+    return [...new Set([
+      ...files.filter((p) => /^tests\/[^/]+\.rs$/.test(p) || /^tests\/[^/]+\/main\.rs$/.test(p)),
+      ...declared,
+    ])].sort()
+  }
+
+  test('rust: the entity and direct tests build as one crate, whatever the entity count', async () => {
+    const added = ['widget', 'gadget', 'gizmo', 'thing']
+    const few = await generate(['rust'])
+    const more = await generate(['rust'], undefined, added.map(namedEntity).join(''))
+    deepStrictEqual(rustTestCrates(more), rustTestCrates(few),
+      'rust: four more entities added test crates')
+
+    const root = more['rust/tests/entity/main.rs']
+    ok(null != root, 'rust: no crate root for the entity and direct tests')
+    ok(/^#\[path = "\.\.\/common\/mod\.rs"\]\nmod common;$/m.test(root),
+      'rust: the entity crate does not take the shared helpers:\n' + root)
+
+    const modules = filesFor(more, 'rust')
+      .filter(([p]) => /^rust\/tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+    const written = modules.map(([p]) => Path.basename(p, '.rs')).sort()
+    for (const name of added) {
+      ok(written.includes(name + '_entity_test') && written.includes(name + '_direct_test'),
+        'rust: ' + name + ' has no entity or direct test under tests/entity/: ' + written)
+    }
+    const declared = [...root.matchAll(/^mod (\w+);$/gm)].map((m) => m[1])
+      .filter((m) => 'common' !== m).sort()
+    deepStrictEqual(declared, written, 'rust: the crate root and the files it builds differ')
+    for (const [path, src] of modules) {
+      ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
+        'rust: ' + path + ' does not reach the shared helpers through the crate root')
+    }
+  })
+
+
+  test('rust: the manifest builds the SDK\'s own tests with line tables alone', async () => {
+    const cargo = findFile(await generate(['rust']), 'rust/Cargo.toml') ?? ''
+    ok(/^\[profile\.dev\]\ndebug = "line-tables-only"$/m.test(cargo),
+      'rust: Cargo.toml sets no reduced debug information:\n' + cargo)
+    ok(!/^\[profile\.(release|bench)\]/m.test(cargo),
+      'rust: Cargo.toml changes what a release build holds:\n' + cargo)
+  })
+
+
+  // A client is not Send, and each thread that makes one builds the config.
+  test('rust: the README and REFERENCE say what each thread\'s config costs', async () => {
+    const out = await generate(['rust'])
+    for (const doc of ['rust/README.md', 'rust/REFERENCE.md']) {
+      const text = (findFile(out, doc) ?? '').replace(/\s+/g, ' ')
+      ok(text.includes('Each thread that makes a client holds one copy of the model\'s config'),
+        doc + ': does not say each thread holds a copy of the config')
+      ok(/For a model of 20 entities, .* one client on one thread .* MB/.test(text)
+        && /One client on each of four threads raised it by about [0-9.]+ MB/.test(text),
+        doc + ': gives no measured size')
+      ok(text.includes('A program with many threads makes its clients on a few of them'),
+        doc + ': does not advise a program with many threads')
     }
   })
 
@@ -7424,6 +7918,18 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // py-data imports the option table, which an older py SDK lacks.
+  test('py-data requires the py SDK at its own version or later', async () => {
+    const out = await generate(['py', 'py-data'])
+    const py = out['py/pyproject.toml']
+    const name = /^name = "([^"]+)"$/m.exec(py)?.[1]
+    const version = /^version = "([^"]+)"$/m.exec(py)?.[1]
+    ok(name && version, 'py: no name or version:\n' + py)
+    ok(out['py-data/pyproject.toml'].includes(`    "${name}>=${version}",\n`),
+      'py-data does not require the py SDK at its version:\n' + out['py-data/pyproject.toml'])
+  })
+
+
   // The fixture's features are test and log; paging is the feature that pages.
   test('py-data fetches every page only where the SDK pages, and turns paging on there', async () => {
     const one = await generate(['py', 'py-data'])
@@ -7435,8 +7941,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/^PAGING = False$/m.test(one['py-data/test/test_entity_frames.py']), 'the generated test expects paging')
 
     const all = await generate(['py', 'py-data'], undefined, '', undefined, ['test', 'log', 'paging'])
-    ok(/feature\.setdefault\("paging", \{"active": True\}\)/.test(all['py-data/demo_data/__init__.py']),
-      'data() does not switch paging on')
+    ok(/opts = with_default\(opts, feature_path\("paging", "active"\), True\)/
+      .test(all['py-data/demo_data/__init__.py']), 'data() does not switch paging on')
     ok(all['py-data/README.md'].includes('**Every page, eagerly.**'), 'py-data: the README with paging')
     ok(/^PAGING = True$/m.test(all['py-data/test/test_entity_frames.py']), 'the generated test expects no paging')
   })
@@ -7558,7 +8064,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'py-data documents a credential without auth')
     ok(!/APIKEY|Credentials/.test(off['py-data/notebooks/quickstart.ipynb']), 'the notebook asks for a key')
     const client = off['py-data/demo_data/__init__.py']
-    ok(!/missing_token_message|token/.test(client) && /opts: dict = \{\}/.test(client), client)
+    ok(!/missing_token_message|token/.test(client) && /opts: dict = dict\(options\)/.test(client), client)
 
     const basic = await generate(['go', 'go-cli', 'go-mcp', 'py', 'py-data'], undefined, BASIC_TEMPLATED)
     for (const target of ['go-cli', 'go-mcp']) {
@@ -7574,7 +8080,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         target + ': main.go does not read the server variable')
     }
     const found = basic['py-data/demo_data/__init__.py']
-    ok(/opts\["secret"\] = secret/.test(found), 'py-data data() drops the secret')
+    ok(/opts = with_default\(opts, OPTION\["password"\]\["path"\], secret\)/.test(found),
+      'py-data data() drops the secret')
     ok(!/if not (token|secret):/.test(found), 'py-data data() refuses a credential before the SDK does')
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(basic['py-data/' + file].includes('DEMO_SECRET'), 'py-data: ' + file + ' omits the secret')
@@ -7591,8 +8098,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       BASIC_TEMPLATED + '\nmain: kit: config: auth: required: true\n')
     const client = out['py-data/demo_data/__init__.py']
     ok(!/if not (token|secret):/.test(client), 'data() refuses before the SDK decides:\n' + client)
-    ok(client.includes('    opts: dict = {}\n    if token:\n        opts["apikey"] = token\n' +
-      '    if secret:\n        opts["secret"] = secret\n    if base_url:'), client)
+    ok(client.includes('    opts: dict = dict(options)\n    if token:\n' +
+      '        opts = with_default(opts, OPTION["apikey"]["path"], token)\n    if secret:\n' +
+      '        opts = with_default(opts, OPTION["password"]["path"], secret)\n    if base_url:'), client)
     ok(client.includes('    try:\n        sdk = DemoSDK(opts)\n    except Exception as err:\n' +
       '        if "auth_required" != getattr(err, "code", None):\n            raise\n' +
       '        if token:\n            raise ValueError(\n' +
@@ -8182,9 +8690,72 @@ main: kit: flow: BasicBadgeFlow: {
   })
 
 
+  // A remove that fills the route's own id from the shared id map addresses a
+  // record the flow never made, and a remove that removes nothing then passes.
+  // The loads that check it run offline only, and the remove in both modes;
+  // the scala suite has no live mode.
+  const REMOVE_NOT_LIVE = /^\s*(if\s*\(?\s*(!|not\s+|empty\()\s*setup(\.live|\["live"\]|->\{live\})|unless\s+setup\[:live\])/
+  const indent = (line: string) => line.length - line.trimStart().length
+  function offline(lines: string[], at: number, removeAt: number): boolean {
+    for (let g = at - 1; g >= Math.max(0, at - 8); g--) {
+      if (REMOVE_NOT_LIVE.test(lines[g])) {
+        const inside = lines.slice(g + 1, at + 1).every((line) =>
+          indent(line) > indent(lines[g]) || '{' === line.trim())
+        let call = removeAt
+        while (0 < call && lines[call].trim().startsWith('.')) call--
+        return inside && indent(lines[call]) <= indent(lines[g])
+      }
+    }
+    return false
+  }
+  test('a flow remove addresses the created record under the route\'s own id name, then loads it as gone, in every target', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets, undefined, ownIdRoutes())
+    const flat = (line: string) => line.toLowerCase().replace(/[_$]/g, '')
+    const flowing: string[] = []
+    const wrong: string[] = []
+    for (const target of targets) {
+      for (const name of ['nova', 'meteor', 'nebula']) {
+        const file = filesFor(out, target).find(([path, content]) =>
+          new RegExp(name, 'i').test(Path.basename(path)) && /test|\.t$/i.test(path) &&
+          flat(content).includes(name + 'ref01matchrm0'))
+        if (null == file) continue
+        const match = name + 'ref01matchrm0'
+        const lines = file[1].split('\n').map(flat)
+        const removeAt = lines.findIndex((line) => line.includes(match) && line.includes('remove('))
+        if (-1 === removeAt) continue
+        flowing.push(target + ' ' + name)
+        const own = lines.slice(0, removeAt).filter((line) =>
+          line.includes(match) && line.includes(name + 'id') && !line.includes('idmap'))
+        if (!own.some((line) => line.includes(name + 'ref01data'))) {
+          wrong.push(`${target} ${name}: ${name}_id not read from the created record`)
+        }
+        const loads = lines.map((line, i) => line.includes(match) && /load\(/.test(line) ? i : -1)
+          .filter((i) => -1 !== i && i !== removeAt)
+        const before = loads.filter((i) => i < removeAt).pop()
+        const after = loads.find((i) => i > removeAt)
+        if (null == after) {
+          wrong.push(`${target} ${name}: no load of the removed record`)
+        }
+        for (const [label, at] of [['before', before], ['after', after]] as [string, number | undefined][]) {
+          if (null != at && 'scala' !== target && !offline(lines, at, removeAt)) {
+            wrong.push(`${target} ${name}: the load ${label} the remove also runs live`)
+          }
+        }
+      }
+    }
+    deepStrictEqual([...new Set(flowing.map((f) => f.split(' ')[0]))].sort(),
+      ['cpp', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts'],
+      'the targets whose basic flow removes')
+    deepStrictEqual(wrong, [], 'flow removes that can pass without removing the record:\n' + wrong.join('\n'))
+  })
+
+
+  // A list by status or by tag is typed with both, optional, and its example
+  // still passes the status its own route needs.
   test('a create whose routes each need a parent of their own passes one route\'s parent, in every target', async () => {
     const targets = sdkTargets()
-    const out = await generate(targets, undefined, parentedCreate())
+    const out = await generate(targets, undefined, parentedCreate() + routeShapes(['pet']))
 
     // A placeholder body is an illustration, not a call.
     const placeholder = /\/\*|\.\.\./
@@ -8197,6 +8768,21 @@ main: kit: flow: BasicBadgeFlow: {
       wrong.push(...found.filter((line: string) => !/\b(conversation|message)_id\b/.test(line)))
     }
     deepStrictEqual(wrong, [], 'create examples that reach no route:\n' + wrong.join('\n'))
+
+    const lists: string[] = []
+    for (const target of [...targets, 'top']) {
+      const files = 'top' === target ? { 'top/README.md': out['README.md'] } : out
+      const found = opCalls(files, target, 'list', /[Pp]et/)
+      ok('top' === target || 0 < found.length, target + ': no pet list example found')
+      lists.push(...found.filter((line: string) => !/\bstatus\b/.test(line) || /\btag\b/.test(line)))
+    }
+    deepStrictEqual(lists, [], 'list examples that pass no route\'s parameter, or both:\n' + lists.join('\n'))
+
+    const match = Object.entries(out).filter(([p]) => /^ts\/src\/\w+Types\.ts$/.test(p))
+      .map(([, text]) => String(text).match(/interface PetListMatch \{[^}]*\}/)?.[0]).find((m) => null != m)
+    ok(null != match, 'no ts request type for the pet list')
+    ok(/\bstatus\?: string/.test(match!) && /\btag\?: string/.test(match!),
+      'the ts list request type lacks an optional status or tag:\n' + match)
   })
 
 
@@ -8497,8 +9083,9 @@ main: kit: flow: BasicNoteFlow: {
     for (const [extra, wanted] of [[BASIC_TEMPLATED, true], [BASIC_QUERY, false]] as [string, boolean][]) {
       const out = await generate(live, undefined, extra)
       for (const target of live) {
-        const tests = Object.entries(out).filter(([file]) => file.startsWith(target + '/') &&
-          /(Entity|Direct)[._]?[Tt]est|_(entity|direct)(_test|\.t$)|test_[a-z_]+_(entity|direct)/.test(file))
+        const tests = null != SHARED_SETUP[target] ? setupFiles(out, target) :
+          Object.entries(out).filter(([file]) => file.startsWith(target + '/') &&
+            /(Entity|Direct)[._]?[Tt]est|_(entity|direct)(_test|\.t$)|test_[a-z_]+_(entity|direct)/.test(file))
         ok(0 < tests.length, target + ': no live suite')
         for (const [file, text] of tests) {
           strictEqual(String(text).includes('DEMO_SECRET'), wanted, file)

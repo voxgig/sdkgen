@@ -9,8 +9,8 @@ const std = @import("std");
 // and the whole SDK is exposed as the "sdk" module (root: root.zig).
 //
 // TOOLCHAIN: zig 0.16. A test artifact takes a `root_module` rather than a
-// `root_source_file`, so each test file gets its own module built here with
-// the struct and sdk modules already imported.
+// `root_source_file`, so each test root gets a module built here with the
+// struct and sdk modules already imported.
 //
 // The Zig test framework can crash with signal 11 during cleanup *after* all
 // tests pass, due to *MapRef/*ListRef cross-references in arena teardown. The
@@ -54,20 +54,35 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run all tests");
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{};
 
-    // Every test file: gets the struct, sdk and omni modules.
-    const test_files = [_][]const u8{
-        "test/struct_corpus.zig",
+    // The suites that drive the SDK and need little memory share one test
+    // artifact, so the SDK compiles once for all of them: test/sdk_test.zig,
+    // which Main_zig generates, imports them.
+    {
+        const sdk_test_mod = b.createModule(.{
+            .root_source_file = b.path("test/sdk_test.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        sdk_test_mod.addImport("voxgig-struct", struct_mod);
+        sdk_test_mod.addImport("sdk", sdk_mod);
+        sdk_test_mod.addImport("omni", omni_mod);
+        const sdk_test = b.addTest(.{ .root_module = sdk_test_mod, .filters = test_filters });
+        const run_sdk_test = b.addRunArtifact(sdk_test);
+        run_sdk_test.has_side_effects = true;
+        test_step.dependOn(&run_sdk_test.step);
+    }
+
+    // A test process holds what its tests allocated until it exits, and the
+    // memory of these suites grows with the model, so each runs in a process
+    // of its own rather than adding to the shared artifact's. So does each
+    // feature suite and the codec suite (Main_zig).
+    const model_files = [_][]const u8{
         "test/generated_test.zig",
         "test/clean_test.zig",
-        "test/pipeline_test.zig",
         "test/feature_test.zig",
-        "test/primary_utility_test.zig",
-        "test/gotcha_test.zig",
-        "test/omnismoke_test.zig",
-        "test/server_variable_test.zig",
     };
 
-    for (test_files) |tf| {
+    for (model_files) |tf| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(tf),
             .target = target,
@@ -75,6 +90,28 @@ pub fn build(b: *std.Build) void {
         });
         test_mod.addImport("voxgig-struct", struct_mod);
         test_mod.addImport("sdk", sdk_mod);
+        test_mod.addImport("omni", omni_mod);
+
+        const t = b.addTest(.{ .root_module = test_mod, .filters = test_filters });
+        const run_t = b.addRunArtifact(t);
+        run_t.has_side_effects = true;
+        test_step.dependOn(&run_t.step);
+    }
+
+    // The corpus engine's own suites import no SDK, and each keeps a census
+    // of the cases it ran, so each is an artifact of its own.
+    const engine_files = [_][]const u8{
+        "test/struct_corpus.zig",
+        "test/omnismoke_test.zig",
+    };
+
+    for (engine_files) |tf| {
+        const test_mod = b.createModule(.{
+            .root_source_file = b.path(tf),
+            .target = target,
+            .optimize = optimize,
+        });
+        test_mod.addImport("voxgig-struct", struct_mod);
         test_mod.addImport("omni", omni_mod);
 
         const t = b.addTest(.{ .root_module = test_mod, .filters = test_filters });

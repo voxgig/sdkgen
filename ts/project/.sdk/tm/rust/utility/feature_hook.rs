@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 
 pub fn feature_hook_util(ctx: &Rc<Context>, name: &str) {
-    let client = match ctx.client.borrow().clone() {
+    let client = match ctx.client() {
         Some(c) => c,
         None => return,
     };

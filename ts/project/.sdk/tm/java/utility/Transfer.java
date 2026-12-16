@@ -18,7 +18,6 @@ import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkError;
-import JAVAPACKAGE.utility.struct.Struct;
 
 /**
  * What a file transfer adds to the transport: its record on the fetch
@@ -66,12 +65,7 @@ public final class Transfer {
   }
 
   private static Map<String, Object> binaryOptions(Context ctx) {
-    Map<String, Object> options = ctx == null ? null : ctx.options;
-    if (options == null && ctx != null && ctx.client != null) {
-      options = ctx.client.optionsMap();
-    }
-    Object opts = Struct.getpath(options, List.of("feature", "binary"));
-    return opts instanceof Map ? (Map<String, Object>) opts : Map.of();
+    return Option.featureOptions(ctx, "binary");
   }
 
   // A whole number from zero to 2^53 - 1; anything else takes the default,
@@ -410,8 +404,7 @@ public final class Transfer {
     if (IDEMPOTENT.contains(method)) {
       return true;
     }
-    Object header = Struct.getpath(ctx == null ? null : ctx.options,
-        List.of("feature", "idempotency", "header"));
+    Object header = Option.featureOption(ctx, "idempotency", "header");
     String name = (header instanceof String ? (String) header : "idempotency-key")
         .toLowerCase(Locale.ROOT);
     Object headers = fetchdef == null ? null : fetchdef.get("headers");

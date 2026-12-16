@@ -466,16 +466,20 @@ module ProjectNameOmni
     out
   end
 
+  CORPUS = {}
+
+  # Every test file loads into one process, so each corpus file is parsed
+  # once here for all of them, frozen so that no test changes what the next reads.
+  def corpus(testfile)
+    path = File.expand_path(testfile, TEST_DIR)
+    CORPUS[path] ||= JSON.parse(File.read(path, encoding: 'UTF-8'), freeze: true)
+  end
+
   # struct's make_runner(testfile, client) signature, backed by vendored
   # omni. Also accepts an already-parsed spec object (omni's own
   # capability), which keeps smoke tests free of fixture files.
   def make_runner(testfile, client)
-    specref =
-      if testfile.is_a?(::String) && !File.absolute_path?(testfile)
-        File.join(TEST_DIR, testfile)
-      else
-        testfile
-      end
+    specref = testfile.is_a?(::String) ? corpus(testfile) : testfile
 
     provider = sdkprovider(client)
     runner = VoxgigOmni.make_runner(specref, provider)

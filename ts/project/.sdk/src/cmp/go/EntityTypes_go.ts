@@ -7,8 +7,8 @@ import {
 } from '@voxgig/sdkgen'
 
 import {
-  canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions, deriveEntityNames,
-  entityClassName, entityCollection,
+  canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions, deriveEntityNames,
+  entityClassName, entityCollection, entityMatchItems, goMatchTypeName,
 } from '@voxgig/sdkgen'
 
 import {
@@ -166,6 +166,24 @@ type ${Name} struct {
 
         // An inactive entity has types, but no entity class to carry a Typed method.
         const owner = false === ent.active ? null : entityClassName(ent, entityColl)
+
+        const matchName = goMatchTypeName(ent, entityColl)
+        const matchOf = null == owner ? 'the ' + ent.name + ' entity\'s match' : owner + '.MatchTyped'
+        Content(`// ${matchName} is what ${matchOf} holds: a field of the record or a path
+// parameter of a route. A name given more than one type is any.
+type ${matchName} struct {
+`)
+        const matchItems = entityMatchItems(ent).filter(
+          (it: any) => skipUntaggable(it, matchName, log))
+        const matchIdents = uniqueGoFields(matchItems)
+        matchItems.forEach((it: any, i: number) => {
+          const types = [...new Set(it.types.map((t: any) => canonToType(t, LANG)))]
+          Content(1 === types.length ? fieldLine(it.name, it.types[0], true, matchIdents[i]) :
+            `\t${matchIdents[i]} any ${goTag(it.name, true)}\n`)
+        })
+        Content(`}
+
+`)
         const ops = ent.op || {}
         ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
           if (null == ops[opname]) {
@@ -173,7 +191,7 @@ type ${Name} struct {
           }
 
           const typeName = opTypeName(Name, opname)
-          const { items } = opRequestShape(ent, opname)
+          const { items } = opTypeShape(ent, opname)
           const payloadOf = null == owner ? 'the ' + opname + ' operation' : owner + '.' + cap(opname) + 'Typed'
 
           Content(`// ${typeName} is the typed request payload for ${payloadOf}.

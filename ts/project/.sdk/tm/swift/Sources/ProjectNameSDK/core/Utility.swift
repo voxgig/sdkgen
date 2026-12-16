@@ -54,7 +54,7 @@ public final class Utility {
   private init(noregister: Bool) {}
 
   // A shallow copy sharing the same closures but with an independent Custom
-  // map, so per-entity utility views can diverge safely.
+  // map, so a caller's copy can diverge safely.
   public static func copy(_ src: Utility) -> Utility {
     let u = Utility(noregister: true)
     u.clean = src.clean

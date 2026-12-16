@@ -36,6 +36,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
+import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -43,7 +44,7 @@ public class PipelineTest {
 
   // plClient builds a client + isolated utility for pipeline utility tests.
   static ProjectNameSDK plClient(Map<String, Object> sdkopts) {
-    return ProjectNameSDK.testSDK(null, sdkopts);
+    return ProjectNameSDK.testSDK(null, RunnerSupport.atPath(sdkopts));
   }
 
   static Context plCtx(ProjectNameSDK client, Utility utility, Map<String, Object> ctrl) {
@@ -59,11 +60,14 @@ public class PipelineTest {
 
   // --- feature order ------------------------------------------------------
 
-  // resolveOpts runs makeOptions over an options.feature value (map or list)
-  // and returns the derived options so __derived__.featureorder can be
-  // asserted. The config declares each feature named here: makeOptions
-  // refuses any other.
-  static Map<String, Object> resolveOpts(Object feature) {
+  // The options makeOptions resolves, and the context whose table holds the
+  // order it derives.
+  record Resolved(Map<String, Object> opts, Context ctx) {
+  }
+
+  // resolveOpts runs makeOptions over an options.feature value (map or list).
+  // The config declares each feature named here: makeOptions refuses any other.
+  static Resolved resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
@@ -78,14 +82,14 @@ public class PipelineTest {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", options);
+    ctxmap.put("options", RunnerSupport.atPath(options));
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
-    return utility.makeOptions.apply(ctx);
+    return new Resolved(utility.makeOptions.apply(ctx), ctx);
   }
 
-  static String featureOrder(Map<String, Object> opts) {
-    Object raw = Struct.getpath(opts, List.of("__derived__", "featureorder"));
+  static String featureOrder(Resolved resolved) {
+    Object raw = Option.option(resolved.ctx(), Option.DERIVED.featureorder);
     List<String> names = new ArrayList<>();
     if (raw instanceof List) {
       for (Object o : (List<Object>) raw) {
@@ -118,13 +122,13 @@ public class PipelineTest {
     List<Object> feature = new ArrayList<>();
     feature.add(m1);
     feature.add(m2);
-    Map<String, Object> o = resolveOpts(feature);
+    Resolved o = resolveOpts(feature);
     assertEquals("metrics,test", featureOrder(o));
     // The list is normalized to a map for merge/init; opts are preserved.
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o, List.of("feature", "metrics", "active")));
+        Struct.getpath(o.opts(), List.of("feature", "metrics", "active")));
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o, List.of("feature", "test", "active")));
+        Struct.getpath(o.opts(), List.of("feature", "test", "active")));
   }
 
   @Test
@@ -735,7 +739,7 @@ public class PipelineTest {
   @Test
   public void prepareAuth_missingApikeyDropsCredential() {
     Map<String, Object> sdkopts = fhMap("auth", authBlock("Bearer"));
-    Object apikey = plClient(sdkopts).optionsMap().get("apikey");
+    Object apikey = RunnerSupport.atHome(plClient(sdkopts).optionsMap()).get("apikey");
     if (apikey instanceof String && !"".equals(apikey)) {
       // SDK options carry a configured apikey; case not reproducible here.
       return;
@@ -747,7 +751,7 @@ public class PipelineTest {
   @Test
   public void prepareAuth_publicApiNoAuthBlockDropsCredential() {
     Map<String, Object> sdkopts = authKeyed(fhMap("apikey", "K"));
-    if (plClient(sdkopts).optionsMap().get("auth") != null) {
+    if (RunnerSupport.atHome(plClient(sdkopts).optionsMap()).get("auth") != null) {
       // Option validation supplies an auth shape for this SDK, so a truly
       // auth-less client cannot be constructed here.
       return;
@@ -765,7 +769,9 @@ public class PipelineTest {
     Context ctx = plCtx(client, utility, null);
     ctx.op = new JAVAPACKAGE.core.Operation(fhMap(
         "name", "load", "entity", "episode", "input", "match", "points", points));
-    ctx.options = fhMap("allow", fhMap("op", allow));
+    // Options of its own, read as given: a context with no table.
+    ctx.optable = null;
+    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", allow)));
     ctx.reqmatch = reqmatch;
     ctx.match = new LinkedHashMap<>();
     try {

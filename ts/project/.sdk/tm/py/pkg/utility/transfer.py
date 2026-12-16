@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.option import feature_options
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -39,12 +39,7 @@ def transfer_of(ctx: Any, fetchdef: dict[str, Any] | None) -> dict[str, Any] | N
 # The binary feature's options as the client was given them: the rule holds
 # whether or not the feature is active.
 def binary_options(ctx: Any) -> dict[str, Any]:
-    options = getattr(ctx, "options", None)
-    client = getattr(ctx, "client", None)
-    if options is None and client is not None:
-        options = client.options_map()
-    opts = vs.getpath(options, ["feature", "binary"])
-    return opts if isinstance(opts, dict) else {}
+    return feature_options(ctx, "binary")
 
 
 # The largest whole number every target holds exactly: no length, offset or

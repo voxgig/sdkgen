@@ -251,7 +251,7 @@ class ValidateFeature extends BaseFeature {
 // A RESULT RECORD AS DATA.
 //
 // `makeResult` turns every record of a LIST into an entity instance
-// (`entity.make()` then `ent.data(entry)`), so what reaches PreDone for a
+// (`entity.make()` then `ent._absorb(entry)`), so what reaches PreDone for a
 // list is wrappers, not records — and a wrapper checked against a field spec
 // fails on every required field while its actual data goes unchecked. A load
 // returns the record itself, so this has to handle both.

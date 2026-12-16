@@ -22,7 +22,7 @@ const LOOPBACK: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
 const IDEMPOTENT: [&str; 6] = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"];
 
 fn binary_options(ctx: &Rc<Context>) -> Value {
-    let options = match ctx.client.borrow().clone() {
+    let options = match ctx.client() {
         Some(client) => client.options_map(),
         None => ctx.options.borrow().clone(),
     };
@@ -528,7 +528,7 @@ pub fn idempotent(ctx: &Rc<Context>, fetchdef: &Value) -> bool {
     if IDEMPOTENT.iter().any(|m| m.eq_ignore_ascii_case(&method)) {
         return true;
     }
-    let options = match ctx.client.borrow().clone() {
+    let options = match ctx.client() {
         Some(client) => client.options_map(),
         None => Value::Noval,
     };

@@ -73,7 +73,7 @@ function makeFetchDef(ctx) {
     const body = spec.body
     // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as given.
     fetchdef.body = isRawValue(body) || ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
-      body : jsonify(body)
+      body : jsonify(body, { indent: 0 })
 
     // Node's fetch refuses a stream body without it.
     if (isStream(body)) {

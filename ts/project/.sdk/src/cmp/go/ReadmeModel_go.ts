@@ -1,12 +1,12 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, goModule, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, goModule, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { goVarName } from './utility_go'
+import { goOptionRef, goVarName } from './utility_go'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -83,8 +83,9 @@ slice):
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')
-  const refusal = 0 === required.length ? '' : `
-Construction refuses \`options["server"]\` without a value for ${required.join(' or ')}:
+  const server = optionPath(model, serverVariableOption(model))
+  const refusal = 0 === required.length || null == server ? '' : `
+Construction refuses \`${goOptionRef(server)}\` without a value for ${required.join(' or ')}:
 it returns a nil client and an error whose code is \`server_var_required\`
 and whose message names the variable.
 `

@@ -483,14 +483,15 @@ describe('clean: a credential registers at the path its record names', () => {
 
   const MOVED: Record<string, string> = { apikey: 'login.value', password: 'login.pass' }
 
-  function movedOptions(lang: 'ts' | 'js'): { cleanmod: any, makeOptions: any } {
+  function movedOptions(lang: 'ts' | 'js', moved: Record<string, string> = MOVED):
+    { cleanmod: any, makeOptions: any } {
     const errs: any[] = []
     const base: any = new Aontu().generate(readFileSync(MODEL, 'utf8'), { path: MODEL, errs })
     strictEqual(errs.length, 0, 'model errors: ' + errs.map((e: any) => e.msg).join(' | '))
     const option = base.main.kit.option
     const shipped = schema().OPTION
     const OPTION = { ...shipped }
-    for (const [id, path] of Object.entries(MOVED)) {
+    for (const [id, path] of Object.entries(moved)) {
       option[id].path = path
       OPTION[id] = { ...shipped[id], path }
     }
@@ -534,6 +535,14 @@ describe('clean: a credential registers at the path its record names', () => {
         ok(String(err.message).includes(MASK), err.message)
         return true
       })
+    })
+
+    test(lang + ': a clean setting registers nothing where the model moves it', () => {
+      const { cleanmod, makeOptions } = movedOptions(lang, { 'clean.keys': 'redact.keys' })
+      const ctx: any = { utility: { struct }, config: {}, options: { redact: { keys: 'key,pass' } } }
+      ctx.options = makeOptions(ctx)
+      strictEqual(cleanmod.clean(ctx, 'a key,pass b'), 'a key,pass b')
+      deepStrictEqual(cleanmod.clean(ctx, { pass: 'v' }), { pass: MASK })
     })
   }
 })

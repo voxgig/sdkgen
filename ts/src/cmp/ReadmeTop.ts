@@ -28,6 +28,8 @@ import { optionPairs, optionPath, serverVariableOption } from '../helpers/option
 import type { OptionPairs } from '../helpers/optionkey'
 import { documentOrder, externalName, surfaceOf } from '../helpers/surface'
 import { copyMode, MERGE } from '../helpers/copymerge'
+import { diagramAnchor } from '../helpers/diagram'
+import type { DiagramCell, EntityDiagram } from '../helpers/diagram'
 
 import {
   installCommand as pkgInstall,
@@ -187,6 +189,54 @@ ${tagline}
 
 `)
   }
+})
+
+
+const ReadmeTopEntityDiagram = cmp(function ReadmeTopEntityDiagram(props: any) {
+  const { model, activeEntities } = props.s
+
+  const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
+  if ('none' === diagram.form) {
+    return
+  }
+
+  const names = new Map<string, string>(activeEntities.map((e: any) => [e.name, e.Name]))
+  const title = (name: string) => names.get(name) ?? name
+  const id = (prefix: string, name: string) => prefix + name.replace(/\W/g, '_')
+  const label = (kind: string) => kind.replace(/\W/g, '') || 'link'
+  const node = (cell: DiagramCell) => 'entity' === cell.kind ? id('e_', cell.name) :
+    'area' === cell.kind ? id('a_', cell.name) : 'm_rest'
+
+  Content(`The semantic entities of the API are shown in this diagram:
+
+`)
+
+  // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
+  const lines = ['flowchart LR']
+  diagram.boxes.forEach((box) => lines.push(
+    `  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`))
+  diagram.areas.forEach((area) => lines.push(
+    `  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`))
+  if (0 < diagram.rest) {
+    lines.push(`  m_rest("${diagram.rest} more ${1 === diagram.rest ? 'entity' : 'entities'}")`)
+  }
+  diagram.links.forEach((link) => lines.push(
+    `  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`))
+  diagram.rows.forEach((row) => lines.push('  ' + row.map(node).join(' ~~~ ')))
+
+  // A relative link would load GitHub's diagram frame in place of the page.
+  if ('' !== diagram.href) {
+    diagram.boxes.forEach((box) => lines.push(
+      `  click ${id('e_', box.name)} href "${diagram.href}#${diagramAnchor(box.name)}"`))
+    const counted = [...diagram.areas.map((area) => id('a_', area.name)), ...(0 < diagram.rest ? ['m_rest'] : [])]
+    counted.forEach((name) => lines.push(`  click ${name} href "${diagram.href}#entities"`))
+  }
+
+  Content(`\`\`\`mermaid
+${lines.join('\n')}
+\`\`\`
+
+`)
 })
 
 
@@ -518,6 +568,11 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 const ReadmeTopEntities = cmp(function ReadmeTopEntities(props: any) {
   const { model, activeEntities } = props.s
 
+  // Each box of the entity diagram leads to its entity's row.
+  const diagram: EntityDiagram = fact(model.main[KIT], 'diagram')
+  const anchor = (name: string) => 'none' !== diagram.form && '' !== diagram.href ?
+    `<a id="${diagramAnchor(name)}"></a>` : ''
+
   if (activeEntities.length > 0) {
     Content(`## Entities
 
@@ -532,7 +587,7 @@ The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.le
       const entdesc = fact(ent, 'desc').cell ||
         `The ${ent.Name} entity${opNames.length ? ' (' + opNames.join(', ') + ')' : ''}.`
       const path = entityPath(ent)
-      Content(`| **${ent.Name}** | ${entdesc} | \`${path}\` |
+      Content(`| ${anchor(ent.name)}**${ent.Name}** | ${entdesc} | \`${path}\` |
 `)
     })
 
@@ -773,13 +828,12 @@ The ${definition}(s) this SDK was generated from are kept in the
 
 `)
   if (upstream.raw) {
-    // A per-tenant server URL carries an OpenAPI server variable —
-    // `https://{instance}.dreamapply.com/api` — and is the right thing to
-    // SHOW, because it tells the reader the host is theirs to fill in. It is
-    // not a thing to LINK: the braces are not a resolvable address, so a
-    // markdown link renders as clickable and dead. Show it as code instead.
-    const templated = /[{}]/.test(upstream.raw)
-    Content(templated
+    // A server URL is where a client sends its routes, not a page: many APIs
+    // answer 404 at it, and a templated one (`https://{instance}.example.com`)
+    // is not even an address. So it is shown as code, and only a contact URL
+    // or a home page is linked.
+    const server = upstream.raw === String(modelText(model).servers?.[0]?.url ?? '')
+    Content(server || /[{}]/.test(upstream.raw)
       ? `- Upstream API: ${upstream.code}
 `
       : `- Upstream API: [${upstream.inline}](${upstream.link})
@@ -915,6 +969,7 @@ const ReadmeTop = cmp(function ReadmeTop(props: any) {
 
   File({ name: 'README.md' }, () => {
     ReadmeTopTitle({ s })
+    ReadmeTopEntityDiagram({ s })
     ReadmeTopSurfaceLine({ s })
     ReadmeTopFeatureLine({ s })
     ReadmeTopAbout({ s })

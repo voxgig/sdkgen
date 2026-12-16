@@ -415,7 +415,7 @@ final class BinaryUpload {
     options.putAll(sdkopts);
     options.put("base", url);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
-    return new ProjectNameSDK(options);
+    return new ProjectNameSDK(RunnerSupport.atPath(options));
   }
 
   private static ProjectNameSDK client(Map<String, Object> opts) {

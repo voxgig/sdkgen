@@ -217,7 +217,7 @@ open Sdk_features
 (* Construct a live client from options (Noval for defaults). *)
 let make (options : value) : sdk_client =
   make_client_base
-    ~config:(Sdk_config.make_config ())
+    ~config:(Sdk_config.shared_config ())
     ~make_feature:Sdk_config.make_feature
     options
 
@@ -227,14 +227,14 @@ let make0 () : sdk_client = make Noval
 (* Construct a client in test mode (in-memory mock transport). *)
 let test () : sdk_client =
   sdk_test
-    ~config:(Sdk_config.make_config ())
+    ~config:(Sdk_config.shared_config ())
     ~make_feature:Sdk_config.make_feature
     Noval Noval
 
 (* Test-mode client with explicit test / sdk options. *)
 let test_with (testopts : value) (sdkopts : value) : sdk_client =
   sdk_test
-    ~config:(Sdk_config.make_config ())
+    ~config:(Sdk_config.shared_config ())
     ~make_feature:Sdk_config.make_feature
     testopts sdkopts
 

@@ -297,7 +297,7 @@ class StructUtilityTest < Minitest::Test
   def test_walk_basic
     spec_basic = @walk_spec["basic"]
     spec_basic["set"].each do |tc|
-      input = tc["in"]
+      input = ProjectNameStruct.clone(tc["in"])
       expected = tc["out"]
 
       walkpath = lambda do |_key, val, _parent, path|

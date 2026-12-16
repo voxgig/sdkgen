@@ -168,19 +168,180 @@ func fcClient(kase map[string]any) *sdk.ProjectNameSDK {
 	return fcClientSent(kase, &fcSent{})
 }
 
-// A case's `options` are client options beside its features: a credential,
-// a seam, even `test` itself.
 func fcClientSent(kase map[string]any, sent *fcSent) *sdk.ProjectNameSDK {
 	res, _ := kase["res"].([]any)
-	opts := map[string]any{"test": map[string]any{"active": true}}
-	for k, v := range core.ToMapAny(kase["options"]) {
+	return newClient(fcOptions(kase, fcFetcher(res, sent)))
+}
+
+// A case's `options` are client options beside its features: a credential,
+// a seam, even `test` itself. A key a token became is a dotted path.
+func fcOptions(kase map[string]any, fetcher any) map[string]any {
+	opts := map[string]any{}
+	fcPlace(opts, fcPathOf("test.active"), true, false)
+	given := map[string]any{}
+	options := core.ToMapAny(kase["options"])
+	for _, key := range fcKeys(options) {
+		fcPlace(given, key, options[key], false)
+	}
+	for k, v := range given {
 		opts[k] = v
 	}
-	opts["utility"] = map[string]any{"fetcher": fcFetcher(res, sent)}
 	if f, ok := kase["feature"]; ok {
-		opts["feature"] = f
+		fcPlace(opts, fcPathOf("feature"), f, true)
 	}
-	return newClient(opts)
+	fcPlace(opts, fcPathOf("utility"), map[string]any{"fetcher": fetcher}, true)
+	return opts
+}
+
+// Each option by its id and by each path it was set at, and each feature's
+// options by the key its source reads.
+var fcByName, fcByKey = fcOptionNames()
+
+func fcOptionNames() (map[string]*core.OptionEntry, map[string]*core.OptionEntry) {
+	byname := map[string]*core.OptionEntry{}
+	bykey := map[string]*core.OptionEntry{}
+	ids := []string{}
+	for id := range core.OPTION {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		entry := core.OPTION[id]
+		byname[id] = entry
+		for _, was := range entry.Was {
+			byname[was] = entry
+		}
+		if "" != entry.Feature {
+			bykey[entry.Feature+"."+entry.Key] = entry
+		}
+	}
+	return byname, bykey
+}
+
+func fcKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// Where this SDK sets an option, by its id; a name no option has, beneath one
+// that has, follows it.
+func fcPathOf(name string) string {
+	head := ""
+	for n := range fcByName {
+		if (name == n || strings.HasPrefix(name, n+".")) && len(n) > len(head) {
+			head = n
+		}
+	}
+	if "" == head {
+		return name
+	}
+	return fcByName[head].Path + name[len(head):]
+}
+
+func fcBeneath(name string) bool {
+	for n := range fcByName {
+		if strings.HasPrefix(n, name+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// A value at a dotted path, merged with a map already there unless it replaces it.
+func fcPlace(node map[string]any, path string, value any, replace bool) {
+	keys := strings.Split(path, ".")
+	for _, key := range keys[:len(keys)-1] {
+		next, ok := node[key].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			node[key] = next
+		}
+		node = next
+	}
+	last := keys[len(keys)-1]
+	here, isMap := node[last].(map[string]any)
+	given, givenMap := value.(map[string]any)
+	if replace || !isMap || !givenMap {
+		node[last] = value
+		return
+	}
+	merged := map[string]any{}
+	for k, v := range here {
+		merged[k] = v
+	}
+	for k, v := range given {
+		merged[k] = v
+	}
+	node[last] = merged
+}
+
+// A case names an option by its id, or a path it was set at: each is placed
+// where this SDK sets it, before tokens are read, so a token stays as the
+// case wrote it. A feature's own key is renamed within its entry while the
+// option stays in the feature's block.
+func fcTranslated(kase map[string]any) map[string]any {
+	options := map[string]any{}
+	var visit func(node map[string]any, prefix string)
+	visit = func(node map[string]any, prefix string) {
+		for _, key := range fcKeys(node) {
+			name := key
+			if "" != prefix {
+				name = prefix + "." + key
+			}
+			if vm, ok := node[key].(map[string]any); ok && 0 < len(vm) && fcBeneath(name) {
+				visit(vm, name)
+			} else {
+				fcPlace(options, fcPathOf(name), node[key], false)
+			}
+		}
+	}
+	visit(core.ToMapAny(kase["options"]), "")
+
+	block := fcPathOf("feature") + "."
+	entry := func(item any) any {
+		m, _ := item.(map[string]any)
+		name, named := m["name"].(string)
+		if !named {
+			return item
+		}
+		own := block + name + "."
+		out := map[string]any{}
+		for _, key := range fcKeys(m) {
+			var opt *core.OptionEntry
+			if "name" != key {
+				if opt = fcByName["feature."+name+"."+key]; nil == opt {
+					opt = fcByKey[name+"."+key]
+				}
+			}
+			switch {
+			case nil == opt:
+				out[key] = m[key]
+			case strings.HasPrefix(opt.Path, own):
+				fcPlace(out, opt.Path[len(own):], m[key], false)
+			default:
+				fcPlace(options, opt.Path, m[key], false)
+			}
+		}
+		return out
+	}
+
+	out := map[string]any{}
+	for k, v := range kase {
+		out[k] = v
+	}
+	out["options"] = options
+	if list, ok := kase["feature"].([]any); ok {
+		feature := make([]any, len(list))
+		for i, item := range list {
+			feature[i] = entry(item)
+		}
+		out["feature"] = feature
+	}
+	return out
 }
 
 // fcCandidates lists the operations this SDK declares, in a stable order.
@@ -493,13 +654,8 @@ func fcSinks(node any, sunk *fcSunk) any {
 func fcRefusal(t *testing.T, kase map[string]any, label string) {
 	t.Helper()
 	want, _ := kase["refused"].(string)
-	opts := map[string]any{"test": map[string]any{"active": true}}
-	for k, v := range core.ToMapAny(kase["options"]) {
-		opts[k] = v
-	}
-	opts["utility"] = map[string]any{"fetcher": fcFetcher(nil, &fcSent{})}
-	opts["feature"] = fcSinks(kase["feature"], &fcSunk{})
-	_, err := sdk.NewProjectNameSDK(opts)
+	refusing := map[string]any{"options": kase["options"], "feature": fcSinks(kase["feature"], &fcSunk{})}
+	_, err := sdk.NewProjectNameSDK(fcOptions(refusing, fcFetcher(nil, &fcSent{})))
 	if err == nil {
 		t.Errorf("%s: the client was built, want it refused naming %s", label, want)
 	} else if !strings.Contains(err.Error(), want) {
@@ -646,26 +802,21 @@ func fcStep(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[s
 }
 
 func fcStepCall(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
-	options := client.GetRootCtx().Options
-	prior, had := options["headers"]
 	if extra, ok := step["headers"].(map[string]any); ok {
-		merged := map[string]any{}
-		if pm, ok := prior.(map[string]any); ok {
-			for k, v := range pm {
-				merged[k] = v
-			}
+		headers := map[string]any{}
+		for k, v := range core.ToMapAny(ctrl["headers"]) {
+			headers[k] = v
 		}
 		for k, v := range extra {
-			merged[k] = v
+			headers[k] = v
 		}
-		options["headers"] = merged
-		defer func() {
-			if had {
-				options["headers"] = prior
-			} else {
-				delete(options, "headers")
+		withheaders := map[string]any{"headers": headers}
+		for k, v := range ctrl {
+			if "headers" != k {
+				withheaders[k] = v
 			}
-		}()
+		}
+		ctrl = withheaders
 	}
 	// A `direct` step is a raw request, which fails unless it answers 2xx.
 	if direct, ok := step["direct"].(map[string]any); ok {
@@ -1094,14 +1245,13 @@ func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
 	}
 	sent := []map[string]any{}
 	opts := map[string]any{}
-	if o, ok := kase["options"].(map[string]any); ok {
-		for k, v := range o {
-			opts[k] = v
-		}
+	options := core.ToMapAny(kase["options"])
+	for _, key := range fcKeys(options) {
+		fcPlace(opts, key, options[key], false)
 	}
-	opts["test"] = map[string]any{"active": true}
-	opts["feature"] = kase["feature"]
-	opts["utility"] = map[string]any{"fetcher": fcBytesFetcher(res, &sent)}
+	fcPlace(opts, fcPathOf("test.active"), true, false)
+	fcPlace(opts, fcPathOf("feature"), kase["feature"], true)
+	fcPlace(opts, fcPathOf("utility"), map[string]any{"fetcher": fcBytesFetcher(res, &sent)}, true)
 	client, err := sdk.NewProjectNameSDK(opts)
 	if nil != err {
 		fail("client: %v", err)
@@ -1212,10 +1362,11 @@ func fcRunBinary(t *testing.T, cases []any) {
 	ran := 0
 	failed := []string{}
 	for _, raw := range cases {
-		kase, _ := fcResolve(raw, tokens).(map[string]any)
-		if nil == kase {
+		given, _ := raw.(map[string]any)
+		if nil == given {
 			continue
 		}
+		kase, _ := fcResolve(fcTranslated(given), tokens).(map[string]any)
 		ran++
 		failed = append(failed, fcRunBinaryCase(kase, ref)...)
 	}
@@ -1322,9 +1473,106 @@ func fcSigningScheme(client *sdk.ProjectNameSDK, format any) string {
 	return ""
 }
 
+// fcRunCase runs one case: refused at construction, or its steps against a
+// client of its options, then what it expects was sent, sunk and recorded.
+func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, feature string) {
+	t.Helper()
+	label, _ := resolved["name"].(string)
+	if _, refused := resolved["refused"]; refused {
+		fcRefusal(t, resolved, label)
+		return
+	}
+
+	sent := &fcSent{}
+	sunk := &fcSunk{}
+	resolved["feature"] = fcSinks(resolved["feature"], sunk)
+	client := fcClientSent(resolved, sent)
+
+	// A case-level ctrl is one control object every step shares.
+	shared, _ := resolved["ctrl"].(map[string]any)
+
+	steps, _ := resolved["op"].([]any)
+	for _, rawstep := range steps {
+		step, _ := rawstep.(map[string]any)
+		if step == nil {
+			continue
+		}
+		opkey, _ := step["op"].(string)
+		op, ok := byKey[opkey]
+		if _, direct := step["direct"]; direct {
+			op, ok, opkey = fcDirect, true, fcDirect.key
+		}
+		if !ok {
+			t.Errorf("%s: no operation %s", label, opkey)
+			continue
+		}
+		ctrl := map[string]any{}
+		if shared != nil {
+			ctrl = shared
+		}
+		if c, ok := step["ctrl"].(map[string]any); ok {
+			ctrl = c
+		}
+
+		wanterr, haserr := step["err"]
+
+		for _, err := range fcCalls(client, op, step, ctrl) {
+			if !haserr {
+				if err != nil {
+					t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
+				}
+				continue
+			}
+			if err == nil {
+				t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
+				continue
+			}
+			if code, ok := wanterr.(string); ok {
+				// The CODE, not the message. The message is prefixed
+				// and humanised by makeError, so matching its text
+				// would pass on any error that happened to mention
+				// the word.
+				got := ""
+				var sdkerr *sdk.ProjectNameError
+				if errors.As(err, &sdkerr) {
+					got = sdkerr.Code
+				}
+				if got != code {
+					t.Errorf("%s: wrong error code: got %q (%v), want %q",
+						label, got, err, code)
+				}
+			}
+		}
+	}
+
+	if pace, ok := fcShaped[map[string]any](t, resolved, "pace", label); ok {
+		ms, _ := fcNum(pace["ms"])
+		max, _ := fcNum(pace["max"])
+		if most := sent.fcBusiest(int64(ms)); most > int(max) {
+			t.Errorf("%s: %d requests within %v ms, want at most %v", label, most, ms, max)
+		}
+	}
+
+	if expect, ok := fcShaped[[]any](t, resolved, "sent", label); ok {
+		fcCheckSent(t, sent.url, sent.got, expect, label)
+	}
+	if expect, ok := fcShaped[[]any](t, resolved, "sink", label); ok {
+		fcSubset(t, sunk.got, expect, label+": sink")
+	}
+	if "" != feature {
+		fcSubset(t, fcRecord(client, feature), resolved["out"], label+": _"+feature)
+	}
+}
+
+// The feature and option sections run under one test, as in ts, so skipping
+// TestFeatureCorpus skips both.
 func TestFeatureCorpus(t *testing.T) {
 	spec := loadTestSpec(t)
+	t.Run("feature", func(t *testing.T) { fcFeatureSections(t, spec) })
+	t.Run("option", func(t *testing.T) { fcOptionSections(t, spec) })
+}
 
+func fcFeatureSections(t *testing.T, spec map[string]any) {
 	featureSection := getSpec(spec, "feature")
 	if featureSection == nil {
 		t.Skip("this project's test.json has no `feature` section - recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
@@ -1452,7 +1700,7 @@ func TestFeatureCorpus(t *testing.T) {
 				if "" != signing {
 					tokens["#HMAC"] = signing
 				}
-				resolved, _ := fcResolve(kase, tokens).(map[string]any)
+				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
 
 				byKey := map[string]fcOp{}
 				for _, o := range ops {
@@ -1472,90 +1720,7 @@ func TestFeatureCorpus(t *testing.T) {
 					byKey[altOp.key] = altOp
 				}
 
-				label, _ := resolved["name"].(string)
-				if _, refused := resolved["refused"]; refused {
-					fcRefusal(t, resolved, label)
-					ran++
-					continue
-				}
-
-				sent := &fcSent{}
-				sunk := &fcSunk{}
-				resolved["feature"] = fcSinks(resolved["feature"], sunk)
-				client := fcClientSent(resolved, sent)
-
-				// A case-level ctrl is one control object every step shares.
-				shared, _ := resolved["ctrl"].(map[string]any)
-
-				steps, _ := resolved["op"].([]any)
-				for _, rawstep := range steps {
-					step, _ := rawstep.(map[string]any)
-					if step == nil {
-						continue
-					}
-					opkey, _ := step["op"].(string)
-					op, ok := byKey[opkey]
-					if _, direct := step["direct"]; direct {
-						op, ok, opkey = fcDirect, true, fcDirect.key
-					}
-					if !ok {
-						t.Errorf("%s: no operation %s", label, opkey)
-						continue
-					}
-					ctrl := map[string]any{}
-					if shared != nil {
-						ctrl = shared
-					}
-					if c, ok := step["ctrl"].(map[string]any); ok {
-						ctrl = c
-					}
-
-					wanterr, haserr := step["err"]
-
-					for _, err := range fcCalls(client, op, step, ctrl) {
-						if !haserr {
-							if err != nil {
-								t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
-							}
-							continue
-						}
-						if err == nil {
-							t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
-							continue
-						}
-						if code, ok := wanterr.(string); ok {
-							// The CODE, not the message. The message is prefixed
-							// and humanised by makeError, so matching its text
-							// would pass on any error that happened to mention
-							// the word.
-							got := ""
-							var sdkerr *sdk.ProjectNameError
-							if errors.As(err, &sdkerr) {
-								got = sdkerr.Code
-							}
-							if got != code {
-								t.Errorf("%s: wrong error code: got %q (%v), want %q",
-									label, got, err, code)
-							}
-						}
-					}
-				}
-
-				if pace, ok := fcShaped[map[string]any](t, resolved, "pace", label); ok {
-					ms, _ := fcNum(pace["ms"])
-					max, _ := fcNum(pace["max"])
-					if most := sent.fcBusiest(int64(ms)); most > int(max) {
-						t.Errorf("%s: %d requests within %v ms, want at most %v", label, most, ms, max)
-					}
-				}
-
-				if expect, ok := fcShaped[[]any](t, resolved, "sent", label); ok {
-					fcCheckSent(t, sent.url, sent.got, expect, label)
-				}
-				if expect, ok := fcShaped[[]any](t, resolved, "sink", label); ok {
-					fcSubset(t, sunk.got, expect, label+": sink")
-				}
-				fcSubset(t, fcRecord(client, name), resolved["out"], label+": _"+name)
+				fcRunCase(t, resolved, byKey, name)
 				ran++
 			}
 
@@ -1574,6 +1739,120 @@ func TestFeatureCorpus(t *testing.T) {
 			// rather than inferred from a green tick.
 			t.Logf("feature.%s: ran %d of %d case(s) against %d operation(s)",
 				name, ran, len(cases), len(ops))
+		})
+	}
+}
+
+// #WAS and #NOW: an option's earlier path and the path it is set at now;
+// #RETIRED: an option that is retired; #REQUIRED: one that is required.
+func fcOptionTokens() map[string]string {
+	ids := []string{}
+	for id := range core.OPTION {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	tokens := map[string]string{}
+	for _, id := range ids {
+		entry := core.OPTION[id]
+		if _, has := tokens["#WAS"]; !has && entry.Active && 0 < len(entry.Was) {
+			tokens["#WAS"] = entry.Was[0]
+			tokens["#NOW"] = entry.Path
+		}
+		if _, has := tokens["#RETIRED"]; !has && nil != entry.Retired {
+			tokens["#RETIRED"] = entry.Path
+		}
+		if _, has := tokens["#REQUIRED"]; !has && entry.Active && entry.Required {
+			tokens["#REQUIRED"] = entry.Path
+		}
+	}
+	return tokens
+}
+
+// A case needing an option this SDK does not have (#WAS, #RETIRED,
+// #REQUIRED) skips by name, and a section whose every case does is inert.
+func fcOptionSections(t *testing.T, spec map[string]any) {
+	optionSection := getSpec(spec, "option")
+	if optionSection == nil {
+		t.Skip("this project's test.json has no `option` section - recompile the corpus to run its cases")
+	}
+
+	ops := fcUsableOps(2)
+	byKey := map[string]fcOp{}
+	for _, o := range ops {
+		byKey[o.key] = o
+	}
+	have := map[string]bool{}
+
+	for _, name := range fcKeys(optionSection) {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			section, _ := optionSection[name].(map[string]any)
+			basic, _ := section["basic"].(map[string]any)
+			cases, _ := basic["set"].([]any)
+			if len(cases) == 0 {
+				t.Fatalf("corpus section option.%s ran ZERO cases", name)
+			}
+
+			options := fcOptionTokens()
+			ran := 0
+			lacking := map[string]bool{}
+			nlacking := 0
+			for _, raw := range cases {
+				kase, _ := raw.(map[string]any)
+				if kase == nil {
+					continue
+				}
+				encoded, _ := json.Marshal(kase)
+				absent := ""
+				for _, tok := range []string{"#WAS", "#NOW", "#RETIRED", "#REQUIRED"} {
+					if _, has := options[tok]; !has && regexp.MustCompile(tok+`\b`).Match(encoded) {
+						absent = tok
+						break
+					}
+				}
+				if "" != absent {
+					t.Logf("skip %q: needs %s, which this SDK does not have", kase["name"], absent)
+					lacking[absent] = true
+					nlacking++
+					continue
+				}
+				need := fcTokensUsed(kase)
+				if need > len(ops) {
+					t.Logf("skip %q: needs %d operations, this SDK offers %d", kase["name"], need, len(ops))
+					continue
+				}
+				if missing := fcMissingFeature(kase, have); missing != "" {
+					t.Logf("skip %q: needs the %s feature, which this SDK does not generate",
+						kase["name"], missing)
+					continue
+				}
+
+				tokens := map[string]string{}
+				for tok, val := range options {
+					tokens[tok] = val
+				}
+				for i := 0; i < need; i++ {
+					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
+				}
+				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
+				fcRunCase(t, resolved, byKey, "")
+				ran++
+			}
+
+			if 0 == ran && nlacking == len(cases) {
+				toks := []string{}
+				for tok := range lacking {
+					toks = append(toks, tok)
+				}
+				sort.Strings(toks)
+				t.Logf("option.%s: inert (every case needs an option this SDK does not have: %s)",
+					name, strings.Join(toks, ", "))
+				t.Skipf("every option.%s case needs an option this SDK does not have", name)
+			}
+			t.Logf("option.%s: ran %d of %d case(s)", name, ran, len(cases))
+			if 0 == ran {
+				t.Fatalf("every option.%s case was skipped", name)
+			}
 		})
 	}
 }

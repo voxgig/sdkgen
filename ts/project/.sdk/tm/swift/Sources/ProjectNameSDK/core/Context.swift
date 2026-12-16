@@ -15,9 +15,18 @@ func ctxProp(_ m: [String: Any?]?, _ key: String) -> Any? {
 public final class Context {
   public var id: String = ""
   public var out: [String: Any?] = [:]
-  public var ctrl: Control = Control()
-  public var meta: VMap = VMap()
-  public var client: ProjectNameSDK?
+  public var ctrl: Control
+  public var meta: VMap
+  // The client holds its own root context ("owner"), so that context holds it
+  // weakly; a context made from it holds the client for as long as it lives.
+  private var heldClient: ProjectNameSDK?
+  private weak var ownerClient: ProjectNameSDK?
+  private var owned = false
+  public var client: ProjectNameSDK? {
+    get { heldClient ?? ownerClient }
+    set { heldClient = newValue }
+  }
+  public var clientFreed: Bool { owned && nil == client }
   public var utility: Utility?
   public var op: Operation?
   public var point: VMap?
@@ -30,10 +39,10 @@ public final class Context {
   public var response: Response?
   public var result: Result?
   public var spec: Spec?
-  public var data: VMap = VMap()
-  public var reqdata: VMap = VMap()
-  public var match: VMap = VMap()
-  public var reqmatch: VMap = VMap()
+  public var data: VMap
+  public var reqdata: VMap
+  public var match: VMap
+  public var reqmatch: VMap
   // The values of the point's binary fields, lifted out of reqdata.
   public var sources: VMap? = nil
   // A binary handle's transfer: the control's own record, counted in place.
@@ -46,19 +55,27 @@ public final class Context {
     id = "C" + String(Int.random(in: 10_000_000...99_999_999))
 
     // Client
-    if let sdk = ctxProp(ctxmap, "client") as? ProjectNameSDK { client = sdk }
-    if client == nil, let b = basectx { client = b.client }
+    if let sdk = ctxProp(ctxmap, "client") as? ProjectNameSDK {
+      heldClient = sdk
+    } else if let sdk = ctxProp(ctxmap, "owner") as? ProjectNameSDK {
+      ownerClient = sdk
+      owned = true
+    } else if let b = basectx {
+      heldClient = b.client
+      owned = b.owned
+    }
 
     // Utility
     if let util = ctxProp(ctxmap, "utility") as? Utility { utility = util }
     if utility == nil, let b = basectx { utility = b.utility }
 
-    // Ctrl
-    ctrl = Control()
+    // A control or meta is made only where the base's is not taken: an
+    // entity's context, made for every listed record, takes both.
     let rawctrl = ctxProp(ctxmap, "ctrl")
     if let c = rawctrl as? Control {
       ctrl = c
     } else if let cm = rawctrl as? VMap {
+      ctrl = Control()
       if let t = cm.entries["throw"]?.asBool { ctrl.throwErr = t }
       if let e = cm.entries["explain"]?.asMap { ctrl.explain = e }
       if let a = cm.entries["actor"]?.asString { ctrl.actor = a }
@@ -69,15 +86,18 @@ public final class Context {
       if let a = cm.entries["accept"]?.asString { ctrl.accept = a }
     } else if let b = basectx, ctxProp(ctxmap, "opname") == nil {
       ctrl = b.ctrl
+    } else {
+      ctrl = Control()
     }
     transfer = ctrl.transfer
 
     // Meta
-    meta = VMap()
     if let mm = ctxProp(ctxmap, "meta") as? VMap {
       meta = mm
     } else if let b = basectx {
       meta = b.meta
+    } else {
+      meta = VMap()
     }
 
     // Config

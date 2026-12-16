@@ -696,6 +696,22 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(ctx, "result") != nil
   end
 
+  test "make_fetch_def sends a JSON body without indentation" do
+    ctx = make_ctx(client(), "create")
+    body = %{"thing" => %{"items" => [1, true, %{"box" => "a  b"}]}}
+    S.setprop(ctx, "spec", spec_of(%{"method" => "POST", "base" => "http://h", "path" => "a", "body" => body}))
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    assert S.getprop(fetchdef, "body") == ~s({"thing":{"items":[1,true,{"box":"a  b"}]}})
+
+    # A string on a point that declares no JSON body goes as given.
+    given = ~s({\n  "box": 1\n})
+    S.setprop(S.getprop(ctx, "spec"), "body", given)
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    assert S.getprop(fetchdef, "body") == given
+  end
+
   # === make_error + done ===
 
   test "done returns resdata on success" do

@@ -351,6 +351,18 @@ through it, so the template pass reads no model path in that text, and a lone
 `$`, such as a type sentinel, is unchanged. Each `$$` in the source must lie
 inside a string literal.
 
+### `jvmStringChunks(text, maxBytes?) → string[]`
+
+`text` cut into pieces of at most about `maxBytes` bytes each, 20,000 by
+default. The bytes are counted as a JVM class file stores a string constant,
+and a piece never ends between the two halves of a surrogate pair. A class
+file holds a string constant of at most 65,535 bytes, and a method of at most
+64 KB of bytecode. So the Java, Kotlin, and Scala components write the
+generated config and schemas as one append per piece, and the Clojure
+component writes its embedded data the same way: a megabyte of JSON takes
+about fifty appends, where one append per line of formatted JSON passed the
+method limit at 8,000 to 9,000 lines.
+
 ### `envLocalAt(ctx$, target) → string`
 
 Where `.env.local` goes, as a target's own README states it: every generated
@@ -429,9 +441,44 @@ feature applies to the target.
 ### `buildIdNames(entity, flow) → string[]`
 
 Build the placeholder id names a test populates into `setup.idmap`: the
-entity's own ids (`<entity>01..03`), every ancestor entity's ids, and
-every literal string referenced by `step.match` / `step.data` across the
-flow. `$`-suffixed sentinels are skipped and the result is de-duplicated.
+entity's own ids (`<entity>01..03`), the ids of every ancestor entity
+`paramAncestors` gives, and every literal string referenced by
+`step.match` / `step.data` across the flow. `$`-suffixed sentinels are
+skipped and the result is de-duplicated.
+
+### `flowOwnIdParams(entity, step) → string[]`
+
+The names a flow step's match binds that a route of the step's operation
+ends in, other than `id`: the entity's own id under the name the route gives
+it, as in `DELETE /star/{star_id}`. A generated flow test fills each one from
+the record the flow created, never from the id map, which holds the ids of
+parents and of records the fixture seeds.
+
+### `flowRemoveChecked(entity, step) → boolean`
+
+Whether a generated flow test checks a remove step by a load of the same
+match: the entity has an id, and a load that gives `id` and the names the
+step binds reaches a route. Run offline, the test then loads the record
+before the remove and expects a load after it to fail as not found, so a
+remove that removes nothing, or removes another record, fails the test. A
+live run makes neither load: an API may keep a removed record readable, or
+answer for it with another status.
+
+### `paramAncestors(entity) → string[][]`
+
+The chains of `entity.relations.ancestors`, each reduced to its links by
+path parameter and given as the references the model holds. A string link
+counts, and so does a record of kind `param`, which gives its `entity`. A
+link of any other kind is left out, and a chain left with no link is
+dropped. An entity with no `relations` gives `[]`. The
+[model reference](./model.md#what-an-entity-belongs-to-relations) lists the
+kinds, and `ts/test/helpers.test.ts` pins the reading for both forms.
+
+### `hasParamAncestors(entity) → boolean`
+
+Whether `paramAncestors(entity)` gives a chain, which is when a route of the
+entity needs another entity's id. Each quick-start component picks its
+nested entity with it.
 
 ### `getMatchEntries(step) → [string, any][]`
 
@@ -605,13 +652,33 @@ The typed-model subsystem (full picture:
   optional, and its `requiredBy` lists the endpoints that send and require
   it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
   merge (dedupe by name; required = intersection across points; `$action`
-  points excluded).
+  points excluded). Where the routes differ in path and no parameter is
+  required on all of them, both take the entity's own route alone: the one
+  that ends in a parameter, else the one with fewest segments. Examples,
+  generated tests and the quick start use this pair, so that each call they
+  show reaches one route.
+- **`opTypeShape(ent, op)`** / **`opTypeParams(op)`** — the same for an
+  op's request type and its validate spec, which every `EntityTypes_<lang>`
+  component and the spec builder use. Every parameter of every route a call
+  can select is a member, required only where every such route requires
+  it, and otherwise optional with `requiredBy` naming the routes that
+  require it. Where routes give a parameter different types, it takes
+  either, as a `$ONE` union. The members are `opRequestShape`'s, in its
+  order, then the parameters only other routes declare, so a member the
+  type had keeps its position. Where `opRequestShape` gives the entity's
+  fields because the own route declares no parameter, the type keeps those
+  fields.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
   **`tsMatchTypeName(ent, entityColl) → string`** — the name of the `ts`
   type for it, `<Name>Match`, numbered from 2 (`<Name>Match2`) where a
   generated type or class already has the name.
+  **`goMatchTypeName(ent, entityColl) → string`** — the same for the `go`
+  struct `MatchTyped` takes, which also avoids each entity constructor
+  name.
+  **`pyMatchTypeName(ent, entityColl) → string`** — the same for the `py`
+  `TypedDict` that `match_get` returns and `match_set` takes.
 - **`entityClassName(ent, entityColl) → string`** — collision-free entity
   class name (`<Name>Entity`, disambiguated when it would clash with a
   generated type name).
@@ -666,12 +733,17 @@ The typed-model subsystem (full picture:
 
 ---
 
-## Options in a ts or js template
+## Options in a template
 
-The `ts` and `js` targets read their options through the table, so a
-template or component written for either target, a package's included,
-reads an option the same way. It then reads the option wherever a project
-sets it.
+The `ts`, `js`, `go`, `py` and `java` targets read their options through
+the table, so a template or component written for one of them, a package's
+included, reads an option the same way. It then reads the option wherever a
+project sets it. The names below are those of `ts` and `js`. A `go`
+template takes each from the generated `core` package, in Go's casing:
+`core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are in
+snake case, the `Schema` module is `schema.py` and the helpers are in
+`utility/option.py`, and [a `java` template](#in-a-java-template) has names
+of its own.
 
 ### `OPTION`
 
@@ -700,6 +772,21 @@ of the context's client, or else that client's `options()`.
   holds it.
 - `secretsActive(ctx)`: whether the `secrets` feature places the
   credential.
+- `DERIVED`: the entries of the values construction derives, which the
+  accessor reads as it reads an option: `featureorder`, `testmode`,
+  `scheme`, `allowmethod` and `allowop`. `option(ctx, DERIVED.testmode)`
+  says whether the client is in test mode.
+
+### In a `java` template
+
+The generated `core/Schema.java` returns the entries from `Schema.option()`,
+and `utility/Option.java` holds them as `Option.OPTION`, keyed by id, beside
+the same accessors as static methods: `Option.option(ctx,
+Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`, with
+the derived entries in `Option.DERIVED`.
+`Option.path(id)` gives the path a caller sets an option at, which a message
+that names the option prints.
 
 ### A call's `headers`
 
@@ -714,6 +801,13 @@ of the client's scheme is sent in place of the client's credential.
 
 ```ts
 await client.Planet().load({ id: 'earth' }, { headers: { 'x-request-id': 'r1' } })
+```
+
+In `go` the control is the operation's last argument:
+
+```go
+planet, err := client.Planet(nil).Load(map[string]any{"id": "earth"},
+	map[string]any{"headers": map[string]any{"x-request-id": "r1"}})
 ```
 
 ## Test kit

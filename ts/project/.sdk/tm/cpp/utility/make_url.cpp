@@ -1,11 +1,73 @@
 #include "make_url.hpp"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 #include "../core/sdk.hpp"
 
 namespace sdk {
 namespace util {
+
+namespace {
+
+const char* queryDelimiter(const std::string& style) {
+  if ("spaceDelimited" == style) return "%20";
+  if ("pipeDelimited" == style) return "%7C";
+  if ("tabDelimited" == style) return "%09";
+  return ",";
+}
+
+std::string escKey(const std::string& key) { return Struct::escurl(Value(key)); }
+
+std::string escVal(const Value& val) { return Struct::escurl(Value(Struct::stringify(val))); }
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+std::vector<std::string> queryPairs(const Value& point, const std::string& key, const Value& val) {
+  const bool isList = val.is_list();
+  const bool isMap = val.is_map();
+  if (!isList && !isMap) return {escKey(key) + "=" + escVal(val)};
+  Value aquery = point.is_map() ? getp(getp(point, "args"), "query") : Value::undef();
+  Value arg = Value::undef();
+  for (const char* field : {"orig", "name"}) {
+    if (!aquery.is_list()) break;
+    for (const auto& qd : *aquery.as_list()) {
+      Value wire = getp(qd, field);
+      if (!arg.is_map() && wire.is_string() && wire.as_string() == key) arg = qd;
+    }
+  }
+  Value styleVal = arg.is_map() ? getp(arg, "style") : Value::undef();
+  const std::string style = styleVal.is_string() ? styleVal.as_string() : "form";
+  Value explodeVal = arg.is_map() ? getp(arg, "explode") : Value::undef();
+  const bool explode = explodeVal.is_bool() ? explodeVal.as_bool() : "form" == style;
+  std::vector<std::string> pairs;
+  std::vector<std::string> parts;
+  for (const auto& item : Struct::items(val)) {
+    const std::string k = as_str(pair_key(item));
+    Value v = pair_val(item);
+    if (isMap && "deepObject" == style) {
+      pairs.push_back(escKey(key + "[" + k + "]") + "=" + escVal(v));
+    } else if (explode) {
+      pairs.push_back(escKey(isList ? key : k) + "=" + escVal(v));
+    } else if (isList) {
+      parts.push_back(escVal(v));
+    } else {
+      parts.push_back(escKey(k));
+      parts.push_back(escVal(v));
+    }
+  }
+  if (!parts.empty()) {
+    std::string joined;
+    for (size_t i = 0; i < parts.size(); i++) {
+      joined += (0 == i ? "" : queryDelimiter(style)) + parts[i];
+    }
+    pairs.push_back(escKey(key) + "=" + joined);
+  }
+  return pairs;
+}
+
+}  // namespace
 
 std::string makeUrl(CtxPtr ctx) {
   SpecPtr spec = ctx->spec;
@@ -68,8 +130,10 @@ std::string makeUrl(CtxPtr ctx) {
     std::string key = as_str(pair_key(item));
     Value val = pair_val(item);
     if (!is_nullish(val)) {
-      url += qsep + Struct::escurl(Value(key)) + "=" + Struct::escurl(Value(Struct::stringify(val)));
-      qsep = "&";
+      for (const auto& pair : queryPairs(ctx->point, key, val)) {
+        url += qsep + pair;
+        qsep = "&";
+      }
       // Sent with the request, never recorded as the entity's match.
       if (spec->authquery.end() == std::find(spec->authquery.begin(), spec->authquery.end(), key)) {
         map_put(resmatch, key, val);

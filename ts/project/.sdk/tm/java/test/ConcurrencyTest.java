@@ -48,11 +48,11 @@ public class ConcurrencyTest {
             "statusText", "OK",
             "headers", new LinkedHashMap<String, Object>(),
             "json", (Supplier<Object>) () -> map("ok", true));
-    return new ProjectNameSDK(map(
+    return new ProjectNameSDK(RunnerSupport.atPath(map(
         "auth", null,
         "base", "http://concurrency.test/api",
         "allow", map("op", "direct"),
-        "system", map("fetch", fetch)));
+        "system", map("fetch", fetch))));
   }
 
   // Runs body on WIDTH threads released together, and returns what they threw.

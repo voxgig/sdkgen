@@ -50,6 +50,7 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.HmacFeature;
+import JAVAPACKAGE.sdktest.RunnerSupport;
 
 @SuppressWarnings({"unchecked"})
 public class HmacFeatureTest {
@@ -196,14 +197,14 @@ public class HmacFeatureTest {
       };
       Map<String, Object> system = map("fetch", fetch);
       system.putAll(null == seam ? map("now", NOW, "nonce", NONCE) : seam);
-      this.sdk = new ProjectNameSDK(map(
+      this.sdk = new ProjectNameSDK(RunnerSupport.atPath(map(
           "test", map("active", test),
           "apikey", null == apikey ? APIKEY : apikey,
           "secret", null == secret ? SECRET : secret,
           "base", BASE, "prefix", "", "suffix", "",
           "auth", map("scheme", null == SCHEME ? null : SCHEME.get("name")),
           "system", system,
-          "feature", null == feature ? map("hmac", map("active", true)) : feature));
+          "feature", null == feature ? map("hmac", map("active", true)) : feature)));
     }
 
     Client() {
@@ -283,12 +284,12 @@ public class HmacFeatureTest {
 
     // A live client of this server, signing in the vendor's format.
     ProjectNameSDK client() {
-      return signingAs(new ProjectNameSDK(map(
+      return signingAs(new ProjectNameSDK(RunnerSupport.atPath(map(
           "test", map("active", false),
           "apikey", APIKEY, "secret", SECRET,
           "base", base(), "prefix", "", "suffix", "",
           "auth", map("scheme", SCHEME.get("name")),
-          "feature", map("hmac", map("active", true)))), VENDOR_FORMAT);
+          "feature", map("hmac", map("active", true))))), VENDOR_FORMAT);
     }
 
     static void ok(HttpExchange ex) throws IOException {

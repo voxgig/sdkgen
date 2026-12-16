@@ -1,5 +1,7 @@
 
-import { cmp, each, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
+import {
+  cmp, each, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +10,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_py'
-import { formatPyDict } from './utility_py'
+import { formatPyDict, pyObject } from './utility_py'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -47,7 +49,11 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const sessions = entities.filter((e: any) => null != entitySession(e))
     .map((e: any) => nom(e, 'Name')).sort()
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    '{"feature": {"binary": {"active": True}}}' : 'None'
+    pyObject(optionPairs(model, [['feature.binary.active', 'True']])) : 'None'
+  const auth = optionPath(model, 'auth')
+  const credhint = null == auth ? '"Pass the credential it names."' :
+    '"Pass the credential it names, or \\"' + auth + '\\": None for a client that calls only "\n' +
+    '                   + "operations needing none."'
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -634,8 +640,7 @@ def _as_written_failures(text, label, index, block):
             failures.append(
                 label + " python block #" + str(index) + " builds a client the SDK refuses outside "
                 + "test mode, as a reader running it would see:" + _NL + "    " + said + _NL + "  "
-                + ("Pass the credential it names, or \\"auth\\": None for a client that calls only "
-                   + "operations needing none." if said.startswith("auth_required: ")
+                + (${credhint} if said.startswith("auth_required: ")
                    else "Change the options as the error says.")
                 + _NL + _NL + block)
     return failures

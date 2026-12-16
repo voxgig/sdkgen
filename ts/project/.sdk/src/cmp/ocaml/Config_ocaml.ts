@@ -180,6 +180,7 @@ const Config = cmp(async function Config(props: any) {
  * literal is smaller and far easier to read when debugging.
  *
  * make_config () — the embedded API model as a voxgig struct value.
+ * shared_config () — the one every client of the process reads.
  * make_feature name — the N-feature-safe factory the client uses. *)
 
 open Voxgig_struct
@@ -198,6 +199,7 @@ let make_config () : value =
     Content(`(* Generated API configuration (mirrors go core/config.go).
  *
  * make_config () — the embedded API model as a voxgig struct value.
+ * shared_config () — the one every client of the process reads.
  * make_feature name — the N-feature-safe factory the client uses. *)
 
 open Voxgig_struct
@@ -209,6 +211,21 @@ let make_config () : value =
   ${templateSafe('ocaml', formatOcamlValue(config, 1))}
 `)
     }
+
+    Content(`
+let shared_config_slot : value option Atomic.t = Atomic.make None
+
+(* The config every client of this process shares, built on first use. The
+ * SDK only reads it, so treat it as read-only; make_config () gives a private
+ * copy. Threads racing to build it all get the one stored first. *)
+let shared_config () : value =
+  match Atomic.get shared_config_slot with
+  | Some config -> config
+  | None ->
+    let config = make_config () in
+    if Atomic.compare_and_set shared_config_slot None (Some config) then config
+    else match Atomic.get shared_config_slot with Some stored -> stored | None -> config
+`)
 
     if (null == secrets) {
       Content(`

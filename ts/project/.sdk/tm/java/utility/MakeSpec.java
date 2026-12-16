@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Objects;
 
 import JAVAPACKAGE.core.Context;
-import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -30,12 +29,11 @@ final class MakeSpec {
     }
 
     Map<String, Object> point = ctx.point;
-    Map<String, Object> options = ctx.options;
     Utility utility = ctx.utility;
 
-    Object base = Struct.getprop(options, "base");
-    Object prefix = Struct.getprop(options, "prefix");
-    Object suffix = Struct.getprop(options, "suffix");
+    Object base = Option.option(ctx, Option.OPTION.get("base"));
+    Object prefix = Option.option(ctx, Option.OPTION.get("path.prefix"));
+    Object suffix = Option.option(ctx, Option.OPTION.get("path.suffix"));
 
     Object parts = Struct.getprop(point, "parts");
 
@@ -51,14 +49,14 @@ final class MakeSpec {
 
     ctx.spec.method = utility.prepareMethod.apply(ctx);
 
-    Object allowMethodRaw = Struct.getpath(options, List.of("allow", "method"));
-    String allowMethod = allowMethodRaw instanceof String ? (String) allowMethodRaw : "";
     // null-safe: an op outside the convention resolves NO method (see
     // PrepareMethod), which the allow list can never contain.
-    if (!Helpers.allowed(allowMethodRaw, ctx.spec.method)) {
+    if (!Option.allows(Option.option(ctx, Option.DERIVED.allowmethod), ctx.spec.method)) {
+      Object allowMethodRaw = Option.option(ctx, Option.OPTION.get("allow.method"));
+      String allowMethod = allowMethodRaw instanceof String ? (String) allowMethodRaw : "";
       throw ctx.makeError("spec_method_allow",
-          "Method \"" + ctx.spec.method
-              + "\" not allowed by SDK option allow.method value: \"" + allowMethod + "\"");
+          "Method \"" + ctx.spec.method + "\" not allowed by SDK option "
+              + Option.path("allow.method") + " value: \"" + allowMethod + "\"");
     }
 
     ctx.spec.params = utility.prepareParams.apply(ctx);

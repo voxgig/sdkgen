@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	vs "github.com/voxgig/struct"
-
 	"GOMODULE/core"
 )
 
@@ -30,17 +28,7 @@ func transferOf(ctx *core.Context, fetchdef map[string]any) *core.Transfer {
 // The binary feature's options as the client was given them: the rule holds
 // whether or not the feature is active.
 func binaryOptions(ctx *core.Context) map[string]any {
-	if nil == ctx {
-		return map[string]any{}
-	}
-	options := ctx.Options
-	if nil == options && nil != ctx.Client {
-		options = ctx.Client.OptionsMap()
-	}
-	if opts, ok := vs.GetPath(options, []any{"feature", "binary"}).(map[string]any); ok {
-		return opts
-	}
-	return map[string]any{}
+	return core.FeatureOptions(ctx, "binary")
 }
 
 // Zero switches a limit off.

@@ -152,15 +152,18 @@ func makeCleanConfig(cleanopts map[string]any) *cleanConfig {
 }
 
 // The registry makeOptions builds; a context without one (makeError is
-// reached with a bare one) falls back to the schema defaults, so nothing
-// leaves raw for want of a constructor.
+// reached with a bare one) falls back to the schema defaults, read where the
+// option records put them, so nothing leaves raw for want of a constructor.
 func cleanConfigOf(ctx *core.Context) *cleanConfig {
 	if ctx != nil {
 		if cfg, ok := ctx.CleanCfg.(*cleanConfig); ok {
 			return cfg
 		}
 	}
-	spec, _ := core.OPTSPEC["clean"].(map[string]any)
+	spec := map[string]any{}
+	for _, key := range []string{"active", "keys", "mask", "hint", "min"} {
+		spec[key] = core.OptionWalk(core.OPTSPEC, core.OptionPath("clean."+key))
+	}
 	return makeCleanConfig(spec)
 }
 

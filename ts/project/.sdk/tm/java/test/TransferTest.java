@@ -213,7 +213,7 @@ public class TransferTest {
     if (binary != null) {
       opts.put("feature", map("binary", binary));
     }
-    return new ProjectNameSDK(opts);
+    return new ProjectNameSDK(RunnerSupport.atPath(opts));
   }
 
   // A call context: a raw response read as a stream, the caller's signal.
@@ -705,7 +705,7 @@ public class TransferTest {
         "the timeout feature is not in this SDK");
     Map<String, Object> opts = map("base", apibase, "auth", null, "feature", map(
         "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500)));
-    ProjectNameSDK client = new ProjectNameSDK(opts);
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(opts));
     Map<String, Object> res = fetch(ctx(client, true, null), limitbase + "/trickle",
         fetchdef("GET", null, "read"));
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));

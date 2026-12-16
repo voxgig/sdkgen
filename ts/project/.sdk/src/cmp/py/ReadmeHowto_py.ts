@@ -1,11 +1,13 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { pyObject } from './utility_py'
 
 const lit = (text: any): string => stringLiteral('py', String(text))
 
@@ -25,10 +27,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `os.environ.get("${env}")`])
+  const fetchClient = `${model.const.Name}SDK(${pyObject(optionPairs(model, [...credential,
+    ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op) — never fabricate a
@@ -138,12 +144,7 @@ ${0 === credential.length ? '' : 'import os\n\n'}def mock_fetch(url, init):
         "json": lambda: {"id": "mock01"},
     }, None
 
-client = ${model.const.Name}SDK({${credential.map(([name, env]) => `\n    "${name}": os.environ.get("${env}"),`).join('')}
-    "base": "http://localhost:8080",
-    "system": {
-        "fetch": mock_fetch,
-    },
-})
+client = ${fetchClient}
 \`\`\`
 
 ### Run live tests

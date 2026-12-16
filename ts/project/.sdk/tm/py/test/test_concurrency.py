@@ -9,6 +9,8 @@ import threading
 
 from projectname_sdk import ProjectNameSDK
 
+from test.runner import at_path
+
 
 ROUNDS = 50
 WIDTH = 8
@@ -46,12 +48,12 @@ def _live_client():
             "json": lambda: {"ok": True},
         }, None
 
-    return ProjectNameSDK({
+    return ProjectNameSDK(at_path({
         "auth": None,
         "base": "http://concurrency.test/api",
         "allow": {"op": "direct"},
         "system": {"fetch": fetch},
-    })
+    }))
 
 
 def _added_secret(rnd, n, k):

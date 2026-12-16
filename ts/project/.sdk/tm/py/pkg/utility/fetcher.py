@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.utility.option import OPTION, feature_option, option
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.utility.transfer import (
@@ -146,10 +147,8 @@ def _proxy_for(fullurl: str, fetchdef: dict[str, Any], env: bool = True) -> str 
 # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 # the authority. Empty is unset.
 def _tls_trust(ctx: Any) -> tuple[bytes | None, str, str | None]:
-    client = getattr(ctx, "client", None)
-    options = client.options_map() if client is not None else {}
-    fingerprint = vs.getpath(options, "tls.fingerprint")
-    ca = vs.getpath(options, "tls.ca")
+    fingerprint = option(ctx, OPTION["tls.fingerprint"])
+    ca = option(ctx, OPTION["tls.ca"])
     fingerprint = fingerprint.strip() if isinstance(fingerprint, str) else ""
     ca = ca.strip() if isinstance(ca, str) else ""
     if fingerprint == "":
@@ -159,7 +158,8 @@ def _tls_trust(ctx: Any) -> tuple[bytes | None, str, str | None]:
         hexpin = hexpin[len("sha256:"):]
     hexpin = hexpin.replace(":", "")
     if re.fullmatch(r"[0-9a-f]{64}", hexpin) is None:
-        return None, "", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+        return None, "", OPTION["tls.fingerprint"]["path"] + \
+            " is not a SHA-256 fingerprint of 64 hex digits"
     return bytes.fromhex(hexpin), ca, None
 
 
@@ -183,7 +183,8 @@ def _tls_context(host: str, trust: tuple[bytes | None, str] | None,
         with _wrap(dial(), probe, host) as tls:
             der = tls.getpeercert(binary_form=True)
         if der is None or hashlib.sha256(der).digest() != pin:
-            raise ssl.SSLError("the server's certificate is not the one tls.fingerprint names")
+            raise ssl.SSLError("the server's certificate is not the one " +
+                               OPTION["tls.fingerprint"]["path"] + " names")
         anchor = ssl.DER_cert_to_PEM_cert(der)
     context = ssl.create_default_context(cadata=anchor)
     context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
@@ -884,13 +885,12 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
             'Request blocked by mode: "' + ctx.client.mode +
             '" (URL was: "' + fullurl + '")')
 
-    options = ctx.client.options_map()
-    if vs.getpath(options, "feature.test.active") is True:
+    if feature_option(ctx, "test", "active") is True:
         return None, ctx.make_error("fetch_test_block",
             'Request blocked as test feature is active'
             ' (URL was: "' + fullurl + '")')
 
-    sys_fetch = vs.getpath(options, "system.fetch")
+    sys_fetch = option(ctx, OPTION["system.fetch"])
 
     def fetch(target: str, fdef: dict[str, Any]) -> Any:
         if sys_fetch is None:
@@ -901,7 +901,8 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
                 return sys_fetch(target, fdef)
             finally:
                 _SENDING.reset(sending)
-        return None, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
+        return None, ctx.make_error("fetch_invalid",
+                                    OPTION["system.fetch"]["path"] + " is not a valid function")
 
     # A transfer, or a request carrying a file, is held to the hop rule
     # whatever fetch sends it; a supplied fetch is asked not to follow.

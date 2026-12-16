@@ -44,7 +44,7 @@ public final class MetricsBucket {
 }
 
 public final class MetricsFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
 
   // Aggregates (mirrors the ts client._metrics record).

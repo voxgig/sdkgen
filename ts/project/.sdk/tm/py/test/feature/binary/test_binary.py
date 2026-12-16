@@ -28,16 +28,18 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 
+from test.runner import at_path
+
 
 ETAG = '"v1"'
 SIZE = 70000
 
-PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
+PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": None}))
 CONFIG = PROBE.get_root_ctx().config
 # The plugins this SDK was generated with, as the active feature holds them.
-PLUGINS = sorted(p for p in ProjectNameSDK({
+PLUGINS = sorted(p for p in ProjectNameSDK(at_path({
     "base": "http://127.0.0.1:1", "auth": None, "feature": {"binary": {"active": True}},
-})._binary._plugins if p is not None)
+}))._binary._plugins if p is not None)
 
 RAN = {"ran": 0, "failed": 0}
 
@@ -154,8 +156,8 @@ def _slots():
 
 
 def _client(base, opts=None, sdkopts=None):
-    return ProjectNameSDK(dict({"auth": None, **(sdkopts or {})}, base=base,
-                               feature={"binary": dict(opts or {}, active=True)}))
+    return ProjectNameSDK(at_path(dict({"auth": None, **(sdkopts or {})}, base=base,
+                                       feature={"binary": dict(opts or {}, active=True)})))
 
 
 def _handle(sdk, slot):
@@ -917,7 +919,7 @@ def _store_client(slot, extra=None):
     return ProjectNameSDK.test({
         "entity": {slot["entity"]: {"p1": _params(slot["point"])}},
         "binary": {slot["entity"]: {"p1": {slot["slot"] or "$body": seed}}},
-    }, {"feature": {"binary": {"active": True}}})
+    }, at_path({"feature": {"binary": {"active": True}}}))
 
 
 def _store_cases():
@@ -1339,7 +1341,7 @@ def _resume_cases():
                 "binary": {read["entity"]: {"p1": {read["slot"] or "$body": {
                     "data": list(seed), "type": _media(read)}}}},
                 "net": net,
-            }, {"feature": {"binary": {"active": True}}})
+            }, at_path({"feature": {"binary": {"active": True}}}))
 
         @add("offline: a cut in the store's answer is resumed to the whole file")
         def _():

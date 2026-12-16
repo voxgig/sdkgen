@@ -185,3 +185,24 @@ let () =
                            !sent !read (if !removed > 0 then Printf.sprintf ", removed %d" !removed else ""))
         end
       end)
+
+(* Every client of the process reads one config, built once, and the options
+ * each client is made with stay its own. *)
+let () =
+  test "construction.shared config" (fun () ->
+      let config_of (client : sdk_client) = match client.cl_rootctx with
+        | Some ctx -> ctx.c_config | None -> failwith "shared config: a client has no root context" in
+      let shared = Sdk_config.shared_config () in
+      let first = Sdk_client.test () in
+      let second = Sdk_client.test () in
+      check "shared config: two clients hold one config" (config_of first == config_of second);
+      check "shared config: it is the one shared_config returns" (config_of first == shared);
+      let made base =
+        Sdk_client.make (jo [("base", Str base); ("feature", jo [("test", jo [("active", Bool true)])])]) in
+      let one = made "https://one.example.test" in
+      let two = made "https://two.example.test" in
+      check "shared config: clients of other options hold it too"
+        (config_of one == shared && config_of two == shared);
+      check_vstr "shared config: the first client's base" (getp one.cl_options "base") "https://one.example.test";
+      check_vstr "shared config: the second client's base" (getp two.cl_options "base") "https://two.example.test";
+      check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))

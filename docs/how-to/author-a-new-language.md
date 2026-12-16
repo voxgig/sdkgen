@@ -145,8 +145,9 @@ the [API reference](../reference/api.md).
 ## Step 4 — exercise it
 
 ```bash
-# in sdkgen
+# in sdkgen/ts
 npm run build && npm test
+npm run lanes -- <lang>   # the toolchain lanes of the new target
 
 # in a scaffolded project's .sdk
 voxgig-sdkgen target add <lang>

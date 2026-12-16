@@ -69,8 +69,10 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 		key, _ := item[0].(string)
 		val := item[1]
 		if val != nil {
-			url += qsep + vs.EscUrl(key) + "=" + vs.EscUrl(vs.Stringify(val))
-			qsep = "&"
+			for _, pair := range queryPairs(ctx, key, val) {
+				url += qsep + pair
+				qsep = "&"
+			}
 			if !authQueryHas(spec, key) {
 				resmatch[key] = val
 			}
@@ -90,4 +92,67 @@ func authQueryHas(spec *core.Spec, key string) bool {
 		}
 	}
 	return false
+}
+
+var queryDelimiter = map[string]string{
+	"spaceDelimited": "%20", "pipeDelimited": "%7C", "tabDelimited": "%09",
+}
+
+func escQuery(val any) string {
+	return vs.EscUrl(vs.Stringify(val))
+}
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+func queryPairs(ctx *core.Context, key string, val any) []string {
+	isList, isMap := vs.IsList(val), vs.IsMap(val)
+	if !isList && !isMap {
+		return []string{escQuery(key) + "=" + escQuery(val)}
+	}
+	var arg any
+	if ctx.Point != nil {
+		if ql, ok := vs.GetPath(ctx.Point, []any{"args", "query"}).([]any); ok {
+			for _, field := range []string{"orig", "name"} {
+				for _, qd := range ql {
+					if name, _ := vs.GetProp(qd, field).(string); arg == nil && key == name {
+						arg = qd
+					}
+				}
+			}
+		}
+	}
+	style, ok := vs.GetProp(arg, "style").(string)
+	if !ok {
+		style = "form"
+	}
+	explode, ok := vs.GetProp(arg, "explode").(bool)
+	if !ok {
+		explode = "form" == style
+	}
+	pairs := []string{}
+	parts := []string{}
+	for _, item := range vs.Items(val) {
+		k, _ := item[0].(string)
+		v := item[1]
+		switch {
+		case isMap && "deepObject" == style:
+			pairs = append(pairs, escQuery(key+"["+k+"]")+"="+escQuery(v))
+		case explode && isList:
+			pairs = append(pairs, escQuery(key)+"="+escQuery(v))
+		case explode:
+			pairs = append(pairs, escQuery(k)+"="+escQuery(v))
+		case isList:
+			parts = append(parts, escQuery(v))
+		default:
+			parts = append(parts, escQuery(k), escQuery(v))
+		}
+	}
+	if 0 < len(parts) {
+		delim, ok := queryDelimiter[style]
+		if !ok {
+			delim = ","
+		}
+		pairs = append(pairs, escQuery(key)+"="+strings.Join(parts, delim))
+	}
+	return pairs
 }

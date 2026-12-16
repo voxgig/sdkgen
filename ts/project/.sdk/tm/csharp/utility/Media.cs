@@ -94,7 +94,7 @@ public static partial class SdkUtility
         }
         if (StructUtils.IsNode(body) || IsJsonRequest(point))
         {
-            return StructUtils.Jsonify(body);
+            return StructUtils.Jsonify(body, 0);
         }
         return body;
     }

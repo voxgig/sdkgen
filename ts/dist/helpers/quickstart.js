@@ -5,6 +5,7 @@ exports.quickCalls = quickCalls;
 exports.quickCounts = quickCounts;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
+const ancestors_1 = require("./ancestors");
 const opShape_1 = require("./opShape");
 const CREDENTIALS = ['required', 'optional', 'none', 'unspecified'];
 // A point without apidef's `cr` predates it, and reads as `unspecified`.
@@ -33,7 +34,7 @@ function quickCalls(model) {
     const active = Object.entries(entity).filter(([, e]) => null != e && false !== e.active);
     const named = active.map(([key, e]) => ({ name: String(e.name ?? key), e }));
     const first = named[0];
-    const nested = named.find(({ e }) => 0 < (e.relations?.ancestors?.length ?? 0) && (0, opShape_1.entityOps)(e).includes('load') &&
+    const nested = named.find(({ e }) => (0, ancestors_1.hasParamAncestors)(e) && (0, opShape_1.entityOps)(e).includes('load') &&
         (0, opShape_1.opRequestShape)(e, 'load').items.some((it) => !it.optional && it.name !== (0, opShape_1.entityIdField)(e)));
     const table = (0, jostraca_1.each)(entity).find((e) => null != e && null != e.name && false !== e.active && (0, opShape_1.entityOps)(e).includes('list'));
     const ops = null == first ? [] : (0, opShape_1.entityOps)(first.e);

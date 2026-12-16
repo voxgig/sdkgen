@@ -69,8 +69,10 @@ fun makeUrl(ctx: Context): String {
     val key = if (item[0] is String) item[0] as String else ""
     val v = item[1]
     if (v != null) {
-      url += qsep + Struct.escurl(key) + "=" + Struct.escurl(Struct.stringify(v))
-      qsep = "&"
+      for (pair in queryPairs(ctx, key, v)) {
+        url += qsep + pair
+        qsep = "&"
+      }
       if (!authquery.contains(key)) {
         resmatch[key] = v
       }
@@ -80,4 +82,44 @@ fun makeUrl(ctx: Context): String {
   result.resmatch = resmatch
 
   return url
+}
+
+private val QUERY_DELIMITER = mapOf(
+  "spaceDelimited" to "%20", "pipeDelimited" to "%7C", "tabDelimited" to "%09",
+)
+
+private fun escQuery(value: Any?): String = Struct.escurl(Struct.stringify(value))
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+private fun queryPairs(ctx: Context, key: String, value: Any): List<String> {
+  val isList = Struct.islist(value)
+  val isMap = Struct.ismap(value)
+  if (!isList && !isMap) {
+    return listOf(escQuery(key) + "=" + escQuery(value))
+  }
+  val ql = ctx.point?.let { Struct.getpath(it, listOf("args", "query")) } as? List<*> ?: emptyList<Any?>()
+  val arg = ql.firstOrNull { key == Struct.getprop(it, "orig") }
+    ?: ql.firstOrNull { key == Struct.getprop(it, "name") }
+  val style = Struct.getprop(arg, "style") as? String ?: "form"
+  val explode = Struct.getprop(arg, "explode") as? Boolean ?: ("form" == style)
+  val pairs = mutableListOf<String>()
+  val parts = mutableListOf<String>()
+  for (item in Struct.items(value)) {
+    val k = item[0] as? String ?: ""
+    val v = item[1]
+    when {
+      isMap && "deepObject" == style -> pairs.add(escQuery("${key}[${k}]") + "=" + escQuery(v))
+      explode -> pairs.add(escQuery(if (isList) key else k) + "=" + escQuery(v))
+      isList -> parts.add(escQuery(v))
+      else -> {
+        parts.add(escQuery(k))
+        parts.add(escQuery(v))
+      }
+    }
+  }
+  if (parts.isNotEmpty()) {
+    pairs.add(escQuery(key) + "=" + parts.joinToString(QUERY_DELIMITER[style] ?: ","))
+  }
+  return pairs
 }

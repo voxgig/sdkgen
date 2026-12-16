@@ -9,6 +9,7 @@ import { cmp, each, Folder, File, Content, goModule, entityCollection,
 
 import { TestEntity } from './TestEntity_go'
 import { TestDirect } from './TestDirect_go'
+import { TestSetup } from './TestSetup_go'
 import { TestClean } from './TestClean_go'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_go'
 
@@ -52,6 +53,8 @@ func TestExists(t *testing.T) {
 
     const entity = each(entityCollection(model))
       .filter((e: any) => false !== e.active)
+
+    TestSetup({ target, gomodule })
 
     each(entity, (entity: ModelEntity) => {
       TestEntity({ target, entity, gomodule })

@@ -18,12 +18,43 @@ use crate::utility::voxgigstruct::Value;
 
 pub type OpMap = Rc<RefCell<HashMap<String, Rc<Operation>>>>;
 
+/// How a context holds its client. The client holds its own root context, so
+/// that context holds it weakly (`Owner`); a context made from it holds the
+/// client for as long as the context lives (`Held`).
+#[derive(Clone, Default)]
+pub enum ClientRef {
+    #[default]
+    None,
+    Held(Rc<ProjectNameSDK>),
+    Owner(Weak<ProjectNameSDK>),
+}
+
+impl ClientRef {
+    pub fn get(&self) -> Option<Rc<ProjectNameSDK>> {
+        match self {
+            ClientRef::None => None,
+            ClientRef::Held(client) => Some(client.clone()),
+            ClientRef::Owner(client) => client.upgrade(),
+        }
+    }
+
+    // A freed owner stays as it is, so the derived context can say so.
+    fn derive(&self) -> ClientRef {
+        match self.get() {
+            Some(client) => ClientRef::Held(client),
+            None => self.clone(),
+        }
+    }
+}
+
 /// Construction spec for a Context (go passes an untyped ctxmap; rust uses
 /// this typed builder with `..Default::default()` at call sites).
 #[derive(Default)]
 pub struct CtxSpec {
     pub opname: Option<String>,
     pub client: Option<Rc<ProjectNameSDK>>,
+    /// The client that owns this context, held weakly.
+    pub owner: Option<Weak<ProjectNameSDK>>,
     pub utility: Option<Rc<Utility>>,
     /// ctrl as a caller-supplied Value map ({throw, explain, actor, paging}).
     pub ctrl: Option<Value>,
@@ -56,7 +87,7 @@ pub struct Context {
     pub out: RefCell<HashMap<String, OutVal>>,
     pub ctrl: RefCell<Rc<RefCell<Control>>>,
     pub meta: RefCell<Value>,
-    pub client: RefCell<Option<Rc<ProjectNameSDK>>>,
+    pub client: RefCell<ClientRef>,
     pub utility: RefCell<Option<Rc<Utility>>>,
     pub op: RefCell<Rc<Operation>>,
     pub point: RefCell<Value>,
@@ -91,9 +122,11 @@ impl Context {
         let id = format!("C{}", rand_int(90000000) + 10000000);
 
         // Client
-        let client = ctxspec
-            .client
-            .or_else(|| basectx.and_then(|b| b.client.borrow().clone()));
+        let client = match (ctxspec.client, ctxspec.owner) {
+            (Some(client), _) => ClientRef::Held(client),
+            (None, Some(owner)) => ClientRef::Owner(owner),
+            (None, None) => basectx.map(|b| b.client.borrow().derive()).unwrap_or_default(),
+        };
 
         // Utility
         let utility = ctxspec
@@ -375,6 +408,25 @@ impl Context {
     // The entity owns its context, so the context holds it weakly.
     pub fn entity(&self) -> Option<Rc<dyn Entity>> {
         self.entity.borrow().as_ref().and_then(Weak::upgrade)
+    }
+
+    pub fn client(&self) -> Option<Rc<ProjectNameSDK>> {
+        self.client.borrow().get()
+    }
+
+    // The client, or the error a request through this context ends with.
+    pub fn live_client(&self, url: &str) -> Result<Rc<ProjectNameSDK>, ProjectNameError> {
+        match (&*self.client.borrow(), self.client()) {
+            (_, Some(client)) => Ok(client),
+            (ClientRef::Owner(_), None) => Err(self.make_error(
+                "client_freed",
+                &format!(
+                    "Client freed: the ProjectNameSDK client of this context has been dropped (URL was: \"{}\")",
+                    url
+                ),
+            )),
+            _ => Err(self.make_error("fetch_no_client", "Expected context client.")),
+        }
     }
 
     // --- ctx.out staging helpers -----------------------------------------

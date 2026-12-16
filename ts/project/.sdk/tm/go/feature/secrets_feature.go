@@ -22,7 +22,6 @@ type SecretsFeature struct {
 	rootctx *core.Context
 	options map[string]any
 
-	liveopts map[string]any
 	declared bool
 	basic    bool
 
@@ -101,15 +100,12 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	f.client = ctx.Client
 	f.rootctx = ctx
 	f.options = options
-	f.liveopts = ctx.Options
 	f.Active = foptBool(options, "active", false)
 
 	// PrepareAuth's generation inputs: auth where it places, Basic where the
 	// primary or a scheme the caller may choose composes it.
-	configopts, _ := ctx.Config["options"].(map[string]any)
-	declared, _ := configopts["auth"].(map[string]any)
-	f.declared = nil != declared
-	f.basic, _ = declared["basic"].(bool)
+	f.declared = nil != core.ConfigOption(ctx, core.OPTION["auth"])
+	f.basic, _ = core.ConfigOption(ctx, core.OPTION["auth.basic"]).(bool)
 	schemes, _ := ctx.Config["schemes"].([]any)
 	for _, s := range schemes {
 		if scheme, _ := s.(map[string]any); "basic" == scheme["kind"] {
@@ -168,7 +164,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	}
 
 	if nil == f.exchange {
-		apikey, _ := f.liveopts["apikey"].(string)
+		apikey, _ := core.Option(f.rootctx, core.OPTION["apikey"]).(string)
 		give(f.secretname, apikey)
 	} else if secretsGrantClient == f.exchange.grant {
 		give(secretsClientID, foptStr(xopts, "clientid", ""))
@@ -245,7 +241,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 
 // authon is PrepareAuth's decision: declared auth, not suppressed by `auth: nil`.
 func (f *SecretsFeature) authon() bool {
-	return f.declared && nil != f.liveopts["auth"]
+	return f.declared && nil != core.Option(f.rootctx, core.OPTION["auth"])
 }
 
 // Every value this feature resolves or buys is a secret the SDK handles,
@@ -356,7 +352,7 @@ func (f *SecretsFeature) hold() (bool, error) {
 	apikey := f.cred
 	f.mu.Unlock()
 	if "" == apikey {
-		apikey, _ = f.liveopts["apikey"].(string)
+		apikey, _ = core.Option(f.rootctx, core.OPTION["apikey"]).(string)
 		f.mu.Lock()
 		f.cred = apikey
 		f.mu.Unlock()
@@ -486,25 +482,24 @@ func (f *SecretsFeature) reauth(fetchdef map[string]any, token string) {
 		return
 	}
 
-	auth, _ := f.liveopts["auth"].(map[string]any)
-	if !f.authon() || nil == auth {
+	if !f.authon() {
 		delete(headers, "authorization")
 		return
 	}
 
 	// The header prepareAuth wrote: auth.name, lower-cased.
-	name, _ := auth["name"].(string)
+	name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
 	if "" == name {
 		name = "authorization"
 	}
 	name = strings.ToLower(name)
 
 	value := token
-	if basic, _ := auth["basic"].(bool); f.basic && basic {
+	if basic, _ := core.Option(f.rootctx, core.OPTION["auth.basic"]).(bool); f.basic && basic {
 		value = f.pair(token)
 	}
 
-	prefix, _ := auth["prefix"].(string)
+	prefix, _ := core.Option(f.rootctx, core.OPTION["auth.prefix"]).(string)
 	if "" == prefix {
 		headers[name] = value
 	} else {
@@ -514,7 +509,7 @@ func (f *SecretsFeature) reauth(fetchdef map[string]any, token string) {
 
 // pair is prepareAuth's Basic pair, with the token as its key half.
 func (f *SecretsFeature) pair(token string) string {
-	secret, _ := f.liveopts["secret"].(string)
+	secret, _ := core.Option(f.rootctx, core.OPTION["password"]).(string)
 	pair := base64.StdEncoding.EncodeToString([]byte(token + ":" + secret))
 	f.register(pair)
 	return pair
@@ -570,18 +565,17 @@ func (f *SecretsFeature) buyonce() (string, error) {
 			if "" == held[0] {
 				return "", sekreto.Fail(
 					"secrets: no client credentials: the provider chain has no '" +
-						held[1] + "', and feature.secrets.exchange." + held[2] + " is unset")
+						held[1] + "', and " + core.FeaturePath("secrets", "exchange") + "." + held[2] +
+						" is unset")
 			}
 		}
 	} else if "" == f.refresh {
 		return "", sekreto.Fail(
 			"secrets: no refresh token: the provider chain has no '" +
-				f.secretname + "', and feature.secrets.exchange.refresh is unset")
+				f.secretname + "', and " + core.FeaturePath("secrets", "exchange") + ".refresh is unset")
 	}
 
-	options := f.client.OptionsMap()
-
-	base, _ := options["base"].(string)
+	base, _ := core.Option(f.rootctx, core.OPTION["base"]).(string)
 	base = strings.TrimRight(base, "/")
 	url := base + "/" + strings.TrimLeft(x.path, "/")
 	if "" != x.url {

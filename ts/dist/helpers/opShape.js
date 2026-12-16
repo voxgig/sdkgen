@@ -7,6 +7,7 @@ exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
 exports.opTypeName = opTypeName;
 exports.opParams = opParams;
+exports.opTypeParams = opTypeParams;
 exports.selectablePoints = selectablePoints;
 exports.pointRequires = pointRequires;
 exports.activeArgs = activeArgs;
@@ -27,6 +28,7 @@ exports.modelRawBody = modelRawBody;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
+exports.opTypeShape = opTypeShape;
 exports.pointRequestShape = pointRequestShape;
 exports.exampleRequired = exampleRequired;
 exports.entityIdField = entityIdField;
@@ -40,6 +42,7 @@ exports.entityPrimaryOp = entityPrimaryOp;
 exports.pickExampleEntity = pickExampleEntity;
 exports.entityClassName = entityClassName;
 exports.entityClassNames = entityClassNames;
+exports.entityConstructorNames = entityConstructorNames;
 exports.entityConstructorName = entityConstructorName;
 exports.entityMatchItems = entityMatchItems;
 exports.entityTypeCollisions = entityTypeCollisions;
@@ -381,11 +384,24 @@ function pointRequires(pt) {
     const params = [...(g.params || []), ...(g.query || [])];
     return params.filter((p) => p && null != p.n && false !== p.r).map((p) => p.n);
 }
-function opParams(op) {
-    const points = selectablePoints(op);
+function unionType(have, type) {
+    if (null == type || null == have) {
+        return null == have ? type : have;
+    }
+    const members = Array.isArray(have) && 'ONE' === (0, canonType_1.canonKey)(have[0]) ? have[1] : [have];
+    const key = JSON.stringify(type);
+    if (members.some((m) => JSON.stringify(m) === key)) {
+        return have;
+    }
+    return ['`$ONE`', [...members, type]];
+}
+// Each required only where every point requires it. Typed adds `requiredBy`
+// and a union of differing types.
+function mergeParams(points, typed) {
     // Keyed by parameter name, which may be `__proto__`.
     const seen = Object.create(null);
     const requiredOnAll = Object.create(null);
+    const requiredAt = Object.create(null);
     const out = [];
     points.forEach((pt, pointIndex) => {
         // Path AND query: a path-param-only read misses e.g. GET /result?trace_id=,
@@ -403,7 +419,11 @@ function opParams(op) {
                 if (!seen[p.n]) {
                     seen[p.n] = { ...p };
                     requiredOnAll[p.n] = 0 === pointIndex;
+                    requiredAt[p.n] = [];
                     out.push(seen[p.n]);
+                }
+                else if (typed) {
+                    seen[p.n].t = unionType(seen[p.n].t, p.t);
                 }
             }
         });
@@ -411,15 +431,29 @@ function opParams(op) {
             if (true !== requiredHere[name]) {
                 requiredOnAll[name] = false;
             }
+            else {
+                requiredAt[name].push(pt);
+            }
         });
     });
-    out.forEach((p) => {
-        p.r = true === requiredOnAll[p.n];
+    return out.map((p) => {
+        const r = true === requiredOnAll[p.n];
+        const by = r || !typed ? [] : requiredAt[p.n];
+        return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r };
     });
+}
+// Where no parameter is required on every point and the paths differ, the
+// entity's own route alone, so that an example reaches a route.
+function opParams(op) {
+    const points = selectablePoints(op);
+    const out = mergeParams(points, false);
     if (1 < points.length && !out.some((p) => p.r) && !samePath(points)) {
-        return opParams({ points: [ownPoint(points)] });
+        return mergeParams([ownPoint(points)], false);
     }
     return out;
+}
+function opTypeParams(op) {
+    return mergeParams(selectablePoints(op), true);
 }
 function fieldInOp(field, opname) {
     const fop = field && field.op && field.op[opname];
@@ -479,25 +513,41 @@ function pointRoute(pt) {
 // required/optional decision baked in. `fromParams` records whether the op's
 // declared params were used (true) or the entity-field fallback (false).
 function opRequestShape(ent, opname) {
+    return requestShape(ent, opname, opParams);
+}
+// The type of an operation's request: opRequestShape's members in its order,
+// each as every route decides it, then the parameters only other routes
+// declare, so an added member never moves one a positional initializer sets.
+function opTypeShape(ent, opname) {
+    const typed = requestShape(ent, opname, opTypeParams);
+    const shape = opRequestShape(ent, opname);
+    const param = Object.create(null);
+    typed.items.forEach((it) => { param[it.name] = it; });
+    const items = shape.items.map((it) => param[it.name] ?? it);
+    const have = new Set(items.map((it) => it.name));
+    return {
+        items: items.concat(typed.items.filter((it) => !have.has(it.name))),
+        fromParams: shape.fromParams,
+    };
+}
+function paramItem(p) {
+    const item = { name: p.n, type: p.t, optional: false === p.r };
+    if (null != p.requiredBy) {
+        item.requiredBy = p.requiredBy;
+    }
+    return item;
+}
+function requestShape(ent, opname, paramsOf) {
     const op = ent && ent.op ? ent.op[opname] : null;
     if (null == op) {
         return { items: [], fromParams: false };
     }
     const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname;
-    const params = opParams(op);
+    const params = paramsOf(op);
     if (0 < params.length && !isbodyop) {
-        const items = params.map((p) => ({
-            name: p.n,
-            type: p.t,
-            optional: false === p.r,
-        }));
-        return { items, fromParams: true };
+        return { items: params.map(paramItem), fromParams: true };
     }
-    const paramItems = isbodyop ? params.map((p) => ({
-        name: p.n,
-        type: p.t,
-        optional: false === p.r,
-    })) : [];
+    const paramItems = isbodyop ? params.map(paramItem) : [];
     const paramNames = new Set(paramItems.map((p) => p.name));
     const allFields = ent.fields ? (0, jostraca_1.each)(ent.fields) : [];
     const points = selectablePoints(op);
@@ -606,17 +656,38 @@ const WELLTYPED = {
 // A request the validate feature rejects: the first generated operation whose
 // request has a scalar-typed item, that item mistyped and every other required
 // one filled, so the call still resolves its route.
+const ADMITS = {
+    STRING: (v) => 'string' === typeof v,
+    NUMBER: (v) => 'number' === typeof v,
+    INTEGER: (v) => Number.isInteger(v),
+    BOOLEAN: (v) => 'boolean' === typeof v,
+};
+// A value every member of the type rejects, where there is one.
+function mistypedValue(type) {
+    const union = Array.isArray(type) && 'ONE' === (0, canonType_1.canonKey)(type[0]) && Array.isArray(type[1]);
+    const keys = (union ? type[1] : [type]).map(canonType_1.canonScalarKey)
+        .filter((k) => 'NULL' !== k);
+    if (0 === keys.length || keys.some((k) => null == ADMITS[k])) {
+        return undefined;
+    }
+    return keys.map((k) => MISTYPED[k])
+        .find((v) => keys.every((k) => !ADMITS[k](v)));
+}
 function invalidRequest(ent) {
     for (const opname of entityOps(ent).filter((o) => CANON_OP_ORDER.includes(o))) {
         const { items } = opRequestShape(ent, opname);
-        const bad = items.find((it) => null != MISTYPED[(0, canonType_1.canonScalarKey)(it.type)]);
+        // Validate checks the operation's type, which may admit either of two.
+        const checked = Object.create(null);
+        opTypeShape(ent, opname).items.forEach((it) => { checked[it.name] = it.type; });
+        const mistyped = (it) => mistypedValue(checked[it.name] ?? it.type);
+        const bad = items.find((it) => null != mistyped(it));
         if (null == bad) {
             continue;
         }
         const args = {};
         for (const it of items) {
             if (it === bad) {
-                args[it.name] = MISTYPED[(0, canonType_1.canonScalarKey)(it.type)];
+                args[it.name] = mistyped(it);
             }
             else if (!it.optional) {
                 args[it.name] = WELLTYPED[(0, canonType_1.canonScalarKey)(it.type)] ?? 'x';

@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from projectname_data import auth, data
+from projectname_data.options import OPTION, feature_path, option_at, with_option
 from projectname_sdk.config import shared_config
 
 
@@ -22,6 +23,19 @@ KEYLESS_BASE = "https://keyless.example.test"
 
 # The key a secrets provider holds, which no other part of the test sets.
 HELD = "HELDKEY01"
+
+
+# An option the SDK's config sets, by its id.
+def configured(options, id):
+    return option_at(options, OPTION[id]["path"])
+
+
+# Keyword arguments for data(), each value at the path the SDK reads it from.
+def placed(*pairs):
+    out = {}
+    for path, value in pairs:
+        out = with_option(out, path, value)
+    return out
 
 
 # The SDK's config as its keyless test reads it, or a skip where that test
@@ -36,11 +50,11 @@ def keyless_config():
         credential = config.get("credential") or []
     sdkauth = scheme.get("auth")
     if not isinstance(sdkauth, dict):
-        sdkauth = options.get("auth") or {}
+        sdkauth = {key: configured(options, "auth." + key) for key in ("name", "in")}
     if "hmac" == scheme.get("kind"):
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
-    if any(isinstance(options.get(name), str) and "" != options.get(name)
-           for name in ("apikey", "secret")):
+    if any(isinstance(configured(options, id), str) and "" != configured(options, id)
+           for id in ("apikey", "password")):
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
     return config, credential, sdkauth
 
@@ -107,7 +121,7 @@ def test_data_keyless(monkeypatch):
 
     if credential:
         with pytest.raises(ValueError) as caught:
-            data(base_url=KEYLESS_BASE, utility={"fetcher": fetcher})
+            data(base_url=KEYLESS_BASE, **placed((OPTION["utility"]["path"], {"fetcher": fetcher})))
         assert "No API credential found" in str(caught.value), str(caught.value)
         assert "auth_required" == getattr(caught.value.__cause__, "code", None), \
             "the refusal is not the SDK's: %r" % (caught.value.__cause__,)
@@ -115,7 +129,7 @@ def test_data_keyless(monkeypatch):
         print("keyless: refused without " + ", ".join(credential))
         return
 
-    ad = data(base_url=KEYLESS_BASE, utility={"fetcher": fetcher})
+    ad = data(base_url=KEYLESS_BASE, **placed((OPTION["utility"]["path"], {"fetcher": fetcher})))
     assert_no_credential(send_one(ad, sent), sdkauth)
     print("keyless: sent 1 request, no credential")
 
@@ -126,7 +140,8 @@ def test_data_keyless_auth_none(monkeypatch):
     _config, _credential, sdkauth = keyless_config()
     find_nothing(monkeypatch)
     fetcher, sent = stub()
-    ad = data(base_url=KEYLESS_BASE, auth=None, utility={"fetcher": fetcher})
+    ad = data(base_url=KEYLESS_BASE, **placed((OPTION["auth"]["path"], None),
+                                              (OPTION["utility"]["path"], {"fetcher": fetcher})))
     assert_no_credential(send_one(ad, sent), sdkauth)
     print("keyless: auth=None, sent 1 request, no credential")
 
@@ -136,7 +151,7 @@ def test_data_keyless_test_mode(monkeypatch):
     if not has_feature(config, "test"):
         pytest.skip("keyless: skipped test mode, this SDK has no test feature")
     find_nothing(monkeypatch)
-    ad = data(base_url=KEYLESS_BASE, feature={"test": {"active": True}})
+    ad = data(base_url=KEYLESS_BASE, **placed((feature_path("test", "active"), True)))
     assert ad.sdk is not None
     print("keyless: test mode, built the client")
 
@@ -147,11 +162,13 @@ def test_data_keyless_secrets(monkeypatch):
         pytest.skip("keyless: skipped secrets, this SDK has no secrets feature")
     find_nothing(monkeypatch)
     fetcher, sent = stub()
-    held = {"active": True, "providers": [{
+    held = [{
         "lookup": lambda name: HELD if "apikey" == name else None,
         "describe": lambda: "keyless:held",
-    }]}
-    ad = data(base_url=KEYLESS_BASE, feature={"secrets": held}, utility={"fetcher": fetcher})
+    }]
+    ad = data(base_url=KEYLESS_BASE, **placed((feature_path("secrets", "active"), True),
+                                              (feature_path("secrets", "providers"), held),
+                                              (OPTION["utility"]["path"], {"fetcher": fetcher})))
     request = send_one(ad, sent)
     assert carries(request, HELD), "the held credential was not sent: " + repr(request)
     print("keyless: secrets, sent 1 request with the credential it held")

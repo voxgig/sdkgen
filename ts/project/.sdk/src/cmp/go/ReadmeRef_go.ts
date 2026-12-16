@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -7,7 +7,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue, goOptionRef, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
 
@@ -70,8 +70,9 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
       ', listed under [Client options](#client-options)'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
-    const refusal = 0 === required.length ? '' : `
-Construction refuses \`options["server"]\` without a value for ${required.join(' or ')}:
+    const server = optionPath(model, serverVariableOption(model))
+    const refusal = 0 === required.length || null == server ? '' : `
+Construction refuses \`${goOptionRef(server)}\` without a value for ${required.join(' or ')}:
 it returns a nil client and an error whose code is \`server_var_required\`
 and whose message names the variable.
 `

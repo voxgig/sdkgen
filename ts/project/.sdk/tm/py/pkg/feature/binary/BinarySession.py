@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlsplit
 from projectname_sdk.core.binary_source import BinarySourceBase, is_bytes, is_source, to_bytes
 from projectname_sdk.core.control import signal_set
 from projectname_sdk.utility.media import RAW_BODY, header_value
+from projectname_sdk.utility.option import OPTION, option
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, numeric_option, transfer_hosts, transfer_origin)
 
@@ -99,7 +100,7 @@ def _origin(url):
 
 
 def _api_origin(ctx):
-    return _origin(str((getattr(ctx, "options", None) or {}).get("base") or ""))
+    return _origin(str(option(ctx, OPTION["base"]) or ""))
 
 
 # The API's own origin, or a host the hosts option names.

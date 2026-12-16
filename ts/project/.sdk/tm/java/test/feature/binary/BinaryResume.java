@@ -234,7 +234,7 @@ final class BinaryResume {
     options.put("base", listen());
     options.put("auth", null);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
-    return new ProjectNameSDK(options);
+    return new ProjectNameSDK(RunnerSupport.atPath(options));
   }
 
   private static List<String> partials(Path dir) throws Exception {
@@ -478,8 +478,8 @@ final class BinaryResume {
               "".equals(read.slot()) ? "$body" : read.slot(),
               BinaryTest.ctrl("data", seed.clone(), "type", media)))),
           "net", net);
-      return ProjectNameSDK.testSDK(testopts, BinaryTest.ctrl("feature",
-          BinaryTest.ctrl("binary", binary)));
+      return ProjectNameSDK.testSDK(testopts, RunnerSupport.atPath(BinaryTest.ctrl("feature",
+          BinaryTest.ctrl("binary", binary))));
     };
 
     add.apply("offline: a cut in the store's answer is resumed to the whole file", () -> {

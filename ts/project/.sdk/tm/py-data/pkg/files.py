@@ -11,6 +11,8 @@ from typing import Any, Callable, Iterable
 
 import pandas as pd
 
+from .options import OPTION, feature_path, keyword, option_at, with_option
+
 
 FILE_COLUMNS = ["id", "slot", "path", "size", "type", "etag", "digest", "error"]
 ERRORS = ("record", "raise")
@@ -26,15 +28,14 @@ def files_client(data: Any) -> Any:
     if made is not None:
         return made
     options = getattr(data, "_options", None)
-    feature = None if options is None else options.get("feature")
+    feature = None if options is None else option_at(options, OPTION["feature"]["path"])
+    active = feature_path("binary", "active")
     if options is None or not (feature is None or isinstance(feature, dict)):
         raise ValueError(
             "Saving a file needs the SDK's binary feature: build this object "
             "with data(), or pass a client built with "
-            "feature={'binary': {'active': True}}.")
-    feature = dict(feature or {})
-    feature["binary"] = dict(feature.get("binary") or {}, active=True)
-    data._files = type(data.sdk)(dict(options, feature=feature))
+            + keyword(active, True) + ".")
+    data._files = type(data.sdk)(with_option(options, active, True))
     return data._files
 
 

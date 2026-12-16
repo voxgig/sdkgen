@@ -12,7 +12,6 @@ import {
   File,
   cmp,
   snakify,
-  isAuthActive,
   liveStrict, liveStrictNote,
   pointParts,
   pointSlash,
@@ -88,29 +87,6 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const strict = liveStrict(model, target.name)
   const strictConst = entity.name + 'DirectLiveStrict'
 
-  const authActive = isAuthActive(model)
-  const authSecret = authActive && fact(model.main[KIT], 'auth').secret
-  const apikeyEnvEntry = authActive
-    ? `\n\t\t${lit(ENVVAR.apikey)}:       "",${authSecret ? `\n\t\t${lit(ENVVAR.secret)}:       "",` : ''}`
-    : ''
-  const apikeyLiveField = authActive
-    ? `\n\t\t\t"apikey": env[${lit(ENVVAR.apikey)}],${authSecret ? `\n\t\t\t"secret": env[${lit(ENVVAR.secret)}],` : ''}`
-    : ''
-
-  // A templated server URL (OpenAPI server variables) makes a LIVE client
-  // impossible to construct without values: makeOptions refuses rather than
-  // request a URL with a literal `{account_id}` in it. Taken from the
-  // environment, the same way the apikey is.
-  const svars = fact(model.main[KIT], 'server')
-  const serverEnvEntry = svars
-    .map((v: any) => `\n\t\t${lit(ENVVAR.server[v.name])}: ${JSON.stringify(v.dflt)},`).join('')
-  const serverLiveField = 0 === svars.length ? '' :
-    `\n\t\t"server": map[string]any{` +
-    svars.map((v: any) =>
-      `\n\t\t\t${lit(v.name)}: env[${lit(ENVVAR.server[v.name])}],`).join('') +
-    `\n\t\t},`
-
-
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
   const hasList = opnames.includes('list')
@@ -169,15 +145,9 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const exampleIds = liveExampleIds(entity)
-  const exampleIdBlock = 0 === exampleIds.length ? '' :
-    `		// A path parameter's example stands in for an id *_ENTID does not give.
-		for k, v := range map[string]any{${exampleIds.map(([key, ex]) =>
-      `${JSON.stringify(key)}: ${JSON.stringify(ex)}`).join(', ')}} {
-			if idmap[k] == nil {
-				idmap[k] = v
-			}
-		}
-`
+  const examples = 0 === exampleIds.length ? 'nil' :
+    'map[string]any{' + exampleIds.map(([key, ex]) =>
+      `${JSON.stringify(key)}: ${JSON.stringify(ex)}`).join(', ') + '}'
 
   File({ name: entity.name + '_direct_test.' + target.ext }, () => {
 
@@ -189,7 +159,6 @@ import (
 	"strings"
 	"testing"
 
-	sdk ${lit(gomodule)}
 	"${gomodule}/core"
 )
 
@@ -577,85 +546,21 @@ ${loadSkipBlock}		if setup.live {
 `)
     }
 
+    // The setup itself is setupDirect, in the package's setup_test.go. The
+    // alias keeps the name each file declared its own setup's type under.
     Content(`}
 
-type ${entity.name}DirectSetupResult struct {
-	client *sdk.${model.const.Name}SDK
-	calls  *[]map[string]any
-	live   bool
-	idmap  map[string]any
-	body   string
-}
+type ${entity.name}DirectSetupResult = directTestSetup
 
 func ${entity.name}DirectSetup(mockres any) *${entity.name}DirectSetupResult {
-	loadEnvLocal()
-
-	calls := &[]map[string]any{}
-
-	env := envOverride(map[string]any{
-		${lit(entidEnvVar)}: map[string]any{},
-		${lit(ENVVAR.live)}:    "FALSE",${apikeyEnvEntry}${serverEnvEntry}
-	})
-
-	live := env[${lit(ENVVAR.live)}] == "TRUE"
-
-	if live {
-		// sdk-test-control.json's test.client.options seeds the live
-		// client; the generated fields below overwrite anything they name.
-		mergedOpts := map[string]any{}
-		for k, v := range liveClientOptions() {
-			mergedOpts[k] = v
-		}
-		for k, v := range map[string]any{${apikeyLiveField}${serverLiveField}
-		} {
-			mergedOpts[k] = v
-		}
-		client := newClient(mergedOpts)
-
-		idmap := map[string]any{}
-		if entidRaw, ok := env[${lit(entidEnvVar)}]; ok {
-			if entidStr, ok := entidRaw.(string); ok && strings.HasPrefix(entidStr, "{") {
-				json.Unmarshal([]byte(entidStr), &idmap)
-			} else if entidMap, ok := entidRaw.(map[string]any); ok {
-				idmap = entidMap
-			}
-		}
-${exampleIdBlock}
-		return &${entity.name}DirectSetupResult{client: client, calls: calls, live: true, idmap: idmap}
-	}
-
-	if mockres == nil {
-		mockres = map[string]any{"id": "direct01"}
-	}
-	sent, _ := json.Marshal(mockres)
-	body := string(sent)
-
-	mockFetch := func(url string, init map[string]any) (map[string]any, error) {
-		*calls = append(*calls, map[string]any{"url": url, "init": init})
-		return map[string]any{
-			"status":     200,
-			"statusText": "OK",
-			"headers":    map[string]any{},
-			"json":       (func() any)(func() any { return mockres }),
-			"body":       body,
-		}, nil
-	}
-
-	client := newClient(map[string]any{
-		"auth": nil,
-		"base": "http://localhost:8080",
-		"system": map[string]any{
-			"fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),
-		},
-	})
-
-	return &${entity.name}DirectSetupResult{client: client, calls: calls, live: false, idmap: map[string]any{}, body: body}
+	return setupDirect(${lit(entidEnvVar)}, ${examples}, mockres)
 }
 `)
 
     Content(`
 var _ = os.Getenv
 var _ = json.Unmarshal
+var _ = strings.Contains
 `)
   })
 })

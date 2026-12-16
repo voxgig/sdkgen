@@ -1,4 +1,5 @@
 import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -376,7 +377,7 @@ ${fixtureIdentity(entity)}
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("entity", entityData.get("existing"));
 
-    ${SDK} client = ${SDK}.testSDK(options, extra);
+    ${SDK} client = ${SDK}.testSDK(options, RunnerSupport.atPath(extra));
 
     // Generate idmap via transform, matching TS pattern.
     List<Object> idnames = new ArrayList<>();
@@ -434,7 +435,7 @@ ${authActive ? `      liveOpts.put("apikey", env.get("${ENVVAR.apikey}"));\n` : 
       Map<String, Object> extraOpts =
           extra == null ? new LinkedHashMap<>() : extra;
       Object mergedOpts = Struct.merge(Struct.jt(liveOpts, extraOpts));
-      client = new ${SDK}(Helpers.toMapAny(mergedOpts));
+      client = new ${SDK}(RunnerSupport.atPath(Helpers.toMapAny(mergedOpts)));
     }
 
     RunnerSupport.EntityTestSetup setup = new RunnerSupport.EntityTestSetup();
@@ -920,8 +921,28 @@ const generateRemove: OpGen = (ctx, step, index) => {
   // Always match the prior-created entity by id to avoid mock-order flakes.
   Content(`    Map<String, Object> ${matchvar} = new LinkedHashMap<>();
     ${matchvar}.put("id", ${srcdatavar}.get(${rid(entity)}));
-${parentMatch(step, matchvar)}    ${entvar}.remove(${matchvar}, null);
+${parentMatch(step, matchvar, entity, srcdatavar)}`)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny(((SdkEntity) ${entvar}.load(${matchvar}, null)).data()).get(${rid(entity)}), ${srcdatavar}.get(${rid(entity)})), "the record loads before remove");
+    }
 `)
+  }
+  Content(`    ${entvar}.remove(${matchvar}, null);
+`)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      boolean ${matchvar}Gone = false;
+      try {
+        ${entvar}.load(${matchvar}, null);
+      } catch (RuntimeException err) {
+        ${matchvar}Gone = err instanceof SdkError && ((SdkError) err).notFound();
+      }
+      assertTrue(${matchvar}Gone, "the removed record must not load");
+    }
+`)
+  }
 }
 
 
@@ -1002,10 +1023,14 @@ function unsupplied(key: string): string {
 }
 
 
-function parentMatch(step: any, matchvar: string): string {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string): string {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   return Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
-    .map(([key, val]: any) => `    ${matchvar}.put("${key}", null != setup.idmap.get("${key}")
+    .map(([key, val]: any) => own.includes(key) ?
+      `    ${matchvar}.put("${key}", null != ${srcdatavar}.get("${key}")
+        ? ${srcdatavar}.get("${key}") : ${srcdatavar}.get(${rid(entity)}));
+` : `    ${matchvar}.put("${key}", null != setup.idmap.get("${key}")
         ? setup.idmap.get("${key}") : setup.idmap.get("${val}"));
 `).join('')
 }
@@ -1017,7 +1042,7 @@ function parentMatch(step: any, matchvar: string): string {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string): string {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     const own = route.args.filter((arg) => null != arg.field)
@@ -1063,7 +1088,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
   }
 
   let out = `  static boolean hasFeature(String name) {
-    Map<String, Object> fm = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    Map<String, Object> fm = Helpers.toMapAny(Config.sharedConfig().get("feature"));
     return fm != null && fm.get(name) != null;
   }
 
@@ -1101,8 +1126,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
         .collect(Collectors.toList());
 
     if (hasFeature("rbac")) {
-      ${SDK} denied = ${SDK}.testSDK(null,
-          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true))));
+      ${SDK} denied = ${SDK}.testSDK(null, RunnerSupport.atPath(
+          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true)))));
       SdkError denyerr = assertThrows(SdkError.class, () ->
           denied.${accessor}(null).stream("list", null, null).collect(Collectors.toList()));
       assertEquals("rbac_denied", denyerr.code);
@@ -1123,7 +1148,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
   @Test
   public void unexpected() {
     FailHook hook = new FailHook();
-    ${SDK} client = new ${SDK}(Struct.jm(
+    ${SDK} client = RunnerSupport.extendedClient(Struct.jm(
         "feature", Struct.jm("test", Struct.jm("active", true)),
         "extend", Struct.jt(hook)));
 
@@ -1146,8 +1171,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
     out += `  @Test
   public void validate() {
     Assumptions.assumeTrue(hasFeature("validate"), "feature not present in this SDK: validate");
-    ${SDK} client = ${SDK}.testSDK(null,
-        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true))));
+    ${SDK} client = ${SDK}.testSDK(null, RunnerSupport.atPath(
+        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true)))));
     SdkError err = assertThrows(SdkError.class, () ->
         client.${accessor}(null).${bad.op}(Struct.jm(${args}), null));
     assertEquals("validate_failed", err.code);
@@ -1174,7 +1199,8 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     SdkEntity onEntity = client.${accessor}(${given});
     routeReached(onEntity, Struct.jm());
     routeReached(client.${accessor}(null), ${given});
-    routeReached(${SDK}.testSDK(null, Struct.jm("params", ${given})).${accessor}(null), Struct.jm());
+    routeReached(${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("params", ${given})))
+        .${accessor}(null), Struct.jm());
   }
 
   @SuppressWarnings("unchecked")
@@ -1205,7 +1231,7 @@ function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string
   return `  @Test
   public void directRoute() {
     Map<String, Object> given = ${given};
-    Map<String, Object> fetchdef = ${SDK}.testSDK(null, Struct.jm("params", given))
+    Map<String, Object> fetchdef = ${SDK}.testSDK(null, RunnerSupport.atPath(Struct.jm("params", given)))
         .prepare(Struct.jm("path", ${JSON.stringify(path)}, "method", "GET"));
     String url = String.valueOf(fetchdef.get("url"));
     for (Object val : given.values()) {

@@ -153,10 +153,38 @@ runs from the repo root.
 ```bash
 cd ts && npm install
 cd ts && npm run build       # tsc --build src test  → ts/dist/ (committed) + ts/dist-test/ (gitignored)
-cd ts && npm test            # node --test over dist-test/**/*.test.js
+cd ts && npm test            # the gates, then the pull-request suite, one test file at a time
+cd ts && npm run lanes -- <target>              # one target's toolchain lanes
 cd ts && npm run test-some --pattern="<name>"   # subset by test name
 cd ts && npm run watch       # incremental compile
 ```
+
+**Never run everything at once.** The suite, a target's toolchain lanes and
+the full text guard each take most of the memory of a small machine (four
+cores, 8 GB): a JVM or .NET lane starts compilers of a gigabyte or more, and
+each text guard worker generates every target's documents. Two of them side
+by side, or `npm run test-whole`, which runs every test file at once with the
+lanes, have run such a machine out of memory. So:
+
+- `npm test` (`node build/pr-shards.js all`) runs the gates, then the units
+  of all four pull-request shards, one test file at a time.
+  `SDKGEN_TEST_JOBS=<n>` runs n at once where the memory allows it.
+- The lanes of `generatedcompile.test.ts` are not in it. Run the lanes of the
+  target you changed, one target at a time: `npm run lanes -- <target>` runs
+  `node build/lanes.js run <target>`, the target whole. It judges as CI does,
+  so a skip a provisioned runner would not give, such as a missing
+  toolchain, fails it. `node build/lanes.js rest` runs the tests of that file
+  that no target owns.
+- Off CI a lane starts no build daemon (Gradle, the Kotlin compiler, MSBuild
+  node reuse, the C# compiler server), builds on two cores, runs each command
+  in a process group of its own that is stopped at its timeout and swept of
+  what is left when it exits, and removes the tree each test generates when
+  the test ends. Every workflow sets `SDKGEN_LANE_LEAN=0`, which keeps each
+  toolchain's own defaults on a runner.
+- `npm run test-whole` is every test file at the runner's default
+  concurrency, the lanes and the text guard subset included. The nightly
+  Windows job runs it. Do not run it on a small machine, nor `make all` beside
+  anything else, nor `npm run textguard` (the full matrix) at all there.
 
 `ts/` is the self-contained npm package root: `package.json`,
 `node_modules/`, `bin/`, `build/`, and the shipped `project/` scaffold all
@@ -765,7 +793,8 @@ for a build.
 Validation sequence for a template/component change:
 
 ```bash
-cd sdkgen && make build test                    # generator healthy (npm runs in ts/)
+cd sdkgen && make build test                    # generator healthy: the pull-request suite (npm runs in ts/)
+cd sdkgen/ts && npm run lanes -- <lang>         # that target's toolchain lanes, then the next target's
 cd <project>/.sdk && npm run add-target <lang> && npm run generate
 cd ../<lang> && <lang-test-command>             # target builds + tests
 # re-run ts/js target tests too (reference parity)
@@ -793,7 +822,8 @@ every fourth unit of the suite: a test file, or a part of one listed in
 `PARTS`, whose tests `test/testpart.ts` divides between that many processes.
 Two files are left out: `generatedcompile.test.ts`, whose toolchain lanes run
 in `lanes.yml` and the nightly, and `textguard.test.ts`, which the textguard
-job runs over its whole matrix. On Windows a pull request runs only the recipes job, its lanes
+job runs over its whole matrix. `npm test` runs the units of every shard, one
+test file at a time (`node build/pr-shards.js all`). On Windows a pull request runs only the recipes job, its lanes
 in two halves, and the whole suite runs there in the nightly. A file that
 grows past a few minutes is divided by taking `test` from `./testpart` and
 listing it in `PARTS`; `test/prshards.test.ts` fails until both are done, and
@@ -862,12 +892,15 @@ reports:
 Each finding is keyed on (relation, the chain of labelled components that
 wrote the line, cause) and must match a pin in `test/textguard-pins.json`,
 which carries a reason. A pin that matches nothing fails, so fixing a writer
-means deleting its pin. `npm test` runs `link`, `fence` and `numbering` on a
-fixed subset; `npm run textguard` runs the full matrix, which is a CI lane.
+means deleting its pin. `node --test dist-test/textguard.test.js` runs `link`,
+`fence` and `numbering` on a fixed subset, as `npm run test-whole` does (the
+pull-request suite leaves the file to the textguard job); `npm run textguard`
+runs the full matrix, which is a CI lane.
 `npm run textguard-update` rewrites the pins from what it finds, keeping each
 reason; a new pin reads `TODO` and fails until it has one. Both spread the
-matrix over one worker process per core (`SDKGEN_TEXTGUARD_JOBS` sets the
-count, and 1 runs it in-process). Each worker generates its own baseline, and
+matrix over worker processes, one per core and at most one per 3 GiB of the
+memory the process may use (`SDKGEN_TEXTGUARD_JOBS` sets the count, and 1
+runs it in-process; the CI job sets one per core). Each worker generates its own baseline, and
 the findings merge back in matrix order, so a pin's first line and its
 variations do not depend on the count.
 
@@ -1101,6 +1134,20 @@ emitted broken source reached the fleet unchallenged.
 - **An entity need not declare `op`.** Read it as `entity.op || {}` /
   `entity.op?.load`; an unguarded `Object.keys(entity.op)` aborts generation
   for every target. `ts/test/entityname.test.ts` fails if one is reintroduced.
+- **`relations.ancestors` is read through `helpers/ancestors`, never
+  directly.** A link in a chain is a string or a record `{ kind, via?,
+  entity }`, and to every reader here but the two below an ancestor is a
+  link by PATH PARAMETER alone: a string, or a record of kind `param`.
+  `paramAncestors` and `hasParamAncestors` give that reading to the test ids
+  (`buildIdNames`), the `quick` fact and each quick-start component. A
+  reader that tests the list's length counts a `field` link as a parent, and
+  one that takes a link for a string throws on a record. Two readers take
+  every kind: the name guards (`mapAncestorEntities`), because a rename
+  moves every reference, and the README's entity diagram (`ancestorLinks`,
+  through `entityDiagram`), because it labels each arrow with its kind.
+  `ts/test/helpers.test.ts` fails on a direct read in `ts/src` or a bundled
+  component; a pack's component reads the same way, inline while its floor
+  predates the two exports.
 - **`list` resolves to one ENTITY per record, never to bare records.**
   `make_result` wraps each record (see "Entity operations return ENTITIES"
   above), and an op must not unwrap them again: clojure's, rb's and perl's
@@ -1360,6 +1407,9 @@ ts/                    the self-contained npm package root (@voxgig/sdkgen)
       action.ts        index maintenance
     cmp/               language-neutral components (delegate per-language)
     helpers/           collectDeps, buildIdNames, getMatchEntries
+      ancestors.ts     `relations.ancestors` as its readers mean it: the
+                       links by path parameter or every link, from either
+                       form of a link
       definition.ts    where a kind's `model/<kind>/<name>.aontu` lives, and
                        the `.aon` fallback and include rename
       manifest.ts      sdkgen-package.json: read + validate
@@ -1579,11 +1629,11 @@ The FULL run, every target's toolchain installed, is
 macOS, since a single job outruns the hosted runner's job time limit:
 `ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
 its `rest` part runs every other test and the comment and dependency gates of
-`npm test`. Its windows job runs the whole `npm test` in one job, with only
-the toolchains the runner image carries. It is the only run on macOS and
+`npm test`. Its windows job runs the whole suite in one job
+(`npm run test-whole`), with only the toolchains the runner image carries. It is the only run on macOS and
 Windows, and the first of a lane changed only in its test: read it before a
-release that follows such a change. The local `make all` takes over an hour where every toolchain is
-present, and a release does not wait for it.
+release that follows such a change. The local `make all` runs the
+pull-request suite, not the lanes, and a release does not wait for it.
 
 To drive the dispatch by hand — same mechanism, without the bump:
 

@@ -124,10 +124,11 @@ public class FeatureTest {
     java.util.function.BiFunction<String, Map<String, Object>, Object> fetch = (url, def) ->
         fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
             "body", new ByteArrayInputStream("abcdefghij".getBytes()));
-    JAVAPACKAGE.core.ProjectNameSDK client = new JAVAPACKAGE.core.ProjectNameSDK(fhMap(
+    JAVAPACKAGE.core.ProjectNameSDK client =
+        new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
         "base", "http://api.test", "auth", null, "system", fhMap("fetch", fetch),
         "feature", fhMap("netsim", fhMap("active", true,
-            "body", fhMap("cut", fhMap("after", 4))))));
+            "body", fhMap("cut", fhMap("after", 4)))))));
     Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"),
         client.getRootCtx());
     Map<String, Object> plain = (Map<String, Object>) ctx.utility.fetcher.fetch(ctx,

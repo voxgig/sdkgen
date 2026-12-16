@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
   entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
-  File, Content, Fragment, Slot, goModule, goVersion, packageVersion
+  File, Content, Fragment, Slot, goModule, goVersion, packageVersion, optionPath, serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import type {
@@ -112,7 +112,14 @@ function credentialNames(model: any): string[] {
   if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
     return []
   }
-  return (fact(kit, 'auth').needs as string[]).map((need) => env[need]).filter((name) => null != name)
+  const byPath: Record<string, string> = {}
+  for (const [id, name] of [['apikey', env.apikey], ['password', env.secret]]) {
+    const path = optionPath(model, id)
+    if (null != path) {
+      byPath[path] = name
+    }
+  }
+  return (fact(kit, 'auth').needs as string[]).map((need) => byPath[need]).filter((name) => null != name)
 }
 
 
@@ -154,26 +161,83 @@ function credentialVars(model: any): string {
 }
 
 
-// Go that reads the credential and the server variables into the SDK options.
+// The options read from the environment, each at its path: none the model retired.
+function readPaths(model: any): { [read in 'apikey' | 'secret' | 'server' | 'base']: string | null } {
+  const kit = model.main[KIT]
+  const auth = fact(kit, 'auth')
+  const servers = (fact(kit, 'server') as any[]).filter((v: any) => v.required)
+  return {
+    apikey: auth.apikey ? optionPath(model, 'apikey') : null,
+    secret: auth.secret ? optionPath(model, 'password') : null,
+    server: 0 < servers.length ? optionPath(model, serverVariableOption(model)) : null,
+    base: optionPath(model, 'base'),
+  }
+}
+
+
+function goMapLiteral(keys: string[], val: string): string {
+  return keys.reduceRight((inner, key) => `map[string]any{${JSON.stringify(key)}: ${inner}}`, val)
+}
+
+
+// Go that sets a value at an option's path in a map: one assignment where the
+// path is one key, else a walk that copies each map on the way.
+function placeAt(map: string, path: string, val: string, indent: string): string {
+  const keys = path.split('.')
+  const last = `[${JSON.stringify(keys[keys.length - 1])}] = ${val}\n`
+  if (1 === keys.length) {
+    return indent + map + last
+  }
+  return `${indent}at := ${map}\n` +
+    `${indent}for _, key := range []string{${keys.slice(0, -1).map((k) => JSON.stringify(k)).join(', ')}} {\n` +
+    `${indent}\tnext := map[string]any{}\n` +
+    `${indent}\tif held, ok := at[key].(map[string]any); ok {\n` +
+    `${indent}\t\tfor k, v := range held {\n${indent}\t\t\tnext[k] = v\n${indent}\t\t}\n${indent}\t}\n` +
+    `${indent}\tat[key] = next\n${indent}\tat = next\n${indent}}\n` +
+    indent + 'at' + last
+}
+
+
+// Go that reads the credential, the server variables and the base URL into
+// the SDK options.
 function readOptions(model: any): string {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  const set = (key: string, val: string) =>
-    `\t\tif opts == nil {\n\t\t\topts = map[string]any{}\n\t\t}\n\t\topts[${JSON.stringify(key)}] = ${val}\n`
+  const paths = readPaths(model)
+  const set = (path: string, val: string) =>
+    `\t\tif opts == nil {\n\t\t\topts = map[string]any{}\n\t\t}\n` + placeAt('opts', path, val, '\t\t')
   const servers = (fact(kit, 'server') as any[]).filter((v: any) => v.required)
-  const apikey = !fact(kit, 'auth').apikey ? '' :
+  const apikey = null == paths.apikey ? '' :
     `\tif apikey := os.Getenv(${JSON.stringify(env.apikey)}); apikey != "" {\n` +
-    `\t\topts = map[string]any{"apikey": apikey}\n\t}\n`
-  const secret = !fact(kit, 'auth').secret ? '' :
+    `\t\topts = ${goMapLiteral(paths.apikey.split('.'), 'apikey')}\n\t}\n`
+  const secret = null == paths.secret ? '' :
     `\tif secret := os.Getenv(${JSON.stringify(env.secret)}); secret != "" {\n` +
-    set('secret', 'secret') + '\t}\n'
-  const vars = 0 === servers.length ? '' :
+    set(paths.secret, 'secret') + '\t}\n'
+  const vars = null == paths.server ? '' :
     '\tserverVars := map[string]any{}\n' +
     `\tfor name, key := range map[string]string{${servers.map((v: any) =>
       JSON.stringify(v.name) + ': ' + JSON.stringify(env.server[v.name])).join(', ')}} {\n` +
     '\t\tif val := os.Getenv(key); val != "" {\n\t\t\tserverVars[name] = val\n\t\t}\n\t}\n' +
-    '\tif 0 < len(serverVars) {\n' + set('server', 'serverVars') + '\t}\n'
-  return apikey + secret + vars
+    '\tif 0 < len(serverVars) {\n' + set(paths.server, 'serverVars') + '\t}\n'
+  const base = null == paths.base ? '' :
+    `\tif base := os.Getenv(${JSON.stringify(env.base)}); base != "" {\n` +
+    set(paths.base, 'base') + '\t}\n'
+  return apikey + secret + vars + base
+}
+
+
+// Go that switches the binary feature on in a copy of those options: one
+// assignment, unless an option read shares the first key of its path.
+function binaryOn(model: any, indent: string): string {
+  const path = optionPath(model, 'feature.binary.active')
+  if (null == path) {
+    return ''
+  }
+  const keys = path.split('.')
+  const shared = Object.values(readPaths(model))
+    .some((read) => null != read && read.split('.')[0] === keys[0])
+  return shared ? placeAt('fopts', path, 'true', indent) :
+    `${indent}fopts[${JSON.stringify(keys[0])}] = ${goMapLiteral(keys.slice(1), 'true')}\n`
 }
 
 
@@ -693,7 +757,6 @@ clean:
           GOMODULE: sdkModule,
           CLIBINNAME: bin,
           TARGETNAME: target.name,
-          BASEENVVAR: env.base,
           '/[ \\t]*\\/\\/ #Options\\n/': () => Content(readOptions(model)),
           '/[ \\t]*\\/\\/ #CredentialVars\\n/': () => Content(credentialVars(model)),
           '/[ \\t]*\\/\\/ #UsageWords\\n/': () => Content(0 === words.length ? '' :
@@ -727,6 +790,7 @@ clean:
           GOMODULE: sdkModule,
           TARGETNAME: target.name,
           FILEWORDS: files.words.map((word) => JSON.stringify(word)).join(', '),
+          '/[ \\t]*\\/\\/ #BinaryOn\\n/': () => Content(binaryOn(model, '\t\t\t')),
         },
       },
       () => {

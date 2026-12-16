@@ -333,6 +333,24 @@ let () =
         check "result inited" (ctx.c_result <> None)
       | _ -> failwith "unexpected");
 
+  test "make_fetch_def.compact_body" (fun () ->
+      let cl = client () in
+      let ctx = mk_ctx cl "create" in
+      let sp = full_spec () in
+      sp.sp_method <- "POST";
+      sp.sp_body <- jo [("thing", jo [("items", ja [Num 1.; Bool true; jo [("box", Str "a  b")]])])];
+      ctx.c_spec <- Some sp;
+      let body () = match cl.cl_utility.u_make_fetch_def ctx with
+        | (fd, None) -> getp fd "body"
+        | _ -> failwith "unexpected" in
+      (match body () with
+       | Str s -> check_str "no indentation" s "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}"
+       | _ -> failwith "body not string");
+      (* A string on a point that declares no JSON body goes as given. *)
+      let given = "{\n  \"box\": 1\n}" in
+      sp.sp_body <- Str given;
+      (match body () with Str s -> check_str "as given" s given | _ -> failwith "body not string"));
+
   test "done.returns_resdata_on_success" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "load" in

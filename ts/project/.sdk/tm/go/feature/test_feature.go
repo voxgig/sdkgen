@@ -75,12 +75,12 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 	f.client = ctx.Client
 	f.options = options
 
-	entity := core.ToMapAny(vs.GetProp(options, "entity"))
+	entity := core.ToMapAny(vs.GetProp(f.options, "entity"))
 	if nil == entity {
 		entity = map[string]any{}
 	}
 	f.bytes = map[string]*storedSlot{}
-	f.SeedSlots(core.ToMapAny(vs.GetProp(options, "binary")))
+	f.SeedSlots(core.ToMapAny(vs.GetProp(f.options, "binary")))
 
 	f.client.Mode = "test"
 
@@ -250,7 +250,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 	// per test via `TestSDK(map[string]any{"net": ...}, nil)`. When `net` is
 	// absent the mock behaves exactly as before (no wrapping), so existing
 	// generated tests are unaffected.
-	net := core.ToMapAny(vs.GetProp(options, "net"))
+	net := core.ToMapAny(vs.GetProp(f.options, "net"))
 	if net == nil {
 		ctx.Utility.Fetcher = testFetcher
 	} else {

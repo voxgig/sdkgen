@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import weakref
+
 import pytest
 
 from projectname_data.fetch import drain, _next_ctrl, _last_paging, MAX_PAGES_DEFAULT
@@ -135,6 +137,57 @@ class TestDrain:
         rows = drain(c.call, c, quiet=True)
         assert len(rows) == 1
         assert len(c.calls) == 1
+
+
+class Listed:
+    """An SDK list item: its record is read through data_get()."""
+
+    def __init__(self, rec, reads):
+        self._data = rec
+        self._reads = reads
+
+    def data_get(self):
+        self._reads.append(self._data["a"])
+        return dict(self._data)
+
+
+class TestDrainHoldsRecords:
+
+    def test_each_page_is_read_into_plain_records_before_the_next_is_fetched(self):
+        reads = []
+        alive = []
+        script = [
+            [{"a": 1}, {"a": 2}], paging(has_more=True, cursor="c1"),
+            [{"a": 3}], paging(has_more=True, cursor="c2"),
+            [{"a": 4}], paging(has_more=False),
+        ]
+
+        class Client:
+            _paging = None
+
+        c = Client()
+
+        def call(ctrl):
+            # Every item a page before this one handed out has been let go.
+            assert [ref() for ref in alive if ref() is not None] == []
+            recs, c._paging = script.pop(0), {"last": script.pop(0)}
+            page = [Listed(rec, reads) for rec in recs]
+            alive.extend(weakref.ref(item) for item in page)
+            return page
+
+        rows = drain(call, c, quiet=True)
+        assert rows == [{"a": 1}, {"a": 2}, {"a": 3}, {"a": 4}]
+        assert reads == [1, 2, 3, 4]
+
+    def test_a_limit_reads_only_the_rows_it_keeps(self):
+        reads = []
+        c = FakeClient([
+            ([Listed({"a": 1}, reads), Listed({"a": 2}, reads)], paging(has_more=True, cursor="c1")),
+            ([Listed({"a": 3}, reads), Listed({"a": 4}, reads)], paging(has_more=False)),
+        ])
+        rows = drain(c.call, c, limit=3, quiet=True)
+        assert rows == [{"a": 1}, {"a": 2}, {"a": 3}]
+        assert reads == [1, 2, 3]
 
 
 class TestPagingHelpers:

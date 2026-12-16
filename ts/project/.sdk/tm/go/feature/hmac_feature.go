@@ -56,7 +56,7 @@ func (f *HmacFeature) Init(ctx *core.Context, options map[string]any) {
 		return
 	}
 
-	f.Format = signingFormat(ctx.Options)
+	f.Format = signingFormat(ctx)
 	if f.Format == nil {
 		return
 	}
@@ -85,30 +85,30 @@ func (f *HmacFeature) Init(ctx *core.Context, options map[string]any) {
 func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	fetchdef map[string]any) (map[string]any, error) {
 	format := f.Format
-	options := ctx.Options
-	testmode := true == vs.GetPath(options, []any{"__derived__", "testmode"})
+	testmode := true == core.Option(ctx, core.DERIVED.TestMode)
+	apikey, password := core.OptionPath("apikey"), core.OptionPath("password")
 
 	id := f.held()
 	if "" == id {
-		id, _ = options["apikey"].(string)
+		id, _ = core.Option(ctx, core.OPTION["apikey"]).(string)
 	}
-	secret, _ := options["secret"].(string)
+	secret, _ := core.Option(ctx, core.OPTION["password"]).(string)
 	if "" == id || "" == secret {
 		if testmode {
 			return fetchdef, nil
 		}
-		missing := "apikey"
+		missing := apikey
 		if "" != id {
-			missing = "secret"
+			missing = password
 		}
-		return nil, f.refuse(ctx, "hmac_credential",
-			"the hmac scheme signs with the apikey and secret options, and "+missing+" is not set")
+		return nil, f.refuse(ctx, "hmac_credential", "the hmac scheme signs with the "+apikey+
+			" and "+password+" options, and "+missing+" is not set")
 	}
 
 	decode, _ := format["decode"].(string)
 	key := keyBytes(secret, decode)
 	if key == nil {
-		return nil, f.refuse(ctx, "hmac_secret", "the secret option is not "+decode)
+		return nil, f.refuse(ctx, "hmac_secret", "the "+password+" option is not "+decode)
 	}
 
 	signparts := partsOf(format["sign"])
@@ -126,7 +126,8 @@ func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 
 	seam := map[string]any{}
 	if testmode {
-		seam = core.ToMapAny(options["system"])
+		seam = map[string]any{"now": core.Option(ctx, core.OPTION["system.now"]),
+			"nonce": core.Option(ctx, core.OPTION["system.nonce"])}
 	}
 	// Without a base, as in a test, the URL is a path alone.
 	at, err := url.Parse(fullurl)
@@ -206,9 +207,9 @@ func (f *HmacFeature) track(counter *int) {
 }
 
 // The chosen scheme's format; none where the client authenticates some other way.
-func signingFormat(options map[string]any) map[string]any {
-	scheme := core.ToMapAny(vs.GetPath(options, []any{"__derived__", "scheme"}))
-	if nil == options["auth"] || "hmac" != scheme["kind"] {
+func signingFormat(ctx *core.Context) map[string]any {
+	scheme := core.ToMapAny(core.Option(ctx, core.DERIVED.Scheme))
+	if nil == core.Option(ctx, core.OPTION["auth"]) || "hmac" != scheme["kind"] {
 		return nil
 	}
 	return core.ToMapAny(scheme["hmac"])

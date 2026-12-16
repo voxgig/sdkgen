@@ -27,6 +27,8 @@ exports.elixirAccessorNames = elixirAccessorNames;
 exports.elixirAccessor = elixirAccessor;
 exports.tsTypeName = tsTypeName;
 exports.tsMatchTypeName = tsMatchTypeName;
+exports.goMatchTypeName = goMatchTypeName;
+exports.pyMatchTypeName = pyMatchTypeName;
 exports.rbTypeName = rbTypeName;
 exports.phpTypeName = phpTypeName;
 exports.swiftTypeName = swiftTypeName;
@@ -326,18 +328,21 @@ function tsTypeName(ent, entityColl) {
     return typeNames(entityColl, 'ts', (N) => isTsReservedType(N) || isTsSdkType(N))[ent?.Name] ??
         tsSafeTypeName(ent?.Name);
 }
-const _tsMatchTypeNames = new WeakMap();
-// The type an entity's match() takes in ts, `<Name>Match`, numbered from 2
-// where a data, op or class name, or another match type, already holds it.
-function tsMatchTypeNames(entityColl) {
-    const cached = _tsMatchTypeNames.get(entityColl);
-    if (null != cached) {
-        return cached;
+const _matchTypeNames = new WeakMap();
+// The type an entity's match takes, `<Name>Match`, numbered from 2 where a
+// data, op or class name, a go constructor, or another match type holds it.
+function matchTypeNames(entityColl, lang) {
+    const byLang = _matchTypeNames.get(entityColl) || {};
+    if (null != byLang[lang]) {
+        return byLang[lang];
     }
     const ents = (0, opShape_1.deriveEntityNames)(entityColl);
     const held = new Set(Object.values((0, opShape_1.entityClassNames)(entityColl)));
+    if ('go' === lang) {
+        Object.values((0, opShape_1.entityConstructorNames)(entityColl)).forEach((n) => held.add(n));
+    }
     for (const e of ents) {
-        held.add(tsTypeName(e, entityColl));
+        held.add('ts' === lang ? tsTypeName(e, entityColl) : e.Name);
         for (const op of TYPE_OPS) {
             if (e.op && e.op[op]) {
                 held.add((0, opShape_1.opTypeName)(e.Name, op));
@@ -353,13 +358,20 @@ function tsMatchTypeNames(entityColl) {
         held.add(name);
         out[e.name] = name;
     }
+    byLang[lang] = out;
     if (null != entityColl && 'object' === typeof entityColl) {
-        _tsMatchTypeNames.set(entityColl, out);
+        _matchTypeNames.set(entityColl, byLang);
     }
     return out;
 }
 function tsMatchTypeName(ent, entityColl) {
-    return tsMatchTypeNames(entityColl)[ent?.name] ?? ent?.Name + 'Match';
+    return matchTypeNames(entityColl, 'ts')[ent?.name] ?? ent?.Name + 'Match';
+}
+function goMatchTypeName(ent, entityColl) {
+    return matchTypeNames(entityColl, 'go')[ent?.name] ?? ent?.Name + 'Match';
+}
+function pyMatchTypeName(ent, entityColl) {
+    return matchTypeNames(entityColl, 'py')[ent?.name] ?? ent?.Name + 'Match';
 }
 function rbTypeName(ent, entityColl) {
     return typeNames(entityColl, 'rb', (N) => isRbCoreConstant(N) || isRbSdkConstant(N))[ent?.Name] ??
