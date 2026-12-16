@@ -4,6 +4,7 @@ require_relative '../../schema'
 require_relative '../binary'
 require_relative '../media'
 require_relative '../transfer'
+require_relative '../option'
 
 module ProjectNameUtilities
   RAW_DEFAULT_MAX = 16777216
@@ -12,8 +13,9 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Integer]
   def self.max_buffer(ctx)
-    opts = ctx.options.is_a?(Hash) ? ctx.options : {}
-    numeric_option(opts["maxBuffer"], numeric_option(ProjectNameSchema::OPTSPEC["maxBuffer"], RAW_DEFAULT_MAX))
+    entry = OPTION["limit.buffer"]
+    numeric_option(option(ctx, entry),
+      numeric_option(ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, entry["path"]), RAW_DEFAULT_MAX))
   end
 
   # @param body [Object]
@@ -31,7 +33,8 @@ module ProjectNameUtilities
   # @return [ProjectNameError]
   def self.raw_too_large(ctx, code, max, declared = nil)
     ctx.make_error(code, "response: body " +
-      (declared.nil? ? "is longer than" : "of #{declared} bytes exceeds") + " maxBuffer (#{max} bytes)")
+      (declared.nil? ? "is longer than" : "of #{declared} bytes exceeds") +
+      " #{OPTION["limit.buffer"]["path"]} (#{max} bytes)")
   end
 
   # Each chunk of a body as it arrives: a String is one chunk, an IO is read

@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/Option.php';
 
 class ProjectNamePrepareBody
 {
@@ -66,7 +67,7 @@ class ProjectNamePrepareBody
 
     private static function bareStream(ProjectNameContext $ctx, mixed $raw): mixed
     {
-        $val = $ctx->options['maxBuffer'] ?? null;
+        $val = ProjectNameOption::option($ctx, ProjectNameOption::entry('limit.buffer'));
         $max = is_numeric($val) && 0 <= (float)$val ? (int)floor((float)$val) : self::MAX_BUFFER;
         $out = '';
         $over = false;
@@ -93,7 +94,8 @@ class ProjectNamePrepareBody
         }
         if ($over) {
             return $ctx->make_error('binary_too_large', 'A stream given as the body is read into memory ' .
-                "before it is sent, and this one is longer than maxBuffer ({$max} bytes): send it as " .
+                'before it is sent, and this one is longer than ' . ProjectNameOption::path('limit.buffer') .
+                " ({$max} bytes): send it as " .
                 '$client->binary()->stream(...), which the binary feature streams.');
         }
         return $out;

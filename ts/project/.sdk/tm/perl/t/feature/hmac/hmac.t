@@ -10,8 +10,10 @@ use Digest::SHA ();
 use JSON::PP ();
 use MIME::Base64 ();
 use Scalar::Util ();
+use Cwd ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/../../runner.pm"));
 
 # The vendor's published example request, and the same request as a POST.
 my %VENDOR = (
@@ -85,7 +87,7 @@ sub client {
       json => sub { { id => 'i1' } }, body => '{"id":"i1"}' }, undef);
   };
   my $seam = exists $o{seam} ? $o{seam} : { now => $VENDOR{now}, nonce => $VENDOR{nonce} };
-  my $sdk = ProjectNameSDK->new({
+  my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({
     test => { active => (exists $o{test} ? $o{test} : 1) },
     apikey => $o{apikey} // $VENDOR{apikey},
     secret => $o{secret} // $VENDOR{secret},
@@ -93,7 +95,7 @@ sub client {
     auth => { scheme => $SCHEME ? $SCHEME->{name} : undef },
     system => { fetch => $fetch, %$seam },
     feature => $o{feature} // { hmac => { active => 1 } },
-  });
+  }));
   return ($sdk, \@sent);
 }
 
@@ -195,13 +197,13 @@ sub serving {
 
 sub live_client {
   my ($base) = @_;
-  return ProjectNameSDK->new({
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({
     test => { active => 0 },
     apikey => $VENDOR{apikey}, secret => $VENDOR{secret},
     base => $base, prefix => '', suffix => '',
     auth => { scheme => $SCHEME->{name} },
     feature => { hmac => { active => 1 } },
-  });
+  }));
 }
 
 # The first operation, of those named, that completes against a plain 200:
