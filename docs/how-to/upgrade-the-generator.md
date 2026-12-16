@@ -2155,12 +2155,488 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 
 ## Upgrade to 4.76.0
 
-4.76.0 moves what the generator knew about each language into the target
-that owns it. The generator's own source, base model, and command line now
-name no target. A project on [the safe path](#the-safe-path) needs no edit.
-Read this section if the project has a target of its own, an alias of a
-bundled target, components that call the generator's helpers, or a package
-that supplies a target.
+4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile and
+load, writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal
+its answer once, has a `swift` SDK release a response's bytes before it parses
+the text, has an `rb` or `ocaml` SDK build and run its own tests in less time,
+has a `zig` SDK compile the SDK fewer times for its tests, has the `ocaml` or
+Clojure clients of one process share one config, has the Java, Kotlin and C#
+tests read the shared config, has a Java, Kotlin or Scala config hold each key
+once, has the SDKs of seventeen targets send a JSON request body without
+indentation, frees a `rust` or `swift` client once the caller lets it go, has
+a `rust` SDK's README say what each thread's copy of the config costs, has a
+`list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
+each record, has a `py-data` frame hold one page of entities at a time, and
+has the `log` feature of a `ts`, `js` or `go` SDK build no record for a line
+its level leaves out. It changes nothing an application calls, but for a
+`rust` context's `client` field, a `swift` error's `ctx`, and what
+`py-data`'s `drain` returns. A `ts` or `js` logger that reports a level as
+off is no longer handed that level's records. Each part below names its
+target and says who needs more than [the safe path](#the-safe-path).
+
+4.76.0 also moves what the generator knew about each language into the
+target that owns it. The generator's own source, base model, and command
+line now name no target. A project on the safe path needs no edit for this
+either. The parts from
+[Let the upgrade add each target's language module](#let-the-upgrade-add-each-targets-language-module)
+to [Read placeholders from the target in a package's suite](#read-placeholders-from-the-target-in-a-packages-suite)
+are for a project with a target of its own, an alias of a bundled target,
+components that call the generator's helpers, or a package that supplies a
+target.
+
+### Expect a large Java, Kotlin, Scala or Clojure config to compile
+
+A Java, Kotlin or Scala SDK now builds its config, and each schema of its
+`Schema` module, from pieces of JSON of up to 20,000 bytes, one append per
+piece, where it made one append per line of formatted JSON. One method holds
+8,000 to 9,000 such appends, so the SDK of a model of 35 entities of ten
+fields did not compile: `javac` reported `code too large`, and the Kotlin
+and Scala compilers `Method too large`. With the `validate` feature on, the
+entity schema passed that limit first, at 16 entities. For a model of 52
+entities of ten fields, the config now takes 6 appends where it took 12,915,
+and the entity schema 8 where it took 29,694.
+
+A Clojure SDK writes its config as a literal up to 256 KB of JSON, unless
+`main.kit.config.repr` says otherwise. A literal too large for one method
+now goes into private functions, `config-part-1` and on, that `make-config`
+calls. From 41 entities of ten fields, and for the model of 52, `sdk.config`
+failed to load with `Method code too large!`, and with it every part of the
+SDK that requires it.
+
+The config and the schemas hold the same values as before. A project that
+keeps an edited copy of `utility_java.ts`, `utility_kotlin.ts`,
+`utility_scala.ts`, `utility_clojure.ts` or `Config_clojure.ts` in its
+`.sdk/src/cmp/` takes this release's change to it, or its SDK keeps the old
+limit.
+
+### Expect one shared setup in a `go` SDK's entity tests
+
+A `go` SDK's entity and direct tests now call one setup, in a new generated
+file, `test/setup_test.go`, where each test file carried a copy of its own.
+Go compiles every test file of a package as one unit, so the copies added
+about 150 lines per entity to that unit. Each `<entity>_entity_test.go`
+keeps its `<entity>BasicSetup` function and each `<entity>_direct_test.go`
+its `<entity>DirectSetup` function, as a few lines that pass the entity's
+own values to the shared setup. The tests, their names, and what they check
+do not change, and `go test -run <Entity>` selects the tests it selected
+before. For a model of 280 entities the test package holds 4.0 MB of
+source where it held 5.2 MB, and building its test binaries takes 29
+seconds, with no process over 0.95 GB, where it took 34 seconds and 1.1 GB.
+
+Each `<entity>_direct_test.go` still declares `<entity>DirectSetupResult`,
+now as another name for the shared setup's `directTestSetup` type, so the
+old name still names the same fields. The shared setup defines `setupEntity`,
+`setupDirect`, `entitySetupSpec`, `directTestSetup`, `liveEnvDefaults` and
+`liveEnvOptions` in the `test` package. A test of the project's own in that
+package that defines one of those names renames it, or the package does not
+compile.
+
+A project that keeps an edited copy of `TestEntity_go.ts`, `TestDirect_go.ts`
+or `Test_go.ts` in `.sdk/src/cmp/go/` takes this release's change to all
+three together, with the new `TestSetup_go.ts`: the new entity and direct
+tests do not compile without the shared setup that `Test_go.ts` writes.
+
+### Expect a `go-mcp` tool to marshal its answer once
+
+A `go-mcp` server's tools now marshal each answer once, and copy no record
+the SDK has already copied. A tool copied every record again after `Data()`,
+which returns a copy of its own, marshalled the answer as indented text, and
+returned it for the MCP library to marshal a second time as the structured
+content. A tool now marshals the answer itself, puts those bytes in the
+result's `StructuredContent`, and indents them for the text. A client reads
+the same text and the same structured content as before. For a list of 300
+records, the tool's own work beyond the SDK's operation allocates 0.9 MB where
+it allocated 1.4 MB, in 7,000 allocations where it made 13,000. The
+operation, at 18 MB, is unchanged, so a call as a whole allocates 2% less.
+
+`runOp` and `describeFile` now return no value for the library to marshal:
+their answer is the result's `StructuredContent`, a `json.RawMessage`. Code
+of the project's own in the server's package that reads their second return
+value reads that field.
+
+### Expect a `swift` response to release its bytes before the parse
+
+A `swift` SDK's transport now releases a response's `Data` once it has
+decoded the text, before the parse makes its own copy of that text. A JSON
+response was held as its `Data`, its text and the copy the parse reads at
+once; it is now held as its text and that copy. The text a result keeps does
+not change. Over a fetch of a 48 MB JSON body on Linux, the process's peak
+resident size rises by 140 to 150 MB where it rose by 200 MB.
+
+### Expect the `rb` README syntax check to start no process per block
+
+An `rb` SDK's `test/readme_examples_test.rb` now checks the syntax of each
+Ruby block in its documents inside the test process, with
+`RubyVM::InstructionSequence.compile`, where it started `ruby -c` once for
+each block. For a model of 40 entities, whose documents hold 377 Ruby
+blocks, `test_ruby_snippets_have_valid_syntax` takes 0.02 seconds where it
+took 9.3. A Ruby without `RubyVM` still starts `ruby -c` for each block. A
+block that does not parse still fails the test, which names its document
+and its number.
+
+The compile also refuses a `break`, `next`, `redo`, `retry` or `yield` at
+the top level of a block, which `ruby -c` passes on Ruby 3.2. No block the
+generator writes holds one. Where a project adds a block of its own to a
+README with one of them, the test now fails on it, and the statement moves
+into the loop or method it belongs to.
+
+A project that keeps an edited copy of `ReadmeExamplesTest_rb.ts` in
+`.sdk/src/cmp/rb/` takes this release's change to it.
+
+### Expect `ocaml` `make test` to compile each module once
+
+An `ocaml` SDK's `Makefile` now compiles each module once, to its own
+`.cmo` file, and links every test executable from those files, where each
+executable compiled the whole SDK from its sources. For a model of 40
+entities, `make test` from a clean tree compiles 185 modules where it
+compiled 369, and builds its five test executables in 8 seconds where it
+took 14. The test executables, their names and the goals that run them do
+not change, and `make lint` and `make build` still leave each module's
+`.cmi` and `.cmo` files beside its source.
+
+When a module changes, it compiles again along with every module after it
+in the `Makefile`'s source lists. Under `make -j` the modules compile in
+that order, where the executables could compile the same files at the same
+time before. `make clean` also removes the compiled files of a feature under
+`feature/<name>/`.
+
+A project that keeps an edited copy of the `Makefile` in `.sdk/tm/ocaml/`
+takes this release's change to it. A rule of the project's own that compiles
+from the source lists, such as `$(SDK)`, still works, since the lists keep
+their names.
+
+### Expect `ocaml` clients of one process to share their config
+
+An `ocaml` client's constructors, `Sdk_client.make`, `test` and `test_with`,
+now take the config from `Sdk_config.shared_config ()`, which builds it on
+the first call and hands every later call the same value, where each
+client built a config of its own with `Sdk_config.make_config ()`. For a
+model of 40 entities, building the config takes 10 milliseconds, and making
+a client takes 52 milliseconds where it took 63. The SDK's own suite, which
+makes many clients, runs in 29 seconds where it took 34.
+
+The SDK only reads the shared config. The `test` feature's mock, which
+marked the arguments of each point it read inside the config, now reads a
+copy. `Sdk_config.make_config ()` still returns a private copy.
+
+A program that changes the config a client holds, through its root
+context's `c_config`, now changes it for every client of the process. Such
+a program makes its client with a private copy instead:
+`Sdk_features.make_client_base ~config:(Sdk_config.make_config ())
+~make_feature:Sdk_config.make_feature options`.
+
+### Expect a wide Java, Kotlin or Scala type to compile and load
+
+A type of the typed model whose fields take more parameters than a JVM
+method can is now a plain class. A JVM method takes at most 255 parameter
+slots. A Java record and a Scala case class pass that limit at 255 fields,
+in their constructors, so the SDK did not compile: `javac` reported `too
+many parameters`, and the Scala compiler `a parameter list's length cannot
+exceed 254`. A Kotlin data class passes it at 246 fields, in the `copy`
+method it generates. `kotlinc` compiled that SDK, and the JVM then refused
+to load the type, with `ClassFormatError: Too many arguments in method
+signature`. A type's fields are an entity's fields, or a request type's
+fields and path parameters.
+
+Past those limits, a type has a constructor that takes no arguments and one
+mutable member per field, null until it is set: a `public static final
+class` of public fields in Java, a `class` of `var` properties in Kotlin,
+and a `final class` of `var` fields in Scala. It has none of what a record,
+data class or case class adds: no constructor that takes the fields, no
+`copy`, no accessor per component and no equality by value. A type within
+the limits keeps its shape. No operation takes or returns a type of the
+typed model, so nothing changes for an application that names no such type. A
+project that keeps an edited copy of `EntityTypes_java.ts`,
+`EntityTypes_kotlin.ts` or `EntityTypes_scala.ts` in its `.sdk/src/cmp/`
+takes this release's change to it, or its SDK keeps the old shape.
+
+### Expect the generated Clojure tests of a large model to load
+
+A Clojure SDK's generated tests, `test/sdk/gentest.clj`, held every check of
+every entity in one function, `run`, and a function is one JVM method. With
+more than 250 entities of five operations each, the file failed to load with
+`Method code too large!`, and the SDK's whole test run failed with it. Each
+entity's checks are now in a private function of their own, `run-<entity>`,
+which `run` calls, so the file loads at any number of entities. Each
+entity's direct checks now run right after its other checks, where they ran
+after those of every entity. The checks are the same. A project that keeps
+an edited copy of `Test_clojure.ts` in its `.sdk/src/cmp/` takes this
+release's change to it, or its tests keep the old limit.
+
+### Expect Clojure clients to share one config
+
+A Clojure client built its own copy of the SDK's config each time one was
+made, from `sdk.config/make-config`. A client of a model of 100 entities of
+ten fields held about 1.5 MB of it: 200 such clients held 291 MB, and each
+took 25 ms to make. Every client now reads one config, built on first use
+and returned by `sdk.config/shared-config`. The same 200 clients hold 9 MB,
+and each takes 19 ms. That SDK's own test run, which makes many clients,
+takes 48 seconds where it took 76.
+
+No client changes the config, and each keeps its own options. A load,
+update or remove in test mode marked each required parameter of its point
+in the config with a `$KEY`, and now marks a copy. `make-config` still
+builds a fresh config. An application that changes the config it reaches
+through a client's root context now changes it for every client, and one
+that needs a copy of its own takes it from `make-config`.
+
+A project that keeps an edited copy of `Config_clojure.ts` in its
+`.sdk/src/cmp/` takes this release's change to it: the new `client.clj` and
+generated tests call `shared-config`, which an older copy does not write, so
+the SDK does not load. One that keeps an edited copy of `client.clj` in its
+`.sdk/tm/clojure/` takes the change to it, or its clients keep a config
+each.
+
+### Expect the Java, Kotlin and C# tests to read the shared config
+
+A Java, Kotlin or C# SDK's generated tests asked whether the SDK carries a
+feature by building a fresh copy of its whole config each time they asked:
+`hasFeature` in each Java entity test and in the clean test,
+`FeatureHarness.fhHasFeature` in Java and Kotlin, and `Fh.HasFeature` in C#.
+Java's feature corpus test built one to find a binary slot. Each now reads
+the config every client shares, from `Config.sharedConfig()` or
+`SdkConfig.SharedConfig()`, and only the construction tests, which change
+what they read, build their own. The tests check what they checked. For a
+Java SDK of 40 entities with every feature on, its entity tests with the
+clean and feature tests take 26 seconds where they took 28, at a peak of
+397 MB where it was 404 MB. A project that keeps an edited copy of `TestEntity_java.ts` or
+`TestClean_java.ts` in its `.sdk/src/cmp/`, or of a feature harness or
+`FeatureCorpusTest.java` in its `.sdk/tm/`, takes this release's change to
+it, or those tests keep building the config.
+
+### Expect a Java, Kotlin or Scala config to hold each key once
+
+A Java, Kotlin or Scala SDK builds its config by parsing the JSON it
+carries, and the parse made a new string of each key it read, wherever the
+key repeated. The config of a model of 150 entities of ten fields holds
+22,379 keys, of 202 distinct texts. `makeConfig` now parses with
+`Json.parseModel`, which holds each distinct key once, so in Java that
+config takes 2.9 MB where it took 4.0 MB. The config holds the same keys
+and values as before. A response is still parsed by `Json.parse`, which
+holds its keys as it reads them, so no server chooses what a parse keeps.
+
+A project that keeps an edited copy of `utility/Json.java` or
+`utility/Json.kt` in its `.sdk/tm/` takes this release's change to it: the
+new config calls `Json.parseModel`, which an older copy lacks, so the SDK
+does not compile. One that keeps an edited copy of `Config_java.ts`,
+`Config_kotlin.ts` or `Config_scala.ts` in its `.sdk/src/cmp/` takes the
+change to it, or its config keeps a string per key.
+
+### Expect `zig build test` to compile the SDK fewer times
+
+A `zig` SDK's `zig build test` now builds one test artifact for the suites
+that drive the SDK and need little memory, where it built one for each suite
+and each compiled the whole SDK. The new `test/sdk_test.zig`, which the
+generator writes, imports them: `pipeline_test.zig`,
+`primary_utility_test.zig`, `gotcha_test.zig` and `server_variable_test.zig`.
+A test process holds what its tests allocated until it exits, so a suite
+whose memory grows with the model stays an artifact of its own:
+`generated_test.zig`, `clean_test.zig`, `feature_test.zig`, each feature's
+suite and the codec suite. So do the corpus engine's own suites,
+`test/struct_corpus.zig` and `test/omnismoke_test.zig`.
+
+For a model of 40 entities, compiling the tests from an empty `.zig-cache`
+takes 27 seconds of processor time where it took 33, in 13 build steps where
+it took 19, and `.zig-cache` holds 122 MB where it held 162 MB. No test
+process holds more than before: the largest is still the generated suite's,
+at 322 MB. The summary gives the same totals: 583 of 637 tests pass, and 54
+are skipped. `make test` reads it as before. Test names do not change, so
+`-Dtest-filter` selects the same tests.
+
+`zig build test-clean`, `test-feature`, `test-codec` and each feature's
+`test-<name>` still build their suite alone, and only when asked for.
+
+A project that keeps an edited copy of `Main_zig.ts` or
+`fragment/Build.fragment.zig` in `.sdk/src/cmp/zig/` takes this release's
+change to them. Where its copy of the fragment adds a suite to the
+`test_files` list, a suite that imports the SDK moves to `SDK_SUITES` in its
+copy of `Main_zig.ts`, or to `model_files` in the fragment if its memory
+grows with the model, and a suite that does not import the SDK moves to
+`engine_files`.
+
+### Expect a JSON request body without indentation
+
+An SDK in `ts`, `js`, `py`, `rb`, `php`, `lua`, `perl`, `go`, `java`,
+`kotlin`, `scala`, `csharp`, `clojure`, `rust`, `c`, `elixir` or `ocaml` now
+writes a JSON request body on one line, with no indentation, as the `cpp`,
+`swift` and `zig` SDKs already did. It wrote the body indented by two
+spaces, one value to a line. The value the server parses is the same. A
+string or bytes the caller passes as the body still goes as given, and so
+do form, multipart, and raw bodies. A body of 100 records of ten fields
+takes 17,606 bytes where it took 26,614, and one record 161 where it took
+202.
+
+The change is seen only where the body's text is read as text: a server or a
+recorded fixture that compares the bytes of the body, a signature computed
+outside the SDK over the indented body, the `body` of the fetch definition
+that a hook or the explain record holds, and the `bodySize` that the `debug`
+feature and the explain record report. The `hmac` feature signs the body the
+transport sends, so its signature follows the change. In `perl` and `ocaml`,
+the `secrets` feature's token exchange sends its JSON body on one line too, as
+the other targets did.
+
+A project that keeps an edited copy of a file this part changes, which the
+table below lists, takes this release's change to it, or its SDK keeps
+indenting.
+
+### Expect a `rust` or `swift` client to be freed once the caller lets it go
+
+Before 4.76.0, a `rust` or `swift` client and its root context each held
+the other, so reference counting freed neither: every client a program made
+stayed in memory until the process ended, with its utility, its features
+and what they keep, such as the `cache` feature's entries. A client of a
+model of seven entities, with every feature on and one request made, kept
+73 KB in `rust` and 42 KB in `swift`, so a program that made 200 of them
+grew by 15 MB and 8 MB. From 4.76.0, 500 of them leave its resident size
+within 0.1 MB of where it started. In `swift` each
+feature held its client as well, a failed call kept its own context through
+its error, and a list result under the `streaming` feature kept itself, and
+each entity it made, through its stream.
+
+From 4.76.0 the root context and each feature hold the client weakly. A
+context made from the root, such as a call's, holds the client while the
+context lives, and an entity holds its client, so a client is freed once
+the caller has let go of it and of every entity made from it. In `swift`,
+an attempt the `timeout` feature abandons keeps its client until the
+attempt ends.
+
+A context kept past its client sends nothing. A request through it fails
+with the code `client_freed` and the message `Client freed: the <Name>SDK
+client of this context has been dropped (URL was: "<url>")`. Its header and
+auth steps read the context's own options, and a hook it fires reaches no
+feature.
+
+In `swift`, an error's `ctx` is now weak, as in `perl`: it reads `nil`
+once the call that made the error has ended.
+
+In `rust` the context's `client` field changes type, so code of your own
+that reads or sets it changes:
+
+| | Before | From 4.76.0 |
+| --- | --- | --- |
+| The field | `client: RefCell<Option<Rc<<Name>SDK>>>` | `client: RefCell<ClientRef>`, with `ClientRef` in `core::context` |
+| Reading it | `ctx.client.borrow().clone()` | `ctx.client()`, which returns `Option<Rc<<Name>SDK>>` |
+| Setting it | `*ctx.client.borrow_mut() = Some(client)` | `client: Some(client)` in the `CtxSpec` the context is made from |
+
+`CtxSpec` gains `owner`, the client a root context belongs to, held weakly.
+A `CtxSpec` your code writes out field by field, without
+`..Default::default()`, names it.
+
+A feature of the project's own that keeps its client holds it weakly, as
+`Weak<<Name>SDK>` in `rust` and a `weak var` in `swift`, or the client is
+never freed. A project that keeps an edited copy of a file the table below
+lists for `rust` or `swift` takes this release's change to it.
+
+### Read what each `rust` thread's config costs
+
+A `rust` SDK's README, under "Clients and threads", and its REFERENCE, under
+"Threads", now say that each thread that makes a client holds one copy of
+the model's config, how large that copy was for a model of 20 entities, and
+that a program with many threads makes its clients on a few of them. The
+SDK's code does not change.
+
+### Expect a listed record to hold the client's own utility
+
+A `list` operation makes one entity for each record. In a `py`, `rb`, `php`,
+`lua` or `perl` SDK each entity now holds the client's own utility. It held a
+copy, an object of more than 30 members that `get_utility()` made for each
+record. A `ts` or `js` entity already held the client's utility, since
+`utility()` returns it there. A `ts` or `js` `list` now copies each record
+once, where `data()` made a second copy that `makeResult` dropped.
+
+In a `ts`, `js`, `py`, `rb` or `lua` SDK, a context now makes its `out`,
+`data`, `reqdata`, `match` and `reqmatch` maps when one is first read, as
+`ts` and `js` do for `current` too. An entity's context, made for each listed
+record, does not need them. A map read before anything is written to it reads
+as empty, as before. A `php` or `perl` context still makes them with the
+context: an empty PHP array allocates nothing, and Perl code reads and writes
+them as hash members, which a map made when first read would not keep. The
+hooks fire as before: `PostConstructEntity` and `SetData` once for each record,
+and in `ts` and `js` `GetData` once for each record too.
+
+For a `list` of 10,000 records of about 150 bytes each, from a transport that
+holds the body in memory, a program that keeps the entities peaks at this
+resident size:
+
+| Target | Before | After |
+| --- | --- | --- |
+| `ts` | 96 MB | 85 MB |
+| `js` | 96 MB | 85 MB |
+| `py` | 67 MB | 49 MB |
+| `rb` | 65 MB | 57 MB |
+| `php` | 73 MB | 68 MB |
+| `lua` | 55 MB | 30 MB |
+| `perl` | 121 MB | 97 MB |
+
+An entity in a `py`, `rb`, `php`, `lua` or `perl` SDK now uses a utility
+member that is set on the client after the entity was made, such as a
+`feature_hook` or `fetcher` that a test sets on the client's own utility. It
+used the member its copy held when it was made. A request already went
+through the client's `fetcher`. `get_utility()` still returns a copy, and a
+member set on that copy reaches no entity.
+
+A project that keeps an edited copy of a file this part changes, which the
+table below lists, takes this release's change to it, or its SDK keeps the
+old cost. In `ts` and `js`, `makeResult` now calls the entity's `_absorb()`
+where it called `data()`: a project that keeps an edited copy of
+`EntityBase.fragment.ts` or `EntityBase.fragment.js` in its `.sdk/src/cmp/`
+takes this release's change to it, or every `list` fails with
+`ent._absorb is not a function`.
+
+### Expect a `py-data` frame to hold one page of entities at a time
+
+A `py-data` frame accessor fetches every page of a `list` before it builds
+the frame. `drain`, in `<name>_data/fetch.py`, kept the entities of every page
+until the last page came, and the frame read their records at the end. It now
+reads each page's records as the page comes, and lets that page's entities go
+before it asks for the next. With `limit`, it reads only the records the
+frame keeps. `drain` now returns plain records where it returned entities,
+and the frame holds the same rows as before. Each record's `GetData` hook
+fires as its page comes, not after the last page, and still fires once for
+each record the frame keeps.
+
+For a frame of 10 pages of 1,000 records of about 150 bytes each, the
+process's peak resident size is 97 MB where it was 117 MB, and for 10 pages
+of 10,000 records it is 203 MB where it was 514 MB. With this release's
+change to the `py` SDK as well, those figures are 88 MB and 170 MB.
+
+A project that keeps an edited copy of `fetch.py` in its `.sdk/tm/py-data/pkg/`
+takes this release's change to it, or its frames keep every page's entities.
+Code of the project's own that calls `drain` and reads an entity from what it
+returns reads a plain record, the one the entity's `data_get()` returned.
+
+### Expect the `log` feature to build no record for a line its level leaves out
+
+With the `log` feature on, a `ts`, `js` or `go` SDK built the record of each
+hook, a cleaned copy of the call's operation, spec and context, before the
+logger applied its level. A line the level left out still cost the copy, at
+every pipeline hook and three times for each record a `list` returns. The
+feature now asks the logger first, and builds nothing for a level that is
+off. Over a `list` of 50 records at `warn`, the feature called `clean` 312
+times in `ts` and `js` and 156 times in `go`, and now makes no call to it. A
+line the logger writes is the line it wrote before.
+
+The built-in logger answers from the `level` option, by the same comparison
+that picks the lines it writes. In `ts` and `js` a logger passed as the
+`logger` option is asked through its `isLevelEnabled` method, which a pino
+logger has. Without one, the feature reads the `level` the logger exposes,
+where that is `trace`, `debug`, `info`, `warn`, `error`, `fatal`, or
+`silent`. A logger with neither, or with another `level`, is called for every
+record, as before, and so is one whose `isLevelEnabled` or `level` throws, or
+whose `isLevelEnabled` answers anything but `false`. In `go` the feature asks
+the `*slog.Logger`'s handler through `Enabled`, which `slog` already asked
+before it wrote, so a handler now answers twice for each line written.
+
+Nothing changes for a caller unless the caller's own logger reports a level as
+off and still relied on being handed the records of that level. A `ts` or
+`js` logger whose `isLevelEnabled` answers `false`, or whose `level` leaves
+the level out, is no longer handed them: one that counted or kept them at
+that level counts or keeps none. A `go` handler that answers `false` was never
+handed them.
+
+A project that keeps an edited copy of `LogFeature.ts`, `LogFeature.js` or
+`log_feature.go` in its `.sdk/tm/` takes this release's change to it, or its
+SDK keeps building every record.
 
 ### Let the upgrade add each target's language module
 
@@ -2271,6 +2747,100 @@ module declares it under `placeholders`, as the three Go targets do. A
 target with a token of its own declares it the same way, and `leaks` then
 covers it. `textGuard` takes its rule about a copied `console` call as the
 `reference` option, and applies that rule when the caller gives none.
+
+### Know which generated files change in 4.76.0
+
+Every project's root `Makefile` and root guide for agents change as
+[Expect four changed lines in the root documents](#expect-four-changed-lines-in-the-root-documents)
+says. The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `java` | `core/Config.java` and `core/Schema.java` | The config and the schemas are appended in pieces of up to 20,000 bytes of JSON, not a line at a time. |
+| `kotlin` | `core/Config.kt` and `core/Schema.kt` | The same. |
+| `scala` | `core/Config.scala` and `core/Schema.scala` | The same. |
+| `clojure` | `src/sdk/config.clj` | A literal config too large for one method is built by private functions that `make-config` calls. |
+| `go` | `test/setup_test.go` | New: the setup every entity and direct test calls. |
+| `go` | `test/<entity>_entity_test.go`, `test/<entity>_direct_test.go` | Each setup function passes the entity's own values to the shared setup, and each file imports only what its tests use. |
+| `go-mcp` | `tools.go`, `files.go` | A tool marshals its answer once, and copies no record after `Data()`. |
+| `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A response's bytes are released before its text is parsed. |
+| `rb` | `test/readme_examples_test.rb` | Checks each Ruby block's syntax inside the test process, and starts `ruby -c` only on a Ruby without `RubyVM`. |
+| `ocaml` | `Makefile` | Compiles each module once, and links the test executables from the compiled modules. |
+| `ocaml` | `sdk_config.ml` | Adds `shared_config ()`, the config every client of the process shares. |
+| `ocaml` | `sdk_client.ml` | The constructors pass `Sdk_config.shared_config ()`. |
+| `ocaml` | `sdk_features.ml` | The `test` feature's mock reads a copy of a point's arguments. |
+| `ocaml` | `test/t_construction.ml` and `test/t_main.ml` | Test that clients share one config, and that the suite leaves it as built. |
+| `java` | `core/<Name>Types.java` | A type of more than 254 fields is a class of public fields, not a record. |
+| `kotlin` | `core/<Name>Types.kt` | A type of more than 245 fields is a class of `var` properties, not a data class. |
+| `scala` | `core/<Name>Types.scala` | A type of more than 254 fields is a class of `var` fields, not a case class. |
+| `clojure` | `test/sdk/gentest.clj` | Each entity's checks are in a private function, `run-<entity>`, that `run` calls. |
+| `clojure` | `src/sdk/config.clj` and `src/sdk/client.clj` | `shared-config` returns the one config that `make-sdk` gives every client. |
+| `clojure` | `src/sdk/features.clj` | The `test` feature reads a point's required parameters from a copy. |
+| `clojure` | `test/sdk/test/construction.clj` and `test/sdk/test_runner.clj` | The tests check that clients share the config, and that no test changes it. |
+| `java` | `test/<Entity>EntityTest.java`, `test/CleanTest.java`, `test/FeatureHarness.java` and `test/FeatureCorpusTest.java` | The tests read the shared config, where they built a fresh one. |
+| `kotlin` | `test/FeatureHarness.kt` | The same. |
+| `csharp` | `test/FeatureHarness.cs` | The same. |
+| `java` | `utility/Json.java` and `core/Config.java` | `Json.parseModel` holds each distinct key once, and `makeConfig` parses with it. |
+| `kotlin` | `utility/Json.kt` and `core/Config.kt` | The same. |
+| `scala` | `utility/Json.java` and `core/Config.scala` | The same. |
+| `zig` | `build.zig` | The `test` step builds one artifact for the suites that need little memory, and one for each other suite. |
+| `zig` | `test/sdk_test.zig` | New: imports the suites that share that artifact. |
+| `ts` | `src/utility/MakeFetchDefUtility.ts`, `test/utility/PrimaryUtility.test.ts`, `test/feature/harness.ts` | A JSON request body is written without indentation, and the tests expect it so. |
+| `js` | `src/utility/MakeFetchDefUtility.js`, `test/utility/PrimaryUtility.test.js`, `test/feature/harness.js` | The same. |
+| `py` | `<name>_sdk/utility/media.py`, `test/test_primary_utility.py`, `test/feature_harness.py` | The same. |
+| `rb` | `utility/media.rb`, `test/primary_utility_test.rb` | The same. |
+| `php` | `utility/Media.php`, `test/PrimaryUtilityTest.php` | The same. |
+| `lua` | `utility/media.lua`, `test/primary_utility_test.lua`, `test/feature_test.lua` | The same. |
+| `perl` | `utility/media.pm`, `t/primary_utility.t`, `t/feature.t` | The same. |
+| `go` | `utility/media.go`, `test/primary_utility_test.go` | The same. |
+| `java` | `utility/Media.java`, `test/PrimaryUtilityTest.java`, `test/FeatureHarness.java` | The same. |
+| `kotlin` | `utility/Media.kt`, `test/PrimaryUtilityTest.kt`, `test/FeatureHarness.kt` | The same. |
+| `scala` | `utility/Media.scala`, `sdktest/SdkTestMain.scala` | The same. |
+| `csharp` | `utility/Media.cs`, `test/PrimaryUtilityTest.cs`, `test/FeatureHarness.cs` | The same. |
+| `clojure` | `src/sdk/core.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature.clj` | The same. |
+| `rust` | `utility/make_fetch_def.rs`, `tests/primary_utility_test.rs`, `tests/common/mod.rs` | The same. |
+| `c` | `utility/make_fetch_def.c`, `tests/primary_utility_test.c`, `tests/feature_harness.h` | The same. |
+| `elixir` | `lib/<name>/make_fetch_def.ex`, `test/pipeline_test.exs`, `test/support/feature_harness.ex` | The same. |
+| `ocaml` | `sdk_make_fetch_def.ml`, `test/t_pipeline.ml`, `test/harness.ml` | The same. |
+| `cpp` | `test/primary_utility_test.cpp` | Tests that a JSON request body is written without indentation, as it already was. |
+| `rust` | `feature/hmac.rs` | The `hmac` feature signs a body that is not yet text as JSON without indentation. |
+| `ocaml` | `feature/hmac_feature.ml` | The same. |
+| `c` | `feature/hmac.c`, `utility/http.c` | The `hmac` feature and the transport write a body that is not yet text as JSON without indentation. |
+| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature's token exchange writes its JSON body without indentation. |
+| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The same. |
+| `rust` | `core/context.rs` | The context holds its client as a `ClientRef`, read through `ctx.client()`, and a request through a context past its client fails with `client_freed`. |
+| `rust` | `core/sdk.rs` | The root context holds the client weakly. |
+| `rust` | `utility/fetcher.rs`, `utility/transfer.rs`, `utility/prepare_headers.rs`, `utility/prepare_auth.rs`, `utility/feature_add.rs`, `utility/feature_hook.rs`, and `feature/test.rs`, `feature/hmac.rs`, `feature/binary.rs` and `feature/secrets.rs` where the project has the feature | Each reads the client through `ctx.client()`. |
+| `rust` | `tests/client_lifetime_test.rs` | New: a client is freed with its features, and a context past its client sends nothing. |
+| `rust` | `tests/entity/<entity>_entity_test.rs` | The freed case runs under the `streaming` feature where the project has it, and checks that an entity keeps its client and that the client goes with the last entity. |
+| `rust` | `tests/common/mod.rs`, `tests/construction_test.rs`, `tests/primary_utility_test.rs` | They give a context its client in its `CtxSpec`. |
+| `swift` | `Sources/<Name>Sdk/core/Context.swift`, `Sources/<Name>Sdk/core/<Name>SDK.swift` | The root context holds the client weakly. |
+| `swift` | `Sources/<Name>Sdk/core/<Name>Error.swift` | An error holds its context weakly. |
+| `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A request through a context past its client fails with `client_freed`. |
+| `swift` | `Sources/<Name>Sdk/utility/Prepare.swift`, `Sources/<Name>Sdk/utility/PrepareAuth.swift`, `Sources/<Name>Sdk/utility/Feature.swift` | A context past its client reads its own options and reaches no feature. |
+| `swift` | each feature's file in `Sources/<Name>Sdk/feature/` but `BinaryFeature.swift` | The feature holds its client weakly; `SecretsFeature.swift` also its root context, and `StreamingFeature.swift` its result. |
+| `swift` | `Tests/<Name>SdkTests/ClientLifetimeTest.swift` | New: a client is freed with its features, a context past its client sends nothing, and an abandoned attempt keeps its client until it ends. |
+| `swift` | `Tests/<Name>SdkTests/<Entity>EntityTest.swift` | The freed case as in `rust`. |
+| `rust` | `README.md` | A section, Clients and threads, says what each thread that makes a client holds. |
+| `rust` | `REFERENCE.md` | The same, under Threads. |
+| `ts` | `src/Context.ts` | `out`, `data`, `reqdata`, `match`, `reqmatch` and `current` are made when first read. |
+| `ts` | `src/<Name>EntityBase.ts` | An entity holds the client's utility, and `_absorb()` takes a listed record without the copy that `data()` returns. |
+| `ts` | `src/utility/MakeResultUtility.ts` | A listed record goes to its entity through `_absorb()`. |
+| `ts` | `test/pipeline.test.ts` | Tests that each listed record is one entity on the client's utility, with each hook once and one copy of the record, that an entity's context makes its maps when first read, and that an entity uses a utility member set after it was made. |
+| `js` | `src/Context.js`, `src/<Name>EntityBase.js`, `src/utility/MakeResultUtility.js` and `test/pipeline.test.js` | The same. |
+| `py` | `<name>_sdk/core/context.py` | `out`, `data`, `reqdata`, `match` and `reqmatch` are made when first read. |
+| `py` | `<name>_sdk/entity/<entity>_entity.py` | An entity holds the client's utility, not a copy. |
+| `py` | `test/test_pipeline.py` | The tests of `ts`, without the count of copies. |
+| `rb` | `core/context.rb`, `entity/<entity>_entity.rb` and `test/pipeline_test.rb` | The same as in `py`. |
+| `lua` | `core/context.lua`, `entity/<entity>_entity.lua` and `test/pipeline_test.lua` | The same as in `py`. |
+| `php` | `entity/<entity>_entity.php` | An entity holds the client's utility, not a copy. |
+| `php` | `test/PipelineTest.php` | Tests that each listed record is one entity on the client's utility, with each hook once, and that an entity uses a utility member set after it was made. |
+| `perl` | `entity/<entity>_entity.pm` and `t/pipeline.t` | The same as in `php`. |
+| `py-data` | `<name>_data/fetch.py` | `drain` reads each page into plain records before it fetches the next, and reads only the records a `limit` keeps. |
+| `py-data` | `test/test_fetch.py` | Tests that a page's items are let go before the next page is fetched, and that a `limit` reads only the records it keeps. |
+| `ts` | `src/feature/log/LogFeature.ts` | The feature asks the logger whether a level is on before it builds a record, and the built-in logger answers through `isLevelEnabled`. |
+| `js` | `src/feature/log/LogFeature.js` | The same. |
+| `go` | `feature/log_feature.go` | The feature asks the logger's handler whether a level is on before it builds a record. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

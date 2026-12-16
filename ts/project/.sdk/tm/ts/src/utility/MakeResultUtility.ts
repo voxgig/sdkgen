@@ -38,7 +38,7 @@ function makeResult(ctx: Context): Result | Error {
     if (Array.isArray(resdata) && 0 < resdata.length) {
       for (let entry of resdata) {
         const ent = entity.make()
-        ent.data(entry)
+        ent._absorb(entry)
         result.resdata.push(ent)
       }
     }

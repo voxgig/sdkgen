@@ -28,8 +28,8 @@ import { LANG } from './Language_scala'
 
 // Generates core/Config.scala: the static SDK configuration (makeConfig) and
 // the by-name feature factory (makeFeature). The config itself is emitted as
-// JSON chunks parsed at runtime by utility/Json.java — chunked appends keep
-// every string constant far below the JVM 64KB limit (N-feature/N-entity safe).
+// JSON chunks parsed at runtime by utility/Json.java, which keeps each string
+// constant and the method appending them below the class-file limits.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -115,7 +115,7 @@ import ${scalapackage}.utility.Json
 object Config {
 
   def makeConfig(): JMap[String, Object] =
-    Json.parse(configJson()).asInstanceOf[JMap[String, Object]]
+    Json.parseModel(configJson()).asInstanceOf[JMap[String, Object]]
 
   // SHARED CONFIG (sdkgen rung L2).
   //

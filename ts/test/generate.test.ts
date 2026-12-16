@@ -25,7 +25,7 @@ import {
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage,
 } from './generateharness'
-import { CODEC_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -975,6 +975,50 @@ describe('generate', () => {
     ok(!structure(none['clojure/README.md']).includes('sdk.entity.'),
       'with no active entity the namespace paragraph still names an entity namespace')
   })
+
+
+  // A function is one JVM method, whose code has a fixed limit, so the
+  // generated run grows by one call per entity and not by each check.
+  test('clojure: the generated test run calls a function per entity, which holds that entity\'s checks', async () => {
+    const gentest = (await generate(['clojure']))['clojure/test/sdk/gentest.clj']
+    const fns = gentest.split(/^(?=\(defn)/m).slice(1)
+      .map((block: string) => [/^\(defn-? (\S+) \[rec\]/.exec(block)![1], block] as [string, string])
+    const run = fns.find(([name]) => 'run' === name)
+    ok(null != run, 'no run function')
+    ok(!/\(t\/run-check rec "/.test(run![1]), 'run holds a check of its own:\n' + run![1])
+
+    const own = fns.filter(([name]) => name.startsWith('run-'))
+    ok(0 < own.length, 'no function of an entity\'s checks')
+    for (const [name, block] of own) {
+      const labels = [...block.matchAll(/\(t\/run-check rec "([^"]+)"/g)].map((m) => m[1])
+      ok(0 < labels.length && labels.every((label) => label.endsWith('-' + name.slice(4))),
+        name + ' holds another entity\'s checks: ' + labels.join(', '))
+      ok(run![1].includes('  (' + name + ' rec)\n'), 'run does not call ' + name)
+    }
+  })
+
+
+  // A test that only reads the config reads the one every client shares, as
+  // the construction test alone changes what it reads.
+  const FRESH_CONFIG: Record<string, string[]> = {
+    java: ['java/test/ConstructionTest.java'],
+    kotlin: ['kotlin/test/ConstructionTest.kt'],
+    scala: ['scala/sdktest/ConstructionTest.scala'],
+    csharp: ['csharp/test/ConstructionTest.cs'],
+  }
+  const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))
+    .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+    .map((f: string) => f.replace(/\.aontu$/, ''))
+  for (const [target, fresh] of Object.entries(FRESH_CONFIG)) {
+    test(target + ': only the construction test builds a config of its own', async () => {
+      const files = await generate([target], undefined, undefined, undefined, everyFeature)
+      const builders = Object.keys(files)
+        .filter((path) => path.startsWith(target + '/') && /\b(makeConfig|MakeConfig)\(\)/.test(files[path]))
+        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$/.test(path))
+        .sort()
+      deepStrictEqual(builders, fresh)
+    })
+  }
 
 
   // A bundled target leaves some optional components to a shared default, and
@@ -2250,6 +2294,16 @@ main: kit: feature: station: {
   })
 
 
+  // go writes the setup every entity and direct test calls once, in a file
+  // of its own: there, not in each test file, is where the live client is made.
+  const SHARED_SETUP: Record<string, string> = { go: 'go/test/setup_test.go' }
+
+  function setupFiles(out: Record<string, string>, target: string): [string, string][] {
+    const shared = SHARED_SETUP[target]
+    return null == shared ? testFiles(out, target) :
+      filesFor(out, target).filter(([n]) => shared === n)
+  }
+
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
@@ -2270,7 +2324,7 @@ main: kit: feature: station: {
       // cpp's direct tests run against a mock fetch alone.
       const ENTITY_ONLY = ['cpp']
       const liveFiles = (files: Record<string, string>, target: string) =>
-        testFiles(files, target).filter(([n]) => !ENTITY_ONLY.includes(target) || /entity/i.test(n))
+        setupFiles(files, target).filter(([n]) => !ENTITY_ONLY.includes(target) || /entity/i.test(n))
 
       const servers =
         "main: kit: info: servers: [ { url: 'https://{tenant}.example.com/{region}'," +
@@ -2354,6 +2408,69 @@ main: kit: feature: station: {
 
       deepStrictEqual(gaps, [], 'live-suite wiring is not uniform across targets')
     })
+
+
+  // go compiles every test file of a package as one unit, so the setup each
+  // entity and direct test calls is written once rather than into each file.
+  test('go: the entity and direct tests call one shared setup', async () => {
+    const out = await generate(['go'], undefined, BASIC_TEMPLATED)
+    const tests = filesFor(out, 'go').filter(([n]) => /_(entity|direct)_test\.go$/.test(n))
+    ok(0 < tests.length, 'go: no entity or direct tests')
+    const gaps: string[] = []
+    for (const [name, text] of tests) {
+      if (/envOverride\(|loadEnvLocal\(|liveClientOptions\(/.test(text)) {
+        gaps.push(name + ' carries a setup of its own')
+      }
+      if (!/return setup(Entity|Direct)\(/.test(text)) {
+        gaps.push(name + ' does not call the shared setup')
+      }
+      if (/_direct_test\.go$/.test(name) && !/^type \w+DirectSetupResult = directTestSetup$/m.test(text)) {
+        gaps.push(name + ' drops the name of its setup\'s type')
+      }
+    }
+    deepStrictEqual(gaps, [])
+    const setup = out['go/test/setup_test.go']
+    ok(null != setup, 'go: no shared setup file')
+    for (const fn of ['setupEntity', 'setupDirect']) {
+      strictEqual((setup.match(new RegExp('^func ' + fn + '\\(', 'gm')) || []).length, 1, fn)
+    }
+  })
+
+
+  // go refuses to compile a package that imports what it does not use, and an
+  // entity's test file is written when either of its flows is active. With the
+  // setup in a file of its own, what a test file reads depends on its flows:
+  // a file flow that creates, one that only reads, and one whose entity takes
+  // nothing a request could get wrong each read different packages.
+  test('go: a test file uses every package it imports, whichever flows are active', async () => {
+    const gaps: string[] = []
+    const shapes: [string, string, string[]][] = [
+      ['both flows', CODEC_MODEL, ['episode', 'artwork']],
+      ['the file flow alone', FILE_ALONE_MODEL, ['episode', 'artwork', 'logo']],
+    ]
+    for (const [label, model, entities] of shapes) {
+      const out = await generate(['go'], undefined, model)
+      for (const ent of entities) {
+        const text = out['go/test/' + ent + '_entity_test.go'] ?? ''
+        ok(/t\.Run\("file"/.test(text), label + ': ' + ent + ' has no file test')
+        strictEqual(/t\.Run\("basic"/.test(text), 'both flows' === label, label + ': ' + ent)
+      }
+      for (const [name, text] of filesFor(out, 'go').filter(([n]) => /_test\.go$/.test(n))) {
+        const block = /^import \(\n([\s\S]*?)^\)\n/m.exec(text)
+        if (null == block) continue
+        const body = text.slice(block.index + block[0].length)
+        for (const line of block[1].split('\n')) {
+          const named = /^\s*(?:(\w+) )?"([^"]+)"$/.exec(line)
+          if (null == named) continue
+          const pkg = named[1] ?? named[2].split('/').pop() as string
+          if (!new RegExp('\\b' + pkg + '\\.').test(body)) {
+            gaps.push(label + ': ' + name + ' imports ' + pkg + ' and does not use it')
+          }
+        }
+      }
+    }
+    deepStrictEqual(gaps, [])
+  })
 
 
   // A README names the environment its generated files read, and that alone.
@@ -5048,6 +5165,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       new RegExp(`ref01_?data(\\.${field}\\b|[^\\n]{0,12}["']${field}["']|\\}\\{${field}\\})`, 'i').test(text)
     const seeds = (text: string) => text.split('\n').some((line: string) =>
       /\bslug\b/.test(line) && /(["']id["']|\.id\b|\{id\})/.test(line) && /(=|put\(|setp\()/.test(line))
+    // go's entity test names the field, and its shared setup copies the key there.
+    const sharedSeeds = (target: string, text: string) => null != SHARED_SETUP[target] &&
+      /\bidfield:\s*"slug"/.test(text) && setupFiles(out, target).some(([, setup]) =>
+        /recMap\[spec\.idfield\] = recMap\["id"\]/.test(setup))
     for (const target of targets) {
       for (const name of ['device', 'article']) {
         const file = testFiles(out, target).find(([n]) => new RegExp(name + '_?entity', 'i').test(n))
@@ -5058,7 +5179,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         const text = String(file[1])
         if (!reads(text, 'slug')) gaps.push(`${target}:${file[0]} does not read the slug`)
         if (reads(text, 'id')) gaps.push(`${target}:${file[0]} reads the identity from id`)
-        if (!seeds(text)) gaps.push(`${target}:${file[0]} leaves the fixture key out of the slug`)
+        if (!seeds(text) && !sharedSeeds(target, text)) {
+          gaps.push(`${target}:${file[0]} leaves the fixture key out of the slug`)
+        }
       }
     }
     const config = filesFor(out, 'ts').find(([n]) => /(^|\/)src\/Config\.ts$/.test(n))
@@ -6370,7 +6493,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: the Makefile does not include the feature fragments')
     ok(!/secrets/i.test(makefile!),
       'ocaml: the template Makefile must stay feature-agnostic (it names secrets)')
-    ok(/\$\(FEATURE_LIB\) \$\(SDK_TEST\) \$\(FEATURE_OBJ\) \$\(FEATURE_LINK\)/.test(makefile!),
+    ok(/\$\(FEATURE_LIB\) \$\(SDK_TEST:\.ml=\.cmo\) \$\(FEATURE_OBJ\) \$\(FEATURE_LINK\)/.test(makefile!),
       'ocaml: run_sdk_test does not link the secrets tier')
     ok(/depexts: \[\n  \["libssl-dev"\]/.test(findFile(out, '.opam')!),
       'ocaml: a transport-needing group must declare the OpenSSL depext in the opam file')
@@ -6469,6 +6592,46 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/^let feature_plugins \(_name : string\) = \[\]$/m.test(findFile(plain, 'ocaml/sdk_config.ml')!),
       'ocaml: a model without secrets must emit the EMPTY polymorphic accessor')
   })
+
+
+  // Every test executable links the whole SDK, entities included, so a
+  // compile per executable multiplies the build by their count.
+  test('ocaml: make test compiles each module once and links every executable from the compiled modules',
+    async (t) => {
+      const make = toolchain('make')
+      if (null == make) return t.skip('needs make')
+      const out = await generate(['ocaml'])
+      const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ocaml-make-'))
+      try {
+        for (const [file, text] of filesFor(out, 'ocaml')) {
+          Fs.mkdirSync(Path.dirname(Path.join(dir, file)), { recursive: true })
+          writeFileSync(Path.join(dir, file), text)
+        }
+        const run = spawnSync(make, ['-n', 'test'], { encoding: 'utf8', cwd: Path.join(dir, 'ocaml') })
+        strictEqual(run.status, 0, 'ocaml: make -n test failed:\n' + run.stderr)
+        const commands = run.stdout.replace(/\\\n/g, ' ').split('\n').filter((line) => /^ocamlc\s/.test(line))
+        const compiled: Record<string, number> = {}
+        for (const command of commands) {
+          for (const word of command.split(/\s+/).filter((w) => w.endsWith('.ml'))) {
+            compiled[word] = (compiled[word] ?? 0) + 1
+          }
+        }
+        strictEqual(compiled['sdk_config.ml'], 1, 'ocaml: sdk_config.ml is not compiled exactly once:\n' + run.stdout)
+        deepStrictEqual(Object.entries(compiled).filter(([, n]) => 1 < n), [],
+          'ocaml: make test compiles these modules more than once')
+        const links = commands.filter((command) => / -o run_\w+$/.test(command))
+        deepStrictEqual(links.map((link) => link.replace(/^.* -o /, '')).sort(),
+          ['run_concurrency_test', 'run_omni_smoke', 'run_primary_corpus', 'run_sdk_test', 'run_struct_corpus'])
+        for (const link of links) {
+          ok(!/\.ml\b/.test(link), 'ocaml: an executable is linked from source:\n' + link)
+        }
+        ok(commands.every((command) => links.includes(command) || / -c \S+\.ml$/.test(command)),
+          'ocaml: a command other than a link compiles more than one module:\n' + commands.join('\n'))
+      }
+      finally {
+        Fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
 
 
   test('csharp: active secrets emits plugin defs and trims inactive groups', async () => {
@@ -7264,6 +7427,33 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A process per block makes the check grow with the docs, a few blocks an entity.
+  test('rb: the README syntax check compiles every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['rb'])
+      const suite = findFile(out, 'test/readme_examples_test.rb')
+      ok(null != suite, 'rb: no readme_examples_test.rb generated')
+      const method = (name: string) => {
+        const m = new RegExp('\\n  def ' + name + '\\b[\\s\\S]*?\\n  end\\n').exec(suite!)
+        ok(null != m, 'rb: readme_examples_test.rb defines no ' + name)
+        return m![0]
+      }
+      const check = method('test_ruby_snippets_have_valid_syntax')
+      ok(/ruby_blocks\.each do \|blk\|[\s\S]*syntax_error\(blk\)/.test(check),
+        'rb: the syntax test does not check each block through syntax_error:\n' + check)
+      ok(!/Open3|Tempfile|system\(|spawn|`/.test(check),
+        'rb: the syntax test starts a process for each block:\n' + check)
+      const compile = method('syntax_error')
+      ok(/if defined\?\(RubyVM::InstructionSequence\)\s+begin\s+RubyVM::InstructionSequence\.compile\(blk\[:code\], "#\{blk\[:doc\]\} ##\{blk\[:n\]\}"\)/
+        .test(compile), 'rb: syntax_error does not compile the block in process, under its label:\n' + compile)
+      ok(/\n    else\n      ruby_c_error\(blk\[:code\]\)\n    end\n/.test(compile),
+        'rb: only a Ruby without RubyVM may fall back to ruby -c:\n' + compile)
+      strictEqual(suite!.split('"ruby", "-c"').length - 1, 1,
+        'rb: ruby -c is started from more than the fallback')
+      ok(method('ruby_c_error').includes('"ruby", "-c"'), 'rb: the fallback does not run ruby -c')
+    })
+
+
   // lua runner swap: the omni resolver, its vendored port and the
   // must-fail smoke test are generated; the superseded struct runner is
   // not. The struct resync rides along: the vendored struct is now the
@@ -7449,6 +7639,52 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // Each test artifact compiles every module it reaches, so an artifact per
+  // suite compiles the whole SDK once per suite. A test process holds what its
+  // tests allocated until it exits, so a suite whose memory grows with the
+  // model stays an artifact of its own.
+  test('zig: zig build test runs each suite that grows with the model alone, and the other suites that use the SDK in one artifact',
+    async () => {
+      const out = await generate(['zig'], undefined,
+        'main: kit: feature: secrets: { active: true plugin: vault: active: true }', undefined,
+        ['test', 'log', 'secrets'])
+      const build = findFile(out, 'zig/build.zig')!
+      const steps = (build.match(/test_step\.dependOn\(&(\w+)\.step\)/g) ?? []).sort()
+      deepStrictEqual(steps, ['test_step.dependOn(&run_sdk_test.step)', 'test_step.dependOn(&run_secrets.step)',
+        'test_step.dependOn(&run_t.step)', 'test_step.dependOn(&run_t.step)'],
+      'zig: the test step runs other artifacts than the shared one, the model-sized suites\', the feature suite\'s and the engine\'s')
+      ok(/const sdk_test_mod = b\.createModule\(\.\{\s*\.root_source_file = b\.path\("test\/sdk_test\.zig"\)/.test(build),
+        'zig: the shared artifact is not rooted at test/sdk_test.zig')
+      const listed = (name: string): string[] => {
+        const loop = new RegExp('const ' + name + ' = \\[_\\]\\[\\]const u8\\{([^}]*)\\};\\s*for \\(' + name + '\\)').exec(build)
+        ok(null != loop, 'zig: build.zig has no ' + name + ' loop:\n' + build)
+        return [...loop![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()
+      }
+      const alone = listed('model_files')
+      deepStrictEqual(alone, ['test/clean_test.zig', 'test/feature_test.zig', 'test/generated_test.zig'],
+        'zig: the suites whose memory grows with the model are not each an artifact of their own')
+
+      // A gated feature's suite ships with the feature's source, and runs
+      // only where build.zig gives it a step, as an artifact of its own.
+      const gated = (path: string) => /^zig\/test\/feature\/(\w+)\//.exec(path)?.[1]
+      const suites = filesFor(out, 'zig')
+        .filter(([path, text]) => path.startsWith('zig/test/') && /^test "/m.test(text) &&
+          (null == gated(path) || build.includes('b.step("test-' + gated(path) + '"')))
+        .map(([path, text]) => ({ path: path.slice('zig/'.length), sdk: /@import\("sdk"\)/.test(text),
+          feature: gated(path) }))
+      deepStrictEqual(listed('engine_files'), suites.filter((s) => !s.sdk).map((s) => s.path).sort(),
+        'zig: an engine artifact is not exactly a suite that imports no SDK')
+      deepStrictEqual(suites.filter((s) => null != s.feature).map((s) => s.feature), ['secrets'],
+        'zig: the secrets suite is not the one gated suite with a step')
+      const root = out['zig/test/sdk_test.zig']
+      ok(null != root, 'zig: no test/sdk_test.zig generated')
+      const imported = [...root.matchAll(/_ = @import\("([^"]+)"\);/g)].map((m) => 'test/' + m[1]).sort()
+      deepStrictEqual(imported, suites.filter((s) => s.sdk && null == s.feature && !alone.includes(s.path))
+        .map((s) => s.path).sort(),
+      'zig: test/sdk_test.zig does not import exactly the other suites that use the SDK')
+    })
+
+
   test('rust: feature/mod.rs declares exactly the model features', async () => {
     const out = await generate(['rust'])
 
@@ -7520,6 +7756,22 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'rust: Cargo.toml sets no reduced debug information:\n' + cargo)
     ok(!/^\[profile\.(release|bench)\]/m.test(cargo),
       'rust: Cargo.toml changes what a release build holds:\n' + cargo)
+  })
+
+
+  // A client is not Send, and each thread that makes one builds the config.
+  test('rust: the README and REFERENCE say what each thread\'s config costs', async () => {
+    const out = await generate(['rust'])
+    for (const doc of ['rust/README.md', 'rust/REFERENCE.md']) {
+      const text = (findFile(out, doc) ?? '').replace(/\s+/g, ' ')
+      ok(text.includes('Each thread that makes a client holds one copy of the model\'s config'),
+        doc + ': does not say each thread holds a copy of the config')
+      ok(/For a model of 20 entities, .* one client on one thread .* MB/.test(text)
+        && /One client on each of four threads raised it by about [0-9.]+ MB/.test(text),
+        doc + ': gives no measured size')
+      ok(text.includes('A program with many threads makes its clients on a few of them'),
+        doc + ': does not advise a program with many threads')
+    }
   })
 
 
@@ -8823,8 +9075,9 @@ main: kit: flow: BasicNoteFlow: {
     for (const [extra, wanted] of [[BASIC_TEMPLATED, true], [BASIC_QUERY, false]] as [string, boolean][]) {
       const out = await generate(live, undefined, extra)
       for (const target of live) {
-        const tests = Object.entries(out).filter(([file]) => file.startsWith(target + '/') &&
-          /(Entity|Direct)[._]?[Tt]est|_(entity|direct)(_test|\.t$)|test_[a-z_]+_(entity|direct)/.test(file))
+        const tests = null != SHARED_SETUP[target] ? setupFiles(out, target) :
+          Object.entries(out).filter(([file]) => file.startsWith(target + '/') &&
+            /(Entity|Direct)[._]?[Tt]est|_(entity|direct)(_test|\.t$)|test_[a-z_]+_(entity|direct)/.test(file))
         ok(0 < tests.length, target + ': no live suite')
         for (const [file, text] of tests) {
           strictEqual(String(text).includes('DEMO_SECRET'), wanted, file)

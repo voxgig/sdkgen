@@ -313,7 +313,9 @@ static const char* body_bytes(Context* ctx, voxgig_value* fetchdef, Bytes* out) 
   } else if (v_is_noval(body) || v_is_null(body)) {
     *out = copied(NULL, 0);
   } else {
-    char* js = voxgig_jsonify(body, NULL);
+    voxgig_value* flags = cmap(1, "indent", v_int(0));
+    char* js = voxgig_jsonify(body, flags);
+    voxgig_release(flags);
     *out = copied(NULL == js ? "" : js, NULL == js ? 0 : strlen(js));
     free(js);
   }

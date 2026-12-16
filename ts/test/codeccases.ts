@@ -641,10 +641,48 @@ main: kit: flow: BasicUploadFlow: { entity: "upload", kind: "basic", name: "Basi
 `
 
 
+// The codec model with its basic flows off, and one more entity, logo, that
+// reads a file and takes nothing a request could get wrong: the shapes in
+// which an entity's test file holds its file test and no basic test.
+const FILE_ALONE_MODEL = CODEC_MODEL + `
+main: kit: flow: BasicEpisodeFlow: active: false
+main: kit: flow: BasicArtworkFlow: active: false
+
+main: kit: entity: logo: {
+  alias: field: {}
+  name: "logo"
+  field: {}
+  fields: {}
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [] }
+        m: "GET", o: "/logo", s: [{ lit: "logo" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicLogoFlow: { entity: "logo", kind: "basic", name: "BasicLogoFlow", step: [], active: false }
+
+main: kit: flow: FileLogoFlow: {
+  entity: "logo", kind: "file", name: "FileLogoFlow"
+  step: [
+    { o: "load", i: { ref: "logo_ref01", suffix: "_tf0" }, m: {}, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+  ]
+}
+`
+
+
 export {
   APP_SESSION_MODEL,
   CODEC_CASES,
   CODEC_MODEL,
+  FILE_ALONE_MODEL,
   KEPT_MODEL,
   SESSION_MODEL,
 }

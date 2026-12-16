@@ -67,7 +67,7 @@ defmodule ProjectName.MakeFetchDef do
             {fetchdef, nil}
 
           S.isnode(body) or (scalar and Media.json_request?(S.getprop(ctx, "point"))) ->
-            S.setprop(fetchdef, "body", S.jsonify(body))
+            S.setprop(fetchdef, "body", S.jsonify(body, S.jm(["indent", 0])))
             {fetchdef, nil}
 
           true ->

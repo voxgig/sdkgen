@@ -428,8 +428,8 @@ describe('scaffold components are type-checked', () => {
 
 
 const CLONES_CFGOPTS = [
-  'c', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl',
-  'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig',
+  'c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua',
+  'ocaml', 'perl', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig',
 ]
 
 // php needs no clone: its arrays are copy-on-write value types, so merge
@@ -478,7 +478,7 @@ function sharesConfig(lang: string): boolean {
       continue
     }
     const src = readFileSync(Path.join(cmp, e), 'utf8')
-    if (/shared_config|SharedConfig|sharedConfig|config_shared/.test(src)) {
+    if (/shared_config|shared-config|SharedConfig|sharedConfig|config_shared/.test(src)) {
       return true
     }
   }
@@ -684,6 +684,45 @@ describe('go feature identifiers are derived once', () => {
 
 // utility_go.ts is scaffold source (only compiled in a consumer project), so
 // load it the way entitytypes.test.ts loads emitters: transpile + shim.
+// The value a generated Clojure literal builds: strings, numbers, nil and
+// booleans, the struct builders, and the private functions in `parts`.
+function cljValue(body: string, parts: string[]): any {
+  const read = (text: string): any => {
+    const toks = text.match(/"(?:[^"\\]|\\.)*"|[()]|[^\s()]+/g) ?? []
+    let at = 0
+    const form = (): any => {
+      const tok = toks[at++]
+      if ('(' !== tok) return tok
+      const list: any[] = []
+      while (')' !== toks[at]) list.push(form())
+      at++
+      return list
+    }
+    return form()
+  }
+  const defs: Record<string, any> = {}
+  for (const part of parts) {
+    const [, name, , body] = read(part)
+    defs[name] = body
+  }
+  const run = (op: string, args: any[]): any =>
+    'vs/jm' === op ? Object.fromEntries(args.flatMap((_, i) => 0 === i % 2 ? [[args[i], args[i + 1]]] : [])) :
+      'vs/jt' === op || 'list' === op ? args :
+        'concat' === op ? args.flat() : null
+  const evaluate = (form: any): any => {
+    if (Array.isArray(form)) {
+      const [op, ...args] = form
+      if ('apply' === op) return run(args[0], evaluate(args[1]))
+      if (null != defs[op]) return evaluate(defs[op])
+      return run(op, args.map(evaluate))
+    }
+    return 'nil' === form ? null : 'true' === form ? true : 'false' === form ? false :
+      form.startsWith('"') ? JSON.parse(form) : Number(form)
+  }
+  return evaluate(read(body))
+}
+
+
 function loadGoUtility(): any {
   return loadScaffold(Path.resolve(
     __dirname, '..', 'project', '.sdk', 'src', 'cmp', 'go', 'utility_go.ts'))
@@ -805,6 +844,40 @@ describe('config representation is chosen by size', () => {
       ok(Buffer.byteLength(c, 'utf8') < 65535, 'an astral chunk is over the limit')
       ok(!/[\uD800-\uDBFF]$/.test(c), 'a chunk ends on a lone high surrogate')
     }
+  })
+
+
+  test('clojure: a literal too large for one method is built by functions of its own', () => {
+    const { formatCljValue } = require(
+      Path.join(SDK, '..', '..', 'dist-test-scaffold', '.sdk', 'dist',
+        'cmp', 'clojure', 'utility_clojure.js'))
+
+    const small = { entity: { box: { name: 'box', fields: [{ name: 'id', req: true }] } } }
+    const none: string[] = []
+    strictEqual(formatCljValue(small, 1, none), formatCljValue(small, 1))
+    deepStrictEqual(none, [])
+
+    const large = {
+      entity: Object.fromEntries(Array.from({ length: 200 }, (_, e) => ['box' + e, {
+        name: 'box' + e,
+        fields: Array.from({ length: 30 }, (_, f) => ({ name: 'f' + f, req: 0 === f % 2, size: f })),
+      }])),
+      main: { name: 'Demo', note: null },
+    }
+    const whole = formatCljValue(large, 1)
+    const parts: string[] = []
+    const body = formatCljValue(large, 1, parts)
+    ok(2 < parts.length, 'the literal was split into ' + parts.length + ' functions')
+    for (const fn of [body, ...parts]) {
+      ok(fn.length < whole.length / 2, 'one function holds ' + fn.length + ' of ' + whole.length)
+    }
+    deepStrictEqual(cljValue(body, parts), large)
+
+    const deep: string[] = []
+    const narrow = formatCljValue(large, 1, deep, 400)
+    ok([narrow, ...deep].some((fn) => fn.includes('(apply concat')),
+      'a small budget did not split the concatenation as well')
+    deepStrictEqual(cljValue(narrow, deep), large)
   })
 
 

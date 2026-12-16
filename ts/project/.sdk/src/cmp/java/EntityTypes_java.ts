@@ -42,6 +42,11 @@ function javaComponent(name: string): string {
 }
 
 
+// A record's canonical constructor takes the instance and each component, and
+// the JVM caps a method's parameter slots at 255.
+const RECORD_MAX_COMPONENTS = 254
+
+
 function emitRecord(typeName: string, items: any[], log?: any): void {
   const seen = new Set<string>()
   const usable = items.filter((it: any) => {
@@ -68,6 +73,19 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
 
   if (0 === usable.length) {
     Content(`  public record ${typeName}() {}
+
+`)
+    return
+  }
+
+  if (RECORD_MAX_COMPONENTS < usable.length) {
+    const fields = usable
+      .map((it: any) => `    public ${canonToType(it.type, LANG)} ${javaComponent(it.name)};\n`)
+      .join('')
+    Content(`  // More components than a record holds: its constructor would take more
+  // parameters than a JVM method can.
+  public static final class ${typeName} {
+${fields}  }
 
 `)
     return

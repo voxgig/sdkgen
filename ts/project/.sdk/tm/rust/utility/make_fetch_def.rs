@@ -124,7 +124,8 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
             _ => false,
         };
         if encode {
-            setp(&fetchdef, "body", Value::str(vs::jsonify(&body, None)));
+            let compact = vs::JsonFlags { indent: 0, offset: 0 };
+            setp(&fetchdef, "body", Value::str(vs::jsonify(&body, Some(&compact))));
         } else {
             setp(&fetchdef, "body", body);
         }

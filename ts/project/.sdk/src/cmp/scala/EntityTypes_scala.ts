@@ -18,6 +18,11 @@ import { scalaPackage } from './utility_scala'
 import { LANG } from './Language_scala'
 
 
+// A case class's constructor takes the instance and each field, and the JVM
+// caps a method's parameter slots at 255.
+const CASE_CLASS_MAX_FIELDS = 254
+
+
 // Scala reserved words, which a case-class parameter takes backquoted.
 const SCALA_KEYWORDS = new Set<string>([
   'abstract', 'case', 'catch', 'class', 'def', 'do', 'else', 'enum', 'export',
@@ -67,6 +72,19 @@ function emitCaseClass(typeName: string, items: any[], log?: any): void {
 
   if (0 === usable.length) {
     Content(`  final case class ${typeName}()
+
+`)
+    return
+  }
+
+  if (CASE_CLASS_MAX_FIELDS < usable.length) {
+    const vars = usable
+      .map((it: any) => `    var ${scalaParam(it.name)}: ${canonToType(it.type, LANG)} = null\n`)
+      .join('')
+    Content(`  // More fields than a case class holds: its constructor would take more
+  // parameters than a JVM method can.
+  final class ${typeName} {
+${vars}  }
 
 `)
     return

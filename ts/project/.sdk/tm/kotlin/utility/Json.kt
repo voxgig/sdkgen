@@ -13,11 +13,17 @@ package KOTLINPACKAGE.utility
  */
 object Json {
 
-  fun parse(src: String?): Any? {
+  fun parse(src: String?): Any? = parse(src, null)
+
+  // The JSON the SDK carries repeats its keys throughout, so each distinct key
+  // is held once. Never for a response: a server would choose what is held.
+  fun parseModel(src: String?): Any? = parse(src, HashMap())
+
+  private fun parse(src: String?, keys: HashMap<String, String>?): Any? {
     if (src == null) {
       throw IllegalArgumentException("json: null input")
     }
-    val p = Parser(src)
+    val p = Parser(src, keys)
     p.ws()
     val out = p.value()
     p.ws()
@@ -35,7 +41,7 @@ object Json {
     }
   }
 
-  private class Parser(val s: String) {
+  private class Parser(val s: String, val keys: HashMap<String, String>?) {
     var pos: Int = 0
 
     fun done(): Boolean {
@@ -112,7 +118,8 @@ object Json {
       }
       while (true) {
         ws()
-        val key = string()
+        val read = string()
+        val key = keys?.putIfAbsent(read, read) ?: read
         ws()
         expect(':')
         ws()

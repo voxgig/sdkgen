@@ -6,7 +6,7 @@
 import Foundation
 
 public final class DebugFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._debug record).

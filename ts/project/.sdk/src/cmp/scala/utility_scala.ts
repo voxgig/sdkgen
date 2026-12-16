@@ -6,6 +6,7 @@ import {
   camelify,
   exampleValue,
   requiredItems,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,7 +14,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMapItems, javaMapOf, jvmStringChunks } from './Language_scala'
 
 
 function projectPath(suffix?: string): string {
@@ -83,15 +84,11 @@ function cleanModel(o: any, dropDefaults?: boolean): any {
 }
 
 
-// A JSON-able value as Scala source that rebuilds it from a StringBuilder of
-// JSON chunks, parsed at runtime by utility/Json.java. Each line is its own
-// append, so no string constant nears the JVM's 64KB class-file limit.
+// Scala source that rebuilds the JSON of a value in the StringBuilder
+// `bufname`, one append per chunk, for utility/Json.java to parse.
 function jsonAppendLines(value: any, bufname: string): string {
-  const json = JSON.stringify(value, null, 1)
-  return json
-    .split('\n')
-    .map((line) =>
-      `    ${bufname}.append(${JSON.stringify(line)})\n`)
+  return jvmStringChunks(JSON.stringify(value))
+    .map((chunk) => `    ${bufname}.append(${stringLiteral(LANG, chunk)})\n`)
     .join('')
 }
 

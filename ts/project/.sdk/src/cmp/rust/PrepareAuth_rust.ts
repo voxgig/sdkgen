@@ -188,7 +188,7 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
     })?;
 
     let ${bag} = spec.borrow().${bag}.clone();
-    let options = match ctx.client.borrow().clone() {
+    let options = match ctx.client() {
         Some(client) => client.options_map(),
         None => ctx.options.borrow().clone(),
     };

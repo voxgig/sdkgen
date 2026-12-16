@@ -44,7 +44,7 @@ impl ProjectNameSDK {
 
         let rootctx = sdk.utility.make_context(
             CtxSpec {
-                client: Some(sdk.clone()),
+                owner: Some(Rc::downgrade(&sdk)),
                 utility: Some(sdk.utility.clone()),
                 config: Some(config),
                 options: Some(options),

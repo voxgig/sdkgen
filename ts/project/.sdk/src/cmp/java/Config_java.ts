@@ -30,8 +30,8 @@ import { LANG } from './Language_java'
 
 // Generates core/Config.java: the static SDK configuration (makeConfig) and
 // the by-name feature factory (makeFeature). The config is emitted as JSON
-// chunks parsed at runtime by utility/Json.java, which keeps every string
-// constant below the JVM 64KB limit however large the model grows.
+// chunks parsed at runtime by utility/Json.java, which keeps each string
+// constant and the method appending them below the class-file limits.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -125,7 +125,7 @@ public final class Config {
   private Config() {}
 
   public static Map<String, Object> makeConfig() {
-    return (Map<String, Object>) Json.parse(configJson());
+    return (Map<String, Object>) Json.parseModel(configJson());
   }
 
   // SHARED CONFIG (sdkgen rung L2).

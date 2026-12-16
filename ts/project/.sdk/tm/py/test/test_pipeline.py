@@ -355,6 +355,71 @@ class TestMakeResult:
         assert out is preset
 
 
+class TestListedRecords:
+
+    ITEMS = [{"id": "item0"}, {"id": "item1"}, {"id": "item2"}]
+
+    # The first entity the client makes, whatever this API names it.
+    @staticmethod
+    def _entity(client):
+        for attr in sorted(dir(client)):
+            acc = getattr(client, attr, None) if attr[:1].isupper() else None
+            if not callable(acc):
+                continue
+            try:
+                ent = acc()
+            except Exception:
+                continue
+            if callable(getattr(ent, "make", None)):
+                return ent
+        pytest.skip("this SDK has no entity")
+
+    # A hook that records each name it fires, in front of the client's own.
+    @staticmethod
+    def _recording(utility, fired):
+        hook = utility.feature_hook
+
+        def recording(ctx, name):
+            fired.append(name)
+            return hook(ctx, name)
+        utility.feature_hook = recording
+
+    def test_each_record_is_one_entity_on_the_client_utility_with_each_hook_once(self):
+        client = _client()
+        ent = self._entity(client)
+        utility = client.get_root_ctx().utility
+        fired = []
+        self._recording(utility, fired)
+
+        ctx = utility.make_context({"opname": "list"}, ent._entctx)
+        ctx.spec = _full_spec()
+        ctx.result = ProjectNameResult({"resdata": [dict(item) for item in self.ITEMS]})
+        result, err = utility.make_result(ctx)
+        assert err is None
+
+        counts = [fired.count(name) for name in ("PostConstructEntity", "SetData", "GetData")]
+        assert counts == [3, 3, 0]
+        for listed in result.resdata:
+            assert listed._utility is utility
+        assert [listed.data_get() for listed in result.resdata] == self.ITEMS
+
+    def test_an_entity_context_makes_its_maps_when_first_read(self):
+        ctx = self._entity(_client())._entctx
+        for name in ("out", "data", "reqdata", "match", "reqmatch"):
+            assert vars(ctx).get("_" + name, {}) is None, name + " was made before it was read"
+            made = getattr(ctx, name)
+            assert made == {}
+            assert getattr(ctx, name) is made
+
+    def test_an_entity_sees_a_utility_member_the_client_sets_after_the_entity_was_made(self):
+        client = _client()
+        ent = self._entity(client)
+        seen = []
+        self._recording(client.get_root_ctx().utility, seen)
+        ent.data_set({"id": "item0"})
+        assert seen == ["SetData"]
+
+
 class TestMakeRequest:
 
     def _util_with_fetcher(self, client, fetcher):

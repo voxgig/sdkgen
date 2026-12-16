@@ -10,6 +10,7 @@ import {
   envName,
   optionPairs,
   serverVariableOption,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -21,7 +22,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { LANG, javaMapItems, javaMapOf } from './Language_java'
+import { LANG, javaMapItems, javaMapOf, jvmStringChunks } from './Language_java'
 
 
 function projectPath(suffix?: string): string {
@@ -91,16 +92,11 @@ function cleanModel(o: any, dropDefaults?: boolean): any {
 }
 
 
-// Render a JSON-able value as Java source that rebuilds it via a
-// StringBuilder of JSON chunks (parsed at runtime by utility/Json.java).
-// Each line becomes its own append so no single string constant can
-// approach the 64KB class-file limit however large the API model gets.
+// Java source that rebuilds the JSON of a value in the StringBuilder
+// `bufname`, one append per chunk, for utility/Json.java to parse.
 function jsonAppendLines(value: any, bufname: string): string {
-  const json = JSON.stringify(value, null, 1)
-  return json
-    .split('\n')
-    .map((line) =>
-      `    ${bufname}.append(${JSON.stringify(line)});\n`)
+  return jvmStringChunks(JSON.stringify(value))
+    .map((chunk) => `    ${bufname}.append(${stringLiteral(LANG, chunk)});\n`)
     .join('')
 }
 

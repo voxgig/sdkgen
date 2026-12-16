@@ -762,6 +762,31 @@ class PrimaryUtilityTest {
   }
 
   @Test
+  fun makeFetchDefCompactBody() {
+    val client = client()
+    val utility = utility()
+    val ctx = makeTestFullCtx(client, utility)
+    ctx.spec = Spec(
+      fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", linkedMapOf<String, Any?>(), "query", linkedMapOf<String, Any?>(),
+        "headers", linkedMapOf<String, Any?>(), "method", "POST", "step", "start",
+        "body", fhMap("thing", fhMap("items", listOf(1, true, fhMap("box", "a  b")))),
+      ),
+    )
+    ctx.result = Result(linkedMapOf())
+
+    val fetchdef = utility.makeFetchDef(ctx)
+    assertEquals("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}", fetchdef["body"])
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (given in listOf<Any>("{\n  \"box\": 1\n}", "{\n  }".toByteArray())) {
+      ctx.spec!!.body = given
+      assertTrue(given === utility.makeFetchDef(ctx)["body"], "expected the body as given")
+    }
+  }
+
+  @Test
   fun makeOptionsBasic() {
     runsection("makeOptions") { args ->
       val inm = Helpers.toMapAny(args.getOrNull(0))

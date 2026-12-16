@@ -6,12 +6,15 @@ import {
   camelify,
   canonScalarKey,
   requiredItems,
+  stringLiteral,
 } from '@voxgig/sdkgen'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG, jvmStringChunks } from './Language_kotlin'
 
 
 function projectPath(suffix?: string): string {
@@ -77,19 +80,11 @@ function cleanModel(o: any, dropDefaults?: boolean): any {
 }
 
 
-// Render a JSON-able value as Kotlin source that rebuilds it via a
-// StringBuilder of JSON chunks (parsed at runtime by utility/Json.kt). Each
-// line becomes its own append so no single string constant can approach the
-// 64KB class-file limit. `$` is escaped as `\$` because Kotlin string
-// literals treat `$` as a template-expression introducer.
+// Kotlin source that rebuilds the JSON of a value in the StringBuilder
+// `bufname`, one append per chunk, for utility/Json.kt to parse.
 function jsonAppendLines(value: any, bufname: string): string {
-  const json = JSON.stringify(value, null, 1)
-  return json
-    .split('\n')
-    .map((line) => {
-      const lit = kotlinString(line)
-      return `    ${bufname}.append(${lit})\n`
-    })
+  return jvmStringChunks(JSON.stringify(value))
+    .map((chunk) => `    ${bufname}.append(${stringLiteral(LANG, chunk)})\n`)
     .join('')
 }
 

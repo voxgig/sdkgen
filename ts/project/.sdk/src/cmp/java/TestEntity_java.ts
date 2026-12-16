@@ -1088,7 +1088,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
   }
 
   let out = `  static boolean hasFeature(String name) {
-    Map<String, Object> fm = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    Map<String, Object> fm = Helpers.toMapAny(Config.sharedConfig().get("feature"));
     return fm != null && fm.get(name) != null;
   }
 

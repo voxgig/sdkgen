@@ -12,7 +12,7 @@
 import Foundation
 
 public final class RbacFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var granted: Set<String> = []
 

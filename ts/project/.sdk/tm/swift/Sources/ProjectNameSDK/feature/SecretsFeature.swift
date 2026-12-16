@@ -14,7 +14,7 @@
 // a configuration change.
 //
 // WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.swift's
-// prepareAuth calls `ctx.client!.optionsMap()`, which is `clone(options)`,
+// prepareAuth calls `ctx.client?.optionsMap()`, which is `clone(options)`,
 // on EVERY request, and VMap is a reference type over an ordered dictionary
 // - so a feature that wrote the resolved value into the live options map
 // would have one thread walking the map while another
@@ -71,8 +71,8 @@ import Sekreto
 import VoxgigPlugin
 
 public final class SecretsFeature: BaseFeature {
-  private var client: ProjectNameSDK?
-  private var rootctx: Context?
+  private weak var client: ProjectNameSDK?
+  private weak var rootctx: Context?
   private var fopts: VMap?
 
   // The LIVE options map (the root context's options - the same instance
@@ -135,6 +135,7 @@ public final class SecretsFeature: BaseFeature {
   private static let redirectMax = 5
 
   private static let grantClient = "client_credentials"
+  private static let gone = SekretoError("secrets: the client is gone")
 
   // An env store holds these as CLIENT_ID and CLIENT_SECRET.
   private static let clientID = "client.id"
@@ -635,7 +636,10 @@ public final class SecretsFeature: BaseFeature {
     // suite whose whole point is not needing one. A deterministic,
     // obviously-fake token instead - the same answer makeOptions gives a
     // required server variable, for the same reason.
-    if "live" != client!.mode {
+    guard let client = client else {
+      throw SecretsFeature.gone
+    }
+    if "live" != client.mode {
       let token = "test-" + exchange!.response
       setcred(token)
       return token
@@ -702,7 +706,9 @@ public final class SecretsFeature: BaseFeature {
           secretname + "', and feature.secrets.exchange.refresh is unset")
     }
 
-    let options = client!.optionsMap()
+    guard let options = client?.optionsMap() else {
+      throw SecretsFeature.gone
+    }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
@@ -734,7 +740,9 @@ public final class SecretsFeature: BaseFeature {
     // The SDK's own transport, beneath every feature's wrapper: it holds the
     // test feature's block and the GET-only guard, and the wrapped one would
     // recurse on the first expiry.
-    let rootctx = self.rootctx!
+    guard let rootctx = self.rootctx else {
+      throw SecretsFeature.gone
+    }
     func fetch(_ at: String) throws -> Value {
       return try fetcherUtil(rootctx, at, fetchdef)
     }

@@ -65,7 +65,7 @@ object Media {
   // on a point that declares a JSON body.
   fun requestBody(point: Any?, body: Any): Any = when {
     body is ByteArray || body is InputStream -> body
-    Struct.isnode(body) || isJsonRequest(point) -> Struct.jsonify(body)
+    Struct.isnode(body) || isJsonRequest(point) -> Struct.jsonify(body, mapOf("indent" to 0))
     else -> body
   }
 

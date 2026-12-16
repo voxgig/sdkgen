@@ -3008,6 +3008,57 @@ const KEYWORD_ACCESSOR_ENTITY = namedEntity('end') + namedEntity('end_entity')
 const NEW_PREFIX_ENTITY = namedEntity('licence') + namedEntity('new_licence')
 
 
+// A CRUD entity of `fields` string fields beside its id.
+function crudEntity(name: string, fields: string[]): string {
+  const str = (s: string) => JSON.stringify(s)
+  const id = '{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`" }'
+  const point = (m: string, o: string, g: string) => `{ g: { ${g} }, m: "${m}", o: "${o}"
+      s: [${o.split('/').slice(1).map((seg) => seg.startsWith('{') ? '{ var: "id" }' : `{ lit: "${seg}" }`)
+    .join(', ')}]
+      t: { req: "\`reqdata\`", res: "\`body\`" } }`
+  const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  fields: {
+${['id', ...fields].map((f) => `    ${str(f)}: { h: 'F', n: ${str(f)}, r: false, t: "\`$STRING\`" }`).join('\n')}
+  }
+  op: {
+    list: { name: "list", points: [ ${point('GET', '/' + name, '')} ] }
+    load: { name: "load", points: [ ${point('GET', '/' + name + '/{id}', 'params: [ ' + id + ' ]')} ] }
+    create: { name: "create", points: [ ${point('POST', '/' + name, '')} ] }
+    update: { name: "update", points: [ ${point('PUT', '/' + name + '/{id}', 'params: [ ' + id + ' ]')} ] }
+    remove: { name: "remove", points: [ ${point('DELETE', '/' + name + '/{id}', 'params: [ ' + id + ' ]')} ] }
+  }
+}
+
+main: kit: flow: ${flow}: {
+  entity: "${name}", kind: "basic", name: "${flow}"
+  step: [ { o: "list" } ]
+}
+`
+}
+
+
+// `entities` CRUD entities of `fields` fields each, in place of the fixture's.
+function largeModel(entities: number, fields: number): string {
+  return entityOnly(Array.from({ length: entities }, (_, i) => {
+    const name = 'box' + String.fromCharCode(97 + i % 26) + Math.floor(i / 26)
+    return crudEntity(name, Array.from({ length: fields }, (_, f) => 'f' + f))
+  }).join(''))
+}
+
+
+// One CRUD entity per width, named wide and a letter from a on, each with that
+// many fields beside its id.
+function wideModel(widths: number[]): string {
+  return entityOnly(widths.map((fields, i) => crudEntity('wide' + String.fromCharCode(97 + i),
+    Array.from({ length: fields }, (_, f) => 'f' + f))).join(''))
+}
+
+
 // Named to sort after the fixture's own entities.
 const OPLESS_ENTITY = `
 main: kit: entity: zone: {
@@ -3183,6 +3234,8 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
 
 export {
   KIT,
+  largeModel,
+  wideModel,
   matchSlotModel,
   STAGE,
   SCAFFOLD,

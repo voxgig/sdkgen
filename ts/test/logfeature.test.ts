@@ -60,6 +60,27 @@ function started(LogFeature: any, options: any): any {
 }
 
 
+// A context that counts what building a record costs: each clean and each
+// serialisation of the context.
+function countedCtx(): { ctx: any, built: { clean: number, toJSON: number } } {
+  const built = { clean: 0, toJSON: 0 }
+  const ctx: any = makeCtx()
+  ctx.utility.clean = (_ctx: any, val: any) => { built.clean++; return val }
+  ctx.toJSON = () => { built.toJSON++; return { id: 'C1', op: 'load' } }
+  return { ctx, built }
+}
+
+
+// A caller's logger that keeps each record it is handed. Its other members
+// are copied as defined, so a getter is not read here.
+function keeping(members: any): { logger: any, seen: any[] } {
+  const seen: any[] = []
+  const logger: any = Object.defineProperties({}, Object.getOwnPropertyDescriptors(members))
+  logger.info = (rec: any) => seen.push(rec)
+  return { logger, seen }
+}
+
+
 for (const [lang, file] of Object.entries(TEMPLATES)) {
   describe(lang + ': the log feature', () => {
 
@@ -122,6 +143,88 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
       const lines = captured(() => feature._loghook('PreRequest', ctx))
       deepStrictEqual(seen, [{ cleaned: 'PreRequest' }])
       deepStrictEqual(lines, [])
+    })
+
+    test('builds a record only for a line the built-in logger writes', () => {
+      const LogFeature = loadLog(file)
+      for (const configured of [...LEVELS, 'silent']) {
+        for (const level of LEVELS) {
+          const feature = started(LogFeature, { level: configured })
+          const { ctx, built } = countedCtx()
+          const lines = captured(() => feature._loghook('PreRequest', ctx, level))
+          const writes = 'silent' !== configured && LEVELS.indexOf(configured) <= LEVELS.indexOf(level)
+          const at = configured + ' at ' + level
+          strictEqual(lines.length, writes ? 1 : 0, at)
+          deepStrictEqual(built, writes ? { clean: 1, toJSON: 1 } : { clean: 0, toJSON: 0 }, at)
+        }
+      }
+    })
+
+    test('writes at info the line it wrote before', () => {
+      const feature = started(loadLog(file), {})
+      const { ctx } = countedCtx()
+      const now = Date.now
+      Date.now = () => 1700000000000
+      let lines: string[]
+      try {
+        lines = captured(() => feature._loghook('PreRequest', ctx))
+      }
+      finally {
+        Date.now = now
+      }
+      deepStrictEqual(lines, ['{"level":30,"time":1700000000000,"name":"log","hook":"PreRequest",' +
+        '"op":{"name":"load"},"spec":{"method":"GET","headers":{"accept":"application/json"}},' +
+        '"ctx":{"id":"C1","op":"load"}}'])
+    })
+
+    test('asks a caller\'s logger with isLevelEnabled, and builds nothing it turns down', () => {
+      const LogFeature = loadLog(file)
+      for (const answer of [false, true]) {
+        const asked: string[] = []
+        const { logger, seen } = keeping({
+          isLevelEnabled: (level: string) => { asked.push(level); return answer },
+        })
+        const { ctx, built } = countedCtx()
+        started(LogFeature, { logger })._loghook('PreRequest', ctx)
+        deepStrictEqual(asked, ['info'])
+        strictEqual(seen.length, answer ? 1 : 0, 'isLevelEnabled answered ' + answer)
+        deepStrictEqual(built, answer ? { clean: 1, toJSON: 1 } : { clean: 0, toJSON: 0 })
+      }
+    })
+
+    test('reads the level a caller\'s logger exposes, where it is one this feature knows', () => {
+      const LogFeature = loadLog(file)
+      const cases: [string, boolean][] = [['warn', false], ['silent', false], ['info', true], ['trace', true]]
+      for (const [level, writes] of cases) {
+        const { logger, seen } = keeping({ level })
+        const { ctx, built } = countedCtx()
+        started(LogFeature, { logger })._loghook('PreRequest', ctx)
+        strictEqual(seen.length, writes ? 1 : 0, 'level ' + level)
+        strictEqual(built.clean, writes ? 1 : 0, 'level ' + level)
+      }
+    })
+
+    test('calls a caller\'s logger that cannot say, or fails to, as before', () => {
+      const LogFeature = loadLog(file)
+      const failing = (): any => { throw new Error('logger failure') }
+      const loggers: Record<string, any> = {
+        'neither member': {},
+        'a level this feature does not know': { level: 'verbose' },
+        'a numeric level': { level: 40 },
+        'a level that throws': { get level() { return failing() } },
+        'an isLevelEnabled that throws': { isLevelEnabled: failing },
+        'an isLevelEnabled that answers nothing': { isLevelEnabled: () => undefined },
+        'an isLevelEnabled that answers a string': { isLevelEnabled: () => 'no' },
+        'an isLevelEnabled beside a level that turns it down': { isLevelEnabled: () => true, level: 'warn' },
+      }
+      for (const [title, members] of Object.entries(loggers)) {
+        const { logger, seen } = keeping(members)
+        const { ctx, built } = countedCtx()
+        started(LogFeature, { logger })._loghook('PreRequest', ctx)
+        strictEqual(seen.length, 1, title)
+        strictEqual(seen[0].hook, 'PreRequest', title)
+        deepStrictEqual(built, { clean: 1, toJSON: 1 }, title)
+      }
     })
   })
 }

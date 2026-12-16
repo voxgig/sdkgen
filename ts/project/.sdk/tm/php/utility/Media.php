@@ -159,7 +159,7 @@ class ProjectNameMedia
             return $body;
         }
         if (\Voxgig\Struct\Struct::isnode($body) || self::isJsonRequest($point)) {
-            return \Voxgig\Struct\Struct::jsonify($body);
+            return \Voxgig\Struct\Struct::jsonify($body, ['indent' => 0]);
         }
         return $body;
     }

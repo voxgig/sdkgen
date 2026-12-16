@@ -17,10 +17,14 @@ class Context {
 
   id = 'C' + ('' + Math.random()).substring(2, 10)
 
-  // Store the output of each operation step.
-  out: Record<string, any> = {}
-
-  current: WeakMap<String, any> = new WeakMap()
+  // An operation's maps, each made when first read: an entity's context,
+  // made for every listed record, reads none of them.
+  #out: Record<string, any> | undefined
+  #data: any
+  #reqdata: any
+  #match: any
+  #reqmatch: any
+  #current: WeakMap<String, any> | undefined
 
   // Set by makeError as it fires PreUnexpected, which fires once per operation.
   unexpectedFired = false
@@ -50,11 +54,6 @@ class Context {
   response?: Response
   result?: Result
   spec?: Spec
-
-  data?: any
-  reqdata?: any
-  match?: any
-  reqmatch?: any
 
   // The values of the point's binary fields, lifted out of reqdata.
   sources?: Record<string, any>
@@ -92,10 +91,10 @@ class Context {
     this.shared = getprop(ctxmap, 'shared', getprop(basectx, 'shared'))
     this.opmap = getprop(ctxmap, 'opmap', getprop(basectx, 'opmap'))
 
-    this.data = getprop(ctxmap, 'data', {})
-    this.reqdata = getprop(ctxmap, 'reqdata', {})
-    this.match = getprop(ctxmap, 'match', {})
-    this.reqmatch = getprop(ctxmap, 'reqmatch', {})
+    this.#data = getprop(ctxmap, 'data')
+    this.#reqdata = getprop(ctxmap, 'reqdata')
+    this.#match = getprop(ctxmap, 'match')
+    this.#reqmatch = getprop(ctxmap, 'reqmatch')
 
     this.point = getprop(ctxmap, 'point', getprop(basectx, 'point'))
     this.spec = getprop(ctxmap, 'spec', getprop(basectx, 'spec'))
@@ -104,6 +103,25 @@ class Context {
 
     this.op = this.resolveOp(opname)
   }
+
+
+  get out(): Record<string, any> { return this.#out ??= {} }
+  set out(out: Record<string, any>) { this.#out = out }
+
+  get data(): any { return this.#data ??= {} }
+  set data(data: any) { this.#data = data }
+
+  get reqdata(): any { return this.#reqdata ??= {} }
+  set reqdata(reqdata: any) { this.#reqdata = reqdata }
+
+  get match(): any { return this.#match ??= {} }
+  set match(match: any) { this.#match = match }
+
+  get reqmatch(): any { return this.#reqmatch ??= {} }
+  set reqmatch(reqmatch: any) { this.#reqmatch = reqmatch }
+
+  get current(): WeakMap<String, any> { return this.#current ??= new WeakMap() }
+  set current(current: WeakMap<String, any>) { this.#current = current }
 
 
   resolveOp(opname: string): Operation {

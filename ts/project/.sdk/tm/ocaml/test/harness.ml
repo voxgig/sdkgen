@@ -198,7 +198,9 @@ let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string opti
      | Some (OResponse _) -> ()
      | _ ->
        (* Serialised, as make_fetch_def serialises a structured body. *)
-       let body = match spec.sp_body with (Map _ | List _) as b -> Str (jsonify b) | b -> b in
+       let body = match spec.sp_body with
+         | (Map _ | List _) as b -> Str (jsonify ~flags:(jo [("indent", Num 0.)]) b)
+         | b -> b in
        let fetchdef = jo [("url", Str spec.sp_url); ("method", Str spec.sp_method);
                           ("headers", spec.sp_headers); ("body", body)] in
        (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());

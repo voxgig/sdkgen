@@ -36,11 +36,15 @@ fn construct(options: Value) -> Result<Value, ProjectNameError> {
     let client = test_sdk(Value::Noval, Value::Noval);
     let utility = client.get_utility();
     let ctx = utility.make_context(
-        CtxSpec { options: Some(options), config: Some(config()), ..Default::default() },
+        CtxSpec {
+            options: Some(options),
+            config: Some(config()),
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
+            ..Default::default()
+        },
         None,
     );
-    *ctx.client.borrow_mut() = Some(client.clone());
-    *ctx.utility.borrow_mut() = Some(utility.clone());
     utility.make_options(&ctx)
 }
 
