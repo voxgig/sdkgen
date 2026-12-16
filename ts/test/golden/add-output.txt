@@ -1089,7 +1089,7 @@ tm/js/src/utility/ResultBasicUtility.js dba057e0f6df
 tm/js/src/utility/ResultBodyUtility.js a3dd02758a9d
 tm/js/src/utility/ResultHeadersUtility.js fdce9805b2e9
 tm/js/src/utility/StructUtility.js ab4114c06418
-tm/js/src/utility/TransferUtility.js 088944b86e2d
+tm/js/src/utility/TransferUtility.js 182667cc6e5c
 tm/js/src/utility/TransformRequestUtility.js 2e9de58b8a3c
 tm/js/src/utility/TransformResponseUtility.js 2a33ce623a93
 tm/js/src/utility/Utility.js 1c8eb4862f7f
@@ -1102,7 +1102,7 @@ tm/js/test/codec.test.js 7cd3e56ef52d
 tm/js/test/construction.test.js 4aa670e7be08
 tm/js/test/definition-runner.js c7cefb502916
 tm/js/test/exists.test.js ba7655664d5c
-tm/js/test/feature.test.js e89be63749f1
+tm/js/test/feature.test.js 4781253fc31c
 tm/js/test/feature/Corpus.test.js 33549c96de76
 tm/js/test/feature/harness.js fc30549bc66e
 tm/js/test/filecontent.test.js 4180b10b4e15
@@ -2559,7 +2559,7 @@ tm/ts/src/utility/ResultBasicUtility.ts 9f833edbdebd
 tm/ts/src/utility/ResultBodyUtility.ts 20a9beacb5d9
 tm/ts/src/utility/ResultHeadersUtility.ts 3324ad7c75f2
 tm/ts/src/utility/StructUtility.ts b06e33e53b98
-tm/ts/src/utility/TransferUtility.ts 41fabe178749
+tm/ts/src/utility/TransferUtility.ts 9da6de7dd52a
 tm/ts/src/utility/TransformRequestUtility.ts bbd643d02032
 tm/ts/src/utility/TransformResponseUtility.ts 41fb5e4d265a
 tm/ts/src/utility/Utility.ts 14c85c4fc7e4
@@ -2572,7 +2572,7 @@ tm/ts/test/codec.test.ts f53ae145c725
 tm/ts/test/construction.test.ts 4fc74bb42d60
 tm/ts/test/definition-runner.ts a17d3fadd220
 tm/ts/test/exists.test.ts 0b0e94cf2d76
-tm/ts/test/feature.test.ts ca382da07130
+tm/ts/test/feature.test.ts d2d85f9d958a
 tm/ts/test/feature/Corpus.test.ts 8dccff5bdde3
 tm/ts/test/feature/harness.ts 2de4ce90efc8
 tm/ts/test/filecontent.test.ts d764cb1c43b2
