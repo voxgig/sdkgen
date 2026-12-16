@@ -2890,17 +2890,21 @@
 
 ;; The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 ;; the authority. Empty is unset: nil for neither, and a message for a pin
-;; that is not one.
-(defn tls-trust [fingerprintopt caopt]
-  (let [text (fn [v] (if (string? v) (str/trim v) ""))
-        fingerprint (text fingerprintopt)
-        ca (text caopt)
-        pin (-> (str/lower-case fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
-    (cond
-      (and (= "" fingerprint) (= "" ca)) nil
-      (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
-      (str (:path (OPTION "tls.fingerprint")) " is not a SHA-256 fingerprint of 64 hex digits")
-      :else {:pin (if (= "" fingerprint) "" pin) :ca ca})))
+;; that is not one. Given an options map, it reads both at their paths.
+(defn tls-trust
+  ([options]
+   (tls-trust (vs/getpath options (:path (OPTION "tls.fingerprint")))
+              (vs/getpath options (:path (OPTION "tls.ca")))))
+  ([fingerprintopt caopt]
+   (let [text (fn [v] (if (string? v) (str/trim v) ""))
+         fingerprint (text fingerprintopt)
+         ca (text caopt)
+         pin (-> (str/lower-case fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
+     (cond
+       (and (= "" fingerprint) (= "" ca)) nil
+       (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
+       (str (:path (OPTION "tls.fingerprint")) " is not a SHA-256 fingerprint of 64 hex digits")
+       :else {:pin (if (= "" fingerprint) "" pin) :ca ca}))))
 
 (defn- refuse-cert [msg]
   (throw (java.security.cert.CertificateException. ^String msg)))

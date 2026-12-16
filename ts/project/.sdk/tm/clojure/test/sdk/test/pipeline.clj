@@ -210,6 +210,12 @@
       (chk "fetcher-redirect-same-origin" #(with-origins redirect-same-origin-check))
       (chk "fetcher-redirect-body" #(with-origins redirect-body-check))
       (chk "fetcher-redirect-limit" #(with-origins redirect-limit-check))
+      (chk "fetcher-tls-trust-reads-an-options-map"
+           (fn [] (let [pin (apply str (repeat 64 "a"))
+                        opts (fn [fp ca] (t/at-path (vs/jm "tls" (vs/jm "fingerprint" fp "ca" ca))))]
+                    (t/is-nil (core/tls-trust (opts "" "")) "neither")
+                    (t/is-eq (core/tls-trust (opts (str "sha256:" pin) "")) (core/tls-trust pin "") "pin")
+                    (t/is-eq (core/tls-trust (opts "zz" "")) (core/tls-trust "zz" "") "not a pin"))))
 
       ;; ---- make-point ----
       (chk "point-rejects-disallowed-op"
