@@ -54,6 +54,7 @@ import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
 import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
+import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
@@ -16397,6 +16398,26 @@ describe('probes driven through a generated SDK', () => {
       strictEqual(itemsListed(ran.out), ITEMS_EXPECT,
         lane.target + ' probe output:\n' + tail(ran.out))
     })
+
+    const logKey = 'ts' === lane.target || 'js' === lane.target ? 'node' : lane.target
+    if (null == lane.label && null != LOG_PROBES[logKey]) {
+      test(name + ': the log feature builds no record for a line its level leaves out', async (t) => {
+        const missing = lane.ready()
+        if (null != missing) return t.skip(missing)
+
+        const sdkroot = await sdkFor(lane.target)
+        const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+          { name: 'log', source: LOG_PROBES })
+
+        if (ran.unlaunchable) {
+          return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, name + ': the log probe failed:\n' + tail(ran.out, 60))
+        deepStrictEqual(logFailures(ran.out), [], name + ' probe output:\n' + tail(ran.out))
+        t.diagnostic(name + ': over a list of ' + LOG_RECORDS + ' records, ' + logSummary(ran.out))
+      })
+    }
 
     test(name + ': a list keeps each item that is not a record', async (t) => {
       const missing = lane.ready()
