@@ -5500,16 +5500,18 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
 
 // The struct heap has no collector, so every operation runs in a struct scope;
 // heap_test.exs measures the rows calls leave, against an unscoped control.
+// ExUnit's --trace writes a line after a test's name, so none is anchored.
 const HEAP_FEATURES = ['test', 'log', 'cache', 'retry', 'timeout', 'audit', 'clienttrack',
   'cost', 'debug', 'idempotency', 'metrics', 'ratelimit', 'telemetry']
 
 const HEAP_LINES = [
-  /^heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control: [1-9]\d* by nothing$/m,
-  /^heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
-  /^heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+$/m,
-  /^heap: a client returned from a scope: (\d+) of \1 operations$/m,
-  /^heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
-  /^heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
+  /heap: results: \d+ rounds of \d+ calls: \d+ row\(s\) held by results, \d+ by the clients, \d+ dropped by them, 0 by nothing; unscoped control, \d+ rounds: [1-9]\d* by nothing$/m,
+  /heap: own scopes: \d+ rounds of reads left 0 row\(s\); with writes, \d+ row\(s\) the clients hold, \d+ dropped by them, 0 by nothing$/m,
+  /heap: records: rows per call \(kept\+dropped\): audit [\d.+]+, .*debug [\d.+]+, .*telemetry [\d.+]+, audit max 5 [\d.+]+, debug max 5 [\d.+]+$/m,
+  /heap: a client returned from a scope: (\d+) of \1 operations$/m,
+  /heap: cold caches filled in a scope, then a second client: (\d+) of \1 operations$/m,
+  /heap: lazy fills: 2 of 2 operations, each in a scope of its own$/m,
+  /heap: a callback that stores what it is handed: without keep\/1 the read after the call raises ArgumentError \(3rd argument: not a list\); with keep\/1 it reads \S+$/m,
 ]
 
 describe('the elixir struct heap stays bounded across calls', () => {

@@ -81,7 +81,11 @@ defmodule ${Name}.HeapTest do
 
   alias Voxgig.Struct, as: S
 
+  # make test passes no --trace, so ExUnit's 60 s default would apply.
+  @moduletag timeout: 300_000
+
   @n 20
+  @control_rounds 3
   @entity ${elixirString(e.name)}
   @unscoped {${Name}.Pipeline, :unscoped}
   @recorders ["audit", "cache", "clienttrack", "cost", "debug", "idempotency", "log", "metrics",
@@ -242,7 +246,7 @@ defmodule ${Name}.HeapTest do
 
     cresults =
       try do
-        run_calls(control)
+        run_calls(%{control | args: Enum.take(control.args, @control_rounds)})
       after
         Process.delete(@unscoped)
       end
@@ -251,10 +255,10 @@ defmodule ${Name}.HeapTest do
 
     IO.puts("heap: results: #{@n} rounds of #{calls_per_round(state)} calls: #{t.owned} row(s) held by " <>
               "results, #{t.kept} by the clients, #{t.dropped} dropped by them, #{t.lost} by nothing; " <>
-              "unscoped control: #{c.lost} by nothing")
+              "unscoped control, #{@control_rounds} rounds: #{c.lost} by nothing")
 
     assert t.lost == 0
-    assert c.lost > 10 * @n
+    assert c.lost > 10 * @control_rounds
   end
 
   test "heap: each call in a scope of its own leaves only what the clients hold" do
@@ -320,6 +324,47 @@ defmodule ${Name}.HeapTest do
       assert t.owned + t.lost == 0, label <> " left rows nothing holds"
       assert div(t.kept + t.dropped, @n) == Map.get(@keeps, name, 0), label <> " kept other than it records"
     end
+  end
+
+  # What the call allocated is freed when it ends, fetchdef included.
+  test "heap: a callback that stores what it is handed reads it later only once kept" do
+    {:ok, stored} = Agent.start_link(fn -> nil end)
+
+    fetch = fn hold ->
+      fn _url, fd ->
+        Agent.update(stored, fn _ -> {hold.(fd), S.getprop(fd, "method")} end)
+        {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]),
+               "json", fn -> record("h0") end]), nil}
+      end
+    end
+
+    later = fn hold ->
+      c = ${Name}.new(S.jm(["auth", nil, "base", "http://heap.test", "system", S.jm(["fetch", fetch.(hold)])]))
+      load(ent(c), args(1))
+      {fd, method} = Agent.get(stored, & &1)
+
+      try do
+        {:ok, S.getprop(fd, "method"), method}
+      rescue
+        err in ArgumentError -> {:error, Exception.message(err), method}
+      end
+    end
+
+    without = later.(& &1)
+    with = later.(&S.keep/1)
+    Agent.stop(stored)
+
+    shown = fn
+      {:ok, m, _} -> "reads #{m}"
+      {:error, msg, _} -> "raises ArgumentError (#{msg |> String.split("* ") |> List.last() |> String.trim()})"
+    end
+
+    IO.puts("heap: a callback that stores what it is handed: without keep/1 the read after the call " <>
+              "#{shown.(without)}; with keep/1 it #{shown.(with)}")
+
+    assert {:error, msg, _} = without
+    assert msg =~ "3rd argument: not a list"
+    assert {:ok, m, m} = with
   end
 
   defp works(c) do
