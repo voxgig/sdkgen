@@ -1921,11 +1921,15 @@ To be confirmed and filed, and fixed in P4 unless noted.
   target's `sign: digest` declares.
 - cpp's `client->options` is a public member and still takes an assignment
   (F16). Since D20 closed F16 in cpp it holds a copy made at construction,
-  so neither an assignment there nor a write inside it reaches a request,
-  where before the port a write inside it did, a header added to its
-  `headers` map or a replaced `base`, and the `secrets` feature read its
-  credential's header, prefix and secret, and the base URL, from it on each
-  call. `optionsMap()` copies the map the client reads, and the
+  so neither an assignment there nor a write inside it reaches a request.
+  Before the port each of the three writes did: the member was the map the
+  pipeline read, so a header added to its `headers` map and a replaced
+  `base` went out on the next request, and the `secrets` feature read its
+  credential's header, prefix and secret from it on each call; and the
+  headers, credential and transport steps, and the base URL of the token
+  exchange, read the member through `optionsMap()`, and `direct()` checked
+  `allow.op` against it, so an assigned map without `allow` refused every
+  direct call. `optionsMap()` copies the map the client reads, and the
   construction test pins all three writes. The canonical release can make
   the member a method, as ts's `options()` is, so the assignment fails to
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
