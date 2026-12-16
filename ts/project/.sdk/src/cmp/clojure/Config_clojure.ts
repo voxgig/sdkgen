@@ -81,6 +81,12 @@ const Config = cmp(async function Config(props: any) {
 
 (defn make-config []
   (core/json-parse config-data))
+
+;; Built once, on first use, for every client to read. A caller that changes
+;; the config takes a fresh one from make-config.
+(def ^:private shared (delay (make-config)))
+
+(defn shared-config [] @shared)
 ${wireBlock}`)
       return
     }
@@ -94,6 +100,12 @@ ${wireBlock}`)
 ${parts.map((part: string) => '\n' + templateSafe('clojure', part) + '\n').join('')}
 (defn make-config []
   ${templateSafe('clojure', literal)})
+
+;; Built once, on first use, for every client to read. A caller that changes
+;; the config takes a fresh one from make-config.
+(def ^:private shared (delay (make-config)))
+
+(defn shared-config [] @shared)
 ${wireBlock}`)
   })
 })

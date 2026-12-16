@@ -2342,6 +2342,30 @@ after those of every entity. The checks are the same. A project that keeps
 an edited copy of `Test_clojure.ts` in its `.sdk/src/cmp/` takes this
 release's change to it, or its tests keep the old limit.
 
+### Expect Clojure clients to share one config
+
+A Clojure client built its own copy of the SDK's config each time one was
+made, from `sdk.config/make-config`. A client of a model of 100 entities of
+ten fields held about 1.5 MB of it: 200 such clients held 291 MB, and each
+took 25 ms to make. Every client now reads one config, built on first use
+and returned by `sdk.config/shared-config`. The same 200 clients hold 9 MB,
+and each takes 19 ms. That SDK's own test run, which makes many clients,
+takes 48 seconds where it took 76.
+
+No client changes the config, and each keeps its own options. A load,
+update or remove in test mode marked each required parameter of its point
+in the config with a `$KEY`, and now marks a copy. `make-config` still
+builds a fresh config. An application that changes the config it reaches
+through a client's root context now changes it for every client, and one
+that needs a copy of its own takes it from `make-config`.
+
+A project that keeps an edited copy of `Config_clojure.ts` in its
+`.sdk/src/cmp/` takes this release's change to it: the new `client.clj` and
+generated tests call `shared-config`, which an older copy does not write, so
+the SDK does not load. One that keeps an edited copy of `client.clj` in its
+`.sdk/tm/clojure/` takes the change to it, or its clients keep a config
+each.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2364,6 +2388,9 @@ release's change to it, or its tests keep the old limit.
 | `kotlin` | `core/<Name>Types.kt` | A type of more than 245 fields is a class of `var` properties, not a data class. |
 | `scala` | `core/<Name>Types.scala` | A type of more than 254 fields is a class of `var` fields, not a case class. |
 | `clojure` | `test/sdk/gentest.clj` | Each entity's checks are in a private function, `run-<entity>`, that `run` calls. |
+| `clojure` | `src/sdk/config.clj` and `src/sdk/client.clj` | `shared-config` returns the one config that `make-sdk` gives every client. |
+| `clojure` | `src/sdk/features.clj` | The `test` feature reads a point's required parameters from a copy. |
+| `clojure` | `test/sdk/test/construction.clj` and `test/sdk/test_runner.clj` | The tests check that clients share the config, and that no test changes it. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

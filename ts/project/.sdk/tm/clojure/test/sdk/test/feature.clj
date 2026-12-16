@@ -15,7 +15,7 @@
 (defn- mget [m k] (when (instance? java.util.Map m) (.get ^java.util.Map m k)))
 
 (defn feature-present? [name]
-  (let [f (vs/getprop (config/make-config) "feature")]
+  (let [f (vs/getprop (config/shared-config) "feature")]
     (and (vs/ismap f) (some? (vs/getprop f name)))))
 
 (defn- present? [name]
