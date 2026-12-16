@@ -11044,7 +11044,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == gradle ? null
         : { bin: gradle, args: ['--console=plain', 'test', '--tests', '*ConcurrencyTest*'] }
     },
-    ran: [/<testsuite name="[^"]*ConcurrencyTest" tests="4" skipped="0" failures="0" errors="0"/],
+    every: true,
+    ran: [
+      /<testsuite name="[^"]*ConcurrencyTest" tests="6" skipped="0" failures="0" errors="0"/,
+      /^\s*features: ran ([1-9]\d*) of \1$/m,
+    ],
     report: (sdkroot) => {
       const dir = Path.join(sdkroot, 'build', 'test-results', 'test')
       return Fs.existsSync(dir)

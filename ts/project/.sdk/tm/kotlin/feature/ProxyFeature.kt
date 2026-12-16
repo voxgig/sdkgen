@@ -18,6 +18,7 @@ class ProxyFeature : BaseFeature("proxy", "0.0.1", true) {
   private var noProxy: MutableList<String> = mutableListOf()
 
   // Activity tracking (mirrors the ts client._proxy record).
+  private val lock = Any()
   var routed = 0
   var url = ""
 
@@ -91,7 +92,9 @@ class ProxyFeature : BaseFeature("proxy", "0.0.1", true) {
     val out = LinkedHashMap(fetchdef)
     out["proxy"] = this.target
 
-    this.routed++
+    synchronized(this.lock) {
+      this.routed++
+    }
     return out
   }
 

@@ -7,17 +7,23 @@ package KOTLINPACKAGE.sdktest
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.TimeUnit
 import java.util.function.BiFunction
 import java.util.function.Supplier
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 
+import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.Utility
 
 class ConcurrencyTest {
@@ -191,4 +197,198 @@ class ConcurrencyTest {
       assertEverySecretMasked(utility, root, round)
     }
   }
+
+  // A feature's requests and what it keeps for the client: options set beside
+  // active, the transport's answer ("fail" with a 503, "slow" after the
+  // deadline) and the field that counts each request once.
+  private data class ConcurrentFeature(
+    val options: MutableMap<String, Any?>? = null,
+    val answer: String = "",
+    val count: String? = null,
+  )
+
+  private val concurrentFeatures = mapOf(
+    "audit" to ConcurrentFeature(count = "records"),
+    "clienttrack" to ConcurrentFeature(count = "requests"),
+    "cost" to ConcurrentFeature(count = "total.calls"),
+    "idempotency" to ConcurrentFeature(
+      linkedMapOf("methods" to mutableListOf<Any?>("GET")), count = "issued"),
+    "metrics" to ConcurrentFeature(count = "total.count"),
+    "netsim" to ConcurrentFeature(count = "calls"),
+    "proxy" to ConcurrentFeature(
+      linkedMapOf("url" to "http://proxy.concurrency.test:3128"), count = "routed"),
+    "ratelimit" to ConcurrentFeature(linkedMapOf("rate" to 1000000)),
+    "rbac" to ConcurrentFeature(
+      linkedMapOf("rules" to linkedMapOf<String, Any?>("*" to "read"),
+        "permissions" to mutableListOf<Any?>("read")), count = "allowed"),
+    "retry" to ConcurrentFeature(
+      linkedMapOf("retries" to 1, "minDelay" to 0, "maxDelay" to 0), "fail", "attempts"),
+    "streaming" to ConcurrentFeature(count = "opened"),
+    "telemetry" to ConcurrentFeature(count = "spans"),
+    "timeout" to ConcurrentFeature(linkedMapOf("ms" to 1), "slow", "count"),
+  )
+
+  // Answers each request with a list of one record, or as answer says.
+  private fun concurrentFetch(answer: String) =
+    BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ ->
+      if ("slow" == answer) {
+        Thread.sleep(10)
+      }
+      val fail = "fail" == answer
+      linkedMapOf<String, Any?>(
+        "status" to if (fail) 503 else 200,
+        "statusText" to if (fail) "Service Unavailable" else "OK",
+        "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
+        "json" to Supplier<Any?> { mutableListOf<Any?>(linkedMapOf<String, Any?>("id" to "c1")) },
+      )
+    }
+
+  // The client's entity accessors, by name.
+  private fun accessors(): List<String> =
+    ProjectNameSDK::class.java.methods
+      .filter {
+        SdkEntity::class.java == it.returnType && 1 == it.parameterCount &&
+          Map::class.java == it.parameterTypes[0]
+      }
+      .map { it.name }
+      .sorted()
+
+  private fun entity(client: ProjectNameSDK, accessor: String): SdkEntity =
+    ProjectNameSDK::class.java.getMethod(accessor, Map::class.java)
+      .invoke(client, *arrayOf<Any?>(null)) as SdkEntity
+
+  // Lists the entity the client's named accessor makes, and returns what the
+  // list threw.
+  private fun concurrentList(client: ProjectNameSDK, accessor: String): RuntimeException? =
+    try {
+      entity(client, accessor).list(null, null)
+      null
+    } catch (err: RuntimeException) {
+      err
+    }
+
+  // The field of the client's feature that path names: an int, or the size of
+  // a list.
+  private fun concurrentCount(client: ProjectNameSDK, name: String, path: String): Int {
+    var v: Any? = client.features.firstOrNull { name == it.name } ?: return -1
+    for (field in path.split(".")) {
+      v = v!!.javaClass.getMethod("get" + field.replaceFirstChar { it.uppercase() }).invoke(v)
+    }
+    return if (v is List<*>) v.size else (v as Number).toInt()
+  }
+
+  // A live client with the named feature active, or with none where name is
+  // null.
+  private fun concurrentFeatureClient(name: String?, run: ConcurrentFeature): ProjectNameSDK {
+    val opts = linkedMapOf<String, Any?>(
+      "auth" to null,
+      "base" to "http://concurrency.test/api",
+      "system" to linkedMapOf<String, Any?>("fetch" to concurrentFetch(run.answer)),
+    )
+    if (null != name) {
+      val options = linkedMapOf<String, Any?>("active" to true)
+      run.options?.let { options.putAll(it) }
+      opts["feature"] = linkedMapOf<String, Any?>(name to options)
+    }
+    return ProjectNameSDK(opts)
+  }
+
+  // Rounds of lists at once on the client, and what went wrong, or null.
+  private fun concurrentRequests(
+    client: ProjectNameSDK, name: String, run: ConcurrentFeature, accessor: String,
+  ): String? {
+    val failed = arrayOfNulls<RuntimeException>(rounds / 10 * width)
+    for (round in 0 until rounds / 10) {
+      val thrown = atOnce { n -> failed[round * width + n] = concurrentList(client, accessor) }
+      if (thrown.isNotEmpty()) {
+        return "round $round threw: $thrown"
+      }
+    }
+    // A request its deadline cut short leaves the transport's answer running
+    // in the common pool, where a later deadline would wait behind it.
+    ForkJoinPool.commonPool().awaitQuiescence(30, TimeUnit.SECONDS)
+    failed.forEachIndexed { i, err ->
+      if ("" == run.answer && null != err) {
+        return "request $i failed: $err"
+      }
+      if ("" != run.answer && null == err) {
+        return "request $i succeeded against a ${run.answer} transport"
+      }
+    }
+    val count = run.count ?: return null
+    val got = concurrentCount(client, name, count)
+    return if (failed.size == got) null else "$count is $got after ${failed.size} requests"
+  }
+
+  // Requests at once on one client with each of the SDK's features active:
+  // what a feature keeps for the client is shared by every request, and
+  // counts each request once.
+  @Test
+  fun concurrentFeaturesCountEachRequestOnce() {
+    val plain = concurrentFeatureClient(null, ConcurrentFeature())
+    val accessor = accessors().firstOrNull { null == concurrentList(plain, it) }
+    assumeTrue(null != accessor, "no entity of this SDK lists")
+
+    // The test feature answers in place of the transport.
+    val names = (Helpers.toMapAny(Config.sharedConfig()["feature"])?.keys ?: emptySet())
+      .filter { "test" != it }
+      .sorted()
+
+    var ran = 0
+    val failures = mutableListOf<String>()
+    for (name in names) {
+      val run = concurrentFeatures[name] ?: ConcurrentFeature()
+      val client = try {
+        concurrentFeatureClient(name, run)
+      } catch (err: RuntimeException) {
+        println("features: the client refuses $name: ${err.message}")
+        continue
+      }
+      val failure = concurrentRequests(client, name, run, accessor!!)
+      if (null == failure) {
+        ran++
+      } else {
+        failures.add("$name: $failure")
+      }
+    }
+    println("features: ran $ran of ${names.size}")
+    assertTrue(failures.isEmpty(), failures.joinToString("\n"))
+  }
+
+  // Loads at once on one test-mode client, whose mock keeps the records every
+  // request of the client reads and writes.
+  @Test
+  fun concurrentTestModeRequestsSucceed() {
+    val plain = ProjectNameSDK.testSDK()
+    val seed = linkedMapOf<String, Any?>()
+    for (accessor in accessors()) {
+      seed[entity(plain, accessor).name] =
+        linkedMapOf<String, Any?>("c1" to linkedMapOf<String, Any?>("id" to "c1"))
+    }
+    val client = ProjectNameSDK.testSDK(linkedMapOf<String, Any?>("entity" to seed), null)
+    val accessor = accessors().firstOrNull { null == concurrentLoad(client, it) }
+    assumeTrue(null != accessor, "no entity of this SDK loads a seeded record")
+
+    val failed = ConcurrentLinkedQueue<String>()
+    val thrown = atOnce { _ ->
+      for (i in 0 until rounds) {
+        val err = concurrentLoad(client, accessor!!)
+        if (null != err) {
+          failed.add("load $i: $err")
+          return@atOnce
+        }
+      }
+    }
+
+    assertTrue(thrown.isEmpty(), "threw: $thrown")
+    assertTrue(failed.isEmpty(), "failed: $failed")
+  }
+
+  private fun concurrentLoad(client: ProjectNameSDK, accessor: String): RuntimeException? =
+    try {
+      entity(client, accessor).load(linkedMapOf<String, Any?>("id" to "c1"), null)
+      null
+    } catch (err: RuntimeException) {
+      err
+    }
 }

@@ -29,6 +29,7 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
   var format: Map<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._hmac record).
+  private val lock = Any()
   var signed = 0
   var refused = 0
 
@@ -111,14 +112,18 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
     values["signature"] = encode(hmac(format["digest"].toString(), key,
       fill(signParts, values).toByteArray(Charsets.UTF_8)), format["output"].toString())
 
-    this.signed++
+    synchronized(this.lock) {
+      this.signed++
+    }
     val out = LinkedHashMap(fetchdef)
     out["headers"] = withHeader(fetchdef["headers"], format["header"].toString(), fill(valueParts, values))
     return out
   }
 
   private fun refuse(ctx: Context, code: String, why: String): SdkError {
-    this.refused++
+    synchronized(this.lock) {
+      this.refused++
+    }
     return ctx.makeError(code, why)
   }
 
