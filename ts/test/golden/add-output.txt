@@ -2139,7 +2139,7 @@ src/cmp/scala/TestEntity_scala.ts 9a7945a747fb
 src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/fileexample_scala.ts 231d04a07f02
 src/cmp/scala/fragment/Entity.fragment.scala 99d6acc6fc57
-src/cmp/scala/fragment/EntityBase.fragment.scala b2ecf5463e37
+src/cmp/scala/fragment/EntityBase.fragment.scala 8715ec80c2f7
 src/cmp/scala/fragment/EntityCreateOp.fragment.scala e590dac67f21
 src/cmp/scala/fragment/EntityListOp.fragment.scala b67e9794e0ea
 src/cmp/scala/fragment/EntityLoadOp.fragment.scala cd8574cf6924
@@ -2151,7 +2151,7 @@ src/cmp/scala/tsconfig.json 720a3f229019
 src/cmp/scala/utility_scala.ts d805887272f5
 tm/scala/Makefile 016522184cf3
 tm/scala/core/BinarySource.scala f850f34d7eca
-tm/scala/core/Context.scala 9a20737b9b8d
+tm/scala/core/Context.scala c3db5d018085
 tm/scala/core/Contracts.scala 0988ea4929ee
 tm/scala/core/Control.scala 478cb39bc039
 tm/scala/core/Helpers.scala 0bccab4b6754
@@ -2237,7 +2237,7 @@ tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala 0b0131a17b98
-tm/scala/sdktest/SdkTestMain.scala a068bbc486f5
+tm/scala/sdktest/SdkTestMain.scala a95abde77df7
 tm/scala/sdktest/SdkTestSupport.scala f13fcbe68b03
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
