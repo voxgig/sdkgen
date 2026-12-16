@@ -9,12 +9,14 @@ import {
   Line,
   cmp,
   configDefinition,
+  configPlaced,
   configReprSetting,
   each,
   isConfigData,
   rawStringLiteral,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -29,6 +31,8 @@ import {
 import {
   formatRubyHash,
 } from './utility_rb'
+
+import { LANG } from './Language_rb'
 
 
 function rbPlugins(model: any, feature: any) {
@@ -90,8 +94,9 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const configJson = templateSafe(JSON_LANG, json)
+  const asData = isConfigData(configJson, configReprSetting(model)) ||
+    configPlaced(model, target.name)
 
   const auth = configDef.options.auth
   const server = configDef.options.server
@@ -206,7 +211,7 @@ ${serverBlock}${authBlock}        "headers" => ${formatRubyHash(headers, 4)},
 
     Content(`        },
       },
-      "entity" => ${templateSafe('rb', formatRubyHash(
+      "entity" => ${templateSafe(LANG, formatRubyHash(
 configDef.entity, 3))},
 ${constructEntries(configDef)}    }
   end
@@ -229,13 +234,13 @@ end
 // The servers a caller names, the options it needs and sets, and its schemes.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
-    `      "servers" => ${templateSafe('rb', formatRubyHash(configDef.servers, 3))},\n`) +
+    `      "servers" => ${templateSafe(LANG, formatRubyHash(configDef.servers, 3))},\n`) +
     (null == configDef.credential ? '' :
       `      "credential" => ${formatRubyHash(configDef.credential, 3)},\n`) +
     (null == configDef.needs ? '' :
       `      "needs" => ${formatRubyHash(configDef.needs, 3)},\n`) +
     (null == configDef.schemes ? '' :
-      `      "schemes" => ${templateSafe('rb', formatRubyHash(configDef.schemes, 3))},\n`)
+      `      "schemes" => ${templateSafe(LANG, formatRubyHash(configDef.schemes, 3))},\n`)
 }
 
 

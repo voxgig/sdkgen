@@ -23,6 +23,8 @@ import {
   jsonAppendLines,
 } from './utility_scala'
 
+import { LANG } from './Language_scala'
+
 
 // Generates core/Config.scala: the static SDK configuration (makeConfig) and
 // the by-name feature factory (makeFeature). The config itself is emitted as
@@ -155,7 +157,7 @@ ${featurePluginsBlock}    case _ => Nil
     val b = new StringBuilder()
 `)
 
-    Content(templateSafe('scala', jsonAppendLines(config, 'b')))
+    Content(templateSafe(LANG, jsonAppendLines(config, 'b')))
 
     Content(`    b.toString
   }

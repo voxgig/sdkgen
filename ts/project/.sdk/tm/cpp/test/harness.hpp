@@ -324,11 +324,11 @@ struct FhHarness {
 };
 
 // fhMakeOpts — construct the harness: a test-mode client made with the
-// client's own options (sdkopts), an isolated utility whose fetcher is the
-// mock server, and the requested features initialised.
+// client's own options (sdkopts, each at the generator's path), an isolated
+// utility whose fetcher is the mock server, and the requested features initialised.
 inline std::shared_ptr<FhHarness> fhMakeOpts(const Value& sdkopts, FetcherFn server,
                                              std::vector<FhFeature> features) {
-  auto client = ProjectNameSDK::testSDK(Value::undef(), sdkopts);
+  auto client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(sdkopts));
   client->features.clear();
 
   UtilityPtr utility = client->getUtility();
@@ -376,8 +376,8 @@ inline bool fhSigns(const Value& opts) {
     Value val = opts.is_map() ? mapget(opts, key) : Value::undef();
     if (!val.is_undef()) map_put(scope, key, val);
   }
-  std::string name = as_str(Struct::getpath(
-      ProjectNameSDK::testSDK(Value::undef(), scope)->options, {"auth", "scheme"}));
+  std::string name = as_str(Struct::getpath(sdktest::atHome(
+      ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(scope))->options), {"auth", "scheme"}));
   Value schemes = getp(makeConfig(), "schemes");
   if (name.empty() || !schemes.is_list()) return false;
   for (const auto& s : *schemes.as_list()) {
@@ -404,7 +404,7 @@ inline Value fhKeyed(const Value& opts) {
   Value config = makeConfig();
   Value schemes = getp(config, "schemes");
   auto signs = [](const Value& s) { return "hmac" == as_str(getp(s, "kind")); };
-  std::string primary = fhPlacement(Struct::getpath(config, {"options", "auth"}));
+  std::string primary = fhPlacement(getp(sdktest::atHome(getp(config, "options")), "auth"));
   for (const auto& s : *schemes.as_list()) {
     if (!signs(s) && primary == fhPlacement(getp(s, "auth"))) {
       Value auth = getp(given, "auth");

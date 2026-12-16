@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { perlListArgs, perlStringLiteral } from './utility_perl'
+import { perlListArgs, perlStringLiteral, quickClient } from './utility_perl'
+
+import { LANG } from './Language_perl'
 
 
 // A type-correct, executable Perl literal for a param: numeric/boolean/
@@ -34,16 +36,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`'apikey' => $ENV{'${envName(model)}_APIKEY'},`] : []),
-    ...(showSecret ? [`'secret' => $ENV{'${envName(model)}_SECRET'},`] : []),
-    ...(0 === svars.length ? [] : [`'server' => {` +
-      svars.map((v: any) => `\n        '${v.name}' => '<${v.name}>',`).join('') + `\n    },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${model.const.Name}SDK->new`
-    : `${model.const.Name}SDK->new({${ctorFields.map((f: string) => '\n    ' + f).join('')}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`\`\`\`perl
 use lib '${target.name}/lib';
@@ -61,8 +54,8 @@ my $client = ${ctor};
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (an arrayref of entities, one per record; dies on error)
-my $${entityListVar(eVar, 'perl')} = $client->${eName}->list${perlListArgs(exampleEntity)};
-for my $${eVar} (@$${entityListVar(eVar, 'perl')}) {
+my $${entityListVar(eVar, LANG)} = $client->${eName}->list${perlListArgs(exampleEntity)};
+for my $${eVar} (@$${entityListVar(eVar, LANG)}) {
     print $${eVar}->data_get->{id}, "\\n";
 }
 `)

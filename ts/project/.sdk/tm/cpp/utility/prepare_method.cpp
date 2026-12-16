@@ -1,6 +1,5 @@
 #include "prepare_method.hpp"
 
-#include <algorithm>
 #include <cctype>
 
 #include "../core/sdk.hpp"
@@ -36,26 +35,6 @@ std::string prepareMethod(CtxPtr ctx) {
   // by the retired silent-pass engine; the shared corpus pins it now
   // (primary.prepareMethod, opname "bad" -> no output).
   return "";
-}
-
-// Whether a comma-separated allow option names the item: whole names, any case.
-bool allowed(const Value& names, const std::string& item) {
-  if (!names.is_string() || item.empty()) return false;
-  const std::string list = names.as_string();
-  size_t start = 0;
-  for (;;) {
-    size_t end = list.find(',', start);
-    size_t s = start;
-    size_t e = std::string::npos == end ? list.size() : end;
-    while (s < e && std::isspace((unsigned char)list[s])) s++;
-    while (e > s && std::isspace((unsigned char)list[e - 1])) e--;
-    if (e - s == item.size() && std::equal(item.begin(), item.end(), list.begin() + s,
-          [](char a, char b) { return std::toupper((unsigned char)a) == std::toupper((unsigned char)b); })) {
-      return true;
-    }
-    if (std::string::npos == end) return false;
-    start = end + 1;
-  }
 }
 
 }  // namespace util

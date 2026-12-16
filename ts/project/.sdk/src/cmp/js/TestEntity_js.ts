@@ -35,8 +35,6 @@ import {
   each,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  jsKey,
-  jsProp,
   hasLiveScenarios,
   liveStrict,
   liveStrictNote,
@@ -54,6 +52,8 @@ import type { LiveGate } from '@voxgig/sdkgen'
 import {
   projectPath
 } from './utility_js'
+
+import { LANG, jsKey, jsProp } from './Language_js'
 
 
 // See TestEntity_ts.ts for the GenCtx/OpGen contract — this file mirrors
@@ -74,7 +74,7 @@ function excludedArg(entity: any, flow: any): string {
 // A JSON string, as the ts target writes it: only a live run reads the value.
 function liveJson(value: any): string {
   return undefined === value ? 'undefined' :
-    'JSON.parse(' + templateSafe('js', JSON.stringify(JSON.stringify(value))) + ')'
+    'JSON.parse(' + templateSafe(LANG, JSON.stringify(JSON.stringify(value))) + ')'
 }
 
 
@@ -111,7 +111,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe('js', JSON.stringify(v.dflt))},`).join('')
+    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
         server: {${svars
       .map((v: any) => `
@@ -879,7 +879,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
       return
     }
     const client = ${SDK}.test(undefined, atPath({ feature: { validate: { active: true } } }))
-    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('js', JSON.stringify(bad.args))}),
+    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe(LANG, JSON.stringify(bad.args))}),
       (err) => 'validate_failed' === err.code)
   })
 `

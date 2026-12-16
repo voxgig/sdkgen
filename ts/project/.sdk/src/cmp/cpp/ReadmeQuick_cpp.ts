@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
+import { cppVarName, cppListMatch, cppEscape, quickClient } from './utility_cpp'
+
+import { LANG } from './Language_cpp'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -29,23 +31,9 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  const Name = model.const.Name
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  // The constructor refuses a templated URL it has no value for, so the quick
-  // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`{"apikey", Value(apikey ? apikey : "")},`] : []),
-    ...(showSecret ? [`{"secret", Value(secret ? secret : "")},`] : []),
-    ...(0 === svars.length ? [] : [`{"server", vmap({` +
-      svars.map((v: any) => `{"${v.name}", Value("<${v.name}>")}`).join(', ') + `})},`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `auto client = ${Name}SDK::create();`
-    : (showKey ? `const char* apikey = std::getenv("${envName(model)}_APIKEY");\n` : '') +
-      (showSecret ? `const char* secret = std::getenv("${envName(model)}_SECRET");\n` : '') +
-      `auto client = std::make_shared<${Name}SDK>(vmap({${ctorFields.map((f: string) => '\n    ' + f).join('')}\n}));`
+  const ctor = quickClient(model, showKey, showSecret)
   const ctorIncludes = showKey
     ? `#include <cstdlib>
 #include "core/sdk.hpp"`
@@ -95,8 +83,8 @@ ${ctor}
 
 \`\`\`cpp
 try {
-  std::vector<SdkEntityPtr> ${entityListVar(eVar, 'cpp')} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
-  for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
+  std::vector<SdkEntityPtr> ${entityListVar(eVar, LANG)} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
+  for (const auto& ${eVar} : ${entityListVar(eVar, LANG)}) {
     std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
   }
 } catch (const SdkErrorPtr& err) {

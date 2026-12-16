@@ -22,8 +22,10 @@ import {
 
 import { cIdent, cVarName } from './utility_c'
 
+import { LANG } from './Language_c'
 
-const lit = (text: any): string => stringLiteral('c', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter
@@ -145,7 +147,7 @@ static ${Name}SDK* ${evar}_direct_setup(voxgig_value* mockres) {
     "auth", v_null(),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(${evar}_mock, mockres)));
-  return ${ident}_sdk_new(opts, NULL);
+  return ${ident}_sdk_new(at_path(opts), NULL);
 }
 `)
     }

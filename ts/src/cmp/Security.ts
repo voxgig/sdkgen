@@ -1,8 +1,8 @@
 import { Content, File, each } from 'jostraca'
 import { cmp } from '../helpers/component'
-import { fact } from '../helpers/facts'
 import { documentOrder, surfaceOf } from '../helpers/surface'
 import { seriesList } from '../helpers/text'
+import { languageFor } from '../helpers/targetLanguage'
 import { KIT, getModelPath } from '../types'
 
 import {
@@ -11,19 +11,21 @@ import {
 } from '../helpers/packageMeta'
 
 
-// Where the SDK packages are published: each registry, then the Go module,
-// then the git tags a port with no registry releases by.
+// Where the SDK packages are published: each registry, then the home of a
+// package no registry carries, then the git tags a port with neither releases by.
 function publishedTo(model: any): string[] {
   const sdks = documentOrder(model,
     each(getModelPath(model, `main.${KIT}.target`, { required: false }) || {})
       .filter((t: any) => false !== t.active && 'sdk' === surfaceOf(t)))
 
-  const registries = sdks.filter((t: any) => 'go' !== fact(t, 'origin'))
-    .map((t: any) => registryName(model, t.name))
+  const home = (t: any): string | undefined => languageFor(model, t.name).package?.home
+  const carried = sdks.filter((t: any) => null == home(t))
+  const registries = carried.map((t: any) => registryName(model, t.name))
 
   return [
-    ...new Set(registries.filter((name: string) => '' !== name).map(registryLabel)),
-    ...(sdks.some((t: any) => 'go' === fact(t, 'origin')) ? ['the Go module'] : []),
+    ...new Set(carried.filter((t: any) => '' !== registryName(model, t.name))
+      .map((t: any) => registryLabel(model, t.name))),
+    ...new Set(sdks.map(home).filter((h): h is string => null != h)),
     ...(registries.includes('') ? ['git tags'] : []),
   ]
 }

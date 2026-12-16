@@ -50,10 +50,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   def init(ctx, options)
     @client = ctx.client
     @options = options
+    own = options.is_a?(Hash) ? options : {}
     @bytes = {}
-    seed_slots(ProjectNameStruct.getprop(options, "binary"))
+    seed_slots(own["binary"])
 
-    entity = ProjectNameStruct.getprop(options, "entity")
+    entity = own["entity"]
     entity = {} unless entity.is_a?(Hash)
 
     @client.mode = "test"
@@ -190,7 +191,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     # per test via `SDK.test({ "net" => { "latency" => ..., ... } })`. When
     # "net" is absent the mock behaves exactly as before (no wrapping), so
     # existing generated tests are unaffected.
-    net = ProjectNameStruct.getprop(options, "net")
+    net = own["net"]
     net = nil unless net.is_a?(Hash)
     ctx.utility.fetcher = net.nil? ? test_fetcher : make_netsim(net, test_fetcher)
   end
@@ -523,9 +524,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
     # Path AND query: a path-only read misses a query-addressed record
     # (e.g. GET /result?trace_id=), which has no path param at all.
-    params_path = ProjectNameStruct.getpath(point, "args.params")
+    # select marks each child it reads, and the point is the shared config's.
+    params_path = ProjectNameStruct.clone(ProjectNameStruct.getpath(point, "args.params"))
     reqd_params = ProjectNameStruct.select(params_path, { "reqd" => true })
-    query_path = ProjectNameStruct.getpath(point, "args.query")
+    query_path = ProjectNameStruct.clone(ProjectNameStruct.getpath(point, "args.query"))
     reqd_query = ProjectNameStruct.select(query_path, { "reqd" => true })
     reqd = (ProjectNameStruct.transform(reqd_params, ["`$EACH`", "", "`$KEY.name`"]) || []) +
       (ProjectNameStruct.transform(reqd_query, ["`$EACH`", "", "`$KEY.name`"]) || [])

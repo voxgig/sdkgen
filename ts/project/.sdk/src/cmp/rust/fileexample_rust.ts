@@ -1,11 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { crateIdent, rustMethodName } from './utility_rust'
+import { crateIdent, rustMethodName, rustOptions } from './utility_rust'
+
+import { LANG } from './Language_rust'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -53,7 +56,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const Name = model.const.Name
   const err = Name + 'Error'
   const slots = entitySlots(ent)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const method = rustMethodName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))
   // A lone unnamed slot's accessor takes no argument.
@@ -61,9 +64,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const handle = (slot: string) => eVar + '.binary(' + (only ? '' : JSON.stringify(slot)) + ')'
   const uses = 'use ' + crateIdent(model) + '::{jo, Entity, ' + (feature ? Name + 'SDK, ' : '') + 'Value};\n\n'
   const opened = uses + (feature ?
-    'let client = ' + Name + 'SDK::new(jo(vec![\n' +
-    '    ("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))])),\n' +
-    ']))\n.expect("valid client options");\n' : '')
+    'let client = ' + Name + 'SDK::new(' +
+    rustOptions(optionPairs(model, [['feature.binary.active', 'Value::Bool(true)']]), '') +
+    ')\n.expect("valid client options");\n' : '')
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = 'let ' + eVar + ' = client.' + method + '(Value::Noval);\n'
   const digest = plugins.includes('digest')
 
@@ -134,9 +139,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts: Value, ' + ctrl + ')',
         returns: 'Result<Vec<u8>, ' + err + '>',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), within ' +
-          '`maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' + within +
+          '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

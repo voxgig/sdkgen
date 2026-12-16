@@ -825,7 +825,8 @@ public class TestFeature extends BaseFeature {
     // (e.g. GET /result?trace_id=), which has no path param at all.
     List<Object> reqdArgs = Struct.jt();
     for (String kind : new String[] { "params", "query" }) {
-      Object argsPath = Struct.getpath(point, List.of("args", kind));
+      // select marks each child it reads, and the point is the shared config's.
+      Object argsPath = Struct.clone(Struct.getpath(point, List.of("args", kind)));
       reqdArgs.addAll(Struct.select(argsPath, Struct.jm("reqd", true)));
     }
     Object reqd = Struct.transform(reqdArgs,

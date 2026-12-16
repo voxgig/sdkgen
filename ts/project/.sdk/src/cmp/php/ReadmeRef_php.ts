@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, phpEntityAccessor, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { fileLang } from './fileexample_php'
+
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 // A type-correct, executable PHP literal for a param: numeric/boolean/array
@@ -20,7 +22,7 @@ function phpLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k || 'OBJECT' === k) return '[]'
-  return litString('php', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -214,7 +216,7 @@ $${ent.name} = $client->${phpEntityAccessor(ent.Name)}();
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'php').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -280,7 +282,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `[${matchItems.map((it: any) =>
-                `${litString('php', it.name)} => ${phpLit(it.type,
+                `${litString(LANG, it.name)} => ${phpLit(it.type,
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}]`
               : ''
             Content(`\`\`\`php
@@ -291,7 +293,7 @@ $result = $client->${phpEntityAccessor(ent.Name)}()->${opname}(${arg});
           }
           else if ('list' === opname) {
             Content(`\`\`\`php
-$results = $client->${phpEntityAccessor(ent.Name)}()->list(${listMatchArg('php', ent)});
+$results = $client->${phpEntityAccessor(ent.Name)}()->list(${listMatchArg(LANG, ent)});
 \`\`\`
 
 `)
@@ -306,7 +308,7 @@ $results = $client->${phpEntityAccessor(ent.Name)}()->list(${listMatchArg('php',
 $result = $client->${phpEntityAccessor(ent.Name)}()->create([
 `)
             createItems.map((it: any) => {
-              Content(`  ${litString('php', it.name)} => ${phpLit(it.type, 'example_' + it.name)}, // ${canonToType(it.type, 'php')}
+              Content(`  ${litString(LANG, it.name)} => ${phpLit(it.type, 'example_' + it.name)}, // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`]);
@@ -322,7 +324,7 @@ $result = $client->${phpEntityAccessor(ent.Name)}()->create([
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-              `  ${litString('php', it.name)} => ${phpLit(it.type,
+              `  ${litString(LANG, it.name)} => ${phpLit(it.type,
                 it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
 
             Content(`\`\`\`php

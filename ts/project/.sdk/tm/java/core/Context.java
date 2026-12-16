@@ -64,11 +64,12 @@ public class Context {
       this.utility = basectx.utility;
     }
 
-    // Ctrl
-    this.ctrl = new Control();
+    // A control or meta is made only where the base's is not taken: an
+    // entity's context, made for every listed record, takes both.
     Object cv = Helpers.getCtxProp(ctxmap, "ctrl");
     if (cv != null) {
       if (cv instanceof Map) {
+        this.ctrl = new Control();
         Map<String, Object> cm = (Map<String, Object>) cv;
         Object t = cm.get("throw");
         if (t instanceof Boolean) {
@@ -110,22 +111,30 @@ public class Context {
       else if (cv instanceof Control) {
         this.ctrl = (Control) cv;
       }
+      else {
+        this.ctrl = new Control();
+      }
     }
     else if (basectx != null && basectx.ctrl != null
         && Helpers.getCtxProp(ctxmap, "opname") == null) {
       this.ctrl = basectx.ctrl;
     }
+    else {
+      this.ctrl = new Control();
+    }
 
     this.transfer = this.ctrl.transfer;
 
     // Meta
-    this.meta = new LinkedHashMap<>();
     Object m = Helpers.getCtxProp(ctxmap, "meta");
     if (m instanceof Map) {
       this.meta = (Map<String, Object>) m;
     }
     else if (basectx != null && basectx.meta != null) {
       this.meta = basectx.meta;
+    }
+    else {
+      this.meta = new LinkedHashMap<>();
     }
 
     // Config

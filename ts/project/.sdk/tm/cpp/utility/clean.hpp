@@ -11,8 +11,8 @@ namespace util {
 Value clean(CtxPtr ctx, const Value& val);
 void cleanAdd(CtxPtr ctx, const Value& value);
 void cleanAdd(const Value& cfg, const Value& value);
-void cleanAddSensitive(CtxPtr ctx, const Value& val);
-void cleanAddSensitive(const Value& cfg, const Value& val);
+void cleanAddSensitive(CtxPtr ctx, const Value& val, bool under = false);
+void cleanAddSensitive(const Value& cfg, const Value& val, bool under = false);
 bool cleanKey(CtxPtr ctx, const Value& key);
 Value makeCleanConfig(const Value& cleanopts);
 std::vector<std::string> splitvalues(const Value& raw);

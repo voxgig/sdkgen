@@ -75,7 +75,7 @@ let register_location (ctx : ctx) (requested : string) (fetched : value) : unit 
  * sees time pass: connect when the fetch first pulls the request body or
  * returns, idle at each pull of the request body and each chunk of the
  * response stream. The clock is options.feature.binary.now when given (a
- * suite's), else the process clock of Sdk_helpers. *)
+ * suite's), else the wall clock of Sdk_helpers. *)
 let timed_transfer (options : value) (fetchdef : value) (send : value -> value * sdk_error option)
   : value * sdk_error option =
   let bopts = getpath_s options "feature.binary" in

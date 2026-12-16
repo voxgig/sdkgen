@@ -93,7 +93,11 @@ pub struct Context {
     pub point: RefCell<Value>,
     pub config: RefCell<Value>,
     pub entopts: RefCell<Value>,
+    /// The validated options, as a hook sees them. A write here reaches no
+    /// request: a context made from a client reads its table.
     pub options: RefCell<Value>,
+    // Each option read once by make_options, shared by every context of the client.
+    pub(crate) optable: RefCell<Option<Rc<Vec<Value>>>>,
     /// The clean registry, beside the options rather than in them.
     pub cleancfg: RefCell<Value>,
     pub opmap: RefCell<OpMap>,
@@ -161,6 +165,9 @@ impl Context {
             if let Some(a) = get_str(cm, "accept") {
                 c.accept = Some(a);
             }
+            if let Value::Map(_) = getp(cm, "headers") {
+                c.headers = getp(cm, "headers");
+            }
             Rc::new(RefCell::new(c))
         } else if let Some(co) = ctxspec.ctrl_obj {
             co
@@ -198,6 +205,7 @@ impl Context {
             .options
             .or_else(|| basectx.map(|b| b.options.borrow().clone()))
             .unwrap_or(Value::Noval);
+        let optable = basectx.and_then(|b| b.optable.borrow().clone());
         let cleancfg = ctxspec
             .cleancfg
             .or_else(|| basectx.map(|b| b.cleancfg.borrow().clone()))
@@ -280,6 +288,7 @@ impl Context {
             config: RefCell::new(config),
             entopts: RefCell::new(entopts),
             options: RefCell::new(options),
+            optable: RefCell::new(optable),
             cleancfg: RefCell::new(cleancfg),
             opmap: RefCell::new(opmap),
             response: RefCell::new(response),

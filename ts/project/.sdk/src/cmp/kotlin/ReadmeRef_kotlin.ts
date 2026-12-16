@@ -10,6 +10,8 @@ import {
 import { kotlinVarName, kotlinListMatch, kotlinString } from './utility_kotlin'
 import { fileLang } from './fileexample_kotlin'
 
+import { LANG } from './Language_kotlin'
+
 
 // Type names come from the shared canonToType 'kotlin' column (single source of truth).
 
@@ -214,7 +216,7 @@ val ${eVar} = client.${accessor}(null)
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'kotlin').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -302,7 +304,7 @@ val result = client.${accessor}(null).create(mutableMapOf<String, Any?>(
 `)
             createItems.map((it: any, i: number) => {
               const comma = i < createItems.length - 1 ? ',' : ''
-              Content(`    ${kotlinString(it.name)} to ${kotlinLit(it.type, 'example_' + it.name)}${comma}  // ${canonToType(it.type, 'kotlin')}
+              Content(`    ${kotlinString(it.name)} to ${kotlinLit(it.type, 'example_' + it.name)}${comma}  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`), null)

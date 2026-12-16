@@ -5,6 +5,9 @@ main: kit: target: go: {
   ext: go
   comment: line: "//"
   module: name: '$$name$$'
+  module: path: *'' | string
+  module: package: *'' | string
+  module: goversion: *'' | string
   base: 'BASE'
   srcfeature: false
 

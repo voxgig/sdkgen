@@ -514,21 +514,21 @@ static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
 }
 
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
-  return projectname_sdk_new(binary_opts(base, binary), NULL);
+  return projectname_sdk_new(at_path(binary_opts(base, binary)), NULL);
 }
 
 // A signer that hashes the body cannot read a stream, so a stream goes out on
 // the scheme fh_keyed pins; NULL where the API declares none.
 static ProjectNameSDK* stream_client(const char* base, voxgig_value* binary) {
   voxgig_value* opts = fh_keyed(binary_opts(base, binary));
-  return NULL == opts ? NULL : projectname_sdk_new(opts, NULL);
+  return NULL == opts ? NULL : projectname_sdk_new(at_path(opts), NULL);
 }
 
 // A transfer's limits beside the timeout feature's deadline of 50 ms.
 static ProjectNameSDK* timed_client(const char* base, double idle) {
-  return projectname_sdk_new(cmap(3, "base", v_str(base), "auth", v_null(), "feature", cmap(2,
-    "binary", cmap(1, "idle", v_num(idle)),
-    "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50)))), NULL);
+  return projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", v_null(),
+    "feature", cmap(2, "binary", cmap(1, "idle", v_num(idle)),
+    "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))))), NULL);
 }
 
 static int REOPENED = 0;
@@ -628,8 +628,8 @@ int main(void) {
   char base[64];
   char url[256];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(3, "base", v_str(base), "auth", v_null(),
-    "allow", cmap(1, "op", v_str("direct"))), NULL);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", v_null(),
+    "allow", cmap(1, "op", v_str("direct")))), NULL);
   PNError* err = NULL;
 
   // A GET with a query, and what the transport put on the wire.
@@ -845,8 +845,9 @@ int main(void) {
   char msg[128];
   for (int cleanon = 1; 0 <= cleanon; cleanon--) {
     const char* with = cleanon ? "" : ", with clean switched off";
-    ProjectNameSDK* keyed = projectname_sdk_new(cmap(4, "base", v_str(base), "auth", v_null(),
-      "apikey", v_str(REDIRECT_SECRET), "clean", cmap(1, "active", v_bool(1 == cleanon))), NULL);
+    ProjectNameSDK* keyed = projectname_sdk_new(at_path(cmap(4, "base", v_str(base),
+      "auth", v_null(), "apikey", v_str(REDIRECT_SECRET),
+      "clean", cmap(1, "active", v_bool(1 == cleanon)))), NULL);
     snprintf(url, sizeof(url), "%s/out", base);
     res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()),
       &err);
@@ -868,8 +869,8 @@ int main(void) {
     CHECK(NULL == strstr(voxgig_jsonify(away, NULL), REDIRECT_SECRET), msg);
   }
 
-  ProjectNameSDK* keyed = projectname_sdk_new(cmap(3, "base", v_str(base), "auth", v_null(),
-    "apikey", v_str(REDIRECT_SECRET)), NULL);
+  ProjectNameSDK* keyed = projectname_sdk_new(at_path(cmap(3, "base", v_str(base),
+    "auth", v_null(), "apikey", v_str(REDIRECT_SECRET))), NULL);
   snprintf(url, sizeof(url), "%s/in", base);
   res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()), &err);
   CHECK(NULL == err && 200 == to_int(getp(res, "status")), "a hop on the same origin is followed");

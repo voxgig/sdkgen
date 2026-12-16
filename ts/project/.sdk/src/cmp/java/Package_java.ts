@@ -120,6 +120,9 @@ const Package = cmp(async function Package(props: any) {
           <useModulePath>false</useModulePath>
           <forkCount>1</forkCount>
           <reuseForks>true</reuseForks>
+          <properties>
+            <configurationParameters>junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$OrderAnnotation</configurationParameters>
+          </properties>
         </configuration>
       </plugin>
     </plugins>

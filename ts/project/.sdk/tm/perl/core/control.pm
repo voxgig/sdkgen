@@ -24,6 +24,8 @@ sub new {
     signal    => $opts->{signal},
     # One of the point's declared response types, sent as Accept.
     accept    => $opts->{accept},
+    # Headers for this call alone, over the client's headers option.
+    headers   => $opts->{headers},
   }, $class;
 }
 

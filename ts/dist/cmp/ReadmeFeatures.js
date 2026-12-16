@@ -47,7 +47,7 @@ Activate a feature by name in the \`feature\` client option:
 `);
     const wrapping = features.filter((f) => f.wraps).map((f) => '`' + f.name + '`');
     if (1 < wrapping.length) {
-        if ((0, FeatureDocs_1.honoursActivationOrder)(target)) {
+        if ((0, FeatureDocs_1.honoursActivationOrder)(model, target.name)) {
             (0, jostraca_1.Content)(`> **Order matters for ${wrapping.join(', ')}.** These wrap the
 > transport, so each one wraps whatever is already installed: the order you
 > activate them in IS the nesting order. Activating them as an ordered list

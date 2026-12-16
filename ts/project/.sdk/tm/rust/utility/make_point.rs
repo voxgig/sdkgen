@@ -2,11 +2,12 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{allowed, get_str, getp, getpath, to_map};
+use crate::core::helpers::{get_str, getp, to_map};
 use crate::core::types::OutVal;
 use crate::utility::binary::{bytes_refused, lift_sources};
 use crate::utility::make_url::placeholders;
 use crate::utility::op_key::{op_action, op_keys};
+use crate::utility::option::{allows, entry, option, path, DERIVED};
 use crate::utility::param::{param_alias, param_value};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -130,23 +131,22 @@ fn select_point(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     }
 
     let op = ctx.op.borrow().clone();
-    let options = ctx.options.borrow().clone();
 
-    let allow_op_val = getpath(&["allow", "op"], &options);
-    let allow_op = match &allow_op_val {
-        Value::Str(s) => s.clone(),
-        _ => String::new(),
-    };
-    if !op_keys(ctx).iter().any(|key| allowed(&allow_op_val, key)) {
+    let allowop = option(ctx, &DERIVED.allowop);
+    if !op_keys(ctx).iter().any(|key| allows(&allowop, key)) {
         let opname = match op_action(ctx) {
             Some(action) => format!("{}:{}", op.name, action),
             None => op.name.clone(),
         };
+        let allow_op = match option(ctx, entry("allow.op")) {
+            Value::Str(s) => s,
+            _ => String::new(),
+        };
         return Err(ctx.make_error(
             "point_op_allow",
             &format!(
-                "Operation \"{}\" not allowed by SDK option allow.op value: \"{}\"",
-                opname, allow_op
+                "Operation \"{}\" not allowed by SDK option {} value: \"{}\"",
+                opname, path("allow.op"), allow_op
             ),
         ));
     }

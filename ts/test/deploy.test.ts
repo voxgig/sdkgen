@@ -218,6 +218,31 @@ describe('Deploy', () => {
     doesNotMatch(makefile, /gem publication is pending|publish pending/)
   })
 
+  test('the alias example names a target the project has and an alias its deploy reads', async () => {
+    const npm = { name: 'npm', state: 'active', vault: { recipe: 'npm', alias: 'npm' } }
+    const uploading = await render({
+      py: { name: 'py', publish: { registry: { name: 'pypi', state: 'pending' } } },
+      ts: { name: 'ts', publish: { registry: npm } },
+    })
+    match(uploading, /e\.g\. make deploy-ts NPM_ALIAS=work:npm\):/)
+
+    const unkeyed = await render({
+      ts: { name: 'ts', publish: { registry: { name: 'npm', state: 'active' } } },
+    })
+    match(unkeyed, /e\.g\. make deploy-ts GITHUB_ALIAS=work:github\):/)
+
+    const pending = await render({
+      rb: { name: 'rb', publish: { registry: { name: 'gem', state: 'pending' } } },
+      zig: { name: 'zig', publish: {} },
+    })
+    match(pending, /e\.g\. make deploy-rb GITHUB_ALIAS=work:github\):/)
+    for (const makefile of [uploading, unkeyed, pending]) {
+      const [, target, alias] = makefile.match(/e\.g\. make (deploy-\S+) (\S+)=work:/)!
+      const recipe = makefile.split('\n' + target + ':\n')[1].split('\n\n')[0]
+      ok(recipe.includes('$(' + alias + ')'), target + ' does not read ' + alias + ':\n' + recipe)
+    }
+  })
+
   // go-cli requires the SDK at its release, which `go install` must find.
   test('a Go consumer is tagged only once origin has the SDK tag its go.mod requires', async (t) => {
     const makefile = await render({

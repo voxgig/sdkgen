@@ -106,8 +106,8 @@ const AgentGuideTopWorkflow = (0, component_1.cmp)(function AgentGuideTopWorkflo
 const AgentGuideTopFeatureGuide = (0, component_1.cmp)(function AgentGuideTopFeatureGuide() {
     (0, jostraca_1.Content)((0, AgentGuideContent_1.featureSection)());
 });
-const AgentGuideTopCustomise = (0, component_1.cmp)(function AgentGuideTopCustomise() {
-    (0, jostraca_1.Content)((0, AgentGuideContent_1.customiseSection)());
+const AgentGuideTopCustomise = (0, component_1.cmp)(function AgentGuideTopCustomise(props) {
+    (0, jostraca_1.Content)((0, AgentGuideContent_1.customiseSection)(props.s.model));
 });
 const AgentGuideTopAontu = (0, component_1.cmp)(function AgentGuideTopAontu(props) {
     (0, jostraca_1.Content)((0, AgentGuideContent_1.aontuSection)(props.s.model));

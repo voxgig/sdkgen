@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { zigVarName } from './utility_zig'
 
+import { LANG } from './Language_zig'
+
 
 // The names the file examples declare beside the entity's own variable, with
 // the imports and captures zig forbids a local to shadow.
@@ -63,7 +65,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const Name = model.const.Name
   const slots = entitySlots(ent)
   const acc = zigVarName(ent.name)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const err = '*' + Name + 'Error'
   const handle = (slot: string) => eVar + '.binary(' + JSON.stringify(slot) + ')'

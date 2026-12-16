@@ -392,6 +392,21 @@ static long conn_recv(HttpConn* c, char* data, size_t len, const char** why) {
   return n;
 }
 
+// The TLS backend names an option by its id, and the model may move it.
+static void tls_refused(char* why, size_t len, const char* host, const char* refused) {
+  static const char* const IDS[] = { "tls.fingerprint", "tls.ca", NULL };
+  for (size_t i = 0; NULL != IDS[i]; i++) {
+    const char* at = strstr(refused, IDS[i]);
+    const char* path = NULL == at ? NULL : option_path(IDS[i]);
+    if (NULL != path) {
+      snprintf(why, len, "TLS with %s failed: %.*s%s%s", host, (int)(at - refused), refused,
+        path, at + strlen(IDS[i]));
+      return;
+    }
+  }
+  snprintf(why, len, "TLS with %s failed: %s", host, refused);
+}
+
 static const char* send_all(HttpConn* c, const char* data, size_t len) {
   while (0 < len) {
     const char* why = "the connection closed";
@@ -1459,9 +1474,10 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
 
   // The tls option comes first; the environment's pin and bundle stand in
   // where the option sets neither.
-  voxgig_value* options = NULL != ctx && NULL != ctx->client ? sdk_options_map(ctx->client) : NULL;
-  const char* optpin = NULL == options ? NULL : get_str(getp(options, "tls"), "fingerprint");
-  const char* ca = NULL == options ? NULL : get_str(getp(options, "tls"), "ca");
+  voxgig_value* pinv = option_value(ctx, option_entry("tls.fingerprint"));
+  voxgig_value* cav = option_value(ctx, option_entry("tls.ca"));
+  const char* optpin = voxgig_is_string(pinv) ? voxgig_as_string(pinv) : NULL;
+  const char* ca = voxgig_is_string(cav) ? voxgig_as_string(cav) : NULL;
   if (NULL != ca && '\0' == ca[strspn(ca, " \t\r\n")]) ca = NULL;
   int fromopt = NULL != optpin && '\0' != optpin[strspn(optpin, " \t\r\n")];
   const char* pintext = fromopt ? optpin + strspn(optpin, " \t\r\n") : NULL;
@@ -1470,16 +1486,20 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   int pinned = NULL != pintext && '\0' != pintext[0];
   unsigned char pin[32];
   if (pinned && !parse_pin(pintext, pin)) {
+    char why[256];
+    snprintf(why, sizeof(why), "%s is not a SHA-256 fingerprint of 64 hex digits",
+      option_path("tls.fingerprint"));
     *err = transport_error(ctx, url, "the server cannot be verified", fromopt
-      ? "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
-      : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
+      ? why : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
     return NULL;
   }
   if (u.tls) {
     if (!http_tls_available()) {
-      *err = transport_error(ctx, url, "an https:// request needs TLS, and this SDK was built "
-        "without it (TLS=none): rebuild it with TLS=openssl, or supply options.system.fetch",
-        NULL);
+      char what[256];
+      snprintf(what, sizeof(what), "an https:// request needs TLS, and this SDK was built "
+        "without it (TLS=none): rebuild it with TLS=openssl, or supply options.%s",
+        option_path("system.fetch"));
+      *err = transport_error(ctx, url, what, NULL);
       return NULL;
     }
   }
@@ -1529,7 +1549,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     char* refused = http_tls_open(io, u.host, pinned ? pin : NULL,
       NULL != bundle && '\0' != bundle[0] ? bundle : NULL, ca, &c.tls);
     if (NULL != refused) {
-      snprintf(why, sizeof(why), "TLS with %s failed: %s", u.host, refused);
+      tls_refused(why, sizeof(why), u.host, refused);
       free(refused);
       bad = why;
     }

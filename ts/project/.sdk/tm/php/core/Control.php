@@ -37,6 +37,9 @@ class ProjectNameControl
     // Called as a binary transfer moves, at most every 100 ms and once at the end.
     public mixed $progress;
 
+    // Headers for this call alone, over the client's headers option.
+    public ?array $headers;
+
     public function __construct(array $opts = [])
     {
         $this->throw_err = $opts['throw_err'] ?? null;
@@ -48,6 +51,7 @@ class ProjectNameControl
         $this->progress = $opts['progress'] ?? null;
         $this->accept = isset($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : null;
         $this->signal = $opts['signal'] ?? null;
+        $this->headers = isset($opts['headers']) && is_array($opts['headers']) ? $opts['headers'] : null;
     }
 
     public static function cancelled(mixed $signal): bool

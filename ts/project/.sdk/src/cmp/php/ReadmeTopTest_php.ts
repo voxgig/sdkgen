@@ -1,11 +1,13 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, seededList, litPair, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 // A type-correct PHP literal for a field's canonical type.
@@ -34,8 +36,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
     // Model-driven id key: null when the entity has no id-like field.
     const idF = entityIdField(exampleEntity)
     const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-    const listed = 'list' === primaryOp ? seededList('php', exampleEntity, idF, 'test01') : null
-    const recPairs = listed ? listed.record : idF ? [litPair('php', idF, '"test01"')] : []
+    const listed = 'list' === primaryOp ? seededList(LANG, exampleEntity, idF, 'test01') : null
+    const recPairs = listed ? listed.record : idF ? [litPair(LANG, idF, '"test01"')] : []
     const recBody = `[${recPairs.join(', ')}]`
     let callArg = ''
     if (listed) {
@@ -48,18 +50,18 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       callArg = 0 < items.length
         ? `[${items.map((it: any) =>
-          litPair('php', it.name, it.name === idF ? '"test01"' : phpLit(it.type))).join(', ')}]`
+          litPair(LANG, it.name, it.name === idF ? '"test01"' : phpLit(it.type))).join(', ')}]`
         : ''
     } else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
       const items = requestExampleItems(exampleEntity, primaryOp)
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      callArg = `[${chosen.map((it: any) => litPair('php', it.name, phpLit(it.type))).join(', ')}]`
+      callArg = `[${chosen.map((it: any) => litPair(LANG, it.name, phpLit(it.type))).join(', ')}]`
     }
     // A list result is an array — name the variable accordingly. The fixture
     // key is the model name, which the mock looks the entity up by.
-    const eVar = 'list' === primaryOp ? entityListVar(ename, 'php') : ename
+    const eVar = 'list' === primaryOp ? entityListVar(ename, LANG) : ename
     Content(`\`\`\`php
 // Seed fixture data so offline calls resolve without a live server.
 $client = ${model.const.Name}SDK::test([

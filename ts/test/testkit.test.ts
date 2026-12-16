@@ -6,12 +6,14 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { Aontu } from 'aontu'
+import { cmp, Project, Folder, File, Content } from 'jostraca'
 
 import {
   stageConsumer, generateInto, manifestParity, PLACEHOLDERS, volumeKey, textGuard,
 } from '../dist/testkit.js'
 
 import { checkPackage } from '../dist/action/check.js'
+import { languageFor } from '../dist/helpers/targetLanguage.js'
 
 
 const FIXTURE = Path.resolve(__dirname, '..', 'test', 'fixture', 'acme-widgets')
@@ -108,6 +110,7 @@ describe('testkit over the fixture package', () => {
       'model/feature/wfeat.aontu',
       'model/edition/wcat.aontu',
       'src/cmp/wtest/Main_wtest.ts',
+      'src/cmp/wtest/Language_wtest.ts',
       'src/cmp/edition/wcat/Main_wcat.ts',
       'tm/wtest/README.md',
     ]) {
@@ -226,6 +229,26 @@ describe('testkit over the fixture package', () => {
     deepStrictEqual(leaks, [],
       'placeholder leak — a replace map did not reach these files.\n' +
       'tokens scanned: ' + PLACEHOLDERS.join(', '))
+  })
+
+
+  test('a token the target\'s own language module declares is scanned for too', async () => {
+    const model = consumerModel(consumer.sdk)
+    const out = await generateInto(consumer, {
+      model,
+      root: cmp(function Root() {
+        Project({}, () => {
+          Folder({ name: 'wtest' }, () => {
+            File({ name: 'leak.wt' }, () => Content('ns WIDGETNS\nmod GOMODULE\n'))
+          })
+        })
+      }),
+    })
+
+    deepStrictEqual(languageFor(model, 'wtest').placeholders, { WIDGETNS: 'widget namespace' },
+      'the package\'s module did not answer for its target')
+    deepStrictEqual(out.leaks, ['wtest/leak.wt: WIDGETNS'],
+      'only the tokens every target takes and those this target declares are scanned for')
   })
 
 

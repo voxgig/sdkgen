@@ -77,20 +77,20 @@ const SUITES: Record<string, Suite> = {
   },
   rb: {
     file: 'rb/test/feature/secrets/secrets_feature_test.rb',
-    gate: /def setup\s*return if name\.start_with\?\("test_auth_off_"\)\s*unless ProjectNameConfig\.shared_config\["options"\]\.key\?\("auth"\)\s*skip\(/,
+    gate: /def setup\s*return if name\.start_with\?\("test_auth_off_"\)\s*unless ProjectNameTestRunner\.at_home\(ProjectNameConfig\.shared_config\["options"\] \|\| \{\}\)\.key\?\("auth"\)\s*skip\(/,
     whole: (src) => 1 !== count(src, /< Minitest::Test$/gm) ? 'not one test class'
       : 1 === count(src, /^ {2}def test_auth_off_\w+$/gm) ? null : 'not one auth-off test',
   },
   php: {
     file: 'php/test/feature/secrets/SecretsTest.php',
-    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth', ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\) \{\s*\$this->markTestSkipped\(/,
+    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth',\s*ProjectNameTestRunner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
     whole: (src) => 1 !== count(src, /extends TestCase$/gm) ? 'not one test class'
       : 1 === count(src, /public function testAuthOffPlacesNoCredentialAndBuysNoToken\(\): void/g)
         ? null : 'not one auth-off test',
   },
   perl: {
     file: 'perl/t/feature/secrets/secrets.t',
-    gate: /^if \(!exists ProjectNameConfig::make_config\(\)->\{options\}\{auth\}\) \{\s*auth_off\('config'\);\s*SKIP: \{\s*skip\("[^"]+", 1\);\s*\}\s*done_testing;\s*exit 0;\s*\}/m,
+    gate: /^if \(!exists ProjectNameTestRunner::at_home\(ProjectNameConfig::make_config\(\)->\{options\} \/\/ \{\}\)->\{auth\}\) \{\s*auth_off\('config'\);\s*SKIP: \{\s*skip\("[^"]+", 1\);\s*\}\s*done_testing;\s*exit 0;\s*\}/m,
     before: /^(SKIP: )?\{$|^subtest\b/m,
     whole: (src) => 1 === count(src, /^auth_off\('option', 'auth' => undef\);$/gm)
       ? null : 'the auth-off case does not run where the config declares auth',
@@ -134,7 +134,7 @@ const SUITES: Record<string, Suite> = {
   },
   rust: {
     file: 'rust/tests/feature/secrets/main.rs',
-    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\)\s*\}/,
+    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\)\s*\}/,
     each: {
       test: /^#\[test\]\nfn (?!auth_off_)/gm,
       guarded: /^#\[test\]\nfn \w+\(\) \{\n {4}if skipped_without_auth\(\) \{\n {8}return;\n {4}\}\n/gm,
@@ -150,12 +150,12 @@ const SUITES: Record<string, Suite> = {
   },
   c: {
     file: 'c/tests/feature/secrets/secrets_test.c',
-    gate: /int main\(void\) \{\s*(\/\/[^\n]*\n\s*)*if \(!voxgig_is_map\(getpath2\(shared_config\(\), "options", "auth"\)\)\) \{\s*printf\("SKIP \[secrets\]: [^"]+\\n"\);\s*RUN\(t_auth_off\);\s*TEST_SUMMARY\("secrets"\);\s*\}/,
+    gate: /int main\(void\) \{\s*(\/\/[^\n]*\n\s*)*if \(!voxgig_is_map\(getp\(at_home\(getp\(shared_config\(\), "options"\)\), "auth"\)\)\) \{\s*printf\("SKIP \[secrets\]: [^"]+\\n"\);\s*RUN\(t_auth_off\);\s*TEST_SUMMARY\("secrets"\);\s*\}/,
     whole: (src) => 2 === count(src, /^ {2,4}RUN\(t_auth_off\);$/gm) ? null : 'the auth-off case is not run in both branches',
   },
   cpp: {
     file: 'cpp/test/feature/secrets/secrets_test.cpp',
-    gate: /int main\(\) \{\s*(\/\/[^\n]*\n\s*)*if \(!getp\(getp\(sharedConfig\(\), Value\("options"\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << " {2}SKIP \[secrets\]: [^"]+\\n";\s*RUN\(t_auth_off\);\s*return sdktest::summary\("secrets_test"\);\s*\}/,
+    gate: /int main\(\) \{\s*(\/\/[^\n]*\n\s*)*if \(!getp\(sdktest::atHome\(getp\(sharedConfig\(\), Value\("options"\)\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << " {2}SKIP \[secrets\]: [^"]+\\n";\s*RUN\(t_auth_off\);\s*return sdktest::summary\("secrets_test"\);\s*\}/,
     whole: (src) => 2 === count(src, /^ {2,4}RUN\(t_auth_off\);$/gm) ? null : 'the auth-off case is not run in both branches',
   },
   ocaml: {

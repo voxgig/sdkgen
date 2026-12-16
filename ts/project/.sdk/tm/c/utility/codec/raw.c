@@ -8,13 +8,14 @@
 #include <string.h>
 
 static PNError* too_large(Context* ctx, const char* code, size_t max, long long declared) {
-  char msg[160];
+  char msg[320];
+  const char* path = option_path("limit.buffer");
   if (declared < 0) {
-    snprintf(msg, sizeof(msg), "response: body is longer than maxBuffer (%llu bytes)",
+    snprintf(msg, sizeof(msg), "response: body is longer than %s (%llu bytes)", path,
       (unsigned long long)max);
   } else {
-    snprintf(msg, sizeof(msg), "response: body of %lld bytes exceeds maxBuffer (%llu bytes)",
-      declared, (unsigned long long)max);
+    snprintf(msg, sizeof(msg), "response: body of %lld bytes exceeds %s (%llu bytes)",
+      declared, path, (unsigned long long)max);
   }
   return context_make_error(ctx, code, msg);
 }

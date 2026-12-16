@@ -389,8 +389,8 @@ void rawReadCase(const std::string& ename, const Value& point, const std::string
 // read no further; one within it is sent whole.
 void bareStreamCase(const std::string& ename, const std::string& op, const Value& point,
                     const std::string& label) {
-  auto small = std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://127.0.0.1:1") },
-    { "auth", Value(nullptr) }, { "maxBuffer", Value(1024) }, { "system", vmap({ { "fetch", fetchValue() } }) } }));
+  auto small = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") },
+    { "auth", Value(nullptr) }, { "maxBuffer", Value(1024) }, { "system", vmap({ { "fetch", fetchValue() } }) } })));
   auto bare = [](int count, std::size_t size, std::shared_ptr<int> pulled) {
     return Value(vs::Injector([count, size, pulled](vs::Injection&, const Value& arg,
                                                     const std::string&, const Value&) -> Value {
@@ -522,8 +522,8 @@ std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& ti
     for (const auto& kv : *timeout.as_map()) map_put(t, kv.first, kv.second);
     map_put(feature, "timeout", t);
   }
-  LIMIT_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://limits.test") },
-    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", limitFetch() } }) }, { "feature", feature } })));
+  LIMIT_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://limits.test") },
+    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", limitFetch() } }) }, { "feature", feature } }))));
   return LIMIT_CLIENTS.back();
 }
 
@@ -639,8 +639,8 @@ std::vector<std::shared_ptr<ProjectNameSDK>> CORE_CLIENTS;
 void coreCase(const std::string& ename, const Value& point, const std::string& label,
               const std::string& code, const std::string& says) {
 #if CODEC_HAS_HANDLE
-  CORE_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://api.test") },
-    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", coreFetch() } }) } })));
+  CORE_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://api.test") },
+    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", coreFetch() } }) } }))));
   SdkEntityPtr e = CORE_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));
@@ -777,12 +777,12 @@ std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
 
 SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
                           bool self = false) {
-  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(fh::fhSigned(vmap({ { "base", Value(API) },
+  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(fh::fhSigned(vmap({ { "base", Value(API) },
     { "apikey", Value(ORIGIN_SECRET) }, { "secret", Value(ORIGIN_SECRET) },
     { "system", vmap({ { "fetch", originFetch(self) } }) },
     { "clean", vmap({ { "values", Value(ORIGIN_SECRET) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },
-                        { "x-want", Value(want) } }) } }))));
+                        { "x-want", Value(want) } }) } })))));
   SdkEntityPtr e = ORIGIN_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));
@@ -865,9 +865,9 @@ std::vector<std::string> sortedKeys(const Value& m) {
 }  // namespace
 
 int main() {
-  CLIENT = std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://127.0.0.1:1") },
+  CLIENT = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value("http://127.0.0.1:1") },
     { "auth", Value(nullptr) },
-    { "system", vmap({ { "fetch", fetchValue() } }) } }));
+    { "system", vmap({ { "fetch", fetchValue() } }) } })));
 
   Value entities = getp(sharedConfig(), "entity");
   for (const auto& ename : sortedKeys(entities)) {

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { rbListArgs } from './utility_rb'
+import { quickClient, rbListArgs } from './utility_rb'
+
+import { LANG } from './Language_rb'
 
 
 // A type-correct, executable Ruby literal for a param: numeric/boolean/
@@ -21,7 +23,7 @@ function rbLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('rb', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -34,16 +36,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" => ENV["${envName(model)}_APIKEY"],`] : []),
-    ...(showSecret ? [`"secret" => ENV["${envName(model)}_SECRET"],`] : []),
-    ...(0 === svars.length ? [] : [`"server" => {` +
-      svars.map((v: any) => `\n    "${v.name}" => "<${v.name}>",`).join('') + `\n  },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${model.const.Name}SDK.new`
-    : `${model.const.Name}SDK.new({${ctorFields.map((f: string) => '\n  ' + f).join('')}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`\`\`\`ruby
 require_relative "${model.const.Name}_sdk"
@@ -56,7 +49,7 @@ client = ${ctor}
     const eName = nom(exampleEntity, 'Name')
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Ruby keyword (e.g. `self`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'rb')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
@@ -64,8 +57,8 @@ client = ${ctor}
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (an Array of entities, one per record; raises on error)
-${entityListVar(eVar, 'rb')} = client.${eName}.list${rbListArgs(exampleEntity)}
-${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
+${entityListVar(eVar, LANG)} = client.${eName}.list${rbListArgs(exampleEntity)}
+${entityListVar(eVar, LANG)}.each { |item| puts item.data_get }
 `)
       hasCall = true
     }
@@ -76,7 +69,7 @@ ${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{ ${loadItems.map((it: any) =>
-          `${litString('rb', it.name)} => ${rbLit(it.type,
+          `${litString(LANG, it.name)} => ${rbLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')} }`
         : ''
       Content(`

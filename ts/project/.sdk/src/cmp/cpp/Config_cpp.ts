@@ -21,6 +21,8 @@ import {
   cppConfigLiterals,
 } from './utility_cpp'
 
+import { LANG } from './Language_cpp'
+
 
 function pluginDefinitions(model: Model, target: any):
   Record<string, { syms: Record<string, string>, groups: number }> {
@@ -217,8 +219,8 @@ SecretsRawResponse secrets_rawfetch(
   out.ok = false;
   out.err = "secrets: the token exchange has no HTTP transport: this SDK selected "
     "no secrets plugin group, so the vendored HTTPS client is not compiled; "
-    "supply options.system.fetch or activate a plugin group (URL was: \\"" +
-    url + "\\")";
+    "supply options." + util::optionPath("system.fetch") + " or activate a plugin group "
+    "(URL was: \\"" + url + "\\")";
   return out;
 }
 
@@ -306,7 +308,7 @@ namespace sdk {
 
 const char* config_json() {
   return
-${templateSafe('cpp', cppConfigLiterals(configDef))};
+${templateSafe(LANG, cppConfigLiterals(configDef))};
 }
 
 } // namespace sdk

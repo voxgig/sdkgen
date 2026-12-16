@@ -16,8 +16,10 @@ use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
+use Cwd ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 # True when this SDK was generated with the named feature.
 sub has_feature {
@@ -88,8 +90,8 @@ SKIP: {
     {
       my $sdk = ProjectNameSDK->test(
         { 'entity' => $seed },
-        { 'feature' => { 'streaming' => {
-          'active' => Voxgig::Struct::JTRUE() } } });
+        ProjectNameTestRunner::at_path({ 'feature' => { 'streaming' => {
+          'active' => Voxgig::Struct::JTRUE() } } }));
       my $ent = $sdk->$method(undef);
       my $seen = drain($ent->stream('list', {}, undef));
       is(scalar @$seen, 3, 'stream (streaming active) yields all items');
@@ -101,8 +103,8 @@ SKIP: {
     {
       my $sdk = ProjectNameSDK->test(
         { 'entity' => $seed },
-        { 'feature' => { 'streaming' => {
-          'active' => Voxgig::Struct::JTRUE(), 'chunkSize' => 2 } } });
+        ProjectNameTestRunner::at_path({ 'feature' => { 'streaming' => {
+          'active' => Voxgig::Struct::JTRUE(), 'chunkSize' => 2 } } }));
       my $ent = $sdk->$method(undef);
       my $batches = drain($ent->stream('list', {}, undef));
       is(scalar @$batches, 2, 'stream chunkSize groups items into 2 batches');
@@ -114,8 +116,8 @@ SKIP: {
     {
       my $sdk = ProjectNameSDK->test(
         { 'entity' => $seed },
-        { 'feature' => { 'streaming' => {
-          'active' => Voxgig::Struct::JTRUE() } } });
+        ProjectNameTestRunner::at_path({ 'feature' => { 'streaming' => {
+          'active' => Voxgig::Struct::JTRUE() } } }));
       my $ent = $sdk->$method(undef);
       my $cancel = 0;
       my $iter = $ent->stream('list', {}, { 'signal' => sub { $cancel } });

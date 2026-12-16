@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +8,9 @@ import {
 
 import { javaVarName, javaLit, javaOptionPuts } from './utility_java'
 
-const lit = (text: any): string => stringLiteral('java', String(text))
+import { LANG, javaMapItems, javaMapOf } from './Language_java'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

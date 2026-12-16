@@ -1,9 +1,12 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath, nom } from '@voxgig/apidef'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+import { phpOptionArray } from './utility_php'
+import { LANG, phpEntityAccessor } from './Language_php'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -21,10 +24,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `getenv("${env}")`])
+  const fetchClient = `new ${model.const.Name}SDK(${phpOptionArray(optionPairs(model, [...credential,
+    ['base', '"http://localhost:8080"'], ['system.fetch', '$mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op) — never fabricate a
@@ -41,11 +48,11 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
   const listed = exampleEntity && 'list' === primaryOp
-    ? seededList('php', exampleEntity, idF, 'test01') : null
+    ? seededList(LANG, exampleEntity, idF, 'test01') : null
   const seedSentence = idF
     ? '. Seed fixture\ndata via the `entity` option so offline calls resolve without a live server'
     : ''
-  const record = idF ? (listed ? listed.record : [litPair('php', idF, '"test01"')]).join(', ') : ''
+  const record = idF ? (listed ? listed.record : [litPair(LANG, idF, '"test01"')]).join(', ') : ''
   const testCtor = idF
     ? `${model.const.Name}SDK::test([\n    "entity" => ["${exampleEntity.name}" => ["test01" => [${record}]]],\n])`
     : `${model.const.Name}SDK::test()`
@@ -56,14 +63,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = matchExampleItems(exampleEntity, primaryOp, idF)
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testCallArg = 0 < items.length
-      ? `[${items.map((it: any) => litPair('php', it.name, it.name === idF ? '"test01"' : phpLit(it.type))).join(', ')}]`
+      ? `[${items.map((it: any) => litPair(LANG, it.name, it.name === idF ? '"test01"' : phpLit(it.type))).join(', ')}]`
       : ''
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testCallArg = `[${chosen.map((it: any) => litPair('php', it.name, phpLit(it.type))).join(', ')}]`
+    testCallArg = `[${chosen.map((it: any) => litPair(LANG, it.name, phpLit(it.type))).join(', ')}]`
   }
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -156,12 +163,7 @@ $mock_fetch = function ($url, $init) {
     ];
 };
 
-$client = new ${model.const.Name}SDK([${credential.map(([name, env]) => `\n    "${name}" => getenv("${env}"),`).join('')}
-    "base" => "http://localhost:8080",
-    "system" => [
-        "fetch" => $mock_fetch,
-    ],
-]);
+$client = ${fetchClient};
 \`\`\`
 
 ### Run live tests

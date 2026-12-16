@@ -33,17 +33,20 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
+var __exportStar = (this && this.__exportStar) || function(m, exports) {
+    for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
+};
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ReadmeModel = exports.ReadmeIntro = exports.ReadmeErrors = exports.ReadmeQuick = exports.ReadmeInstall = exports.AgentGuideFeature = exports.AgentGuide = exports.AgentGuideTop = exports.ReadmeTop = exports.Readme = exports.TEST_CONTROL_EXCLUDE = exports.TestControl = exports.Test = exports.Feature = exports.Entity = exports.Changelog = exports.npmTrustScript = exports.PublishWorkflow = exports.Security = exports.VERSION_EXCLUDE = exports.LICENSE_EXCLUDE = exports.TargetVersion = exports.TargetLicense = exports.License = exports.Deploy = exports.Main = exports.List = exports.Slot = exports.Line = exports.Inject = exports.Fragment = exports.Copy = exports.Content = exports.File = exports.Folder = exports.Project = exports.omap = exports.deep = exports.indent = exports.template = exports.getx = exports.get = exports.vmap = exports.cmap = exports.kebabify = exports.camelify = exports.snakify = exports.each = exports.names = exports.cmp = void 0;
-exports.rawStringLiteral = exports.clean = exports.configPlaced = exports.configOptions = exports.configDefinition = exports.configReprSetting = exports.configRepr = exports.isConfigData = exports.CONFIG_REPR_VALUES = exports.CONFIG_DATA_THRESHOLD = exports.isHttpBasicAuth = exports.isAuthSuppressed = exports.credentialPlacement = exports.resolveAuthName = exports.resolveAuthIn = exports.resolveAuthPrefix = exports.isAuthActive = exports.requirePath = exports.Jostraca = exports.opRequestBody = exports.opRawBody = exports.codecsUsed = exports.codecTier = exports.codecSuite = exports.codecExcludes = exports.atTier = exports.CODEC_TIERS = exports.CODEC_DIR = exports.CODECS = exports.bodyNote = exports.RAW_BODY = exports.definitionPlan = exports.hasLiveScenarios = exports.boundedFacts = exports.pointFacts = exports.liveHint = exports.resolvedFor = exports.registerComponent = exports.FeatureHook = exports.fileMethods = exports.ReadmeEntityFiles = exports.ReadmeRefFiles = exports.ReadmeRefOptions = exports.ReadmeRefServers = exports.ReadmeRefFeatures = exports.ReadmeRef = exports.ReadmeExplanation = exports.ReadmeHowto = exports.ReadmeEntity = exports.ReadmeOptions = void 0;
-exports.entityActions = exports.opActions = exports.ownPoint = exports.opNeedsHandle = exports.opNeedsAction = exports.invalidRequest = exports.routeDirectPath = exports.routeParams = exports.fileContentDigest = exports.entitySession = exports.activeArgs = exports.opReachableAt = exports.opReachable = exports.opTypeParams = exports.opParams = exports.opTypeName = exports.OP_SUFFIX = exports.canonScalarKey = exports.canonKey = exports.canonToDtype = exports.entitySpecMap = exports.featureOptionSpec = exports.optionTable = exports.optionSpec = exports.validateSeeds = exports.entitySpecs = exports.entityOpSpec = exports.entityDataSpec = exports.canonToSpec = exports.canonToType = exports.liveDirectDiscovery = exports.graphqlDirectSkip = exports.primaryPoint = exports.ownPointFirst = exports.pointIsGraphql = exports.pointPathKey = exports.pointTerminalParam = exports.pointPlaceholders = exports.pointSlash = exports.pointParts = exports.pointSegments = exports.optionalDeps = exports.collectDeps = exports.getMatchEntries = exports.flowSteps = exports.hasParamAncestors = exports.paramAncestors = exports.entityRelationName = exports.buildIdNames = exports.SdkGenError = void 0;
-exports.rbSafeTypeName = exports.isRbSdkConstant = exports.isRbCoreConstant = exports.entityCacheField = exports.phpEntityAccessor = exports.entityListVar = exports.entityItemsPhrase = exports.fileExampleVarName = exports.exampleVarName = exports.safeVarName = exports.isReservedName = exports.fact = exports.infoSecurity = exports.deriveSecurity = exports.applyFacts = exports.cdTarget = exports.readerDir = exports.envLocalAt = exports.templateSafe = exports.stringLiteral = exports.sourceString = exports.jvmStringChunks = exports.guardModel = exports.guardFlowSteps = exports.guardModelNames = exports.entityCollection = exports.deriveEntityNames = exports.warnUnsignedDigests = exports.unsignedDigests = exports.warnUngeneratedOps = exports.ungeneratedOps = exports.warnEntityTypeCollisions = exports.entityTypeCollisions = exports.entityConstructorName = exports.entityMatchItems = exports.entityClassName = exports.pickExampleEntity = exports.entityPrimaryOp = exports.introOps = exports.entityOps = exports.entityRecordIdField = exports.entityDataIdField = exports.entityIdField = exports.opTypeShape = exports.opRequestShape = exports.directRoute = exports.entityPath = exports.modelCodecs = exports.slotMedia = exports.entitySlots = void 0;
-exports.liveStepId = exports.liveFlowSteps = exports.LIVE_GETONLY_ENV = exports.liveEntity = exports.liveFlowRoutes = exports.flowRemoveChecked = exports.flowOwnIdParams = exports.flowLoadReadsRecord = exports.flowLoadRoute = exports.liveStepExamples = exports.liveRouteExamples = exports.directPoint = exports.liveQueryExamples = exports.liveExampleIds = exports.liveIdKey = exports.liveUnrouted = exports.liveLoadComparesId = exports.liveRepeatsId = exports.liveIdentity = exports.liveFlowNeeds = exports.liveStrictNote = exports.liveStrict = exports.serverVarEnv = exports.hasServerVariables = exports.clientOptions = exports.serverVariables = exports.MCP_WRITE_OPS = exports.MCP_READ_OPS = exports.mcpTools = exports.swiftTypeName = exports.phpTypeName = exports.rbTypeName = exports.pyMatchTypeName = exports.goMatchTypeName = exports.tsMatchTypeName = exports.tsTypeName = exports.elixirAccessor = exports.elixirAccessorNames = exports.elixirTypeName = exports.elixirTypeNames = exports.elixirSafeTypeName = exports.isElixirReservedType = exports.tsSafeTypeName = exports.isTsSdkType = exports.isTsReservedType = exports.phpSafeTypeName = exports.isPhpSdkClass = exports.isPhpReservedType = exports.swiftSafeTypeName = exports.isSwiftSdkType = void 0;
-exports.readManifest = exports.manifestPath = exports.MANIFEST = exports.definitionNames = exports.definitionFolder = exports.definitionPath = exports.TAGS = exports.unknownTags = exports.featureTags = exports.jsObject = exports.serverVariableOption = exports.optionPairs = exports.optionPath = exports.optionDocs = exports.featureDocs = exports.targetFeatures = exports.featureApplies = exports.stationLibrary = exports.pluginExcludesFor = exports.pluginExcludes = exports.inactiveFeatureExcludes = exports.srcFeatureExcludes = exports.fullsetExcludes = exports.featureExcludes = exports.findFeatureSources = exports.availableFeatures = exports.featureOf = exports.litString = exports.litPair = exports.litFor = exports.dataArg = exports.javaMapItems = exports.javaMapOf = exports.javaMap = exports.seededList = exports.listMatchArg = exports.matchArg = exports.matchExampleItems = exports.sendsId = exports.requestExampleItems = exports.requiredItems = exports.idLiteral = exports.primaryOpCall = exports.liveExcludedSummary = exports.liveExcludedLines = exports.liveDirectGetOnly = exports.liveGates = exports.liveFlowPlan = exports.liveGetOnlyReason = exports.liveGetOnly = void 0;
-exports.npmScriptTestSome = exports.npmScriptEnv = exports.npmScriptRm = exports.consumedTarget = exports.alongsideNote = exports.seriesList = exports.modelText = exports.GENERATOR_URL = exports.SECURITY_EMAIL = exports.PUBLISHER_URL = exports.PUBLISHER = exports.originName = exports.langLabel = exports.apiName = exports.repoInfo = exports.packageVersion = exports.goPackageIdent = exports.goVersion = exports.goModule = exports.envToken = exports.envName = exports.contributorList = exports.authorInfo = exports.securityContact = exports.isDefaultPublisher = exports.publisherInfo = exports.keywords = exports.nonAffiliation = exports.tomlString = exports.pkgDescription = exports.vendorCommand = exports.registryName = exports.isPublished = exports.registryNote = exports.registryState = exports.installCommand = exports.sdkName = exports.hasPackageName = exports.packageName = exports.prefixLeadingDigit = exports.luaString = exports.luaKey = exports.jsQuote = exports.jsKey = exports.jsOptProp = exports.jsProp = exports.validateManifest = void 0;
+exports.ReadmeIntro = exports.errorsDirectLead = exports.ReadmeErrors = exports.ReadmeQuick = exports.ReadmeInstall = exports.AgentGuideFeature = exports.AgentGuide = exports.AgentGuideTop = exports.ReadmeTop = exports.Readme = exports.TEST_CONTROL_EXCLUDE = exports.TestControl = exports.Test = exports.Feature = exports.Entity = exports.Changelog = exports.npmTrustScript = exports.PublishWorkflow = exports.Security = exports.VERSION_EXCLUDE = exports.LICENSE_EXCLUDE = exports.TargetVersion = exports.TargetLicense = exports.License = exports.Deploy = exports.Main = exports.List = exports.Slot = exports.Line = exports.Inject = exports.Fragment = exports.Copy = exports.Content = exports.File = exports.Folder = exports.Project = exports.omap = exports.deep = exports.indent = exports.template = exports.getx = exports.get = exports.vmap = exports.cmap = exports.kebabify = exports.camelify = exports.snakify = exports.each = exports.names = exports.cmp = void 0;
+exports.configDefinition = exports.configReprSetting = exports.configRepr = exports.isConfigData = exports.CONFIG_REPR_VALUES = exports.CONFIG_DATA_THRESHOLD = exports.isHttpBasicAuth = exports.isAuthSuppressed = exports.credentialPlacement = exports.resolveAuthName = exports.resolveAuthIn = exports.resolveAuthPrefix = exports.isAuthActive = exports.requirePath = exports.Jostraca = exports.opRequestBody = exports.opRawBody = exports.codecsUsed = exports.codecTier = exports.codecSuite = exports.codecExcludes = exports.atTier = exports.CODEC_TIERS = exports.CODEC_DIR = exports.CODECS = exports.bodyNote = exports.RAW_BODY = exports.definitionPlan = exports.hasLiveScenarios = exports.boundedFacts = exports.pointFacts = exports.liveHint = exports.resolvedFor = exports.registerComponent = exports.FeatureHook = exports.fileMethods = exports.ReadmeEntityFiles = exports.ReadmeRefFiles = exports.ReadmeRefOptions = exports.ReadmeRefServers = exports.ReadmeRefFeatures = exports.ReadmeRef = exports.explainState = exports.explainFeatureClass = exports.explainDirect = exports.ReadmeExplanation = exports.ReadmeHowto = exports.ReadmeEntity = exports.ReadmeOptions = exports.ReadmeModel = void 0;
+exports.invalidRequest = exports.routeDirectPath = exports.routeParams = exports.fileContentDigest = exports.entitySession = exports.activeArgs = exports.opReachableAt = exports.opReachable = exports.opTypeParams = exports.opParams = exports.opTypeName = exports.OP_SUFFIX = exports.canonScalarKey = exports.targetWording = exports.targetLanguage = exports.JSON_LANG = exports.canonKey = exports.entitySpecMap = exports.featureOptionSpec = exports.optionTable = exports.optionSpec = exports.validateSeeds = exports.entitySpecs = exports.entityOpSpec = exports.entityDataSpec = exports.canonToSpec = exports.liveDirectDiscovery = exports.graphqlDirectSkip = exports.primaryPoint = exports.ownPointFirst = exports.pointIsGraphql = exports.pointPathKey = exports.pointTerminalParam = exports.pointPlaceholders = exports.pointSlash = exports.pointParts = exports.pointSegments = exports.optionalDeps = exports.collectDeps = exports.getMatchEntries = exports.flowSteps = exports.hasParamAncestors = exports.paramAncestors = exports.entityRelationName = exports.buildIdNames = exports.SdkGenError = exports.rawStringLiteral = exports.clean = exports.configPlaced = exports.configOptions = void 0;
+exports.clientOptions = exports.serverVariables = exports.MCP_WRITE_OPS = exports.MCP_READ_OPS = exports.mcpTools = exports.entityCacheField = exports.typeNames = exports.safeNames = exports.matchTypeNames = exports.constructorNames = exports.entityNames = exports.entityItemsPhrase = exports.fact = exports.infoSecurity = exports.deriveSecurity = exports.applyFacts = exports.cdTarget = exports.readerDir = exports.envLocalAt = exports.guardModel = exports.guardFlowSteps = exports.guardModelNames = exports.entityCollection = exports.deriveEntityNames = exports.warnUnsignedDigests = exports.unsignedDigests = exports.warnUngeneratedOps = exports.ungeneratedOps = exports.entityTypeCollisions = exports.entityMatchItems = exports.entityClassName = exports.pickExampleEntity = exports.entityPrimaryOp = exports.introOps = exports.entityOps = exports.entityRecordIdField = exports.entityDataIdField = exports.entityIdField = exports.opTypeShape = exports.opRequestShape = exports.directRoute = exports.entityPath = exports.modelCodecs = exports.slotMedia = exports.entitySlots = exports.entityActions = exports.opActions = exports.ownPoint = exports.opNeedsHandle = exports.opNeedsAction = void 0;
+exports.featureApplies = exports.stationLibrary = exports.pluginExcludesFor = exports.pluginExcludes = exports.inactiveFeatureExcludes = exports.srcFeatureExcludes = exports.fullsetExcludes = exports.featureExcludes = exports.findFeatureSources = exports.availableFeatures = exports.featureOf = exports.matchExampleItems = exports.sendsId = exports.requestExampleItems = exports.requiredItems = exports.exampleValue = exports.entityName = exports.introCall = exports.idLiteral = exports.liveExcludedSummary = exports.liveExcludedLines = exports.liveDirectGetOnly = exports.liveGates = exports.liveFlowPlan = exports.liveGetOnlyReason = exports.liveGetOnly = exports.liveStepId = exports.liveFlowSteps = exports.LIVE_GETONLY_ENV = exports.liveEntity = exports.liveFlowRoutes = exports.flowRemoveChecked = exports.flowOwnIdParams = exports.flowLoadReadsRecord = exports.flowLoadRoute = exports.liveStepExamples = exports.liveRouteExamples = exports.directPoint = exports.liveQueryExamples = exports.liveExampleIds = exports.liveIdKey = exports.liveUnrouted = exports.liveLoadComparesId = exports.liveRepeatsId = exports.liveIdentity = exports.liveFlowNeeds = exports.liveStrictNote = exports.liveStrict = exports.serverVarEnv = exports.hasServerVariables = void 0;
+exports.npmScriptRm = exports.consumedTarget = exports.alongsideNote = exports.seriesList = exports.modelText = exports.GENERATOR_URL = exports.SECURITY_EMAIL = exports.PUBLISHER_URL = exports.PUBLISHER = exports.originName = exports.apiName = exports.repoInfo = exports.packageVersion = exports.envToken = exports.envName = exports.contributorList = exports.authorInfo = exports.securityContact = exports.isDefaultPublisher = exports.publisherInfo = exports.keywords = exports.nonAffiliation = exports.tomlString = exports.pkgDescription = exports.vendorCommand = exports.registryName = exports.isPublished = exports.registryNote = exports.registryState = exports.installCommand = exports.sdkName = exports.hasPackageName = exports.prefixLeadingDigit = exports.validateManifest = exports.readManifest = exports.manifestPath = exports.MANIFEST = exports.definitionNames = exports.definitionFolder = exports.definitionPath = exports.TAGS = exports.unknownTags = exports.featureTags = exports.serverVariableOption = exports.optionMap = exports.optionPairs = exports.optionPath = exports.optionDocs = exports.featureDocs = exports.targetFeatures = void 0;
+exports.npmScriptTestSome = exports.npmScriptEnv = void 0;
 exports.SdkGen = SdkGen;
 exports.projectConst = projectConst;
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -125,6 +128,7 @@ const ReadmeQuick_1 = require("./cmp/ReadmeQuick");
 Object.defineProperty(exports, "ReadmeQuick", { enumerable: true, get: function () { return ReadmeQuick_1.ReadmeQuick; } });
 const ReadmeErrors_1 = require("./cmp/ReadmeErrors");
 Object.defineProperty(exports, "ReadmeErrors", { enumerable: true, get: function () { return ReadmeErrors_1.ReadmeErrors; } });
+Object.defineProperty(exports, "errorsDirectLead", { enumerable: true, get: function () { return ReadmeErrors_1.errorsDirectLead; } });
 const ReadmeIntro_1 = require("./cmp/ReadmeIntro");
 Object.defineProperty(exports, "ReadmeIntro", { enumerable: true, get: function () { return ReadmeIntro_1.ReadmeIntro; } });
 const ReadmeModel_1 = require("./cmp/ReadmeModel");
@@ -137,6 +141,9 @@ const ReadmeHowto_1 = require("./cmp/ReadmeHowto");
 Object.defineProperty(exports, "ReadmeHowto", { enumerable: true, get: function () { return ReadmeHowto_1.ReadmeHowto; } });
 const ReadmeExplanation_1 = require("./cmp/ReadmeExplanation");
 Object.defineProperty(exports, "ReadmeExplanation", { enumerable: true, get: function () { return ReadmeExplanation_1.ReadmeExplanation; } });
+Object.defineProperty(exports, "explainDirect", { enumerable: true, get: function () { return ReadmeExplanation_1.explainDirect; } });
+Object.defineProperty(exports, "explainFeatureClass", { enumerable: true, get: function () { return ReadmeExplanation_1.explainFeatureClass; } });
+Object.defineProperty(exports, "explainState", { enumerable: true, get: function () { return ReadmeExplanation_1.explainState; } });
 const ReadmeRef_1 = require("./cmp/ReadmeRef");
 Object.defineProperty(exports, "ReadmeRef", { enumerable: true, get: function () { return ReadmeRef_1.ReadmeRef; } });
 const ReadmeRefFeatures_1 = require("./cmp/ReadmeRefFeatures");
@@ -199,11 +206,6 @@ const flowGuard_1 = require("./helpers/flowGuard");
 Object.defineProperty(exports, "guardFlowSteps", { enumerable: true, get: function () { return flowGuard_1.guardFlowSteps; } });
 const guardModel_1 = require("./helpers/guardModel");
 Object.defineProperty(exports, "guardModel", { enumerable: true, get: function () { return guardModel_1.guardModel; } });
-const sourcestring_1 = require("./helpers/sourcestring");
-Object.defineProperty(exports, "jvmStringChunks", { enumerable: true, get: function () { return sourcestring_1.jvmStringChunks; } });
-Object.defineProperty(exports, "sourceString", { enumerable: true, get: function () { return sourcestring_1.sourceString; } });
-Object.defineProperty(exports, "stringLiteral", { enumerable: true, get: function () { return sourcestring_1.stringLiteral; } });
-Object.defineProperty(exports, "templateSafe", { enumerable: true, get: function () { return sourcestring_1.templateSafe; } });
 const readerdir_1 = require("./helpers/readerdir");
 Object.defineProperty(exports, "cdTarget", { enumerable: true, get: function () { return readerdir_1.cdTarget; } });
 Object.defineProperty(exports, "envLocalAt", { enumerable: true, get: function () { return readerdir_1.envLocalAt; } });
@@ -218,10 +220,13 @@ const targetrun_1 = require("./helpers/targetrun");
 const generated_1 = require("./helpers/generated");
 const component_1 = require("./helpers/component");
 const canonType_1 = require("./helpers/canonType");
-Object.defineProperty(exports, "canonToType", { enumerable: true, get: function () { return canonType_1.canonToType; } });
-Object.defineProperty(exports, "canonToDtype", { enumerable: true, get: function () { return canonType_1.canonToDtype; } });
 Object.defineProperty(exports, "canonKey", { enumerable: true, get: function () { return canonType_1.canonKey; } });
 Object.defineProperty(exports, "canonScalarKey", { enumerable: true, get: function () { return canonType_1.canonScalarKey; } });
+const language_1 = require("./helpers/language");
+Object.defineProperty(exports, "JSON_LANG", { enumerable: true, get: function () { return language_1.JSON_LANG; } });
+const targetLanguage_1 = require("./helpers/targetLanguage");
+Object.defineProperty(exports, "targetLanguage", { enumerable: true, get: function () { return targetLanguage_1.targetLanguage; } });
+Object.defineProperty(exports, "targetWording", { enumerable: true, get: function () { return targetLanguage_1.targetWording; } });
 const canonSpec_1 = require("./helpers/canonSpec");
 Object.defineProperty(exports, "canonToSpec", { enumerable: true, get: function () { return canonSpec_1.canonToSpec; } });
 Object.defineProperty(exports, "entityDataSpec", { enumerable: true, get: function () { return canonSpec_1.entityDataSpec; } });
@@ -266,10 +271,8 @@ Object.defineProperty(exports, "invalidRequest", { enumerable: true, get: functi
 Object.defineProperty(exports, "entityPrimaryOp", { enumerable: true, get: function () { return opShape_1.entityPrimaryOp; } });
 Object.defineProperty(exports, "pickExampleEntity", { enumerable: true, get: function () { return opShape_1.pickExampleEntity; } });
 Object.defineProperty(exports, "entityClassName", { enumerable: true, get: function () { return opShape_1.entityClassName; } });
-Object.defineProperty(exports, "entityConstructorName", { enumerable: true, get: function () { return opShape_1.entityConstructorName; } });
 Object.defineProperty(exports, "entityMatchItems", { enumerable: true, get: function () { return opShape_1.entityMatchItems; } });
 Object.defineProperty(exports, "entityTypeCollisions", { enumerable: true, get: function () { return opShape_1.entityTypeCollisions; } });
-Object.defineProperty(exports, "warnEntityTypeCollisions", { enumerable: true, get: function () { return opShape_1.warnEntityTypeCollisions; } });
 Object.defineProperty(exports, "ungeneratedOps", { enumerable: true, get: function () { return opShape_1.ungeneratedOps; } });
 Object.defineProperty(exports, "warnUngeneratedOps", { enumerable: true, get: function () { return opShape_1.warnUngeneratedOps; } });
 Object.defineProperty(exports, "deriveEntityNames", { enumerable: true, get: function () { return opShape_1.deriveEntityNames; } });
@@ -277,45 +280,14 @@ Object.defineProperty(exports, "entityCollection", { enumerable: true, get: func
 Object.defineProperty(exports, "routeParams", { enumerable: true, get: function () { return opShape_1.routeParams; } });
 Object.defineProperty(exports, "routeDirectPath", { enumerable: true, get: function () { return opShape_1.routeDirectPath; } });
 const naming_1 = require("./helpers/naming");
-Object.defineProperty(exports, "isReservedName", { enumerable: true, get: function () { return naming_1.isReservedName; } });
-Object.defineProperty(exports, "safeVarName", { enumerable: true, get: function () { return naming_1.safeVarName; } });
-Object.defineProperty(exports, "exampleVarName", { enumerable: true, get: function () { return naming_1.exampleVarName; } });
-Object.defineProperty(exports, "fileExampleVarName", { enumerable: true, get: function () { return naming_1.fileExampleVarName; } });
+Object.defineProperty(exports, "constructorNames", { enumerable: true, get: function () { return naming_1.constructorNames; } });
 Object.defineProperty(exports, "entityItemsPhrase", { enumerable: true, get: function () { return naming_1.entityItemsPhrase; } });
-Object.defineProperty(exports, "entityListVar", { enumerable: true, get: function () { return naming_1.entityListVar; } });
-Object.defineProperty(exports, "phpEntityAccessor", { enumerable: true, get: function () { return naming_1.phpEntityAccessor; } });
 Object.defineProperty(exports, "entityCacheField", { enumerable: true, get: function () { return naming_1.entityCacheField; } });
-Object.defineProperty(exports, "isRbCoreConstant", { enumerable: true, get: function () { return naming_1.isRbCoreConstant; } });
-Object.defineProperty(exports, "isRbSdkConstant", { enumerable: true, get: function () { return naming_1.isRbSdkConstant; } });
-Object.defineProperty(exports, "rbSafeTypeName", { enumerable: true, get: function () { return naming_1.rbSafeTypeName; } });
-Object.defineProperty(exports, "isSwiftSdkType", { enumerable: true, get: function () { return naming_1.isSwiftSdkType; } });
-Object.defineProperty(exports, "swiftSafeTypeName", { enumerable: true, get: function () { return naming_1.swiftSafeTypeName; } });
-Object.defineProperty(exports, "isPhpReservedType", { enumerable: true, get: function () { return naming_1.isPhpReservedType; } });
-Object.defineProperty(exports, "isPhpSdkClass", { enumerable: true, get: function () { return naming_1.isPhpSdkClass; } });
-Object.defineProperty(exports, "phpSafeTypeName", { enumerable: true, get: function () { return naming_1.phpSafeTypeName; } });
-Object.defineProperty(exports, "isTsReservedType", { enumerable: true, get: function () { return naming_1.isTsReservedType; } });
-Object.defineProperty(exports, "isTsSdkType", { enumerable: true, get: function () { return naming_1.isTsSdkType; } });
-Object.defineProperty(exports, "tsSafeTypeName", { enumerable: true, get: function () { return naming_1.tsSafeTypeName; } });
-Object.defineProperty(exports, "isElixirReservedType", { enumerable: true, get: function () { return naming_1.isElixirReservedType; } });
-Object.defineProperty(exports, "elixirSafeTypeName", { enumerable: true, get: function () { return naming_1.elixirSafeTypeName; } });
-Object.defineProperty(exports, "elixirTypeNames", { enumerable: true, get: function () { return naming_1.elixirTypeNames; } });
-Object.defineProperty(exports, "elixirTypeName", { enumerable: true, get: function () { return naming_1.elixirTypeName; } });
-Object.defineProperty(exports, "elixirAccessorNames", { enumerable: true, get: function () { return naming_1.elixirAccessorNames; } });
-Object.defineProperty(exports, "elixirAccessor", { enumerable: true, get: function () { return naming_1.elixirAccessor; } });
-Object.defineProperty(exports, "tsTypeName", { enumerable: true, get: function () { return naming_1.tsTypeName; } });
-Object.defineProperty(exports, "tsMatchTypeName", { enumerable: true, get: function () { return naming_1.tsMatchTypeName; } });
-Object.defineProperty(exports, "goMatchTypeName", { enumerable: true, get: function () { return naming_1.goMatchTypeName; } });
-Object.defineProperty(exports, "pyMatchTypeName", { enumerable: true, get: function () { return naming_1.pyMatchTypeName; } });
-Object.defineProperty(exports, "rbTypeName", { enumerable: true, get: function () { return naming_1.rbTypeName; } });
-Object.defineProperty(exports, "phpTypeName", { enumerable: true, get: function () { return naming_1.phpTypeName; } });
-Object.defineProperty(exports, "swiftTypeName", { enumerable: true, get: function () { return naming_1.swiftTypeName; } });
-Object.defineProperty(exports, "jsProp", { enumerable: true, get: function () { return naming_1.jsProp; } });
-Object.defineProperty(exports, "jsOptProp", { enumerable: true, get: function () { return naming_1.jsOptProp; } });
-Object.defineProperty(exports, "jsKey", { enumerable: true, get: function () { return naming_1.jsKey; } });
-Object.defineProperty(exports, "jsQuote", { enumerable: true, get: function () { return naming_1.jsQuote; } });
-Object.defineProperty(exports, "luaKey", { enumerable: true, get: function () { return naming_1.luaKey; } });
-Object.defineProperty(exports, "luaString", { enumerable: true, get: function () { return naming_1.luaString; } });
+Object.defineProperty(exports, "entityNames", { enumerable: true, get: function () { return naming_1.entityNames; } });
+Object.defineProperty(exports, "matchTypeNames", { enumerable: true, get: function () { return naming_1.matchTypeNames; } });
 Object.defineProperty(exports, "prefixLeadingDigit", { enumerable: true, get: function () { return naming_1.prefixLeadingDigit; } });
+Object.defineProperty(exports, "safeNames", { enumerable: true, get: function () { return naming_1.safeNames; } });
+Object.defineProperty(exports, "typeNames", { enumerable: true, get: function () { return naming_1.typeNames; } });
 const serverVars_1 = require("./helpers/serverVars");
 Object.defineProperty(exports, "serverVariables", { enumerable: true, get: function () { return serverVars_1.serverVariables; } });
 Object.defineProperty(exports, "hasServerVariables", { enumerable: true, get: function () { return serverVars_1.hasServerVariables; } });
@@ -323,7 +295,7 @@ Object.defineProperty(exports, "serverVarEnv", { enumerable: true, get: function
 const clientOptions_1 = require("./helpers/clientOptions");
 Object.defineProperty(exports, "clientOptions", { enumerable: true, get: function () { return clientOptions_1.clientOptions; } });
 const optionkey_1 = require("./helpers/optionkey");
-Object.defineProperty(exports, "jsObject", { enumerable: true, get: function () { return optionkey_1.jsObject; } });
+Object.defineProperty(exports, "optionMap", { enumerable: true, get: function () { return optionkey_1.optionMap; } });
 Object.defineProperty(exports, "optionPairs", { enumerable: true, get: function () { return optionkey_1.optionPairs; } });
 Object.defineProperty(exports, "optionPath", { enumerable: true, get: function () { return optionkey_1.optionPath; } });
 Object.defineProperty(exports, "serverVariableOption", { enumerable: true, get: function () { return optionkey_1.serverVariableOption; } });
@@ -334,22 +306,15 @@ Object.defineProperty(exports, "MCP_WRITE_OPS", { enumerable: true, get: functio
 const consumer_1 = require("./helpers/consumer");
 Object.defineProperty(exports, "consumedTarget", { enumerable: true, get: function () { return consumer_1.consumedTarget; } });
 const opExample_1 = require("./helpers/opExample");
-Object.defineProperty(exports, "primaryOpCall", { enumerable: true, get: function () { return opExample_1.primaryOpCall; } });
 Object.defineProperty(exports, "idLiteral", { enumerable: true, get: function () { return opExample_1.idLiteral; } });
+Object.defineProperty(exports, "introCall", { enumerable: true, get: function () { return opExample_1.introCall; } });
 Object.defineProperty(exports, "requiredItems", { enumerable: true, get: function () { return opExample_1.requiredItems; } });
 Object.defineProperty(exports, "requestExampleItems", { enumerable: true, get: function () { return opExample_1.requestExampleItems; } });
 Object.defineProperty(exports, "sendsId", { enumerable: true, get: function () { return opExample_1.sendsId; } });
 Object.defineProperty(exports, "matchExampleItems", { enumerable: true, get: function () { return opExample_1.matchExampleItems; } });
-Object.defineProperty(exports, "matchArg", { enumerable: true, get: function () { return opExample_1.matchArg; } });
-Object.defineProperty(exports, "listMatchArg", { enumerable: true, get: function () { return opExample_1.listMatchArg; } });
-Object.defineProperty(exports, "seededList", { enumerable: true, get: function () { return opExample_1.seededList; } });
-Object.defineProperty(exports, "dataArg", { enumerable: true, get: function () { return opExample_1.dataArg; } });
-Object.defineProperty(exports, "javaMap", { enumerable: true, get: function () { return opExample_1.javaMap; } });
-Object.defineProperty(exports, "javaMapOf", { enumerable: true, get: function () { return opExample_1.javaMapOf; } });
-Object.defineProperty(exports, "javaMapItems", { enumerable: true, get: function () { return opExample_1.javaMapItems; } });
-Object.defineProperty(exports, "litFor", { enumerable: true, get: function () { return opExample_1.litFor; } });
-Object.defineProperty(exports, "litPair", { enumerable: true, get: function () { return opExample_1.litPair; } });
-Object.defineProperty(exports, "litString", { enumerable: true, get: function () { return opExample_1.litString; } });
+const exampleCall_1 = require("./helpers/exampleCall");
+Object.defineProperty(exports, "entityName", { enumerable: true, get: function () { return exampleCall_1.entityName; } });
+Object.defineProperty(exports, "exampleValue", { enumerable: true, get: function () { return exampleCall_1.exampleValue; } });
 const testPolicy_1 = require("./helpers/testPolicy");
 Object.defineProperty(exports, "liveStrict", { enumerable: true, get: function () { return testPolicy_1.liveStrict; } });
 Object.defineProperty(exports, "liveStrictNote", { enumerable: true, get: function () { return testPolicy_1.liveStrictNote; } });
@@ -417,7 +382,6 @@ Object.defineProperty(exports, "manifestPath", { enumerable: true, get: function
 Object.defineProperty(exports, "readManifest", { enumerable: true, get: function () { return manifest_1.readManifest; } });
 Object.defineProperty(exports, "validateManifest", { enumerable: true, get: function () { return manifest_1.validateManifest; } });
 const packageMeta_1 = require("./helpers/packageMeta");
-Object.defineProperty(exports, "packageName", { enumerable: true, get: function () { return packageMeta_1.packageName; } });
 Object.defineProperty(exports, "hasPackageName", { enumerable: true, get: function () { return packageMeta_1.hasPackageName; } });
 Object.defineProperty(exports, "sdkName", { enumerable: true, get: function () { return packageMeta_1.sdkName; } });
 Object.defineProperty(exports, "installCommand", { enumerable: true, get: function () { return packageMeta_1.installCommand; } });
@@ -437,13 +401,9 @@ Object.defineProperty(exports, "authorInfo", { enumerable: true, get: function (
 Object.defineProperty(exports, "contributorList", { enumerable: true, get: function () { return packageMeta_1.contributorList; } });
 Object.defineProperty(exports, "envName", { enumerable: true, get: function () { return packageMeta_1.envName; } });
 Object.defineProperty(exports, "envToken", { enumerable: true, get: function () { return packageMeta_1.envToken; } });
-Object.defineProperty(exports, "goModule", { enumerable: true, get: function () { return packageMeta_1.goModule; } });
-Object.defineProperty(exports, "goVersion", { enumerable: true, get: function () { return packageMeta_1.goVersion; } });
-Object.defineProperty(exports, "goPackageIdent", { enumerable: true, get: function () { return packageMeta_1.goPackageIdent; } });
 Object.defineProperty(exports, "packageVersion", { enumerable: true, get: function () { return packageMeta_1.packageVersion; } });
 Object.defineProperty(exports, "repoInfo", { enumerable: true, get: function () { return packageMeta_1.repoInfo; } });
 Object.defineProperty(exports, "apiName", { enumerable: true, get: function () { return packageMeta_1.apiName; } });
-Object.defineProperty(exports, "langLabel", { enumerable: true, get: function () { return packageMeta_1.langLabel; } });
 Object.defineProperty(exports, "originName", { enumerable: true, get: function () { return packageMeta_1.originName; } });
 Object.defineProperty(exports, "PUBLISHER", { enumerable: true, get: function () { return packageMeta_1.PUBLISHER; } });
 Object.defineProperty(exports, "PUBLISHER_URL", { enumerable: true, get: function () { return packageMeta_1.PUBLISHER_URL; } });
@@ -537,6 +497,15 @@ function SdkGen(opts) {
         // off too. See helpers/modelNames and helpers/flowGuard.
         (0, security_1.deriveSecurity)(model);
         (0, guardModel_1.guardModel)(model, log);
+        // Reloaded before the targets are bound, so the binding holds the language
+        // modules the reloaded components import.
+        let Root = spec.root;
+        if (null == Root && null != config?.root) {
+            clear(config.root);
+            const rootModule = require(config.root);
+            Root = rootModule.Root;
+        }
+        (0, targetLanguage_1.bindTargets)(model, folder);
         (0, facts_1.applyFacts)(model);
         // A target that would generate an SDK broken at build or run time is a
         // named error, so no document is gated on its state; see helpers/targetguard.
@@ -547,12 +516,6 @@ function SdkGen(opts) {
         (0, option_1.warnAdoptedOptions)(model, log);
         (0, facts_1.warnUnreadRenames)(model, log);
         (0, facts_1.warnRequiredCredentials)(model, log);
-        let Root = spec.root;
-        if (null == Root && null != config?.root) {
-            clear(config.root);
-            const rootModule = require(config.root);
-            Root = rootModule.Root;
-        }
         const jopts = {
             fs: () => fs,
             folder,
@@ -1054,6 +1017,7 @@ function clear(path) {
         }
     }
 }
+__exportStar(require("./legacy"), exports);
 exports.cmp = component_1.cmp;
 exports.names = JostracaModule.names;
 exports.each = JostracaModule.each;

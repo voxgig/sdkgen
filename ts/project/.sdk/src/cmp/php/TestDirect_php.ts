@@ -32,8 +32,10 @@ import {
 
 import { formatPhpValue } from './utility_php'
 
+import { LANG } from './Language_php'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Blocked without the ids its request needs, rather than sent with null.
@@ -405,7 +407,7 @@ function ${entity.name}_direct_setup($mockres)
         // test.client.options adds to the live client, it does not redirect it.
         $merged_opts = array_merge(Runner::live_client_options(), [${apikeyLiveField}${serverLiveField}
         ]);
-        $client = new ${model.const.Name}SDK($merged_opts);
+        $client = new ${model.const.Name}SDK(Runner::atPath($merged_opts));
         $idmap = $env[${lit(entidEnvVar)}] ?? [];
 ${0 === exampleIds.length ? '' : `        // A path parameter's example stands in for an id *_ENTID does not give.
         $idmap = array_merge([${exampleIds.map(([key, ex]) => `${lit(key)} => ${formatPhpValue(ex)}`).join(', ')}],
@@ -437,13 +439,13 @@ ${0 === exampleIds.length ? '' : `        // A path parameter's example stands i
         ];
     };
 
-    $client = new ${model.const.Name}SDK([
+    $client = new ${model.const.Name}SDK(Runner::atPath([
         "auth" => null,
         "base" => "http://localhost:8080",
         "system" => [
             "fetch" => $mock_fetch,
         ],
-    ]);
+    ]));
 
     return [
         "client" => $client,

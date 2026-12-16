@@ -3,7 +3,6 @@ import {
   each,
   File,
   Content,
-  elixirAccessor,
   entityCollection,
 } from '@voxgig/sdkgen'
 
@@ -11,6 +10,8 @@ import {
 import {
   elixirString,
 } from './utility_elixir'
+
+import { elixirAccessor } from './Language_elixir'
 
 import {
   pointParams,

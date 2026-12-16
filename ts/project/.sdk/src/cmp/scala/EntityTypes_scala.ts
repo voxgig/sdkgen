@@ -15,8 +15,7 @@ import {
 
 import { scalaPackage } from './utility_scala'
 
-
-const LANG = 'scala'
+import { LANG } from './Language_scala'
 
 
 // A case class's constructor takes the instance and each field, and the JVM

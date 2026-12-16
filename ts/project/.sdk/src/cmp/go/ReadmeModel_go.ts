@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, goModule, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,8 @@ import {
 } from '@voxgig/apidef'
 
 import { goOptionRef, goVarName } from './utility_go'
+
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -61,8 +63,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     : []
   const firstOpArg = firstIsMatchOp
     ? (0 < firstMatch.length ? `map[string]any{${firstMatch.map((it: any) =>
-      litPair('go', it.name, it.name === firstIdF ? '"example_id"' : litFor('go', it.type))).join(', ')}}` : 'nil')
-    : 'list' === firstPrimaryOp ? listMatchArg('go', firstWithOp)
+      litPair(LANG, it.name, it.name === firstIdF ? '"example_id"' : litFor(LANG, it.type))).join(', ')}}` : 'nil')
+    : 'list' === firstPrimaryOp ? listMatchArg(LANG, firstWithOp)
       : 'map[string]any{/* fields */}'
 
   const resultCallExample = firstPrimaryOp

@@ -7,10 +7,8 @@ import {
   canonScalarKey,
   each,
   opParams,
-  jsQuote,
   envName,
   fact,
-  jsObject,
   optionPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
@@ -21,6 +19,8 @@ import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { jsObject, jsQuote } from './Language_ts'
 
 
 

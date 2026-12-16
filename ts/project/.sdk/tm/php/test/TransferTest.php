@@ -12,6 +12,7 @@ namespace ProjectNameTransferSuite;
 // listeners are one child process: PHP serves nothing while it waits.
 
 require_once __DIR__ . '/../projectname_sdk.php';
+require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\Framework\TestCase;
 use ProjectNameBinary;
@@ -21,6 +22,7 @@ use ProjectNameConfig;
 use ProjectNameContext;
 use ProjectNameError;
 use ProjectNameSDK;
+use ProjectNameTestRunner;
 use ProjectNameTransfer;
 
 class TransferTest extends TestCase
@@ -242,8 +244,8 @@ class TransferTest extends TestCase
 
     private function ctxFor(array $binary = []): array
     {
-        $client = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'auth' => null, 'clean' => ['values' => self::SECRET],
-            'feature' => ['binary' => $binary]]);
+        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null,
+            'clean' => ['values' => self::SECRET], 'feature' => ['binary' => $binary]]));
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client, 'utility' => $utility],
             $client->get_root_ctx());

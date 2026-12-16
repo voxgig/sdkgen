@@ -9,12 +9,14 @@ import {
   Line,
   cmp,
   configDefinition,
+  configPlaced,
   configReprSetting,
   each,
   isConfigData,
   rawStringLiteral,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -29,6 +31,8 @@ import {
 import {
   formatPhpArray,
 } from './utility_php'
+
+import { LANG } from './Language_php'
 
 
 // A sekreto provider is a function of its plugins namespace; a plugin of the
@@ -84,8 +88,9 @@ const Config = cmp(async function Config(props: any) {
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const configJson = templateSafe(JSON_LANG, json)
+  const asData = isConfigData(configJson, configReprSetting(model)) ||
+    configPlaced(model, target.name)
 
   const auth = configDef.options.auth
   const server = configDef.options.server
@@ -273,7 +278,7 @@ ${serverBlock}${authBlock}                "headers" => ${formatPhpArray(headers,
     Content(`                ],
             ],
             "entity" => ${formatPhpArray(
-configDef.entity, 3).replace(/\${2,}/g, (run: string) => `' . "${templateSafe('php', run)}" . '`)},
+configDef.entity, 3).replace(/\${2,}/g, (run: string) => `' . "${templateSafe(LANG, run)}" . '`)},
 ${constructEntries(configDef)}        ];
 `)
     }
@@ -301,13 +306,13 @@ ${featurePluginsBlock}
 // between.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
-    `            "servers" => ${templateSafe('php', formatPhpArray(configDef.servers, 3))},\n`) +
+    `            "servers" => ${templateSafe(LANG, formatPhpArray(configDef.servers, 3))},\n`) +
     (null == configDef.credential ? '' :
       `            "credential" => ${formatPhpArray(configDef.credential, 3)},\n`) +
     (null == configDef.needs ? '' :
       `            "needs" => ${formatPhpArray(configDef.needs, 3)},\n`) +
     (null == configDef.schemes ? '' :
-      `            "schemes" => ${templateSafe('php', formatPhpArray(configDef.schemes, 3))},\n`)
+      `            "schemes" => ${templateSafe(LANG, formatPhpArray(configDef.schemes, 3))},\n`)
 }
 
 

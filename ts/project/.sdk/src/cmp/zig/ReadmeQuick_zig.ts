@@ -9,6 +9,8 @@ import {
 
 import { zigVarName, zigListMatch } from './utility_zig'
 
+import { LANG } from './Language_zig'
+
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
@@ -86,8 +88,8 @@ it. \`asEntity().data(null)\` reads an entity's record.
 
 \`\`\`zig
 switch (client.${method}(h.vnull()).list(${zigListMatch(exampleEntity)}, h.vnull())) {
-    .ok => |${entityListVar(eVar, 'zig')}| {
-        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
+    .ok => |${entityListVar(eVar, LANG)}| {
+        for (${entityListVar(eVar, LANG)}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

@@ -6,8 +6,7 @@ import {
   getModelPath
 } from '../types'
 
-import { CANON_UNION_JOIN } from '../helpers/canonType'
-import { originName } from '../helpers/packageMeta'
+import { targetLanguage } from '../helpers/targetLanguage'
 
 
 const MIN_REPORTED_BRANCHES = 3
@@ -19,7 +18,7 @@ const ReadmeUnions = cmp(function ReadmeUnions(props: any) {
 
   // Where a language cannot join a union's branches, a two-variant field is
   // an open value too, though it is below the table's threshold.
-  const joins = null != (CANON_UNION_JOIN as any)[originName(model, target?.name)]
+  const joins = null != targetLanguage(ctx$, target).type?.union
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 

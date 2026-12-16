@@ -148,9 +148,11 @@ let track_get (client : sdk_client) (name : string) : value =
 let track_set (client : sdk_client) (name : string) (v : value) : unit =
   setp client.cl_track name v
 
-(* ----- default clock (no Unix dep) ----- *)
+(* ----- default clock ----- *)
 
-let default_now_ms () : float = Sys.time () *. 1000.0
+(* The wall clock: Sys.time counts processor time, which a call blocked on
+ * the network does not spend. *)
+let default_now_ms () : float = Unix.gettimeofday () *. 1000.0
 
 (* ----- number coercion for option reads ----- *)
 

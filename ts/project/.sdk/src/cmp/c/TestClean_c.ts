@@ -467,7 +467,7 @@ static voxgig_value* transport_fn(void* ud, voxgig_value* args) {
 // that fails aborts, which no harness can catch, so the option is the guard.
 static voxgig_value* offline(voxgig_value* opts) {
   setp(opts, "test", cmap(1, "active", v_bool(true)));
-  return opts;
+  return at_path(opts);
 }
 
 // A signing scheme places no credential in the request: its signature is
@@ -475,7 +475,7 @@ static voxgig_value* offline(voxgig_value* opts) {
 static bool signs(void) {
   ${Name}SDK* sdk = ${ident}_sdk_new(offline(cmap(2,
     "apikey", v_str(CANARY_APIKEY), "secret", v_str(CANARY_SECRET))), NULL);
-  voxgig_value* opts = sdk_options_map(sdk);
+  voxgig_value* opts = at_home(sdk_options_map(sdk));
   voxgig_value* name = getpath2(opts, "auth", "scheme");
   voxgig_value* schemes = getp(shared_config(), "schemes");
   voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
@@ -971,8 +971,8 @@ ${capability}int main(void) {
 
   // The clean registry holds every credential in plain form, and is no option.
   {
-    voxgig_value* held = sdk_options_map(${ident}_sdk_new(offline(cmap(1,
-      "apikey", v_str(CANARY_APIKEY))), NULL));
+    voxgig_value* held = at_home(sdk_options_map(${ident}_sdk_new(offline(cmap(1,
+      "apikey", v_str(CANARY_APIKEY))), NULL)));
     char* heldjson = voxgig_jsonify(held, NULL);
     CHECK_STR_EQ(header(held, "apikey"), CANARY_APIKEY, "options_map keeps the caller's apikey");
     char* at = strstr(heldjson, CANARY_APIKEY);
@@ -1079,11 +1079,11 @@ ${capability}int main(void) {
 
   // The generated config's own clean block is honoured, and left unchanged.
   {
-    voxgig_value* config = cmap(1, "options", cmap(1, "clean", cmap(2,
-      "keys", v_str("zzsens"), "values", v_str("CONFIG-SEEDED-1"))));
+    voxgig_value* config = cmap(1, "options", at_path(cmap(1, "clean", cmap(2,
+      "keys", v_str("zzsens"), "values", v_str("CONFIG-SEEDED-1")))));
     CtxSpec cs;
     memset(&cs, 0, sizeof(cs));
-    cs.options = cmap(1, "clean", cmap(1, "values", v_str("CALLER-SEEDED-2")));
+    cs.options = at_path(cmap(1, "clean", cmap(1, "values", v_str("CALLER-SEEDED-2"))));
     cs.config = config;
     Context* cctx = make_context_util(cs, NULL);
     cctx->options = make_options_util(cctx, NULL);
@@ -1094,10 +1094,24 @@ ${capability}int main(void) {
     voxgig_value* out = clean_util(cctx, cmap(2, "my_zzsens", v_str("x"), "other", v_str("y")));
     CHECK_STR_EQ(get_str(out, "my_zzsens"), MASK, "the config's key name is sensitive");
     CHECK_STR_EQ(get_str(out, "other"), "y", "an ordinary name is kept");
-    voxgig_value* cfgclean = getpath2(config, "options", "clean");
+    voxgig_value* cfgclean = getp(at_home(getp(config, "options")), "clean");
     CHECK_STR_EQ(get_str(cfgclean, "keys"), "zzsens", "the config's keys are left alone");
     CHECK_STR_EQ(get_str(cfgclean, "values"), "CONFIG-SEEDED-1",
                  "the config's values are left alone");
+  }
+
+  // A clean setting registers nothing as a secret, wherever the model places it.
+  {
+    CtxSpec cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.options = at_path(cmap(1, "clean", cmap(1, "keys", v_str("key,pass"))));
+    cs.config = cmap(1, "options", v_map());
+    Context* kctx = make_context_util(cs, NULL);
+    kctx->options = make_options_util(kctx, NULL);
+    CHECK_STR_EQ(clean_str(kctx, "a key,pass b"), "a key,pass b",
+                 "the clean keys are no secret");
+    CHECK_STR_EQ(get_str(clean_util(kctx, cmap(1, "pass", v_str("v"))), "pass"), MASK,
+                 "a key name the clean keys list is masked");
   }
 
   // A feature's name is not a field name: a feature called secrets does not
@@ -1321,13 +1335,13 @@ static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
     "hosts", listed ? clist(1, v_str(CAP_HOST)) : v_list()));
   if (signs()) setp(feature, "hmac", cmap(1, "active", v_bool(true)));
   PNError* err = NULL;
-  ${Name}SDK* sdk = ${ident}_sdk_new(cmap(6,
+  ${Name}SDK* sdk = ${ident}_sdk_new(at_path(cmap(6,
     "base", v_str("https://api.example.test"),
     "apikey", v_str(CANARY_APIKEY),
     "secret", v_str(CANARY_SECRET),
     "clean", clean_block(cleanopts),
     "feature", feature,
-    "system", cmap(1, "fetch", vfn(capability_fn, s))), &err);
+    "system", cmap(1, "fetch", vfn(capability_fn, s)))), &err);
   if (NULL == sdk) {
     fprintf(stderr, "the capability client was refused: %s\\n", err ? err->msg : "");
     exit(1);

@@ -1,5 +1,7 @@
 
-import { cmp, Content, goModule } from '@voxgig/sdkgen'
+import { cmp, Content } from '@voxgig/sdkgen'
+
+import { goModule } from './Language_go'
 
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {

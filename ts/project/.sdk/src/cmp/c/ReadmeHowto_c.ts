@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,9 +7,11 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cString } from './utility_c'
+import { cIdent, cVarName, cString, cOptions } from './utility_c'
 
-const lit = (text: any): string => stringLiteral('c', String(text))
+import { LANG } from './Language_c'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -36,6 +38,24 @@ function cmapExpr(pairs: string[]): string {
 function transportText(model: any, target: any): string {
   const env = envName(model)
   const proxy = null != targetFeatures(model, target).proxy
+  // Each option named where the model sets it.
+  const fetch = optionPath(model, 'system.fetch')
+  const pin = optionPath(model, 'tls.fingerprint')
+  const ca = optionPath(model, 'tls.ca')
+  const parent = (path: string | null): string => null == path ? '' : path.replace(/\.?[^.]*$/, '')
+  const group = '' !== parent(pin) && parent(pin) === parent(ca) ? parent(pin) : ''
+  const trust = null == pin && null == ca ? '' : ` ${'' === group ? 'Client options change'
+    : 'The \`' + group + '\` client option changes'} what is
+trusted, for a local service with a self-signed certificate:
+${null == pin ? '' : `
+- \`${pin}\` is the SHA-256 fingerprint of the one certificate to
+  trust in place of any store, bare or colon-paired.
+  \`openssl x509 -noout -fingerprint -sha256 -in cert.pem\` prints it, and the
+  host name is still checked against that certificate.`}${null == ca ? '' : `
+- \`${ca}\` is PEM text, the only authority trusted; with a fingerprint
+  beside it, both must hold.`}
+
+Where ${'' === group ? 'these options set' : 'the option sets'} neither, two environment variables do:`
   return `On a POSIX system the SDK sends each request itself: HTTP/1.1 on a
 socket, one request per connection. It reads a response framed by
 \`Content-Length\`, by chunks or by the connection closing, gives up on an
@@ -43,26 +63,18 @@ exchange 30 seconds after it starts to connect, refuses a response larger
 than 32 MiB, and follows no redirect. Looking up the host comes before those
 30 seconds, and is bounded by the system resolver alone. A failure to
 connect, send or read is a \`fetch_transport\` error. On Windows there is no
-default transport: supply \`options.system.fetch\`, described next.
+default transport${null == fetch ? '.' : `: supply \`options.${fetch}\`, described next.`}
 
 \`https://\` binds the platform's OpenSSL: \`make\` uses it wherever its headers
 are installed (\`make TLS=openssl\` insists on it), and a program linking
 \`libsdk.a\` links what \`make -s ldlibs\` prints. The server's certificate is
 verified against the system's trust store and its name against the host, and
 nothing turns that off. A build made with \`TLS=none\` links no TLS library and
-refuses every \`https://\` request. The \`tls\` client option changes what is
-trusted, for a local service with a self-signed certificate:
+refuses every \`https://\` request.${'' === trust ? `
 
-- \`tls.fingerprint\` is the SHA-256 fingerprint of the one certificate to
-  trust in place of any store, bare or colon-paired.
-  \`openssl x509 -noout -fingerprint -sha256 -in cert.pem\` prints it, and the
-  host name is still checked against that certificate.
-- \`tls.ca\` is PEM text, the only authority trusted; with a fingerprint
-  beside it, both must hold.
-
-Where the option sets neither, two environment variables do:
+Two environment variables change what is trusted:` : trust}
 \`${env}_CA_BUNDLE\` names a PEM file of roots added to the system's, and
-\`${env}_TLS_PIN\` is a fingerprint, as \`tls.fingerprint\` is.
+\`${env}_TLS_PIN\` is a fingerprint${null == pin ? '' : `, as \`${pin}\` is`}.
 ${proxy ? `
 With the \`proxy\` feature, a request goes through its \`http://\` proxy, and an
 \`https://\` request through a \`CONNECT\` tunnel to it.
@@ -75,8 +87,15 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const dx = directRoute(model)
 
   // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
+  const ENVVAR = fact(model.main[KIT], 'env')
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `v_str(getenv("${env}"))`])
+  const fetchClient = cOptions(optionPairs(model, [...credential,
+    ['base', 'v_str("http://localhost:8080")'], ['system.fetch', 'vfn(mock_fetch, NULL)']]))
+  const baseClient = cOptions(optionPairs(model, [...credential,
+    ['base', 'v_str("http://localhost:8080")']]))
 
   const ident = cIdent(model)
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -109,8 +128,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per mock record, and sets *err on failure.
 Entity* ${evar} = ${acc}(client, NULL);
-Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${testArg}, NULL, &err);
-// ${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL) is a mock record`
+Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${testArg}, NULL, &err);
+// ${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL) is a mock record`
     : primaryOp
     ? `// Entity ops return the entity and set *err on failure.
 Entity* ${evar} = ${acc}(client, NULL);
@@ -174,7 +193,7 @@ ${testModeExample}
 
 ${transportText(model, target)}
 
-### Use a custom fetch function
+${null == optionPath(model, 'system.fetch') ? '' : `### Use a custom fetch function
 
 Replace the HTTP transport with your own function (the same shape the test
 transport uses). A response is read through its \`json\` only when it carries
@@ -192,20 +211,17 @@ static voxgig_value* mock_fetch(void* ud, voxgig_value* args) {
 }
 
 PNError* err = NULL;
-${model.const.Name}SDK* client = ${ident}_sdk_new(cmap(${2 + credential.length},${credential.map(([name, env]) => `\n    "${name}", v_str(getenv("${env}")),`).join('')}
-    "base", v_str("http://localhost:8080"),
-    "system", cmap(1, "fetch", vfn(mock_fetch, NULL))), &err);
+${model.const.Name}SDK* client = ${ident}_sdk_new(${fetchClient}, &err);
 if (NULL == client) fprintf(stderr, "%s\\n", err->msg);
 \`\`\`
 
-### Point at a different server
+`}### Point at a different server
 
 Override the base URL to reach a local or staging server:
 
 \`\`\`c
 PNError* err = NULL;
-${model.const.Name}SDK* client = ${ident}_sdk_new(cmap(${1 + credential.length},${credential.map(([name, env]) => `\n    "${name}", v_str(getenv("${env}")),`).join('')}
-    "base", v_str("http://localhost:8080")), &err);
+${model.const.Name}SDK* client = ${ident}_sdk_new(${baseClient}, &err);
 if (NULL == client) fprintf(stderr, "%s\\n", err->msg);
 \`\`\`
 

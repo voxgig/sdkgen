@@ -56,6 +56,7 @@ require "pp"
 require "stringio"
 require "tempfile"
 require_relative "../${Name}_sdk"
+require_relative "runner"
 
 class ${Name}CleanTest < Minitest::Test
   # Generated: the credential's wire placement is fixed when the SDK is built.
@@ -102,9 +103,7 @@ class ${Name}CleanTest < Minitest::Test
 
   # A signing scheme places no credential in the request: its signature is
   # written on the transport's own copy, which no diagnostic reads.
-  SIGNS = "hmac" == ${Name}Struct.getpath(
-    ${Name}SDK.new({ "test" => { "active" => true }, "apikey" => CANARY["apikey"],
-                     "secret" => CANARY["secret"] }).options_map, "__derived__.scheme.kind")
+  SIGNS = ${Name}TestRunner.signs
 
   module Sweep
     module_function
@@ -336,7 +335,7 @@ class ${Name}CleanTest < Minitest::Test
 
   # A client the sweep cannot build leaves nothing swept: a harness error, not a leak.
   def construct(opts)
-    ${Name}SDK.new(offline(opts))
+    ${Name}TestRunner.extended_client(offline(opts))
   rescue StandardError => e
     raise "clean harness: the client could not be constructed, so nothing was swept: #{e.message}"
   end
@@ -519,7 +518,8 @@ class ${Name}CleanTest < Minitest::Test
     # message quotes the value it rejected.
     rejected = nil
     begin
-      ${Name}SDK.new(offline({ "apikey" => { "value" => CANARY["apikey"] }, "clean" => { "values" => CANARY["value"] } }))
+      ${Name}SDK.new(${Name}TestRunner.at_path(
+        offline({ "apikey" => { "value" => CANARY["apikey"] }, "clean" => { "values" => CANARY["value"] } })))
     rescue StandardError => e
       rejected = e
     end
@@ -579,8 +579,8 @@ class ${Name}CleanTest < Minitest::Test
     cfgclean = { "keys" => "zzsens", "values" => CANARY["config"] }
     cfgctx = util.make_context.call({
       "utility" => util,
-      "config" => { "options" => { "clean" => cfgclean } },
-      "options" => { "clean" => { "values" => CANARY["value"] } },
+      "config" => { "options" => ${Name}TestRunner.at_path({ "clean" => cfgclean }) },
+      "options" => ${Name}TestRunner.at_path({ "clean" => { "values" => CANARY["value"] } }),
     }, nil)
     cfgctx.options = util.make_options.call(cfgctx)
     seeded = util.clean.call(cfgctx, "config #{CANARY['config']} caller #{CANARY['value']}")
@@ -622,7 +622,7 @@ class ${Name}CleanTest < Minitest::Test
     frule = fclean.call(featured.get_root_ctx, "rule PLAINRULE-k7j5h3g1")
 
     # The clean registry holds every credential in plain form, and is no option.
-    held = construct({ "apikey" => CANARY["apikey"] }).options_map
+    held = ${Name}TestRunner.at_home(construct({ "apikey" => CANARY["apikey"] }).options_map)
     heldjson = JSON.generate(held) rescue held.inspect
     assert_equal CANARY["apikey"], held["apikey"]
     assert_equal [], Sweep.leaks(heldjson.sub(CANARY["apikey"].to_json, "")),
@@ -694,6 +694,20 @@ class ${Name}CleanTest < Minitest::Test
       assert text.include?(CANARY["apikey"]) || text.include?(pair),
         "the raw spec should carry the credential when clean is off"
     end
+  end
+
+  # A clean setting is configuration, not a credential, wherever the model
+  # places it: a list of key names is not masked for holding one.
+  def test_a_clean_setting_registers_nothing_where_the_model_places_it
+    util = ${Name}Utility.new
+    ctx = util.make_context.call({
+      "utility" => util,
+      "config" => { "options" => {} },
+      "options" => ${Name}TestRunner.at_path({ "clean" => { "keys" => "key,pass" } }),
+    }, nil)
+    ctx.options = util.make_options.call(ctx)
+    assert_equal "a key,pass b", util.clean.call(ctx, "a key,pass b")
+    assert_equal({ "pass" => MASK }, util.clean.call(ctx, { "pass" => "v" }))
   end
 
   def test_no_body_of_bytes_leaves_the_sdk_in_any_form
@@ -942,7 +956,7 @@ class ${Name}CleanTest < Minitest::Test
   # A live client, as a transfer's redirect is followed only live; the other
   # origin is one a write may follow to when listed.
   def capability_sdk(sinks, listed, cleanopts = nil)
-    ${Name}SDK.new({
+    ${Name}TestRunner.extended_client({
       "base" => "https://api.example.test",
       "apikey" => CANARY["apikey"],
       "secret" => CANARY["secret"],

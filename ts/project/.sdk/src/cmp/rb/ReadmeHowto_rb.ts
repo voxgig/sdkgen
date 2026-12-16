@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,10 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-const lit = (text: any): string => stringLiteral('rb', String(text))
+import { rbObject } from './utility_rb'
+import { LANG } from './Language_rb'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 function rbLit(type: any): string {
@@ -25,10 +28,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `ENV["${env}"]`])
+  const fetchClient = `${model.const.Name}SDK.new(${rbObject(optionPairs(model, [...credential,
+    ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
@@ -36,15 +43,15 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // Sanitise the local variable name — an entity whose lowercased name is a
   // Ruby keyword (e.g. `self`) would otherwise emit uncompilable code. The
   // fixture key is the model name, which the mock looks the entity up by.
-  const eVar = exampleVarName(eName.toLowerCase(), 'rb')
+  const eVar = exampleVarName(eName.toLowerCase(), LANG)
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
   const listed = exampleEntity && 'list' === primaryOp
-    ? seededList('rb', exampleEntity, idF, 'test01') : null
+    ? seededList(LANG, exampleEntity, idF, 'test01') : null
   const seedSentence = idF
     ? '. Seed fixture\ndata via the `entity` option so offline calls resolve without a live server'
     : ''
-  const record = idF ? (listed ? listed.record : [litPair('rb', idF, '"test01"')]).join(', ') : ''
+  const record = idF ? (listed ? listed.record : [litPair(LANG, idF, '"test01"')]).join(', ') : ''
   const testCtor = idF
     ? `${model.const.Name}SDK.test({\n  "entity" => { "${exampleEntity.name}" => { "test01" => { ${record} } } },\n})`
     : `${model.const.Name}SDK.test`
@@ -55,14 +62,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = matchExampleItems(exampleEntity, primaryOp, idF)
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testCallArg = 0 < items.length
-      ? `{ ${items.map((it: any) => litPair('rb', it.name, it.name === idF ? '"test01"' : rbLit(it.type))).join(', ')} }`
+      ? `{ ${items.map((it: any) => litPair(LANG, it.name, it.name === idF ? '"test01"' : rbLit(it.type))).join(', ')} }`
       : ''
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testCallArg = `{ ${chosen.map((it: any) => litPair('rb', it.name, rbLit(it.type))).join(', ')} }`
+    testCallArg = `{ ${chosen.map((it: any) => litPair(LANG, it.name, rbLit(it.type))).join(', ')} }`
   }
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -70,8 +77,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `# list returns an Array of ${eName} entities, one per mock record (raises on
 # error); data_get reads each record.
-${entityListVar(eVar, 'rb')} = client.${eName}.list(${testCallArg})
-${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }`
+${entityListVar(eVar, LANG)} = client.${eName}.list(${testCallArg})
+${entityListVar(eVar, LANG)}.each { |item| puts item.data_get }`
     : primaryOp
     ? `# Entity ops return the ENTITY (raises on error);
 # data_get reads its mock record.
@@ -156,12 +163,7 @@ mock_fetch = ->(url, init) {
   }, nil
 }
 
-client = ${model.const.Name}SDK.new({${credential.map(([name, env]) => `\n  "${name}" => ENV["${env}"],`).join('')}
-  "base" => "http://localhost:8080",
-  "system" => {
-    "fetch" => mock_fetch,
-  },
-})
+client = ${fetchClient}
 \`\`\`
 
 ### Run live tests

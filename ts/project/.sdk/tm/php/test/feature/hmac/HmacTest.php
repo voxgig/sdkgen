@@ -5,6 +5,7 @@ declare(strict_types=1);
 // signed as the API's scheme describes, afresh on every attempt.
 
 require_once __DIR__ . '/../../../projectname_sdk.php';
+require_once __DIR__ . '/../../Runner.php';
 
 use PHPUnit\Framework\TestCase;
 
@@ -119,7 +120,7 @@ class ProjectNameHmacTest extends TestCase
 
         $system = array_merge(['fetch' => $fetch],
             $seam ?? ['now' => self::VENDOR['now'], 'nonce' => self::VENDOR['nonce']]);
-        $sdk = new ProjectNameSDK([
+        $sdk = new ProjectNameSDK(Runner::atPath([
             'test' => ['active' => $test],
             'apikey' => $apikey ?? self::VENDOR['apikey'],
             'secret' => $secret ?? self::VENDOR['secret'],
@@ -127,7 +128,7 @@ class ProjectNameHmacTest extends TestCase
             'auth' => ['scheme' => self::scheme()['name'] ?? null],
             'system' => $system,
             'feature' => $feature ?? ['hmac' => ['active' => true]],
-        ]);
+        ]));
         return [$sdk, $sent];
     }
 
@@ -231,13 +232,13 @@ class ProjectNameHmacTest extends TestCase
 
     private static function liveClient(string $base): ProjectNameSDK
     {
-        return new ProjectNameSDK([
+        return new ProjectNameSDK(Runner::atPath([
             'test' => ['active' => false],
             'apikey' => self::VENDOR['apikey'], 'secret' => self::VENDOR['secret'],
             'base' => $base, 'prefix' => '', 'suffix' => '',
             'auth' => ['scheme' => self::scheme()['name']],
             'feature' => ['hmac' => ['active' => true]],
-        ]);
+        ]));
     }
 
     /**

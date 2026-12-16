@@ -10,6 +10,8 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pyObject } from './utility_py'
 
+import { LANG } from './Language_py'
+
 
 type Item = { name: string, code: string, value: any }
 
@@ -26,7 +28,7 @@ function pyValue(type: any, placeholder: string): { code: string, value: any } {
   if ('BOOLEAN' === k) return { code: 'True', value: true }
   if ('ARRAY' === k) return { code: '[]', value: [] }
   if ('OBJECT' === k) return { code: '{}', value: {} }
-  return { code: litString('py', placeholder), value: placeholder }
+  return { code: litString(LANG, placeholder), value: placeholder }
 }
 
 
@@ -46,7 +48,7 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function dictLiteral(items: Item[]): string {
-  return '{' + items.map((it) => litString('py', it.name) + ': ' + it.code).join(', ') + '}'
+  return '{' + items.map((it) => litString(LANG, it.name) + ': ' + it.code).join(', ') + '}'
 }
 
 
@@ -57,9 +59,9 @@ const FOUR_BYTES = 'b"\\x01\\x02\\x03\\x04"'
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
-  const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString('py', slot)) + ')'
+  const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   const opened = feature ? 'client = ' + model.const.Name + 'SDK(' +
     pyObject(optionPairs(model, [['feature.binary.active', 'True']])) + ')\n' : ''
   const buffer = optionPath(model, 'limit.buffer')
@@ -83,7 +85,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     eVar + ' = client.' + ent.Name + '()\n' +
     eVar + '.data_set(' + dictLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
     handle(writer.name) + '.put(client.binary.bytes(' + FOUR_BYTES +
-    (null == writeType ? '' : ', {"type": ' + litString('py', writeType) + '}') + ')' +
+    (null == writeType ? '' : ', {"type": ' + litString(LANG, writeType) + '}') + ')' +
     (feature && digest ? ', {"digest": "sha-256"}' : '') + ')'
 
   const resume = null == reader ? undefined : opened +
@@ -91,12 +93,12 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     eVar + '.match_set(' + dictLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
     'handle = ' + handle(reader.name) + '\n' +
     'try:\n' +
-    '    handle.save(' + litString('py', ent.name + '.bin') + ', {"keepPartial": True})\n' +
+    '    handle.save(' + litString(LANG, ent.name + '.bin') + ', {"keepPartial": True})\n' +
     'except Exception as err:\n' +
     '    token = getattr(err, "resume", None)\n' +
     '    if token is None:\n' +
     '        raise\n' +
-    '    handle.save(' + litString('py', ent.name + '.bin') + ', {"resume": token})'
+    '    handle.save(' + litString(LANG, ent.name + '.bin') + ', {"resume": token})'
 
   return {
     fence: 'python',
