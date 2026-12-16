@@ -496,13 +496,10 @@ pub fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
     return std.fmt.allocPrint(h.A(), "{s}{s}/{s}", .{ base[0..path_at], dir, location }) catch null;
 }
 
-// A request whose body was built from a binary source.
+// A request that lifted a value under a binary name: a source, or data, null included.
 pub fn carriesFile(ctx: *Context) bool {
     const lifted = ctx.sources orelse return false;
-    for (lifted) |l| {
-        if (l.source != null) return true;
-    }
-    return false;
+    return 0 < lifted.len;
 }
 
 // A transfer, or a request that carries a file: held to the hop rule

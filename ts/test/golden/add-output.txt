@@ -138,7 +138,7 @@ tm/c/utility/struct/voxgig_struct.h 97b126cd743a
 tm/c/utility/tls/none.c 154c716055d5
 tm/c/utility/tls/openssl.c b9ad3e5216e3
 tm/c/utility/tls/tls.h eebb712d8200
-tm/c/utility/transfer.c 344157ac0c22
+tm/c/utility/transfer.c 2c0aa65f7da5
 tm/c/utility/transform_request.c af41a3210221
 tm/c/utility/transform_response.c 51ac106169eb
 
@@ -2147,7 +2147,7 @@ tm/rust/utility/prepare_query.rs 911e7e96d84f
 tm/rust/utility/result_basic.rs 3fa42c1d8592
 tm/rust/utility/result_body.rs 263d2045f5e1
 tm/rust/utility/result_headers.rs 58e9bdefa347
-tm/rust/utility/transfer.rs 9ed638128513
+tm/rust/utility/transfer.rs 4ec655cfb30a
 tm/rust/utility/transform_request.rs 578dffc90520
 tm/rust/utility/transform_response.rs 236bdb7a35a5
 tm/rust/utility/voxgigstruct/consts.rs e03bf5a4ed20
@@ -2675,7 +2675,7 @@ tm/zig/core/point.zig e44bda57ea57
 tm/zig/core/response.zig e556be1c8ed4
 tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 25a014ab27fa
-tm/zig/core/transfer.zig ae5fa61c5230
+tm/zig/core/transfer.zig 9051b7213fe5
 tm/zig/core/types.zig 1fcfc70b4645
 tm/zig/core/utility.zig a56da8a5060a
 tm/zig/feature/audit.zig c038bb89f5ce
@@ -2768,7 +2768,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig d6e7c118f8c3
-tm/zig/test/feature/binary/test_binary.zig 11681eddbaa2
+tm/zig/test/feature/binary/test_binary.zig 58afb3f4e46d
 tm/zig/test/feature/hmac/hmac_test.zig 87011664aff1
 tm/zig/test/feature/secrets/secrets_test.zig c7fbfa3b9c48
 tm/zig/test/feature_test.zig 8270c09948fa
