@@ -1801,6 +1801,106 @@ To be confirmed and filed, and fixed in P4 unless noted.
   request since D20 closed F16 in py. The canonical release makes it
   read-only, so the assignment fails where it now does nothing. *Filed
   2026-12-11 from P4.*
+- rb's `client.options` still takes an assignment (`attr_accessor`),
+  which reaches no request since D20 closed F16 in rb, as the comment on
+  the accessor says. The canonical release makes it read-only, so the
+  assignment fails where it now does nothing. *Filed 2026-12-11 from P4.*
+- py's `client.options` was the map its table reads from, so a write inside
+  one of the maps it holds, such as a header added to its `headers`, still
+  reached a request, against D20 and the property's docstring; a new map
+  assigned there, or a new value at one of its keys, did not. A generated
+  py SDK showed all three. Fixed with P4's second wave, as rb's accessor
+  is: the client keeps the map it reads on its root context,
+  `client.options` holds a copy made at construction, `options_map` copies
+  the map the client reads, and a construction test pins a nested write, a
+  replaced entry and an assigned map. The 4.70.0 upgrade notes say so,
+  since 4.69.0's said such a change reached no request. *Filed 2026-12-11
+  from P4; fixed 2026-12-11.*
+- rb's make-options follows ts's order and codes, and refuses an invalid
+  option with the struct port's own error, cleaned, as ts does. Two
+  messages are spelled in Ruby: `auth_required` ends
+  `pass "<auth path>" => nil` where ts ends `pass auth: null`, and a server
+  variable it cannot fill raises `ArgumentError`, uncleaned and uncoded as
+  ts's plain error is, showing the map to pass as a Ruby hash. Each tells a
+  Ruby caller what to write, so neither is a defect; coding the second, as
+  go does, changes a type a caller may rescue, so it waits with ts's for
+  the canonical release (R15). rb puts no default transport in the options
+  where ts puts the runtime's `fetch`, since its fetcher falls back to
+  `Net::HTTP` itself. *Filed 2026-12-11 from P4.*
+- php's make-options differs from ts's in six places, none of them made
+  by its port. *Filed 2026-12-11 from P4.* Two change what an SDK that
+  moves nothing does, so they wait for the canonical release (R15). A
+  server variable it cannot fill is refused with
+  `\InvalidArgumentException`, cleaned since its trace holds the options,
+  where ts throws a plain `Error`: php is with ts, js and java in the item
+  on `server_var_required` above. And a caller's `clean.keys` list
+  replaces the config's, as in go, where ts merges the two by index. Four
+  stay, each for a reason of the language. `auth_required` ends
+  `pass 'auth' => null`, and the server-variable refusal names
+  `['server' => ['<name>' => '...']]`, each at the option's path, in the
+  syntax a php caller writes, where ts writes `auth: null` and
+  `{ server: { <name>: '...' } }`. A `utility` key replaces the member its
+  camelCase name spells in snake case, and any other is kept in `custom`,
+  since php's utility is a class with declared members. `extend` and the
+  `station` feature's live handles are held out of struct's `clone` and of
+  validation, which make a map of an object: `extend` goes to the table as
+  given, and the handles back into the options. And php has no global
+  `fetch`, so no `system.fetch` default is placed: the transport chooses
+  its own where the option is unset.
+- php's `test()` copies the SDK options with struct's `clone`, which makes
+  a map of an object that is not callable, so a feature instance given to
+  `test()` in `extend` is never added, and a client with one is built with
+  the constructor. *Filed 2026-12-11 from P4.* A fix changes what such a
+  client does, so the port leaves it (R15).
+- php's binary transfer, deciding whether a write is keyed, reads an empty
+  `feature.idempotency.header` as a header named `''`, where ts, and php's
+  own idempotency feature, read it as the default `Idempotency-Key`; java
+  reads it as php does. *Filed 2026-12-11 from P4.* Reading it as the
+  default changes what an SDK that moves nothing does, so it waits for the
+  canonical release (R15).
+- php's `$client->options` is a public property and still takes an
+  assignment, which reaches no request since the port reads the table
+  (D20). Before it, the reads that copied `options_map()` on every call
+  (the headers, the credential, the transport and the `secrets` exchange)
+  saw an assignment and the others did not (F16). *Filed 2026-12-11 from
+  P4.* The canonical release makes it read-only, so the assignment fails
+  where it now does nothing.
+- php's scaffold classes are prefixed with the SDK's name
+  (`<Name>Context`, `<Name>Spec`, and since P4 `<Name>Option`), and an
+  entity's data class is its bare name, so an entity named after the SDK
+  and one of those suffixes declares a class twice, which php refuses.
+  `PHP_SDK_CLASSES` guards the unprefixed test classes only. P4 widens the
+  set by one name; no API in the local corpus has an entity named
+  `<sdk>_option`. A guard re-derives the prefixed names from `tm/php` and
+  suffixes a colliding type with `Type`, a shared-code change. *Filed
+  2026-12-11 from P4.*
+- perl's make-options differs from ts's in two words beyond the
+  `server_var_required` code filed above, and each is what an SDK that
+  moves nothing prints, so each waits for the canonical release (R15).
+  *Filed 2026-12-11 from P4.* `auth_required` ends
+  `pass <auth path> => undef` where ts ends `pass auth: null`, which the
+  generated construction test pins; it is how a perl caller writes the
+  pair, so the close may be a ruling that each target spells it its own
+  way, as py's `None` and go's `nil` do. `server_var_required` writes
+  `- pass` where ts writes `— pass`, as java does. Of go's four, perl
+  shares none of the other three: it merges `clean.keys` by index, falls
+  back to the default on a fractional `limit.buffer`, and raises struct's
+  own error on an invalid option, as ts does.
+- perl's `$client->{options}` still takes an assignment (F16). Since D20
+  closed F16 in perl it holds a copy made at construction, so neither an
+  assignment there nor a write inside it reaches a request, as both did in
+  4.68.0, and `options_map()` copies the map the client reads. A
+  construction test pins all three writes. The canonical release can make
+  the slot read-only, as filed for py above, so the assignment fails where
+  it now does nothing. *Filed 2026-12-11 from P4.*
+- perl reads an empty `feature.idempotency.header` as a header named `''`
+  in its idempotency feature and in its binary transfer alike, as php's
+  transfer and java do, where ts reads it as the default `Idempotency-Key`.
+  The port first made the transfer alone read it as the default, which left
+  the transfer looking for a header the feature does not send; integration
+  put the transfer back. Reading it as the default in both changes what an
+  SDK that moves nothing does, so it waits for the canonical release with
+  php's item above (R15). *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 

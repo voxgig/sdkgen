@@ -39,7 +39,8 @@ class SecretsFeatureTest < Minitest::Test
   # lower-cased as prepare_auth sends it. Read from a default client because
   # a test's `auth: nil` leaves no name to read.
   CREDHEADER = begin
-    auth = ProjectNameSDK.test(nil, ProjectNameTestRunner.keyed({}) || {}).options_map["auth"]
+    auth = ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
+      ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"]
     name = auth.is_a?(Hash) ? auth["name"] : nil
     name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
   end
@@ -48,7 +49,8 @@ class SecretsFeatureTest < Minitest::Test
   # the token is the key half of the encoded pair, and a prefix is
   # space-joined.
   CREDFORM = begin
-    auth = ProjectNameSDK.test(nil, ProjectNameTestRunner.keyed({}) || {}).options_map["auth"]
+    auth = ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
+      ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"]
     auth = {} unless auth.is_a?(Hash)
     prefix = auth["prefix"].is_a?(String) ? auth["prefix"] : ""
     { "prefix" => prefix, "basic" => auth["basic"] == true }
@@ -286,7 +288,7 @@ class SecretsFeatureTest < Minitest::Test
     with_secrets do |extend_it|
       o = opts.dup
       o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(keyed(o))
+      ProjectNameTestRunner.extended_client(keyed(o))
     end
   end
 
@@ -380,7 +382,7 @@ class SecretsFeatureTest < Minitest::Test
   # The auth-off test asserts it places none.
   def setup
     return if name.start_with?("test_auth_off_")
-    unless ProjectNameConfig.shared_config["options"].key?("auth")
+    unless ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {}).key?("auth")
       skip("this SDK's config declares no auth, so it places no credential")
     end
     skip(ProjectNameTestRunner::UNKEYED) if ProjectNameTestRunner.keyed({}).nil?
@@ -395,7 +397,7 @@ class SecretsFeatureTest < Minitest::Test
   # The feature-inactive baseline: bit-identical behaviour.
 
   def test_inactive_apikey_option_behaves_exactly_as_before
-    client = ProjectNameSDK.test(nil, keyed({ "apikey" => "OPTKEY01" }))
+    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed({ "apikey" => "OPTKEY01" })))
     fetchdef = client.prepare({ "path" => "/" })
     assert_credential(fetchdef["headers"][CREDHEADER], "OPTKEY01")
 
@@ -404,7 +406,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   def test_inactive_no_apikey_means_no_credential_header
-    client = ProjectNameSDK.test(nil, keyed({}))
+    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed({})))
     fetchdef = client.prepare({ "path" => "/" })
     refute fetchdef["headers"].key?(CREDHEADER),
       "unexpected #{CREDHEADER} header: #{fetchdef['headers'][CREDHEADER].inspect}"
@@ -439,7 +441,7 @@ class SecretsFeatureTest < Minitest::Test
     client = secrets_client(wire, { "feature" => secrets_opts })
 
     # Before any op, nothing has been resolved.
-    assert_equal "", client.options_map["apikey"]
+    assert_equal "", ProjectNameTestRunner.at_home(client.options_map)["apikey"]
 
     drive_op(client, wire)
 
@@ -716,7 +718,7 @@ class SecretsFeatureTest < Minitest::Test
 
     # The suppression survives option validation rather than being replaced
     # by the optspec's default auth map.
-    opts = client.options_map
+    opts = ProjectNameTestRunner.at_home(client.options_map)
     assert opts.key?("auth"), "options.auth must stay a present nil"
     assert_nil opts["auth"]
   ensure
@@ -861,7 +863,7 @@ class SecretsFeatureTest < Minitest::Test
         "exchange" => { "active" => true },
       }))).direct({ "path" => "/thing" })
 
-      fetchdef = ProjectNameSDK.test(nil, keyed(sdkopts.merge("apikey" => "ACCESS02")))
+      fetchdef = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(sdkopts.merge("apikey" => "ACCESS02"))))
         .prepare({ "path" => "/" })
 
       assert_equal 2, wire.api.length, "expected the request to be retried"
@@ -927,7 +929,7 @@ class SecretsFeatureTest < Minitest::Test
     client = with_secrets do |extend_it|
       o = opts.call(wire, { "url" => url, "path" => "not/here" })
       o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(keyed(o))
+      ProjectNameTestRunner.extended_client(keyed(o))
     end
     client.direct({ "path" => "/thing" })
 
@@ -942,7 +944,7 @@ class SecretsFeatureTest < Minitest::Test
      "auth.example.com/token", "http://?x"].each do |bad|
       message = ""
       begin
-        ProjectNameSDK.new(keyed(opts.call(Wire.new, { "url" => bad })))
+        ProjectNameTestRunner.extended_client(keyed(opts.call(Wire.new, { "url" => bad })))
       rescue StandardError => e
         message = e.message
       end
@@ -1056,7 +1058,7 @@ class SecretsFeatureTest < Minitest::Test
         }),
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.test(nil, keyed(opts))
+      ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(opts)))
     end
 
     drive_until(client, "resolved the fake token") do
@@ -1118,7 +1120,7 @@ class SecretsFeatureTest < Minitest::Test
           } },
         }
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-        ProjectNameSDK.new(keyed(opts))
+        ProjectNameTestRunner.extended_client(keyed(opts))
       end
 
       # No system.fetch anywhere: the API call takes the SDK's default
@@ -1216,7 +1218,7 @@ class SecretsFeatureTest < Minitest::Test
         } },
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(keyed(opts))
+      ProjectNameTestRunner.extended_client(keyed(opts))
     end
   end
 
@@ -1373,7 +1375,7 @@ class SecretsFeatureTest < Minitest::Test
       with_secrets do |extend_it|
         o = opts.dup
         o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-        ProjectNameSDK.new(keyed(o))
+        ProjectNameTestRunner.extended_client(keyed(o))
       end
     end
 
@@ -1508,7 +1510,7 @@ class SecretsFeatureTest < Minitest::Test
   # way the feature places no credential, buys no token and retries nothing.
 
   def test_auth_off_places_no_credential_and_buys_no_token
-    declared = ProjectNameConfig.shared_config["options"].key?("auth")
+    declared = ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {}).key?("auth")
     by = declared ? "option" : "config"
     off = declared ? { "auth" => nil } : {}
     secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]

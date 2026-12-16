@@ -16119,6 +16119,8 @@ describe('probes driven through a generated SDK', () => {
       ('' === extra ? '' : '-agent')
     if (!generated.has(key)) {
       const sdkroot = Path.join(tmp, key)
+      // Standing before the test that generates it, the tree outlives that test.
+      Fs.mkdirSync(sdkroot, { recursive: true })
       generated.set(key, generateTo(target, sdkroot, MEDIA_MODEL + extra, features).then(() => sdkroot))
     }
     return generated.get(key)!
@@ -20916,6 +20918,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'php',
     needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     command: () => phpunitViaComposer(['test']),
+    ran: /^OK(?: \([1-9]\d* tests?,|, but [^\n]*\nTests: [1-9]\d*,)/m,
   },
   {
     target: 'rb',
@@ -20925,6 +20928,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
         'Dir.glob("./test/**/*_test.rb").each { |f| require f }'])
       return null == cmd ? null : { ...cmd, env: process.env }
     },
+    ran: /^[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors\b/m,
   },
   {
     target: 'perl',
@@ -20933,6 +20937,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const prove = toolchain('prove')
       return null == prove ? null : { bin: prove, args: ['-r', '-Ilib', 't/'] }
     },
+    ran: /^Files=[1-9]\d*, Tests=[1-9]\d*,/m,
   },
   {
     target: 'lua',

@@ -3,6 +3,7 @@ require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative '../core/error'
 require_relative 'media'
+require_relative 'option'
 
 module ProjectNameUtilities
   # A file transfer is bounded by connect and idle time, never by a deadline
@@ -27,11 +28,7 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Hash]
   def self.binary_options(ctx)
-    options = ctx.respond_to?(:options) ? ctx.options : nil
-    options = ctx.client.options_map if !options.is_a?(Hash) && ctx.respond_to?(:client) &&
-      ctx.client.respond_to?(:options_map)
-    found = ProjectNameStruct.getpath(options, "feature.binary")
-    found.is_a?(Hash) ? found : {}
+    feature_options(ctx, "binary")
   end
 
   # What an error answer to a file point is read to; the rest is let go.
@@ -322,8 +319,7 @@ module ProjectNameUtilities
   def self.idempotent?(ctx, fetchdef)
     method = (fetchdef["method"] || "GET").to_s.upcase
     return true if TRANSFER_IDEMPOTENT.include?(method)
-    opts = ctx.respond_to?(:options) ? ctx.options : nil
-    name = (ProjectNameStruct.getpath(opts, "feature.idempotency.header") || "idempotency-key").to_s.downcase
+    name = (feature_option(ctx, "idempotency", "header") || "idempotency-key").to_s.downcase
     (fetchdef["headers"] || {}).keys.any? { |k| k.to_s.downcase == name }
   end
 

@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/Error.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Media.php';
+require_once __DIR__ . '/Option.php';
 
 class ProjectNameTransfer
 {
@@ -40,12 +41,7 @@ class ProjectNameTransfer
      */
     public static function binaryOptions(?ProjectNameContext $ctx): array
     {
-        $options = $ctx?->options;
-        if (!is_array($options) && null !== $ctx?->client && method_exists($ctx->client, 'options_map')) {
-            $options = $ctx->client->options_map();
-        }
-        $found = is_array($options) ? ($options['feature']['binary'] ?? null) : null;
-        return is_array($found) ? $found : [];
+        return ProjectNameOption::featureOptions($ctx, 'binary');
     }
 
     // A numeric option: a whole number within MAX_SAFE, at least `min`;
@@ -455,7 +451,8 @@ class ProjectNameTransfer
         if (in_array(strtoupper((string)($fetchdef['method'] ?? 'GET')), self::IDEMPOTENT, true)) {
             return true;
         }
-        $name = strtolower((string)($ctx?->options['feature']['idempotency']['header'] ?? 'idempotency-key'));
+        $header = ProjectNameOption::featureOption($ctx, 'idempotency', 'header');
+        $name = strtolower((string)($header ?? 'idempotency-key'));
         foreach (array_keys($fetchdef['headers'] ?? []) as $key) {
             if (strtolower((string)$key) === $name) {
                 return true;

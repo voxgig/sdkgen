@@ -311,7 +311,7 @@ ${fixtureIdentity(entity)}
   my $options = {};
   $options->{entity} = $entity_data->{existing};
 
-  my $client = ${N}SDK->test($options, $extra);
+  my $client = ${N}SDK->test($options, ${N}TestRunner::at_path($extra));
 
   # Generate idmap via transform.
   my $idmap = Voxgig::Struct::transform(
@@ -359,7 +359,7 @@ ${fixtureIdentity(entity)}
       },
       (Voxgig::Struct::ismap($extra) ? $extra : {}),
     ]);
-    $client = ${N}SDK->new(${N}Helpers::to_map($merged_opts));
+    $client = ${N}SDK->new(${N}TestRunner::at_path(${N}Helpers::to_map($merged_opts)));
   }
 
   my $live = ((($env->{'${ENVVAR.live}'}) || '') eq 'TRUE') ? 1 : 0;
@@ -959,7 +959,8 @@ function failureTests(N: string, entity: ModelEntity): string {
   }, '${entity.name}: under throw false a failed stream ends');
 
   if (${N}Config::shared_config()->{feature}{rbac}) {
-    my $denied = ${N}SDK->test(undef, { feature => { rbac => { active => 1, deny => 1 } } });
+    my $denied = ${N}SDK->test(undef,
+      ${N}TestRunner::at_path({ feature => { rbac => { active => 1, deny => 1 } } }));
     my $denyerr = eval {
       my $next = $denied->${Entity}(undef)->stream('list', undef, undef);
       1 while defined $next->();
@@ -983,7 +984,7 @@ function failureTests(N: string, entity: ModelEntity): string {
 
 {
   my $hook = ${Hook}->new;
-  my $client = ${N}SDK->new({ feature => { test => { active => 1 } }, extend => [$hook] });
+  my $client = ${N}TestRunner::extended_client({ feature => { test => { active => 1 } }, extend => [$hook] });
 
   my $err = eval { $client->${Entity}(undef)->list(undef, undef); undef } // $@;
   like("$err", qr/hook failed/, '${entity.name}: a dying hook fails the operation');
@@ -1062,7 +1063,7 @@ function validateTest(N: string, entity: ModelEntity): string {
 SKIP: {
   skip('feature not present in this SDK: validate', 1)
     unless ${N}Config::shared_config()->{feature}{validate};
-  my $client = ${N}SDK->test(undef, { feature => { validate => { active => 1 } } });
+  my $client = ${N}SDK->test(undef, ${N}TestRunner::at_path({ feature => { validate => { active => 1 } } }));
   my $err = eval { $client->${entity.Name}(undef)->${bad.op}({ ${args} }, undef); undef } // $@;
   is(ref $err ? $err->{code} : undef, 'validate_failed',
     '${entity.name}: an invalid request fails with validate_failed');
@@ -1083,7 +1084,7 @@ function routeTest(N: string, entity: ModelEntity): string {
   return `
 {
   my $client = ${N}SDK->test(undef, undef);
-  my $dflt = ${N}SDK->test(undef, { 'params' => ${given} });
+  my $dflt = ${N}SDK->test(undef, ${N}TestRunner::at_path({ 'params' => ${given} }));
   for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}],
     [$dflt->${entity.Name}(undef), {}]) {
     my ($ent, $data) = @$call;
@@ -1111,7 +1112,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
   return `
 {
   my $given = ${given};
-  my $url = (eval { ${model.const.Name}SDK->test(undef, { 'params' => $given })
+  my $url = (eval { ${model.const.Name}SDK->test(undef, ${model.const.Name}TestRunner::at_path({ 'params' => $given }))
     ->prepare({ 'path' => ${perlStringLiteral(path)}, 'method' => 'GET' }) } || {})->{url} // '';
   my @missing = grep { index($url, "$_") < 0 } values %$given;
   ok(!@missing, '${entity.name}: direct() takes its route parameters from the params option')
@@ -1136,7 +1137,7 @@ function validateListTest(N: string, entity: ModelEntity): string {
 SKIP: {
   skip('feature not present in this SDK: validate', ${null == seeds.invalid ? 1 : 2})
     unless ${N}Config::shared_config()->{feature}{validate};
-  my $opts = { feature => { validate => { active => 1, request => 0, response => 1 } } };
+  my $opts = ${N}TestRunner::at_path({ feature => { validate => { active => 1, request => 0, response => 1 } } });
   my $listed = eval {
     ${N}SDK->test(${seed(seeds.valid)}, $opts)->${entity.Name}(undef)->list(undef, undef)
   };
