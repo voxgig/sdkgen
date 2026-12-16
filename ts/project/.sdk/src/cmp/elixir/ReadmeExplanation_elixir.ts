@@ -22,6 +22,17 @@ const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
     ...(0 < bounded.length ? ['The `max` option of ' + listed(bounded) +
       ' bounds the buffer, not the heap, since an evicted entry stays.'] : []),
   ].join(' ')
+  const handedTo = [
+    'the fetch definition `system.fetch` receives',
+    'the arguments of a function in the `utility` option',
+    'the context a feature\'s hooks receive',
+    ...(carried.includes('log') ? ['the record the `log` logger receives'] : []),
+    ...(carried.includes('metrics') ? ['the counters the `metrics` sink receives'] : []),
+  ]
+  const handed = handedTo.slice(0, -1).join(', ') + ' and ' + handedTo[handedTo.length - 1]
+  const sunk = 0 < recorders.length ? ' What ' + listed(recorders) + ' hand' +
+    (1 < recorders.length ? '' : 's') + ' a sink is also in ' +
+    (1 < recorders.length ? 'their' : 'its') + ' records, so it outlives the call.' : ''
 
   Content(`### Data as struct value nodes
 
@@ -57,6 +68,12 @@ Elixir data from it, such as a string, a number or the text of
   outside the heap: the process dictionary, an Agent, \`:persistent_term\`,
   or a message to a process that outlives the scope. \`keep/1\` makes the
   node and everything it reaches permanent.
+- What the SDK hands a callback you supply is freed when the call ends:
+  ${handed}. A node stored outside the heap without \`keep/1\` is gone
+  by the time you read it, and the read raises \`ArgumentError\` with
+  "3rd argument: not a list" from \`Voxgig.Struct.getprop/2\`. Keep the
+  node, or copy out plain data, such as the text of
+  \`Voxgig.Struct.jsonify/1\`.${sunk}
 - A value replaced in a node that outlives the call stays in the heap,
   because a caller may still hold it. ${kept} Where what a client keeps need
   not outlive the work, build the client inside the scope that does the work,
