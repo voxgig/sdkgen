@@ -2813,6 +2813,8 @@ same name renames it.
 | `scala` | `sdktest/SdkTestSupport.scala` and `sdktest/SdkTestMain.scala` | Each test program fails where its tests changed the shared config. |
 | `csharp` | `feature/TestFeature.cs` | As in `java`. |
 | `csharp` | `test/SharedConfigTest.cs` | New: `SharedConfigTest`, which fails where the suite changed the shared config, and the assembly's test collection orderer, `SharedConfigLast`, which runs it after every other test collection. An assembly takes one orderer, so a project that sets its own keeps one of the two. |
+| `swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | As in `java`. |
+| `swift` | `Tests/<Name>SdkTests/SharedConfigTest.swift` | New: calls each operation in test mode at each of its endpoints, then compares the shared config with a newly built one. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
