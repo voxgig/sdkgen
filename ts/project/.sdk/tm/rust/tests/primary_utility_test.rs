@@ -884,6 +884,37 @@ fn primary_make_fetch_def_compact_body() {
 }
 
 #[test]
+fn primary_make_fetch_def_number_digits() {
+    let (client, utility) = base_client();
+    let ctx = make_test_full_ctx(&client, &utility);
+    let body = jo(vec![(
+        "n",
+        ja(vec![Value::Num(1234567.89), Value::Num(0.1234567890123456)]),
+    )]);
+    *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+        ("base", Value::str("http://localhost:8080")),
+        ("prefix", Value::str("")),
+        ("path", Value::str("items")),
+        ("suffix", Value::str("")),
+        ("params", Value::empty_map()),
+        ("query", Value::empty_map()),
+        ("headers", Value::empty_map()),
+        ("method", Value::str("POST")),
+        ("step", Value::str("start")),
+        ("body", body),
+    ])))));
+    *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(
+        &Value::empty_map(),
+    ))));
+
+    let fetchdef = utility.make_fetch_def(&ctx).expect("should not error");
+    assert_eq!(
+        get_str(&fetchdef, "body").as_deref(),
+        Some("{\"n\":[1234567.89,0.1234567890123456]}")
+    );
+}
+
+#[test]
 fn primary_make_options_basic() {
     let (client, utility) = base_client();
     let mut run = primary_run();

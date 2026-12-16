@@ -3652,6 +3652,47 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
     })
   }
 
+  // The same rule holds a file given as data, bytes or a string.
+  const REFUSED: [string | undefined, string][] = [
+    ['https://elsewhere.test/moved', 'an upload never follows a redirect to another origin'],
+    [undefined, 'it names no location'],
+  ]
+  const asData = async (send: (sdk: any, file: any) => Promise<any>) => {
+    for (const file of [new Uint8Array(FILE), FILE.toString()]) {
+      for (const status of [307, 308]) {
+        for (const [location, why] of REFUSED) {
+          const far = scripted(() => answer(status, null == location ? {} : { location }, ''))
+          const err = await refused(send(via(far.fetch), file))
+          strictEqual(err.code, 'binary_redirect_refused', status + ' ' + location)
+          ok(String(err.message).includes(why), err.message)
+          strictEqual(far.calls.length, 1)
+        }
+
+        const near = scripted((url) => url.endsWith('/moved') ? json('{"id":"p1"}') :
+          answer(status, { location: '/moved' }, ''))
+        await send(via(near.fetch), file)
+        deepStrictEqual(near.calls.map((c) => c.url).slice(1), ['http://api.test/moved'], String(status))
+        strictEqual(near.calls[1].size, near.calls[0].size, String(status))
+        ok(FILE.byteLength <= near.calls[1].size, String(status))
+      }
+    }
+  }
+
+  if (null != multi) {
+    add('H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, or fails', async () => {
+      const field = multi.point.body.fields.find((f: any) => true === f.binary)
+      await asData((sdk, file) => sdk[multi.accessor]()[multi.op]({ ...needs(multi.point).data,
+        [field.name]: file }))
+    })
+  }
+
+  if (null != write) {
+    add('H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails', async () => {
+      await asData((sdk, file) => sdk[write.accessor]()[write.op]({ ...needs(write.point).data,
+        $body: file }))
+    })
+  }
+
   before(async () => {
     const Net = await import('node:net')
     early = Net.createServer((socket: any) => {
