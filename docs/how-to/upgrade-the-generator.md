@@ -2698,7 +2698,10 @@ changes. Each SDK the change reaches also compares the shared config with a
 newly built one after its tests have run test-mode operations, so a write
 into it fails the suite. The table below names the files, and where a check
 adds a name to the test tree, a test of the project's own that defines the
-same name renames it.
+same name renames it. In `go` a test package can hold one `TestMain`, so a
+project with its own in `test/` moves its setup into the new one, in an edited
+copy of `test/shared_config_test.go` in its `.sdk/tm/go/`, or its tests do not
+compile.
 
 ### Know which generated files change in 4.76.0
 
