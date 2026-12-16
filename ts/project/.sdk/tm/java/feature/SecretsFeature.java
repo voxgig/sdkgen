@@ -18,6 +18,7 @@ import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
@@ -42,9 +43,8 @@ import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 // WHERE THE CREDENTIAL LIVES. In feature state, never in the options: they
 // are fixed at construction, and java operations run on the CALLER's thread,
 // so a feature that wrote the resolved value into them would race every
-// concurrent operation. The header the wire sees is identical because the
-// transport wrapper rewrites it from this value the way prepareAuth builds
-// it.
+// concurrent operation. The credential the wire sees is identical because the
+// transport wrapper places it from this value the way prepareAuth places it.
 //
 // WHERE RESOLUTION HAPPENS. At the TRANSPORT seam - core/Utility.java's
 // mutable `fetcher` field, which this feature wraps at init exactly as
@@ -81,6 +81,8 @@ public class SecretsFeature extends BaseFeature {
   // scheme the caller may choose is Basic.
   private boolean declared;
   private boolean basic;
+  private String where = "header";
+  private String credname = "Authorization";
 
   private String secretname = "apikey";
   private boolean cache = true;
@@ -179,6 +181,11 @@ public class SecretsFeature extends BaseFeature {
         }
       }
     }
+    Object where = Option.configOption(ctx, Option.OPTION.get("auth.in"));
+    this.where = "query".equals(where) || "cookie".equals(where) ? (String) where : "header";
+    Object credname = Option.configOption(ctx, Option.OPTION.get("auth.name"));
+    this.credname = credname instanceof String && !"".equals(credname)
+        ? (String) credname : "Authorization";
 
     this.secretname = FeatureOptions.foptStr(options, "name", "apikey");
     this.cache = FeatureOptions.foptBool(options, "cache", true);
@@ -356,14 +363,13 @@ public class SecretsFeature extends BaseFeature {
     resolve();
     renew();
 
-    // Inject the resolved credential into THIS request's header. The
-    // header was built by prepareAuth from the options apikey; the
-    // chain-resolved value lives in feature state instead, so the wrapper
-    // writes it here - same construction, same suppression rules - and the
-    // shared options map stays untouched.
+    // Inject the resolved credential into THIS request, where prepareAuth
+    // placed the options apikey; the chain-resolved value lives in feature
+    // state instead, so the wrapper writes it here - same construction, same
+    // suppression rules - and the shared options map stays untouched.
     String token = credential();
     if (!"".equals(token)) {
-      reauth(fetchdef, token);
+      url = reauth(url, fetchdef, token);
     }
 
     if (this.exchange == null) {
@@ -529,11 +535,11 @@ public class SecretsFeature extends BaseFeature {
   // withrefresh buys a token and tries the request again when the API says
   // the current one is spent.
   //
-  // The retry rewrites the credential header IN PLACE on the fetchdef,
-  // because the header was built by the synchronous prepareAuth before this
-  // request left, and it carries the token that just failed. Rebuilt the
-  // way prepareAuth builds it, from the same options auth name and prefix,
-  // so the two cannot drift.
+  // The retry rewrites the credential where the synchronous prepareAuth
+  // placed it before this request left, holding the token that just failed:
+  // a header or the cookie IN PLACE on the fetchdef, or the query of the URL
+  // sent again. Rebuilt the way prepareAuth builds it, from the same options
+  // auth name and prefix, so the two cannot drift.
   private Object withrefresh(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
 
@@ -581,7 +587,7 @@ public class SecretsFeature extends BaseFeature {
         }
       }
 
-      reauth(fetchdef, token);
+      url = reauth(url, fetchdef, token);
 
       attempt++;
     }
@@ -600,29 +606,43 @@ public class SecretsFeature extends BaseFeature {
     return false;
   }
 
-  private void reauth(Map<String, Object> fetchdef, String token) {
-    if (fetchdef == null) {
-      return;
-    }
-    Object headersRaw = fetchdef.get("headers");
-    if (!(headersRaw instanceof Map)) {
-      return;
-    }
-    Map<String, Object> headers = (Map<String, Object>) headersRaw;
-
-    // Suppressed auth means NO header, the same answer prepareAuth gives.
+  // Where prepareAuth placed the credential the API refused: a header, the
+  // query of the URL sent again, or the cookie.
+  private String reauth(String url, Map<String, Object> fetchdef, String token) {
+    // Suppressed auth means NO credential, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // null - but this is the function that writes the credential, so it is
     // where the rule has to hold.
-    if (!authon()) {
+    boolean on = authon();
+    Object given = Option.option(this.rootctx, Option.OPTION.get("auth.name"));
+    String name = given instanceof String && !"".equals(given) ? (String) given : this.credname;
+
+    if ("query".equals(this.where)) {
+      return requery(url, name, on ? token : null);
+    }
+
+    if (fetchdef == null) {
+      return url;
+    }
+    Object headersRaw = fetchdef.get("headers");
+    if (!(headersRaw instanceof Map)) {
+      return url;
+    }
+    Map<String, Object> headers = (Map<String, Object>) headersRaw;
+
+    if ("cookie".equals(this.where)) {
+      recookie(headers, name, on ? token : null);
+      return url;
+    }
+
+    if (!on) {
       headers.remove("authorization");
-      return;
+      return url;
     }
 
     // The header prepareAuth wrote: auth.name, lower-cased.
-    Object nameRaw = Option.option(this.rootctx, Option.OPTION.get("auth.name"));
-    String name = nameRaw instanceof String && !"".equals(nameRaw)
-        ? ((String) nameRaw).toLowerCase(java.util.Locale.ROOT) : "authorization";
+    String header = given instanceof String && !"".equals(given)
+        ? ((String) given).toLowerCase(java.util.Locale.ROOT) : "authorization";
 
     String value = this.basic
         && Boolean.TRUE.equals(Option.option(this.rootctx, Option.OPTION.get("auth.basic")))
@@ -632,10 +652,57 @@ public class SecretsFeature extends BaseFeature {
     String prefix = prefixRaw instanceof String ? (String) prefixRaw : "";
 
     if ("".equals(prefix)) {
-      headers.put(name, value);
+      headers.put(header, value);
     }
     else {
-      headers.put(name, prefix + " " + value);
+      headers.put(header, prefix + " " + value);
+    }
+    return url;
+  }
+
+  // The URL with the credential's pair in its query, as makeUrl writes one,
+  // holding the token in place of the one the API refused; without a token,
+  // the URL with no such pair.
+  private static String requery(String url, String name, String token) {
+    String key = Struct.escurl(name);
+    int at = url.indexOf('?');
+    int first = -1;
+    List<String> kept = new ArrayList<>();
+    for (String pair : at < 0 ? new String[0] : url.substring(at + 1).split("&", -1)) {
+      if (!key.equals(pair.split("=", 2)[0])) {
+        kept.add(pair);
+      }
+      else if (first < 0) {
+        first = kept.size();
+      }
+    }
+    if (token != null) {
+      kept.add(first < 0 ? kept.size() : first, key + "=" + Struct.escurl(token));
+    }
+    String bare = at < 0 ? url : url.substring(0, at);
+    return kept.isEmpty() ? bare : bare + "?" + String.join("&", kept);
+  }
+
+  // The cookie header as prepareAuth's cookie helper writes it: the other
+  // cookies kept in order, the credential's replaced, and no header when
+  // none is left.
+  private static void recookie(Map<String, Object> headers, String name, String token) {
+    Object existing = headers.get("cookie");
+    List<String> kept = new ArrayList<>();
+    for (String piece : existing instanceof String ? ((String) existing).split(";") : new String[0]) {
+      String cookie = piece.trim();
+      if (!cookie.isEmpty() && !name.equals(cookie.split("=", 2)[0].trim())) {
+        kept.add(cookie);
+      }
+    }
+    if (token != null) {
+      kept.add(name + "=" + token);
+    }
+    if (kept.isEmpty()) {
+      headers.remove("cookie");
+    }
+    else {
+      headers.put("cookie", String.join("; ", kept));
     }
   }
 
