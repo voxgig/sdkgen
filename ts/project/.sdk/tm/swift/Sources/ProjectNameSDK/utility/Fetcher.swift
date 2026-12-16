@@ -470,6 +470,7 @@ private func sendOnce(
     if let e = box.err { throw e }
 
     respData = box.data
+    box.data = nil
     http = box.resp as? HTTPURLResponse
   }
 
@@ -505,8 +506,10 @@ private func sendOnce(
     respData = all
   }
 
-  // Bytes that are not text still reach the unreadable-body error.
+  // Bytes that are not text still reach the unreadable-body error. Only the
+  // text is read from here on, so the bytes go before the parse copies it.
   let bodyText = respData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+  respData = nil
 
   var jsonBody: Value = .noval
   var unreadable = false

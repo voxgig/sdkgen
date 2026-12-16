@@ -706,9 +706,10 @@ src/cmp/go/ReadmeTopQuick_go.ts 7a819584dcce
 src/cmp/go/ReadmeTopTest_go.ts 91b120dc85f3
 src/cmp/go/Schema_go.ts d8ec67252837
 src/cmp/go/TestClean_go.ts 2067173c5c70
-src/cmp/go/TestDirect_go.ts 3fb115fa2dc5
-src/cmp/go/TestEntity_go.ts 6a39b971681b
-src/cmp/go/Test_go.ts 836686c64aee
+src/cmp/go/TestDirect_go.ts b4b93cbfec7e
+src/cmp/go/TestEntity_go.ts 4e413bd92a1b
+src/cmp/go/TestSetup_go.ts 0438c44daa66
+src/cmp/go/Test_go.ts 260e382a4d57
 src/cmp/go/fileexample_go.ts 3fe9d0a56419
 src/cmp/go/fragment/Entity.fragment.go d161acf41fc8
 src/cmp/go/fragment/EntityCreateOp.fragment.go 117bf3641e41
@@ -823,9 +824,9 @@ model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu ee054cf9018e
 model/target/target-index.aontu d043228b9b1a
 src/cmp/go-mcp/Main_go-mcp.ts 6025fe4b5f1b
-src/cmp/go-mcp/fragment/files.fragment.go 554bf1c98ff3
+src/cmp/go-mcp/fragment/files.fragment.go 8e6ad110f93e
 src/cmp/go-mcp/fragment/main.fragment.go dee878b1b21f
-src/cmp/go-mcp/fragment/tools.fragment.go 8a55327c0bcd
+src/cmp/go-mcp/fragment/tools.fragment.go 4832381d64c4
 tm/go-mcp/src/feature/README.md 2c5a3094a7ed
 tm/go-mcp/src/feature/base/.gitkeep e3b0c44298fc
 tm/go-mcp/src/feature/test/.gitkeep e3b0c44298fc
@@ -2372,7 +2373,7 @@ tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 8108c2a77d19
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d4a3919b3f31
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift cd51fa259b26
-tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 96bf74b133e5
+tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift b28bc9395c06
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift 46783f39c8f9

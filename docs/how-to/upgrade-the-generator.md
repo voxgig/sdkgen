@@ -2156,8 +2156,10 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 ## Upgrade to 4.76.0
 
 4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
-and changes nothing an application calls. Each part below names its target
-and says who needs more than [the safe path](#the-safe-path).
+writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal its
+answer once, and has a `swift` SDK release a response's bytes before it
+parses the text. It changes nothing an application calls. Each part below
+names its target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2184,6 +2186,60 @@ keeps an edited copy of `utility_java.ts`, `utility_kotlin.ts`,
 `.sdk/src/cmp/` takes this release's change to it, or its SDK keeps the old
 limit.
 
+### Expect one shared setup in a `go` SDK's entity tests
+
+A `go` SDK's entity and direct tests now call one setup, in a new generated
+file, `test/setup_test.go`, where each test file carried a copy of its own.
+Go compiles every test file of a package as one unit, so the copies added
+about 150 lines per entity to that unit. Each `<entity>_entity_test.go`
+keeps its `<entity>BasicSetup` function and each `<entity>_direct_test.go`
+its `<entity>DirectSetup` function, as a few lines that pass the entity's
+own values to the shared setup. The tests, their names, and what they check
+do not change, and `go test -run <Entity>` selects the tests it selected
+before. For a model of 280 entities the test package holds 4.0 MB of
+source where it held 5.2 MB, and building its test binaries takes 29
+seconds, with no process over 0.95 GB, where it took 34 seconds and 1.1 GB.
+
+Each `<entity>_direct_test.go` still declares `<entity>DirectSetupResult`,
+now as another name for the shared setup's `directTestSetup` type, so the
+old name still names the same fields. The shared setup defines `setupEntity`,
+`setupDirect`, `entitySetupSpec`, `directTestSetup`, `liveEnvDefaults` and
+`liveEnvOptions` in the `test` package. A test of the project's own in that
+package that defines one of those names renames it, or the package does not
+compile.
+
+A project that keeps an edited copy of `TestEntity_go.ts`, `TestDirect_go.ts`
+or `Test_go.ts` in `.sdk/src/cmp/go/` takes this release's change to all
+three together, with the new `TestSetup_go.ts`: the new entity and direct
+tests do not compile without the shared setup that `Test_go.ts` writes.
+
+### Expect a `go-mcp` tool to marshal its answer once
+
+A `go-mcp` server's tools now marshal each answer once, and copy no record
+the SDK has already copied. A tool copied every record again after `Data()`,
+which returns a copy of its own, marshalled the answer as indented text, and
+returned it for the MCP library to marshal a second time as the structured
+content. A tool now marshals the answer itself, puts those bytes in the
+result's `StructuredContent`, and indents them for the text. A client reads
+the same text and the same structured content as before. For a list of 300
+records, the tool's own work beyond the SDK's operation allocates 0.9 MB where
+it allocated 1.4 MB, in 7,000 allocations where it made 13,000. The
+operation, at 18 MB, is unchanged, so a call as a whole allocates 2% less.
+
+`runOp` and `describeFile` now return no value for the library to marshal:
+their answer is the result's `StructuredContent`, a `json.RawMessage`. Code
+of the project's own in the server's package that reads their second return
+value reads that field.
+
+### Expect a `swift` response to release its bytes before the parse
+
+A `swift` SDK's transport now releases a response's `Data` once it has
+decoded the text, before the parse makes its own copy of that text. A JSON
+response was held as its `Data`, its text and the copy the parse reads at
+once; it is now held as its text and that copy. The text a result keeps does
+not change. Over a fetch of a 48 MB JSON body on Linux, the process's peak
+resident size rises by 140 to 150 MB where it rose by 200 MB.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2192,6 +2248,10 @@ limit.
 | `kotlin` | `core/Config.kt` and `core/Schema.kt` | The same. |
 | `scala` | `core/Config.scala` and `core/Schema.scala` | The same. |
 | `clojure` | `src/sdk/config.clj` | A literal config too large for one method is built by private functions that `make-config` calls. |
+| `go` | `test/setup_test.go` | New: the setup every entity and direct test calls. |
+| `go` | `test/<entity>_entity_test.go`, `test/<entity>_direct_test.go` | Each setup function passes the entity's own values to the shared setup, and each file imports only what its tests use. |
+| `go-mcp` | `tools.go`, `files.go` | A tool marshals its answer once, and copies no record after `Data()`. |
+| `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A response's bytes are released before its text is parsed. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

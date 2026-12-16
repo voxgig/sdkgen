@@ -25,7 +25,7 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
-import { CODEC_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -2249,6 +2249,16 @@ main: kit: feature: station: {
   })
 
 
+  // go writes the setup every entity and direct test calls once, in a file
+  // of its own: there, not in each test file, is where the live client is made.
+  const SHARED_SETUP: Record<string, string> = { go: 'go/test/setup_test.go' }
+
+  function setupFiles(out: Record<string, string>, target: string): [string, string][] {
+    const shared = SHARED_SETUP[target]
+    return null == shared ? testFiles(out, target) :
+      filesFor(out, target).filter(([n]) => shared === n)
+  }
+
   function testFiles(out: Record<string, string>, target: string): [string, string][] {
     return filesFor(out, target)
       .filter(([n]) => !['ts', 'js'].includes(target) || /\.test\.(ts|js)$/.test(n))
@@ -2269,7 +2279,7 @@ main: kit: feature: station: {
       // cpp's direct tests run against a mock fetch alone.
       const ENTITY_ONLY = ['cpp']
       const liveFiles = (files: Record<string, string>, target: string) =>
-        testFiles(files, target).filter(([n]) => !ENTITY_ONLY.includes(target) || /entity/i.test(n))
+        setupFiles(files, target).filter(([n]) => !ENTITY_ONLY.includes(target) || /entity/i.test(n))
 
       const servers =
         "main: kit: info: servers: [ { url: 'https://{tenant}.example.com/{region}'," +
@@ -2353,6 +2363,69 @@ main: kit: feature: station: {
 
       deepStrictEqual(gaps, [], 'live-suite wiring is not uniform across targets')
     })
+
+
+  // go compiles every test file of a package as one unit, so the setup each
+  // entity and direct test calls is written once rather than into each file.
+  test('go: the entity and direct tests call one shared setup', async () => {
+    const out = await generate(['go'], undefined, BASIC_TEMPLATED)
+    const tests = filesFor(out, 'go').filter(([n]) => /_(entity|direct)_test\.go$/.test(n))
+    ok(0 < tests.length, 'go: no entity or direct tests')
+    const gaps: string[] = []
+    for (const [name, text] of tests) {
+      if (/envOverride\(|loadEnvLocal\(|liveClientOptions\(/.test(text)) {
+        gaps.push(name + ' carries a setup of its own')
+      }
+      if (!/return setup(Entity|Direct)\(/.test(text)) {
+        gaps.push(name + ' does not call the shared setup')
+      }
+      if (/_direct_test\.go$/.test(name) && !/^type \w+DirectSetupResult = directTestSetup$/m.test(text)) {
+        gaps.push(name + ' drops the name of its setup\'s type')
+      }
+    }
+    deepStrictEqual(gaps, [])
+    const setup = out['go/test/setup_test.go']
+    ok(null != setup, 'go: no shared setup file')
+    for (const fn of ['setupEntity', 'setupDirect']) {
+      strictEqual((setup.match(new RegExp('^func ' + fn + '\\(', 'gm')) || []).length, 1, fn)
+    }
+  })
+
+
+  // go refuses to compile a package that imports what it does not use, and an
+  // entity's test file is written when either of its flows is active. With the
+  // setup in a file of its own, what a test file reads depends on its flows:
+  // a file flow that creates, one that only reads, and one whose entity takes
+  // nothing a request could get wrong each read different packages.
+  test('go: a test file uses every package it imports, whichever flows are active', async () => {
+    const gaps: string[] = []
+    const shapes: [string, string, string[]][] = [
+      ['both flows', CODEC_MODEL, ['episode', 'artwork']],
+      ['the file flow alone', FILE_ALONE_MODEL, ['episode', 'artwork', 'logo']],
+    ]
+    for (const [label, model, entities] of shapes) {
+      const out = await generate(['go'], undefined, model)
+      for (const ent of entities) {
+        const text = out['go/test/' + ent + '_entity_test.go'] ?? ''
+        ok(/t\.Run\("file"/.test(text), label + ': ' + ent + ' has no file test')
+        strictEqual(/t\.Run\("basic"/.test(text), 'both flows' === label, label + ': ' + ent)
+      }
+      for (const [name, text] of filesFor(out, 'go').filter(([n]) => /_test\.go$/.test(n))) {
+        const block = /^import \(\n([\s\S]*?)^\)\n/m.exec(text)
+        if (null == block) continue
+        const body = text.slice(block.index + block[0].length)
+        for (const line of block[1].split('\n')) {
+          const named = /^\s*(?:(\w+) )?"([^"]+)"$/.exec(line)
+          if (null == named) continue
+          const pkg = named[1] ?? named[2].split('/').pop() as string
+          if (!new RegExp('\\b' + pkg + '\\.').test(body)) {
+            gaps.push(label + ': ' + name + ' imports ' + pkg + ' and does not use it')
+          }
+        }
+      }
+    }
+    deepStrictEqual(gaps, [])
+  })
 
 
   // A README names the environment its generated files read, and that alone.
@@ -5047,6 +5120,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       new RegExp(`ref01_?data(\\.${field}\\b|[^\\n]{0,12}["']${field}["']|\\}\\{${field}\\})`, 'i').test(text)
     const seeds = (text: string) => text.split('\n').some((line: string) =>
       /\bslug\b/.test(line) && /(["']id["']|\.id\b|\{id\})/.test(line) && /(=|put\(|setp\()/.test(line))
+    // go's entity test names the field, and its shared setup copies the key there.
+    const sharedSeeds = (target: string, text: string) => null != SHARED_SETUP[target] &&
+      /\bidfield:\s*"slug"/.test(text) && setupFiles(out, target).some(([, setup]) =>
+        /recMap\[spec\.idfield\] = recMap\["id"\]/.test(setup))
     for (const target of targets) {
       for (const name of ['device', 'article']) {
         const file = testFiles(out, target).find(([n]) => new RegExp(name + '_?entity', 'i').test(n))
@@ -5057,7 +5134,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         const text = String(file[1])
         if (!reads(text, 'slug')) gaps.push(`${target}:${file[0]} does not read the slug`)
         if (reads(text, 'id')) gaps.push(`${target}:${file[0]} reads the identity from id`)
-        if (!seeds(text)) gaps.push(`${target}:${file[0]} leaves the fixture key out of the slug`)
+        if (!seeds(text) && !sharedSeeds(target, text)) {
+          gaps.push(`${target}:${file[0]} leaves the fixture key out of the slug`)
+        }
       }
     }
     const config = filesFor(out, 'ts').find(([n]) => /(^|\/)src\/Config\.ts$/.test(n))
@@ -8831,8 +8910,9 @@ main: kit: flow: BasicNoteFlow: {
     for (const [extra, wanted] of [[BASIC_TEMPLATED, true], [BASIC_QUERY, false]] as [string, boolean][]) {
       const out = await generate(live, undefined, extra)
       for (const target of live) {
-        const tests = Object.entries(out).filter(([file]) => file.startsWith(target + '/') &&
-          /(Entity|Direct)[._]?[Tt]est|_(entity|direct)(_test|\.t$)|test_[a-z_]+_(entity|direct)/.test(file))
+        const tests = null != SHARED_SETUP[target] ? setupFiles(out, target) :
+          Object.entries(out).filter(([file]) => file.startsWith(target + '/') &&
+            /(Entity|Direct)[._]?[Tt]est|_(entity|direct)(_test|\.t$)|test_[a-z_]+_(entity|direct)/.test(file))
         ok(0 < tests.length, target + ': no live suite')
         for (const [file, text] of tests) {
           strictEqual(String(text).includes('DEMO_SECRET'), wanted, file)
