@@ -18,6 +18,10 @@ are open, on the maintainer's word for both chains, and a CodeQL alert on
 the first waits on the maintainer's ruling. The rows and steps that changed
 say so.
 
+Updated again at about 19:40 UTC: 4.77.0 shipped at 19:30 UTC without next
+step 1, so it moved to 4.78.0, and next step 3's pull request merged. The
+rows and steps that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -28,7 +32,7 @@ say so.
 - `docs/how-to/upgrade-the-generator.md`, "Upgrade to 4.76.0", the parts from
   "Let the upgrade add each target's language module" to "Read placeholders
   from the target in a package's suite": what that change asks of a project,
-  a package and a component. "Upgrade to 4.77.0", "Word a surface of the
+  a package and a component. "Upgrade to 4.78.0", "Word a surface of the
   target's own with `term`", is next step 1's.
 - ADR-007: the ts target is the archetype of every target's structure. The
   plan ports each new language from a nearest target, which follows ts.
@@ -70,9 +74,10 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`) and `012f930d` (`707e36b8`). Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
-| The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1, which goes in 4.77.0. |
-| The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack, branch `claude/sharp-hypatia-qjibkt` at `5c4accf` | `d5f2a6e` on `7b8efc2`, with the pack's main at `4dfb9f0`, 41 commits further on, merged in without conflicts. Pull request voxgig/sdkgen-langpack#118, opened at 18:42 UTC. Its floor, 4.76.0, is published. See next step 3. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by the commit after `7924d146`, once 4.77.0 shipped without it. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
+| The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
+| The release after it | 4.77.0, tag `v4.77.0` at `8cfa981f` | Published to npm at 19:30 UTC, without next step 1, which now goes in 4.78.0. |
+| The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. The pack's next release carries it. See next step 3. |
 | docgen's example table | voxgig/docgen, `ts/src/examples.ts` | Untouched: P8 in the plan. |
 | The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, `Catalogue_postman.ts` and `Standalone_seneca-provider.ts` | Untouched. |
 | The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
@@ -80,9 +85,9 @@ does not. The maintainer has ruled:
 
 ## Next steps, in order
 
-1. **The second sdkgen pull request**, so that 4.77.0 carries the whole rule.
-   4.76.0 shipped without it. Built, and its pull request is open: see the
-   last two bullets. Each pin named what was left:
+1. **The second sdkgen pull request**, so that a release carries the whole
+   rule. 4.76.0 and 4.77.0 shipped without it, so it targets 4.78.0. Built,
+   and its pull request is open: see the last three bullets. Each pin named what was left:
    - `option.ts`, `structValidate`, loads the struct port vendored into the
      js templates (`tm/js/src/utility/StructUtility.js`) to validate an
      option's default, because the published struct package gives other
@@ -155,16 +160,24 @@ does not. The maintainer has ruled:
      merge with the alert open, a declared backport in `ts/vendor/routes.json`
      that names an upstream struct issue, or a new struct tag. The session's
      token cannot dismiss an alert.
-2. **The release.** 4.76.0 shipped at 16:44 UTC with #834. The next one,
-   4.77.0 by the upgrade guide, carries step 1. The maintainer starts it,
-   or asks for it.
+   - **4.77.0 shipped** at 19:30 UTC from main at `8cfa981f`, the version
+     bump that merged in as `7924d146`, without this change. The commit after
+     `7924d146` moves `TERM_SINCE`, `package check`'s note and the CLI
+     reference to 4.78.0, and the `term` part out of "Upgrade to 4.77.0",
+     which is main's again, into a new "Upgrade to 4.78.0". Every lane runs
+     again on that head; the run on `7924d146` was stopped part-way.
+2. **The release.** 4.76.0 shipped at 16:44 UTC with #834, and 4.77.0 at
+   19:30 UTC without step 1. The next one, 4.78.0 by the upgrade guide,
+   carries step 1. The maintainer starts it, or asks for it.
 3. **The language pack's pull request.** The branch adds `Language_<t>.ts`
    and `Wording_<t>.ts` for `dart`, `haskell` and `lean`, and raises the
    floor to sdkgen 4.76.0 in `package.json` and `sdkgen-package.json`. Its
    suite runs against the published generator.
 
-   **Open** as voxgig/sdkgen-langpack#118 since 18:42 UTC. Main at
-   `4dfb9f0` merged in as `5c4accf` with no conflicts. Main changed sixteen
+   **Merged** as voxgig/sdkgen-langpack#118 at 19:29 UTC, merge commit
+   `93a8e00`, whose tree is the head every check ran on, `52f13bb`. It opened
+   at 18:42 UTC. Main at `4dfb9f0` merged in as `5c4accf` with no
+   conflicts. Main changed sixteen
    components under `.sdk/src/cmp` since `7b8efc2`, and none passes a
    language to a helper by name, so none needed a change. Against the
    published 4.76.0, at apidef 10.1.0 and at the floor's 8.25.0, the build,
@@ -172,7 +185,12 @@ does not. The maintainer has ruled:
    and from the branch, writes 67 trees, 6,912 files, identical but for the
    timestamp in each generation's log. Codex's review found nothing. In CI,
    one lean job's toolchain download got a 504 from the Lean release server,
-   and it was re-run once.
+   and it passed on its one re-run. Then main at `45c3045`, which carries
+   0.11.0, merged in as `52f13bb` with no conflicts: its 19 further
+   component changes pass no language by name, the suite passes (148 of
+   150, 2 skipped), and the 67 trees, 6,944 files, match main's but for
+   the timestamps. Every check passed on `52f13bb` before the merge. The
+   pack's next release, which the maintainer starts, carries it.
 4. **docgen and the infrastructure pack**, where the rule is not yet met:
    - docgen's `examples.ts` phrases an example call from a table keyed by
      seven languages. It should read the phrasing from the target's

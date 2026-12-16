@@ -3187,11 +3187,6 @@ say which words a test of a `rust`, `c` or `cpp` SDK must change. Code of a
 project's own changes where it builds a `rust` `Control` that names each of
 its fields, or calls a `cpp` helper whose arguments changed.
 
-4.77.0 also lets a target word a surface of its own with `term`. A project
-on the safe path needs no edit for it. Read
-[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
-if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
-
 ### Expect the `ocaml` SDK to wait without a `sleep` option
 
 Until 4.77.0 an `ocaml` SDK waited only through a feature's `sleep` option.
@@ -3373,31 +3368,6 @@ feature, hook or component of the project's own reads a moved option at its
 new path where it reads the option through the accessor
 [the API reference](../reference/api.md#options-in-a-template) describes.
 
-### Word a surface of the target's own with `term`
-
-The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
-words any other surface with `term`. Its `word` names the surface in a list
-of surfaces, and its `noun` follows the target's title in the documents.
-The bundled `py-data` now declares
-`term: { word: 'data', noun: 'data package' }`, and the safe path brings
-that line into the project's copy. A copy of `py-data` from an earlier
-release keeps the same words without it.
-
-A target in a package that declares any other surface gives it a `term`:
-
-```aontu
-# .sdk/model/target/<name>.aontu
-surface: 'plugin'
-term: { word: 'plugin', noun: 'plugin' }
-```
-
-Earlier releases also worded `data` and `seneca-provider`. 4.77.0 words
-them only for a copy of the bundled `py-data`. Any other target that
-declares one of them, or any other word, without a `term` is named by its
-title, and `package check` warns about it. A release before 4.77.0 ignores
-`term`, and `package check` notes that when the package's `engines.sdkgen`
-admits one.
-
 ### Know which generated files change in 4.77.0
 
 The files of each target change as follows.
@@ -3462,6 +3432,38 @@ The files of each target change as follows.
 | `cpp` | `utility/prepare_auth.cpp`, `utility/prepare_method.hpp` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
 | `cpp` | The tests under `test/` | The same as in `rust`. |
 | `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
+
+## Upgrade to 4.78.0
+
+4.78.0 lets a target word a surface of its own with `term`. A project on
+[the safe path](#the-safe-path) needs no edit for it. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.78.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.78.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
