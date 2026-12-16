@@ -945,4 +945,33 @@ defmodule ProjectName.PipelineTest do
     Utility.result_body(ctx)
     assert S.getprop(S.getprop(ctx, "result"), "body") == nil
   end
+
+  # === direct ===
+
+  test "direct lets go of a body it does not read, once" do
+    released = :counters.new(1, [])
+
+    answer = fn status, json? ->
+      a = S.jm(["status", status, "statusText", "OK", "headers", S.jm([]),
+                "cancel", fn -> :counters.add(released, 1, 1) end])
+
+      if json?, do: S.setprop(a, "json", fn -> H.deep(%{"ok" => true}) end)
+      a
+    end
+
+    let_go = fn reply ->
+      :counters.put(released, 1, 0)
+      c = util_override(client(), "fetcher", fn _c, _u, _f -> reply.() end)
+      ProjectName.direct(c, S.jm(["path", "/ping"]))
+      :counters.get(released, 1)
+    end
+
+    beside = let_go.(fn -> {answer.(500, true), ProjectName.Error.new("boom", "boom")} end)
+    no_content = let_go.(fn -> {answer.(204, true), nil} end)
+    no_json = let_go.(fn -> {answer.(200, false), nil} end)
+    read = let_go.(fn -> {answer.(200, true), nil} end)
+
+    assert "beside an error #{beside}, 204 #{no_content}, no json #{no_json}, read #{read}" ==
+             "beside an error 1, 204 1, no json 1, read 0"
+  end
 end

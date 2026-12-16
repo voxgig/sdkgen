@@ -1332,6 +1332,79 @@ defmodule ProjectName.SecretsTest do
       end
     end
 
+    # An answer read for its token or handed on is kept; each other one is let
+    # go once.
+    test "an answer the feature does not hand on is let go, once" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      run = fn xextra, reply ->
+        t = :ets.new(:secrets_let_go, [:public, :ordered_set])
+        released = :counters.new(16, [])
+
+        fetch = fn url, _fetchdef ->
+          path = url |> String.replace_prefix(@base, "") |> String.split("?") |> hd()
+          seen = :ets.tab2list(t)
+          n = length(seen) + 1
+          {status, location, err} = reply.(path, Enum.count(seen, &(elem(&1, 1) == path)) + 1)
+          :ets.insert(t, {n, path, status})
+
+          {S.jm([
+             "status", status,
+             "statusText", "X",
+             "headers", if(location, do: S.jm(["location", location]), else: S.jm([])),
+             "json", fn -> S.jm(["access_token", "ACCESS0#{n}", "ok", status < 400]) end,
+             "cancel", fn -> :counters.add(released, n, 1) end
+           ]), err}
+        end
+
+        x = S.jm(["active", true])
+        Enum.each(xextra, fn {k, v} -> S.setprop(x, k, v) end)
+
+        fopts =
+          secrets([
+            {"name", "refresh_token"},
+            {"providers", providers([S.jm(["kind", "env", "prefix", @envprefix])])},
+            {"exchange", x}
+          ])
+
+        ProjectName.direct(sdk(%{fetch: fetch}, [{"feature", fopts}]), S.jm(["path", "/thing"]))
+
+        t
+        |> :ets.tab2list()
+        |> Enum.map_join(", ", fn {n, path, status} -> "#{status} #{path}: #{:counters.get(released, n)}" end)
+      end
+
+      retried = run.([], fn path, k -> {if(path == "/thing" and k == 1, do: 401, else: 200), nil, nil} end)
+
+      refused =
+        run.([], fn
+          "/thing", _ -> {401, nil, nil}
+          _, 1 -> {200, nil, nil}
+          _, _ -> {500, nil, nil}
+        end)
+
+      moved =
+        run.([{"redirect", "same-origin"}], fn
+          "/auth/token", _ -> {307, "/api/moved/token", nil}
+          _, _ -> {200, nil, nil}
+        end)
+
+      beside =
+        run.([], fn
+          "/auth/token", _ -> {200, nil, ProjectName.Error.new("boom", "boom")}
+          _, _ -> {200, nil, nil}
+        end)
+
+      assert Enum.join(["retried: " <> retried, "refused: " <> refused, "moved: " <> moved,
+                        "beside: " <> beside], "\n") ==
+               Enum.join([
+                 "retried: 200 /auth/token: 0, 401 /thing: 1, 200 /auth/token: 0, 200 /thing: 0",
+                 "refused: 200 /auth/token: 0, 401 /thing: 0, 500 /auth/token: 1",
+                 "moved: 307 /auth/token: 1, 200 /moved/token: 0, 200 /thing: 0",
+                 "beside: 200 /auth/token: 1"
+               ], "\n")
+    end
+
     test "auth nil suppresses the credential and buys nothing" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 

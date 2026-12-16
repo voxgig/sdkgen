@@ -362,6 +362,54 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # Each answer retry does not hand on is let go once, before it waits; the
+  # one it hands on is not. One count per answer, in the order they came.
+  defp let_go_retry(reply, fd, sleep \\ nil) do
+    released = :counters.new(8, [])
+    made = :counters.new(1, [])
+
+    server = fn _fctx, _u, _fd ->
+      :counters.add(made, 1, 1)
+      n = :counters.get(made, 1)
+      {status, err} = reply.(n)
+      res = FH.make_response(status, S.jm(["n", n]))
+      S.setprop(res, "cancel", fn -> :counters.add(released, n, 1) end)
+      {res, err}
+    end
+
+    sleep = sleep || FH.clock_sleep(FH.make_clock())
+    h = harness([fspec("retry", %{"retries" => 3, "minDelay" => 10, "jitter" => false, "sleep" => sleep})],
+      %{server: server})
+
+    S.getprop(h.utility, "fetcher").(h.rootctx, "http://api.test/x", fd)
+    Enum.map_join(1..:counters.get(made, 1), " ", &Integer.to_string(:counters.get(released, &1)))
+  end
+
+  test "retry lets go of an answer it does not hand on, once" do
+    if has?("retry") do
+      get = fn -> S.jm(["method", "GET", "headers", S.jm([])]) end
+      retried = let_go_retry(fn n -> {if(n < 3, do: 503, else: 200), nil} end, get.())
+
+      spent =
+        let_go_retry(fn _ -> {503, nil} end,
+          S.jm(["method", "PUT", "headers", S.jm([]), "body", Stream.map(["str", "eam"], & &1)]))
+
+      cancelled = :counters.new(1, [])
+
+      aborted =
+        let_go_retry(fn _ -> {503, nil} end,
+          S.jm(["method", "GET", "headers", S.jm([]), "signal", fn -> :counters.get(cancelled, 1) == 1 end]),
+          fn _ -> :counters.put(cancelled, 1, 1) end)
+
+      beside =
+        let_go_retry(fn n -> if(n == 1, do: {500, ProjectName.Error.new("boom", "boom")}, else: {200, nil}) end,
+          get.())
+
+      assert "retried #{retried}, spent #{spent}, aborted #{aborted}, beside an error #{beside}" ==
+               "retried 1 1 0, spent 1, aborted 1, beside an error 1 0"
+    end
+  end
+
   # === cancel ===
 
   # A signal that answers true soon after the call starts ends each wait at
@@ -477,6 +525,31 @@ defmodule ProjectName.FeatureTest do
     if has?("timeout") do
       h = harness([fspec("timeout", %{"active" => false})])
       assert FH.op(h, %{}).ok == true
+    end
+  end
+
+  # The transport answers at once, so the answer is late by the clock alone.
+  test "timeout lets go of an answer it gives up on, once" do
+    if has?("timeout") do
+      let_go = fn err ->
+        clock = FH.make_clock()
+        released = :counters.new(1, [])
+
+        server = fn _fctx, _u, _fd ->
+          FH.clock_advance(clock, 5000)
+          res = FH.make_response(200, H.deep(%{"ok" => true}))
+          S.setprop(res, "cancel", fn -> :counters.add(released, 1, 1) end)
+          {res, err}
+        end
+
+        h = harness([fspec("timeout", %{"ms" => 2000, "now" => FH.clock_now(clock)})], %{server: server})
+        assert FH.op(h, %{}).error.code == "timeout"
+        :counters.get(released, 1)
+      end
+
+      late = let_go.(nil)
+      beside = let_go.(ProjectName.Error.new("boom", "boom"))
+      assert "late #{late}, beside an error #{beside}" == "late 1, beside an error 1"
     end
   end
 
