@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString } from './utility_c'
+import { cIdent, cVarName, cListMatch, cString, quickClient } from './utility_c'
 
 import { LANG } from './Language_c'
 
@@ -41,16 +41,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey", v_str(getenv("${envName(model)}_APIKEY"))`] : []),
-    ...(showSecret ? [`"secret", v_str(getenv("${envName(model)}_SECRET"))`] : []),
-    ...(0 === svars.length ? [] : [`"server", cmap(${svars.length}, ` +
-      svars.map((v: any) => `"${v.name}", v_str("<${v.name}>")`).join(', ') + `)`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${ident}_sdk_new(NULL, &err)`
-    : `${ident}_sdk_new(cmap(${ctorFields.length},${ctorFields.map((f: string) => '\n    ' + f).join(',')}), &err)`
+  const ctor = quickClient(model, ident, showKey, showSecret)
 
   Content(`\`\`\`c
 #include <stdio.h>

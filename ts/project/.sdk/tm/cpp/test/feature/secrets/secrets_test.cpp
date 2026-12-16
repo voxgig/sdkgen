@@ -89,8 +89,8 @@ static Value keyedOr(const Value& opts) {
 // test's `auth: null` leaves no name to read.
 static const std::string& credHeader() {
   static const std::string name = [] {
-    std::string n = as_str(Struct::getpath(
-        ProjectNameSDK::testSDK(Value::undef(), keyedOr(Value::undef()))->options, {"auth", "name"}));
+    std::string n = as_str(Struct::getpath(sdktest::atHome(ProjectNameSDK::testSDK(
+        Value::undef(), sdktest::atPath(keyedOr(Value::undef())))->options), {"auth", "name"}));
     if (n.empty()) return std::string("authorization");
     for (auto& c : n) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
     return n;
@@ -184,7 +184,7 @@ static std::shared_ptr<ProjectNameSDK> liveClient(std::shared_ptr<Rec> rec, cons
   if (extra.is_map()) {
     for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
   }
-  return std::make_shared<ProjectNameSDK>(keyedOr(opts));
+  return std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(opts)));
 }
 
 static Value memoryProvider(const std::string& key, const std::string& value) {
@@ -214,8 +214,9 @@ static Value secretsOpts(const Value& providers, const Value& more = Value::unde
 // than assumed. Under Basic the token is the key half of the encoded pair.
 static std::string expectAuth(SdkClient* client, const std::string& token,
                               const std::string& secret = "") {
-  std::string prefix = as_str(Struct::getpath(client->options, {"auth", "prefix"}));
-  std::string value = is_true(Struct::getpath(client->options, {"auth", "basic"}))
+  Value options = sdktest::atHome(client->options);
+  std::string prefix = as_str(Struct::getpath(options, {"auth", "prefix"}));
+  std::string value = is_true(Struct::getpath(options, {"auth", "basic"}))
     ? util::cleanBase64(token + ":" + secret) : token;
   return prefix.empty() ? value : prefix + " " + value;
 }
@@ -707,9 +708,9 @@ static void t_exchange_retry_as_prepare_auth() {
     direct(liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
                                        vmap({{"exchange", exchangeOn()}})),
                       vmap({{"secret", Value(std::string("PASS01"))}, {"auth", auth()}})));
-    Value fetchdef = ProjectNameSDK::testSDK(Value::undef(), keyedOr(vmap({
+    Value fetchdef = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(keyedOr(vmap({
       {"secret", Value(std::string("PASS01"))}, {"auth", auth()},
-      {"apikey", Value(std::string("ACCESS02"))}})))->prepare(vmap({{"path", Value(std::string("/"))}}));
+      {"apikey", Value(std::string("ACCESS02"))}}))))->prepare(vmap({{"path", Value(std::string("/"))}}));
     ASSERT_EQ(rec->api, 2, what + ": retried once");
     // calls: token, api(401), token, api(200)
     ASSERT_EQ(rec->auth(3), as_str(getp(getp(fetchdef, "headers"), credHeader())),
@@ -946,7 +947,7 @@ static Value redirectClient(const std::string& base, const Value& fetch,
       {"name", Value(std::string("refresh_token"))},
       {"exchange", x}})}})}});
   if (fetch.is_injector()) map_put(opts, "system", vmap({{"fetch", fetch}}));
-  return direct(std::make_shared<ProjectNameSDK>(keyedOr(opts)));
+  return direct(std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(opts))));
 }
 
 static std::string redirectWant(int status, const std::string& base) {
@@ -1337,9 +1338,9 @@ static void t_exchange_client_credentials() {
 #else
   setenv("VOXGIG_GETONLY_GUARD", "TRUE", 1);
 #endif
-  auto guarded = std::make_shared<ProjectNameSDK>(keyedOr(vmap({
+  auto guarded = std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(vmap({
     {"base", Value(std::string("http://127.0.0.1:9/api"))},
-    {"feature", vmap({{"secrets", grantOpts()}})}})));
+    {"feature", vmap({{"secrets", grantOpts()}})}}))));
   res = direct(guarded);
 #if defined(_WIN32)
   _putenv_s("VOXGIG_GETONLY_GUARD", "");
@@ -1408,7 +1409,7 @@ static bool carries(const Rec& rec, size_t i) {
 }
 
 static void t_auth_off() {
-  bool declared = getp(getp(sharedConfig(), Value("options")), Value("auth")).is_map();
+  bool declared = getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")).is_map();
   int sent = 0;
   int credentials = 0;
   int bought = 0;
@@ -1560,7 +1561,7 @@ static void letGoDirect(std::shared_ptr<LetGo> g, Value secretsopts, const Value
   if (extra.is_map()) {
     for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
   }
-  direct(std::make_shared<ProjectNameSDK>(keyedOr(opts)));
+  direct(std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(opts))));
 }
 
 static void t_exchange_answers_let_go() {
@@ -1594,7 +1595,7 @@ static void t_exchange_answers_let_go() {
 int main() {
   // Read from the config, never from a probe: an SDK whose config declares no
   // auth places no credential, and these tests assert on the one it places.
-  if (!getp(getp(sharedConfig(), Value("options")), Value("auth")).is_map()) {
+  if (!getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")).is_map()) {
     std::cout << "  SKIP [secrets]: this SDK's config declares no auth, so it places no credential\n";
     RUN(t_auth_off);
     return sdktest::summary("secrets_test");

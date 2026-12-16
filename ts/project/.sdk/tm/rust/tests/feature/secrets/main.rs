@@ -11,7 +11,7 @@ use RUSTCRATE::{ProjectNameSDK, Value};
 
 #[path = "../../common/mod.rs"]
 mod common;
-use common::{keyed, UNKEYED};
+use common::{at_home, at_path, keyed, UNKEYED};
 
 const BASE: &str = "http://secrets.test/api";
 
@@ -32,12 +32,13 @@ fn skipped_without_auth() -> bool {
 }
 
 fn declares_auth() -> bool {
-    matches!(getp(&getp(&RUSTCRATE::make_config(), "options"), "auth"), Value::Map(_))
+    matches!(getp(&at_home(&getp(&RUSTCRATE::make_config(), "options")), "auth"), Value::Map(_))
 }
 
-// Where the API's scheme signs, each client is pinned to one placing a key.
+// Where the API's scheme signs, each client is pinned to one placing a key,
+// and the options go where this SDK's model sets them.
 fn keyed_or(opts: Value) -> Value {
-    keyed(opts.clone()).unwrap_or(opts)
+    at_path(&keyed(opts.clone()).unwrap_or(opts))
 }
 
 // ---- the counted transport ---------------------------------------------
@@ -233,7 +234,7 @@ fn cred_header() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let client = RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval));
-        match getpath(&["auth", "name"], &client.options_map()) {
+        match getpath(&["auth", "name"], &at_home(&client.options_map())) {
             Value::Str(s) if !s.is_empty() => s.to_ascii_lowercase(),
             _ => "authorization".to_string(),
         }
@@ -253,7 +254,7 @@ fn authof(fetchdef: &Value) -> Option<String> {
 fn cred_form() -> &'static (String, bool) {
     static FORM: std::sync::OnceLock<(String, bool)> = std::sync::OnceLock::new();
     FORM.get_or_init(|| {
-        let auth = getp(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map(), "auth");
+        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map()), "auth");
         let prefix = match getp(&auth, "prefix") {
             Value::Str(s) => s,
             _ => String::new(),
@@ -523,7 +524,7 @@ fn an_omitted_apikey_defers_to_the_chain() {
     // The options map is FROZEN: the credential lives in feature state, and
     // a feature that wrote the shared options would be visible everywhere.
     assert_eq!(
-        getp(&client.options_map(), "apikey"),
+        getp(&at_home(&client.options_map()), "apikey"),
         Value::str(""),
         "the feature must not write the shared options map"
     );
@@ -620,7 +621,7 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
         wire.trace()
     );
 
-    let opts = client.options_map();
+    let opts = at_home(&client.options_map());
     let suppressed = match &opts {
         Value::Map(m) => matches!(m.borrow().get("auth"), Some(Value::Null)),
         _ => false,

@@ -375,12 +375,7 @@ voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
     return NULL;
   }
 
-  voxgig_value* options = sdk_options_map(client);
-  voxgig_value* testactive;
-  {
-    const char* keys[4] = {"feature", "test", "active", NULL};
-    testactive = getpath_c(options, keys);
-  }
+  voxgig_value* testactive = feature_option(ctx, "test", "active");
   if (voxgig_is_bool(testactive) && voxgig_as_bool(testactive)) {
     char buf[512];
     snprintf(buf, sizeof(buf),
@@ -389,7 +384,7 @@ voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
     return NULL;
   }
 
-  voxgig_value* sys_fetch = getpath2(options, "system", "fetch");
+  voxgig_value* sys_fetch = option_value(ctx, option_entry("system.fetch"));
 
   if (v_is_noval(sys_fetch) || v_is_null(sys_fetch)) {
     const char* method = get_str(fetchdef, "method");
@@ -408,6 +403,8 @@ voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* fullurl,
     return hop_loop(ctx, fullurl, fetchdef, false, supplied_hop, &call, err);
   }
 
-  *err = context_make_error(ctx, "fetch_invalid", "system.fetch is not a valid function");
+  char buf[256];
+  snprintf(buf, sizeof(buf), "%s is not a valid function", option_path("system.fetch"));
+  *err = context_make_error(ctx, "fetch_invalid", buf);
   return NULL;
 }

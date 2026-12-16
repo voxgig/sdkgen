@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{getp, getpath, ja, jo, setp};
+use RUSTCRATE::core::helpers::{getp, ja, jo, setp};
+use RUSTCRATE::utility::option::{feature_option, option, DERIVED};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     test_sdk, BaseFeature, Context, CtxSpec, Entity, FeatureRef, FetcherFn, Operation,
@@ -15,7 +16,7 @@ use RUSTCRATE::{
 
 // plClient builds a client + isolated utility for pipeline utility tests.
 fn pl_client(sdkopts: Value) -> (Rc<ProjectNameSDK>, Rc<Utility>) {
-    let client = test_sdk(Value::Noval, sdkopts);
+    let client = test_sdk(Value::Noval, at_path(&sdkopts));
     let utility = client.get_utility();
     (client, utility)
 }
@@ -560,7 +561,7 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 // --- feature order (array form + test-first default) --------------------
 
 // The config declares each feature named here: make_options refuses any other.
-fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Value {
+fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Rc<Context> {
     let generated = ["cache", "metrics", "retry", "test"]
         .iter()
         .map(|name| (*name, Value::empty_map()))
@@ -568,7 +569,7 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Value {
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
-            options: Some(jo(vec![("feature", feature)])),
+            options: Some(at_path(&jo(vec![("feature", feature)]))),
             config: Some(jo(vec![
                 ("options", Value::empty_map()),
                 ("feature", jo(generated)),
@@ -577,11 +578,12 @@ fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Value {
         },
         None,
     );
-    utility.make_options(&ctx).unwrap()
+    utility.make_options(&ctx).unwrap();
+    ctx
 }
 
-fn feature_order_str(opts: &Value) -> String {
-    match getpath(&["__derived__", "featureorder"], opts) {
+fn feature_order_str(ctx: &Context) -> String {
+    match option(ctx, &DERIVED.featureorder) {
         Value::List(l) => l
             .borrow()
             .iter()
@@ -620,8 +622,8 @@ fn pipeline_feature_order_array_is_explicit() {
     );
     assert_eq!(feature_order_str(&opts), "metrics,test");
     // the List is normalized to a map for merge/init, opts preserved.
-    assert_eq!(getpath(&["feature", "metrics", "active"], &opts), Value::Bool(true));
-    assert_eq!(getpath(&["feature", "test", "active"], &opts), Value::Bool(true));
+    assert_eq!(feature_option(&opts, "metrics", "active"), Value::Bool(true));
+    assert_eq!(feature_option(&opts, "test", "active"), Value::Bool(true));
 }
 
 #[test]
@@ -839,7 +841,7 @@ fn pipeline_prepare_auth_missing_apikey_drops_credential() {
     }
     let sdkopts = jo(vec![("auth", pl_auth("Bearer"))]);
     let (client, _) = pl_client(sdkopts.clone());
-    let options = client.options_map();
+    let options = at_home(&client.options_map());
     if get_str(&options, "apikey")
         .map(|k| !k.is_empty())
         .unwrap_or(false)
@@ -858,7 +860,7 @@ fn pipeline_prepare_auth_public_api_no_auth_block_drops_credential() {
     }
     let sdkopts = jo(vec![("apikey", Value::str("K"))]);
     let (client, _) = pl_client(sdkopts.clone());
-    let options = client.options_map();
+    let options = at_home(&client.options_map());
     if !getp(&options, "auth").is_noval() {
         // Option validation supplies an auth shape for this SDK, so a truly
         // auth-less client cannot be constructed here.
@@ -892,15 +894,26 @@ fn pipeline_make_point_allow_entry_may_name_an_action() {
         ("select", audio_select),
     ]);
     let point = |allow: &str, reqmatch: Value| -> Result<Value, String> {
-        let ctx = pl_ctx(&client, &utility, None);
+        // A context built by hand reads its own options, not its client's table.
+        let ctx = utility.make_context(
+            CtxSpec {
+                opname: Some("load".to_string()),
+                client: Some(client.clone()),
+                utility: Some(utility.clone()),
+                options: Some(at_path(&jo(vec![(
+                    "allow",
+                    jo(vec![("op", Value::str(allow.to_string()))]),
+                )]))),
+                ..Default::default()
+            },
+            None,
+        );
         *ctx.op.borrow_mut() = Rc::new(Operation::new(&jo(vec![
             ("entity", Value::str("episode")),
             ("name", Value::str("load")),
             ("input", Value::str("match")),
             ("points", ja(vec![plain.clone(), audio.clone()])),
         ])));
-        *ctx.options.borrow_mut() =
-            jo(vec![("allow", jo(vec![("op", Value::str(allow.to_string()))]))]);
         *ctx.reqmatch.borrow_mut() = reqmatch;
         *ctx.mtch.borrow_mut() = Value::empty_map();
         utility.make_point(&ctx).map_err(|e| e.code)

@@ -46,7 +46,7 @@ bool transfer_view(Context* ctx, voxgig_value* fetchdef, TransferView* out) {
 }
 
 static voxgig_value* binary_options(Context* ctx) {
-  return getpath2(NULL == ctx ? NULL : ctx->options, "feature", "binary");
+  return feature_options(ctx, "binary");
 }
 
 static int same_text(const char* a, const char* b) {
@@ -72,7 +72,12 @@ int64_t transfer_numeric_option(voxgig_value* v, int64_t fallback, int64_t min) 
 
 int64_t transfer_limit(Context* ctx, const char* name) {
   int64_t fallback = 0 == strcmp(name, "connect") ? TRANSFER_CONNECT : TRANSFER_IDLE;
-  return transfer_numeric_option(getp(binary_options(ctx), name), fallback, 0);
+  voxgig_value* opts = binary_options(ctx);
+  voxgig_value* limit = getp(opts, name);
+  int64_t ms = transfer_numeric_option(limit, fallback, 0);
+  voxgig_release(limit);
+  voxgig_release(opts);
+  return ms;
 }
 
 // Digits only, within a safe integer: -1 for anything else, -2 for digits
@@ -250,7 +255,10 @@ size_t transfer_cut_utf8(const char* text, size_t max) {
 }
 
 int64_t transfer_now(Context* ctx) {
-  return fopt_now_call(binary_options(ctx));
+  voxgig_value* opts = binary_options(ctx);
+  int64_t now = fopt_now_call(opts);
+  voxgig_release(opts);
+  return now;
 }
 
 PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms) {
@@ -313,10 +321,15 @@ static bool loopback(const HopUrl* u) {
 
 // The binary feature's hosts option, read whether or not the feature is on.
 static bool host_listed(Context* ctx, const HopUrl* to, size_t* count) {
-  voxgig_value* hosts = getp(binary_options(ctx), "hosts");
+  voxgig_value* opts = binary_options(ctx);
+  voxgig_value* hosts = getp(opts, "hosts");
+  voxgig_release(opts);
   bool listed = false;
   *count = 0;
-  if (!voxgig_is_list(hosts)) return false;
+  if (!voxgig_is_list(hosts)) {
+    voxgig_release(hosts);
+    return false;
+  }
   voxgig_list* l = voxgig_as_list(hosts);
   for (size_t i = 0; i < l->len; i++) {
     if (!voxgig_is_string(l->items[i])) continue;
@@ -332,6 +345,7 @@ static bool host_listed(Context* ctx, const HopUrl* to, size_t* count) {
     name[n] = '\0';
     if (0 == strcmp(name, to->hostname) || 0 == strcmp(name, to->host)) listed = true;
   }
+  voxgig_release(hosts);
   return listed;
 }
 
@@ -457,8 +471,8 @@ bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef) {
   for (size_t i = 0; NULL != SAFE[i]; i++) {
     if (same_text(method, SAFE[i])) return true;
   }
-  const char* name = get_str(getpath2(NULL == ctx ? NULL : ctx->options, "feature",
-    "idempotency"), "header");
+  voxgig_value* header = feature_option(ctx, "idempotency", "header");
+  const char* name = voxgig_is_string(header) ? voxgig_as_string(header) : NULL;
   if (NULL == name || '\0' == name[0]) name = "idempotency-key";
   voxgig_value* headers = getp(fetchdef, "headers");
   if (!voxgig_is_map(headers)) return false;

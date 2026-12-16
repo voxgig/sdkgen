@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{
-    call_json, call_vfn, get_str, getp, getpath, jo, setp, to_int, vfn,
+    call_json, call_vfn, get_str, getp, jo, setp, to_int, vfn,
 };
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
+use crate::utility::option::{config_option, entry, feature_path, option};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -73,9 +74,6 @@ pub struct SecretsState {
     cache: bool,
     exchange: Option<SecretsExchange>,
 
-    /// The client's options, READ-ONLY. This feature never writes them -
-    /// see the header note.
-    options: Value,
     /// The client's clean registry, which a resolved value joins.
     cleancfg: Value,
     mode: String,
@@ -116,7 +114,6 @@ impl SecretsState {
             secretname: "apikey".to_string(),
             cache: true,
             exchange: None,
-            options: Value::Noval,
             cleancfg: Value::Noval,
             mode: "live".to_string(),
             rootctx: Weak::new(),
@@ -251,13 +248,11 @@ impl Feature for SecretsFeature {
             .client()
             .map(|c| c.mode.borrow().clone())
             .unwrap_or_else(|| "live".to_string());
-        state.options = ctx.options.borrow().clone();
         state.cleancfg = ctx.cleancfg.borrow().clone();
 
         let config = ctx.config.borrow().clone();
-        let declared = getpath(&["options", "auth"], &config);
-        state.declared = matches!(declared, Value::Map(_));
-        state.basic = matches!(getp(&declared, "basic"), Value::Bool(true))
+        state.declared = matches!(config_option(ctx, entry("auth")), Value::Map(_));
+        state.basic = Value::Bool(true) == config_option(ctx, entry("auth.basic"))
             || matches!(getp(&config, "schemes"), Value::List(l)
                 if l.borrow().iter().any(|s| matches!(getp(s, "kind"), Value::Str(k) if "basic" == k)));
 
@@ -302,7 +297,7 @@ impl Feature for SecretsFeature {
         let seated: Vec<(String, String)> = match &state.exchange {
             None => vec![(
                 state.secretname.clone(),
-                match getp(&state.options, "apikey") {
+                match option(ctx, entry("apikey")) {
                     Value::Str(s) => s,
                     _ => String::new(),
                 },
@@ -578,7 +573,7 @@ fn hold(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
         let mut s = state.borrow_mut();
 
         if s.cred.is_empty() {
-            s.cred = match getp(&s.options, "apikey") {
+            s.cred = match client_option(&s.rootctx, "apikey") {
                 Value::Str(v) => v,
                 _ => String::new(),
             };
@@ -705,21 +700,18 @@ fn spent(state: &Rc<RefCell<SecretsState>>, res: &Value) -> bool {
         .unwrap_or(false)
 }
 
-// Is auth ACTIVE? Read the map directly rather than through get_prop,
-// which applies the Group A rule and returns the alt for a stored null -
-// so it cannot tell an absent auth from a suppressed one, and only the
-// latter is a suppression. Same reading make_options uses.
-fn authactive(options: &Value) -> bool {
-    match options {
-        Value::Map(m) => matches!(m.borrow().get("auth"), Some(Value::Map(_))),
-        _ => false,
+// An option of the client, as its table holds it.
+fn client_option(rootctx: &Weak<Context>, id: &str) -> Value {
+    match rootctx.upgrade() {
+        Some(ctx) => option(&ctx, entry(id)),
+        None => Value::Noval,
     }
 }
 
 // prepare_auth's decision: auth the config declares, not suppressed by
 // `auth: null`.
 fn authon(s: &SecretsState) -> bool {
-    s.declared && authactive(&s.options)
+    s.declared && matches!(client_option(&s.rootctx, "auth"), Value::Map(_))
 }
 
 fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
@@ -728,12 +720,12 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
         return;
     }
 
-    let (options, cleancfg, on, basic) = {
+    let (rootctx, cleancfg, on, basic) = {
         let s = state.borrow();
-        (s.options.clone(), s.cleancfg.clone(), authon(&s), s.basic)
+        (s.rootctx.clone(), s.cleancfg.clone(), authon(&s), s.basic)
     };
 
-    let name = match getpath(&["auth", "name"], &options) {
+    let name = match client_option(&rootctx, "auth.name") {
         Value::Str(s) if !s.is_empty() => s.to_ascii_lowercase(),
         _ => "authorization".to_string(),
     };
@@ -744,13 +736,13 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
         return;
     }
 
-    let value = if basic && matches!(getpath(&["auth", "basic"], &options), Value::Bool(true)) {
-        pair(&options, &cleancfg, token)
+    let value = if basic && Value::Bool(true) == client_option(&rootctx, "auth.basic") {
+        pair(&rootctx, &cleancfg, token)
     } else {
         token.to_string()
     };
 
-    let prefix = match getpath(&["auth", "prefix"], &options) {
+    let prefix = match client_option(&rootctx, "auth.prefix") {
         Value::Str(s) => s,
         _ => String::new(),
     };
@@ -764,8 +756,8 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
 }
 
 // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
-fn pair(options: &Value, cleancfg: &Value, token: &str) -> String {
-    let secret = match getp(options, "secret") {
+fn pair(rootctx: &Weak<Context>, cleancfg: &Value, token: &str) -> String {
+    let secret = match client_option(rootctx, "password") {
         Value::Str(s) => s,
         _ => String::new(),
     };
@@ -807,12 +799,11 @@ fn register(cleancfg: &Value, value: &str) {
 }
 
 fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
-    let (refresh, exchange, options, secretname, rootctx, clientid, clientsecret, cleancfg) = {
+    let (refresh, exchange, secretname, rootctx, clientid, clientsecret, cleancfg) = {
         let s = state.borrow();
         (
             s.refresh.clone(),
             s.exchange.clone(),
-            s.options.clone(),
             s.secretname.clone(),
             s.rootctx.upgrade(),
             s.clientid.clone(),
@@ -836,21 +827,21 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
             if held.is_empty() {
                 return Err(fail(&format!(
                     "secrets: no client credentials: the provider chain has no '{}', \
-                     and feature.secrets.exchange.{} is unset",
-                    name, option
+                     and {}.{} is unset",
+                    name, feature_path("secrets", "exchange"), option
                 )));
             }
         }
     } else if refresh.is_empty() {
         return Err(fail(&format!(
             "secrets: no refresh token: the provider chain has no '{}', \
-             and feature.secrets.exchange.refresh is unset",
-            secretname
+             and {}.refresh is unset",
+            secretname, feature_path("secrets", "exchange")
         )));
     }
 
-    let base = match getp(&options, "base") {
-        Value::Str(s) => s,
+    let base = match rootctx.as_ref().map(|ctx| option(ctx, entry("base"))) {
+        Some(Value::Str(s)) => s,
         _ => String::new(),
     };
     let url = if x.url.is_empty() {

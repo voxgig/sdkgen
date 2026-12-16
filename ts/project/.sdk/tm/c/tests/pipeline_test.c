@@ -20,7 +20,7 @@ static ProjectNameSDK* PL_CLIENT;
 static Utility* PL_UTIL;
 
 static void pl_client(voxgig_value* sdkopts) {
-  PL_CLIENT = test_sdk(v_undef(), sdkopts);
+  PL_CLIENT = test_sdk(v_undef(), at_path(sdkopts));
   PL_UTIL = sdk_get_utility(PL_CLIENT);
 }
 
@@ -573,7 +573,7 @@ static void test_prepare_auth_empty_apikey_drops_credential(void) {
 static void test_prepare_auth_missing_apikey_drops_credential(void) {
   voxgig_value* sdkopts = cmap(1, "auth", pl_auth("Bearer"));
   pl_client(sdkopts);
-  const char* k = get_str(sdk_options_map(PL_CLIENT), "apikey");
+  const char* k = get_str(at_home(sdk_options_map(PL_CLIENT)), "apikey");
   if (k && k[0] != '\0') {
     fprintf(stderr, "skip: SDK options carry a configured apikey\n");
     return;
@@ -585,7 +585,7 @@ static void test_prepare_auth_missing_apikey_drops_credential(void) {
 static void test_prepare_auth_public_api_no_auth_block_drops_credential(void) {
   voxgig_value* sdkopts = cmap(1, "apikey", v_str("K"));
   pl_client(sdkopts);
-  if (!v_is_noval(getp(sdk_options_map(PL_CLIENT), "auth"))) {
+  if (!v_is_noval(getp(at_home(sdk_options_map(PL_CLIENT)), "auth"))) {
     fprintf(stderr, "skip: options always carry an auth block in this SDK\n");
     return;
   }
@@ -598,20 +598,22 @@ static void test_prepare_auth_public_api_no_auth_block_drops_credential(void) {
 // ---- feature order (array form + test-first default) -----------------------
 
 // The config declares each feature named here: make_options refuses any other.
-static voxgig_value* make_opts_feature(voxgig_value* feature) {
+// The context make_options ran on, which carries the table it built.
+static Context* make_opts_feature(voxgig_value* feature) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.client = PL_CLIENT;
   cs.utility = PL_UTIL;
-  cs.options = cmap(1, "feature", feature);
+  cs.options = at_path(cmap(1, "feature", feature));
   cs.config = cmap(2, "options", v_map(), "feature", cmap(4,
     "cache", v_map(), "metrics", v_map(), "retry", v_map(), "test", v_map()));
   Context* ctx = make_context_util(cs, NULL);
-  return make_options_util(ctx, NULL);
+  make_options_util(ctx, NULL);
+  return ctx;
 }
 
-static void order_join(voxgig_value* opts, char* out, size_t n) {
-  voxgig_value* order = getpath2(opts, "__derived__", "featureorder");
+static void order_join(Context* ctx, char* out, size_t n) {
+  voxgig_value* order = option_value(ctx, DERIVED.featureorder);
   out[0] = '\0';
   if (v_is_list(order)) {
     voxgig_list* l = voxgig_as_list(order);
@@ -626,37 +628,37 @@ static void order_join(voxgig_value* opts, char* out, size_t n) {
 
 static void test_feature_order_map_is_test_first(void) {
   pl_client(v_undef());
-  voxgig_value* opts = make_opts_feature(cmap(2,
+  Context* ctx = make_opts_feature(cmap(2,
     "metrics", cmap(1, "active", v_bool(true)),
     "test", cmap(1, "active", v_bool(true))));
   char buf[128];
-  order_join(opts, buf, sizeof(buf));
+  order_join(ctx, buf, sizeof(buf));
   CHECK_STR_EQ(buf, "test,metrics", "feature order: map is test-first");
 }
 
 static void test_feature_order_array_is_explicit(void) {
   pl_client(v_undef());
-  voxgig_value* opts = make_opts_feature(clist(2,
+  Context* ctx = make_opts_feature(clist(2,
     cmap(2, "name", v_str("metrics"), "active", v_bool(true)),
     cmap(2, "name", v_str("test"), "active", v_bool(true))));
   char buf[128];
-  order_join(opts, buf, sizeof(buf));
+  order_join(ctx, buf, sizeof(buf));
   CHECK_STR_EQ(buf, "metrics,test", "feature order: array is explicit");
   // the list is normalized to a map for merge/init, opts preserved.
   bool ma = false, ta = false;
-  CHECK(get_bool(getpath2(opts, "feature", "metrics"), "active", &ma) && ma,
+  CHECK(get_bool(feature_options(ctx, "metrics"), "active", &ma) && ma,
         "feature order: array metrics.active preserved");
-  CHECK(get_bool(getpath2(opts, "feature", "test"), "active", &ta) && ta,
+  CHECK(get_bool(feature_options(ctx, "test"), "active", &ta) && ta,
         "feature order: array test.active preserved");
 }
 
 static void test_feature_order_map_no_test_is_sorted(void) {
   pl_client(v_undef());
-  voxgig_value* opts = make_opts_feature(cmap(2,
+  Context* ctx = make_opts_feature(cmap(2,
     "retry", cmap(1, "active", v_bool(true)),
     "cache", cmap(1, "active", v_bool(true))));
   char buf[128];
-  order_join(opts, buf, sizeof(buf));
+  order_join(ctx, buf, sizeof(buf));
   CHECK_STR_EQ(buf, "cache,retry", "feature order: map no-test is sorted");
 }
 
@@ -672,7 +674,9 @@ static voxgig_value* ap_point(const char* allow, voxgig_value* reqmatch, PNError
   Context* ctx = pl_ctx(v_map());
   ctx->op = operation_new(cmap(4, "entity", v_str("episode"), "name", v_str("load"),
                                "input", v_str("match"), "points", clist(2, AP_PLAIN, AP_AUDIO)));
-  ctx->options = cmap(1, "allow", cmap(1, "op", v_str(allow)));
+  // A context built by hand: its own options, and no table.
+  ctx->options = at_path(cmap(1, "allow", cmap(1, "op", v_str(allow))));
+  ctx->optable = NULL;
   ctx->reqmatch = reqmatch;
   ctx->mtch = v_map();
   *err = NULL;

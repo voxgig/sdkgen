@@ -117,9 +117,9 @@ typedef struct {
   voxgig_value* options;
 
   ProjectNameSDK* client;
-  // The LIVE options map (root ctx options): read for `apikey` and `auth`,
-  // never written.
-  voxgig_value* liveopts;
+  // The client's root context, whose option table every read of an option
+  // goes through; never written.
+  Context* rootctx;
   // The client's clean registry, which a resolved value joins.
   voxgig_value* cleancfg;
   // The client's shared map, where a signer reads the held credential.
@@ -299,8 +299,13 @@ static bool spec_of_map(sek_pool* pool, voxgig_value* m, sek_spec* spec, const c
 // prepare_auth's decision: auth the config declares, not suppressed by
 // `auth: null`.
 static bool secrets_authon(SecretsFeature* f) {
-  voxgig_value* auth = getp(f->liveopts, "auth");
+  voxgig_value* auth = option_value(f->rootctx, option_entry("auth"));
   return f->declared && !v_is_noval(auth) && !v_is_null(auth);
+}
+
+static const char* secrets_text(SecretsFeature* f, const char* id) {
+  voxgig_value* v = option_value(f->rootctx, option_entry(id));
+  return voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
 }
 
 // Write the resolved credential into THIS request's credential header,
@@ -320,15 +325,14 @@ static void secrets_reauth(SecretsFeature* f, voxgig_value* fetchdef) {
 
   // The header prepare_auth writes: auth.name, lower-cased into a copy this
   // function frees.
-  voxgig_value* namev = getpath2(f->liveopts, "auth", "name");
-  const char* given = voxgig_is_string(namev) ? voxgig_as_string(namev) : "";
+  const char* given = secrets_text(f, "auth.name");
+  if (NULL == given) given = "";
   char* name = strdup('\0' == given[0] ? "authorization" : given);
   if (NULL == name) return;
   for (char* c = name; '\0' != *c; c++) {
     if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
   }
 
-  voxgig_value* auth = getp(f->liveopts, "auth");
   if (!secrets_authon(f)) {
     voxgig_value* k = voxgig_new_string(name);
     voxgig_delprop(headers, k);
@@ -343,11 +347,11 @@ static void secrets_reauth(SecretsFeature* f, voxgig_value* fetchdef) {
   }
 
   // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
-  bool want_basic = false;
-  if (f->basic) get_bool(auth, "basic", &want_basic);
+  voxgig_value* basic = option_value(f->rootctx, option_entry("auth.basic"));
+  bool want_basic = f->basic && voxgig_is_bool(basic) && voxgig_as_bool(basic);
   char* value = NULL;
   if (want_basic) {
-    const char* secret = get_str(f->liveopts, "secret");
+    const char* secret = secrets_text(f, "password");
     if (NULL == secret) secret = "";
     size_t n = strlen(f->cred) + 1 + strlen(secret) + 1;
     char* pair = (char*)malloc(n);
@@ -367,7 +371,7 @@ static void secrets_reauth(SecretsFeature* f, voxgig_value* fetchdef) {
     return;
   }
 
-  const char* prefix = get_str(auth, "prefix");
+  const char* prefix = secrets_text(f, "auth.prefix");
   if (NULL == prefix || '\0' == prefix[0]) {
     setp(headers, name, v_str(value));
   } else {
@@ -558,29 +562,31 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     return NULL;
   }
 
+  char* xpath = feature_path("secrets", "exchange");
+  const char* missing = NULL;
   if (x->client) {
     const char* held[2][3] = {
       {f->clientid, SECRETS_CLIENT_ID, "clientid"},
       {f->clientsecret, SECRETS_CLIENT_SECRET, "clientsecret"},
     };
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 && NULL == missing; i++) {
       if (NULL == held[i][0] || '\0' == held[i][0][0]) {
-        return sek_fmt(f->pool,
+        missing = sek_fmt(f->pool,
           "secrets: no client credentials: the provider chain has no '%s', and "
-          "feature.secrets.exchange.%s is unset", held[i][1], held[i][2]);
+          "%s.%s is unset", held[i][1], xpath, held[i][2]);
       }
     }
   } else if (NULL == f->refresh || '\0' == f->refresh[0]) {
-    return sek_fmt(f->pool,
+    missing = sek_fmt(f->pool,
       "secrets: no refresh token: the provider chain has no '%s', and "
-      "feature.secrets.exchange.refresh is unset", f->secretname);
+      "%s.refresh is unset", f->secretname, xpath);
   }
-
-  voxgig_value* options = sdk_options_map(f->client);
+  free(xpath);
+  if (NULL != missing) return missing;
 
   // Without exchange.url the token endpoint is RELATIVE to the base, which
   // already carries whatever account or tenant segment the server URL declares.
-  const char* base = get_str(options, "base");
+  const char* base = secrets_text(f, "base");
   base = base ? base : "";
   size_t blen = strlen(base);
   while (0 < blen && '/' == base[blen - 1]) blen--;
@@ -743,7 +749,7 @@ static const char* secrets_hold(SecretsFeature* f, Context* ctx) {
   if ('\0' == f->cred[0]) {
     // A starting access token supplied as the OPTION: read from the frozen
     // options map (no feature ever writes it).
-    const char* held = get_str(f->liveopts, "apikey");
+    const char* held = secrets_text(f, "apikey");
     if (NULL != held && '\0' != held[0]) secrets_setcred(f, held);
   }
   if ('\0' != f->cred[0]) {
@@ -854,7 +860,7 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
 // ---- the feature ------------------------------------------------------------
 
 static const char* secrets_name(Feature* f) { return ((SecretsFeature*)f)->name; }
-static bool secrets_active(Feature* f) { return ((SecretsFeature*)f)->active; }
+static bool secrets_is_active(Feature* f) { return ((SecretsFeature*)f)->active; }
 static voxgig_value* secrets_add_options(Feature* f) { return ((SecretsFeature*)f)->add_opts; }
 
 static void secrets_fail(SecretsFeature* f, const char* msg) {
@@ -871,14 +877,13 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   if (!f->active) return;
 
   f->client = ctx->client;
-  f->liveopts = ctx->options;
+  f->rootctx = ctx;
   f->cleancfg = ctx->cleancfg;
   f->shared = ctx->shared;
 
-  voxgig_value* declared = NULL == ctx->config ? NULL : getpath2(ctx->config, "options", "auth");
-  f->declared = voxgig_is_map(declared);
-  f->basic = false;
-  if (f->declared) get_bool(declared, "basic", &f->basic);
+  f->declared = voxgig_is_map(config_option(ctx, option_entry("auth")));
+  voxgig_value* basic = config_option(ctx, option_entry("auth.basic"));
+  f->basic = voxgig_is_bool(basic) && voxgig_as_bool(basic);
   voxgig_value* schemes = NULL == ctx->config ? NULL : getp(ctx->config, "schemes");
   for (size_t i = 0; v_is_list(schemes) && i < voxgig_as_list(schemes)->len; i++) {
     if (v_str_eq(getp(voxgig_as_list(schemes)->items[i], "kind"), "basic")) f->basic = true;
@@ -948,7 +953,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   const char* seatname[2] = {f->secretname, NULL};
   const char* seatvalue[2] = {NULL, NULL};
   if (NULL == f->exchange) {
-    seatvalue[0] = get_str(f->liveopts, "apikey");
+    seatvalue[0] = secrets_text(f, "apikey");
   } else if (f->exchange->client) {
     seatname[0] = SECRETS_CLIENT_ID;
     seatvalue[0] = get_str(xopts, "clientid");
@@ -1073,7 +1078,7 @@ static voxgig_value* secrets_track(Feature* fb) {
 }
 
 static const FeatureVT SECRETS_VT = {
-  secrets_name, secrets_active, secrets_add_options, secrets_init, secrets_hook,
+  secrets_name, secrets_is_active, secrets_add_options, secrets_init, secrets_hook,
   secrets_track,
 };
 

@@ -389,10 +389,11 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 
 	// Path AND query: a path-only read misses a query-addressed record
 	// (e.g. GET /result?trace_id=), which has no path param at all.
-	paramsPath := vs.GetPath(point, []any{"args", "params"})
+	// Select marks each child it reads, and the point is the shared config's.
+	paramsPath := vs.Clone(vs.GetPath(point, []any{"args", "params"}))
 	reqdParams := vs.Select(paramsPath, map[string]any{"reqd": true})
 	reqdFromParams, _ := vs.Transform(reqdParams, []any{"`$EACH`", "", "`$KEY.name`"})
-	queryPath := vs.GetPath(point, []any{"args", "query"})
+	queryPath := vs.Clone(vs.GetPath(point, []any{"args", "query"}))
 	reqdQuery := vs.Select(queryPath, map[string]any{"reqd": true})
 	reqdFromQuery, _ := vs.Transform(reqdQuery, []any{"`$EACH`", "", "`$KEY.name`"})
 

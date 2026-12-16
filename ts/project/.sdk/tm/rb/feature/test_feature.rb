@@ -524,9 +524,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
     # Path AND query: a path-only read misses a query-addressed record
     # (e.g. GET /result?trace_id=), which has no path param at all.
-    params_path = ProjectNameStruct.getpath(point, "args.params")
+    # select marks each child it reads, and the point is the shared config's.
+    params_path = ProjectNameStruct.clone(ProjectNameStruct.getpath(point, "args.params"))
     reqd_params = ProjectNameStruct.select(params_path, { "reqd" => true })
-    query_path = ProjectNameStruct.getpath(point, "args.query")
+    query_path = ProjectNameStruct.clone(ProjectNameStruct.getpath(point, "args.query"))
     reqd_query = ProjectNameStruct.select(query_path, { "reqd" => true })
     reqd = (ProjectNameStruct.transform(reqd_params, ["`$EACH`", "", "`$KEY.name`"]) || []) +
       (ProjectNameStruct.transform(reqd_query, ["`$EACH`", "", "`$KEY.name`"]) || [])

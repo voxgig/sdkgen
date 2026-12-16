@@ -19,6 +19,7 @@
 #include "../utility/clean.hpp"
 #include "../utility/make_options.hpp"
 #include "../utility/media.hpp"
+#include "../utility/option.hpp"
 #include "base.hpp"
 #include "hmac/HmacCrypto.hpp"
 #include "options.hpp"
@@ -48,7 +49,7 @@ public:
     active = fopt::foptBool(options, "active", false);
     if (!active) return;
 
-    format_ = signingFormat(ctx->options);
+    format_ = signingFormat(ctx);
     if (format_.is_undef()) return;
 
     // The signature's header is masked by its name, as a credential header is.
@@ -87,9 +88,10 @@ private:
   Value format_ = Value::undef();
 
   // The chosen scheme's format; none where the client authenticates some other way.
-  static Value signingFormat(const Value& options) {
-    Value scheme = Struct::getpath(options, {"__derived__", "scheme"});
-    if (!getp(options, "auth").is_map() || "hmac" != as_str(getp(scheme, "kind"))) {
+  static Value signingFormat(const CtxPtr& ctx) {
+    Value scheme = util::option(ctx, util::DERIVED().scheme);
+    if (is_nullish(util::option(ctx, util::OPTION("auth"))) ||
+        "hmac" != as_str(getp(scheme, "kind"))) {
       return Value::undef();
     }
     return getp(scheme, "hmac");
@@ -97,20 +99,20 @@ private:
 
   Value sign(CtxPtr ctx, const std::string& url, const Value& fetchdef) {
     const Value& format = format_;
-    Value opts = ctx->options;
-    bool testmode = is_true(Struct::getpath(opts, {"__derived__", "testmode"}));
+    bool testmode = is_true(util::option(ctx, util::DERIVED().testmode));
 
     std::string id = held();
-    if (id.empty()) id = as_str(getp(opts, "apikey"));
-    std::string secret = as_str(getp(opts, "secret"));
+    if (id.empty()) id = as_str(util::option(ctx, util::OPTION("apikey")));
+    std::string secret = as_str(util::option(ctx, util::OPTION("password")));
     if (id.empty() || secret.empty()) {
       if (testmode) return fetchdef;
       refuse(ctx, "hmac_credential",
-             std::string("the hmac scheme signs with the apikey and secret options, and ") +
-                 (id.empty() ? "apikey" : "secret") + " is not set");
+             "the hmac scheme signs with the " + util::optionPath("apikey") + " and " +
+                 util::optionPath("password") + " options, and " +
+                 util::optionPath(id.empty() ? "apikey" : "password") + " is not set");
     }
 
-    Value scheme = Struct::getpath(opts, {"__derived__", "scheme"});
+    Value scheme = util::option(ctx, util::DERIVED().scheme);
     std::string digest = util::uncarriedDigest(scheme);
     if (!digest.empty()) {
       std::string sdkname = as_str(Struct::getpath(ctx->config, {"main", "name"}), "SDK");
@@ -120,7 +122,8 @@ private:
     std::string decode = text(format, "decode");
     std::string key;
     if (!keyBytes(secret, decode, key)) {
-      refuse(ctx, "hmac_secret", "the secret option is not " + decode);
+      refuse(ctx, "hmac_secret", "the " + util::optionPath("password") + " option is not " +
+                                     decode);
     }
 
     std::vector<std::string> signParts = parts(format, "sign");
@@ -135,15 +138,14 @@ private:
       }
     }
 
-    Value seam = testmode ? getp(opts, "system") : Value::undef();
     std::string host, path, search;
     splitUrl(url, host, path, search);
 
-    Value nonceSeam = getp(seam, "nonce");
+    Value nonceSeam = testmode ? util::option(ctx, util::OPTION("system.nonce")) : Value::undef();
     std::string nonce = nonceSeam.is_string() ? nonceSeam.as_string()
                                               : encode(randomBytes(nonceSize(format)),
                                                        text(getp(format, "nonce"), "output"));
-    Value nowSeam = getp(seam, "now");
+    Value nowSeam = testmode ? util::option(ctx, util::OPTION("system.now")) : Value::undef();
     long long ms = nowSeam.is_number() ? static_cast<long long>(nowSeam.as_double() * 1000)
                                        : fopt::foptNow(Value::undef())();
 

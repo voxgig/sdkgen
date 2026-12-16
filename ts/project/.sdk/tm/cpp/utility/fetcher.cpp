@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <functional>
 
+#include "option.hpp"
 #include "transfer.hpp"
 #include "../core/sdk.hpp"
 
@@ -95,13 +96,12 @@ Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef) {
         "Request blocked by mode: \"" + ctx->client->mode + "\" (URL was: \"" + fullurl + "\")");
   }
 
-  Value options = ctx->client->optionsMap();
-  if (is_true(Struct::getpath(options, {"feature", "test", "active"}))) {
+  if (is_true(featureOption(ctx, "test", "active"))) {
     throw ctx->makeError("fetch_test_block",
         "Request blocked as test feature is active (URL was: \"" + fullurl + "\")");
   }
 
-  Value sysFetch = Struct::getpath(options, {"system", "fetch"});
+  Value sysFetch = option(ctx, OPTION("system.fetch"));
 
   if (sysFetch.is_injector()) {
     // A governed request (a transfer, or one that carries a file) is asked
@@ -124,10 +124,10 @@ Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef) {
     // system.fetch callable for live requests. So nothing here can honour the
     // tls option: the options carry it, and a supplied fetch reads it there.
     throw ctx->makeError("fetch_no_transport",
-        "live HTTP transport not available; provide options.system.fetch");
+        "live HTTP transport not available; provide options." + optionPath("system.fetch"));
   }
 
-  throw ctx->makeError("fetch_invalid", "system.fetch is not a valid function");
+  throw ctx->makeError("fetch_invalid", optionPath("system.fetch") + " is not a valid function");
 }
 
 }  // namespace util

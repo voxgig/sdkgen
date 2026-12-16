@@ -1,5 +1,6 @@
 #include "transfer.hpp"
 
+#include "option.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -8,10 +9,7 @@ namespace util {
 namespace {
 
 Value transferOptions(const CtxPtr& ctx) {
-  if (!ctx) return Value::undef();
-  Value options = ctx->options.is_map() ? ctx->options
-    : (nullptr == ctx->client ? Value::undef() : ctx->client->optionsMap());
-  return Struct::getpath(options, {"feature", "binary"});
+  return ctx ? featureOptions(ctx, "binary") : Value::undef();
 }
 
 // options.feature.binary.connect / .idle in ms, with their defaults; 0 is off.
@@ -372,9 +370,7 @@ bool transferIdempotent(const CtxPtr& ctx, const Value& fetchdef) {
   for (const char* safe : { "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE" }) {
     if (sameText(method, safe)) return true;
   }
-  Value options = ctx && ctx->options.is_map() ? ctx->options
-    : (ctx && ctx->client ? ctx->client->optionsMap() : Value::undef());
-  std::string name = as_str(Struct::getpath(options, {"feature", "idempotency", "header"}));
+  std::string name = ctx ? as_str(featureOption(ctx, "idempotency", "header")) : "";
   if (name.empty()) name = "idempotency-key";
   Value headers = getp(fetchdef, "headers");
   if (!headers.is_map()) return false;

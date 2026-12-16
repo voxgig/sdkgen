@@ -17,7 +17,8 @@ namespace util {
 inline SdkErrorPtr rawTooLarge(CtxPtr ctx, const std::string& code, std::size_t max,
                                const std::string& declared) {
   return ctx->makeError(code, "response: body " + (declared.empty() ? std::string("is longer than")
-    : "of " + declared + " bytes exceeds") + " maxBuffer (" + std::to_string(max) + " bytes)");
+    : "of " + declared + " bytes exceeds") + " " + optionPath("limit.buffer") + " (" +
+    std::to_string(max) + " bytes)");
 }
 
 // The whole body, refused past the bound: by its declared length, then by

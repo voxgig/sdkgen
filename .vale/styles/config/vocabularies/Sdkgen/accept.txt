@@ -113,6 +113,7 @@ deps
 devDeps
 devDependency
 async
+goroutines?
 lockfile
 env
 params?

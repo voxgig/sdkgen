@@ -21,10 +21,11 @@ static voxgig_value* read_within(Context* ctx, voxgig_value* stream, size_t max,
     if (max < len + n) {
       free(data);
       call_vfn(stream, v_str("cancel"));
-      char msg[320];
+      char msg[480];
       snprintf(msg, sizeof(msg), "A stream given as the body is read into memory before it is "
-        "sent, and this one is longer than maxBuffer (%zu bytes): send it as "
-        "binary_stream(client, ...), which the binary feature streams.", max);
+        "sent, and this one is longer than %s (%zu bytes): send it as "
+        "binary_stream(client, ...), which the binary feature streams.",
+        option_path("limit.buffer"), max);
       *err = context_make_error(ctx, "binary_too_large", msg);
       return NULL;
     }
