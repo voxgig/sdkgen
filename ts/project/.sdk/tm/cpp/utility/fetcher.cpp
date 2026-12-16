@@ -47,8 +47,7 @@ Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
     if (!res.is_map()) return res;
     Hop h = nextHop(ctx, url, def, res, hops);
     if (Hop::Answer == h.kind) return res;
-    Value stream = getp(res, "stream");
-    if (stream.is_injector()) callValue(stream, Value("cancel"));
+    cancelBody(res);
     Value s = getp(res, "status");
     if (Hop::Refuse == h.kind) {
       throw redirectRefused(ctx, s.is_number() ? static_cast<int>(s.as_double()) : 0, h.why);

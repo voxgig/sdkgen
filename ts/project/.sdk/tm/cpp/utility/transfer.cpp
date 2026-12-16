@@ -415,6 +415,11 @@ Value callValue(const Value& fn, const Value& arg) {
   return fn.as_injector()(inj, arg, std::string(""), Value::undef());
 }
 
+void cancelBody(const Value& answer) {
+  Value stream = getp(answer, "stream");
+  if (stream.is_injector()) callValue(stream, Value("cancel"));
+}
+
 Value transferTimedFetch(const CtxPtr& ctx, const Value& fetchdef,
                          const std::function<Value(const Value&)>& send) {
   auto clock = std::make_shared<TransferClock>();
@@ -444,7 +449,7 @@ Value transferTimedFetch(const CtxPtr& ctx, const Value& fetchdef,
   try {
     clock->check();
   } catch (...) {
-    if (stream.is_injector()) callValue(stream, Value("cancel"));
+    cancelBody(res);
     throw;
   }
   if (!res.is_map()) return res;

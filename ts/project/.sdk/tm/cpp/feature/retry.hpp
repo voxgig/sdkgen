@@ -69,10 +69,15 @@ private:
         if (err) throw err;
         return res;
       }
-      if (streamed && !reopen.is_injector()) throw spent(ctx, res, err);
+      if (streamed && !reopen.is_injector()) {
+        SdkErrorPtr failed = spent(ctx, res, err);
+        util::cancelBody(res);
+        throw failed;
+      }
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
+      util::cancelBody(res);
       sleep(ctx, fetchdef, wait);
       attempt++;
 

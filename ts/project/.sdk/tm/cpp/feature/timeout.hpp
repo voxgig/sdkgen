@@ -2,8 +2,8 @@
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a wall-clock deadline; if the deadline wins, the request resolves
 // to a `timeout` error instead of hanging. The inner transport is left to
-// finish on its own (detached) thread — its result is discarded — matching
-// how the ts feature lets the losing racer resolve unobserved.
+// finish on its own (detached) thread — its answer is let go when it lands —
+// matching how the ts feature lets the losing racer resolve unobserved.
 
 #ifndef SDK_FEATURE_TIMEOUT_HPP
 #define SDK_FEATURE_TIMEOUT_HPP
@@ -15,6 +15,7 @@
 #include <exception>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -69,12 +70,15 @@ private:
     const long long start = now();
     auto arrived = std::make_shared<std::atomic<long long>>(LLONG_MAX);
     auto prom = std::make_shared<std::promise<Value>>();
+    auto late = std::make_shared<Late>();
     std::future<Value> fut = prom->get_future();
-    std::thread([ctx, url, fetchdef, inner, prom, now, arrived]() {
+    std::thread([ctx, url, fetchdef, inner, prom, now, arrived, late]() {
       try {
         Value out = inner(ctx, url, fetchdef);
         arrived->store(now());
-        prom->set_value(out);
+        std::lock_guard<std::mutex> lock(late->mu);
+        if (late->gone) util::cancelBody(out);
+        else prom->set_value(out);
       } catch (...) {
         arrived->store(now());
         try {
@@ -86,15 +90,35 @@ private:
 
     long long remaining = std::max(0LL, static_cast<long long>(deadline) - (now() - start));
     if (awaitOrCancel(fut, remaining, fetchdef)) {
+      abandon(fut, late);
       throw ctx->makeError("request_aborted", "request aborted");
     }
     if (fut.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout) {
+      abandon(fut, late);
       throw timeout(ctx, deadline);
     }
     if (deadline < arrived->load() - start) {
+      abandon(fut, late);
       throw timeout(ctx, deadline);
     }
     return fut.get();
+  }
+
+  struct Late {
+    std::mutex mu;
+    bool gone = false;
+  };
+
+  // The caller gives up on the attempt: an answer already landed is let go
+  // here, and one still to come by the worker.
+  static void abandon(std::future<Value>& fut, const std::shared_ptr<Late>& late) {
+    std::lock_guard<std::mutex> lock(late->mu);
+    late->gone = true;
+    if (fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+    try {
+      util::cancelBody(fut.get());
+    } catch (...) {
+    }
   }
 
   // Waits for the worker up to ms, or until the caller cancels; true when

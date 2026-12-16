@@ -63,6 +63,8 @@ bool transferIdempotent(const CtxPtr& ctx, const Value& fetchdef);
 bool transferMoved(const CtxPtr& ctx, std::string& slot, std::string& direction,
                    int64_t& bytes);
 Value callValue(const Value& fn, const Value& arg);
+// Lets go of the stream of a transport's answer that is not handed on.
+void cancelBody(const Value& answer);
 Value transferTimedFetch(const CtxPtr& ctx, const Value& fetchdef,
                          const std::function<Value(const Value&)>& send);
 // ---- the hop rule, around whatever fetch is supplied -------------------------
