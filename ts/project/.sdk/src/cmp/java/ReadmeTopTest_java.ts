@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,8 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, javaLit } from './utility_java'
+
+import { javaMapItems, javaMapOf } from './Language_java'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {

@@ -1,7 +1,9 @@
 
 import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+import { LANG } from './Language_php'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

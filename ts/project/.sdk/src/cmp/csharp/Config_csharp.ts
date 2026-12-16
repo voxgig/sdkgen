@@ -9,6 +9,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -23,6 +24,8 @@ import {
   csStringLiteral,
   formatCsMap,
 } from './utility_csharp'
+
+import { LANG } from './Language_csharp'
 
 
 // Generates core/Config.cs: the static SdkConfig class holding the
@@ -39,7 +42,7 @@ const Config = cmp(async function Config(props: any) {
   const feature = targetFeatures(model, target)
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
 
   const asData = isConfigData(configJson, configReprSetting(model))
 
@@ -171,7 +174,7 @@ public static class SdkConfig
     else {
       Content(`    public static Dictionary<string, object?> MakeConfig()
     {
-        return ${templateSafe('csharp', formatCsMap(configDef, 2))};
+        return ${templateSafe(LANG, formatCsMap(configDef, 2))};
     }
 `)
     }

@@ -3,7 +3,7 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, Folder, File, Content, goModule, entityCollection,
+import { cmp, each, Folder, File, Content, entityCollection,
   TestControl, routeParams } from '@voxgig/sdkgen'
 
 
@@ -12,6 +12,8 @@ import { TestDirect } from './TestDirect_go'
 import { TestSetup } from './TestSetup_go'
 import { TestClean } from './TestClean_go'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_go'
+
+import { goModule } from './Language_go'
 
 
 const Test = cmp(function Test(props: any) {

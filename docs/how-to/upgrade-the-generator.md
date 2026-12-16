@@ -2168,14 +2168,24 @@ a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
 each record, has a `py-data` frame hold one page of entities at a time, has
 the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
-level leaves out, has a `list` in a `go`, `csharp` or `swift` SDK make less
-for each record, and keeps a test-mode client from writing into the config
-that the clients of a process share, in each target named for it below. It
-changes nothing an application calls, but for a `rust` context's `client`
-field, a `swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts`
-or `js` logger that reports a level as off is no longer handed that level's
-records. Each part below names its target and says who needs more than
-[the safe path](#the-safe-path).
+level leaves out, has a `list` in a `go`, `csharp`, `swift`, `java`,
+`kotlin`, `scala` or `clojure` SDK make less for each record, and keeps a
+test-mode client from writing into the config that the clients of a process
+share, in each target named for it below. It changes nothing an application
+calls, but for a `rust` context's `client` field, a `swift` error's `ctx`,
+and what `py-data`'s `drain` returns. A `ts` or `js` logger that reports a
+level as off is no longer handed that level's records. Each part below names
+its target and says who needs more than [the safe path](#the-safe-path).
+
+4.76.0 also moves what the generator knew about each language into the
+target that owns it. The generator's own source, base model, and command
+line now name no target. A project on the safe path needs no edit for this
+either. The parts from
+[Let the upgrade add each target's language module](#let-the-upgrade-add-each-targets-language-module)
+to [Read placeholders from the target in a package's suite](#read-placeholders-from-the-target-in-a-packages-suite)
+are for a project with a target of its own, an alias of a bundled target,
+components that call the generator's helpers, or a package that supplies a
+target.
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2679,6 +2689,80 @@ the context template (`core/context.go`, `core/Context.cs` or
 `Sources/ProjectNameSDK/core/Context.swift`) in its `.sdk/tm/<target>/`,
 takes this release's change to it, or its SDK keeps the old cost.
 
+### Expect a listed record in a `java`, `kotlin`, `scala` or `clojure` SDK to hold the client's own utility
+
+A `list` operation makes one entity for each record. In a `java`, `kotlin` or
+`scala` SDK each entity now holds the client's own `Utility`, the one its
+context already held. It held a copy, an object of 36 or 37 members, among
+them one or two maps, that the client's `getUtility()` made for each record.
+A context now makes a `Control` and a `meta` map only where it does not take
+its base's. An entity's context takes both, so it makes neither, where it
+made each and then dropped it for its base's. A `kotlin` context also no
+longer makes a `data`, `reqdata`, `match` or `reqmatch` map that its
+constructor then replaces.
+
+A `clojure` entity now holds the client's own utility atom as its
+`:_utility`. It held a copy that `get-utility` made for each record: a new
+atom over the utility map, with its own clone of the map's `custom` map. A
+`clojure` context already made no control or `meta` that it took from its
+base, and is unchanged.
+
+A context still makes its `out`, `data`, `reqdata`, `match` and `reqmatch`
+maps when it is made. A hook on an entity's context, such as
+`PostConstructEntity`, may write to any of these fields. In `java` and
+`scala` a write to a field that holds no map throws a
+`NullPointerException`, and in `kotlin` each of these fields is typed to hold
+one. The hooks fire as before: `PostConstructEntity`, `SetData` and
+`GetData` once for each record. A `clojure` `list` reads no record's data
+back, so it fires `PostConstructEntity` and `SetData` once for each record,
+and no `GetData`.
+
+For a `list` of 10,000 records of about 160 bytes each, from a transport that
+holds the body in memory, a program that keeps the entities measures as
+follows on a JVM run with `-Xmx1g -XX:+UseSerialGC`. The live heap is the
+heap in use after a full collection while the program holds the entities, and
+the last column is what the `list` allocates for each record.
+
+| Target | Live heap | Allocated per record |
+| --- | --- | --- |
+| `java` | 21.4 MB, was 24.3 MB | 5.8 KB, was 6.3 KB |
+| `kotlin` | 21.5 MB, was 24.4 MB | 5.7 KB, was 6.6 KB |
+| `scala` | 22.6 MB, was 24.8 MB | 5.9 KB, was 6.3 KB |
+| `clojure` | 54.6 MB, was 58.3 MB | 23.2 KB, was 23.7 KB |
+
+The resident peak of the process moves less than the JIT compiler moves it
+from one run to the next, which is between 115 and 191 MB before and after,
+and between 226 and 251 MB in `clojure`. With the C1 compiler alone, which
+moves it little, a `java` program peaks at 96.2 to 97.3 MB, where it peaked
+at 97.6 to 98.4 MB, a `scala` one at 106.1 to 106.4 MB, where it peaked at
+107.3 to 107.4 MB, and a `clojure` one at 175.9 to 176.5 MB, where it peaked
+at 180.8 to 181.9 MB. A `kotlin` program's peak does not move: it is 101.9 to
+103.3 MB, where it was 102.8 to 103.0 MB.
+
+An entity now uses a member that is set on the client's own utility after the
+entity was made, such as the `featureHook` that a test sets on the utility of
+the client's root context. It used the member its copy held when it was made.
+A request already went through the client's `fetcher`, which the request step
+reads from the call's context. `getUtility()` still returns a copy, and a
+member set on that copy reaches no entity. An entity's `utility` field is
+protected: a member that a project's own entity subclass sets on it now
+reaches every entity of the client, as one set on its context's `utility`
+already did.
+
+Nothing in a `clojure` SDK reads an entity's `:_utility`: its hooks and
+operations already went through its context's `:utility`, the client's own
+atom. A `swap!` that a project makes on an entity's `:_utility` now reaches
+every entity of the client, as one on its context's `:utility` already did,
+and `get-utility` still returns a copy.
+
+A project that keeps an edited copy of the entity fragment
+(`EntityBase.fragment.java`, `EntityBase.fragment.kt`,
+`EntityBase.fragment.scala` or `Entity.fragment.clj`) in its
+`.sdk/src/cmp/<target>/fragment/`, or of the context template
+(`core/Context.java`, `core/Context.kt` or `core/Context.scala`) in its
+`.sdk/tm/<target>/`, takes this release's change to it, or its SDK keeps the
+old cost.
+
 ### Expect a test-mode client to leave the shared config as built
 
 The `test` feature's mock found the required parameters of an operation
@@ -2703,7 +2787,121 @@ project with its own in `test/` moves its setup into the new one, in an edited
 copy of `test/shared_config_test.go` in its `.sdk/tm/go/`, or its tests do not
 compile.
 
+### Let the upgrade add each target's language module
+
+Each bundled target gains `src/cmp/<lang>/Language_<lang>.ts`, and each SDK
+target `src/cmp/<lang>/Wording_<lang>.ts` beside it. The first states the
+language as the generator needs it: its type names, string literals,
+reserved words, the spelling of an example call,
+the name and install line of its package, and its build and test commands.
+The second holds the per-language text of the README sections that every
+target shares. `target add` installs both, and the safe path runs it. The
+[project layout reference](../reference/project-layout.md#the-language-module)
+lists each part and how it reads when a module leaves it out.
+
+A target whose copies predate 4.76.0 has neither file and generates as
+before: the generator reads such a target as it read its origin in 4.75.0.
+The same holds for a packaged target that has not moved yet.
+
+### Pass the language where a helper took its name
+
+A helper that took a language's name takes the target's `LANG`, which the
+language module exports:
+
+```ts
+import { LANG } from './Language_go'
+
+canonToType(field.type, LANG)
+```
+
+The helpers are `canonToType`, `sourceString`, `stringLiteral`,
+`templateSafe`, `isReservedName`, `safeVarName`, `exampleVarName`,
+`fileExampleVarName`, `entityListVar`, `litFor`, `litPair`, `litString`,
+`matchArg`, `listMatchArg`, `dataArg`, `primaryOpCall`, `seededList`,
+`exampleParts`, `packageName` and `warnEntityTypeCollisions`. A bundled
+language's name is still accepted, so a component copied from an earlier
+release compiles and generates as it did. A shared component loads a
+target's module with `targetLanguage(ctx$, target)` and its wording with
+`targetWording(ctx$, target)`.
+
+The helpers named for one language (`goModule`, `tsTypeName`, `luaKey`,
+`javaMap` and the rest) are still exported for a component copied from an
+earlier release. The bundled targets no longer import them: each defines
+its own in its language module, built on `typeNames`, `safeNames`,
+`entityNames`, `matchTypeNames` and `constructorNames`.
+
+### Give a target of your own a language module
+
+A target of the project's own, or of a package, states its language the
+same way. Without a module it reads the neutral form of every part, as it
+did before: no reserved words, no type names, JSON literals in an example.
+Write `src/cmp/<name>/Language_<name>.ts` with the parts the target needs,
+then pass its `LANG` to the helpers:
+
+```ts
+import type { Language } from '@voxgig/sdkgen'
+
+const LANG: Language = {
+  name: 'wtest',
+  fence: 'wt',
+  type: { canon: { STRING: 'text', INTEGER: 'int' }, any: 'value' },
+}
+
+export { LANG }
+```
+
+An alias takes its origin's modules with the rest of its components, under
+its own name. An alias of `ts` now avoids the name `console` in an example,
+as `ts` does: it writes `const console_ = client.Console()`.
+
+### Set `docs_order` only to change the order
+
+`main.kit.config.docs_order` is empty by default, where it listed six
+languages before. With an empty list each target's own rank decides, and
+the six bundled languages that were listed carry ranks that give the same
+order, so the generated documents do not change. A project that sets the
+list keeps its order. A project that set it to an empty list to list its
+languages in no order now gets the rank order.
+
+### Declare the Go module slots in the Go targets' own models
+
+The base model no longer declares `module.path`, `module.package` and
+`module.goversion`. The model files of `go`, `go-cli` and `go-mcp` declare
+them. A project sets them as before, and a copy of one of those model files
+from an earlier release reads an unset slot as empty, which is what its
+default was.
+
+### Expect four changed lines in the root documents
+
+- The root `Makefile` gives an example of overriding a vault alias. It
+  named `deploy-ts` and `NPM_ALIAS` in every project, and so named a recipe
+  that a project with no `ts` target does not have. It now names the first
+  target of the project and an alias that target's recipe reads.
+- The root guide for agents lists the placeholder `GOMODULE` only in a
+  project with a `go`, `go-cli` or `go-mcp` target.
+- The `add-target` line of that guide gives the project's own targets as
+  the example, where it gave seven fixed names.
+- The model-language table in the same guide shows a reference with a
+  neutral example.
+
+A target's install section names its registry by the spelling its language
+module gives. A registry the module does not list is printed as the model
+names it.
+
+### Read placeholders from the target in a package's suite
+
+`PLACEHOLDERS`, which the test kit exports, no longer lists `GOMODULE`.
+`generateInto` still reports it in `leaks` for a target whose language
+module declares it under `placeholders`, as the three Go targets do. A
+target with a token of its own declares it the same way, and `leaks` then
+covers it. `textGuard` takes its rule about a copied `console` call as the
+`reference` option, and applies that rule when the caller gives none.
+
 ### Know which generated files change in 4.76.0
+
+Every project's root `Makefile` and root guide for agents change as
+[Expect four changed lines in the root documents](#expect-four-changed-lines-in-the-root-documents)
+says. The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
@@ -2803,6 +3001,18 @@ compile.
 | `swift` | `Sources/<Name>Sdk/core/Context.swift` | A context makes a `Control` and a `Meta` map only where it does not take its base's, and its `Data`, `Reqdata`, `Match` and `Reqmatch` maps once. |
 | `swift` | `Sources/<Name>Sdk/core/Utility.swift` | A comment only. |
 | `swift` | `Tests/<Name>SdkTests/PipelineTest.swift` | Tests that each listed record is one entity on the client's utility, with each hook once, and that an entity uses a utility member set after it was made. |
+| `java` | `entity/EntityBase.java` | An entity holds the client's utility, not a copy. |
+| `java` | `core/Context.java` | A context makes a `Control` and a `meta` map only where it does not take its base's. |
+| `java` | `test/PipelineTest.java` | Tests that each listed record is one entity on the client's utility, with each hook once, that an entity uses a utility member set after it was made, and that a context makes no control or meta that it takes from its base. |
+| `kotlin` | `entity/EntityBase.kt` | An entity holds the client's utility, not a copy. |
+| `kotlin` | `core/Context.kt` | A context makes a `Control` and a `meta` map only where it does not take its base's, and its `data`, `reqdata`, `match` and `reqmatch` maps once. |
+| `kotlin` | `test/PipelineTest.kt` | The tests of `java`, where a context makes its own control from a `ctrl` map, and its own meta for want of a base. |
+| `scala` | `entity/EntityBase.scala` | An entity holds the client's utility, not a copy. |
+| `scala` | `core/Context.scala` | A context makes a `Control` and a `meta` map only where it does not take its base's. |
+| `scala` | `sdktest/SdkTestMain.scala` | The tests of `java`, as the `listedRecord`, `utilityMemberSetLater` and `contextTakesBase` suites. |
+| `clojure` | `src/sdk/entity/<entity>.clj` | An entity holds the client's utility, not a copy. |
+| `clojure` | `src/sdk/core.clj` | A comment only. |
+| `clojure` | `test/sdk/test/pipeline.clj` | Tests that each listed record is one entity on the client's utility, with `PostConstructEntity` and `SetData` once each. |
 | `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
 | `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
 | `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |

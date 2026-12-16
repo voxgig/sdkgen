@@ -1,10 +1,12 @@
 
-import { cmp, each, Content, isAuthActive, elixirAccessor, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { elixirAccessor } from './Language_elixir'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {

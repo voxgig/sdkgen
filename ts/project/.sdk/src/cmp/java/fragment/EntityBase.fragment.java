@@ -78,7 +78,8 @@ public abstract class EntityBase implements SdkEntity {
 
     this.name = name;
     this.client = client;
-    this.utility = client.getUtility();
+    // The client's own utility, as every context of the client holds it.
+    this.utility = client.getRootCtx().utility;
     this.entopts = entopts;
 
     Map<String, Object> ctxmap = new LinkedHashMap<>();

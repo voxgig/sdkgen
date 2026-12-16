@@ -40,7 +40,7 @@ type QuickScope = 'top' | 'readme' | 'surface' | 'data'
 // The calls each scope's quick starts make, across every target, which make a
 // subset: `top` the root README's, `readme` a target README's tutorial,
 // `surface` every call, since a consumer sets its credential once, and `data`
-// the first table py-data's notebook and README load, found as py-data finds
+// the first table a data consumer's notebook and README load, found as it finds
 // it, or, with no table, every call, since its credentials step serves them all.
 function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
   const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}

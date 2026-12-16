@@ -9,6 +9,8 @@ import {
 import { zigVarName, zigListMatch } from './utility_zig'
 import { fileLang } from './fileexample_zig'
 
+import { LANG } from './Language_zig'
+
 
 // Canonical type sentinel -> a zig type name for the field/param tables.
 // (The shared canonToType helper has no zig column, so map locally.) Every
@@ -157,8 +159,8 @@ switch (client.${method}(h.vnull()).load(${loadArg}, h.vnull())) {
 
 \`\`\`zig
 switch (client.${method}(h.vnull()).list(${zigListMatch(entity)}, h.vnull())) {
-    .ok => |${entityListVar(eVar, 'zig')}| {
-        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
+    .ok => |${entityListVar(eVar, LANG)}| {
+        for (${entityListVar(eVar, LANG)}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

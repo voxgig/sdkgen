@@ -15,6 +15,13 @@ type Place = 'root' | 'folder' | 'external'
 
 // The run override for each target: the `external` build option, with
 // SDKGEN_EXTERNAL merged over it. `named` lists the targets the variable names.
+// An override as SDKGEN_EXTERNAL holds it, for a target of this model.
+function overrideExample(targets: string[]): string {
+  const name = [...targets].sort()[0] ?? 'name'
+  return JSON.stringify({ [name]: { path: '../..', sdkrel: '.sdksrc/acme-sdk', enclosing: true } })
+}
+
+
 function readOverride(
   declared: Record<string, ExternalOverride> | undefined,
   raw: string | undefined,
@@ -35,14 +42,14 @@ function readOverride(
     throw new SdkGenError(
       'SDKGEN_EXTERNAL is not valid JSON: ' + (err?.message || err) +
       '\n  Expected an object keyed by item name, for example:' +
-      '\n    {"seneca-provider":{"path":"../..","sdkrel":".sdksrc/acme-sdk","enclosing":true}}' +
+      '\n    ' + overrideExample(targets) +
       '\n  Got: ' + raw.slice(0, 200))
   }
 
   if (null == parsed || 'object' !== typeof parsed || Array.isArray(parsed)) {
     throw new SdkGenError(
       'SDKGEN_EXTERNAL must be a JSON OBJECT keyed by item name, for example:' +
-      '\n    {"seneca-provider":{"path":"../..","sdkrel":".sdksrc/acme-sdk","enclosing":true}}' +
+      '\n    ' + overrideExample(targets) +
       '\n  Got: ' + raw.slice(0, 200))
   }
 

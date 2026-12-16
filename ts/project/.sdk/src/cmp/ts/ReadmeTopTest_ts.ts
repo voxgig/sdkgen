@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, safeVarName, exampleVarName, jsKey, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, safeVarName, exampleVarName, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue } from './utility_ts'
+
+import { LANG, jsKey } from './Language_ts'
 
 
 const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
@@ -60,8 +62,8 @@ const client = ${model.const.Name}SDK.test({
   if (exampleEntity && primaryOp) {
     const eName = nom(exampleEntity, 'Name')
     const eVar = 'list' === primaryOp
-      ? entityListVar(exampleVarName(eName.toLowerCase(), 'ts'), 'ts')
-      : exampleVarName(eName.toLowerCase(), 'ts')
+      ? entityListVar(exampleVarName(eName.toLowerCase(), LANG), LANG)
+      : exampleVarName(eName.toLowerCase(), LANG)
     const primaryOpDef = exampleEntity.op && exampleEntity.op[primaryOp]
     let arg = ''
     const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
@@ -89,7 +91,7 @@ const client = ${model.const.Name}SDK.test({
         `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name,
           isIdField(it) ? seedId : 'example_' + it.name)}`).join(', ')} }`
     }
-    const one = exampleVarName(eName.toLowerCase(), 'ts')
+    const one = exampleVarName(eName.toLowerCase(), LANG)
     Content(`const ${eVar} = await client.${eName}().${primaryOp}(${arg})
 ${'list' === primaryOp
     ? `// ${eVar} is an array of ${eName} entities, one per mock record

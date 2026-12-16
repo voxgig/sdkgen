@@ -13,48 +13,20 @@ const types_1 = require("../types");
 const facts_1 = require("../helpers/facts");
 const utility_1 = require("../utility");
 const packageMeta_1 = require("../helpers/packageMeta");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const opShape_1 = require("../helpers/opShape");
 const text_1 = require("../helpers/text");
-// Targets whose operations return their result as a plain value: lean has no
-// entity layer, so there is no instance to return.
-const VALUE_RESULT_ORIGINS = ['lean'];
-// Targets whose client has no direct or prepare method: every lean call is an
-// entity operation.
-const DIRECTLESS_ORIGINS = ['lean'];
-// Each target's test-mode constructor, as its README's test mode section writes it.
-const TEST_CLIENT = {
-    ts: (N) => N + 'SDK.test()',
-    js: (N) => N + 'SDK.test()',
-    py: (N) => N + 'SDK.test()',
-    rb: (N) => N + 'SDK.test',
-    php: (N) => N + 'SDK::test()',
-    perl: (N) => N + 'SDK->test()',
-    lua: () => 'sdk.test()',
-    go: () => 'sdk.Test()',
-    java: (N) => N + 'SDK.testSDK(null, null)',
-    kotlin: (N) => N + 'SDK.testSDK(null, null)',
-    scala: (N) => N + 'SDK.testSDK(null, null)',
-    swift: (N) => N + 'SDK.testSDK(nil, nil)',
-    csharp: (N) => N + 'SDK.TestSDK(null, null)',
-    rust: () => 'test_sdk(Value::Noval, Value::Noval)',
-    c: () => 'test_sdk(NULL, NULL)',
-    cpp: (N) => N + 'SDK::testSDK()',
-    zig: () => 'sdk.test_sdk(h.vnull(), h.vnull())',
-    elixir: (N) => N + '.test()',
-    clojure: () => '(api/test-sdk nil nil)',
-    ocaml: () => 'Sdk_client.test ()',
-};
 // A target installs by its command, or from the release tag when none installs it.
 function installCommandOf(model, name) {
     const cmd = (0, packageMeta_1.installCommand)(model, name);
-    return '' !== cmd && ((0, packageMeta_1.isPublished)(model, name) || 'go' === (0, packageMeta_1.originName)(model, name)) ? cmd : '';
+    return '' !== cmd && ((0, packageMeta_1.isPublished)(model, name) || null != (0, targetLanguage_1.languageFor)(model, name).package?.vendor) ? cmd : '';
 }
 function installStep(model, name, tags) {
     const cmd = installCommandOf(model, name);
     return '' !== cmd ? 'install it with `' + cmd + '`' : 'install it from the release tag' + tags;
 }
 function testClient(model, name) {
-    const client = TEST_CLIENT[(0, packageMeta_1.originName)(model, name)];
+    const client = (0, targetLanguage_1.languageFor)(model, name).sdk?.testClient;
     return null == client ? 'its test-mode constructor, as its README shows'
         : '`' + client(model.const.Name) + '`';
 }
@@ -62,10 +34,10 @@ function cap(s) {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
 function returnsEntity(model, name) {
-    return !VALUE_RESULT_ORIGINS.includes((0, packageMeta_1.originName)(model, name));
+    return false !== (0, targetLanguage_1.languageFor)(model, name).sdk?.entity;
 }
 function hasDirect(model, name) {
-    return !DIRECTLESS_ORIGINS.includes((0, packageMeta_1.originName)(model, name));
+    return false !== (0, targetLanguage_1.languageFor)(model, name).sdk?.direct;
 }
 // Whether an active entity carries an operation a test can call.
 function hasEntityOp(model) {

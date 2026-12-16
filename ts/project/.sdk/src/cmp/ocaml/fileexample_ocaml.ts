@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { entityModule, ocamlString, ocamlVarName } from './utility_ocaml'
 
+import { LANG } from './Language_ocaml'
+
 
 // The names the file examples declare or call beside the entity's own variable.
 const LOCALS = ['client', 'content', 'empty_list', 'empty_map', 'err', 'handle', 'head', 'info', 'jo',
@@ -79,7 +81,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
   const accessor = ocamlVarName(ent.name)
-  const eVar = fileExampleVarName(accessor, target.name, LOCALS)
+  const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const handle = handleOf(ent, eVar)
   const opened = feature ? 'let client = Sdk_client.make (jo [("feature", jo [("binary", ' +
     'jo [("active", Bool true)])])])\n' : ''

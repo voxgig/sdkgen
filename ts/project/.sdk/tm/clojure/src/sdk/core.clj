@@ -234,7 +234,7 @@
   (let [m (deref u)]
     (atom (assoc m :custom (let [c (:custom m)] (if (vs/ismap c) (vs/clone c) (vs/jm)))))))
 
-;; get_utility: entity clients operate through a private copy of the utility.
+;; get_utility: a private copy of the utility, for a caller to change.
 (defn get-utility [client] (utility-copy (:utility client)))
 
 (defn uget [ctx k] (get (deref (oget ctx :utility)) k))

@@ -11,7 +11,6 @@ import {
   File,
   buildIdNames,
   cmp,
-  elixirAccessor,
   entityCollection,
   entityRecordIdField,
   fileContentDigest,
@@ -19,6 +18,8 @@ import {
   invalidRequest,
   opReachable,
 } from '@voxgig/sdkgen'
+
+import { elixirAccessor } from './Language_elixir'
 
 
 // Emit a per-entity ExUnit test that drives the real op pipeline against the

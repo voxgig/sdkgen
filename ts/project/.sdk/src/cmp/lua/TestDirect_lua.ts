@@ -32,8 +32,10 @@ import {
 
 import { formatLuaValue } from './utility_lua'
 
+import { LANG } from './Language_lua'
 
-const lit = (text: any): string => stringLiteral('lua', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Blocked without the ids its request needs, rather than sent with nil.

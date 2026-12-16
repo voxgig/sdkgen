@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, entityListVar } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -10,6 +10,8 @@ import {
 // Type names come from the shared canonToType 'elixir' column (single source of truth).
 import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
 import { fileLang } from './fileexample_elixir'
+
+import { LANG, elixirAccessor } from './Language_elixir'
 
 
 const LIST_ALL = ' The match is optional — call `list(entity)` to list all records.'
@@ -142,7 +144,7 @@ on error.
     // Entity reference sections
     publishedEntities.map((ent: any) => {
       const EName = ent.Name
-      const eVar = exampleVarName(ent.name, 'elixir')
+      const eVar = exampleVarName(ent.name, LANG)
       const eCall = elixirAccessor(ent, entityCollection(model))
       const opnames = entityOps(ent)
       const fields = Object.values(ent.fields || {})
@@ -178,7 +180,7 @@ ${eVar} = ${Name}.${eCall}(sdk)
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'elixir').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -224,7 +226,7 @@ ${eVar} = ${Name}.Entity.${EName}.${opname}(${eVar}, ${arg})
           }
           else if ('list' === opname) {
             Content(`\`\`\`elixir
-${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${EName}.list(${eVar}${elixirListArgs(ent, Name)})
+${entityListVar(eVar, LANG)} = ${Name}.Entity.${EName}.list(${eVar}${elixirListArgs(ent, Name)})
 \`\`\`
 
 `)
@@ -236,7 +238,7 @@ ${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${EName}.list(${eVar}${elixirL
 ${eVar} = ${Name}.Entity.${EName}.create(${eVar}, ${Name}.Helpers.deep(%{
 `)
             createItems.map((it: any) => {
-              Content(`  ${elixirString(it.name)} => ${elixirLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, 'elixir')}
+              Content(`  ${elixirString(it.name)} => ${elixirLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, LANG)}
 `)
             })
             Content(`}))

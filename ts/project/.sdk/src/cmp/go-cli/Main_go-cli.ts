@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
   entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
-  File, Content, Fragment, Slot, goModule, goVersion, packageVersion, optionPath, serverVariableOption,
+  File, Content, Fragment, Slot, packageVersion, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
 import type {
@@ -15,6 +15,8 @@ import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { goModule, goVersion } from './Language_go-cli'
 
 
 const BORU_ENG_VERSION = 'v0.0.2-0.20260804163932-0d66b55c5110'
@@ -52,9 +54,9 @@ function boruMap(json: string): string {
 
 function queryOf(ent: any, op: string): string {
   const idF = entityIdField(ent)
-  return boruMap('list' === op ? listMatchArg('json', ent) :
-    'update' === op ? dataArg('json', ent, 'update', idF) :
-    matchArg('json', ent, op, idF, idLiteral(ent, op, idF)))
+  return boruMap('list' === op ? listMatchArg(JSON_LANG, ent) :
+    'update' === op ? dataArg(JSON_LANG, ent, 'update', idF) :
+    matchArg(JSON_LANG, ent, op, idF, idLiteral(ent, op, idF)))
 }
 
 
@@ -414,7 +416,7 @@ record is printed back.`)
     const readSlot = fileItem.slots.find((one: any) => null != one.read)
     const writeSlot = fileItem.slots.find((one: any) => null != one.write)
     const idF = entityIdField(ent)
-    const record = boruMap(matchArg('json', ent, 'load', idF, idLiteral(ent, 'load', idF))).slice(1, -1)
+    const record = boruMap(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF))).slice(1, -1)
     const keyed = (slot: any, keys: string) => "'{" + [record, ...('' === slot.name ? [] :
       ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
     const lines = [

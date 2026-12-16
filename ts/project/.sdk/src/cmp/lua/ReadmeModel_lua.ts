@@ -6,6 +6,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { LANG } from './Language_lua'
+
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const { target, ctx$: { model } } = props
@@ -47,7 +49,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const loadItems = hasLoad ? matchExampleItems(exEnt, 'load', idF)
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1)) : []
   const loadArg = 0 < loadItems.length ? `{ ${loadItems.map((it: any) =>
-    litPair('lua', it.name, it.name === idF ? '"example_id"' : litFor('lua', it.type))).join(', ')} }` : ''
+    litPair(LANG, it.name, it.name === idF ? '"example_id"' : litFor(LANG, it.type))).join(', ')} }` : ''
 
   const optionRows = optionDocs(model)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
@@ -113,7 +115,7 @@ ${resultShapeRows}`}
 ${null == exEnt.name ? '' : `Check \`err\` first (it is non-\`nil\` on failure), then use \`value\`:
 
     local ${eLower}, err = client:${eName}():${hasLoad ? 'load' : 'list'}(${
-      hasLoad ? loadArg : listMatchArg('lua', exEnt)})
+      hasLoad ? loadArg : listMatchArg(LANG, exEnt)})
     if err then error(err) end
     -- ${eLower} is ${hasLoad ? 'the loaded entity' : 'an array of entities, one per record'}
 

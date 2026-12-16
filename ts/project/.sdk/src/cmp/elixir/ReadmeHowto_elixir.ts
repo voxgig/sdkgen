@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,9 @@ import {
 
 import { elixirLit, elixirString } from './utility_elixir'
 
-const lit = (text: any): string => stringLiteral('elixir', String(text))
+import { LANG, elixirAccessor } from './Language_elixir'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -28,7 +30,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
-  const eVar = exampleEntity ? exampleVarName(exampleEntity.name, 'elixir') : 'entity'
+  const eVar = exampleEntity ? exampleVarName(exampleEntity.name, LANG) : 'entity'
   const eCall = exampleEntity ? elixirAccessor(exampleEntity, entityCollection(model)) : 'entity'
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
@@ -53,9 +55,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''} (raise on error).
 ${eVar} = ${Name}.${eCall}(sdk)
 ${'list' === primaryOp
-  ? `${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${eName}.list(${eVar}, ${testArg})
-for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, 'elixir')}) - 1)//1 do
-  IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, 'elixir')}, i))))
+  ? `${entityListVar(eVar, LANG)} = ${Name}.Entity.${eName}.list(${eVar}, ${testArg})
+for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, LANG)}) - 1)//1 do
+  IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, LANG)}, i))))
 end`
   : `${eVar} = ${Name}.Entity.${eName}.${primaryOp}(${eVar}, ${testArg})
 IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(${eVar})))`}`

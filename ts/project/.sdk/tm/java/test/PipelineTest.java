@@ -18,10 +18,18 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
+import java.lang.management.ManagementFactory;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Assumptions;
@@ -332,6 +340,148 @@ public class PipelineTest {
     Result result = utility.makeResult.apply(ctx);
     assertTrue(result.resdata instanceof List, "expected list resdata");
     assertEquals(0, ((List<Object>) result.resdata).size());
+  }
+
+  // --- listed records -------------------------------------------------------
+
+  // The first entity the client makes, whatever this API names it.
+  static Entity plAnEntity(ProjectNameSDK client) {
+    Method[] accessors = ProjectNameSDK.class.getMethods();
+    Arrays.sort(accessors, Comparator.comparing(Method::getName));
+    for (Method accessor : accessors) {
+      Class<?>[] args = accessor.getParameterTypes();
+      if (Modifier.isStatic(accessor.getModifiers()) || 1 != args.length || Map.class != args[0]
+          || !Entity.class.isAssignableFrom(accessor.getReturnType())) {
+        continue;
+      }
+      try {
+        if (accessor.invoke(client, new Object[] { null }) instanceof Entity ent) {
+          return ent;
+        }
+      }
+      catch (ReflectiveOperationException e) {
+        throw new RuntimeException(e);
+      }
+    }
+    return null;
+  }
+
+  // A hook that records each name it fires, in front of the utility's own.
+  static List<String> plRecording(Utility utility) {
+    List<String> fired = new ArrayList<>();
+    Utility.HookFn hook = utility.featureHook;
+    utility.featureHook = (ctx, name) -> {
+      fired.add(name);
+      hook.apply(ctx, name);
+    };
+    return fired;
+  }
+
+  // These records as a list operation's result, shaped by makeResult.
+  static List<Object> plListed(ProjectNameSDK client, Entity ent, List<Object> records) {
+    Utility utility = client.getRootCtx().utility;
+    Context ctx = utility.makeContext.apply(fhMap("opname", "list", "entity", ent),
+        client.getRootCtx());
+    ctx.spec = new Spec(stepSpecMap());
+    ctx.result = new Result(fhMap("resdata", records));
+    Object listed = utility.makeResult.apply(ctx).resdata;
+    return listed instanceof List ? (List<Object>) listed : new ArrayList<>();
+  }
+
+  // Whether an entity holds this utility, read off the entity.
+  static boolean plHolds(Object ent, Utility utility) {
+    for (Class<?> c = ent.getClass(); null != c; c = c.getSuperclass()) {
+      try {
+        Field held = c.getDeclaredField("utility");
+        held.setAccessible(true);
+        return utility == held.get(ent);
+      }
+      catch (NoSuchFieldException e) {
+        // Declared further up.
+      }
+      catch (IllegalAccessException e) {
+        throw new RuntimeException(e);
+      }
+    }
+    fail(ent.getClass().getName() + " holds no utility");
+    return false;
+  }
+
+  static List<Object> plItems() {
+    return new ArrayList<>(List.of(fhMap("id", "item0"), fhMap("id", "item1"), fhMap("id", "item2")));
+  }
+
+  @Test
+  public void listedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce() {
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, null);
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    Utility utility = client.getRootCtx().utility;
+    List<String> fired = plRecording(utility);
+    List<Object> listed = plListed(client, ent, plItems());
+    List<Integer> counts = new ArrayList<>();
+    for (String name : List.of("PostConstructEntity", "SetData", "GetData")) {
+      counts.add(Collections.frequency(fired, name));
+    }
+    assertEquals(List.of(3, 3, 3), counts,
+        "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records");
+    assertEquals(3, listed.size());
+    for (int i = 0; i < listed.size(); i++) {
+      assertTrue(plHolds(listed.get(i), utility),
+          "listed record " + i + " holds a utility of its own, not the client's");
+      assertEquals(Struct.jsonify(plItems().get(i)), Struct.jsonify(((Entity) listed.get(i)).data()));
+    }
+  }
+
+  @Test
+  public void entitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade() {
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, null);
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    List<String> fired = plRecording(client.getRootCtx().utility);
+    ent.data(fhMap("id", "item0"));
+    assertEquals(List.of("SetData", "GetData"), fired,
+        "expected SetData and GetData through the client's hook, got " + fired);
+  }
+
+  // Counted against a base lacking one of the two, in rounds that alternate,
+  // so that only what differs between the bases is compared, however far
+  // the JIT has compiled the context.
+  @Test
+  public void contextMakesNoControlOrMetaItTakesFromItsBase() {
+    Assumptions.assumeTrue(ManagementFactory.getThreadMXBean() instanceof com.sun.management.ThreadMXBean,
+        "this JVM counts no allocation per thread");
+    com.sun.management.ThreadMXBean counter =
+        (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+    Assumptions.assumeTrue(counter.isThreadAllocatedMemoryEnabled(),
+        "this JVM counts no allocation per thread");
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, null);
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    Utility utility = client.getRootCtx().utility;
+    Map<String, Object> ctxmap = fhMap("entity", ent);
+    ToLongFunction<Context> made = (base) -> {
+      long before = counter.getCurrentThreadAllocatedBytes();
+      for (int i = 0; i < 100; i++) {
+        utility.makeContext.apply(ctxmap, base);
+      }
+      return counter.getCurrentThreadAllocatedBytes() - before;
+    };
+    Context base = utility.makeContext.apply(new LinkedHashMap<>(), client.getRootCtx());
+    Context noctrl = utility.makeContext.apply(new LinkedHashMap<>(), client.getRootCtx());
+    noctrl.ctrl = null;
+    Context nometa = utility.makeContext.apply(new LinkedHashMap<>(), client.getRootCtx());
+    nometa.meta = null;
+    long taken = Long.MAX_VALUE;
+    long ctrl = Long.MAX_VALUE;
+    long meta = Long.MAX_VALUE;
+    for (int round = 0; round < 5; round++) {
+      taken = Math.min(taken, made.applyAsLong(base));
+      ctrl = Math.min(ctrl, made.applyAsLong(noctrl));
+      meta = Math.min(meta, made.applyAsLong(nometa));
+    }
+    assertTrue(taken < ctrl && taken < meta, "a context taking its base's control and meta allocated "
+        + taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta);
   }
 
   // --- makeRequest ----------------------------------------------------------

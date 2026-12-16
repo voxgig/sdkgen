@@ -1,6 +1,6 @@
 
 import {
-  cmp, Content, File, fact, featureDocs, entitySession, jsObject, optionPairs, optionPath,
+  cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import {
@@ -9,6 +9,8 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_ts'
+
+import { jsObject } from './Language_ts'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {

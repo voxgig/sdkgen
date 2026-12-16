@@ -33,8 +33,10 @@ import {
 
 import { rustVarName } from './utility_rust'
 
+import { LANG } from './Language_rust'
 
-const lit = (text: any): string => stringLiteral('rust', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 function rawLit(text: string): string {
   let fence = '##'

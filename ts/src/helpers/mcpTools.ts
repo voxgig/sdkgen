@@ -18,7 +18,7 @@ const MCP_READ_OPS = ['list', 'load']
 const MCP_WRITE_OPS = ['create', 'update', 'patch', 'remove']
 
 
-// The tools the go-mcp server registers, each for the entities a plain call of
+// The tools the MCP server registers, each for the entities a plain call of
 // its operation runs on, in name order. A tool no entity can serve is left
 // out. The write tools need the target's `tool.write`, unless `write` decides.
 function mcpTools(
@@ -39,11 +39,12 @@ function mcpTools(
 }
 
 
-// The installed name of the MCP server, which an alias or a package can change.
+// The installed name of the MCP server, which an alias or a package can
+// change; '' where the project has none.
 function mcpTarget(model: SdkModel): string {
   const targets: any = model.main?.[KIT]?.target || {}
   return Object.keys(targets).sort().find((name: string) =>
-    false !== targets[name]?.active && 'mcp' === surfaceOf(targets[name])) ?? 'go-mcp'
+    false !== targets[name]?.active && 'mcp' === surfaceOf(targets[name])) ?? ''
 }
 
 

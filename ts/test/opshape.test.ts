@@ -7,7 +7,7 @@ import Os from 'node:os'
 import Path from 'node:path'
 
 import {
-  opRequestShape, opTypeName, OP_SUFFIX, entityClassName, entityConstructorName, pickExampleEntity,
+  opRequestShape, opTypeName, OP_SUFFIX, entityClassName, pickExampleEntity,
   opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
@@ -16,7 +16,10 @@ import {
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
-import { makeStampedModel } from './generateharness'
+import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
+
+const { goConstructorName: entityConstructorName } = bundledModule('go')
+const TS = bundledLanguage('ts')
 
 
 // A model entity with a mix of required/optional fields, a per-op exclusion,
@@ -409,7 +412,7 @@ describe('opRequestShape — multi-point param merging', () => {
       deepStrictEqual(given, required, 'the example and the type disagree')
       ok(opReachable(ent.op.load, given), 'the example reaches no route: ' + given.join(', '))
     }
-    strictEqual(matchArg('ts', shadowedRoute(false), 'load', null, ''),
+    strictEqual(matchArg(TS, shadowedRoute(false), 'load', null, ''),
       '{ path: "example", region: "example", version: "example" }')
   })
 
@@ -435,7 +438,7 @@ describe('opRequestShape — multi-point param merging', () => {
       { attachment_id: false, conversation_id: true, message_id: true }, 'the request type changed')
     deepStrictEqual(optionalByName(requestExampleItems(ent, 'create')),
       { attachment_id: false, conversation_id: false, message_id: true })
-    strictEqual(dataArg('ts', ent, 'create', null),
+    strictEqual(dataArg(TS, ent, 'create', null),
       '{ attachment_id: "example", conversation_id: "example" }')
   })
 
@@ -484,7 +487,7 @@ describe('opRequestShape — multi-point param merging', () => {
     const ent = splitCreate()
     deepStrictEqual(requiredItems(ent, 'create').map((it: any) => it.name).sort(),
       ['deployment_id', 'project_id', 'sha', 'status'])
-    strictEqual(dataArg('ts', ent, 'create', null),
+    strictEqual(dataArg(TS, ent, 'create', null),
       '{ project_id: "example", deployment_id: "example", sha: "example", status: "example" }')
   })
 
@@ -589,7 +592,7 @@ describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', 
       [['status', true, ['GET /pet/findByStatus']], ['tags', true, ['GET /pet/findByTags']]])
     deepStrictEqual(params(opTypeParams(shapeA().op.list)),
       [['status', false, ['GET /pet/findByStatus']], ['tags', false, ['GET /pet/findByTags']]])
-    strictEqual(listMatchArg('ts', shapeA()), '{ status: "example" }')
+    strictEqual(listMatchArg(TS, shapeA()), '{ status: "example" }')
   })
 
   test('(b) an own route and two cross-references: every parameter, the example the own route\'s', () => {
@@ -597,7 +600,7 @@ describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', 
     deepStrictEqual(items(opTypeShape(ent, 'load')), [
       ['id', true, ['GET /boards/{id}']], ['card_id', true, ['GET /cards/{card_id}/board']],
       ['notification_id', true, ['GET /notifications/{notification_id}/board']]])
-    strictEqual(matchArg('ts', ent, 'load', 'id', '"b01"'), '{ id: "b01" }')
+    strictEqual(matchArg(TS, ent, 'load', 'id', '"b01"'), '{ id: "b01" }')
     deepStrictEqual(matchExampleItems(ent, 'load', 'id').map((it: any) => [it.name, it.optional]),
       [['id', false]])
     strictEqual(entityIdField(ent), 'id')
@@ -620,7 +623,7 @@ describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', 
     const ent = shapeB()
     deepStrictEqual(items(opTypeShape(ent, 'create')),
       [['id', false, null], ['name', true, null], ['card_id', true, ['POST /cards/{card_id}/board']]])
-    strictEqual(dataArg('ts', ent, 'create', 'id'), '{ id: "example" }')
+    strictEqual(dataArg(TS, ent, 'create', 'id'), '{ id: "example" }')
     deepStrictEqual(items(opTypeShape(ent, 'remove')),
       [['id', true, ['DELETE /boards/{id}']], ['card_id', true, ['DELETE /cards/{card_id}/board']]])
     deepStrictEqual(requiredItems(ent, 'remove').map((it: any) => it.name), ['id'])
@@ -685,7 +688,7 @@ describe('opTypeShape — every route\'s parameters; opRequestShape unchanged', 
     deepStrictEqual(typeOf(opTypeShape(ent, 'list').items).team_id, either)
     strictEqual(typeOf(opRequestShape(ent, 'list').items).team_id, '`$INTEGER`')
     deepStrictEqual((entityOpSpec(ent, 'list') as any).team_id, canonToSpec(either, true))
-    strictEqual(listMatchArg('ts', ent), '{ team_id: 1, discussion_number: 1 }')
+    strictEqual(listMatchArg(TS, ent), '{ team_id: 1, discussion_number: 1 }')
     // No value fails both of team_id's types, so the mistyped one is another.
     deepStrictEqual(invalidRequest(ent),
       { op: 'list', field: 'discussion_number', args: { team_id: 1, discussion_number: 'x' } })

@@ -43,7 +43,8 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
 
     this.name = nm
     this.client = clientIn
-    this.utility = clientIn.getUtility()
+    // The client's own utility, as every context of the client holds it.
+    this.utility = clientIn.getRootCtx().utility!!
     this.entopts = entopts
 
     val ctxmap = linkedMapOf<String, Any?>()

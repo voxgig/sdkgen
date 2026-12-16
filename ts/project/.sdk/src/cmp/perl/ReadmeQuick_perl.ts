@@ -9,6 +9,8 @@ import {
 
 import { perlListArgs, perlStringLiteral } from './utility_perl'
 
+import { LANG } from './Language_perl'
+
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
@@ -84,12 +86,12 @@ my $client = ${ctor};
 error; \`data_get\` reads each record.
 
 \`\`\`perl
-my $${entityListVar(eVar, 'perl')} = eval { $client->${eName}->list${perlListArgs(exampleEntity)} };
+my $${entityListVar(eVar, LANG)} = eval { $client->${eName}->list${perlListArgs(exampleEntity)} };
 if (my $err = $@) {
     print "list failed: $err\\n";
 }
 else {
-    for my $${eVar} (@$${entityListVar(eVar, 'perl')}) {
+    for my $${eVar} (@$${entityListVar(eVar, LANG)}) {
         print $${eVar}->data_get->{id}, "\\n";
     }
 }
