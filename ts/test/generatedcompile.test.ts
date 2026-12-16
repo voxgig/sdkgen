@@ -10927,7 +10927,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == scalacli ? null
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
-    ran: [/CONCURRENCY PASS 4 {2}FAIL 0/],
+    // The concurrency checks, and the shared config check that ends every
+    // report.
+    ran: [/CONCURRENCY PASS 5 {2}FAIL 0/],
   },
   {
     target: 'cpp',
