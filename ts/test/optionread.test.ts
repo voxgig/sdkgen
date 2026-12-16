@@ -140,6 +140,23 @@ const CPP_FORMS: [string, RegExp][] = [
     /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*sharedOptspec\(\)\s*,\s*(\{\s*)?"/],
 ]
 
+// An assignment or a record field builds the context or the client; the copy
+// clones the client's held map. A feature reads its own options by key, so a
+// literal key is an option read only where it names a client option.
+const OCAML_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.c_options\b(?!\s*<-)/],
+  ['the copy client_options_map hands a caller', /\bclient_options_map\s+(?!\(\w+\s*:)/],
+  ['the client\'s options map', /(?<!\bclone\s+\w+)\.cl_(options|held)\b(?!\s*<-)/],
+  ['an option by a literal key in a map',
+    /\b(getp|getpath_s|getprop|getprop_raw|get_str_d|opt_str)\s+\(?(ctx\.c_)?(options|opts)\)?\s+(\(Str\s+)?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
+  ['a config default by its id',
+    /\b(getp|getpath_s|getprop)\s+\(?(ctx\.c_)?config\)?\s+(\(Str\s+)?"options\b/],
+  ['a credential key constant', /\boption_(apikey|secret)\b/],
+  ['a spec default by a literal key',
+    /\b(getp|getpath_s|getprop)\s+(\(\s*Sdk_schema\.opt_spec_value\s*\(\)\s*\)|opt_?spec)\s+(\(Str\s+)?"/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
@@ -150,6 +167,9 @@ const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?op
 
 // py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
+
+// ocaml's templates comment in brackets, their components as ts does.
+const OCAML_COMMENT = /^\s*(\(\*|\/\/|\*|\/\*)/
 
 // A target's runtime sits under `src` unless its reader names other roots.
 type Reader = {
@@ -237,6 +257,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.go$/,
     roots: [''],
     skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
+  },
+  // ocaml's sources sit at the top of its tree, beside its tests; the vendored
+  // libraries are not read.
+  ocaml: {
+    forms: OCAML_FORMS,
+    boundary: /[\\/]sdk_(make_options|option)\.ml$/,
+    main: /[\\/]Main_ocaml\.ts$/,
+    roots: [''], comment: OCAML_COMMENT,
+    skip: /^tm[\\/]ocaml[\\/](test|utility|feature[\\/](hmac|secrets[\\/](plugins?|sekreto)))[\\/]/,
   },
   // cpp's client sits in its core header; the vendored libraries are not read.
   cpp: {
@@ -590,6 +619,38 @@ describe('options are read through the table', () => {
       '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
     ]) {
       assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('ocaml: each form finds the read it names', () => {
+    const old = [
+      '    let needs = match getpath_s options "__derived__.scheme.needs" with',
+      '    let options = ctx.c_options in',
+      '        (opt_str (getpath_s ctx.c_options "feature.idempotency") "header" ~default:"idempotency-key") in',
+      '    let options = client_options_map (cc ctx) in',
+      '  allow_list_has (getpath_s client.cl_options "allow.op") op',
+      '          | None -> [ (!secretname, text (getp c.cl_options "apikey")) ]',
+      '  match getp options "auth", getpath_s options "__derived__.scheme.kind" with',
+      '  let declared = getpath_s ctx.c_config "options.auth" in',
+      '       let apikey = getprop ~alt:(Str not_found) options (Str option_apikey) in',
+      '  | _ -> make_clean_config (getp (Sdk_schema.opt_spec_value ()) "clean")',
+    ]
+    for (const line of old) {
+      assert.ok(OCAML_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '  rootctx.c_options <- clone opts;',
+      '    | _ -> (match basectx with Some b -> b.c_options | None -> Noval) in',
+      '    c_point = point; c_config = config; c_entopts = entopts; c_options = options;',
+      '  client.cl_held <- opts;',
+      '  match clone client.cl_held with Map _ as m -> m | _ -> empty_map ()',
+      'let client_options_map (client : sdk_client) : value =',
+      '    (Sdk_binary.numeric_option (Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys) default_max)',
+      '    if getp opts "offline" = Bool true then begin',
+      '      let entity = match getp opts "entity" with Map _ as m -> m | _ -> empty_map () in',
+    ]) {
+      assert.ok(!OCAML_FORMS.some(([, form]) => form.test(line)), line)
     }
   })
 

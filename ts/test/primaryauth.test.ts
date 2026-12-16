@@ -91,8 +91,8 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   ocaml: {
     file: 'ocaml/test/primary_utility_test.ml',
-    reads: /match getp \(getp \(Sdk_config\.make_config \(\)\) "options"\) "auth" with\s*\| Map _ ->/,
-    runs: /\(Sdk_client\.test_with Noval setup\) "prepareAuth"/,
+    reads: /match getp \(Testutil\.at_home \(getp \(Sdk_config\.make_config \(\)\) "options"\)\) "auth" with\s*\| Map _ ->/,
+    runs: /Sdk_client\.test_with Noval \(Testutil\.at_path setup\) in\s*primary_ctx_with ~prep:\(auth_retarget cred\) client "prepareAuth"/,
   },
   csharp: {
     file: 'csharp/test/PrimaryUtilityTest.cs',

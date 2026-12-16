@@ -348,8 +348,8 @@ let () =
           r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
                           :: r.R.failures
         | Some cred ->
-          primary_ctx_with ~prep:(auth_retarget cred) (Sdk_client.test_with Noval (Testutil.at_path setup))
-            "prepareAuth"
+          let client = Sdk_client.test_with Noval (Testutil.at_path setup) in
+          primary_ctx_with ~prep:(auth_retarget cred) client "prepareAuth"
             (fun c -> ignore (prepare_auth_util c);
               match c.c_spec with Some s -> spec_to_value s | None -> Noval))
    | _ -> R.withhold r "prepareAuth" "this SDK's config declares no auth, so it places no credential"
