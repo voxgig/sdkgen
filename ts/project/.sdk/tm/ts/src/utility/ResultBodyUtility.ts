@@ -2,6 +2,7 @@
 import { Context, Response, Result } from '../types'
 
 import { headerValue, isBinaryResponse } from './MediaUtility'
+import { cancelBody } from './TransferUtility'
 
 
 const PREVIEW_LENGTH = 160
@@ -57,6 +58,9 @@ async function resultBody(ctx: Context): Promise<Result | undefined> {
           sent: ctx.spec?.headers, failed: result.err,
         })
       }
+    }
+    else if (null != response && null != result.err) {
+      await cancelBody(response)
     }
     if (null != response && noBody(result.status, response.headers)) {
       result.text = ''
