@@ -22849,3 +22849,51 @@ describe('a type past what a JVM method takes compiles', () => {
   })
 })
 
+
+// More checks than one method holds, even at the fewest bytes a check takes.
+const JVM_METHOD_CHECKS = Math.floor(65535 / 25)
+
+
+// `count` copies of the model's first active entity, each named for itself: a
+// model this wide passes what one aontu source unifies within its budget.
+function copyEntity(model: any, count: number): void {
+  const entities = model.main.kit.entity
+  const name = Object.keys(entities).find((key) => true === entities[key].active)!
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const text = JSON.stringify(entities[name])
+  for (let i = 0; i < count; i++) {
+    const copy = 'item' + String(i).padStart(3, '0')
+    entities[copy] = JSON.parse(text.split(name).join(copy).split(Name).join('I' + copy.slice(1)))
+  }
+}
+
+
+describe('generated tests past what one JVM method holds load', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-gentest-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('clojure: the generated tests of a model past one method load', async (t) => {
+    const clj = toolchain('clojure')
+    if (null == clj) return t.skip('needs clojure')
+
+    const sdkroot = Path.join(tmp, 'clojure')
+    const files = await generateTo('clojure', sdkroot, largeModel(1, 1) + "main: kit: config: repr: 'data'\n",
+      undefined, undefined, (model: any) => copyEntity(model, 269))
+
+    const ran = run(clj, ['-M:test-compile'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('clojure: ' + tail(ran.out, 3))
+    ok(ran.ok && /^:ok$/m.test(ran.out), 'clojure: the generated tests do not load:\n' + tail(ran.out))
+    const checks = (files['test/sdk/gentest.clj'].match(/\(t\/run-check rec /g) || []).length
+    ok(JVM_METHOD_CHECKS < checks, 'clojure: one method holds all ' + checks + ' checks, so this model no ' +
+      'longer tests the limit')
+  })
+})

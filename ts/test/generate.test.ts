@@ -976,6 +976,27 @@ describe('generate', () => {
   })
 
 
+  // A function is one JVM method, whose code has a fixed limit, so the
+  // generated run grows by one call per entity and not by each check.
+  test('clojure: the generated test run calls a function per entity, which holds that entity\'s checks', async () => {
+    const gentest = (await generate(['clojure']))['clojure/test/sdk/gentest.clj']
+    const fns = gentest.split(/^(?=\(defn)/m).slice(1)
+      .map((block: string) => [/^\(defn-? (\S+) \[rec\]/.exec(block)![1], block] as [string, string])
+    const run = fns.find(([name]) => 'run' === name)
+    ok(null != run, 'no run function')
+    ok(!/\(t\/run-check rec "/.test(run![1]), 'run holds a check of its own:\n' + run![1])
+
+    const own = fns.filter(([name]) => name.startsWith('run-'))
+    ok(0 < own.length, 'no function of an entity\'s checks')
+    for (const [name, block] of own) {
+      const labels = [...block.matchAll(/\(t\/run-check rec "([^"]+)"/g)].map((m) => m[1])
+      ok(0 < labels.length && labels.every((label) => label.endsWith('-' + name.slice(4))),
+        name + ' holds another entity\'s checks: ' + labels.join(', '))
+      ok(run![1].includes('  (' + name + ' rec)\n'), 'run does not call ' + name)
+    }
+  })
+
+
   // A bundled target leaves some optional components to a shared default, and
   // that is no news to a consumer: a warning there is noise in every run.
   test('a bundled target generates with no optional component warning', async () => {

@@ -169,7 +169,7 @@ src/cmp/clojure/Schema_clojure.ts 11c266eef3e0
 src/cmp/clojure/TestClean_clojure.ts 3f034eb8d99e
 src/cmp/clojure/TestDirect_clojure.ts ae1200383b27
 src/cmp/clojure/TestEntity_clojure.ts a0a8ee0b3975
-src/cmp/clojure/Test_clojure.ts aebd1034ebdc
+src/cmp/clojure/Test_clojure.ts 44cced343fc8
 src/cmp/clojure/featureextra_clojure.ts 3f5a9057e134
 src/cmp/clojure/fileexample_clojure.ts a8cc97f6f28c
 src/cmp/clojure/fragment/Entity.fragment.clj 60f04b04b8f9

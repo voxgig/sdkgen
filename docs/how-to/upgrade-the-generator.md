@@ -2329,6 +2329,19 @@ project that keeps an edited copy of `EntityTypes_java.ts`,
 `EntityTypes_kotlin.ts` or `EntityTypes_scala.ts` in its `.sdk/src/cmp/`
 takes this release's change to it, or its SDK keeps the old shape.
 
+### Expect the generated Clojure tests of a large model to load
+
+A Clojure SDK's generated tests, `test/sdk/gentest.clj`, held every check of
+every entity in one function, `run`, and a function is one JVM method. With
+more than 250 entities of five operations each, the file failed to load with
+`Method code too large!`, and the SDK's whole test run failed with it. Each
+entity's checks are now in a private function of their own, `run-<entity>`,
+which `run` calls, so the file loads at any number of entities. Each
+entity's direct checks now run right after its other checks, where they ran
+after those of every entity. The checks are the same. A project that keeps
+an edited copy of `Test_clojure.ts` in its `.sdk/src/cmp/` takes this
+release's change to it, or its tests keep the old limit.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2350,6 +2363,7 @@ takes this release's change to it, or its SDK keeps the old shape.
 | `java` | `core/<Name>Types.java` | A type of more than 254 fields is a class of public fields, not a record. |
 | `kotlin` | `core/<Name>Types.kt` | A type of more than 245 fields is a class of `var` properties, not a data class. |
 | `scala` | `core/<Name>Types.scala` | A type of more than 254 fields is a class of `var` fields, not a case class. |
+| `clojure` | `test/sdk/gentest.clj` | Each entity's checks are in a private function, `run-<entity>`, that `run` calls. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
