@@ -2202,10 +2202,7 @@ target.
 4.76.0 also times the `ocaml` SDK by the wall clock, which changes how a
 program that uses that SDK links. Read
 [Link the `ocaml` SDK with the `unix` library](#link-the-ocaml-sdk-with-the-unix-library)
-before regenerating an `ocaml` SDK. Its `retry`, `ratelimit` and `netsim`
-features now wait without a `sleep` option, which lengthens a test that
-counted on no wait: read
-[Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
+before regenerating an `ocaml` SDK.
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2384,37 +2381,6 @@ Two cases pin the clock, and `ts/test/generatedcompile.test.ts` runs both:
 the binary suite's `H47`, a transfer that stalls past the idle limit
 without spending processor time, and the feature suite's
 `timeout.blocked_call_times_out_without_now`.
-
-### Expect the `ocaml` SDK to wait without a `sleep` option
-
-Until 4.76.0 an `ocaml` SDK waited only through a feature's `sleep` option.
-Without one, `retry` sent each retry at once, `ratelimit` let every call
-through with no wait for a token, and the latency that `netsim` and the
-`test` feature's `net` block simulate took no time, nor did a body's `stall`
-or the `streaming` feature's `chunkDelay`. Each of those waits now sleeps,
-with `Unix.sleepf`, as the other targets sleep by default. A `sleep` option
-still replaces the default wherever the SDK read it before.
-
-A cancelled signal ends the default wait of `retry`, `ratelimit` or a
-simulated latency within about 10 milliseconds, and the call fails with
-`request_aborted`. The SDK sleeps in slices of at most that length and
-reads the signal between them, as the `rust`, `c`, `cpp` and `zig` SDKs
-do. A wait through a caller's `sleep` reads the signal before and after
-it, as before. A body's `stall` and the delay between streamed items read
-no signal, as in `ts`.
-
-A test that counted on those waits taking no time now takes as long as each
-delay. By default `retry` waits 50 to 100 milliseconds before its first
-retry and 100 to 150 before its second, and `ratelimit` spaces calls 200
-milliseconds apart once its burst of five is spent. Such a test passes its
-own `sleep` option to the feature, or to the `test` feature's `net` block:
-a function of the delay in milliseconds that records it or returns at once,
-such as `Sdk_helpers.vfunc1 (fun _ -> Noval)`.
-
-Nine cases of the feature suite pin the default, each named for its wait
-and ending in `_without_sleep`, among them
-`cancel.retry_backoff_without_sleep`, and `ts/test/generatedcompile.test.ts`
-runs them in an SDK generated with every feature.
 
 ### Expect a wide Java, Kotlin or Scala type to compile and load
 
@@ -3187,13 +3153,61 @@ says. The files of each target change as follows.
 | `py` | `test/test_construction.py` | Tests that a write into the options after construction reaches no request. |
 | `py` | `<name>_sdk/utility/make_url.py` | The query helpers pass `mypy --strict`; what they send is unchanged. |
 | `ocaml` | `sdk_helpers.ml` | The default clock is `Unix.gettimeofday`, where it was `Sys.time`. |
-| `ocaml` | `sdk_features.ml` | The `retry` feature reads a `Retry-After` date against the clock, and a wait without a `sleep` option sleeps with `Unix.sleepf`, in slices of at most 10 milliseconds where the call has a signal. |
+| `ocaml` | `sdk_features.ml` | The `retry` feature reads a `Retry-After` date against the clock. |
 | `ocaml` | `sdk_transfer.ml` | A comment names the clock. |
 | `ocaml` | `Makefile` | Links `unix.cma` into every program, and puts `-I +unix` in `INC`. |
 | `ocaml` | `README.md` | The install section names the `unix` library. |
-| `ocaml` | `test/t_feature.ml` | A `timeout` case with no `now` option, a `retry` case with a `Retry-After` date, and nine cases of waits without a `sleep` option. |
+| `ocaml` | `test/t_feature.ml` | A `timeout` case with no `now` option, and a `retry` case with a `Retry-After` date. |
 | `ocaml` | `feature/binary/BinaryFeature.ml` and `feature/binary/BinarySession.ml`, where the project has the `binary` feature | The progress interval reads the clock. |
 | `ocaml` | `test/feature/binary/binary_test.ml`, where the project has the `binary` feature | Case `H47`. |
+
+## Upgrade to 4.77.0
+
+4.77.0 makes an `ocaml` SDK wait when its `retry`, `ratelimit` or `netsim`
+feature asks it to and no `sleep` option is given, as every other target
+waits. It changes nothing an application calls, but a test that counted on
+no wait now takes as long as each delay: read
+[Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
+
+### Expect the `ocaml` SDK to wait without a `sleep` option
+
+Until 4.77.0 an `ocaml` SDK waited only through a feature's `sleep` option.
+Without one, `retry` sent each retry at once, `ratelimit` let every call
+through with no wait for a token, and the latency that `netsim` and the
+`test` feature's `net` block simulate took no time, nor did a body's `stall`
+or the `streaming` feature's `chunkDelay`. Each of those waits now sleeps,
+with `Unix.sleepf`, as the other targets sleep by default. A `sleep` option
+still replaces the default wherever the SDK read it before.
+
+A cancelled signal ends the default wait of `retry`, `ratelimit` or a
+simulated latency within about 10 milliseconds, and the call fails with
+`request_aborted`. The SDK sleeps in slices of at most that length and
+reads the signal between them, as the `rust`, `c`, `cpp` and `zig` SDKs
+do. A wait through a caller's `sleep` reads the signal before and after
+it, as before. A body's `stall` and the delay between streamed items read
+no signal, as in `ts`.
+
+A test that counted on those waits taking no time now takes as long as each
+delay. By default `retry` waits 50 to 100 milliseconds before its first
+retry and 100 to 150 before its second, and `ratelimit` spaces calls 200
+milliseconds apart once its burst of five is spent. Such a test passes its
+own `sleep` option to the feature, or to the `test` feature's `net` block:
+a function of the delay in milliseconds that records it or returns at once,
+such as `Sdk_helpers.vfunc1 (fun _ -> Noval)`.
+
+Nine cases of the feature suite pin the default, each named for its wait
+and ending in `_without_sleep`, among them
+`cancel.retry_backoff_without_sleep`, and `ts/test/generatedcompile.test.ts`
+runs them in an SDK generated with every feature.
+
+### Know which generated files change in 4.77.0
+
+The files of the `ocaml` target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ocaml` | `sdk_features.ml` | A wait without a `sleep` option sleeps with `Unix.sleepf`, in slices of at most 10 milliseconds where the call has a signal. |
+| `ocaml` | `test/t_feature.ml` | Nine cases of waits without a `sleep` option. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
