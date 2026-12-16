@@ -1947,6 +1947,36 @@ To be confirmed and filed, and fixed in P4 unless noted.
   writes and fails on the first two against 4.75.0's templates; the
   field's doc comment says a write reaches no request. *Filed 2026-12-11
   from P4.*
+- c's make-options differs from ts's in four places beyond the
+  `server_var_required` code filed above, none of them made by its port.
+  *Filed 2026-12-11 from P4.* Two change what an SDK that moves nothing
+  does, so they wait for the canonical release (R15). An invalid option is
+  refused as `options_invalid`, with struct's errors joined in its message,
+  where ts raises struct's own error, as go does. And `server_var_required`
+  writes `- pass` where ts writes `— pass`, as java and perl do. Two stay,
+  each for a reason of the language or its library. `auth_required` ends
+  `pass cmap(1, "<auth path>", v_null())`, and the server-variable refusal
+  names `cmap(1, "<server path>", cmap(1, "<name>", v_str("...")))`, each
+  nested at the option's path in the syntax a c caller writes, where ts
+  writes `auth: null` and `{ server: { <name>: '...' } }`. And a scheme
+  that signs with a digest other than SHA-256 is refused as `hmac_digest`,
+  which ts has no need of, since c's vendored crypto carries SHA-256
+  alone. c's options are a closed value union, so three slots of ts's have
+  no counterpart, as before: a `utility` entry is kept in `custom`, since
+  c's utility is a struct of functions with no member a value replaces;
+  there is no `extend`, since a feature instance is not a value; and no
+  `system.fetch` default is placed, since c has no runtime fetch, and the
+  transport is its own where the option is unset.
+- c's `client->options` is a field of the client's struct and still takes
+  an assignment (F16). Since D20 closed F16 in c it holds a copy made at
+  construction, so neither an assignment there nor a write inside it
+  reaches a request, as all three did in 4.75.0, and
+  `sdk_options_map(client)` copies the map the client reads,
+  `client->_options`. A construction test pins all three writes. c has no
+  private member, so `_options` is the client's own by its name and the
+  header's comment alone. The canonical release can drop the public
+  field, so the assignment fails to compile where it now does nothing.
+  *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 

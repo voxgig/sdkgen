@@ -698,9 +698,9 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   bool memory = MODE_MEMORY == c->mode;
   int64_t max = (int64_t)binary_max_buffer(ctx);
   if (memory && 0 <= length && length > max) {
-    char msg[160];
-    snprintf(msg, sizeof(msg), "response: body of %lld bytes exceeds maxBuffer (%lld bytes)",
-      (long long)length, (long long)max);
+    char msg[320];
+    snprintf(msg, sizeof(msg), "response: body of %lld bytes exceeds %s (%lld bytes)",
+      (long long)length, option_path("limit.buffer"), (long long)max);
     return err_of(ctx, "binary_too_large", msg);
   }
 
@@ -746,7 +746,7 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   out->length = length;
   out->cap = memory ? max : length < 0
     ? transfer_numeric_option(getp(f->options, "maxBytes"), 1073741824, 0) : -1;
-  out->cap_name = memory ? "maxBuffer" : "maxBytes";
+  out->cap_name = memory ? option_path("limit.buffer") : "maxBytes";
   if (digest && NULL != f->digest) {
     snprintf(out->algorithm, sizeof(out->algorithm), "%s", algorithm);
     out->value = value;

@@ -21012,6 +21012,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cc = cCompiler()
       return null == cc ? null : makeTest(['CC=' + cc])
     },
+    ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },
   {
     target: 'cpp',

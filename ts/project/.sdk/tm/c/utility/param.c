@@ -63,7 +63,7 @@ voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key) {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig) {
-  voxgig_value* params = getp(ctx->options, "params");
+  voxgig_value* params = option_value(ctx, option_entry("params"));
 
   voxgig_value* val = getp(params, name);
 

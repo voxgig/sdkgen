@@ -71,7 +71,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   c: {
     file: 'c/tests/primary_corpus_test.c',
-    reads: /voxgig_is_map\(mget\(mget\(shared_config\(\), "options"\), "auth"\)\)/,
+    reads: /voxgig_is_map\(getp\(at_home\(mget\(shared_config\(\), "options"\)\), "auth"\)\)/,
     runs: /if \(places_credential\(\)\) \{\s*runset_with\("prepareAuth"/,
   },
   cpp: {
