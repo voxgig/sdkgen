@@ -259,7 +259,6 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 	if "" != call.action {
 		entry["action"] = call.action
 	}
-	record := fclean(ctx, entry)
 
 	// The spend, its sequence number and the last record change together.
 	f.mu.Lock()
@@ -268,7 +267,8 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 	f.bump(f.Ops, call.key, amount)
 	f.bump(f.Actors, actor, amount)
 	f.seq++
-	record["seq"] = f.seq
+	entry["seq"] = f.seq
+	record := fclean(ctx, entry)
 	f.Last = record
 	f.mu.Unlock()
 

@@ -100,13 +100,13 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 			record["bytes"] = moved.bytes
 		}
 	}
-	record = fclean(ctx, record)
 
 	// The sequence number is taken with the append, so the records stay in
 	// its order when requests run at once.
 	f.mu.Lock()
 	f.seq++
 	record["seq"] = f.seq
+	record = fclean(ctx, record)
 	f.Records = append(f.Records, record)
 	max := foptInt(f.options, "max", 1000)
 	for len(f.Records) > max {
