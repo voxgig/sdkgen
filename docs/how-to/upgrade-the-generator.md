@@ -2821,6 +2821,12 @@ same name renames it.
 | `cpp` | `test/shared_config_test.cpp` | New: as in `swift`. |
 | `zig` | `feature/test.zig` | As in `java`. |
 | `zig` | `test/generated_test.zig` | A last test loads through a route with a path parameter in test mode, then compares the shared config with a newly built one. |
+| `rb` | `feature/test_feature.rb` | As in `java`. |
+| `rb` | `test/shared_config_test.rb` | New: fails the run, once every test has finished, where they changed the shared config. |
+| `perl` | `feature/test_feature.pm` | As in `java`. |
+| `perl` | `t/shared_config.t` | New: as in `swift`. |
+| `lua` | `feature/test_feature.lua` | As in `java`. |
+| `lua` | `test/shared_config_test.lua` | New: as in `swift`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

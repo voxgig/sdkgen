@@ -683,7 +683,8 @@ sub build_args {
   # (e.g. GET /result?trace_id=), which has no path param at all.
   my $reqd = [];
   for my $kind ('params', 'query') {
-    my $args_path = ProjectNameHelpers::gpath($point, "args.$kind");
+    # select marks each child it reads, and the point is the shared config's.
+    my $args_path = Voxgig::Struct::clone(ProjectNameHelpers::gpath($point, "args.$kind"));
     my $reqd_args = Voxgig::Struct::select($args_path,
       { 'reqd' => Voxgig::Struct::JTRUE() });
     my $names = Voxgig::Struct::transform($reqd_args, ['`$EACH`', '', '`$KEY.name`']);

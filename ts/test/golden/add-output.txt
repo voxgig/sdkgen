@@ -1301,7 +1301,7 @@ tm/lua/core/result.lua bd744baa768a
 tm/lua/core/spec.lua 7c17585c2381
 tm/lua/core/utility_type.lua 38b249e9dda7
 tm/lua/feature/base_feature.lua 6765a25652f4
-tm/lua/feature/test_feature.lua 987061d9017f
+tm/lua/feature/test_feature.lua 4fdacecf72b0
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
@@ -1317,6 +1317,7 @@ tm/lua/test/pipeline_test.lua 6327c636c15f
 tm/lua/test/primary_utility_test.lua 027586d1ca03
 tm/lua/test/runner.lua 50263f498d8e
 tm/lua/test/sdk-test-control.json da0a617f04f6
+tm/lua/test/shared_config_test.lua 407ad1618111
 tm/lua/test/struct_utility_test.lua 66f391b1594e
 tm/lua/test/vendor/omni/json.lua 8e0d7209c26f
 tm/lua/test/vendor/omni/regex.lua 1043a0536d37
@@ -1528,7 +1529,7 @@ tm/perl/core/result.pm e2b4b324246e
 tm/perl/core/spec.pm c0abea4855e4
 tm/perl/core/utility_type.pm ae99fdaaf3fb
 tm/perl/feature/base_feature.pm af88f71c0bd9
-tm/perl/feature/test_feature.pm f2f66d95f265
+tm/perl/feature/test_feature.pm b78337f795f9
 tm/perl/lib/Voxgig/Struct.pm 826a10bc76be
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
@@ -1546,6 +1547,7 @@ tm/perl/t/primary_utility.t 3b29f66beeb8
 tm/perl/t/runner.pm a8541cf3b28a
 tm/perl/t/sdk-test-control.json b75ea700c514
 tm/perl/t/server_variables.t 5136178e1c2b
+tm/perl/t/shared_config.t 61e1700fe636
 tm/perl/t/stream.t 0e1aa023c171
 tm/perl/t/struct_utility.t 720ca1afc0ab
 tm/perl/t/vendor/omni/Voxgig/Omni.pm 8ae23649bcac
@@ -1915,7 +1917,7 @@ tm/rb/core/result.rb a17c1f687e0f
 tm/rb/core/spec.rb ef2d2977fec2
 tm/rb/core/utility_type.rb 9f9b14e9e3b7
 tm/rb/feature/base_feature.rb 52177ab1325f
-tm/rb/feature/test_feature.rb 7a3807f9fee4
+tm/rb/feature/test_feature.rb 1d79bdc728a0
 tm/rb/src/feature/README.md 74fc01b8a34f
 tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
@@ -1932,6 +1934,7 @@ tm/rb/test/pipeline_test.rb dc85bae30524
 tm/rb/test/primary_utility_test.rb e5ec100cbc83
 tm/rb/test/runner.rb 81b213001de3
 tm/rb/test/sdk-test-control.json 9b96054952f6
+tm/rb/test/shared_config_test.rb 0d904c661fe8
 tm/rb/test/struct_utility_test.rb 0af82e7472ec
 tm/rb/test/vendor/omni/runner.rb 693583a3266c
 tm/rb/test/vendor/omni/util.rb 2f254abf690e
