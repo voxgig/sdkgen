@@ -63,6 +63,35 @@ struct OpMap {
 };
 using OpMapPtr = std::shared_ptr<OpMap>;
 
+// An option as the generated table holds it (schema.hpp's option_json): its
+// slot, the path a caller sets it at, the generator's path where the model
+// moved it, the earlier paths a caller is refused at, its flags, and for an
+// option that is off, its default and whether it is retired.
+struct OptionEntry {
+  std::string id;
+  size_t slot = 0;
+  std::string path;
+  std::string home;
+  std::vector<std::string> was;
+  bool active = false;
+  bool required = false;
+  bool secret = false;
+  Value retired = Value::undef();
+  Value dflt = Value::undef();
+  std::string feature;
+  std::string key;
+  Value (*derive)(const Value& options) = nullptr;
+};
+
+// The slots after the options, which make-options derives.
+struct OptionDerivedEntries {
+  const OptionEntry* featureorder;
+  const OptionEntry* testmode;
+  const OptionEntry* scheme;
+  const OptionEntry* allowmethod;
+  const OptionEntry* allowop;
+};
+
 // Generated (core/config.hpp) — the embedded API config + feature factory.
 inline Value makeConfig();
 inline const Value& sharedConfig();
@@ -73,7 +102,13 @@ void register_all(Utility& u);
 
 // Utilities the inline code below calls, compiled into libsdk.a.
 namespace util {
-bool allowed(const Value& names, const std::string& item);
+const OptionEntry* OPTION(const std::string& id);
+const OptionDerivedEntries& DERIVED();
+Value option(const CtxPtr& ctx, const OptionEntry* entry);
+Value featureOption(const CtxPtr& ctx, const std::string& name, const std::string& key);
+std::string featurePath(const std::string& name, const std::string& key);
+std::string optionPath(const std::string& id);
+bool allows(const Value& set, const std::string& item);
 std::string headerValue(const Value& headers, const std::string& name);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
@@ -330,6 +365,9 @@ public:
   bool cancelled() const;
   // One of the point's declared response types, sent as Accept; empty for none.
   std::string accept = "";
+  // Headers for this call alone, over the client's headers option; a null
+  // value removes the client's header of that name.
+  Value headers = Value::undef();
 };
 
 // True once `signal` (a func Value, as above) answers true.
@@ -960,6 +998,7 @@ struct CtxSpec {
   Value config = Value::undef();
   Value options = Value::undef();
   Value cleancfg = Value::undef();
+  Value optable = Value::undef();
   Value shared = Value::undef();
   Value meta = Value::undef();
   Value entopts = Value::undef();
@@ -1016,6 +1055,8 @@ public:
   Value options = Value::undef();
   // The clean registry, beside the options rather than in them.
   Value cleancfg = Value::undef();
+  // The option table make-options builds: read it through util::option.
+  Value optable = Value::undef();
   OpMapPtr opmap;
   ResponsePtr response;
   ResultPtr result;
@@ -1442,6 +1483,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     if (s.is_injector()) ctrl->signal = s;
     Value acc = getp(cs.ctrlMap, "accept");
     if (acc.is_string()) ctrl->accept = acc.as_string();
+    Value hd = mapget(cs.ctrlMap, "headers");
+    if (hd.is_map()) ctrl->headers = hd;
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }
@@ -1464,6 +1507,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
   if (options.is_undef() && basectx) options = basectx->options;
   if (cs.cleancfg.is_map()) cleancfg = cs.cleancfg;
   if (cleancfg.is_undef() && basectx) cleancfg = basectx->cleancfg;
+  if (cs.optable.is_list()) optable = cs.optable;
+  if (optable.is_undef() && basectx) optable = basectx->optable;
 
   // Entity
   entity = cs.entity;
