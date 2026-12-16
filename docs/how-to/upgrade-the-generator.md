@@ -2155,15 +2155,15 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 
 ## Upgrade to 4.76.0
 
-4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile
-and load, writes a `go` SDK's entity test setup once, has a `go-mcp` tool
-marshal its answer once, has a `swift` SDK release a response's bytes before
-it parses the text, has an `rb` or `ocaml` SDK build and run its own tests in
-less time, has the `ocaml` or Clojure clients of one process share one
-config, has the Java, Kotlin and C# tests read the shared config, and has a
-Java, Kotlin or Scala config hold each key once. It changes nothing an
-application calls. Each part below names its target and says who needs more
-than [the safe path](#the-safe-path).
+4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile and
+load, writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal
+its answer once, has a `swift` SDK release a response's bytes before it parses
+the text, has an `rb` or `ocaml` SDK build and run its own tests in less time,
+has a `zig` SDK compile the SDK fewer times for its tests, has the `ocaml` or
+Clojure clients of one process share one config, has the Java, Kotlin and C#
+tests read the shared config, and has a Java, Kotlin or Scala config hold each
+key once. It changes nothing an application calls. Each part below names its
+target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2402,6 +2402,37 @@ new config calls `Json.parseModel`, which an older copy lacks, so the SDK
 does not compile. One that keeps an edited copy of `Config_java.ts`,
 `Config_kotlin.ts` or `Config_scala.ts` in its `.sdk/src/cmp/` takes the
 change to it, or its config keeps a string per key.
+### Expect `zig build test` to compile the SDK fewer times
+
+A `zig` SDK's `zig build test` now builds one test artifact for the suites
+that drive the SDK and need little memory, where it built one for each suite
+and each compiled the whole SDK. The new `test/sdk_test.zig`, which the
+generator writes, imports them: `pipeline_test.zig`,
+`primary_utility_test.zig`, `gotcha_test.zig` and `server_variable_test.zig`.
+A test process holds what its tests allocated until it exits, so a suite
+whose memory grows with the model stays an artifact of its own:
+`generated_test.zig`, `clean_test.zig`, `feature_test.zig`, each feature's
+suite and the codec suite. So do the corpus engine's own suites,
+`test/struct_corpus.zig` and `test/omnismoke_test.zig`.
+
+For a model of 40 entities, compiling the tests from an empty `.zig-cache`
+takes 27 seconds of processor time where it took 33, in 13 build steps where
+it took 19, and `.zig-cache` holds 122 MB where it held 162 MB. No test
+process holds more than before: the largest is still the generated suite's,
+at 322 MB. The summary gives the same totals: 583 of 637 tests pass, and 54
+are skipped. `make test` reads it as before. Test names do not change, so
+`-Dtest-filter` selects the same tests.
+
+`zig build test-clean`, `test-feature`, `test-codec` and each feature's
+`test-<name>` still build their suite alone, and only when asked for.
+
+A project that keeps an edited copy of `Main_zig.ts` or
+`fragment/Build.fragment.zig` in `.sdk/src/cmp/zig/` takes this release's
+change to them. Where its copy of the fragment adds a suite to the
+`test_files` list, a suite that imports the SDK moves to `SDK_SUITES` in its
+copy of `Main_zig.ts`, or to `model_files` in the fragment if its memory
+grows with the model, and a suite that does not import the SDK moves to
+`engine_files`.
 
 ### Know which generated files change in 4.76.0
 
@@ -2434,6 +2465,8 @@ change to it, or its config keeps a string per key.
 | `java` | `utility/Json.java` and `core/Config.java` | `Json.parseModel` holds each distinct key once, and `makeConfig` parses with it. |
 | `kotlin` | `utility/Json.kt` and `core/Config.kt` | The same. |
 | `scala` | `utility/Json.java` and `core/Config.scala` | The same. |
+| `zig` | `build.zig` | The `test` step builds one artifact for the suites that need little memory, and one for each other suite. |
+| `zig` | `test/sdk_test.zig` | New: imports the suites that share that artifact. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
