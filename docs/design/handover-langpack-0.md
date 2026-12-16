@@ -74,7 +74,7 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by the commit after `7924d146`, once 4.77.0 shipped without it. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
 | The release after it | 4.77.0, tag `v4.77.0` at `8cfa981f` | Published to npm at 19:30 UTC, without next step 1, which now goes in 4.78.0. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. The pack's next release carries it. See next step 3. |
@@ -161,11 +161,14 @@ does not. The maintainer has ruled:
      that names an upstream struct issue, or a new struct tag. The session's
      token cannot dismiss an alert.
    - **4.77.0 shipped** at 19:30 UTC from main at `8cfa981f`, the version
-     bump that merged in as `7924d146`, without this change. The commit after
-     `7924d146` moves `TERM_SINCE`, `package check`'s note and the CLI
+     bump that merged in as `7924d146`, without this change. `42899dfc`
+     moves `TERM_SINCE`, `package check`'s note and the CLI
      reference to 4.78.0, and the `term` part out of "Upgrade to 4.77.0",
-     which is main's again, into a new "Upgrade to 4.78.0". Every lane runs
-     again on that head; the run on `7924d146` was stopped part-way.
+     which is main's again, into a new "Upgrade to 4.78.0". Main at
+     `c708a097`, with the go feature records, merged in after that as
+     `33ba25f3`; its go part went into "Upgrade to 4.78.0" too, and the
+     merge keeps both, main's first. Every lane runs again on the head that
+     follows; the run on `7924d146` was stopped part-way.
 2. **The release.** 4.76.0 shipped at 16:44 UTC with #834, and 4.77.0 at
    19:30 UTC without step 1. The next one, 4.78.0 by the upgrade guide,
    carries step 1. The maintainer starts it, or asks for it.
