@@ -1,5 +1,5 @@
 
-import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue, quickClient } from './utility_js'
+
+import { LANG, jsKey } from './Language_js'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -29,15 +31,15 @@ const client = ${ctor}
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
-    const eVar = exampleVarName(eName.toLowerCase(), 'js')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
 
     let hasCall = false
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (an array of entities, one per record)
-const ${entityListVar(eVar, 'js')} = await client.${eName}().list(${listMatchArg('js', exampleEntity)})
-for (const ${eVar} of ${entityListVar(eVar, 'js')}) {
+const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
+for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
   console.log(${eVar}.data())
 }
 `)
@@ -58,7 +60,7 @@ for (const ${eVar} of ${entityListVar(eVar, 'js')}) {
 
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
-      const neVar = exampleVarName(neName.toLowerCase(), 'js')
+      const neVar = exampleVarName(neName.toLowerCase(), LANG)
       const loadOp = nestedEntity.op && nestedEntity.op.load
 
       // Every REQUIRED load-match key (parent keys like page_id first, the

@@ -10,6 +10,7 @@ import {
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -25,6 +26,8 @@ import {
   zigVarName,
 } from './utility_zig'
 
+import { LANG } from './Language_zig'
+
 
 // core/config.zig: make_config() builds the embedded API model as a Value;
 // make_feature(name) is the N-feature-safe factory the client uses to
@@ -39,7 +42,7 @@ const Config = cmp(async function Config(props: any) {
   const feature = targetFeatures(model, target)
 
   const { def: config, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
+  const configJson = templateSafe(JSON_LANG, json)
   const asData = isConfigData(configJson, configReprSetting(model))
 
   File({ name: 'config.' + target.ext }, () => {
@@ -105,7 +108,7 @@ const Value = h.Value;
 const Feature = types.Feature;
 
 pub fn make_config() Value {
-    return ${templateSafe('zig', formatZigValue(config, 1))};
+    return ${templateSafe(LANG, formatZigValue(config, 1))};
 }
 
 // SHARED CONFIG (sdkgen rung L2).

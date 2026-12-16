@@ -16,7 +16,9 @@ import { KIT } from './types'
 
 import type { ExternalOverride } from './helpers/placement'
 
-import { textGuard } from './helpers/textguard'
+import { languageFor } from './helpers/targetLanguage'
+import { textGuard as guardText } from './helpers/textguard'
+import { FENCES, REFERENCE_CODE } from './legacy/sdk'
 import type { TextFinding, TextGuardOptions } from './helpers/textguard'
 
 
@@ -29,7 +31,7 @@ const SDKGEN_ROOT = Path.resolve(__dirname, '..')
 
 const PLACEHOLDERS = [
   'ProjectName', 'PROJECTNAME', 'PROJECTENV', 'PROJECTVERSION', 'PROJECTPUBLISHER',
-  'PROJECTUSERAGENT', 'GOMODULE',
+  'PROJECTUSERAGENT',
 ]
 
 
@@ -64,7 +66,7 @@ type Consumer = {
   add: (kind: string, ref: string, flags?: any) => Promise<any>
 
   // A bundled target/feature ref, for a consumer that wants one alongside the
-  // package's own content — `wfeat`'s overlay for `ts` needs `ts` present.
+  // package's own content: a feature's overlay for a target needs that target.
   bundledRef: (kind: string, name: string) => string
 
   setModel: (model: any) => void
@@ -527,6 +529,13 @@ async function generateInto(
   const allow = opts.allowPlaceholder ?? (() => false)
   const leaks: string[] = []
 
+  const tokens = new Set(PLACEHOLDERS)
+  for (const name of Object.keys(opts.model?.main?.[KIT]?.target ?? {})) {
+    for (const token of Object.keys(languageFor(opts.model, name).placeholders ?? {})) {
+      tokens.add(token)
+    }
+  }
+
   // SCANNED IN BOTH VIEWS. An out-of-tree target's output goes through the
   // same replace maps and leaks a placeholder the same way, so a scan that
   // covered only the in-tree files would report `leaks: []` for a package
@@ -537,7 +546,7 @@ async function generateInto(
 
       const label = prefix + path
 
-      for (const token of PLACEHOLDERS) {
+      for (const token of tokens) {
         if (content.includes(token) && !allow(label, token)) {
           leaks.push(label + ': ' + token)
         }
@@ -672,6 +681,17 @@ export type {
   TextFinding,
   TextGuardOptions,
 }
+
+// Holds a bundled target's documents to its tag, and a copied row to the
+// reference target's code, where the caller names neither.
+function textGuard(files: Record<string, string>, opts: TextGuardOptions = {}): TextFinding[] {
+  return guardText(files, {
+    ...opts,
+    fences: { ...FENCES, ...(opts.fences ?? {}) },
+    reference: opts.reference ?? REFERENCE_CODE,
+  })
+}
+
 
 export {
   PLACEHOLDERS,

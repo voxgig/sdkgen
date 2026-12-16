@@ -3,7 +3,6 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.FENCES = void 0;
 exports.mention = mention;
 exports.linkFindings = linkFindings;
 exports.markerFindings = markerFindings;
@@ -12,20 +11,11 @@ exports.offFindings = offFindings;
 exports.textGuard = textGuard;
 const node_path_1 = __importDefault(require("node:path"));
 const doccheck_1 = require("./doccheck");
-// The code-block tag of each bundled SDK target's documents. A consumer, whose
-// directory is the name of what it wraps and a suffix, writes that language.
-const FENCES = {
-    c: 'c', clojure: 'clojure', cpp: 'cpp', csharp: 'csharp', elixir: 'elixir', go: 'go',
-    java: 'java', js: 'js', kotlin: 'kotlin', lua: 'lua', ocaml: 'ocaml', perl: 'perl',
-    php: 'php', py: 'python', rb: 'ruby', rust: 'rust', scala: 'scala', swift: 'swift',
-    ts: 'ts', zig: 'zig',
-};
-exports.FENCES = FENCES;
 const NEUTRAL_FENCES = new Set(['', 'bash', 'sh', 'shell', 'console', 'text', 'json', 'jsonc',
     'toml', 'yaml', 'xml', 'ini', 'diff']);
 const MARKER = /\$\$[A-Za-z_][\w.$]*\$\$/;
-// A word only where no letter, `+` or `#` continues it: `C` is not a mention
-// inside `C++` or `C#`.
+// A word only where no letter, `+` or `#` continues it, so a title is not a
+// mention inside a longer title that starts with it.
 function mention(w) {
     return new RegExp('(?<![A-Za-z0-9_+#-])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
         '(?![A-Za-z0-9_+#])');
@@ -102,15 +92,12 @@ function markerFindings(lines) {
     }
     return out;
 }
-const JS_FENCES = new Set(['ts', 'js', 'typescript', 'javascript']);
-// The reference row's code, which a row copied from it keeps under any tag:
-// no other target's language has a console object.
-const JS_CONTENT = /\bconsole\.(log|error|warn|info|debug)\(/;
 // A code block in a target's documents is in that target's language, or is
 // data or a shell session, by its tag and by what it holds.
-function fenceFindings(lines, fences) {
+function fenceFindings(lines, fences, reference) {
     const out = [];
     const keys = Object.keys(fences).sort();
+    const holds = new Set(reference?.fences ?? []);
     for (const [doc, docLines] of Object.entries(lines)) {
         const dir = doc.slice(0, Math.max(0, doc.indexOf('/')));
         const own = fences[dir] ?? fences[keys.find((k) => dir.startsWith(k + '-')) ?? ''];
@@ -121,8 +108,9 @@ function fenceFindings(lines, fences) {
         for (const { text, chain } of docLines) {
             const m = /^\s*```\s*(\S*)\s*$/.exec(text);
             if (null == m) {
-                if (open && !JS_FENCES.has(own) && !JS_FENCES.has(tag) && JS_CONTENT.test(text)) {
-                    out.push({ relation: 'fence', chain, cause: 'content:ts', doc, line: text });
+                if (null != reference && open && !holds.has(own) && !holds.has(tag) &&
+                    reference.content.test(text)) {
+                    out.push({ relation: 'fence', chain, cause: reference.cause, doc, line: text });
                 }
                 continue;
             }
@@ -160,7 +148,7 @@ function textGuard(files, opts = {}) {
     return [
         ...linkFindings(lines, files, present),
         ...markerFindings(lines),
-        ...fenceFindings(lines, { ...FENCES, ...(opts.fences ?? {}) }),
+        ...fenceFindings(lines, opts.fences ?? {}, opts.reference),
         ...offFindings(lines, absent),
     ].map(({ relation, doc, line, cause }) => ({ relation, doc, line, cause }));
 }

@@ -11,7 +11,7 @@ import {
   Changelog,
 } from '../dist/sdkgen.js'
 import {
-  FENCES, mention, linkFindings, markerFindings, fenceFindings, offFindings,
+  mention, linkFindings, markerFindings, fenceFindings, offFindings,
 } from '../dist/helpers/textguard.js'
 import type { GuardFinding } from '../dist/helpers/textguard.js'
 import { REQUIRED_FEATURE } from '../dist/helpers/targetguard.js'
@@ -19,6 +19,7 @@ import { providedBy } from '../dist/helpers/applicability.js'
 
 import {
   API_MODEL, KIT, STAGE, SCAFFOLD, makeModel, makeRoot, docsRoot, layeredFs, makeLog,
+  bundledLanguage, bundledTargets,
 } from './generateharness'
 
 
@@ -503,8 +504,22 @@ function marker(run: Run): Finding[] {
 }
 
 
+// Each bundled target's own tag, by its directory; a consumer has none.
+const FENCES: Record<string, string> = Object.fromEntries(bundledTargets()
+  .map((t: string) => [t, bundledLanguage(t).fence]).filter(([, fence]) => null != fence))
+
+
+// The reference target's print call, which a row copied from it keeps under
+// any tag: no other target's language has a console object.
+const REFERENCE = {
+  fences: ['ts', 'js', 'typescript', 'javascript'],
+  content: /\bconsole\.(log|error|warn|info|debug)\(/,
+  cause: 'content:ts',
+}
+
+
 function codeFences(run: Run): Finding[] {
-  return tagged(run, fenceFindings(run.lines, FENCES))
+  return tagged(run, fenceFindings(run.lines, FENCES, REFERENCE))
 }
 
 

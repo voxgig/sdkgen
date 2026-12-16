@@ -7,11 +7,9 @@ import Os from 'node:os'
 import Path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-import {
-  isElixirReservedType, elixirSafeTypeName, elixirTypeNames,
-} from '../dist/sdkgen.js'
+import { bundledModule, toolchain } from './generateharness'
 
-import { toolchain } from './generateharness'
+const { isElixirReservedType, elixirSafeTypeName, elixirTypeNames } = bundledModule('elixir')
 
 
 // Each fails `@type <name> :: ...`: a built-in type cannot be redefined, `nil`

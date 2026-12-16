@@ -103,9 +103,9 @@ function guardLeadingDigits(model: any, entity: any, log?: any): Rename[] {
 
 
 // Names whose generated identifiers or files meet once case is ignored, as
-// they do on macOS and Windows file systems and among PHP class and method
-// names. One entity of each such group keeps its name and the rest gain a
-// numeric suffix, chosen against every name the model holds.
+// they do on macOS and Windows file systems and in a language that folds the
+// case of names. One entity of each such group keeps its name and the rest
+// gain a numeric suffix, chosen against every name the model holds.
 function guardFoldedNames(
   model: any, entity: any, guarded: Rename[], log?: any,
 ): Rename[] {
@@ -160,8 +160,8 @@ function guardFoldedNames(
 
 
 // The forms a target derives from an entity name, as a case-insensitive
-// comparison sees them: the PascalCase class form, and the snake form the
-// C-family targets build by turning every other character into `_`.
+// comparison sees them: the PascalCase class form, and the snake form a
+// target builds by turning every other character into `_`.
 function foldKeys(name: string): string[] {
   return [
     'Name:' + pascalName(name).toLowerCase(),
@@ -269,7 +269,8 @@ function foldNote(ranked: Member[], renames: Rename[], routes: string[][]): stri
   return `entity names ${ranked.map((m) => m.name).join(', ')} derive the ` +
     `same identifier or file name once case is ignored ` +
     `(${ranked.map((m) => pascalName(m.name)).join(', ')}): one file on a ` +
-    `case-insensitive filesystem (macOS, Windows), and one class in PHP. ` +
+    `case-insensitive filesystem (macOS, Windows), and one class where a ` +
+    `language ignores case in a class name. ` +
     `Renamed ${renames.map((r) => `${r.from} -> ${r.to}`).join(', ')}; the ` +
     `routes are unchanged. To choose the name yourself, move the operations ` +
     `of ${moves.join(' and ')} to an entity named as you want in the guide ` +

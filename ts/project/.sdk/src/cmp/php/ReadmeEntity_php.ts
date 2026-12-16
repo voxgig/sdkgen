@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, phpEntityAccessor, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,8 @@ import {
 } from '@voxgig/apidef'
 
 import { fileLang } from './fileexample_php'
+
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 // A type-correct, executable PHP literal for a param: numeric/boolean/array
@@ -19,7 +21,7 @@ function phpLit(type: any, placeholder: string = 'example'): string {
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k || 'OBJECT' === k) return '[]'
-  return litString('php', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -105,7 +107,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'php').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -119,7 +121,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `[${loadItems.map((it: any) =>
-          `${litString('php', it.name)} => ${phpLit(it.type,
+          `${litString(LANG, it.name)} => ${phpLit(it.type,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')}]`
         : ''
       Content(`#### Example: Load
@@ -137,7 +139,7 @@ $${entity.name} = $client->${phpEntityAccessor(entity.Name)}()->load(${loadArg})
 
 \`\`\`php
 // list() returns an array of ${entity.Name} entities, one per record (throws on error).
-$${entityListVar(entity.name, 'php')} = $client->${phpEntityAccessor(entity.Name)}()->list(${listMatchArg('php', entity)});
+$${entityListVar(entity.name, LANG)} = $client->${phpEntityAccessor(entity.Name)}()->list(${listMatchArg(LANG, entity)});
 \`\`\`
 
 `)
@@ -155,7 +157,7 @@ $${entityListVar(entity.name, 'php')} = $client->${phpEntityAccessor(entity.Name
 $${entity.name} = $client->${phpEntityAccessor(entity.Name)}()->create([
 `)
       createItems.map((it: any) => {
-        Content(`    ${litString('php', it.name)} => ${phpLit(it.type, 'example_' + it.name)}, // ${canonToType(it.type, 'php')}
+        Content(`    ${litString(LANG, it.name)} => ${phpLit(it.type, 'example_' + it.name)}, // ${canonToType(it.type, LANG)}
 `)
       })
       Content(`]);

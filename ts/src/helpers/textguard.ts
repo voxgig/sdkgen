@@ -23,21 +23,21 @@ type TextFinding = {
   cause: string
 }
 
+// Code a block keeps where its row was copied from another target's: the
+// tags that may hold it, and the cause a finding gives.
+type ReferenceCode = {
+  fences: string[]
+  content: RegExp
+  cause: string
+}
+
 type TextGuardOptions = {
   fences?: Record<string, string>
+  reference?: ReferenceCode
   absent?: (string | RegExp)[]
   present?: string[]
 }
 
-
-// The code-block tag of each bundled SDK target's documents. A consumer, whose
-// directory is the name of what it wraps and a suffix, writes that language.
-const FENCES: Record<string, string> = {
-  c: 'c', clojure: 'clojure', cpp: 'cpp', csharp: 'csharp', elixir: 'elixir', go: 'go',
-  java: 'java', js: 'js', kotlin: 'kotlin', lua: 'lua', ocaml: 'ocaml', perl: 'perl',
-  php: 'php', py: 'python', rb: 'ruby', rust: 'rust', scala: 'scala', swift: 'swift',
-  ts: 'ts', zig: 'zig',
-}
 
 const NEUTRAL_FENCES = new Set(['', 'bash', 'sh', 'shell', 'console', 'text', 'json', 'jsonc',
   'toml', 'yaml', 'xml', 'ini', 'diff'])
@@ -45,8 +45,8 @@ const NEUTRAL_FENCES = new Set(['', 'bash', 'sh', 'shell', 'console', 'text', 'j
 const MARKER = /\$\$[A-Za-z_][\w.$]*\$\$/
 
 
-// A word only where no letter, `+` or `#` continues it: `C` is not a mention
-// inside `C++` or `C#`.
+// A word only where no letter, `+` or `#` continues it, so a title is not a
+// mention inside a longer title that starts with it.
 function mention(w: string): RegExp {
   return new RegExp('(?<![A-Za-z0-9_+#-])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
     '(?![A-Za-z0-9_+#])')
@@ -132,18 +132,14 @@ function markerFindings(lines: Record<string, GuardLine[]>): GuardFinding[] {
 }
 
 
-const JS_FENCES = new Set(['ts', 'js', 'typescript', 'javascript'])
-
-// The reference row's code, which a row copied from it keeps under any tag:
-// no other target's language has a console object.
-const JS_CONTENT = /\bconsole\.(log|error|warn|info|debug)\(/
-
-
 // A code block in a target's documents is in that target's language, or is
 // data or a shell session, by its tag and by what it holds.
-function fenceFindings(lines: Record<string, GuardLine[]>, fences: Record<string, string>): GuardFinding[] {
+function fenceFindings(
+  lines: Record<string, GuardLine[]>, fences: Record<string, string>, reference?: ReferenceCode,
+): GuardFinding[] {
   const out: GuardFinding[] = []
   const keys = Object.keys(fences).sort()
+  const holds = new Set(reference?.fences ?? [])
   for (const [doc, docLines] of Object.entries(lines)) {
     const dir = doc.slice(0, Math.max(0, doc.indexOf('/')))
     const own = fences[dir] ?? fences[keys.find((k: string) => dir.startsWith(k + '-')) ?? '']
@@ -153,8 +149,9 @@ function fenceFindings(lines: Record<string, GuardLine[]>, fences: Record<string
     for (const { text, chain } of docLines) {
       const m = /^\s*```\s*(\S*)\s*$/.exec(text)
       if (null == m) {
-        if (open && !JS_FENCES.has(own) && !JS_FENCES.has(tag) && JS_CONTENT.test(text)) {
-          out.push({ relation: 'fence', chain, cause: 'content:ts', doc, line: text })
+        if (null != reference && open && !holds.has(own) && !holds.has(tag) &&
+          reference.content.test(text)) {
+          out.push({ relation: 'fence', chain, cause: reference.cause, doc, line: text })
         }
         continue
       }
@@ -197,7 +194,7 @@ function textGuard(files: Record<string, string>, opts: TextGuardOptions = {}): 
   return [
     ...linkFindings(lines, files, present),
     ...markerFindings(lines),
-    ...fenceFindings(lines, { ...FENCES, ...(opts.fences ?? {}) }),
+    ...fenceFindings(lines, opts.fences ?? {}, opts.reference),
     ...offFindings(lines, absent),
   ].map(({ relation, doc, line, cause }: GuardFinding) =>
     ({ relation, doc, line, cause }) as TextFinding)
@@ -207,12 +204,12 @@ function textGuard(files: Record<string, string>, opts: TextGuardOptions = {}): 
 export type {
   GuardFinding,
   GuardLine,
+  ReferenceCode,
   TextFinding,
   TextGuardOptions,
 }
 
 export {
-  FENCES,
   mention,
   linkFindings,
   markerFindings,

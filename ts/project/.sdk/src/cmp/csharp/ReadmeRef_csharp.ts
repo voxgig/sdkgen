@@ -10,6 +10,8 @@ import {
 import { csVarName, csListMatch, csLit, csStringLiteral } from './utility_csharp'
 import { fileLang } from './fileexample_csharp'
 
+import { LANG } from './Language_csharp'
+
 
 // Type names come from the shared canonToType 'csharp' column (single source of truth).
 
@@ -203,7 +205,7 @@ var ${eVar} = client.${ent.Name}();
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'csharp').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -292,7 +294,7 @@ var result = client.${ent.Name}().Create(new Dictionary<string, object?>
 {
 `)
             createItems.map((it: any) => {
-              Content(`    [${csStringLiteral(it.name)}] = ${csLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, 'csharp')}
+              Content(`    [${csStringLiteral(it.name)}] = ${csLit(it.type, 'example_' + it.name)},  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`});

@@ -9,6 +9,8 @@ import {
 
 import { rbListArgs } from './utility_rb'
 
+import { LANG } from './Language_rb'
+
 
 // A type-correct, executable Ruby literal for a param: numeric/boolean/
 // array/hash params render a typed literal; strings render the quoted
@@ -21,7 +23,7 @@ function rbLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('rb', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -56,7 +58,7 @@ client = ${ctor}
     const eName = nom(exampleEntity, 'Name')
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Ruby keyword (e.g. `self`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'rb')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
@@ -64,8 +66,8 @@ client = ${ctor}
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (an Array of entities, one per record; raises on error)
-${entityListVar(eVar, 'rb')} = client.${eName}.list${rbListArgs(exampleEntity)}
-${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
+${entityListVar(eVar, LANG)} = client.${eName}.list${rbListArgs(exampleEntity)}
+${entityListVar(eVar, LANG)}.each { |item| puts item.data_get }
 `)
       hasCall = true
     }
@@ -76,7 +78,7 @@ ${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{ ${loadItems.map((it: any) =>
-          `${litString('rb', it.name)} => ${rbLit(it.type,
+          `${litString(LANG, it.name)} => ${rbLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')} }`
         : ''
       Content(`

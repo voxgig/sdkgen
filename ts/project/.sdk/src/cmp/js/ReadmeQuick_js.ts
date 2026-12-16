@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, packageName, entityIdField, entityOps, safeVarName, exampleVarName, jsKey, matchArg, listMatchArg, matchExampleItems, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, packageName, entityIdField, entityOps, safeVarName, exampleVarName, matchArg, listMatchArg, matchExampleItems, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue, quickClient } from './utility_js'
+
+import { LANG, jsKey } from './Language_js'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -43,7 +45,7 @@ const client = ${ctor}
     // `idF` is the entity's id-like field name, or null when it has none —
     // then load/remove match on no argument and update omits the id.
     const idF = entityIdField(exampleEntity)
-    const eVar = exampleVarName(exampleEntity.name, 'js')
+    const eVar = exampleVarName(exampleEntity.name, LANG)
     const exampleFields = (opname: string): string[] => {
       const items = requestExampleItems(exampleEntity, opname)
         .filter((it: any) => (it.name !== idF && (it.name !== 'id' || !it.optional)) ||
@@ -87,8 +89,8 @@ console.log(${eVar}.data())
 ### List ${eName} Records
 
 \`\`\`js
-const ${entityListVar(eVar, 'js')} = await client.${eName}().list(${listMatchArg('js', exampleEntity)})
-for (const ${eVar} of ${entityListVar(eVar, 'js')}) {
+const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
+for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
   console.log(${eVar}.data())
 }
 \`\`\`

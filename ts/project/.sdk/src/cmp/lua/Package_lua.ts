@@ -8,7 +8,6 @@ import {
   collectDeps,
   each,
   pkgDescription,
-  luaString,
   keywords,
   repoInfo, packageName,
   fact,
@@ -26,6 +25,8 @@ import {
 import type {
   Model,
 } from '@voxgig/apidef'
+
+import { luaString } from './Language_lua'
 
 
 // The vendored modules the secrets feature needs whatever its chain names

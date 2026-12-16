@@ -1,11 +1,13 @@
 
-import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, phpEntityAccessor, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -71,7 +73,7 @@ $client = ${ctor};
       if ('INTEGER' === k || 'NUMBER' === k) return '1'
       if ('BOOLEAN' === k) return 'true'
       if ('ARRAY' === k || 'OBJECT' === k) return '[]'
-      return litString('php', placeholder)
+      return litString(LANG, placeholder)
     }
 
     // Model-driven display field: the entity's first non-id string field
@@ -92,8 +94,8 @@ $client = ${ctor};
 \`\`\`php
 try {
     // list() returns entity instances; data_get() reads each record.
-    $${entityListVar(eName.toLowerCase(), 'php')} = $client->${phpEntityAccessor(eName)}()->list(${listMatchArg('php', exampleEntity)});
-    foreach ($${entityListVar(eName.toLowerCase(), 'php')} as $record) {
+    $${entityListVar(eName.toLowerCase(), LANG)} = $client->${phpEntityAccessor(eName)}()->list(${listMatchArg(LANG, exampleEntity)});
+    foreach ($${entityListVar(eName.toLowerCase(), LANG)} as $record) {
         $item = $record->data_get();
         echo ${itemPrint} . "\\n";
     }
@@ -121,7 +123,7 @@ try {
       const parentParam = parentItem && parentItem.name
       const parentName = parentParam ? parentParam.replace(/_id$/, '') : 'its parent'
       const neMatch = neRequired.map((it: any) =>
-        `${litString('php', it.name)} => ${phpLit(it.type,
+        `${litString(LANG, it.name)} => ${phpLit(it.type,
           it.name === neIdF ? 'example_id' : 'example_' + it.name)}`)
 
       Content(`### ${++step}. Load ${neArticle} ${neName.toLowerCase()}
@@ -146,7 +148,7 @@ try {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadRequired.length
         ? `[${loadRequired.map((it: any) =>
-          `${litString('php', it.name)} => ${phpLit(it.type,
+          `${litString(LANG, it.name)} => ${phpLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}]`
         : ''
 
@@ -174,7 +176,7 @@ try {
       const chosen = 'create' === opname
         ? (required.length ? required : items.slice(0, 2))
         : required.concat(optional).slice(0, Math.max(2, required.length))
-      return chosen.map((it: any) => `${litString('php', it.name)} => ${phpLit(it.type, 'example_' + it.name)}`)
+      return chosen.map((it: any) => `${litString(LANG, it.name)} => ${phpLit(it.type, 'example_' + it.name)}`)
     }
 
     const idParamType = (opname: string): any => {
@@ -182,7 +184,7 @@ try {
       return it && it.type
     }
     const idValueFor = (opname: string): string => (null != dataIdF && opnames.includes('create'))
-      ? `$created->data_get()[${litString('php', dataIdF)}]`
+      ? `$created->data_get()[${litString(LANG, dataIdF)}]`
       : phpLit(idParamType(opname), 'example_id')
 
     if (opnames.includes('create') || opnames.includes('update') || opnames.includes('patch') ||
@@ -199,15 +201,15 @@ $created = $client->${phpEntityAccessor(eName)}()->create([${examplePairs('creat
 `)
       }
       if (opnames.includes('update')) {
-        const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`${litString('php', idF)} => ${idValueFor('update')}`] : []).concat(examplePairs('update'))
+        const updatePairs = (sendsId(exampleEntity, 'update', idF) ? [`${litString(LANG, idF)} => ${idValueFor('update')}`] : []).concat(examplePairs('update'))
         const fromCreated = null != dataIdF && opnames.includes('create')
-        Content(`// Update${fromCreated ? ` — index the record via data_get() ($created->data_get()[${litString('php', dataIdF)}]).` : ''}
+        Content(`// Update${fromCreated ? ` — index the record via data_get() ($created->data_get()[${litString(LANG, dataIdF)}]).` : ''}
 $client->${phpEntityAccessor(eName)}()->update([${updatePairs.join(', ')}]);
 
 `)
       }
       if (opnames.includes('patch')) {
-        const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`${litString('php', idF)} => ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
+        const patchPairs = (sendsId(exampleEntity, 'patch', idF) ? [`${litString(LANG, idF)} => ${idValueFor('patch')}`] : []).concat(examplePairs('patch'))
         Content(`// Patch — sends only the fields given
 $client->${phpEntityAccessor(eName)}()->patch([${patchPairs.join(', ')}]);
 
@@ -218,8 +220,8 @@ $client->${phpEntityAccessor(eName)}()->patch([${patchPairs.join(', ')}]);
           .sort((a: any, b: any) =>
             (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
           .map((it: any) => it.name === idF
-            ? `${litString('php', it.name)} => ${idValueFor('remove')}`
-            : `${litString('php', it.name)} => ${phpLit(it.type, 'example_' + it.name)}`)
+            ? `${litString(LANG, it.name)} => ${idValueFor('remove')}`
+            : `${litString(LANG, it.name)} => ${phpLit(it.type, 'example_' + it.name)}`)
         Content(`// Remove
 $client->${phpEntityAccessor(eName)}()->remove(${removePairs.length ? `[${removePairs.join(', ')}]` : ''});
 `)

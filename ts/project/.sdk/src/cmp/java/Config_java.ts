@@ -25,6 +25,8 @@ import {
   jsonAppendLines,
 } from './utility_java'
 
+import { LANG } from './Language_java'
+
 
 // Generates core/Config.java: the static SDK configuration (makeConfig) and
 // the by-name feature factory (makeFeature). The config is emitted as JSON
@@ -169,7 +171,7 @@ ${featurePluginsBlock}  private static String configJson() {
     StringBuilder b = new StringBuilder();
 `)
 
-    Content(templateSafe('java', jsonAppendLines(config, 'b')))
+    Content(templateSafe(LANG, jsonAppendLines(config, 'b')))
 
     Content(`    return b.toString();
   }

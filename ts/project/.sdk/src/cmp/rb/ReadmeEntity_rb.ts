@@ -9,6 +9,8 @@ import {
 import { rbListArgs } from './utility_rb'
 import { fileLang } from './fileexample_rb'
 
+import { LANG } from './Language_rb'
+
 
 function rbLit(type: any, placeholder: string = 'example'): string {
   const k = canonScalarKey(type)
@@ -17,7 +19,7 @@ function rbLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('rb', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -62,7 +64,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const idF = entityIdField(entity)
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Ruby keyword (e.g. `self`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(entity.name, 'rb')
+    const eVar = exampleVarName(entity.name, LANG)
 
     Content(`
 ### ${entity.Name}
@@ -106,7 +108,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'rb').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -120,7 +122,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{ ${loadItems.map((it: any) =>
-          `${litString('rb', it.name)} => ${rbLit(it.type,
+          `${litString(LANG, it.name)} => ${rbLit(it.type,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')} }`
         : ''
       Content(`#### Example: Load
@@ -138,8 +140,8 @@ ${eVar} = client.${entity.Name}.load(${loadArg})
 
 \`\`\`ruby
 # list returns an Array of ${entity.Name} entities, one per record (raises on error).
-${entityListVar(eVar, 'rb')} = client.${entity.Name}.list${rbListArgs(entity)}
-${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
+${entityListVar(eVar, LANG)} = client.${entity.Name}.list${rbListArgs(entity)}
+${entityListVar(eVar, LANG)}.each { |item| puts item.data_get }
 \`\`\`
 
 `)
@@ -159,7 +161,7 @@ ${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
 ${eVar} = client.${entity.Name}.create({
 `)
       createItems.map((it: any) => {
-        Content(`  ${litString('rb', it.name)} => ${rbLit(it.type, 'example_' + it.name)}, # ${canonToType(it.type, 'rb')}
+        Content(`  ${litString(LANG, it.name)} => ${rbLit(it.type, 'example_' + it.name)}, # ${canonToType(it.type, LANG)}
 `)
       })
       Content(`})

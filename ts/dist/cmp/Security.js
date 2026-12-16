@@ -3,21 +3,23 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.Security = void 0;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
-const facts_1 = require("../helpers/facts");
 const surface_1 = require("../helpers/surface");
 const text_1 = require("../helpers/text");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const types_1 = require("../types");
 const packageMeta_1 = require("../helpers/packageMeta");
-// Where the SDK packages are published: each registry, then the Go module,
-// then the git tags a port with no registry releases by.
+// Where the SDK packages are published: each registry, then the home of a
+// package no registry carries, then the git tags a port with neither releases by.
 function publishedTo(model) {
     const sdks = (0, surface_1.documentOrder)(model, (0, jostraca_1.each)((0, types_1.getModelPath)(model, `main.${types_1.KIT}.target`, { required: false }) || {})
         .filter((t) => false !== t.active && 'sdk' === (0, surface_1.surfaceOf)(t)));
-    const registries = sdks.filter((t) => 'go' !== (0, facts_1.fact)(t, 'origin'))
-        .map((t) => (0, packageMeta_1.registryName)(model, t.name));
+    const home = (t) => (0, targetLanguage_1.languageFor)(model, t.name).package?.home;
+    const carried = sdks.filter((t) => null == home(t));
+    const registries = carried.map((t) => (0, packageMeta_1.registryName)(model, t.name));
     return [
-        ...new Set(registries.filter((name) => '' !== name).map(packageMeta_1.registryLabel)),
-        ...(sdks.some((t) => 'go' === (0, facts_1.fact)(t, 'origin')) ? ['the Go module'] : []),
+        ...new Set(carried.filter((t) => '' !== (0, packageMeta_1.registryName)(model, t.name))
+            .map((t) => (0, packageMeta_1.registryLabel)(model, t.name))),
+        ...new Set(sdks.map(home).filter((h) => null != h)),
         ...(registries.includes('') ? ['git tags'] : []),
     ];
 }

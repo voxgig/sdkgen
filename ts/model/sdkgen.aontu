@@ -5,7 +5,7 @@ main: def: {
 }
 
 
-main: kit: config: docs_order: *['ts','py','php','go','rb','lua'] | [&: string]
+main: kit: config: docs_order: *[] | [&: string]
 
 main: kit: config: repr: *'auto' | 'literal' | 'data'
 
@@ -17,10 +17,8 @@ main: kit: test: {
     base: *'' | string
 
     # Whether the SDK's own repo ships a runnable companion server under
-    # `app/`. NOTHING in an API definition says so — it is a property of the
-    # sibling project — so it cannot be inferred, and inferring it put an
-    # unconditional `git clone && cd app && npm install && npm run build` into
-    # a generated provider's CI, which fails the job for any repo without one.
+    # `app/`. Nothing in an API definition says so, and a target's CI that
+    # builds one fails where there is none.
     app: *false | boolean
   }
 }
@@ -113,20 +111,11 @@ main: kit: target: &: {
 
   module: {
     name: string
-
-    # Go family only. Full module path, overriding
-    # '<repo.host>/<repo.path>/<target>'. Set this when the module path
-    # cannot be derived — e.g. a repo whose name is not '<slug>-sdk'.
-    path: *'' | string
-
-    package: *'' | string
-
-    goversion: *'' | string
   }
   # WHO WROTE THIS PACKAGE, when it differs from the model-wide
   # `main: kit: author`. One model can produce packages with different
-  # authors: an SDK is a generated artefact of the publisher, while a Seneca
-  # provider is independently released and has its own maintainers. Unset
+  # authors: an SDK is a generated artefact of the publisher, while a package
+  # that wraps it may be released on its own by other maintainers. Unset
   # inherits the model-wide value, which itself defaults to the publisher.
   author: {
     name: *'' | string
@@ -240,8 +229,8 @@ main: kit: feature: &: {
     title: *'' | string
 
     # What this plugin needs of the RUNTIME - 'fs', 'fetch', 'crypto'.
-    # Nothing refuses a target that cannot provide it; the ocaml target
-    # reads fetch to group the plugins that need TLS.
+    # Nothing refuses a target that cannot provide it; a target may read
+    # one to group the plugins that need it.
     needs: &: boolean
 
     path: *[] | [&: string]

@@ -26,7 +26,7 @@ exports.ANCHOR = ANCHOR;
 const ANCHOR_RE = /^[ \t]*base: 'BASE'[ \t]*$/m;
 exports.ANCHOR_RE = ANCHOR_RE;
 // An aontu map key that is safe unquoted. Everything else — a hyphen
-// (`go-cli`), a dot (`go.v2`), a leading digit (`2go`) — has to be quoted or
+// (`a-b`), a dot (`a.v2`), a leading digit (`2a`) — has to be quoted or
 // the file does not parse, and the ITEM name grammar admits all three.
 const BARE_KEY_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 function aontuKey(name) {
@@ -62,7 +62,7 @@ function tidy(msg) {
     const lines = String(msg)
         .replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", 'g'), '')
         .split('\n');
-    const cut = lines.findIndex((l) => /^\s*-->/.test(l));
+    const cut = lines.findIndex((l) => l.trimStart().startsWith('-->'));
     return (cut < 0 ? lines : lines.slice(0, cut))
         .map((l) => l.trim())
         .filter((l) => '' !== l)

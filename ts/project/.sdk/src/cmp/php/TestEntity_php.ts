@@ -27,7 +27,6 @@ import {
   getMatchEntries,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  phpEntityAccessor,
   invalidRequest,
   liveFlowNeeds, liveStrict, liveStrictNote,
   liveRouteExamples, liveStepExamples, flowLoadRoute, flowLoadReadsRecord,
@@ -37,8 +36,10 @@ import {
 
 import { formatPhpValue } from './utility_php'
 
+import { LANG, phpEntityAccessor } from './Language_php'
 
-const lit = (text: any): string => stringLiteral('php', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // The live prologue of a flow built from offline fixtures: blocked without

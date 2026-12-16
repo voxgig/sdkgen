@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { cljString } from './utility_clojure'
 
+import { LANG } from './Language_clojure'
+
 
 // The names the file examples bind or call beside the entity's own variable.
 const LOCALS = ['byte-array', 'client', 'content', 'e', 'file', 'head', 'info', 'require', 'token']
@@ -58,7 +60,7 @@ function requires(ent: any, more: string[] = []): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = fileExampleVarName(ent.name, 'clojure', LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const ns = 'e-' + ent.name
   const handle = (slot: string) =>
     '(' + ns + '/binary ' + eVar + ('' === slot ? '' : ' ' + cljString(slot)) + ')'

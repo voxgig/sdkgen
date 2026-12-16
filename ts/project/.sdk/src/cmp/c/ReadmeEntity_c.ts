@@ -9,6 +9,8 @@ import {
 import { cIdent, cVarName, cListMatch, cString, cLit } from './utility_c'
 import { fileLang } from './fileexample_c'
 
+import { LANG } from './Language_c'
+
 
 // Canonical type sentinel -> a C type name for the field/param tables. The
 // runtime is dynamic (every value is a voxgig_value*), so these are the
@@ -147,9 +149,9 @@ if (loaded) {
 
 \`\`\`c
 Entity* ${evar} = ${acc}(client, NULL);
-Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${cListMatch(entity)}, NULL, &err);
-for (size_t i = 0; ${entityListVar(evar, 'c')} && ${entityListVar(evar, 'c')}[i]; i++) {
-    printf("%s\\n", voxgig_to_json(${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL)));
+Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${cListMatch(entity)}, NULL, &err);
+for (size_t i = 0; ${entityListVar(evar, LANG)} && ${entityListVar(evar, LANG)}[i]; i++) {
+    printf("%s\\n", voxgig_to_json(${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL)));
 }
 \`\`\`
 

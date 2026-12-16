@@ -19,18 +19,20 @@ the result.
    | `` `$ANY` `` | unknown / unconstrained |
    | `['`$ONE`', [member, …]]` | union (OpenAPI multi-type); members are themselves sentinels |
 
-2. **`canonToType(sentinel, lang)`** (`ts/src/helpers/canonType.ts`) maps a
-   sentinel to a concrete type name per language. The `CANON_TYPE` table has
-   one column for **every language with an `EntityTypes_<lang>` emitter** —
-   it is the *single* mapping per language; components must not keep local
-   copies (the README generators `ReadmeRef_<lang>` / `ReadmeEntity_<lang>`
-   read the same table). Unknown/missing sentinels fall back to the
-   language's "any" (`CANON_ANY`), never throw. `$ONE` unions render as a
-   joined member list where the language has union syntax
-   (`CANON_UNION_JOIN`: ts, js/JSDoc, py, lua/LuaLS, elixir) and degrade to
-   "any" elsewhere. `ts/test/canontype.test.ts` pins the full table;
-   `ts/test/canonsync.test.ts` asserts the table covers apidef's exported
-   vocabulary whenever an exporting apidef version is installed.
+2. **`canonToType(sentinel, language)`** (`ts/src/helpers/canonType.ts`)
+   maps a sentinel to a concrete type name in a target's language. The names
+   are the target's own. The `LANG` it exports from
+   `src/cmp/<lang>/Language_<lang>.ts` has a `type` part: `canon` holds one
+   name per sentinel, `any` the fallback, and `union` the text that joins
+   the members where the language has union syntax. It is the *single*
+   mapping for the language; components must not keep local copies (the
+   README generators `ReadmeRef_<lang>` / `ReadmeEntity_<lang>` pass the
+   same `LANG`). An unknown or missing sentinel reads as the language's
+   `any` and never throws. A `$ONE` union renders as a joined member list
+   where the language declares `union` (ts, js/JSDoc, py, lua/LuaLS, elixir)
+   and as `any` elsewhere. `ts/test/canontype.test.ts` pins every bundled
+   target's names; `ts/test/canonsync.test.ts` asserts each covers apidef's
+   exported vocabulary whenever an exporting apidef version is installed.
 
 3. **`opShape.ts`** owns the language-neutral policy:
    - **Type names** — `opTypeName(Name, op)`: `<Name>LoadMatch`,
@@ -171,9 +173,9 @@ per-language decision:
 
 ## Porting checklist (new language)
 
-See the PORT RECIPE header in `EntityTypes_ts.ts` and
-[author-a-new-language](../how-to/author-a-new-language.md): add a
-`CANON_TYPE`/`CANON_ANY` column (plus `CANON_UNION_JOIN` if the language
-has unions), copy an emitter of the matching tier, keep the shared
+See [author-a-new-language](../how-to/author-a-new-language.md): give the
+target's `LANG` a `type` part (`canon` and `any`, plus `union` if the
+language has unions), copy an emitter of the matching tier, keep the shared
 `opTypeName`/`opRequestShape` policy, wire it into `Main_<lang>.ts`, and
-extend `canontype.test.ts`/`entitytypes.test.ts`.
+extend `canontype.test.ts`/`entitytypes.test.ts`. Nothing in the generator's
+own source changes: a target in a package adds its language the same way.

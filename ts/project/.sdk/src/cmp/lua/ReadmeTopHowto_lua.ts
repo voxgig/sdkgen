@@ -1,7 +1,9 @@
 
-import { cmp, Content, directRoute, luaKey, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
-const lit = (text: any): string => stringLiteral('lua', String(text))
+import { LANG, luaKey } from './Language_lua'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
