@@ -1901,6 +1901,52 @@ To be confirmed and filed, and fixed in P4 unless noted.
   put the transfer back. Reading it as the default in both changes what an
   SDK that moves nothing does, so it waits for the canonical release with
   php's item above (R15). *Filed 2026-12-11 from P4.*
+- rust's make-options differs from ts's in three places beyond the
+  `server_var_required` code filed above, none made by its port, and each
+  is what an SDK that moves nothing does, so each waits for the canonical
+  release (R15). *Filed 2026-12-11 from P4.* An invalid option is refused
+  as `options_invalid`, as in go, where ts raises struct's error.
+  `auth_required` ends `pass "<auth path>": Value::Null` where ts ends
+  `pass auth: null`, which is how a rust caller writes the pair, as go's
+  `nil` and perl's `undef` are. And `server_var_required` writes
+  `- pass <server path>: { "<name>": "..." }` where ts writes
+  `— pass { server: { <name>: '...' } }`. The port places the chosen
+  scheme's name at `auth.scheme` as ts does, where 4.75.0 placed it only
+  where the auth option held a map, as rb, php and perl did; a generated
+  config holds that map wherever it declares a scheme, so no generated SDK
+  sees the difference. Four stay, each for a reason of the language.
+  The options are a closed `Value` union that holds no function the
+  pipeline calls, so a `utility` key is kept in `Utility.custom` and
+  replaces no member, no `system.fetch` default is placed, since the
+  transport chooses its own where the option is unset, and there is no
+  `extend`. And a scheme that signs with a digest other than SHA-256 is
+  refused as `hmac_digest`, as in c and cpp, since the vendored crypto
+  carries SHA-256 alone.
+- rust's transfer, deciding whether a write is keyed, reads an empty
+  `feature.idempotency.header` as a header named `''`, where ts, and rust's
+  own idempotency feature, read it as the default `Idempotency-Key`, as
+  php's transfer does. *Filed 2026-12-11 from P4.* Reading it as the
+  default changes what an SDK that moves nothing does, so it waits for the
+  canonical release with php's item above (R15).
+- rust's `option()` returns a copy of the value the table holds, where
+  ts's makes no copy (D14): generated code writes into maps it reads, as
+  `prepare_headers` writes a call's headers into the map of the client's.
+  *Filed 2026-12-11 from P4.* A map is copied on each read, so `headers`
+  is copied once per call. Returning the table's own value, with a copy at
+  each reader that writes, is cheaper, and a reader that forgets the copy
+  changes every later request, so the port keeps the copy in the
+  accessor.
+- rust's root context still takes a write into its `options`, a public
+  `RefCell` that a context built by hand needs. Since D20 closed F16 in
+  rust it holds a copy made at construction, so no write into it reaches
+  a request. In 4.75.0 the root context shared the client's map: a header
+  written inside `headers` was sent and a replaced `base` was called,
+  while a map assigned in place of the whole reached no request then
+  either. `options_map()` copies the map the client reads, and the
+  client's own map was private before. A construction test pins all three
+  writes and fails on the first two against 4.75.0's templates; the
+  field's doc comment says a write reaches no request. *Filed 2026-12-11
+  from P4.*
 
 ## 13. Risks
 
