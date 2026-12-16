@@ -885,6 +885,26 @@ public class PrimaryUtilityTest
     }
 
     [Fact]
+    public void MakeFetchDefNumberDigits()
+    {
+        var ctx = MakeTestFullCtx(GetClient(), GetUtil());
+        ctx.Spec = new Spec(new Dictionary<string, object?>
+        {
+            ["base"] = "http://localhost:8080", ["prefix"] = "", ["path"] = "items", ["suffix"] = "",
+            ["params"] = new Dictionary<string, object?>(), ["query"] = new Dictionary<string, object?>(),
+            ["headers"] = new Dictionary<string, object?>(), ["method"] = "POST", ["step"] = "start",
+            ["body"] = new Dictionary<string, object?>
+            {
+                ["n"] = new List<object?> { 1234567.89, 0.1234567890123456, 9007199254740993L },
+            },
+        });
+        ctx.Result = new Result(new Dictionary<string, object?>());
+
+        var fetchdef = GetUtil().MakeFetchDef(ctx);
+        Assert.Equal("{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}", fetchdef["body"]);
+    }
+
+    [Fact]
     public void MakeOptionsBasic()
     {
         runsection("makeOptions", args =>

@@ -830,6 +830,22 @@ public class PrimaryUtilityTest {
     }
   }
 
+  @Test
+  public void makeFetchDefNumberDigits() {
+    ProjectNameSDK client = client();
+    Utility utility = utility();
+    Context ctx = makeTestFullCtx(client, utility);
+    ctx.spec = new Spec(fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", new LinkedHashMap<>(), "query", new LinkedHashMap<>(),
+        "headers", new LinkedHashMap<>(), "method", "POST", "step", "start",
+        "body", fhMap("n", List.of(1234567.89, 0.1234567890123456, 9007199254740993L))));
+    ctx.result = new Result(new LinkedHashMap<>());
+
+    Map<String, Object> fetchdef = utility.makeFetchDef.apply(ctx);
+    assertEquals("{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}", fetchdef.get("body"));
+  }
+
   static Object placed(Object options) {
     return options instanceof Map ? RunnerSupport.atPath((Map<String, Object>) options) : options;
   }

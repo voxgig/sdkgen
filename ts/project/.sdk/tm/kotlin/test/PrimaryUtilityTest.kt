@@ -787,6 +787,25 @@ class PrimaryUtilityTest {
   }
 
   @Test
+  fun makeFetchDefNumberDigits() {
+    val client = client()
+    val utility = utility()
+    val ctx = makeTestFullCtx(client, utility)
+    ctx.spec = Spec(
+      fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", linkedMapOf<String, Any?>(), "query", linkedMapOf<String, Any?>(),
+        "headers", linkedMapOf<String, Any?>(), "method", "POST", "step", "start",
+        "body", fhMap("n", listOf(1234567.89, 0.1234567890123456, 9007199254740993L)),
+      ),
+    )
+    ctx.result = Result(linkedMapOf())
+
+    val fetchdef = utility.makeFetchDef(ctx)
+    assertEquals("{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}", fetchdef["body"])
+  }
+
+  @Test
   fun makeOptionsBasic() {
     runsection("makeOptions") { args ->
       val inm = Helpers.toMapAny(args.getOrNull(0))

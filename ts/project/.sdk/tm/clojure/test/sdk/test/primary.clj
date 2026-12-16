@@ -160,6 +160,21 @@
                ;; A string or bytes on a point that declares no JSON body go as given.
                (doseq [given ["{\n  \"box\": 1\n}" (.getBytes "{\n  }" "UTF-8")]]
                  (t/is-true (identical? given (fetch given)) "as given")))))
+
+    (t/run-check rec "primary-make-fetch-def-number-digits"
+      (fn [] (let [ctx (core/make-context (vs/jm "opname" "create" "client" sdk "utility" utility) nil)]
+               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" ""
+                                                           "path" "items" "suffix" "" "params" (vs/jm)
+                                                           "query" (vs/jm) "headers" (vs/jm)
+                                                           "method" "POST" "step" "start"
+                                                           "body" (vs/jm "n" (vs/jt 1234567.89 0.1234567890123456
+                                                                                    9007199254740993)))))
+               (core/oset! ctx :result (core/make-result (vs/jm)))
+               (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+                 (t/is-nil err "no err")
+                 (t/is-eq (vs/getprop fetchdef "body")
+                          "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}" "every digit")))))
     nil))
 
 (defn run-corpus

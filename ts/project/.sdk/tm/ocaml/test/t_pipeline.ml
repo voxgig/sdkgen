@@ -351,6 +351,20 @@ let () =
       sp.sp_body <- Str given;
       (match body () with Str s -> check_str "as given" s given | _ -> failwith "body not string"));
 
+  test "make_fetch_def.number_digits" (fun () ->
+      let cl = client () in
+      let ctx = mk_ctx cl "create" in
+      let sp = full_spec () in
+      sp.sp_method <- "POST";
+      sp.sp_body <- jo [("n", ja [Num 1234567.89; Num 0.1234567890123456])];
+      ctx.c_spec <- Some sp;
+      match cl.cl_utility.u_make_fetch_def ctx with
+      | (fd, None) ->
+        (match getp fd "body" with
+         | Str s -> check_str "every digit" s "{\"n\":[1234567.89,0.1234567890123456]}"
+         | _ -> failwith "body not string")
+      | _ -> failwith "unexpected");
+
   test "done.returns_resdata_on_success" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "load" in

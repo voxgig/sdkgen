@@ -1142,6 +1142,20 @@ object SdkTestMain {
     }
   }
 
+  private def testFetchDefNumberDigits(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "create"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om(), "step" -> "s"))
+    ctx.spec.body = om("n" -> jl(java.lang.Double.valueOf(1234567.89),
+      java.lang.Double.valueOf(0.1234567890123456), java.lang.Long.valueOf(9007199254740993L)))
+    eq("fetchdef.body.digits", "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}",
+      utility.makeFetchDef(ctx).get("body"))
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1654,6 +1668,7 @@ object SdkTestMain {
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
+      "fetchDefNumberDigits" -> testFetchDefNumberDigits,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase)
 
