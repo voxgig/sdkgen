@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `scala`, `rust`,
+`c` and `cpp` targets read their options through the table, so a template or
 component written for one of them, a package's included, reads an option
 the same way. It then reads the option wherever a project sets it. The
 names below are those of `ts` and
@@ -823,6 +823,7 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 `secrets_active?` for `secretsActive`:
 `ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
 `schema.rb` holds the entries. [A `java` template](#in-a-java-template),
+[a `scala` template](#in-a-scala-template),
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
@@ -871,6 +872,21 @@ Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
 the derived entries in `Option.DERIVED`.
 `Option.path(id)` gives the path a caller sets an option at, which a message
 that names the option prints.
+
+### In a `scala` template
+
+The generated `core/Schema.scala` holds the entries as `Schema.option`, keyed
+by id, and `utility/Option.scala` holds them as `OptionUtility.OPTION`
+beside the accessors, as methods of the object `OptionUtility`:
+`OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))`,
+`featureOption`, `featureOptions`, `optionAt`, `configOption` and
+`secretsActive`, with the derived entries in `OptionUtility.DERIVED`:
+`OptionUtility.option(ctx, OptionUtility.DERIVED.testmode)` says whether the
+client is in test mode. The object is not named `Option`, since that name
+would hide Scala's own `Option` in the SDK's package. `OptionUtility.path(id)`
+gives the path a caller sets an option at, and
+`OptionUtility.featurePath(name, key)` the same for a feature's option, which
+a message that names the option prints.
 
 ### In a `php` template
 
