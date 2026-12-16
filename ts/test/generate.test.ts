@@ -6448,7 +6448,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: the Makefile does not include the feature fragments')
     ok(!/secrets/i.test(makefile!),
       'ocaml: the template Makefile must stay feature-agnostic (it names secrets)')
-    ok(/\$\(FEATURE_LIB\) \$\(SDK_TEST\) \$\(FEATURE_OBJ\) \$\(FEATURE_LINK\)/.test(makefile!),
+    ok(/\$\(FEATURE_LIB\) \$\(SDK_TEST:\.ml=\.cmo\) \$\(FEATURE_OBJ\) \$\(FEATURE_LINK\)/.test(makefile!),
       'ocaml: run_sdk_test does not link the secrets tier')
     ok(/depexts: \[\n  \["libssl-dev"\]/.test(findFile(out, '.opam')!),
       'ocaml: a transport-needing group must declare the OpenSSL depext in the opam file')
@@ -6547,6 +6547,46 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(/^let feature_plugins \(_name : string\) = \[\]$/m.test(findFile(plain, 'ocaml/sdk_config.ml')!),
       'ocaml: a model without secrets must emit the EMPTY polymorphic accessor')
   })
+
+
+  // Every test executable links the whole SDK, entities included, so a
+  // compile per executable multiplies the build by their count.
+  test('ocaml: make test compiles each module once and links every executable from the compiled modules',
+    async (t) => {
+      const make = toolchain('make')
+      if (null == make) return t.skip('needs make')
+      const out = await generate(['ocaml'])
+      const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ocaml-make-'))
+      try {
+        for (const [file, text] of filesFor(out, 'ocaml')) {
+          Fs.mkdirSync(Path.dirname(Path.join(dir, file)), { recursive: true })
+          writeFileSync(Path.join(dir, file), text)
+        }
+        const run = spawnSync(make, ['-n', 'test'], { encoding: 'utf8', cwd: Path.join(dir, 'ocaml') })
+        strictEqual(run.status, 0, 'ocaml: make -n test failed:\n' + run.stderr)
+        const commands = run.stdout.replace(/\\\n/g, ' ').split('\n').filter((line) => /^ocamlc\s/.test(line))
+        const compiled: Record<string, number> = {}
+        for (const command of commands) {
+          for (const word of command.split(/\s+/).filter((w) => w.endsWith('.ml'))) {
+            compiled[word] = (compiled[word] ?? 0) + 1
+          }
+        }
+        strictEqual(compiled['sdk_config.ml'], 1, 'ocaml: sdk_config.ml is not compiled exactly once:\n' + run.stdout)
+        deepStrictEqual(Object.entries(compiled).filter(([, n]) => 1 < n), [],
+          'ocaml: make test compiles these modules more than once')
+        const links = commands.filter((command) => / -o run_\w+$/.test(command))
+        deepStrictEqual(links.map((link) => link.replace(/^.* -o /, '')).sort(),
+          ['run_concurrency_test', 'run_omni_smoke', 'run_primary_corpus', 'run_sdk_test', 'run_struct_corpus'])
+        for (const link of links) {
+          ok(!/\.ml\b/.test(link), 'ocaml: an executable is linked from source:\n' + link)
+        }
+        ok(commands.every((command) => links.includes(command) || / -c \S+\.ml$/.test(command)),
+          'ocaml: a command other than a link compiles more than one module:\n' + commands.join('\n'))
+      }
+      finally {
+        Fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
 
 
   test('csharp: active secrets emits plugin defs and trims inactive groups', async () => {

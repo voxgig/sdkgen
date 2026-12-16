@@ -2261,6 +2261,28 @@ into the loop or method it belongs to.
 A project that keeps an edited copy of `ReadmeExamplesTest_rb.ts` in
 `.sdk/src/cmp/rb/` takes this release's change to it.
 
+### Expect `ocaml` `make test` to compile each module once
+
+An `ocaml` SDK's `Makefile` now compiles each module once, to its own
+`.cmo` file, and links every test executable from those files, where each
+executable compiled the whole SDK from its sources. For a model of 40
+entities, `make test` from a clean tree compiles 185 modules where it
+compiled 369, and builds its five test executables in 8 seconds where it
+took 14. The test executables, their names and the goals that run them do
+not change, and `make lint` and `make build` still leave each module's
+`.cmi` and `.cmo` files beside its source.
+
+When a module changes, it compiles again along with every module after it
+in the `Makefile`'s source lists. Under `make -j` the modules compile in
+that order, where the executables could compile the same files at the same
+time before. `make clean` also removes the compiled files of a feature under
+`feature/<name>/`.
+
+A project that keeps an edited copy of the `Makefile` in `.sdk/tm/ocaml/`
+takes this release's change to it. A rule of the project's own that compiles
+from the source lists, such as `$(SDK)`, still works, since the lists keep
+their names.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2274,6 +2296,7 @@ A project that keeps an edited copy of `ReadmeExamplesTest_rb.ts` in
 | `go-mcp` | `tools.go`, `files.go` | A tool marshals its answer once, and copies no record after `Data()`. |
 | `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A response's bytes are released before its text is parsed. |
 | `rb` | `test/readme_examples_test.rb` | Checks each Ruby block's syntax inside the test process, and starts `ruby -c` only on a Ruby without `RubyVM`. |
+| `ocaml` | `Makefile` | Compiles each module once, and links the test executables from the compiled modules. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
