@@ -69,7 +69,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
-    'OpKey', 'PrepareAuth', 'Transfer'),
+    'OpKey', 'Option', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
   ...Object.fromEntries(['csharp', 'elixir', 'go', 'kotlin', 'lua',

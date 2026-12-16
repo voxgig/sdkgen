@@ -73,7 +73,12 @@ public enum SdkConfig {
     let json = #"""
 ${configJson}
 """#
-    return (try? JSON.parse(json))?.asMap ?? VMap()
+    // A config that did not parse would build every client without its defaults.
+    do {
+      return try JSON.parse(json).asMap ?? VMap()
+    } catch {
+      fatalError("SdkConfig: the generated JSON does not parse: \\(error)")
+    }
   }
 
   // SHARED CONFIG (sdkgen rung L2).

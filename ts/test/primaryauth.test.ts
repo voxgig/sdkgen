@@ -111,7 +111,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
-    reads: /guard nil != gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\?\.entries\["auth"\] else \{\s*throw XCTSkip\(/,
+    reads: /guard nil != SdkRunner\.atHome\(gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\)\.entries\["auth"\] else \{\s*throw XCTSkip\(/,
     runs: /runsection\("prepareAuth"\)/,
   },
   elixir: {

@@ -120,7 +120,7 @@ const SUITES: Record<string, Suite> = {
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/feature/secrets/SecretsFeatureTest.swift',
-    gate: /override func setUpWithError\(\) throws \{\s*try super\.setUpWithError\(\)\s*guard nil != gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\?\.entries\["auth"\]\s*\|\| name\.contains\("testAuthOff"\) else \{\s*throw XCTSkip\(/,
+    gate: /override func setUpWithError\(\) throws \{\s*try super\.setUpWithError\(\)\s*guard nil != SdkRunner\.atHome\(gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\)\.entries\["auth"\]\s*\|\| name\.contains\("testAuthOff"\) else \{\s*throw XCTSkip\(/,
     whole: (src) => 1 !== count(src, /: XCTestCase \{$/gm) ? 'not one test class'
       : 1 === count(src, /func testAuthOff\w+\(\)/g) ? null : 'not one auth-off test',
   },
