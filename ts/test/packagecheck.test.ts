@@ -386,17 +386,17 @@ describe('package check — the model rules', () => {
 
     const low = floor('>=4.41.1')
     ok(points(low, 'info').includes('target-term-since'), points(low).join(','))
-    ok(/`seneca-provider` with its own `term`, which sdkgen reads from 4\.78\.0; `engines.sdkgen` `>=4\.41\.1` admits older releases/
+    ok(/`seneca-provider` with its own `term`, which sdkgen reads from 4\.79\.0; `engines.sdkgen` `>=4\.41\.1` admits older releases/
       .test(noted(low, 'target-term-since')), noted(low, 'target-term-since'))
     strictEqual(low.ok, true)
 
-    ok(!points(floor('>=4.78.0')).includes('target-term-since'))
+    ok(!points(floor('>=4.79.0')).includes('target-term-since'))
     ok(!points(floor('>=4.41.1')).includes('target-surface-since'))
   })
 
 
   test('a term on a surface sdkgen words itself warns that it is ignored', () => {
-    const cli = surfaced('cli', { ...MANIFEST_BASE, engines: { sdkgen: '>=4.78.0' } }, TERM)
+    const cli = surfaced('cli', { ...MANIFEST_BASE, engines: { sdkgen: '>=4.79.0' } }, TERM)
     ok(points(cli, 'warn').includes('target-term-ignored'), points(cli).join(','))
     ok(/`cli`, which sdkgen words itself, so its `term` is ignored/.test(noted(cli, 'target-term-ignored')),
       noted(cli, 'target-term-ignored'))

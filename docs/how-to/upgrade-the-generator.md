@@ -3464,11 +3464,6 @@ A test that caught the `c` transport's own failure for such a request
 catches the timeout instead: read
 [Catch a lapsed `c` deadline as the feature's timeout](#catch-a-lapsed-c-deadline-as-the-features-timeout).
 
-A target can now word a surface of its own with `term`. A project on
-[the safe path](#the-safe-path) needs no edit for it. Read
-[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
-if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
-
 ### Expect a map's keys in the order they arrived
 
 Most vendored files change by their header alone, which names the new
@@ -3707,31 +3702,6 @@ same holds at the feature's default of 30 seconds, which is also the
 transport's own limit. A file transfer's connect and idle limits are
 unchanged, and their errors still carry the limit in `timeout`.
 
-### Word a surface of the target's own with `term`
-
-The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
-words any other surface with `term`. Its `word` names the surface in a list
-of surfaces, and its `noun` follows the target's title in the documents.
-The bundled `py-data` now declares
-`term: { word: 'data', noun: 'data package' }`, and the safe path brings
-that line into the project's copy. A copy of `py-data` from an earlier
-release keeps the same words without it.
-
-A target in a package that declares any other surface gives it a `term`:
-
-```aontu
-# .sdk/model/target/<name>.aontu
-surface: 'plugin'
-term: { word: 'plugin', noun: 'plugin' }
-```
-
-Earlier releases also worded `data` and `seneca-provider`. 4.78.0 words
-them only for a copy of the bundled `py-data`. Any other target that
-declares one of them, or any other word, without a `term` is named by its
-title, and `package check` warns about it. A release before 4.78.0 ignores
-`term`, and `package check` notes that when the package's `engines.sdkgen`
-admits one.
-
 ### Know which generated files change in 4.78.0
 
 The files of each target change as follows.
@@ -3756,6 +3726,38 @@ The files of each target change as follows.
 | `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
 | `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
 | `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+
+## Upgrade to 4.79.0
+
+4.79.0 lets a target word a surface of its own with `term`. A project on
+[the safe path](#the-safe-path) needs no edit for it. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.79.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.79.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

@@ -3,7 +3,7 @@ declare const SURFACE_TERM: Map<string, {
     word: string;
     noun: string;
 }>;
-declare const TERM_SINCE = "4.78.0";
+declare const TERM_SINCE = "4.79.0";
 declare function ownTerm(decl: any): {
     word: string;
     noun: string;
