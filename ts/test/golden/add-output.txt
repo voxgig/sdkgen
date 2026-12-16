@@ -2562,7 +2562,7 @@ src/cmp/zig/EntityOperation_zig.ts ed20642af553
 src/cmp/zig/Entity_zig.ts 2eb0d4e25517
 src/cmp/zig/Gitignore_zig.ts ec49760abeae
 src/cmp/zig/MainEntity_zig.ts 8e47341d77ac
-src/cmp/zig/Main_zig.ts be915fbc571a
+src/cmp/zig/Main_zig.ts af053152405c
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
 src/cmp/zig/PrepareAuth_zig.ts a7627a7862e2
 src/cmp/zig/ReadmeEntity_zig.ts 187446105a30
@@ -2584,7 +2584,7 @@ src/cmp/zig/TestDirect_zig.ts c983974d4450
 src/cmp/zig/TestEntity_zig.ts 1dfb80364ff7
 src/cmp/zig/Test_zig.ts d3244e442a71
 src/cmp/zig/fileexample_zig.ts 27f278209c4e
-src/cmp/zig/fragment/Build.fragment.zig d3290147b7d7
+src/cmp/zig/fragment/Build.fragment.zig decc2a756896
 src/cmp/zig/fragment/Entity.fragment.zig 93df66100d45
 src/cmp/zig/fragment/EntityCreateOp.fragment.zig f5b3847b29fa
 src/cmp/zig/fragment/EntityListOp.fragment.zig f6aae0d10374

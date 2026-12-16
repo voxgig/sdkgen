@@ -7638,6 +7638,52 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // Each test artifact compiles every module it reaches, so an artifact per
+  // suite compiles the whole SDK once per suite. A test process holds what its
+  // tests allocated until it exits, so a suite whose memory grows with the
+  // model stays an artifact of its own.
+  test('zig: zig build test runs each suite that grows with the model alone, and the other suites that use the SDK in one artifact',
+    async () => {
+      const out = await generate(['zig'], undefined,
+        'main: kit: feature: secrets: { active: true plugin: vault: active: true }', undefined,
+        ['test', 'log', 'secrets'])
+      const build = findFile(out, 'zig/build.zig')!
+      const steps = (build.match(/test_step\.dependOn\(&(\w+)\.step\)/g) ?? []).sort()
+      deepStrictEqual(steps, ['test_step.dependOn(&run_sdk_test.step)', 'test_step.dependOn(&run_secrets.step)',
+        'test_step.dependOn(&run_t.step)', 'test_step.dependOn(&run_t.step)'],
+      'zig: the test step runs other artifacts than the shared one, the model-sized suites\', the feature suite\'s and the engine\'s')
+      ok(/const sdk_test_mod = b\.createModule\(\.\{\s*\.root_source_file = b\.path\("test\/sdk_test\.zig"\)/.test(build),
+        'zig: the shared artifact is not rooted at test/sdk_test.zig')
+      const listed = (name: string): string[] => {
+        const loop = new RegExp('const ' + name + ' = \\[_\\]\\[\\]const u8\\{([^}]*)\\};\\s*for \\(' + name + '\\)').exec(build)
+        ok(null != loop, 'zig: build.zig has no ' + name + ' loop:\n' + build)
+        return [...loop![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()
+      }
+      const alone = listed('model_files')
+      deepStrictEqual(alone, ['test/clean_test.zig', 'test/feature_test.zig', 'test/generated_test.zig'],
+        'zig: the suites whose memory grows with the model are not each an artifact of their own')
+
+      // A gated feature's suite ships with the feature's source, and runs
+      // only where build.zig gives it a step, as an artifact of its own.
+      const gated = (path: string) => /^zig\/test\/feature\/(\w+)\//.exec(path)?.[1]
+      const suites = filesFor(out, 'zig')
+        .filter(([path, text]) => path.startsWith('zig/test/') && /^test "/m.test(text) &&
+          (null == gated(path) || build.includes('b.step("test-' + gated(path) + '"')))
+        .map(([path, text]) => ({ path: path.slice('zig/'.length), sdk: /@import\("sdk"\)/.test(text),
+          feature: gated(path) }))
+      deepStrictEqual(listed('engine_files'), suites.filter((s) => !s.sdk).map((s) => s.path).sort(),
+        'zig: an engine artifact is not exactly a suite that imports no SDK')
+      deepStrictEqual(suites.filter((s) => null != s.feature).map((s) => s.feature), ['secrets'],
+        'zig: the secrets suite is not the one gated suite with a step')
+      const root = out['zig/test/sdk_test.zig']
+      ok(null != root, 'zig: no test/sdk_test.zig generated')
+      const imported = [...root.matchAll(/_ = @import\("([^"]+)"\);/g)].map((m) => 'test/' + m[1]).sort()
+      deepStrictEqual(imported, suites.filter((s) => s.sdk && null == s.feature && !alone.includes(s.path))
+        .map((s) => s.path).sort(),
+      'zig: test/sdk_test.zig does not import exactly the other suites that use the SDK')
+    })
+
+
   test('rust: feature/mod.rs declares exactly the model features', async () => {
     const out = await generate(['rust'])
 
