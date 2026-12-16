@@ -711,7 +711,7 @@ src/cmp/go/TestEntity_go.ts 4e413bd92a1b
 src/cmp/go/TestSetup_go.ts 0438c44daa66
 src/cmp/go/Test_go.ts 260e382a4d57
 src/cmp/go/fileexample_go.ts 3fe9d0a56419
-src/cmp/go/fragment/Entity.fragment.go d161acf41fc8
+src/cmp/go/fragment/Entity.fragment.go d7e79fd90153
 src/cmp/go/fragment/EntityCreateOp.fragment.go 117bf3641e41
 src/cmp/go/fragment/EntityListOp.fragment.go e596b4b5f394
 src/cmp/go/fragment/EntityLoadOp.fragment.go abc0af44b045
@@ -724,7 +724,7 @@ src/cmp/go/tsconfig.json 720a3f229019
 src/cmp/go/utility_go.ts ae8ba60e8acc
 tm/go/Makefile 94bfc52440e9
 tm/go/core/binary_source.go 720d6edfaf41
-tm/go/core/context.go cd91e12828e9
+tm/go/core/context.go 34b31e2b6033
 tm/go/core/control.go 09a6d5dc3872
 tm/go/core/error.go c24846011bf8
 tm/go/core/helpers.go 826d484ca9c8
@@ -755,7 +755,7 @@ tm/go/test/omni/omni.go 68db3c79bc90
 tm/go/test/omni/util.go b0cabf644e04
 tm/go/test/omniresolver_test.go b20e8a0013c6
 tm/go/test/omnismoke_test.go fb76d8db5060
-tm/go/test/pipeline_test.go 33ef813a769b
+tm/go/test/pipeline_test.go 1e68e8535343
 tm/go/test/primary_utility_test.go 23f4e3a01757
 tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go 46ab736ad48e

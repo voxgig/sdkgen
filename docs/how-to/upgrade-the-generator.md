@@ -2166,13 +2166,14 @@ once, has the SDKs of seventeen targets send a JSON request body without
 indentation, frees a `rust` or `swift` client once the caller lets it go, has
 a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
-each record, has a `py-data` frame hold one page of entities at a time, and
-has the `log` feature of a `ts`, `js` or `go` SDK build no record for a line
-its level leaves out. It changes nothing an application calls, but for a
-`rust` context's `client` field, a `swift` error's `ctx`, and what
-`py-data`'s `drain` returns. A `ts` or `js` logger that reports a level as
-off is no longer handed that level's records. Each part below names its
-target and says who needs more than [the safe path](#the-safe-path).
+each record, has a `py-data` frame hold one page of entities at a time, has
+the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
+level leaves out, and has a `list` in a `go` SDK make less for each record.
+It changes nothing an application calls, but for a `rust` context's `client`
+field, a `swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts`
+or `js` logger that reports a level as off is no longer handed that level's
+records. Each part below names its target and says who needs more than
+[the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2628,6 +2629,38 @@ A project that keeps an edited copy of `LogFeature.ts`, `LogFeature.js` or
 `log_feature.go` in its `.sdk/tm/` takes this release's change to it, or its
 SDK keeps building every record.
 
+### Expect a listed record in a `go` SDK to hold the client's own utility
+
+A `list` operation makes one entity for each record. In a `go` SDK each
+entity now holds the client's own `Utility`, the one its context already
+held. It held a copy, a struct of more than 30 members that `GetUtility()`
+made for each record. A context now makes a `Control` and a `Meta` map only
+where it does not take its base's. An entity's context takes both, so it
+makes neither, where it made both and then dropped them for its base's.
+
+A context still makes its `Out`, `Data`, `Reqdata`, `Match` and `Reqmatch`
+maps when it is made. A hook on an entity's context, such as
+`PostConstructEntity`, may write to any of these fields, and in Go a write to
+a map that was never made panics. The hooks fire as before:
+`PostConstructEntity`, `SetData` and `GetData` once for each record.
+
+For a `list` of 10,000 records of about 160 bytes each, from a transport that
+holds the body in memory, a program that keeps the entities holds 18.5 MB of
+live heap where it held 22.2 MB, and its resident size peaks at about 44 MB
+where it peaked at about 48 MB. Each listed record allocates 111 objects of
+5.8 KB in all, where it allocated 115 objects of 6.3 KB.
+
+An entity now uses a member that is set on the client's own utility after the
+entity was made, such as a `FeatureHook` that a test sets through
+`GetRootCtx().Utility`. It used the member its copy held when it was made. A
+request already went through the client's `Fetcher`, which the request step
+reads from the call's context. `GetUtility()` still returns a copy, and a
+member set on that copy reaches no entity.
+
+A project that keeps an edited copy of `Entity.fragment.go` in its
+`.sdk/src/cmp/go/fragment/`, or of `context.go` in its `.sdk/tm/go/core/`,
+takes this release's change to it, or its SDK keeps the old cost.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2717,6 +2750,9 @@ SDK keeps building every record.
 | `ts` | `src/feature/log/LogFeature.ts` | The feature asks the logger whether a level is on before it builds a record, and the built-in logger answers through `isLevelEnabled`. |
 | `js` | `src/feature/log/LogFeature.js` | The same. |
 | `go` | `feature/log_feature.go` | The feature asks the logger's handler whether a level is on before it builds a record. |
+| `go` | `entity/<entity>_entity.go` | An entity holds the client's utility, not a copy. |
+| `go` | `core/context.go` | A context makes a `Control` and a `Meta` map only where it does not take its base's. |
+| `go` | `test/pipeline_test.go` | Tests that each listed record is one entity on the client's utility, with each hook once, that an entity uses a utility member set after it was made, and that a context makes no control or meta that it takes from its base. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

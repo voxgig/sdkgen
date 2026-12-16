@@ -49,9 +49,10 @@ func NewEntyClass(client *core.ProjectNameSDK, entarg map[string]any) *EntyClass
 	}
 
 	e := &EntyClass{
-		name:    "entityname",
-		client:  client,
-		utility: client.GetUtility(),
+		name:   "entityname",
+		client: client,
+		// The client's own utility, as every context of the client holds it.
+		utility: client.GetRootCtx().Utility,
 		entopts: entopts,
 		data:    map[string]any{},
 		match:   match,
