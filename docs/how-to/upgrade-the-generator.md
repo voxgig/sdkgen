@@ -2179,16 +2179,15 @@ logger that reports a level as off is no longer handed that level's records.
 Each part below names its target and says who needs more than
 [the safe path](#the-safe-path).
 
-4.76.0 also brings the options table of 4.67.0 to the `rb`, `php` and
-`perl` targets, as 4.69.0 brought it to `go`, `py` and `java`. Construction
-builds a table of the options, and the client reads each option once, from
-the table, at the path the project's model gives it. It also stops a change
-written inside a `py` client's options from reaching a request, as 4.69.0
-said it did. A test of an `rb`, `php` or `perl` SDK that matches the words
-the parts from
+The options table of 4.67.0 reaches the `rb`, `php` and `perl` targets in
+4.76.0, as it reached `go`, `py` and `java` in 4.69.0. Construction builds
+a table of the options, and the client reads each option once, from the
+table, at the path the project's model gives it. A change written inside a
+`py` client's options no longer reaches a request, as 4.69.0 said. The parts
+from
 [Catch a refused option as the SDK's error in `rb`, `php` and `perl`](#catch-a-refused-option-as-the-sdks-error-in-rb-php-and-perl)
 to [Move an option for `rb`, `php` and `perl` as well](#move-an-option-for-rb-php-and-perl-as-well)
-quote needs the new ones.
+say which words a test of an `rb`, `php` or `perl` SDK must change.
 
 4.76.0 also moves what the generator knew about each language into the
 target that owns it. The generator's own source, base model, and command
