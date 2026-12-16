@@ -169,34 +169,11 @@ pub fn op_file_key(ctx: anytype) []const u8 {
     return std.fmt.allocPrint(A(), "{s}:{s}", .{ keys[1], cleaned }) catch keys[0];
 }
 
-// Whether a comma-separated allow option names the item: whole names, any case.
-pub fn allow_list_has(names: Value, item: []const u8) bool {
-    const list: []const u8 = switch (names) {
-        .string => |text| text,
-        else => return false,
-    };
-    if (item.len == 0) return false;
-    var it = std.mem.splitScalar(u8, list, ',');
-    while (it.next()) |name| {
-        if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, name, " \t\r\n"), item)) return true;
-    }
-    return false;
-}
-
 // Path read on a Value store.
 pub fn getpath(path: []const []const u8, store: Value) Value {
     const pl = Value.makeList(A()) catch unreachable;
     for (path) |seg| pl.array.append(vstr(seg)) catch {};
     return vs.getpath(A(), pl, store) catch vnull();
-}
-
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
-pub fn secrets_active(options: Value) bool {
-    return switch (getpath(&.{ "feature", "secrets", "active" }, options)) {
-        .bool => |b| b,
-        else => false,
-    };
 }
 
 // Path write on a Value store. The store's *MapRef nodes are mutated in

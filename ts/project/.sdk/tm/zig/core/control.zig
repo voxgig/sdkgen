@@ -24,6 +24,9 @@ pub const Control = struct {
     signal: Value = .{ .null = {} },
     // One of the point's declared response types, sent as Accept.
     accept: ?[]const u8 = null,
+    // Headers for this call alone, over the client's headers option; a null
+    // removes one.
+    headers: Value = .{ .null = {} },
 
     pub fn make() *Control {
         const c = h.A().create(Control) catch unreachable;

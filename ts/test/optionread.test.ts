@@ -106,6 +106,22 @@ const C_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bget\w*\(\s*shared_optspec\(\)\s*,\s*"/],
 ]
 
+// A zig feature reads its own options by key, from a map named as the
+// client's was, so a literal key is an option read only where it names a
+// client option.
+const ZIG_OPTION_KEY = '"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"'
+const ZIG_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /\.options_map\(\)/],
+  ['an option by a literal key in a map', new RegExp(
+    '\\bget(p|_str|_bool)\\(\\s*(options|opts)\\b\\s*,\\s*' + ZIG_OPTION_KEY +
+    '|\\bgetpath\\(&\\.\\{\\s*' + ZIG_OPTION_KEY + '[^}]*\\},\\s*(options|opts)\\b')],
+  ['a config default by its id', /\bget(p|path)\((&\.\{\s*"options"|\s*(ctx\.)?config\s*,\s*"options")/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bget(p|path)\(\s*(schema\.)?shared_optspec\(\)\s*,\s*"/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -228,6 +244,16 @@ const READERS: Record<string, Reader> = {
     boundary: /[\\/]utility[\\/](make_options|option)\.c$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.c$/,
     roots: ['core', 'utility', 'feature'],
+  },
+  // A zig template's runtime sits in its own folders, beside its tests; the
+  // vendored libraries are not read.
+  zig: {
+    forms: ZIG_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.zig$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.zig$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\bget(p|path)\([^;]*\bself\.(sdkO|o)ptions\b|=\s*self\.(sdkO|o)ptions\s*;/,
+    skip: /^tm[\\/]zig[\\/](utility[\\/]voxgigstruct|feature[\\/]secrets[\\/](plugins?|sekreto))[\\/]/,
   },
   // go's sources sit at the top of its tree, beside its tests.
   go: {
@@ -590,6 +616,41 @@ describe('options are read through the table', () => {
       '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
     ]) {
       assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('zig: each form finds the read it names', () => {
+    const old = [
+      '    const kind = h.getpath(&.{ "__derived__", "scheme", "kind" }, options);',
+      '    return @intCast(transfer.numericOption(h.getp(ctx.options, "maxBuffer"), spec, 0));',
+      '    const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;',
+      '    const apikey = vs.getprop(h.A(), options, h.vstr(OPTION_APIKEY), h.vstr(NOT_FOUND)) catch h.vstr(NOT_FOUND);',
+      '    const primary = scheme_where(h.getpath(&.{ "options", "auth" }, config));',
+      '    var cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {',
+      '    const spec = transfer.numericOption(h.getp(schema.shared_optspec(), "maxBuffer"), DEFAULT_MAX_BUFFER, 0);',
+      '            .{ "base", h.getp(options, "base") },',
+      '    const opts = h.getpath(&.{ "feature", "binary" }, options(ctx));',
+      '    return switch (getpath(&.{ "feature", "secrets", "active" }, options)) {',
+    ]
+    for (const line of old) {
+      assert.ok(ZIG_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '        return h.allow_list_has(h.getpath(&.{ "allow", "op" }, self.options), op);',
+      '        const options = self.options;',
+    ]) {
+      assert.ok(READERS.zig.client?.test(line), line)
+    }
+    for (const line of [
+      '        rootctx.options = h.clone(opts);',
+      '        return h.clone(self.sdkOptions);',
+      '        const options: Value = ctxspec.options orelse (if (basectx) |b| b.options else h.vnull());',
+      '    const spec = transfer.numericOption(option.walk(schema.shared_optspec(), option.path("limit.buffer")), DEFAULT_MAX_BUFFER, 0);',
+      '        const entity: Value = switch (h.to_map(h.getp(options, "entity"))) {',
+      '    const f = h.getp(options, "sleep");',
+    ]) {
+      assert.ok(!ZIG_FORMS.some(([, form]) => form.test(line)) && !READERS.zig.client?.test(line), line)
     }
   })
 

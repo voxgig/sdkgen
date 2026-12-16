@@ -954,7 +954,7 @@ describe('config representation is chosen by size', () => {
     ['py', 'pkg/utility/make_options.py'],
     ['rb', 'utility/make_options.rb'],
     ['rust', 'utility/make_options.rs'],
-    ['zig', 'core/utility.zig'],
+    ['zig', 'utility/make_options.zig'],
     ['elixir', 'lib/projectname/make_options.ex'],
     ['clojure', 'src/sdk/core.clj'],
     ['ocaml', 'sdk_make_options.ml'],

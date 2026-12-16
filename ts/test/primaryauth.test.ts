@@ -86,7 +86,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   zig: {
     file: 'zig/test/primary_utility_test.zig',
-    reads: /if \(h\.getp\(h\.getp\(sdk\.make_config\(\), "options"\), "auth"\) != \.object\) \{\s*std\.debug\.print\("\\n  SKIP primary prepareAuth: /,
+    reads: /if \(h\.getp\(fh\.at_home\(h\.getp\(sdk\.make_config\(\), "options"\)\), "auth"\) != \.object\) \{\s*std\.debug\.print\("\\n  SKIP primary prepareAuth: /,
     runs: /\.name = "prepareAuth" \}, authSubject\)/,
   },
   ocaml: {

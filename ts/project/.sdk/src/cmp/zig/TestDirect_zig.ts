@@ -47,11 +47,11 @@ test "${method}_direct_text" {
     // The result's text is the body the transport answered with.
     const ud = h.A().create(Value) catch unreachable;
     ud.* = vnull();
-    const client = sdk.SDK.new(h.jo(&.{
+    const client = sdk.SDK.new(fh.at_path(h.jo(&.{
         .{ "auth", vnull() },
         .{ "base", h.vstr("http://localhost:8080") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(ud), ${method}_direct_fetch) }}) },
-    })).ok;
+    }))).ok;
     const result = client.direct(h.jo(&.{
         .{ "path", h.vstr("/${entity.name}") },
         .{ "method", h.vstr("GET") },

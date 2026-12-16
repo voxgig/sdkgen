@@ -142,7 +142,7 @@ const SUITES: Record<string, Suite> = {
   },
   zig: {
     file: 'zig/test/feature/secrets/secrets_test.zig',
-    gate: /fn placesCredential\(\) bool \{\s*if \(h\.getp\(h\.getp\(sdk\.make_config\(\), "options"\), "auth"\) == \.object\) return placesKey\(\);\s*std\.debug\.print\("\\n {2}SKIP secrets: [^"]+\\n", \.\{\}\);\s*return false;\s*\}\s*(\/\/[^\n]*\n\s*)*fn placesKey\(\) bool \{\s*if \(keyed\(vnull\(\)\) != null\) return true;\s*std\.debug\.print\("\\n {2}SKIP secrets: \{s\}\\n", \.\{UNKEYED\}\);\s*return false;/,
+    gate: /fn placesCredential\(\) bool \{\s*if \(h\.getp\(fh\.at_home\(h\.getp\(sdk\.make_config\(\), "options"\)\), "auth"\) == \.object\) return placesKey\(\);\s*std\.debug\.print\("\\n {2}SKIP secrets: [^"]+\\n", \.\{\}\);\s*return false;\s*\}\s*(\/\/[^\n]*\n\s*)*fn placesKey\(\) bool \{\s*if \(fh\.keyed\(vnull\(\)\) != null\) return true;\s*std\.debug\.print\("\\n {2}SKIP secrets: \{s\}\\n", \.\{fh\.UNKEYED\}\);\s*return false;/,
     each: {
       test: /^test "(?!auth off)/gm,
       guarded: /^test "[^"]*" \{\n {4}if \(!present\(\) or !placesCredential\(\)\) return error\.SkipZigTest;\n/gm,

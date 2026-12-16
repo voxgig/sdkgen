@@ -436,7 +436,7 @@ fn plCookiePair(text: []const u8) bool {
 // Runs prepare_auth once over empty headers and query, and reports which it
 // wrote to, and under what name. Null is a public API, a legitimate shape.
 fn plAuthProbe(sdkopts: Value) ?PlCred {
-    const client = sdk.test_sdk(vnull(), sdkopts);
+    const client = sdk.test_sdk(vnull(), fh.at_path(sdkopts));
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
     const spec = plBags();
@@ -487,7 +487,7 @@ fn plAuthAnyCredential() ?PlCred {
 // when there is a seed, and returns what is left there: null when nothing.
 fn plAuthPlaced(sdkopts: Value, seed: ?[]const u8) ?Value {
     const cred = plAuthCredential() orelse return null;
-    const client = sdk.test_sdk(vnull(), fh.keyed(sdkopts) orelse return null);
+    const client = sdk.test_sdk(vnull(), fh.at_path(fh.keyed(sdkopts) orelse return null));
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
     const spec = plBags();
@@ -503,7 +503,7 @@ fn plAuthPlaced(sdkopts: Value, seed: ?[]const u8) ?Value {
 }
 
 test "pipeline prepare_auth: guards missing spec" {
-    const client = sdk.test_sdk(vnull(), h.jo(&.{.{ "apikey", h.vstr("K") }}));
+    const client = sdk.test_sdk(vnull(), fh.at_path(h.jo(&.{.{ "apikey", h.vstr("K") }})));
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
     ctx.spec = null;
@@ -553,9 +553,9 @@ test "pipeline prepare_auth: empty apikey drops the credential" {
 
 test "pipeline prepare_auth: missing apikey drops the credential" {
     try plAuthKeyed();
-    const client = sdk.test_sdk(vnull(), h.jo(&.{.{ "auth", plAuth("Bearer") }}));
+    const client = sdk.test_sdk(vnull(), fh.at_path(h.jo(&.{.{ "auth", plAuth("Bearer") }})));
     // Skip if this SDK's options happen to carry a configured apikey.
-    if (h.get_str(client.options_map(), "apikey")) |k| {
+    if (h.get_str(fh.at_home(client.options_map()), "apikey")) |k| {
         if (k.len != 0) return;
     }
     try testing.expect(null == plAuthPlaced(h.jo(&.{.{ "auth", plAuth("Bearer") }}), "stale"));
@@ -563,22 +563,22 @@ test "pipeline prepare_auth: missing apikey drops the credential" {
 
 test "pipeline prepare_auth: public api no auth block drops the credential" {
     try plAuthKeyed();
-    const client = sdk.test_sdk(vnull(), h.jo(&.{.{ "apikey", h.vstr("K") }}));
+    const client = sdk.test_sdk(vnull(), fh.at_path(h.jo(&.{.{ "apikey", h.vstr("K") }})));
     // Option validation supplies an auth shape for this SDK, so a truly
     // auth-less client cannot be constructed here — mirror the rust skip.
-    if (!h.is_noval(h.getp(client.options_map(), "auth"))) return;
+    if (!h.is_noval(h.getp(fh.at_home(client.options_map()), "auth"))) return;
     try testing.expect(null == plAuthPlaced(h.jo(&.{.{ "apikey", h.vstr("K") }}), "stale"));
 }
 
 // --- feature order (array form + test-first default) ------------------------
 
 // The config declares each feature named here: make_options refuses any other.
-fn makeOptsFeature(feature: Value) Value {
+fn makeOptsFeature(feature: Value) *sdk.Context {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
-        .options = h.jo(&.{.{ "feature", feature }}),
+        .options = fh.at_path(h.jo(&.{.{ "feature", feature }})),
         .config = h.jo(&.{
             .{ "options", h.omap() },
             .{ "feature", h.jo(&.{
@@ -589,11 +589,12 @@ fn makeOptsFeature(feature: Value) Value {
             }) },
         }),
     }, null);
-    return utility.make_options(ctx) catch unreachable;
+    _ = utility.make_options(ctx) catch unreachable;
+    return ctx;
 }
 
-fn orderJoin(opts: Value) []const u8 {
-    const order = h.getpath(&.{ "__derived__", "featureorder" }, opts);
+fn orderJoin(ctx: *sdk.Context) []const u8 {
+    const order = sdk.option.held(ctx, &sdk.option.DERIVED.featureorder);
     var out: std.ArrayList(u8) = .empty;
     if (order == .array) {
         for (order.array.data.items, 0..) |v, i| {
@@ -619,8 +620,8 @@ test "pipeline feature order: array is explicit" {
     }));
     try testing.expect(std.mem.eql(u8, orderJoin(opts), "metrics,test"));
     // the list is normalized to a map for merge/init, opts preserved.
-    try testing.expect(h.veq(h.getpath(&.{ "feature", "metrics", "active" }, opts), h.vbool(true)));
-    try testing.expect(h.veq(h.getpath(&.{ "feature", "test", "active" }, opts), h.vbool(true)));
+    try testing.expect(h.veq(sdk.option.feature_option(opts, "metrics", "active"), h.vbool(true)));
+    try testing.expect(h.veq(sdk.option.feature_option(opts, "test", "active"), h.vbool(true)));
 }
 
 test "pipeline feature order: map without test is sorted" {
@@ -635,14 +636,19 @@ test "pipeline feature order: map without test is sorted" {
 fn akPoint(allow: []const u8, reqmatch: Value, points: Value) []const u8 {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
-    const ctx = plCtx(client, utility, null);
+    // A context built by hand reads its own options, not its client's table.
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .opname = "load",
+        .client = client,
+        .utility = utility,
+        .options = fh.at_path(h.jo(&.{.{ "allow", h.jo(&.{.{ "op", h.vstr(allow) }}) }})),
+    }, null);
     ctx.op = sdk.Operation.make(h.jo(&.{
         .{ "entity", h.vstr("episode") },
         .{ "name", h.vstr("load") },
         .{ "input", h.vstr("match") },
         .{ "points", points },
     }));
-    ctx.options = h.jo(&.{.{ "allow", h.jo(&.{.{ "op", h.vstr(allow) }}) }});
     ctx.reqmatch = reqmatch;
     ctx.mtch = h.omap();
     const point = utility.make_point(ctx) catch return ctx.pending_err.?.code;
@@ -715,7 +721,7 @@ fn keylessQueryHas(url: []const u8, name: []const u8) bool {
 // project requires the credential, when construction is refused.
 test "construction keyless" {
     const config = sdk.make_config();
-    const options = h.getp(config, "options");
+    const options = fh.at_home(h.getp(config, "options"));
     const schemes = h.getp(config, "schemes");
     const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
     const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
@@ -741,7 +747,7 @@ test "construction keyless" {
 
     const listed: []const Value = if (credential == .array) credential.array.data.items else &.{};
     if (listed.len > 0) {
-        switch (sdk.SDK.new(opts)) {
+        switch (sdk.SDK.new(fh.at_path(opts))) {
             .ok => return error.KeylessClientCreated,
             .err => |e| {
                 try testing.expectEqualStrings("auth_required", e.code);
@@ -753,7 +759,7 @@ test "construction keyless" {
                     if (i > 0) try line.appendSlice(h.A(), ", ");
                     try line.appendSlice(h.A(), text);
                 }
-                try testing.expect(std.mem.indexOf(u8, e.msg, ".auth = null") != null);
+                try testing.expect(std.mem.indexOf(u8, e.msg, sdk.make_options.passed(fh.path_of("auth"), "null")) != null);
                 try testing.expectEqual(@as(usize, 0), rec.calls.items.len);
                 std.debug.print("{s}\n", .{line.items});
             },
@@ -761,7 +767,7 @@ test "construction keyless" {
         return;
     }
 
-    const client = switch (sdk.SDK.new(opts)) {
+    const client = switch (sdk.SDK.new(fh.at_path(opts))) {
         .ok => |c| c,
         .err => |e| {
             std.debug.print("a client built without a credential was refused: {s}\n", .{e.msg});
@@ -824,7 +830,7 @@ fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), Keyless401Fetch.call) }}) },
     });
     for (extra) |pair| h.setp(opts, pair[0], pair[1]);
-    const client = switch (sdk.SDK.new(opts)) {
+    const client = switch (sdk.SDK.new(fh.at_path(opts))) {
         .ok => |c| c,
         .err => |e| {
             std.debug.print("a client for the 401 was refused: {s}\n", .{e.msg});
@@ -858,7 +864,7 @@ fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
 // switched off it says that, and with a credential it reads as it always has.
 test "construction keyless 401" {
     const config = sdk.make_config();
-    const options = h.getp(config, "options");
+    const options = fh.at_home(h.getp(config, "options"));
     const schemes = h.getp(config, "schemes");
     const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
     const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
@@ -897,7 +903,7 @@ test "construction keyless 401" {
             for (needs[1..], 0..) |name, i| {
                 if (i > 0) try others.appendSlice(h.A(), " and ");
                 try others.appendSlice(h.A(), if (name == .string) name.string else "");
-                try only.append(h.A(), .{ if (name == .string) name.string else "", h.vstr("k1") });
+                try only.append(h.A(), .{ fh.home_of(if (name == .string) name.string else ""), h.vstr("k1") });
             }
             const first: []const u8 = if (needs[0] == .string) needs[0].string else "";
             const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, first });
@@ -911,7 +917,7 @@ test "construction keyless 401" {
     }
     var keyed_opts: std.ArrayList(h.Pair) = .empty;
     if (needs.len == 0) try keyed_opts.append(h.A(), .{ "apikey", h.vstr("k1") });
-    for (needs) |name| try keyed_opts.append(h.A(), .{ if (name == .string) name.string else "", h.vstr("k1") });
+    for (needs) |name| try keyed_opts.append(h.A(), .{ fh.home_of(if (name == .string) name.string else ""), h.vstr("k1") });
     const keyed = try keylessAnswer(rec, keyed_opts.items);
     try testing.expectEqualStrings(bare, keyed);
     std.debug.print("keyless: 401 with a credential reads {s}\n", .{keyed});
@@ -964,4 +970,242 @@ fn keylessWent(headers: Value, name: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name) and std.mem.eql(u8, value, "OWN01")) return true;
     }
     return false;
+}
+
+// Each option the model moved, retired or requires: set where it was, set at
+// all, or left unset, construction is refused, naming where it is set now.
+test "construction: an option set where it was is refused" {
+    var moved: usize = 0;
+    var retired: usize = 0;
+    var required: usize = 0;
+    for (sdk.option.OPTION) |*entry| {
+        for (entry.was) |was| {
+            const given = fh.at_path(h.jo(&.{.{ "auth", vnull() }}));
+            sdk.option.place(given, was, h.vstr("x"));
+            const e = switch (sdk.SDK.new(given)) {
+                .ok => {
+                    std.debug.print("the {s} option was taken where it was\n", .{was});
+                    return error.MovedOptionTaken;
+                },
+                .err => |refusal| refusal,
+            };
+            try testing.expectEqualStrings("option_moved", e.code);
+            // A path beneath another moved option is refused at the outer one.
+            var cited: ?[]const u8 = null;
+            for (sdk.option.OPTION) |*other| {
+                for (other.was) |at| {
+                    const said = try std.fmt.allocPrint(h.A(), "the {s} option has moved: set {s} instead", .{ at, other.path });
+                    if (std.mem.indexOf(u8, e.msg, said) != null) cited = at;
+                }
+            }
+            const at = cited orelse {
+                std.debug.print("{s}: {s}\n", .{ was, e.msg });
+                return error.MovedOptionUnnamed;
+            };
+            try testing.expect(std.mem.eql(u8, was, at) or
+                (std.mem.startsWith(u8, was, at) and was.len > at.len and was[at.len] == '.'));
+            moved += 1;
+        }
+        if (entry.retired) |reason| {
+            const given = fh.at_path(h.jo(&.{.{ "auth", vnull() }}));
+            sdk.option.place(given, entry.path, h.vstr("x"));
+            const said = try std.fmt.allocPrint(h.A(), "the {s} option is retired{s}{s}", .{
+                entry.path, if (0 == reason.len) "" else ": ", reason,
+            });
+            try constructionRefused(given, "option_retired", said);
+            retired += 1;
+        }
+    }
+    for (sdk.option.OPTION) |*entry| {
+        if (!entry.required) continue;
+        if (0 == required) {
+            const said = try std.fmt.allocPrint(h.A(), "the {s} option is required", .{entry.path});
+            try constructionRefused(fh.at_path(h.jo(&.{.{ "auth", vnull() }})), "option_required", said);
+        }
+        required += 1;
+    }
+    std.debug.print("options: refused {d} moved, {d} retired, {d} required\n", .{ moved, retired, required });
+}
+
+fn constructionRefused(given: Value, code: []const u8, said: []const u8) !void {
+    switch (sdk.SDK.new(given)) {
+        .ok => {
+            std.debug.print("expected a {s} error\n", .{code});
+            return error.ClientCreated;
+        },
+        .err => |e| {
+            try testing.expectEqualStrings(code, e.code);
+            if (std.mem.indexOf(u8, e.msg, said) == null) std.debug.print("{s}: {s}\n", .{ said, e.msg });
+            try testing.expect(std.mem.indexOf(u8, e.msg, said) != null);
+        },
+    }
+}
+
+// Each request the client sends: its URL, and the two headers the writes
+// below are about, kept on the testing allocator so the runner's leak check
+// covers the recorder.
+const WrittenFetch = struct {
+    gpa: std.mem.Allocator,
+    sent: std.ArrayList(Sent) = .empty,
+
+    const Sent = struct { url: []u8, kept: bool, written: bool };
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *WrittenFetch = @ptrCast(@alignCast(p));
+        const url = h.get_elem(arg, h.vnum(0), h.vnull());
+        const headers = h.getp(h.get_elem(arg, h.vnum(1), h.vnull()), "headers");
+        var kept = false;
+        var written = false;
+        if (headers == .object) {
+            var it = headers.object.iterator();
+            while (it.next()) |kv| {
+                const value: []const u8 = if (kv.value_ptr.* == .string) kv.value_ptr.string else "";
+                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "x-kept")) kept = std.mem.eql(u8, value, "kept");
+                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "x-written")) written = true;
+            }
+        }
+        const copy = try self.gpa.dupe(u8, if (url == .string) url.string else "");
+        errdefer self.gpa.free(copy);
+        try self.sent.append(self.gpa, .{ .url = copy, .kept = kept, .written = written });
+        return fh.fh_response(200, h.omap(), h.jo(&.{.{ "content-type", h.vstr("application/json") }}));
+    }
+
+    fn deinit(self: *WrittenFetch) void {
+        for (self.sent.items) |s| self.gpa.free(s.url);
+        self.sent.deinit(self.gpa);
+    }
+};
+
+// What a caller can write into: the client's options and its root context's,
+// at any depth, or a new map in their place. None of it reaches a request or
+// options_map. The copies they hold are the SDK arena's (core/mem.zig).
+test "construction: a write into the options changes no request" {
+    const before = "http://before.example.test";
+    const after = "http://after.example.test";
+    const hpath = try std.mem.concat(h.A(), u8, &.{ fh.path_of("headers"), ".x-written" });
+    const bpath = fh.path_of("base");
+    const Case = struct { label: []const u8, path: []const u8, value: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "a header added inside the headers map", .path = hpath, .value = "written" },
+        .{ .label = "base replaced", .path = bpath, .value = after },
+        .{ .label = "a new map assigned", .path = bpath, .value = after },
+    };
+    var rec: WrittenFetch = .{ .gpa = testing.allocator };
+    defer rec.deinit();
+    for (cases, 0..) |case, i| {
+        const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+            .{ "auth", vnull() },
+            .{ "base", h.vstr(before) },
+            .{ "headers", h.jo(&.{.{ "x-kept", h.vstr("kept") }}) },
+            .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&rec), WrittenFetch.call) }}) },
+        })))) {
+            .ok => |c| c,
+            .err => |e| {
+                std.debug.print("no client: {s}\n", .{e.msg});
+                return error.NoClient;
+            },
+        };
+        const root = client.get_root_ctx();
+        if (2 == i) {
+            const fresh = fh.at_path(h.jo(&.{
+                .{ "base", h.vstr(after) },
+                .{ "headers", h.jo(&.{.{ "x-written", h.vstr("written") }}) },
+            }));
+            client.options = fresh;
+            root.options = h.clone(fresh);
+        } else {
+            sdk.option.place(client.options, case.path, h.vstr(case.value));
+            sdk.option.place(root.options, case.path, h.vstr(case.value));
+        }
+        for ([_]Value{ client.options, root.options }) |slot| {
+            try testing.expect(h.veq(sdk.option.walk(slot, case.path), h.vstr(case.value)));
+        }
+
+        const start = rec.sent.items.len;
+        const res = client.direct(h.jo(&.{ .{ "path", h.vstr("/written") }, .{ "method", h.vstr("GET") } }));
+        if (!h.veq(h.getp(res, "ok"), h.vbool(true))) std.debug.print("{s}: the request failed\n", .{case.label});
+        try testing.expect(h.veq(h.getp(res, "ok"), h.vbool(true)));
+        try testing.expectEqual(start + 1, rec.sent.items.len);
+        const sent = rec.sent.items[start];
+        if (!std.mem.eql(u8, sent.url, before ++ "/written") or !sent.kept or sent.written) {
+            std.debug.print("{s}: sent {s}, x-kept {}, x-written {}\n", .{ case.label, sent.url, sent.kept, sent.written });
+        }
+        try testing.expectEqualStrings(before ++ "/written", sent.url);
+        try testing.expect(sent.kept and !sent.written);
+
+        const read = fh.at_home(client.options_map());
+        try testing.expect(h.veq(h.getp(read, "base"), h.vstr(before)));
+        try testing.expect(h.is_noval(h.getp(h.getp(read, "headers"), "x-written")));
+    }
+    std.debug.print("options: 3 writes into the client's and its root context's options, no request changed\n", .{});
+}
+
+// The headers each request carried, as sent.
+const CallFetch = struct {
+    sent: std.ArrayList(Value) = .empty,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *CallFetch = @ptrCast(@alignCast(p));
+        const headers = h.getp(h.get_elem(arg, h.vnum(1), h.vnull()), "headers");
+        try self.sent.append(h.A(), h.clone(headers));
+        return fh.fh_response(200, h.omap(), h.jo(&.{.{ "content-type", h.vstr("application/json") }}));
+    }
+};
+
+// How often a request carried a header, in any case, and its value.
+fn sentHeader(headers: Value, name: []const u8) struct { count: usize, value: []const u8 } {
+    var count: usize = 0;
+    var value: []const u8 = "";
+    if (headers == .object) {
+        var it = headers.object.iterator();
+        while (it.next()) |kv| {
+            if (!std.ascii.eqlIgnoreCase(kv.key_ptr.*, name)) continue;
+            count += 1;
+            value = if (kv.value_ptr.* == .string) kv.value_ptr.string else "";
+        }
+    }
+    return .{ .count = count, .value = value };
+}
+
+// A call's own headers go with that call alone, over the client's of the same
+// name in any case; a null one leaves the client's out of that call, and a
+// credential among them is masked from then on.
+test "construction: a call's own headers go with that call alone" {
+    const token = "CALLTOKEN-q8w6e4r2";
+    var rec: CallFetch = .{};
+    const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+        .{ "auth", vnull() },
+        .{ "base", h.vstr("http://call.example.test") },
+        .{ "headers", h.jo(&.{ .{ "x-kept", h.vstr("kept") }, .{ "x-over", h.vstr("client") } }) },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&rec), CallFetch.call) }}) },
+    })))) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("no client: {s}\n", .{e.msg});
+            return error.NoClient;
+        },
+    };
+    const own = h.jo(&.{
+        .{ "X-Over", h.vstr("call") },
+        .{ "x-kept", vnull() },
+        .{ "x-call-token", h.vstr(token) },
+    });
+    for ([_]Value{ own, vnull() }) |headers| {
+        const args = h.jo(&.{ .{ "path", h.vstr("/call") }, .{ "method", h.vstr("GET") } });
+        if (headers != .null) h.setp(args, "ctrl", h.jo(&.{.{ "headers", headers }}));
+        try testing.expect(h.veq(h.getp(client.direct(args), "ok"), h.vbool(true)));
+    }
+    try testing.expectEqual(@as(usize, 2), rec.sent.items.len);
+    const first = rec.sent.items[0];
+    const next = rec.sent.items[1];
+    try testing.expectEqual(@as(usize, 1), sentHeader(first, "x-over").count);
+    try testing.expectEqualStrings("call", sentHeader(first, "x-over").value);
+    try testing.expectEqual(@as(usize, 0), sentHeader(first, "x-kept").count);
+    try testing.expectEqualStrings(token, sentHeader(first, "x-call-token").value);
+    try testing.expectEqualStrings("client", sentHeader(next, "x-over").value);
+    try testing.expectEqualStrings("kept", sentHeader(next, "x-kept").value);
+    try testing.expectEqual(@as(usize, 0), sentHeader(next, "x-call-token").count);
+    const cleaned = sdk.utilmod.clean_str_util(client.get_root_ctx(), token);
+    try testing.expect(null == std.mem.indexOf(u8, cleaned, token));
+    std.debug.print("call headers: the first call's own went with it alone\n", .{});
 }
