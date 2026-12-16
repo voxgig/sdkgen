@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	neturl "net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
 	plugin "GOMODULE/feature/secrets/plugin"
@@ -24,6 +27,8 @@ type SecretsFeature struct {
 
 	declared bool
 	basic    bool
+	where    string
+	credname string
 
 	secretname string
 	cache      bool
@@ -111,6 +116,14 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		if scheme, _ := s.(map[string]any); "basic" == scheme["kind"] {
 			f.basic = true
 		}
+	}
+	f.where, _ = core.ConfigOption(ctx, core.OPTION["auth.in"]).(string)
+	if "query" != f.where && "cookie" != f.where {
+		f.where = "header"
+	}
+	f.credname, _ = core.ConfigOption(ctx, core.OPTION["auth.name"]).(string)
+	if "" == f.credname {
+		f.credname = "Authorization"
 	}
 
 	if !f.Active {
@@ -387,13 +400,13 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	}
 	f.renew()
 
-	// Inject the resolved credential into THIS request's header. The
-	// header was built by prepareAuth from the options apikey; the
-	// chain-resolved value lives in feature state instead (see `cred`),
-	// so the wrapper writes it here - same construction, same
-	// suppression rules - and the shared options map stays untouched.
+	// Inject the resolved credential into THIS request, where prepareAuth
+	// placed the options apikey; the chain-resolved value lives in feature
+	// state instead (see `cred`), so the wrapper writes it here - same
+	// construction, same suppression rules - and the shared options map
+	// stays untouched.
 	if token := f.getcred(); "" != token {
-		f.reauth(fetchdef, token)
+		url = f.reauth(url, fetchdef, token)
 	}
 
 	if nil == f.exchange {
@@ -444,7 +457,7 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 		}
 
 		utility.CancelBody(res)
-		f.reauth(fetchdef, token)
+		url = f.reauth(url, fetchdef, token)
 
 		attempt++
 	}
@@ -477,15 +490,36 @@ func (f *SecretsFeature) Credential() string {
 	return f.getcred()
 }
 
-func (f *SecretsFeature) reauth(fetchdef map[string]any, token string) {
+// reauth places the token where prepareAuth placed the credential the API
+// refused: a header, the query of the URL it returns, or the cookie. With
+// auth off it takes the credential away instead.
+func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token string) string {
 	headers, _ := fetchdef["headers"].(map[string]any)
+
+	if "header" != f.where {
+		name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
+		if "" == name {
+			name = f.credname
+		}
+		if !f.authon() {
+			token = ""
+		}
+		if "query" == f.where {
+			return requery(url, name, token)
+		}
+		if nil != headers {
+			recookie(headers, name, token)
+		}
+		return url
+	}
+
 	if nil == headers {
-		return
+		return url
 	}
 
 	if !f.authon() {
 		delete(headers, "authorization")
-		return
+		return url
 	}
 
 	// The header prepareAuth wrote: auth.name, lower-cased.
@@ -505,6 +539,58 @@ func (f *SecretsFeature) reauth(fetchdef map[string]any, token string) {
 		headers[name] = value
 	} else {
 		headers[name] = prefix + " " + value
+	}
+	return url
+}
+
+// requery is the URL with the credential's pair in its query, as makeUrl
+// writes one, holding the token in place of the one the API refused; with
+// no token the pair is taken out.
+func requery(url string, name string, token string) string {
+	key := vs.EscUrl(name)
+	base, query, found := strings.Cut(url, "?")
+	kept := []string{}
+	at := -1
+	if found {
+		for _, pair := range strings.Split(query, "&") {
+			if key != strings.SplitN(pair, "=", 2)[0] {
+				kept = append(kept, pair)
+			} else if at < 0 {
+				at = len(kept)
+			}
+		}
+	}
+	if "" != token {
+		if at < 0 {
+			at = len(kept)
+		}
+		kept = slices.Insert(kept, at, key+"="+vs.EscUrl(token))
+	}
+	if 0 == len(kept) {
+		return base
+	}
+	return base + "?" + strings.Join(kept, "&")
+}
+
+// recookie rewrites the cookie header as prepareAuth's cookieSet does: the
+// other cookies kept, the credential's replaced, or taken out with no token.
+func recookie(headers map[string]any, name string, token string) {
+	kept := []string{}
+	if existing, _ := headers["cookie"].(string); "" != existing {
+		for _, piece := range strings.Split(existing, ";") {
+			cookie := strings.TrimSpace(piece)
+			if "" != cookie && name != strings.TrimSpace(strings.SplitN(cookie, "=", 2)[0]) {
+				kept = append(kept, cookie)
+			}
+		}
+	}
+	if "" != token {
+		kept = append(kept, name+"="+token)
+	}
+	if 0 == len(kept) {
+		delete(headers, "cookie")
+	} else {
+		headers["cookie"] = strings.Join(kept, "; ")
 	}
 }
 

@@ -17,6 +17,7 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
 use crate::utility::option::{config_option, entry, feature_path, option};
+use crate::utility::prepare_headers::cookie_keep;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
@@ -84,6 +85,8 @@ pub struct SecretsState {
     /// scheme the caller may choose is Basic.
     declared: bool,
     basic: bool,
+    credin: String,
+    credname: String,
 
     cred: String,
     refresh: String,
@@ -119,6 +122,8 @@ impl SecretsState {
             rootctx: Weak::new(),
             declared: false,
             basic: false,
+            credin: "header".to_string(),
+            credname: "Authorization".to_string(),
             cred: String::new(),
             refresh: String::new(),
             clientid: String::new(),
@@ -255,6 +260,14 @@ impl Feature for SecretsFeature {
         state.basic = Value::Bool(true) == config_option(ctx, entry("auth.basic"))
             || matches!(getp(&config, "schemes"), Value::List(l)
                 if l.borrow().iter().any(|s| matches!(getp(s, "kind"), Value::Str(k) if "basic" == k)));
+        state.credin = match config_option(ctx, entry("auth.in")) {
+            Value::Str(s) if "query" == s || "cookie" == s => s,
+            _ => "header".to_string(),
+        };
+        state.credname = match config_option(ctx, entry("auth.name")) {
+            Value::Str(s) if !s.is_empty() => s,
+            _ => "Authorization".to_string(),
+        };
 
         state.secretname = fopt_str(options, "name", "apikey");
         state.cache = fopt_bool(options, "cache", true);
@@ -616,15 +629,17 @@ fn transport(
         (s.cred.clone(), s.exchange.is_some())
     };
 
-    if !token.is_empty() {
-        reauth(state, fetchdef, &token);
-    }
+    let sent = if token.is_empty() {
+        url.to_string()
+    } else {
+        reauth(state, url, fetchdef, &token)
+    };
 
     if !exchanging {
-        return inner(ctx, url, fetchdef);
+        return inner(ctx, &sent, fetchdef);
     }
 
-    with_refresh(state, ctx, url, fetchdef, inner)
+    with_refresh(state, ctx, &sent, fetchdef, inner)
 }
 
 fn with_refresh(
@@ -647,13 +662,14 @@ fn with_refresh(
     }
 
     let mut attempt: i64 = 0;
+    let mut sent = url.to_string();
 
     loop {
         // The credential THIS attempt goes out with, captured before it
         // leaves: it is what tells a stale refusal apart from a fresh one.
         let used = state.borrow().cred.clone();
 
-        let out = inner(ctx, url, fetchdef);
+        let out = inner(ctx, &sent, fetchdef);
 
         let res = match &out {
             Ok(res) => res.clone(),
@@ -680,7 +696,7 @@ fn with_refresh(
             }
         };
 
-        reauth(state, fetchdef, &token);
+        sent = reauth(state, &sent, fetchdef, &token);
 
         attempt += 1;
     }
@@ -713,7 +729,85 @@ fn authon(s: &SecretsState) -> bool {
     s.declared && matches!(client_option(&s.rootctx, "auth"), Value::Map(_))
 }
 
-fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
+// Place the credential where prepare_auth places it for the declared scheme:
+// a header, the query of the URL sent, or the cookie. Answers the URL to send.
+fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token: &str) -> String {
+    let (credin, credname, rootctx, on) = {
+        let s = state.borrow();
+        (s.credin.clone(), s.credname.clone(), s.rootctx.clone(), authon(&s))
+    };
+
+    if "header" == credin {
+        reheader(state, fetchdef, token);
+        return url.to_string();
+    }
+
+    let name = match client_option(&rootctx, "auth.name") {
+        Value::Str(s) if !s.is_empty() => s,
+        _ => credname,
+    };
+
+    // Suppressed auth removes it, as it removes a header.
+    let token = if on { Some(token) } else { None };
+
+    if "query" == credin {
+        return requery(url, &name, token);
+    }
+
+    let headers = getp(fetchdef, "headers");
+    if matches!(headers, Value::Map(_)) {
+        recookie(&headers, &name, token);
+    }
+    url.to_string()
+}
+
+// The URL with the credential's pair in its query, as make_url writes one:
+// the token in place of the first pair of that name, any repeat dropped, and
+// appended when absent. No token leaves no pair of that name, and no `?`
+// before nothing.
+fn requery(url: &str, name: &str, token: Option<&str>) -> String {
+    let key = vs::esc_url(&Value::str(name));
+    let (base, query) = match url.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (url, None),
+    };
+    let mut fresh = token.map(|t| format!("{}={}", key, vs::esc_url(&Value::str(t))));
+    let mut kept: Vec<String> = Vec::new();
+    for pair in query.into_iter().flat_map(|q| q.split('&')) {
+        if key != pair.split('=').next().unwrap_or("") {
+            kept.push(pair.to_string());
+        } else if let Some(fresh) = fresh.take() {
+            kept.push(fresh);
+        }
+    }
+    kept.extend(fresh);
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{}?{}", base, kept.join("&"))
+    }
+}
+
+// The cookie header with the credential's cookie holding the token, every
+// other cookie kept. No token leaves no cookie of that name, and no header
+// when no cookie is left.
+fn recookie(headers: &Value, name: &str, token: Option<&str>) {
+    let existing = match getp(headers, "cookie") {
+        Value::Str(s) => s,
+        _ => String::new(),
+    };
+    let mut kept = cookie_keep(&existing, &[name.to_string()]);
+    if let Some(token) = token {
+        kept.push(format!("{}={}", name, token));
+    }
+    if kept.is_empty() {
+        vs::del_prop(headers.clone(), &Value::str("cookie"));
+    } else {
+        setp(headers, "cookie", Value::str(kept.join("; ")));
+    }
+}
+
+fn reheader(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
     let headers = getp(fetchdef, "headers");
     if !matches!(headers, Value::Map(_)) {
         return;

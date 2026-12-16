@@ -37,10 +37,9 @@
 // deep-clones on every prepare_auth call and the root options Value is
 // shared by every context, so a feature that mutated it would be visible
 // everywhere at once and would defeat the `auth: null` suppression pin. The
-// resolved credential is held in FEATURE STATE and written into each
-// request's header at the transport, the same construction prepare_auth
-// uses (options.auth.prefix), so the wire is identical and the options map
-// stays frozen after construction.
+// resolved credential is held in FEATURE STATE and placed on each request
+// at the transport, where and as prepare_auth places it, so the wire is
+// identical and the options map stays frozen after construction.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
 // the chain resolves is then a REFRESH token, which buys a short-lived
@@ -142,6 +141,8 @@ pub const State = struct {
     /// a scheme the caller may choose is Basic.
     declared: bool = false,
     basic: bool = false,
+    credin: []const u8 = "header",
+    credname: []const u8 = "Authorization",
 
     secretname: []const u8 = "apikey",
     cache: bool = true,
@@ -286,6 +287,10 @@ pub const SecretsFeature = struct {
                 if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) st.basic = true;
             }
         }
+        const credin = h.get_str(declared, "in") orelse "";
+        if (std.mem.eql(u8, credin, "query") or std.mem.eql(u8, credin, "cookie")) st.credin = credin;
+        const credname = h.get_str(declared, "name") orelse "";
+        if (0 != credname.len) st.credname = credname;
 
         // Wrap the transport FIRST. The fail-closed gate needs the seam
         // whenever the feature is active - hooks cannot fail an operation
@@ -595,17 +600,17 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     try resolve(st, ctx);
     renew(st, ctx);
 
-    // Inject the resolved credential into THIS request's header. The
-    // header was built by prepare_auth from the options apikey; the
-    // chain-resolved value lives in feature state instead, so the wrapper
-    // writes it here - same construction, same suppression rules - and the
-    // shared options map stays untouched. A MISS leaves whatever
-    // prepare_auth built, which is nothing.
-    if (0 != st.cred.len) reauth(st, fetchdef, st.cred);
+    // Place the resolved credential on THIS request. What prepare_auth
+    // placed came from the options apikey; the chain-resolved value lives in
+    // feature state instead, so the wrapper places it here - same
+    // construction, same suppression rules - and the shared options map
+    // stays untouched. A MISS leaves whatever prepare_auth built, which is
+    // nothing.
+    const sent = if (0 != st.cred.len) reauth(st, url, fetchdef, st.cred) else url;
 
-    if (st.exchange == null) return inner.invoke(ctx, url, fetchdef);
+    if (st.exchange == null) return inner.invoke(ctx, sent, fetchdef);
 
-    return with_refresh(st, ctx, url, fetchdef, inner);
+    return with_refresh(st, ctx, sent, fetchdef, inner);
 }
 
 // sekreto's Refuse: the guard's message for a provider's request, kept on
@@ -719,9 +724,9 @@ fn renew(st: *State, ctx: *Context) void {
 // Buy a token and try the request again when the API says the current one
 // is spent.
 //
-// The retry rewrites the credential header IN PLACE on the fetchdef,
-// because the header was built by the synchronous prepare_auth before this
-// request left and carries the token that just failed. Rebuilt the way
+// The retry re-places the credential, in the fetchdef's headers or the URL
+// sent again, because the synchronous prepare_auth placed it before this
+// request left and it carries the token that just failed. Rebuilt the way
 // prepare_auth builds it, from the same options.auth name and prefix, so
 // the two cannot drift.
 fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner: Fetcher) E!Value {
@@ -731,13 +736,14 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
 
     const max = if (st.exchange) |x| x.retries else 0;
     var attempt: i64 = 0;
+    var sent = url;
 
     while (true) {
         // The credential THIS attempt goes out with, captured before it
         // leaves: it is what tells a stale refusal apart from a fresh one.
         const used = st.cred;
 
-        const res = try inner.invoke(ctx, url, fetchdef);
+        const res = try inner.invoke(ctx, sent, fetchdef);
 
         if (attempt >= max or !spent(st, res)) return res;
 
@@ -760,7 +766,7 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
                 return res;
             };
 
-        reauth(st, fetchdef, token);
+        sent = reauth(st, sent, fetchdef, token);
         attempt += 1;
     }
 }
@@ -805,7 +811,73 @@ fn pair(st: *State, token: []const u8) []const u8 {
     return out;
 }
 
-fn reauth(st: *State, fetchdef: Value, token: []const u8) void {
+// Place the credential where prepare_auth places it for the declared scheme:
+// a header, the query of the URL sent, or the cookie. Answers the URL to send.
+fn reauth(st: *State, url: []const u8, fetchdef: Value, token: []const u8) []const u8 {
+    if (std.mem.eql(u8, st.credin, "header")) {
+        reheader(st, fetchdef, token);
+        return url;
+    }
+
+    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, st.liveopts)) {
+        .string => |s| if (0 == s.len) st.credname else s,
+        else => st.credname,
+    };
+
+    // Suppressed auth removes it, as it removes a header.
+    const value: ?[]const u8 = if (auth_on(st)) token else null;
+
+    if (std.mem.eql(u8, st.credin, "query")) return requery(url, name, value);
+
+    const headers = h.getp(fetchdef, "headers");
+    if (headers == .object) recookie(headers, name, value);
+    return url;
+}
+
+// The URL with the credential's pair in its query, as make_url writes one:
+// the token in place of the first pair of that name, any repeat dropped, and
+// appended when absent. No token leaves no pair of that name, and no `?`
+// before nothing.
+fn requery(url: []const u8, name: []const u8, token: ?[]const u8) []const u8 {
+    const key = h.esc_url(name);
+    const at = std.mem.indexOfScalar(u8, url, '?');
+    const base = url[0 .. at orelse url.len];
+    var fresh: ?[]const u8 = null;
+    if (token) |t| fresh = std.fmt.allocPrint(h.A(), "{s}={s}", .{ key, h.esc_url(t) }) catch return url;
+    var kept: std.ArrayList([]const u8) = .empty;
+    if (at) |i| {
+        var pairs = std.mem.splitScalar(u8, url[i + 1 ..], '&');
+        while (pairs.next()) |piece| {
+            const eq = std.mem.indexOfScalar(u8, piece, '=') orelse piece.len;
+            if (!std.mem.eql(u8, piece[0..eq], key)) {
+                kept.append(h.A(), piece) catch return url;
+            } else if (fresh) |f| {
+                kept.append(h.A(), f) catch return url;
+                fresh = null;
+            }
+        }
+    }
+    if (fresh) |f| kept.append(h.A(), f) catch return url;
+    if (0 == kept.items.len) return base;
+    const query = std.mem.join(h.A(), "&", kept.items) catch return url;
+    return std.fmt.allocPrint(h.A(), "{s}?{s}", .{ base, query }) catch url;
+}
+
+// The cookie header with the credential's cookie holding the token, every
+// other cookie kept. No token leaves no cookie of that name, and no header
+// when no cookie is left.
+fn recookie(headers: Value, name: []const u8, token: ?[]const u8) void {
+    var kept: std.ArrayList([]const u8) = .empty;
+    kept.appendSlice(h.A(), h.cookie_keep(h.get_str(headers, "cookie") orelse "", &[_][]const u8{name})) catch return;
+    if (token) |t| kept.append(h.A(), std.fmt.allocPrint(h.A(), "{s}={s}", .{ name, t }) catch return) catch return;
+    if (0 == kept.items.len) {
+        h.del_prop(headers, h.vstr("cookie"));
+        return;
+    }
+    h.setp(headers, "cookie", h.vstr(std.mem.join(h.A(), "; ", kept.items) catch return));
+}
+
+fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
     const headers = h.getp(fetchdef, "headers");
     if (headers != .object) return;
 

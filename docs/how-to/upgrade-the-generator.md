@@ -3727,6 +3727,74 @@ The files of each target change as follows.
 | `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
 | `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
 
+## Upgrade to 4.78.1
+
+4.78.1 lets the `secrets` feature send its credential where the API's
+scheme carries one: in a header, in the query, or in a cookie. Nothing an
+application calls changes, and under a scheme that carries the credential
+in a header every target sends what it sent before. An API whose scheme
+carries it in the query or in a cookie now receives the feature's
+credential where it reads one: read
+[Expect the `secrets` feature to send its credential where the scheme carries it](#expect-the-secrets-feature-to-send-its-credential-where-the-scheme-carries-it).
+
+### Expect the `secrets` feature to send its credential where the scheme carries it
+
+An API's scheme carries the credential in a header, in a parameter of the
+query or in a cookie, and `prepareAuth` places the client's own credential
+there. The `secrets` feature wrote its credential to a header whatever the
+scheme said. It did so with the token it buys after a refusal, when it sends
+the request again. In every target but `ts`, `js` and `py`, it also did so
+with the credential its provider chain resolves, which it writes onto each
+request. Under a scheme that carries the credential in the query or in a
+cookie, the API received the refused token again where it reads one, or no
+credential at all, beside a header named after the parameter that it does
+not read. Each attempt was refused, and the call ended with the API's
+refusal although the feature held a good token.
+
+The feature now places its credential as `prepareAuth` places the client's:
+in the header the scheme names, with the scheme's prefix or as the HTTP
+Basic pair; in the query, escaped as the SDK escapes a parameter, in place
+of the refused one; or in the `cookie` header, beside the request's other
+cookies. With auth switched off for the client, the feature takes that
+parameter or cookie away, as it already took the header away. Under a
+scheme that carries the credential in a header, every target sends what it
+sent before.
+
+The generated secrets suite of each target now reads the credential where
+the scheme places it, and prints
+`secrets: re-placed N bought token(s) in the <place> as prepareAuth places one`
+once its check of a bought token passes. A project that keeps an edited
+copy of a secrets feature file in its `.sdk/tm/` takes this release's
+change to it, or its feature keeps writing a header under a query or cookie
+scheme.
+
+### Know which generated files change in 4.78.1
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `py` | `<name>_sdk/feature/secrets_feature.py`, `test/feature/secrets/test_secrets.py` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `rb` | `feature/secrets_feature.rb`, `test/feature/secrets/secrets_feature_test.rb` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `php` | `feature/SecretsFeature.php`, `test/feature/secrets/SecretsTest.php` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `java` | `feature/SecretsFeature.java`, `test/feature/secrets/SecretsFeatureTest.java` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `kotlin` | `feature/SecretsFeature.kt`, `test/feature/secrets/SecretsTest.kt` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `csharp` | `feature/SecretsFeature.cs`, `test/feature/secrets/SecretsFeatureTest.cs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `scala` | `feature/SecretsFeature.scala`, `sdktest/feature/secrets/SecretsTestMain.scala` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `c` | `feature/secrets.c`, `tests/feature/secrets/secrets_test.c` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `cpp` | `feature/secrets.hpp`, `test/feature/secrets/secrets_test.cpp` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `rust` | `feature/secrets.rs`, `tests/feature/secrets/main.rs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `zig` | `feature/secrets.zig`, `test/feature/secrets/secrets_test.zig` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `lua` | `feature/secrets_feature.lua`, `test/feature/secrets/secrets_feature_test.lua` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `elixir` | `lib/<name>/feature/secrets.ex`, `test/feature/secrets/secrets_test.exs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+
 ## Upgrade to 4.79.0
 
 4.79.0 lets a target word a surface of its own with `term`. A project on

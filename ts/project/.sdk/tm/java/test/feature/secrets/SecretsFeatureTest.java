@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.lang.reflect.Method;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -72,27 +73,77 @@ public class SecretsFeatureTest {
 
   static final String BASE = "http://secrets.test/api";
 
-  // The header the credential travels in: the DEFAULT client's auth.name,
-  // lower-cased as prepareAuth sends it. Read from a default client because
-  // a test's `auth: null` leaves no name to read.
-  static final String CREDHEADER = credheader();
+  // Where the credential travels, as the config says prepareAuth places it,
+  // and under the DEFAULT client's auth.name, a header's lower-cased. Read
+  // from a default client because a test's `auth: null` leaves no name to
+  // read.
+  static final String CREDIN = credin();
 
-  static String credheader() {
+  static String credin() {
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
+    Object auth = null == options ? null : options.get("auth");
+    Object in = auth instanceof Map ? ((Map<String, Object>) auth).get("in") : null;
+    return in instanceof String && !"".equals(in) ? (String) in : "header";
+  }
+
+  static final String CREDNAME = credname();
+
+  static String credname() {
     Object auth = RunnerSupport.atHome(
         ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth");
     Object name = auth instanceof Map ? ((Map<String, Object>) auth).get("name") : null;
-    return name instanceof String && !"".equals(name)
-        ? ((String) name).toLowerCase(java.util.Locale.ROOT) : "authorization";
+    return !(name instanceof String) || "".equals(name) ? "authorization"
+        : "header".equals(CREDIN) ? ((String) name).toLowerCase(java.util.Locale.ROOT)
+        : (String) name;
+  }
+
+  // The credential a request carries where the scheme places it. A request
+  // carrying it more than once reads as every copy, joined, so one still
+  // holding the refused credential fails.
+  static String placed(String url, Map<String, Object> headers) {
+    List<String> found = new ArrayList<>();
+    if ("query".equals(CREDIN)) {
+      int at = null == url ? -1 : url.indexOf('?');
+      for (String pair : at < 0 ? new String[0] : url.substring(at + 1).split("&", -1)) {
+        String[] kv = pair.split("=", 2);
+        if (CREDNAME.equals(URLDecoder.decode(kv[0], StandardCharsets.UTF_8))) {
+          found.add(URLDecoder.decode(1 < kv.length ? kv[1] : "", StandardCharsets.UTF_8));
+        }
+      }
+    }
+    else if ("cookie".equals(CREDIN)) {
+      Object cookie = null == headers ? null : headers.get("cookie");
+      for (String piece : String.valueOf(null == cookie ? "" : cookie).split(";")) {
+        String[] kv = piece.trim().split("=", 2);
+        if (CREDNAME.equals(kv[0])) {
+          found.add(1 < kv.length ? kv[1] : "");
+        }
+      }
+    }
+    else if (null != headers && headers.containsKey(CREDNAME)) {
+      Object v = headers.get(CREDNAME);
+      found.add(v instanceof String ? (String) v : "");
+    }
+    return found.isEmpty() ? null : String.join(", ", found);
+  }
+
+  static String credentialOf(Map<String, Object> fetchdef) {
+    Object url = fetchdef.get("url");
+    Object headers = fetchdef.get("headers");
+    return placed(url instanceof String ? (String) url : null,
+        headers instanceof Map ? (Map<String, Object>) headers : null);
   }
 
   // The form prepareAuth writes, from the DEFAULT client's auth: under Basic
   // the token is the key half of the encoded pair, and a prefix is
-  // space-joined.
+  // space-joined. The query and the cookie take the key as it is.
   static final Map<String, Object> CREDFORM = credform();
 
   static Map<String, Object> credform() {
-    Object auth = RunnerSupport.atHome(
-        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth");
+    Object auth = "header".equals(CREDIN) ? RunnerSupport.atHome(
+        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap()).get("auth")
+        : null;
     Map<String, Object> am = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     Object prefix = am.get("prefix");
     return Map.of("prefix", prefix instanceof String ? prefix : "",
@@ -142,8 +193,6 @@ public class SecretsFeatureTest {
 
     @Override
     public synchronized Object apply(String url, Map<String, Object> fetchdef) {
-      String auth = "";
-      boolean has = false;
       List<String> values = new ArrayList<>();
       Object headers = fetchdef == null ? null : fetchdef.get("headers");
       Object ctype = null;
@@ -152,17 +201,13 @@ public class SecretsFeatureTest {
         Map<String, Object> hm = (Map<String, Object>) headers;
         ctype = hm.get("content-type");
         authz = hm.get("authorization");
-        if (hm.containsKey(CREDHEADER)) {
-          has = true;
-          Object v = hm.get(CREDHEADER);
-          auth = v instanceof String ? (String) v : "";
-        }
         for (Object v : hm.values()) {
           values.add(String.valueOf(v));
         }
       }
+      String auth = placed(url, headers instanceof Map ? (Map<String, Object>) headers : null);
       Object bodyRaw = fetchdef == null ? null : fetchdef.get("body");
-      calls.add(new Call(url, auth, has, String.join("\n", values),
+      calls.add(new Call(url, null == auth ? "" : auth, null != auth, String.join("\n", values),
           bodyRaw instanceof String ? (String) bodyRaw : "",
           fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz));
 
@@ -251,7 +296,7 @@ public class SecretsFeatureTest {
 
   static void credentialIs(String header, String token, String secret) {
     assertEquals(credential(token, secret), header,
-        "expected the " + CREDHEADER + " header to carry " + token);
+        "expected the " + CREDIN + " " + CREDNAME + " to carry " + token);
   }
 
   static Map<String, Object> map(Object... kv) {
@@ -461,8 +506,7 @@ public class SecretsFeatureTest {
         "feature", map("secrets", map("active", false))))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
-    Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
-    credentialIs((String) headers.get(CREDHEADER), "OPTKEY01");
+    credentialIs(credentialOf(fetchdef), "OPTKEY01");
 
     assertNull(featureOf(client),
         "the feature is switched off: it must not be installed");
@@ -474,9 +518,8 @@ public class SecretsFeatureTest {
         "feature", map("secrets", map("active", false))))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
-    Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
-    assertFalse(headers.containsKey(CREDHEADER),
-        "unexpected " + CREDHEADER + " header: " + headers.get(CREDHEADER));
+    String found = credentialOf(fetchdef);
+    assertNull(found, "unexpected " + CREDIN + " " + CREDNAME + ": " + found);
   }
 
   // ------------------------------------------------------------------
@@ -1088,7 +1131,8 @@ public class SecretsFeatureTest {
   // re-placed token is what prepareAuth places with it as the credential.
   @Test
   public void exchange_aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
-    for (Map<String, Object> auth : List.of(map(), map("basic", true))) {
+    List<Map<String, Object>> auths = List.of(map(), map("basic", true));
+    for (Map<String, Object> auth : auths) {
       Wire wire = new Wire();
       wire.apistatus = new ArrayList<>(List.of(401, 200));
       Map<String, Object> opts = exchangeOpts();
@@ -1099,12 +1143,13 @@ public class SecretsFeatureTest {
       Map<String, Object> fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(
           keyed(map("secret", "PASS01", "auth", auth, "apikey", "ACCESS02"))))
           .prepare(map("path", "/"));
-      Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
 
       assertEquals(2, wire.api().size(), "expected the request to be retried");
-      assertEquals(headers.get(CREDHEADER), wire.api().get(1).auth,
+      assertEquals(credentialOf(fetchdef), wire.api().get(1).auth,
           "auth " + auth + ": the re-placed token differs from prepareAuth's");
     }
+    System.out.println("secrets: re-placed " + auths.size() + " bought token(s) in the " + CREDIN
+        + " as prepareAuth places one");
   }
 
   // The refresh grant renews a token past its expires_in before it is sent,
@@ -1644,8 +1689,8 @@ public class SecretsFeatureTest {
         RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     boolean declared = null != options && options.containsKey("auth");
     List<String> secrets = List.of("OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01");
-    java.util.function.Predicate<Call> carries = (call) ->
-        call.has || secrets.stream().anyMatch(call.values::contains);
+    java.util.function.Predicate<Call> carries = (call) -> call.has
+        || secrets.stream().anyMatch((s) -> call.values.contains(s) || call.url.contains(s));
     List<Call> sent = new ArrayList<>();
     int bought = 0;
 
