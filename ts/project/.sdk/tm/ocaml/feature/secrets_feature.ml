@@ -22,10 +22,11 @@
  * ops through make_request, and the raw `direct`/`graphql` paths through
  * raw_request, which run NO feature hooks at all. So, as in go, this feature
  * wraps that field and resolves there - the one seam every request must
- * pass - rather than in the PreSpec hook ts uses. The header was already
- * built by prepare_auth from options.apikey; the wrapper rewrites it from the
- * chain-resolved value, with the same construction and the same
- * suppression rule, on the live fetchdef (whose `headers` map IS the spec's).
+ * pass - rather than in the PreSpec hook ts uses. The credential was already
+ * placed by prepare_auth from options.apikey; the wrapper places it again
+ * from the chain-resolved value, with the same construction and the same
+ * suppression rule, on the live fetchdef (whose `headers` map IS the spec's)
+ * or in the query of the URL it sends.
  * The shared options map is never written: prepare_auth reads a CLONE of it
  * (client_options_map), so writing the resolved value there would be both a
  * race in a threaded host and invisible to the reader.
@@ -228,6 +229,31 @@ let moved (url : string) (at : string) (res : value) : string option =
      | _ -> None)
   | _ -> None
 
+(* The URL with the credential's pair in its query, as make_url writes one,
+ * holding the token in place of the one the API refused, or no pair. *)
+let requery (url : string) (name : string) (token : string option) : string =
+  let key = escurl_s name in
+  let (base, pairs) = match String.index_opt url '?' with
+    | Some at -> (String.sub url 0 at,
+                  String.split_on_char '&' (String.sub url (at + 1) (String.length url - at - 1)))
+    | None -> (url, []) in
+  let pair = Option.to_list (Option.map (fun t -> key ^ "=" ^ escurl_s t) token) in
+  let (kept, seen) = List.fold_left (fun (kept, seen) p ->
+      if key <> List.hd (String.split_on_char '=' p) then (kept @ [p], seen)
+      else if seen then (kept, seen)
+      else (kept @ pair, true)) ([], false) pairs in
+  let kept = if seen then kept else kept @ pair in
+  if [] = kept then base else base ^ "?" ^ String.concat "&" kept
+
+(* The cookie header with the credential's cookie set or taken out, every
+ * other cookie kept in order, as prepare_auth writes it. *)
+let recookie (headers : value) (name : string) (token : string option) : unit =
+  let existing = match getp headers "cookie" with Str s -> s | _ -> "" in
+  let kept = cookie_keep existing [name] in
+  let kept = match token with None -> kept | Some t -> kept @ [name ^ "=" ^ t] in
+  if [] = kept then ignore (delprop headers (Str "cookie"))
+  else setp headers "cookie" (Str (String.concat "; " kept))
+
 (* Build the feature. `plugins` are the plugin DEFINITIONS the model
  * selected for this feature, emitted by Config_ocaml from the catalogue's
  * active `plugin.def.ocaml` entries (`Sdk_config.feature_plugins "secrets"`).
@@ -260,10 +286,13 @@ let make ?(plugins : Defs.definition list = [])
   let clientsecret = ref "" in
   let renewat = ref 0. in
   (* What prepare_auth was generated from: the config declares auth only
-   * where it places a credential, and composes Basic where the primary or a
-   * scheme the caller may choose is Basic. *)
+   * where it places a credential, composes Basic where the primary or a
+   * scheme the caller may choose is Basic, and says where and under what
+   * name the credential goes. *)
   let declared = ref false in
   let basic = ref false in
+  let where = ref "header" in
+  let credname = ref "Authorization" in
   (* The transport's refusal of the last purchase, which the gate answers in
    * place of a resolution error. *)
   let refused : sdk_error option ref = ref None in
@@ -309,27 +338,44 @@ let make ?(plugins : Defs.definition list = [])
         jo [("resolves", Num 0.); ("refusals", Num 0.); ("buys", Num 0.); ("retries", Num 0.)])
     | None -> empty_map () in
 
-  (* Rewrite the credential header on THIS request from the resolved
-   * credential, the way prepare_auth builds it: `auth: null` (Noval or a
-   * stored Null - the documented way to send NO credential) means no
-   * header, else options.auth.prefix + the token. *)
-  let reauth (fetchdef : value) (token : string) : unit =
-    match getp fetchdef "headers" with
-    | Map _ as headers ->
-      let opts = live_options () in
-      (* The header prepare_auth writes: auth.name, lower-cased. *)
-      let name = match getpath_s opts "auth.name" with
-        | Str s when s <> "" -> String.lowercase_ascii s
-        | _ -> "authorization" in
-      if authon () then begin
-        let value =
-          if !basic && (match getpath_s opts "auth.basic" with Bool b -> b | _ -> false)
-          then pair token else token in
-        let prefix = match getpath_s opts "auth.prefix" with Str s -> s | _ -> "" in
-        setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
+  (* Rewrite the credential on THIS request from the resolved credential,
+   * where prepare_auth places it and the way it builds it: `auth: null`
+   * (Noval or a stored Null - the documented way to send NO credential)
+   * means none, else options.auth.prefix + the token in a header, or the
+   * token as it is in the cookie or the query of the URL returned. *)
+  let reauth (url : string) (fetchdef : value) (token : string) : string =
+    if "header" <> !where then begin
+      let name = match getpath_s (live_options ()) "auth.name" with
+        | Str s when s <> "" -> s
+        | _ -> !credname in
+      let token = if authon () then Some token else None in
+      if "query" = !where then requery url name token
+      else begin
+        (match getp fetchdef "headers" with
+         | Map _ as headers -> recookie headers name token
+         | _ -> ());
+        url
       end
-      else ignore (delprop headers (Str name))
-    | _ -> () in
+    end
+    else begin
+      (match getp fetchdef "headers" with
+       | Map _ as headers ->
+         let opts = live_options () in
+         (* The header prepare_auth writes: auth.name, lower-cased. *)
+         let name = match getpath_s opts "auth.name" with
+           | Str s when s <> "" -> String.lowercase_ascii s
+           | _ -> "authorization" in
+         if authon () then begin
+           let value =
+             if !basic && (match getpath_s opts "auth.basic" with Bool b -> b | _ -> false)
+             then pair token else token in
+           let prefix = match getpath_s opts "auth.prefix" with Str s -> s | _ -> "" in
+           setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
+         end
+         else ignore (delprop headers (Str name))
+       | _ -> ());
+      url
+    end in
 
   let spent (x : xchg) (res : value) : bool =
     match res with
@@ -514,14 +560,15 @@ let make ?(plugins : Defs.definition list = [])
     | _ -> () in
 
   (* Buy a token and try the request again when the API says the current
-   * one is spent. The retry rewrites the credential header IN PLACE on
-   * the fetchdef, because the header carries the token that just failed. *)
+   * one is spent. The retry places the credential again, IN PLACE on the
+   * fetchdef or in the URL it is sent to, because the request carries the
+   * token that just failed. *)
   let withrefresh (x : xchg) fctx url fetchdef inner : (value * sdk_error option) =
     (* A refusal of an unauthenticated request is not an expired token, and
      * retrying would transmit the credential that auth off withholds. *)
     if not (authon ()) then inner fctx url fetchdef
     else
-      let rec attempt (n : int) =
+      let rec attempt (n : int) (url : string) =
         (* The credential THIS attempt goes out with, captured before it
          * leaves: it is what tells a stale refusal apart from a fresh one. *)
         let used = !cred in
@@ -539,11 +586,11 @@ let make ?(plugins : Defs.definition list = [])
            * than this one - the refusal is the more useful of the two. *)
           | None -> (res, err)
           | Some t ->
-            reauth fetchdef t;
+            let url = reauth url fetchdef t in
             bump_num (bucket ()) "retries" 1.;
-            attempt (n + 1)
+            attempt (n + 1) url
         end in
-      attempt 0 in
+      attempt 0 url in
 
   (* The transport wrapper: fail-closed, at the ONE seam every wire path
    * crosses. Entity ops, direct, graphql and the exchange retries all come
@@ -565,7 +612,7 @@ let make ?(plugins : Defs.definition list = [])
             | None -> ctx_make_error fctx "secrets_provider" msg))
        | Ok () ->
          renew ();
-         if "" <> !cred then reauth fetchdef !cred;
+         let url = if "" <> !cred then reauth url fetchdef !cred else url in
          (match !exchange with
           | None -> inner fctx url fetchdef
           | Some x -> withrefresh x fctx url fetchdef inner)) in
@@ -587,6 +634,12 @@ let make ?(plugins : Defs.definition list = [])
                  || (match getp ctx.c_config "schemes" with
                      | List r -> List.exists (fun s -> getp s "kind" = Str "basic") !r
                      | _ -> false);
+        where := (match getp declared_auth "in" with
+            | Str ("query" | "cookie" as w) -> w
+            | _ -> "header");
+        credname := (match getp declared_auth "name" with
+            | Str s when s <> "" -> s
+            | _ -> "Authorization");
         secretname := (let n = opt_str opts "name" ~default:"apikey" in if "" = n then "apikey" else n);
         cache := (getp opts "cache" <> Bool false);
 
