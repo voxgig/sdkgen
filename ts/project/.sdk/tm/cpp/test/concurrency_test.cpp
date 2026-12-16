@@ -47,7 +47,7 @@ static Value offlineOptions() {
 // of each request.
 static std::shared_ptr<ProjectNameSDK> liveClient(
     const Value& options = offlineOptions(), std::function<void(const Value&)> seen = nullptr) {
-  auto client = std::make_shared<ProjectNameSDK>(options);
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(options));
   // Through the base: an entity accessor may share the member's name.
   SdkClient& base = *client;
   base.utility->fetcher = [seen](CtxPtr, const std::string&, const Value& fetchdef) -> Value {

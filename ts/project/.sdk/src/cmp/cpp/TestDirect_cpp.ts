@@ -159,7 +159,7 @@ static ${entity.Name}DirectSetup ${evar}_direct_setup(const Value& mockres) {
     {"base", Value("http://localhost:8080")},
     {"system", vmap({{"fetch", Value(mock_fetch)}})}
   });
-  auto client = std::make_shared<${ProjectName}SDK>(opts);
+  auto client = std::make_shared<${ProjectName}SDK>(sdktest::atPath(opts));
 
   ${entity.Name}DirectSetup s;
   s.client = client;

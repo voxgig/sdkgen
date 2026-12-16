@@ -560,7 +560,8 @@ private:
     int64_t max = static_cast<int64_t>(util::maxBuffer(ctx));
     if (memory && 0 <= length && length > max) {
       throw ctx->makeError("binary_too_large", "response: body of " + std::to_string(length) +
-        " bytes exceeds maxBuffer (" + std::to_string(max) + " bytes)");
+        " bytes exceeds " + util::optionPath("limit.buffer") + " (" + std::to_string(max) +
+        " bytes)");
     }
 
     std::optional<Offered> offered = offeredDigest(util::headerValue(headers, "content-digest"));
@@ -600,7 +601,7 @@ private:
     out.length = length;
     out.cap = memory ? max : length < 0
       ? util::numericOption(getp(options, "maxBytes"), 1073741824LL) : -1;
-    out.capName = memory ? "maxBuffer" : "maxBytes";
+    out.capName = memory ? util::optionPath("limit.buffer") : "maxBytes";
     if (digest && digestPlugin) out.digest = digest;
     out.coded = encoded;
     return out;

@@ -76,7 +76,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   cpp: {
     file: 'cpp/test/primary_utility_test.cpp',
-    reads: /if \(!getp\(getp\(sharedConfig\(\), Value\("options"\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << "  SKIP \[prepareAuth\]: /,
+    reads: /if \(!getp\(sdktest::atHome\(getp\(sharedConfig\(\), Value\("options"\)\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << "  SKIP \[prepareAuth\]: /,
     runs: /runsection\("prepareAuth"/,
   },
   rust: {

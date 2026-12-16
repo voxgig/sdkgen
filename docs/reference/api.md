@@ -810,11 +810,11 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust` and `c`
-targets read their options through the table, so a template or component
-written for one of them, a package's included, reads an option the same
-way. It then reads the option wherever a project sets it. The names below
-are those of `ts` and
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
+`cpp` targets read their options through the table, so a template or
+component written for one of them, a package's included, reads an option
+the same way. It then reads the option wherever a project sets it. The
+names below are those of `ts` and
 `js`. A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -824,9 +824,10 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 `ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
 `schema.rb` holds the entries. [A `java` template](#in-a-java-template),
 [a `php` template](#in-a-php-template),
-[a `perl` template](#in-a-perl-template) and
-[a `rust` template](#in-a-rust-template) and
-[a `c` template](#in-a-c-template) have names of their own.
+[a `perl` template](#in-a-perl-template),
+[a `rust` template](#in-a-rust-template),
+[a `c` template](#in-a-c-template) and
+[a `cpp` template](#in-a-cpp-template) have names of their own.
 
 ### `OPTION`
 
@@ -926,6 +927,19 @@ renames each name it declares, and that name would rename the
 `option_path(id)` gives the path a caller sets an option at, and
 `feature_path(name, key)` the path of a feature's option, as a string the
 caller frees, which a message that names the option prints.
+
+### In a `cpp` template
+
+The generated `core/schema.hpp` holds the entries, and `util::OPTION(id)`
+gives the one for an id. The accessors are functions in `sdk::util`:
+`core/types.hpp` declares `option`, `featureOption` and
+`OPTION`, and `utility/option.hpp` declares `featureOptions`, `optionAt`,
+`configOption` and `secretsActive`. A read is
+`util::option(ctx, util::OPTION("base"))`, and `util::DERIVED()` holds the
+derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
+the client is in test mode. `util::optionPath(id)` gives the path a caller
+sets an option at, and `util::featurePath(name, key)` the same for a
+feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 

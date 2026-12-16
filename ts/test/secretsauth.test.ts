@@ -155,7 +155,7 @@ const SUITES: Record<string, Suite> = {
   },
   cpp: {
     file: 'cpp/test/feature/secrets/secrets_test.cpp',
-    gate: /int main\(\) \{\s*(\/\/[^\n]*\n\s*)*if \(!getp\(getp\(sharedConfig\(\), Value\("options"\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << " {2}SKIP \[secrets\]: [^"]+\\n";\s*RUN\(t_auth_off\);\s*return sdktest::summary\("secrets_test"\);\s*\}/,
+    gate: /int main\(\) \{\s*(\/\/[^\n]*\n\s*)*if \(!getp\(sdktest::atHome\(getp\(sharedConfig\(\), Value\("options"\)\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << " {2}SKIP \[secrets\]: [^"]+\\n";\s*RUN\(t_auth_off\);\s*return sdktest::summary\("secrets_test"\);\s*\}/,
     whole: (src) => 2 === count(src, /^ {2,4}RUN\(t_auth_off\);$/gm) ? null : 'the auth-off case is not run in both branches',
   },
   ocaml: {
