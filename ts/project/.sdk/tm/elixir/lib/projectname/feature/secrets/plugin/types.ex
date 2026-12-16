@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/plugin sdk-20261215-2315-0 (elixir/lib/voxgig_plugin/types.ex)
-# Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261215-2315-0]
+# VENDORED: @voxgig/plugin sdk-20261216-1154-0 (elixir/lib/voxgig_plugin/types.ex)
+# Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 defmodule Voxgig.Plugin.Types do
   @moduledoc """

@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (elixir/plugins/http.ex)
-# Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+# VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (elixir/plugins/http.ex)
+# Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # One HTTP round-trip, framed in-tree over OTP's own sockets - and
 # OUTSIDE THE CORE, because a socket is what makes a kind a plugin. Seven

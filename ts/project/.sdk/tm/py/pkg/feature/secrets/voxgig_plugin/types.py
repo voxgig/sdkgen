@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/plugin 0.3.0 (python/voxgig_plugin/types.py)
-# Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261215-2315-0]
+# Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 """Shared types. Deliberately small: the design's section 19 budget says
 the library owns naming, configuration, lifecycle, ordering, binding and

@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/struct 0.2.3 (c/src/transform.c)
-// Source: https://github.com/voxgig/struct @ abb39317b488636c1275037aea371d3381edf354  [tag: sdk-20261215-2315-0]
+// Source: https://github.com/voxgig/struct @ 3e976d1eb66000e7c0e33f8854a37b0acc9d53bf  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
  *
@@ -21,6 +21,8 @@
 /* Forward decls of items shared from inject.c */
 voxgig_value* voxgig_inject_str_v(const char* val, size_t vlen, voxgig_value* store,
                                   voxgig_injection* inj);
+/* From value_io.c: strtod as it reads in the "C" locale. */
+double voxgig_strtod(const char* s, char** end);
 
 /* Local helpers */
 static char* xstrdup_t(const char* s) {
@@ -871,7 +873,7 @@ static voxgig_value* formatter_number(voxgig_value* k, voxgig_value* v, voxgig_v
     return voxgig_retain(v);
   if (voxgig_is_string(v)) {
     char* end = NULL;
-    double d = strtod(voxgig_as_string(v), &end);
+    double d = voxgig_strtod(voxgig_as_string(v), &end);
     if (end && *end == '\0') {
       if (d == floor(d))
         return voxgig_new_int((int64_t)d);
@@ -893,7 +895,7 @@ static voxgig_value* formatter_integer(voxgig_value* k, voxgig_value* v, voxgig_
     i = (int32_t)voxgig_as_int(v);
   else if (voxgig_is_string(v)) {
     char* end = NULL;
-    double d = strtod(voxgig_as_string(v), &end);
+    double d = voxgig_strtod(voxgig_as_string(v), &end);
     if (end && *end == '\0')
       i = (int32_t)d;
   }

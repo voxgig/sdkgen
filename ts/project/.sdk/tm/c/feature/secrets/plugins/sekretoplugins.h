@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (c/plugins/sekretoplugins.h)
-// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (c/plugins/sekretoplugins.h)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* The eleven provider kinds that are NOT built in, each a voxgig/plugin
  * definition, plus the transport and the SigV4 signing that come with

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (kotlin/src/Spec.kt)
-// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (kotlin/src/Spec.kt)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The declarative form of a provider, and the credentials it may carry.
 //

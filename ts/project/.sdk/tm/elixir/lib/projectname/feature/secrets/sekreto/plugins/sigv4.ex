@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (elixir/plugins/sigv4.ex)
-# Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+# VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (elixir/plugins/sigv4.ex)
+# Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # AWS Signature Version 4, hand-rolled - and OUTSIDE THE CORE, because it
 # is the library's one cryptographic edge. Only the two aws kinds sign

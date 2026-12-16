@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (clojure/src/voxgig/sekreto/chain.clj)
-;; Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+;; VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (clojure/src/voxgig/sekreto/chain.clj)
+;; Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; The chain: a Sekreto is an ordered list of providers on a voxgig/plugin
 ;; host. `get` asks each in turn and returns the first hit, so an app can be

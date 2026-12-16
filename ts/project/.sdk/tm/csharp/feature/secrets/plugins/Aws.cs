@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (csharp/plugins/Aws.cs)
-// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (csharp/plugins/Aws.cs)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // AWS Secrets Manager and SSM Parameter Store, as voxgig/plugin
 // definitions - and the SigV4 signing they need.

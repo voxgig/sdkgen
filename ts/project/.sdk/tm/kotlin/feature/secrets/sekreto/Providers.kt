@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261215-2315-0 (kotlin/src/Providers.kt)
-// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261215-2315-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (kotlin/src/Providers.kt)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // THE BUILT-IN PROVIDER KINDS - the same four in every port.
 //

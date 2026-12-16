@@ -2174,12 +2174,15 @@ its level leaves out. It changes nothing an application calls, but for a
 off is no longer handed that level's records.
 
 4.76.0 also takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
-libraries from a newer checkpoint, and two of the changes reach an
-application through what it reads or stores. In `ts`, `js`, `py`, `rb` and
-`php` a request body's keys now go out in the order the caller gave them,
-and in `py`, `rb` and `php` an entity's data keeps the order of the
-response, as
+libraries from a newer checkpoint, and three of the changes reach what an
+application sends, reads, or stores. In `ts`, `js`, `py`, `rb` and `php` a
+request body's keys now go out in the order the caller gave them, and in
+`py`, `rb` and `php` an entity's data keeps the order of the response, as
 [Expect a map's keys in the order they arrived](#expect-a-maps-keys-in-the-order-they-arrived)
+describes. In `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` and `perl` a JSON
+request body now carries every digit of each number, where it rounded some,
+as
+[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
 describes. An `elixir` SDK now frees the struct rows each call made, which
 breaks a callback that stores what the SDK hands it, as
 [Keep what an `elixir` callback stores](#keep-what-an-elixir-callback-stores)
@@ -2646,8 +2649,10 @@ SDK keeps building every record.
 ### Expect a map's keys in the order they arrived
 
 Most vendored files change by their header alone, which names the new
-checkpoint. One change reaches what an application reads: `transform`
-copies a map whole in the order of its keys, at every depth, where it
+checkpoint. Two changes in content reach what an application sends or
+reads: the digits of a number, as
+[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
+describes, and this one: `transform` copies a map whole in the order of its keys, at every depth, where it
 sorted them by name. The SDK builds a request body from the caller's data
 with `transform`, and in `py`, `rb` and `php` it builds an entity's data
 from the response the same way. So the keys now come out in the order the
@@ -2688,6 +2693,41 @@ The rest of the library change is additions and corrections:
 - The `omni` runner carried with the generated tests reads a cyclic or
   live value in `match`, `jsonstr` and `errify` in the ports that failed on
   one, and its `ts` and `js` copies move to 0.3.0.
+
+### Expect every digit of a number in a JSON body
+
+An SDK in `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` or `perl` now writes
+each number of a JSON request body with the digits `JSON.stringify` writes:
+the fewest that read back as the same number. Until 4.76.0 those SDKs
+rounded some numbers, so the server received a value other than the one the
+caller passed:
+
+| Target | What 4.75.0 sent |
+| --- | --- |
+| `c`, `cpp`, `java`, `kotlin`, `scala` | Six significant digits for a number with a fraction, or for a whole number of 10^15 or more: 53.3498053 went as `53.3498`, and 1765432109876.5 as `1.76543e+12`. In `java`, `kotlin` and `scala` a `long` went the same way. |
+| `perl` | Fifteen significant digits: 0.1234567890123456 went as `0.123456789012346`. |
+| `lua` | Fourteen significant digits: 0.1234567890123456 went as `0.12345678901235`. A body that held a whole number of 2^63 or more went as the text `__JSONIFY_FAILED__`. |
+| `clojure` | A body that held a whole number of 2^63 or more went as the text `null`. |
+
+From 4.76.0 each of them sends 53.3498053 as `53.3498053` and
+1765432109876.5 as `1765432109876.5`. `clojure` and `zig` keep their own
+form of a number, such as `1.0E21` in `clojure`, which a JSON parser reads
+as the same value.
+
+In `c` and `cpp` the JSON reader and writer no longer follow the program's
+locale. A program that set a locale with a decimal comma, such as
+`de_DE.UTF-8`, read 53.3498053 in a response as 53, and sent it as
+`53,3498`, which a server reads as two numbers in a list and refuses in a
+map. Both now read and write `53.3498053` in every locale.
+
+In `lua` and `zig`, a map key that held a quote or a backslash, or a string
+that held a control character, could make the body invalid JSON. Keys and
+control characters are now escaped as `JSON.stringify` escapes them.
+
+The server now reads the value the caller passed, so an application needs no
+change for this. A test of the project's own that compares a body's text, or
+a recorded fixture that holds it, needs the new digits. The `hmac` feature
+signs the body as the transport sends it, so its signature follows.
 
 ### Keep what an `elixir` callback stores
 
@@ -2870,7 +2910,7 @@ each thread.
 | `ts` | `src/feature/log/LogFeature.ts` | The feature asks the logger whether a level is on before it builds a record, and the built-in logger answers through `isLevelEnabled`. |
 | `js` | `src/feature/log/LogFeature.js` | The same. |
 | `go` | `feature/log_feature.go` | The feature asks the logger's handler whether a level is on before it builds a record. |
-| every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261215-2315-0`, and a file that one of this release's library changes reaches changes in content. |
+| every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
 | `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
 | `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
 | `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<name>/make_options.ex`, and `lib/<name>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
