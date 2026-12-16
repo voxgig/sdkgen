@@ -14,6 +14,7 @@
             [sdk.test.clean :as clean]
             [sdk.test.concurrency :as concurrency]
             [sdk.gentest :as gentest]
+            [sdk.config :as config]
             [clojure.java.io :as io]))
 
 ;; FEATURE SUITES THAT SHIP AS THEIR OWN FILE.
@@ -146,6 +147,10 @@
     (clean/run rec)
     (run-codec-suite rec)
     (run-binary-suite rec)
+    ;; Every client reads the one config, so a suite that changed it changed
+    ;; what each client after it read.
+    (rec "config-unchanged" (.equals ^Object (config/shared-config) (config/make-config))
+         "a suite changed the config every client reads")
     (let [fails (filter (complement :ok) @results)
           np (count (filter :ok @results))
           nf (count fails)]

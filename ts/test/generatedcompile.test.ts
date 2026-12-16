@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -22726,5 +22726,357 @@ describe('a model past what one JVM method holds compiles', () => {
       .test(ran.out), 'clojure: the config did not load, or differs from its data:\n' + tail(ran.out))
     ok(/^\(defn- config-part-\d+ \[\]/m.test(config),
       'clojure: the literal is one function, so this model no longer tests the limit')
+  })
+})
+
+
+// Each target's widest type that keeps its shape, beside one a field wider.
+// Each width is the fields beside the id.
+const WIDE_TYPES: Record<string, { widths: number[], kept: RegExp, past: RegExp }> = {
+  java: { widths: [253, 254], kept: /^ {2}public record Widea\(/m, past: /^ {2}public static final class Wideb \{$/m },
+  kotlin: { widths: [244, 245], kept: /^ {2}data class Widea\(/m, past: /^ {2}class Wideb \{$/m },
+  scala: { widths: [253, 254], kept: /^ {2}final case class Widea\(/m, past: /^ {2}final class Wideb \{$/m },
+}
+
+
+// Loads every class of the typed model in `dir`, as a caller naming one does.
+const TYPES_PROBE_JAVA = `import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.stream.Collectors;
+
+public class TypesProbe {
+  public static void main(String[] args) throws Exception {
+    Path root = Paths.get(args[0]);
+    List<String> names;
+    try (var walk = Files.walk(root)) {
+      names = walk.map((p) -> root.relativize(p).toString().replace('\\\\', '/'))
+        .filter((n) -> n.matches(".*Types\\\\$[^/]*\\\\.class"))
+        .map((n) -> n.substring(0, n.length() - 6).replace('/', '.'))
+        .sorted().collect(Collectors.toList());
+    }
+    try (URLClassLoader loader = new URLClassLoader(new URL[] { root.toUri().toURL() }, null)) {
+      for (String name : names) {
+        Class.forName(name, false, loader);
+      }
+    }
+    System.out.println("types: " + names.size() + " loaded");
+  }
+}
+`
+
+
+function wideTypes(target: string, files: Record<string, string>): void {
+  const path = Object.keys(files).find((p) => /^core\/\w+Types\.(java|kt|scala)$/.test(p))
+  ok(null != path, target + ': no typed model was generated')
+  const { kept, past } = WIDE_TYPES[target]
+  ok(kept.test(files[path!]) && past.test(files[path!]),
+    target + ': the model no longer puts one type at the limit and one past it')
+}
+
+
+describe('a type past what a JVM method takes compiles', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wide-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('java: a type past what a record holds compiles', async (t) => {
+    const mvn = toolchain('mvn')
+    if (null == mvn || null == toolchain('javac')) return t.skip('needs maven and a JDK')
+
+    const sdkroot = Path.join(tmp, 'java')
+    const files = await generateTo('java', sdkroot, wideModel(WIDE_TYPES.java.widths))
+
+    const built = run(mvn, ['-B', '-q', '-DskipTests', 'compile'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('java: ' + tail(built.out, 3))
+    ok(built.ok, 'java: the SDK does not compile:\n' + tail(built.out))
+    wideTypes('java', files)
+  })
+
+
+  test('kotlin: a type past what a data class holds compiles and loads', async (t) => {
+    const gradle = toolchain('gradle')
+    const javac = toolchain('javac')
+    const java = toolchain('java')
+    if ('win32' === process.platform || null == gradle || null == javac || null == java) {
+      return t.skip('needs gradle and a JDK (and not windows, where gradle hangs)')
+    }
+
+    const sdkroot = Path.join(tmp, 'kotlin')
+    const files = await generateTo('kotlin', sdkroot, wideModel(WIDE_TYPES.kotlin.widths))
+
+    const built = run(gradle, ['--console=plain', 'compileKotlin'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('kotlin: ' + tail(built.out, 3))
+    ok(built.ok, 'kotlin: the SDK does not compile:\n' + tail(built.out))
+
+    // kotlinc writes a class the JVM refuses to load, so the check is a load.
+    const probe = Path.join(sdkroot, 'zz-probe')
+    Fs.mkdirSync(probe, { recursive: true })
+    Fs.writeFileSync(Path.join(probe, 'TypesProbe.java'), TYPES_PROBE_JAVA)
+    const compiled = run(javac, ['-d', probe, Path.join(probe, 'TypesProbe.java')], sdkroot)
+    ok(compiled.ok, 'kotlin: the probe does not compile:\n' + tail(compiled.out))
+    const ran = run(java, ['-cp', probe, 'TypesProbe', Path.join(sdkroot, 'build', 'classes', 'kotlin', 'main')],
+      sdkroot)
+    ok(ran.ok && /^types: [1-9]\d* loaded$/m.test(ran.out), 'kotlin: a type does not load:\n' + tail(ran.out))
+    wideTypes('kotlin', files)
+  })
+
+
+  test('scala: a type past what a case class holds compiles', async (t) => {
+    const make = toolchain('make')
+    if (null == make || null == toolchain('javac') || null == toolchain('scala-cli')) {
+      return t.skip('needs make, javac and scala-cli')
+    }
+
+    const sdkroot = Path.join(tmp, 'scala')
+    const files = await generateTo('scala', sdkroot, wideModel(WIDE_TYPES.scala.widths))
+
+    const built = run(make, ['build'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (built.timedOut) return t.skip('scala: ' + tail(built.out, 3))
+    ok(built.ok, 'scala: the SDK does not compile:\n' + tail(built.out))
+    wideTypes('scala', files)
+  })
+})
+
+
+// More checks than one method holds, even at the fewest bytes a check takes.
+const JVM_METHOD_CHECKS = Math.floor(65535 / 25)
+
+
+// `count` copies of the model's first active entity, each named for itself: a
+// model this wide passes what one aontu source unifies within its budget.
+function copyEntity(model: any, count: number): void {
+  const entities = model.main.kit.entity
+  const name = Object.keys(entities).find((key) => true === entities[key].active)!
+  const Name = name[0].toUpperCase() + name.slice(1)
+  const text = JSON.stringify(entities[name])
+  for (let i = 0; i < count; i++) {
+    const copy = 'item' + String(i).padStart(3, '0')
+    entities[copy] = JSON.parse(text.split(name).join(copy).split(Name).join('I' + copy.slice(1)))
+  }
+}
+
+
+describe('generated tests past what one JVM method holds load', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-gentest-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('clojure: the generated tests of a model past one method load', async (t) => {
+    const clj = toolchain('clojure')
+    if (null == clj) return t.skip('needs clojure')
+
+    const sdkroot = Path.join(tmp, 'clojure')
+    const files = await generateTo('clojure', sdkroot, largeModel(1, 1) + "main: kit: config: repr: 'data'\n",
+      undefined, undefined, (model: any) => copyEntity(model, 269))
+
+    const ran = run(clj, ['-M:test-compile'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('clojure: ' + tail(ran.out, 3))
+    ok(ran.ok && /^:ok$/m.test(ran.out), 'clojure: the generated tests do not load:\n' + tail(ran.out))
+    const checks = (files['test/sdk/gentest.clj'].match(/\(t\/run-check rec /g) || []).length
+    ok(JVM_METHOD_CHECKS < checks, 'clojure: one method holds all ' + checks + ' checks, so this model no ' +
+      'longer tests the limit')
+  })
+})
+
+
+// Each probe walks the config a fresh parse builds and counts each key that is
+// not the first String of its text, of every key the config holds.
+const KEYS_PROBE: Record<string, { file: string, source: (pkg: string) => string }> = {
+  java: {
+    file: 'test/ConfigKeysProbeTest.java',
+    source: (pkg) => `package ${pkg}.sdktest;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import ${pkg}.core.Config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+public class ConfigKeysProbeTest {
+  @Test
+  public void eachKeyIsHeldOnce() {
+    Map<String, String> first = new HashMap<>();
+    int[] count = { 0, 0 };
+    walk(Config.makeConfig(), first, count);
+    assertTrue(count[0] > first.size(), "no key repeats, of " + count[0]);
+    assertEquals(0, count[1], "keys held again, of " + count[0]);
+  }
+
+  static void walk(Object v, Map<String, String> first, int[] count) {
+    if (v instanceof Map) {
+      for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+        String k = (String) e.getKey();
+        String f = first.putIfAbsent(k, k);
+        count[0]++;
+        if (null != f && f != k) count[1]++;
+        walk(e.getValue(), first, count);
+      }
+    }
+    else if (v instanceof List) {
+      for (Object o : (List<?>) v) walk(o, first, count);
+    }
+  }
+}
+`,
+  },
+  kotlin: {
+    file: 'test/ConfigKeysProbeTest.kt',
+    source: (pkg) => `package ${pkg}.sdktest
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+import ${pkg}.core.Config
+
+class ConfigKeysProbeTest {
+  @Test
+  fun eachKeyIsHeldOnce() {
+    val first = HashMap<String, String>()
+    val count = intArrayOf(0, 0)
+    walk(Config.makeConfig(), first, count)
+    assertTrue(count[0] > first.size, "no key repeats, of " + count[0])
+    assertEquals(0, count[1], "keys held again, of " + count[0])
+  }
+
+  private fun walk(v: Any?, first: HashMap<String, String>, count: IntArray) {
+    when (v) {
+      is Map<*, *> -> for ((k, x) in v) {
+        val key = k as String
+        val f = first.putIfAbsent(key, key)
+        count[0]++
+        if (null != f && f !== key) count[1]++
+        walk(x, first, count)
+      }
+      is List<*> -> for (x in v) walk(x, first, count)
+    }
+  }
+}
+`,
+  },
+  scala: {
+    file: 'sdktest/ConfigKeysProbe.scala',
+    source: (pkg) => `import java.util.{HashMap, List => JList, Map => JMap}
+
+import ${pkg}.core.Config
+
+object ConfigKeysProbe {
+  def main(args: Array[String]): Unit = {
+    val first = new HashMap[String, String]()
+    var held = 0
+    var again = 0
+    def walk(v: Any): Unit = v match {
+      case m: JMap[_, _] =>
+        m.entrySet().forEach { e =>
+          val k = e.getKey.asInstanceOf[String]
+          val f = first.putIfAbsent(k, k)
+          held += 1
+          if (f != null && !(f eq k)) again += 1
+          walk(e.getValue)
+        }
+      case l: JList[_] => l.forEach(x => walk(x))
+      case _ =>
+    }
+    walk(Config.makeConfig())
+    println(s"config keys: $held held, $again held again")
+    if (held <= first.size || again != 0) sys.exit(1)
+  }
+}
+`,
+  },
+}
+
+
+// The package a generated test file names: its own, or that of the core it imports.
+function testPackage(files: Record<string, string>, path: string): string {
+  const found = /^package ([\w.]+)\.sdktest\b/m.exec(files[path]) ??
+    /^import ([\w.]+)\.core\.\{?Config\b/m.exec(files[path])
+  ok(null != found, 'no package in ' + path)
+  return found![1]
+}
+
+
+describe('a config parse holds each key once', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-keys-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('java: a config parse holds each key once', async (t) => {
+    const command = maven(['-Dtest=ConfigKeysProbeTest'])
+    if (null == command) return t.skip('needs maven and a JDK')
+
+    const sdkroot = Path.join(tmp, 'java')
+    const files = await generateTo('java', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.java.file),
+      KEYS_PROBE.java.source(testPackage(files, 'test/ConstructionTest.java')))
+
+    const ran = run(command.bin, command.args, sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('java: ' + tail(ran.out, 3))
+    ok(ran.ok && /Tests run: 1, Failures: 0, Errors: 0/.test(ran.out),
+      'java: a key is held more than once:\n' + tail(ran.out))
+  })
+
+
+  test('kotlin: a config parse holds each key once', async (t) => {
+    const command = gradleTest('*.ConfigKeysProbeTest')
+    if (null == command) return t.skip('needs gradle (and not windows, where gradle hangs)')
+
+    const sdkroot = Path.join(tmp, 'kotlin')
+    const files = await generateTo('kotlin', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.kotlin.file),
+      KEYS_PROBE.kotlin.source(testPackage(files, 'test/ConstructionTest.kt')))
+
+    const ran = run(command.bin, command.args, sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('kotlin: ' + tail(ran.out, 3))
+    ok(ran.ok, 'kotlin: a key is held more than once:\n' + tail(ran.out))
+  })
+
+
+  test('scala: a config parse holds each key once', async (t) => {
+    const scalacli = toolchain('scala-cli')
+    if (null == scalacli) return t.skip('needs scala-cli')
+
+    const sdkroot = Path.join(tmp, 'scala')
+    const files = await generateTo('scala', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.scala.file),
+      KEYS_PROBE.scala.source(testPackage(files, 'sdktest/ConstructionTest.scala')))
+
+    const ran = run(scalacli, ['run', '.', '--main-class', 'ConfigKeysProbe'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('scala: ' + tail(ran.out, 3))
+    ok(ran.ok && /^config keys: [1-9]\d* held, 0 held again$/m.test(ran.out),
+      'scala: a key is held more than once:\n' + tail(ran.out))
   })
 })

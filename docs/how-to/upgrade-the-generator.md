@@ -2155,13 +2155,15 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 
 ## Upgrade to 4.76.0
 
-4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
-writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal its
-answer once, has a `swift` SDK release a response's bytes before it parses
-the text, has an `rb` or `ocaml` SDK build and run its own tests in less
-time, and has the `ocaml` clients of one process share one config. It
-changes nothing an application calls. Each part below names its target and
-says who needs more than [the safe path](#the-safe-path).
+4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile
+and load, writes a `go` SDK's entity test setup once, has a `go-mcp` tool
+marshal its answer once, has a `swift` SDK release a response's bytes before
+it parses the text, has an `rb` or `ocaml` SDK build and run its own tests in
+less time, has the `ocaml` or Clojure clients of one process share one
+config, has the Java, Kotlin and C# tests read the shared config, and has a
+Java, Kotlin or Scala config hold each key once. It changes nothing an
+application calls. Each part below names its target and says who needs more
+than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2304,6 +2306,103 @@ a program makes its client with a private copy instead:
 `Sdk_features.make_client_base ~config:(Sdk_config.make_config ())
 ~make_feature:Sdk_config.make_feature options`.
 
+### Expect a wide Java, Kotlin or Scala type to compile and load
+
+A type of the typed model whose fields take more parameters than a JVM
+method can is now a plain class. A JVM method takes at most 255 parameter
+slots. A Java record and a Scala case class pass that limit at 255 fields,
+in their constructors, so the SDK did not compile: `javac` reported `too
+many parameters`, and the Scala compiler `a parameter list's length cannot
+exceed 254`. A Kotlin data class passes it at 246 fields, in the `copy`
+method it generates. `kotlinc` compiled that SDK, and the JVM then refused
+to load the type, with `ClassFormatError: Too many arguments in method
+signature`. A type's fields are an entity's fields, or a request type's
+fields and path parameters.
+
+Past those limits, a type has a constructor that takes no arguments and one
+mutable member per field, null until it is set: a `public static final
+class` of public fields in Java, a `class` of `var` properties in Kotlin,
+and a `final class` of `var` fields in Scala. It has none of what a record,
+data class or case class adds: no constructor that takes the fields, no
+`copy`, no accessor per component and no equality by value. A type within
+the limits keeps its shape. No operation takes or returns a type of the
+typed model, so nothing changes for an application that names no such type. A
+project that keeps an edited copy of `EntityTypes_java.ts`,
+`EntityTypes_kotlin.ts` or `EntityTypes_scala.ts` in its `.sdk/src/cmp/`
+takes this release's change to it, or its SDK keeps the old shape.
+
+### Expect the generated Clojure tests of a large model to load
+
+A Clojure SDK's generated tests, `test/sdk/gentest.clj`, held every check of
+every entity in one function, `run`, and a function is one JVM method. With
+more than 250 entities of five operations each, the file failed to load with
+`Method code too large!`, and the SDK's whole test run failed with it. Each
+entity's checks are now in a private function of their own, `run-<entity>`,
+which `run` calls, so the file loads at any number of entities. Each
+entity's direct checks now run right after its other checks, where they ran
+after those of every entity. The checks are the same. A project that keeps
+an edited copy of `Test_clojure.ts` in its `.sdk/src/cmp/` takes this
+release's change to it, or its tests keep the old limit.
+
+### Expect Clojure clients to share one config
+
+A Clojure client built its own copy of the SDK's config each time one was
+made, from `sdk.config/make-config`. A client of a model of 100 entities of
+ten fields held about 1.5 MB of it: 200 such clients held 291 MB, and each
+took 25 ms to make. Every client now reads one config, built on first use
+and returned by `sdk.config/shared-config`. The same 200 clients hold 9 MB,
+and each takes 19 ms. That SDK's own test run, which makes many clients,
+takes 48 seconds where it took 76.
+
+No client changes the config, and each keeps its own options. A load,
+update or remove in test mode marked each required parameter of its point
+in the config with a `$KEY`, and now marks a copy. `make-config` still
+builds a fresh config. An application that changes the config it reaches
+through a client's root context now changes it for every client, and one
+that needs a copy of its own takes it from `make-config`.
+
+A project that keeps an edited copy of `Config_clojure.ts` in its
+`.sdk/src/cmp/` takes this release's change to it: the new `client.clj` and
+generated tests call `shared-config`, which an older copy does not write, so
+the SDK does not load. One that keeps an edited copy of `client.clj` in its
+`.sdk/tm/clojure/` takes the change to it, or its clients keep a config
+each.
+
+### Expect the Java, Kotlin and C# tests to read the shared config
+
+A Java, Kotlin or C# SDK's generated tests asked whether the SDK carries a
+feature by building a fresh copy of its whole config each time they asked:
+`hasFeature` in each Java entity test and in the clean test,
+`FeatureHarness.fhHasFeature` in Java and Kotlin, and `Fh.HasFeature` in C#.
+Java's feature corpus test built one to find a binary slot. Each now reads
+the config every client shares, from `Config.sharedConfig()` or
+`SdkConfig.SharedConfig()`, and only the construction tests, which change
+what they read, build their own. The tests check what they checked. For a
+Java SDK of 40 entities with every feature on, its entity tests with the
+clean and feature tests take 26 seconds where they took 28, at a peak of
+397 MB where it was 404 MB. A project that keeps an edited copy of `TestEntity_java.ts` or
+`TestClean_java.ts` in its `.sdk/src/cmp/`, or of a feature harness or
+`FeatureCorpusTest.java` in its `.sdk/tm/`, takes this release's change to
+it, or those tests keep building the config.
+
+### Expect a Java, Kotlin or Scala config to hold each key once
+
+A Java, Kotlin or Scala SDK builds its config by parsing the JSON it
+carries, and the parse made a new string of each key it read, wherever the
+key repeated. The config of a model of 150 entities of ten fields holds
+22,379 keys, of 202 distinct texts. `makeConfig` now parses with
+`Json.parseModel`, which holds each distinct key once, so in Java that
+config takes 2.9 MB where it took 4.0 MB. The config holds the same keys
+and values as before. A response is still parsed by `Json.parse`, which
+holds its keys as it reads them, so no server chooses what a parse keeps.
+
+A project that keeps an edited copy of `utility/Json.java` or
+`utility/Json.kt` in its `.sdk/tm/` takes this release's change to it: the
+new config calls `Json.parseModel`, which an older copy lacks, so the SDK
+does not compile. One that keeps an edited copy of `Config_java.ts`,
+`Config_kotlin.ts` or `Config_scala.ts` in its `.sdk/src/cmp/` takes the
+change to it, or its config keeps a string per key.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2322,6 +2421,19 @@ a program makes its client with a private copy instead:
 | `ocaml` | `sdk_client.ml` | The constructors pass `Sdk_config.shared_config ()`. |
 | `ocaml` | `sdk_features.ml` | The `test` feature's mock reads a copy of a point's arguments. |
 | `ocaml` | `test/t_construction.ml` and `test/t_main.ml` | Test that clients share one config, and that the suite leaves it as built. |
+| `java` | `core/<Name>Types.java` | A type of more than 254 fields is a class of public fields, not a record. |
+| `kotlin` | `core/<Name>Types.kt` | A type of more than 245 fields is a class of `var` properties, not a data class. |
+| `scala` | `core/<Name>Types.scala` | A type of more than 254 fields is a class of `var` fields, not a case class. |
+| `clojure` | `test/sdk/gentest.clj` | Each entity's checks are in a private function, `run-<entity>`, that `run` calls. |
+| `clojure` | `src/sdk/config.clj` and `src/sdk/client.clj` | `shared-config` returns the one config that `make-sdk` gives every client. |
+| `clojure` | `src/sdk/features.clj` | The `test` feature reads a point's required parameters from a copy. |
+| `clojure` | `test/sdk/test/construction.clj` and `test/sdk/test_runner.clj` | The tests check that clients share the config, and that no test changes it. |
+| `java` | `test/<Entity>EntityTest.java`, `test/CleanTest.java`, `test/FeatureHarness.java` and `test/FeatureCorpusTest.java` | The tests read the shared config, where they built a fresh one. |
+| `kotlin` | `test/FeatureHarness.kt` | The same. |
+| `csharp` | `test/FeatureHarness.cs` | The same. |
+| `java` | `utility/Json.java` and `core/Config.java` | `Json.parseModel` holds each distinct key once, and `makeConfig` parses with it. |
+| `kotlin` | `utility/Json.kt` and `core/Config.kt` | The same. |
+| `scala` | `utility/Json.java` and `core/Config.scala` | The same. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

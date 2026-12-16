@@ -1461,7 +1461,7 @@
                 (t/is-true (re-find #"^\w+SDK: \w+: The file does not match" (:msg e)) (:msg e)))))]
          ["A6: a stream() is recorded as handed over, with no byte count"
           (fn []
-            (when (let [fcfg (vs/getprop (config/make-config) "feature")]
+            (when (let [fcfg (vs/getprop (config/shared-config) "feature")]
                     (and (some? (vs/getprop fcfg "metrics")) (some? (vs/getprop fcfg "audit"))))
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
                     c (client/make-sdk (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
@@ -1738,7 +1738,7 @@
     ss))
 
 ;; Whether the SDK carries a feature, read off its own config.
-(defn- feature-on? [nm] (some? (vs/getprop (vs/getprop (config/make-config) "feature") nm)))
+(defn- feature-on? [nm] (some? (vs/getprop (vs/getprop (config/shared-config) "feature") nm)))
 
 (defn- transport-cases [has found]
   (let [r (first (:read found))

@@ -428,8 +428,8 @@ describe('scaffold components are type-checked', () => {
 
 
 const CLONES_CFGOPTS = [
-  'c', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml',
-  'perl', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig',
+  'c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua',
+  'ocaml', 'perl', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig',
 ]
 
 // php needs no clone: its arrays are copy-on-write value types, so merge
@@ -478,7 +478,7 @@ function sharesConfig(lang: string): boolean {
       continue
     }
     const src = readFileSync(Path.join(cmp, e), 'utf8')
-    if (/shared_config|SharedConfig|sharedConfig|config_shared/.test(src)) {
+    if (/shared_config|shared-config|SharedConfig|sharedConfig|config_shared/.test(src)) {
       return true
     }
   }

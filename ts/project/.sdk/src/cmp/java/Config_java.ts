@@ -123,7 +123,7 @@ public final class Config {
   private Config() {}
 
   public static Map<String, Object> makeConfig() {
-    return (Map<String, Object>) Json.parse(configJson());
+    return (Map<String, Object>) Json.parseModel(configJson());
   }
 
   // SHARED CONFIG (sdkgen rung L2).

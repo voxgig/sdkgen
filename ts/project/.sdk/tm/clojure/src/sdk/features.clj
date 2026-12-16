@@ -541,7 +541,8 @@
             (map #(vs/getelem points %) (range 1 (vs/size points))))))
 
 (defn- reqd-names [point kind]
-  (vs/transform (vs/select (vs/getpath point (str "args." kind)) (vs/jm "reqd" true))
+  ;; select marks each child with its key, and the point is the shared config's.
+  (vs/transform (vs/select (vs/clone (vs/getpath point (str "args." kind))) (vs/jm "reqd" true))
                 (vs/jt "`$EACH`" "" "`$KEY.name`")))
 
 (defn- test-build-args [ctx op args]
