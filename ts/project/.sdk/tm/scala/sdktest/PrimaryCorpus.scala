@@ -157,7 +157,11 @@ object PrimaryCorpus {
     vget(ctxmap, "reqmatch") match { case Noval => (); case v => ctx.reqmatch = jmap(v) }
     vget(ctxmap, "data") match { case Noval => (); case v => ctx.data = jmap(v) }
     vget(ctxmap, "match") match { case Noval => (); case v => ctx.matchData = jmap(v) }
-    vget(ctxmap, "options") match { case m @ VMap(_) => ctx.options = jmap(m); case _ => }
+    // Options a case names are read as makeOptions would read them, not from the client's table.
+    vget(ctxmap, "options") match {
+      case m @ VMap(_) => ctx.options = SdkTestSupport.atPath(jmap(m)); ctx.optable = null
+      case _ =>
+    }
     vget(ctxmap, "config") match { case m @ VMap(_) => ctx.config = jmap(m); case _ => }
     // A context starts with no step output; a case may set some, such as the auth step's mark.
     vget(ctxmap, "out") match { case m @ VMap(_) => ctx.out.putAll(jmap(m)); case _ => }
@@ -235,7 +239,7 @@ object PrimaryCorpus {
 
   private def clientFor(name: String, shared: ProjectNameSDK): ProjectNameSDK =
     sectionSetup(sectionRun(name)) match {
-      case m @ VMap(_) => ProjectNameSDK.testSDK(null, jmap(m))
+      case m @ VMap(_) => ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(jmap(m)))
       case _           => shared
     }
 
@@ -395,14 +399,14 @@ object PrimaryCorpus {
     }
     // Read from the config, never from a probe: a probe that finds no
     // credential is the regression this section exists to catch.
-    if (SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]]
+    if (SdkTestSupport.atHome(SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]])
       .containsKey("auth")) {
       val pinned = SdkTestSupport.keyed(sectionSetup(sectionRun("prepareAuth")) match {
         case m @ VMap(_) => jmap(m)
         case _           => null
       })
       if (null == pinned) REPORT.skip("prepareAuth", SdkTestSupport.UNKEYED)
-      else runset("prepareAuth", ProjectNameSDK.testSDK(null, pinned)) { (c, _) =>
+      else runset("prepareAuth", ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(pinned))) { (c, _) =>
         u.prepareAuth(c); specValue(c.spec)
       }
     }
@@ -454,9 +458,17 @@ object PrimaryCorpus {
     runsetArgs("makeOptions") { args =>
       val in = argAt(args, 0)
       val c = corpusCtx(sdk, VMap(MLinkedHashMap.empty[String, Value]))
-      vget(in, "config") match { case Noval => (); case v => c.config = jmap(v) }
-      vget(in, "options") match { case Noval => (); case v => c.options = jmap(v) }
-      toValue(u.makeOptions(c))
+      vget(in, "config") match {
+        case Noval => ()
+        case v =>
+          c.config = jmap(v)
+          c.config.get("options") match {
+            case o: JMap[_, _] => c.config.put("options", SdkTestSupport.atPath(o.asInstanceOf[JMap[String, Object]]))
+            case _ =>
+          }
+      }
+      vget(in, "options") match { case Noval => (); case v => c.options = SdkTestSupport.atPath(jmap(v)) }
+      toValue(SdkTestSupport.atHome(u.makeOptions(c)))
     }
     runsetArgs("operator") { args =>
       val in = argAt(args, 0)

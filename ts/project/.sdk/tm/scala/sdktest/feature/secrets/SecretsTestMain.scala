@@ -36,7 +36,7 @@ import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
-import SCALAPACKAGE.utility.Json
+import SCALAPACKAGE.utility.{Json, OptionUtility}
 
 object SecretsTestMain {
 
@@ -49,7 +49,8 @@ object SecretsTestMain {
   // lower-cased as prepareAuth sends it. Read from a default client because
   // a test's `auth: null` leaves no name to read.
   private lazy val CREDHEADER: String =
-    ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth") match {
+    SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).optionsMap())
+      .get("auth") match {
       case auth: JMap[_, _] => auth.asInstanceOf[JMap[String, Object]].get("name") match {
         case s: String if s.nonEmpty => s.toLowerCase(java.util.Locale.ROOT)
         case _ => "authorization"
@@ -73,7 +74,8 @@ object SecretsTestMain {
   // the token is the key half of the encoded pair, and a prefix is
   // space-joined.
   private lazy val CREDFORM: (String, Boolean) =
-    ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth") match {
+    SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).optionsMap())
+      .get("auth") match {
       case auth: JMap[_, _] =>
         (auth.get("prefix") match { case s: String => s; case _ => "" },
           java.lang.Boolean.TRUE == auth.get("basic"))
@@ -257,14 +259,14 @@ object SecretsTestMain {
     withSecrets { extend =>
       val opts = sdkopts(w, extra*)
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      new ProjectNameSDK(opts)
+      SdkTestSupport.extendedClient(opts)
     }
 
   private def testModeClient(w: Wire, extra: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
       val opts = sdkopts(w, extra*)
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      ProjectNameSDK.testSDK(null, opts)
+      SdkTestSupport.extendedClient(opts, o => ProjectNameSDK.testSDK(null, o))
     }
 
   // ---- driving real entity operations --------------------------------------
@@ -355,7 +357,7 @@ object SecretsTestMain {
   // The feature-inactive baseline: bit-identical behaviour.
 
   private def testInactive(): Unit = {
-    val client = ProjectNameSDK.testSDK(null, keyed(jmap("apikey" -> "OPTKEY01")))
+    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(jmap("apikey" -> "OPTKEY01"))))
     val fetchdef = client.prepare(jmap("path" -> "/"))
     val headers = fetchdef.get("headers").asInstanceOf[JMap[String, Object]]
     credentialIs("inactive.apikey", headers.get(CREDHEADER).asInstanceOf[String], "OPTKEY01")
@@ -363,7 +365,7 @@ object SecretsTestMain {
     check("inactive.nofeature", null == secretsFeatureOf(client),
       "no model activation and no extend: the feature must not be installed")
 
-    val bare = ProjectNameSDK.testSDK(null, keyed(null))
+    val bare = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null)))
     val bareheaders = bare.prepare(jmap("path" -> "/"))
       .get("headers").asInstanceOf[JMap[String, Object]]
     check("inactive.noapikey", !bareheaders.containsKey(CREDHEADER),
@@ -411,7 +413,7 @@ object SecretsTestMain {
     // safe to read from every concurrent operation.
     eqs("chain.omitted.state", "CHAINKEY02", secretsFeatureOf(client).credential())
     eqs("chain.omitted.optionsfrozen", "",
-      client.optionsMap().get("apikey") match { case s: String => s; case _ => "" })
+      SdkTestSupport.atHome(client.optionsMap()).get("apikey") match { case s: String => s; case _ => "" })
   }
 
   private def testResolvedKeyPaired(): Unit = {
@@ -488,7 +490,7 @@ object SecretsTestMain {
 
     // The suppression survives option validation rather than being replaced
     // by the optspec's default auth map.
-    val opts = client.optionsMap()
+    val opts = SdkTestSupport.atHome(client.optionsMap())
     check("chain.authnull.survives", opts.containsKey("auth") && null == opts.get("auth"),
       "options.auth must stay a present null, got " + opts.get("auth"))
   }
@@ -961,7 +963,7 @@ object SecretsTestMain {
         "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts()).direct(jmap("path" -> "/thing"))
 
       val headers = ProjectNameSDK.testSDK(null,
-        keyed(jmap("secret" -> "PASS01", "auth" -> auth(), "apikey" -> "ACCESS02")))
+        SdkTestSupport.atPath(keyed(jmap("secret" -> "PASS01", "auth" -> auth(), "apikey" -> "ACCESS02"))))
         .prepare(jmap("path" -> "/")).get("headers").asInstanceOf[JMap[String, Object]]
 
       eqi("exchange.replaced.retried", 2, w.api().length)
@@ -1024,7 +1026,7 @@ object SecretsTestMain {
 
     // trim: false ships this suite into trees whose model leaves secrets off,
     // and there the option spec holds none of its options to refuse.
-    val specced = Schema.optspec.get("feature") match {
+    val specced = OptionUtility.walk(Schema.optspec, OptionUtility.path("feature")) match {
       case f: JMap[_, _] => f.containsKey("secrets")
       case _ => false
     }
@@ -1228,7 +1230,7 @@ object SecretsTestMain {
           "name" -> "refresh_token",
           "exchange" -> x)))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      new ProjectNameSDK(keyed(opts))
+      SdkTestSupport.extendedClient(keyed(opts))
     }
 
   // The direct call's result, and its error message (the result when none).
@@ -1412,7 +1414,7 @@ object SecretsTestMain {
         "allow" -> jmap("op" -> "direct"),
         "feature" -> grantOpts(clientStore()))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      new ProjectNameSDK(keyed(opts))
+      SdkTestSupport.extendedClient(keyed(opts))
     })._2
 
   private def testClientCredentialsGrant(): Unit = {
@@ -1592,8 +1594,8 @@ object SecretsTestMain {
   def main(args: Array[String]): Unit = {
     // Read from the config, never from a probe: an SDK whose config declares
     // no auth places no credential, and these tests assert on the one it places.
-    val declared = SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]]
-      .containsKey("auth")
+    val declared = SdkTestSupport.atHome(
+      SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]]).containsKey("auth")
     if (!declared) {
       println("SKIP secrets: this SDK's config declares no auth, so it places no credential")
     }

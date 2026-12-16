@@ -1,11 +1,12 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
-import type { FileLang } from '@voxgig/sdkgen'
+import type { FileLang, OptionPairs } from '@voxgig/sdkgen'
 
-import { scalaVarName, scalaPackage, scalaLit } from './utility_scala'
+import { scalaVarName, scalaPackage, scalaLit, scalaOptionMap } from './utility_scala'
 
 import { LANG, javaMapItems, javaMapOf } from './Language_scala'
 
@@ -38,6 +39,15 @@ function mapLiteral(items: Item[]): string {
 }
 
 
+// A lone map at the top breaks after its key, as the example has always shown it.
+function openedMap(pairs: OptionPairs): string {
+  const [key, value] = pairs[0]
+  return 1 === pairs.length && Array.isArray(value) ?
+    'java.util.Map.of(' + JSON.stringify(key) + ',\n  ' + scalaOptionMap(value) + ')' :
+    scalaOptionMap(pairs)
+}
+
+
 // The entity's files as this target's reference and README show them.
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
@@ -55,9 +65,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const opened = 'val client = new ' + SDK + '(' + (feature ?
-    'java.util.Map.of("feature",\n  java.util.Map.of("binary", java.util.Map.of("active", true)))' :
-    'null') + ')\n'
+  const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const opened = 'val client = new ' + SDK + '(' +
+    (0 === switched.length ? 'null' : openedMap(switched)) + ')\n'
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'val ' + eVar + ' = client.' + accessor + '(null).asInstanceOf[' + cls + ']\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -119,9 +131,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts, ctrl)',
         returns: 'Array[Byte]',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), ' +
-          'within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' +
+          within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

@@ -106,8 +106,8 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   scala: {
     file: 'scala/sdktest/PrimaryCorpus.scala',
-    reads: /if \(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\s*\.containsKey\("auth"\)\) \{[\s\S]*?runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
-    runs: /runset\("prepareAuth", ProjectNameSDK\.testSDK\(null, pinned\)\)/,
+    reads: /if \(SdkTestSupport\.atHome\(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\)\s*\.containsKey\("auth"\)\) \{[\s\S]*?runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
+    runs: /runset\("prepareAuth", ProjectNameSDK\.testSDK\(null, SdkTestSupport\.atPath\(pinned\)\)\)/,
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',

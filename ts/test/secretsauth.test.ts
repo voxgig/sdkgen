@@ -107,7 +107,7 @@ const SUITES: Record<string, Suite> = {
   },
   scala: {
     file: 'scala/sdktest/feature/secrets/SecretsTestMain.scala',
-    gate: /def main\(args: Array\[String\]\): Unit = \{\s*(\/\/[^\n]*\n\s*)*val declared = SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\s*\.containsKey\("auth"\)\s*if \(!declared\) \{\s*println\("SKIP secrets: [^"]+"\)\s*\}\s*val placing: List\[\(String, \(\) => Unit\)\] = List\(/,
+    gate: /def main\(args: Array\[String\]\): Unit = \{\s*(\/\/[^\n]*\n\s*)*val declared = SdkTestSupport\.atHome\(\s*SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\)\.containsKey\("auth"\)\s*if \(!declared\) \{\s*println\("SKIP secrets: [^"]+"\)\s*\}\s*val placing: List\[\(String, \(\) => Unit\)\] = List\(/,
     whole: (src) => /val cases: List\[\(String, \(\) => Unit\)\] =\s*\(if \(declared\) placing else Nil\) :\+ \("authOff" -> \(\(\) => testAuthOff\(declared\)\)\)/.test(src)
       ? null : 'the auth-off case is not run whatever the config declares',
   },

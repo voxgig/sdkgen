@@ -4,7 +4,7 @@ import java.io.{ByteArrayOutputStream, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, Collections, LinkedHashMap, WeakHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
-import SCALAPACKAGE.utility.{Media, Transfer}
+import SCALAPACKAGE.utility.{Media, OptionUtility, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Where a download is written: a plugin's file, a caller's stream, memory.
@@ -737,7 +737,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val max = BinaryFeature.maxBuffer(ctx)
     if (memory && 0 <= length && length > max) {
       throw ctx.makeError("binary_too_large", "response: body of " + length +
-        " bytes exceeds maxBuffer (" + max + " bytes)")
+        " bytes exceeds " + OptionUtility.path("limit.buffer") + " (" + max + " bytes)")
     }
 
     val content = BinaryFeature.offeredDigest(header("content-digest"))
@@ -780,7 +780,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val verify = digest != null && plugins.containsKey("digest")
     new BinaryExpect(length,
       if (memory) max else if (length < 0) maxBytes else -1L,
-      if (memory) "maxBuffer" else "maxBytes",
+      if (memory) OptionUtility.path("limit.buffer") else "maxBytes",
       if (verify) digest._1 else null, if (verify) digest._2 else null, encoded)
   }
 
@@ -888,8 +888,8 @@ object BinaryFeature {
   }
 
   def maxBuffer(ctx: Context): Long =
-    Transfer.numericOption(Struct.getprop(ctx.options, "maxBuffer"),
-      Transfer.numericOption(Schema.optspec.get("maxBuffer"), 16777216L))
+    Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")),
+      Transfer.numericOption(OptionUtility.walk(Schema.optspec, OptionUtility.path("limit.buffer")), 16777216L))
 
   private def unsafe(cp: Int): Boolean =
     cp <= 0x1f || (0x7f <= cp && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029 ||
