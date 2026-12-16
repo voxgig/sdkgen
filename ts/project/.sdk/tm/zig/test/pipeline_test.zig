@@ -680,6 +680,17 @@ test "pipeline make_point: an allow list entry may name an action" {
     try testing.expectEqualStrings("point_op_allow", akPoint("list", r, points));
 }
 
+// Kept for a project's own code: each answers as the accessor does.
+test "pipeline helpers: allow_list_has and secrets_active" {
+    try testing.expect(h.allow_list_has(h.vstr("load, List"), "LIST"));
+    try testing.expect(!h.allow_list_has(h.vstr("load"), "lis"));
+    try testing.expect(!h.allow_list_has(h.vstr("load"), ""));
+    try testing.expect(!h.allow_list_has(vnull(), "load"));
+    const on = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "secrets", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    try testing.expect(h.secrets_active(on));
+    try testing.expect(!h.secrets_active(h.omap()));
+}
+
 // ---- construction: a client built with no credential --------------------
 
 // A base of its own, so the client takes the first scheme, not a server's.
