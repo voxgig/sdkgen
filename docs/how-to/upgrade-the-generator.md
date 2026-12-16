@@ -3187,22 +3187,6 @@ say which words a test of a `rust`, `c` or `cpp` SDK must change. Code of a
 project's own changes where it builds a `rust` `Control` that names each of
 its fields, or calls a `cpp` helper whose arguments changed.
 
-4.77.0 also takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
-libraries from a newer checkpoint, and three of the changes reach what an
-application sends, reads, or stores. In `ts`, `js`, `py`, `rb` and `php` a
-request body's keys now go out in the order the caller gave them, and in
-`py`, `rb` and `php` an entity's data keeps the order of the response, as
-[Expect a map's keys in the order they arrived](#expect-a-maps-keys-in-the-order-they-arrived)
-describes. In `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` and `perl` a JSON
-request body now carries every digit of each number, where it rounded some,
-as
-[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
-describes. An `elixir` SDK now frees the struct rows each call made, which
-breaks a callback that stores what the SDK hands it, as
-[Keep what an `elixir` callback stores](#keep-what-an-elixir-callback-stores)
-describes. A project with a `haskell` or `lean` target also reads
-[Move a `haskell` or `lean` target to the language pack 0.11.0](#move-a-haskell-or-lean-target-to-the-language-pack-0110).
-
 ### Expect the `ocaml` SDK to wait without a `sleep` option
 
 Until 4.77.0 an `ocaml` SDK waited only through a feature's `sleep` option.
@@ -3384,179 +3368,6 @@ feature, hook or component of the project's own reads a moved option at its
 new path where it reads the option through the accessor
 [the API reference](../reference/api.md#options-in-a-template) describes.
 
-### Expect a map's keys in the order they arrived
-
-Most vendored files change by their header alone, which names the new
-checkpoint. Two changes in content reach what an application sends or
-reads: the digits of a number, as
-[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
-describes, and this one: `transform` copies a map whole in the order of its keys, at every depth, where it
-sorted them by name. The SDK builds a request body from the caller's data
-with `transform`, and in `py`, `rb` and `php` it builds an entity's data
-from the response the same way. So the keys now come out in the order the
-caller or the server gave them:
-
-| Where | Targets | Keys in 4.76.0 | Keys in 4.77.0 |
-| --- | --- | --- | --- |
-| The request body of a create called with `{"zeta":1,"alpha":2}` | `ts`, `js`, `py`, `rb`, `php` | `alpha`, then `zeta` | `zeta`, then `alpha` |
-| An entity's data from the response `{"z":1,"a":2}` | `py`, `rb`, `php` | `a`, then `z` | `z`, then `a` |
-
-The values are the same. In `ts` and `js` an entity's data already kept
-the response's order, and a `perl` SDK still sends its keys sorted. A test
-of the project's own that compares a request body, or an entity's data, as
-serialized text with its keys in sorted order needs its expected text
-reordered, or a comparison that ignores key order.
-
-The table holds the targets checked through a generated SDK for this
-release. The same library change is in the `go`, `rust`, `csharp`,
-`elixir`, `ocaml`, `clojure` and `scala` copies, so an SDK in one of those
-targets shows it wherever its maps keep the order their keys were added in.
-
-The rest of the library change is additions and corrections:
-
-- `struct`'s `validate` gains the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
-  `$IF` and `$DEFS` commands in every target.
-- `struct`'s `select` reads the `$KEY` tag as the record's alone: a map
-  inside a record keeps a `$KEY` key of its own, and `$LEN` no longer
-  counts the tag.
-- The mini vault plugin carried with the `secrets` feature gains `rekey`,
-  in every target that carries the plugin. It puts one of the vault's keys
-  under a new passphrase and keeps the key's id, role, grants and secrets.
-- The `plugin` host keeps an option value that is not a plain map or list
-  as given, in `ts`, `js`, `elixir` and `clojure`. It used to copy a class
-  instance or a `Date` as a plain map, and to merge a struct or a record
-  into a map at the same key.
-- The `omni` runner carried with the generated tests reads a cyclic or
-  live value in `match`, `jsonstr` and `errify` in the ports that failed on
-  one, and its `ts` and `js` copies move to 0.3.0.
-
-### Expect every digit of a number in a JSON body
-
-An SDK in `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` or `perl` now writes
-each number of a JSON request body with the digits `JSON.stringify` writes:
-the fewest that read back as the same number. Until 4.77.0 those SDKs
-rounded some numbers, so the server received a value other than the one the
-caller passed:
-
-| Target | What 4.76.0 sent |
-| --- | --- |
-| `c`, `cpp`, `java`, `kotlin`, `scala` | Six significant digits for a number with a fraction, or for a whole number of 10^15 or more: 53.3498053 went as `53.3498`, and 1765432109876.5 as `1.76543e+12`. In `java`, `kotlin` and `scala` a `long` went the same way. |
-| `perl` | Fifteen significant digits: 0.1234567890123456 went as `0.123456789012346`. |
-| `lua` | Fourteen significant digits: 0.1234567890123456 went as `0.12345678901235`. A body that held a whole number of 2^63 or more went as the text `__JSONIFY_FAILED__`. |
-| `clojure` | A body that held a whole number of 2^63 or more went as the text `null`. |
-
-From 4.77.0 each of them sends 53.3498053 as `53.3498053` and
-1765432109876.5 as `1765432109876.5`. `clojure` and `zig` keep their own
-form of a number, such as `1.0E21` in `clojure`, which a JSON parser reads
-as the same value.
-
-In `c` and `cpp` the JSON reader and writer no longer follow the program's
-locale. A program that set a locale with a decimal comma, such as
-`de_DE.UTF-8`, read 53.3498053 in a response as 53, and sent it as
-`53,3498`, which a server reads as two numbers in a list and refuses in a
-map. Both now read and write `53.3498053` in every locale.
-
-In `lua` and `zig`, a map key that held a quote or a backslash, or a string
-that held a control character, could make the body invalid JSON. Keys and
-control characters are now escaped as `JSON.stringify` escapes them.
-
-The server now reads the value the caller passed, so an application needs no
-change for this. A test of the project's own that compares a body's text, or
-a recorded fixture that holds it, needs the new digits. The `hmac` feature
-signs the body as the transport sends it, so its signature follows.
-
-### Keep what an `elixir` callback stores
-
-This part breaks one kind of code in an `elixir` SDK's application: a
-function you supply that stores a struct node the SDK hands it, and reads
-that node after the call returns. Code that reads what it is handed and
-returns, as a transport does, needs no change.
-
-Struct nodes are rows in an ETS table, and nothing collects them. Until
-4.77.0 every call left the rows it made there for as long as the program
-ran. Each entity operation, `direct/2`, `graphql/4`, `prepare/2` and an
-entity's `stream` now runs in a struct scope, `Voxgig.Struct.scope/1`. When
-the call returns, the scope frees the rows the call made. Two kinds of row
-stay: those the call's result reaches, and those the call wrote into a node
-that outlives it. The client is such a node.
-
-The SDK's own `test/heap_test.exs` measures this against a control. In an
-SDK with every feature on, 20 rounds of 11 calls left no row that neither a
-result nor a client holds. Three rounds of the same calls with the scopes
-switched off left more than 160,000 such rows.
-
-What the SDK hands a callback is among the rows the call frees: the fetch
-definition that `system.fetch` receives, the arguments of a function in the
-`utility` option, the context a feature's hooks receive, the record the
-`log` logger receives and the counters the `metrics` sink receives. A
-callback that puts such a node somewhere outside the struct heap, such as
-an Agent, an ETS table of its own or the process dictionary, finds it gone
-after the call: the read raises `ArgumentError` with `3rd argument: not a
-list` from `Voxgig.Struct.getprop/2`. Pass the node through
-`Voxgig.Struct.keep/1` where you store it, or store plain data taken from
-it:
-
-| 4.76.0 | 4.77.0 |
-| --- | --- |
-| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.keep(fetchdef) end)` |
-| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.jsonify(fetchdef) end)` |
-
-`keep/1` makes the node, and everything it reaches, permanent. A callback
-that keeps one node per call therefore grows the heap as every call did
-before, which suits a test. A callback that runs in production stores plain
-data.
-
-Three generated test files keep what their callbacks store:
-`test/codec_test.exs`, `test/feature/binary/binary_test.exs` and
-`test/feature/hmac/hmac_test.exs`. A project that keeps an edited copy of
-one in `.sdk/tm/elixir/test/` takes this release's change to it, or the
-test fails with that `ArgumentError`.
-
-Two more rules follow from the scope, and the generated README states both
-under "Memory: struct scopes":
-
-- Build a client outside every scope, or return it from the scope that
-  builds it. A client a scope does not return is freed with the scope.
-- A long-running program wraps each unit of its own work in
-  `Voxgig.Struct.scope/1` and returns plain Elixir data from it. The rows a
-  result reaches stay while the program runs, so an entity returned from
-  each call still adds its rows to the heap.
-
-### Move a `haskell` or `lean` target to the language pack 0.11.0
-
-The language pack takes the same checkpoint in its 0.11.0, so the library
-change to key order is in its `dart`, `haskell` and `lean` copies too. Its
-`haskell` and `lean` targets also change for code a project wrote itself.
-Update the pack as
-[Move apidef, the language pack and docgen with the generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
-describes, then regenerate.
-
-A `haskell` SDK now holds a string as `Data.Text`. The `VStr` constructor
-of the struct value type takes a `Text`, and so does each key of a map, so
-code that builds or matches a `VStr` with a `String` no longer compiles.
-Write the `Str` pattern in its place, which takes and gives a `String`:
-
-| 0.10.3 | 0.11.0 |
-| --- | --- |
-| `VStr "mercury"` | `Str "mercury"` |
-| `case v of VStr s -> s` | `case v of Str s -> s` |
-
-A module that names `Str` turns on `PatternSynonyms` and imports it as
-`import VoxgigStruct (Value (..), pattern Str)`. A `VStr` with a literal
-also compiles under `OverloadedStrings`. The helpers `jo` and `getp` still
-take `String` keys, and the generated cabal file now depends on `text`.
-
-A `lean` SDK now releases what each operation made when the operation
-returns, apart from its result and what it wrote into a node that existed
-before the call. A `Value` handle kept past its operation, in an `IO.Ref`,
-a closure or a structure field, raises `struct: a node handle ... was used
-after the scope that made it ended` when it is next used. The same holds
-for a transport passed to `SdkRuntime.mkClientWith` and for a feature the
-project defines: each may keep strings, numbers, and its own Lean data
-between operations, and may not keep a node it was handed. The generated
-README states the rules under "Memory", among them one struct context for
-each thread.
-
 ### Know which generated files change in 4.77.0
 
 The files of each target change as follows.
@@ -3621,6 +3432,205 @@ The files of each target change as follows.
 | `cpp` | `utility/prepare_auth.cpp`, `utility/prepare_method.hpp` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
 | `cpp` | The tests under `test/` | The same as in `rust`. |
 | `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
+
+
+## Upgrade to 4.78.0
+
+4.78.0 takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
+libraries from a newer checkpoint, and three of the changes reach what an
+application sends, reads, or stores. In `ts`, `js`, `py`, `rb` and `php` a
+request body's keys now go out in the order the caller gave them, and in
+`py`, `rb` and `php` an entity's data keeps the order of the response, as
+[Expect a map's keys in the order they arrived](#expect-a-maps-keys-in-the-order-they-arrived)
+describes. In `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` and `perl` a JSON
+request body now carries every digit of each number, where it rounded some,
+as
+[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
+describes. An `elixir` SDK now frees the struct rows each call made, which
+breaks a callback that stores what the SDK hands it, as
+[Keep what an `elixir` callback stores](#keep-what-an-elixir-callback-stores)
+describes. A project with a `haskell` or `lean` target also reads
+[Move a `haskell` or `lean` target to the language pack 0.11.0](#move-a-haskell-or-lean-target-to-the-language-pack-0110).
+
+### Expect a map's keys in the order they arrived
+
+Most vendored files change by their header alone, which names the new
+checkpoint. Two changes in content reach what an application sends or
+reads: the digits of a number, as
+[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
+describes, and this one: `transform` copies a map whole in the order of its keys, at every depth, where it
+sorted them by name. The SDK builds a request body from the caller's data
+with `transform`, and in `py`, `rb` and `php` it builds an entity's data
+from the response the same way. So the keys now come out in the order the
+caller or the server gave them:
+
+| Where | Targets | Keys in 4.77.0 | Keys in 4.78.0 |
+| --- | --- | --- | --- |
+| The request body of a create called with `{"zeta":1,"alpha":2}` | `ts`, `js`, `py`, `rb`, `php` | `alpha`, then `zeta` | `zeta`, then `alpha` |
+| An entity's data from the response `{"z":1,"a":2}` | `py`, `rb`, `php` | `a`, then `z` | `z`, then `a` |
+
+The values are the same. In `ts` and `js` an entity's data already kept
+the response's order, and a `perl` SDK still sends its keys sorted. A test
+of the project's own that compares a request body, or an entity's data, as
+serialized text with its keys in sorted order needs its expected text
+reordered, or a comparison that ignores key order.
+
+The table holds the targets checked through a generated SDK for this
+release. The same library change is in the `go`, `rust`, `csharp`,
+`elixir`, `ocaml`, `clojure` and `scala` copies, so an SDK in one of those
+targets shows it wherever its maps keep the order their keys were added in.
+
+The rest of the library change is additions and corrections:
+
+- `struct`'s `validate` gains the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
+  `$IF` and `$DEFS` commands in every target.
+- `struct`'s `select` reads the `$KEY` tag as the record's alone: a map
+  inside a record keeps a `$KEY` key of its own, and `$LEN` no longer
+  counts the tag.
+- The mini vault plugin carried with the `secrets` feature gains `rekey`,
+  in every target that carries the plugin. It puts one of the vault's keys
+  under a new passphrase and keeps the key's id, role, grants and secrets.
+- The `plugin` host keeps an option value that is not a plain map or list
+  as given, in `ts`, `js`, `elixir` and `clojure`. It used to copy a class
+  instance or a `Date` as a plain map, and to merge a struct or a record
+  into a map at the same key.
+- The `omni` runner carried with the generated tests reads a cyclic or
+  live value in `match`, `jsonstr` and `errify` in the ports that failed on
+  one, and its `ts` and `js` copies move to 0.3.0.
+
+### Expect every digit of a number in a JSON body
+
+An SDK in `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` or `perl` now writes
+each number of a JSON request body with the digits `JSON.stringify` writes:
+the fewest that read back as the same number. Until 4.78.0 those SDKs
+rounded some numbers, so the server received a value other than the one the
+caller passed:
+
+| Target | What 4.77.0 sent |
+| --- | --- |
+| `c`, `cpp`, `java`, `kotlin`, `scala` | Six significant digits for a number with a fraction, or for a whole number of 10^15 or more: 53.3498053 went as `53.3498`, and 1765432109876.5 as `1.76543e+12`. In `java`, `kotlin` and `scala` a `long` went the same way. |
+| `perl` | Fifteen significant digits: 0.1234567890123456 went as `0.123456789012346`. |
+| `lua` | Fourteen significant digits: 0.1234567890123456 went as `0.12345678901235`. A body that held a whole number of 2^63 or more went as the text `__JSONIFY_FAILED__`. |
+| `clojure` | A body that held a whole number of 2^63 or more went as the text `null`. |
+
+From 4.78.0 each of them sends 53.3498053 as `53.3498053` and
+1765432109876.5 as `1765432109876.5`. `clojure` and `zig` keep their own
+form of a number, such as `1.0E21` in `clojure`, which a JSON parser reads
+as the same value.
+
+In `c` and `cpp` the JSON reader and writer no longer follow the program's
+locale. A program that set a locale with a decimal comma, such as
+`de_DE.UTF-8`, read 53.3498053 in a response as 53, and sent it as
+`53,3498`, which a server reads as two numbers in a list and refuses in a
+map. Both now read and write `53.3498053` in every locale.
+
+In `lua` and `zig`, a map key that held a quote or a backslash, or a string
+that held a control character, could make the body invalid JSON. Keys and
+control characters are now escaped as `JSON.stringify` escapes them.
+
+The server now reads the value the caller passed, so an application needs no
+change for this. A test of the project's own that compares a body's text, or
+a recorded fixture that holds it, needs the new digits. The `hmac` feature
+signs the body as the transport sends it, so its signature follows.
+
+### Keep what an `elixir` callback stores
+
+This part breaks one kind of code in an `elixir` SDK's application: a
+function you supply that stores a struct node the SDK hands it, and reads
+that node after the call returns. Code that reads what it is handed and
+returns, as a transport does, needs no change.
+
+Struct nodes are rows in an ETS table, and nothing collects them. Until
+4.78.0 every call left the rows it made there for as long as the program
+ran. Each entity operation, `direct/2`, `graphql/4`, `prepare/2` and an
+entity's `stream` now runs in a struct scope, `Voxgig.Struct.scope/1`. When
+the call returns, the scope frees the rows the call made. Two kinds of row
+stay: those the call's result reaches, and those the call wrote into a node
+that outlives it. The client is such a node.
+
+The SDK's own `test/heap_test.exs` measures this against a control. In an
+SDK with every feature on, 20 rounds of 11 calls left no row that neither a
+result nor a client holds. Three rounds of the same calls with the scopes
+switched off left more than 160,000 such rows.
+
+What the SDK hands a callback is among the rows the call frees: the fetch
+definition that `system.fetch` receives, the arguments of a function in the
+`utility` option, the context a feature's hooks receive, the record the
+`log` logger receives and the counters the `metrics` sink receives. A
+callback that puts such a node somewhere outside the struct heap, such as
+an Agent, an ETS table of its own or the process dictionary, finds it gone
+after the call: the read raises `ArgumentError` with `3rd argument: not a
+list` from `Voxgig.Struct.getprop/2`. Pass the node through
+`Voxgig.Struct.keep/1` where you store it, or store plain data taken from
+it:
+
+| 4.77.0 | 4.78.0 |
+| --- | --- |
+| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.keep(fetchdef) end)` |
+| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.jsonify(fetchdef) end)` |
+
+`keep/1` makes the node, and everything it reaches, permanent. A callback
+that keeps one node per call therefore grows the heap as every call did
+before, which suits a test. A callback that runs in production stores plain
+data.
+
+Three generated test files keep what their callbacks store:
+`test/codec_test.exs`, `test/feature/binary/binary_test.exs` and
+`test/feature/hmac/hmac_test.exs`. A project that keeps an edited copy of
+one in `.sdk/tm/elixir/test/` takes this release's change to it, or the
+test fails with that `ArgumentError`.
+
+Two more rules follow from the scope, and the generated README states both
+under "Memory: struct scopes":
+
+- Build a client outside every scope, or return it from the scope that
+  builds it. A client a scope does not return is freed with the scope.
+- A long-running program wraps each unit of its own work in
+  `Voxgig.Struct.scope/1` and returns plain Elixir data from it. The rows a
+  result reaches stay while the program runs, so an entity returned from
+  each call still adds its rows to the heap.
+
+### Move a `haskell` or `lean` target to the language pack 0.11.0
+
+The language pack takes the same checkpoint in its 0.11.0, so the library
+change to key order is in its `dart`, `haskell` and `lean` copies too. Its
+`haskell` and `lean` targets also change for code a project wrote itself.
+Update the pack as
+[Move apidef, the language pack and docgen with the generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes, then regenerate.
+
+A `haskell` SDK now holds a string as `Data.Text`. The `VStr` constructor
+of the struct value type takes a `Text`, and so does each key of a map, so
+code that builds or matches a `VStr` with a `String` no longer compiles.
+Write the `Str` pattern in its place, which takes and gives a `String`:
+
+| 0.10.3 | 0.11.0 |
+| --- | --- |
+| `VStr "mercury"` | `Str "mercury"` |
+| `case v of VStr s -> s` | `case v of Str s -> s` |
+
+A module that names `Str` turns on `PatternSynonyms` and imports it as
+`import VoxgigStruct (Value (..), pattern Str)`. A `VStr` with a literal
+also compiles under `OverloadedStrings`. The helpers `jo` and `getp` still
+take `String` keys, and the generated cabal file now depends on `text`.
+
+A `lean` SDK now releases what each operation made when the operation
+returns, apart from its result and what it wrote into a node that existed
+before the call. A `Value` handle kept past its operation, in an `IO.Ref`,
+a closure or a structure field, raises `struct: a node handle ... was used
+after the scope that made it ended` when it is next used. The same holds
+for a transport passed to `SdkRuntime.mkClientWith` and for a feature the
+project defines: each may keep strings, numbers, and its own Lean data
+between operations, and may not keep a node it was handed. The generated
+README states the rules under "Memory", among them one struct context for
+each thread.
+
+### Know which generated files change in 4.78.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
 | every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
 | `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
 | `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
