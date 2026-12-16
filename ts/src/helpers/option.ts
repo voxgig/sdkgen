@@ -205,12 +205,12 @@ function checkedSpec<T>(label: string | undefined, spec: T, at: string = ''): T 
 
 // What a record places at its path. Without a type, a client option is typed
 // by struct's own example, the default; a feature's option by `byExampleSpec`,
-// since the feature fills its own defaults.
+// since the feature fills its own defaults, at whatever path the model sets it.
 function recordSpec(rec: OptionRecord): any {
   if (undefined !== rec.type) {
     return rec.type
   }
-  return isFeaturePath(rec.path) ? byExampleSpec(rec.default) : rec.default
+  return null != rec.feature || isFeaturePath(rec.path) ? byExampleSpec(rec.default) : rec.default
 }
 
 
@@ -667,6 +667,19 @@ function place(at: any, keys: string[], value: any): void {
 }
 
 
+function optionalAt(at: any, keys: string[]): void {
+  let node = at
+  for (const key of keys.slice(0, -1)) {
+    if (!isMap(node[key])) {
+      return
+    }
+    node = node[key]
+  }
+  const last = keys[keys.length - 1]
+  node[last] = optionalSpec(node[last])
+}
+
+
 function sorted(spec: any): any {
   if (Array.isArray(spec)) {
     return spec.map(sorted)
@@ -717,8 +730,18 @@ function assembleOptionSpec(
   const order = records.filter((rec) => carried(rec, target) &&
     'feature' !== rec.path && !isFeaturePath(rec.path))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  const moved: string[][] = []
   for (const rec of order) {
     place(client, pathKeys(rec), clone(recordSpec(rec)))
+    if (null != rec.feature) {
+      moved.push(pathKeys(rec))
+    }
+  }
+  // A feature's option the model moves stays optional, as in `featureSpec`.
+  // Wrapped once all are placed, deepest first, so an option placed beneath
+  // one merges into its map rather than replacing the union.
+  for (const keys of moved.sort((a, b) => b.length - a.length)) {
+    optionalAt(client, keys)
   }
 
   const spec: Record<string, any> = sorted(client)
