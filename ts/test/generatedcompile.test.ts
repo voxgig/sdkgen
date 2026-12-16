@@ -22705,7 +22705,7 @@ const JVM_METHOD_APPENDS = 9400
 function appendedJson(src: string, method: string): string {
   const start = src.search(new RegExp('(?:String|fun|def) ' + method + '\\(\\)'))
   ok(0 <= start, 'no method ' + method + ' in the source')
-  const body = src.slice(start, src.indexOf('toString()', start))
+  const body = src.slice(start, src.indexOf('toString', start))
   return [...body.matchAll(/\.append\(("(?:[^"\\]|\\.)*")\)/g)]
     .map((m) => JSON.parse(m[1].replace(/\\(.)/g, (pair, c) => '$' === c ? c : pair))).join('')
 }
