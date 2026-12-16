@@ -2811,6 +2811,8 @@ same name renames it.
 | `kotlin` | `test/SharedConfigTest.kt` | New: as in `java`. |
 | `scala` | `feature/TestFeature.scala` | As in `java`. |
 | `scala` | `sdktest/SdkTestSupport.scala` and `sdktest/SdkTestMain.scala` | Each test program fails where its tests changed the shared config. |
+| `csharp` | `feature/TestFeature.cs` | As in `java`. |
+| `csharp` | `test/SharedConfigTest.cs` | New: `SharedConfigTest`, which fails where the suite changed the shared config, and the assembly's test collection orderer, `SharedConfigLast`, which runs it after every other test collection. An assembly takes one orderer, so a project that sets its own keeps one of the two. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

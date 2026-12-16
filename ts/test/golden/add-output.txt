@@ -498,7 +498,7 @@ tm/csharp/core/Types.cs d3790b5cfad6
 tm/csharp/core/Utility.cs 48a508756053
 tm/csharp/feature/BaseFeature.cs 2f5da25c6dea
 tm/csharp/feature/FeatureOptions.cs 3fa678843bfa
-tm/csharp/feature/TestFeature.cs 19a1a6b662ca
+tm/csharp/feature/TestFeature.cs 632a216b467f
 tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
@@ -516,6 +516,7 @@ tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 9aa883d8bd19
 tm/csharp/test/PrimaryUtilityTest.cs f4635cde95e9
 tm/csharp/test/Runner.cs 0ef02fbc841b
+tm/csharp/test/SharedConfigTest.cs 679dba883350
 tm/csharp/test/StructUtilityTest.cs 4fb8c992be9d
 tm/csharp/test/sdk-test-control.json 1368770ffc61
 tm/csharp/test/vendor/omni/Runner.cs 4003620a7407

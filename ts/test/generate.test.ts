@@ -1005,7 +1005,7 @@ describe('generate', () => {
     kotlin: ['kotlin/test/ConstructionTest.kt', 'kotlin/test/SharedConfigTest.kt'],
     scala: ['scala/sdktest/ConstructionTest.scala', 'scala/sdktest/SdkTestMain.scala',
       'scala/sdktest/SdkTestSupport.scala'],
-    csharp: ['csharp/test/ConstructionTest.cs'],
+    csharp: ['csharp/test/ConstructionTest.cs', 'csharp/test/SharedConfigTest.cs'],
   }
   const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))
     .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
