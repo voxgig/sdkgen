@@ -13,13 +13,12 @@
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
 //
-// WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.swift's
-// prepareAuth calls `ctx.client?.optionsMap()`, which is `clone(options)`,
-// on EVERY request, and VMap is a reference type over an ordered dictionary
-// - so a feature that wrote the resolved value into the live options map
-// would have one thread walking the map while another
-// mutated it. The credential is therefore held in FEATURE STATE behind a
-// lock, the options map stays frozen after construction, and the
+// WHERE THE CREDENTIAL LIVES. Not in the options. prepareAuth reads the
+// client's option table on EVERY request, and VMap is a reference type over
+// an ordered dictionary - so a feature that wrote the resolved value into
+// the options would have one thread reading them while another
+// mutated them. The credential is therefore held in FEATURE STATE behind a
+// lock, the options stay frozen after construction, and the
 // credential header is rewritten per request at the transport - built
 // the same way prepareAuth builds it, from the same options.auth name and
 // prefix, so the two cannot drift. This is go's structural deviation, adopted for a
@@ -74,10 +73,6 @@ public final class SecretsFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private weak var rootctx: Context?
   private var fopts: VMap?
-
-  // The LIVE options map (the root context's options - the same instance
-  // the client holds). READ ONLY: this feature never writes to it.
-  private var liveopts: VMap = VMap()
 
   // What prepareAuth was generated from: the config declares auth only
   // where it places a credential, and composes Basic where the primary or a
@@ -194,12 +189,10 @@ public final class SecretsFeature: BaseFeature {
     client = ctx.client
     rootctx = ctx
     fopts = options
-    liveopts = ctx.options ?? VMap()
     active = foptBool(options, "active", false)
 
-    let authdecl = gp(gp(ctx.config, "options"), "auth").asMap
-    declared = nil != authdecl
-    basic = true == gp(authdecl, "basic").asBool
+    declared = nil != configOption(ctx, OPTION["auth"]).asMap
+    basic = true == configOption(ctx, OPTION["auth.basic"]).asBool
       || (gp(ctx.config, "schemes").asList?.items ?? []).contains { "basic" == gp($0, "kind").asString }
 
     if !active {
@@ -260,7 +253,7 @@ public final class SecretsFeature: BaseFeature {
     // caller already holds - so the explicit seats belong to the exchange's
     // options, and apikey is left alone to serve as the starting access
     // token (see hold).
-    var seats: [(String, String)] = [(secretname, gp(liveopts, "apikey").asString ?? "")]
+    var seats: [(String, String)] = [(secretname, option(ctx, OPTION["apikey"]).asString ?? "")]
     if let x = exchange {
       seats = x.client
         ? [(SecretsFeature.clientID, foptStr(xopts, "clientid", "")),
@@ -406,7 +399,7 @@ public final class SecretsFeature: BaseFeature {
   // prepareAuth's decision: auth the config declares, not suppressed by
   // `auth: null`.
   private func authon() -> Bool {
-    return declared && !isNil(gp(liveopts, "auth"))
+    return declared && !isNil(option(rootctx, OPTION["auth"]))
   }
 
   private func resolveonce() throws {
@@ -455,8 +448,8 @@ public final class SecretsFeature: BaseFeature {
     var apikey = getcred()
     if "" == apikey {
       // A starting access token supplied as the OPTION: read from the
-      // frozen options map (no feature ever writes it).
-      apikey = gp(liveopts, "apikey").asString ?? ""
+      // frozen option table (no feature ever writes it).
+      apikey = option(rootctx, OPTION["apikey"]).asString ?? ""
       setcred(apikey)
     }
     if "" != apikey {
@@ -598,21 +591,21 @@ public final class SecretsFeature: BaseFeature {
     // Suppressed auth means NO header, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // nil - but this is the function that writes the credential, so it is
-    // where the rule has to hold. The options map is FROZEN after
-    // construction (this feature never writes it), so the raw read is safe
+    // where the rule has to hold. The option table is FROZEN after
+    // construction (this feature never writes it), so the read is safe
     // on any thread.
-    guard authon(), let auth = gp(liveopts, "auth").asMap else {
+    guard authon(), nil != option(rootctx, OPTION["auth"]).asMap else {
       headers.entries.removeValue(forKey: "authorization")
       return
     }
 
     // The header prepareAuth writes: auth.name, lower-cased.
-    let rawname = gp(auth, "name").asString ?? ""
+    let rawname = option(rootctx, OPTION["auth.name"]).asString ?? ""
     let name = "" == rawname ? "authorization" : rawname.lowercased()
 
-    let value = basic && true == gp(auth, "basic").asBool ? pair(token) : token
+    let value = basic && true == option(rootctx, OPTION["auth.basic"]).asBool ? pair(token) : token
 
-    let prefix = gp(auth, "prefix").asString ?? ""
+    let prefix = option(rootctx, OPTION["auth.prefix"]).asString ?? ""
     // Empty prefix (raw apiKey credential) must not add a leading space -
     // prepareAuth's rule, repeated here because this is the other writer.
     headers.entries[name] = .string("" == prefix ? value : prefix + " " + value)
@@ -620,7 +613,7 @@ public final class SecretsFeature: BaseFeature {
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   private func pair(_ token: String) -> String {
-    let secret = gp(liveopts, "secret").asString ?? ""
+    let secret = option(rootctx, OPTION["password"]).asString ?? ""
     let pair = Data((token + ":" + secret).utf8).base64EncodedString()
     register(pair)
     return pair
@@ -698,21 +691,21 @@ public final class SecretsFeature: BaseFeature {
       where "" == held {
         throw SekretoError(
           "secrets: no client credentials: the provider chain has no '" + name +
-            "', and feature.secrets.exchange." + option + " is unset")
+            "', and " + featurePath("secrets", "exchange") + "." + option + " is unset")
       }
     } else if "" == refresh {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
-          secretname + "', and feature.secrets.exchange.refresh is unset")
+          secretname + "', and " + featurePath("secrets", "exchange") + ".refresh is unset")
     }
 
-    guard let options = client?.optionsMap() else {
+    guard nil != client else {
       throw SecretsFeature.gone
     }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    var base = gp(options, "base").asString ?? ""
+    var base = option(rootctx, OPTION["base"]).asString ?? ""
     while base.hasSuffix("/") { base = String(base.dropLast()) }
     var path = x.path
     while path.hasPrefix("/") { path = String(path.dropFirst()) }

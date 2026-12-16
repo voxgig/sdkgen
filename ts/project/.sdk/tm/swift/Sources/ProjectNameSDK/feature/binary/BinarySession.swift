@@ -56,7 +56,7 @@ extension BinaryFeature {
     }
 
     static func apiOrigin(_ ctx: Context) -> String? {
-      return gp(ctx.options, "base").asString.flatMap { origin($0) }
+      return option(ctx, OPTION["base"]).asString.flatMap { origin($0) }
     }
 
     // The API's own origin, or a host the hosts option names.

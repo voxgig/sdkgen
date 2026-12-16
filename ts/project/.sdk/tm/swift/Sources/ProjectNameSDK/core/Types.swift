@@ -54,3 +54,37 @@ public struct ParamDef {
 // Throws (typically ProjectNameError) on transport-level failure. A returned
 // `.noval` mirrors the go pipeline's (nil, nil) "no response".
 public typealias FetcherFunc = (Context, String, VMap) throws -> Value
+
+// One option of the table make-options builds: its slot, the path a caller
+// sets it at, the earlier paths a caller is refused at, and its flags.
+public struct OptionEntry {
+  public let id: String
+  public let slot: Int
+  public let path: String
+  public let home: String?
+  public let was: [String]
+  public let active: Bool
+  public let required: Bool
+  public let secret: Bool
+  public let retired: String?
+  // `default` is a Swift keyword, so the default is dflt.
+  public let dflt: Value
+  public let feature: String?
+  public let key: String?
+
+  // An entry as the generated schema carries it.
+  init(_ id: String, _ entry: Value) {
+    self.id = id
+    slot = Int(gp(entry, "slot").asDouble ?? -1)
+    path = gp(entry, "path").asString ?? id
+    home = gp(entry, "home").asString
+    was = (gp(entry, "was").asList?.items ?? []).compactMap { $0.asString }
+    active = gp(entry, "active") == .bool(true)
+    required = gp(entry, "required") == .bool(true)
+    secret = gp(entry, "secret") == .bool(true)
+    retired = gp(entry, "retired").asString
+    dflt = entry.asMap?.entries["default"] ?? .noval
+    feature = gp(entry, "feature").asString
+    key = gp(entry, "key").asString
+  }
+}

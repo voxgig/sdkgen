@@ -33,6 +33,8 @@ public final class Context {
   public var config: VMap?
   public var entopts: VMap?
   public var options: VMap?
+  // The table make-options builds: each option by its slot.
+  public var optable: [Value]?
   // The clean registry, beside the options rather than in them.
   public var cleancfg: Utility.CleanConfig?
   public var opmap: [String: Operation] = [:]
@@ -84,6 +86,7 @@ public final class Context {
       if let tr = cm.entries["transfer"]?.asMap { ctrl.transfer = tr }
       if let pg = cm.entries["progress"]?.asNative as? ((VMap) -> Void) { ctrl.progress = pg }
       if let a = cm.entries["accept"]?.asString { ctrl.accept = a }
+      if let h = cm.entries["headers"]?.asMap { ctrl.headers = h }
     } else if let b = basectx, ctxProp(ctxmap, "opname") == nil {
       ctrl = b.ctrl
     } else {
@@ -111,6 +114,7 @@ public final class Context {
     // Options
     if let om = ctxProp(ctxmap, "options") as? VMap { options = om }
     if options == nil, let b = basectx { options = b.options }
+    optable = (ctxProp(ctxmap, "optable") as? [Value]) ?? basectx?.optable
     cleancfg = (ctxProp(ctxmap, "cleancfg") as? Utility.CleanConfig) ?? basectx?.cleancfg
 
     // Entity

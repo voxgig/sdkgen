@@ -46,12 +46,12 @@ struct TlsTrust: Hashable {
 }
 
 func tlsTrust(_ ctx: Context?) throws -> TlsTrust? {
-  guard let options = ctx?.client?.optionsMap() else { return nil }
-  let text = { (key: String) -> String in
-    (gpath(options, "tls", key).asString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+  guard let ctx = ctx else { return nil }
+  let text = { (id: String) -> String in
+    (option(ctx, OPTION[id]).asString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
   }
-  let fingerprint = text("fingerprint")
-  let ca = text("ca")
+  let fingerprint = text("tls.fingerprint")
+  let ca = text("tls.ca")
   if fingerprint.isEmpty && ca.isEmpty {
     return nil
   }
@@ -62,7 +62,8 @@ func tlsTrust(_ ctx: Context?) throws -> TlsTrust? {
   hex = hex.replacingOccurrences(of: ":", with: "")
   let digits = Array(hex.utf8)
   if !fingerprint.isEmpty && (digits.count != 64 || !hex.allSatisfy({ $0.isHexDigit })) {
-    throw ctx!.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+    throw ctx.makeError("fetch_tls", optionPath("tls.fingerprint")
+      + " is not a SHA-256 fingerprint of 64 hex digits")
   }
   let pin = fingerprint.isEmpty ? nil : stride(from: 0, to: 64, by: 2).map {
     UInt8(String(decoding: digits[$0..<$0 + 2], as: UTF8.self), radix: 16)!
@@ -162,7 +163,7 @@ private func sessionFor(_ trust: TlsTrust?) throws -> URLSession {
   guard trust == nil else {
     throw ProjectNameError("fetch_tls",
       "tls cannot be honoured: URLSession here asks no delegate about a server's certificate;"
-        + " supply options.system.fetch", nil)
+        + " supply options." + optionPath("system.fetch"), nil)
   }
   return manualRedirectSession
 }
@@ -543,13 +544,12 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
       "Request blocked by mode: \"\(client.mode)\" (URL was: \"\(fullurl)\")")
   }
 
-  let options = client.optionsMap()
-  if gpath(options, "feature", "test", "active") == .bool(true) {
+  if featureOption(ctx, "test", "active") == .bool(true) {
     throw ctx.makeError("fetch_test_block",
       "Request blocked as test feature is active (URL was: \"\(fullurl)\")")
   }
 
-  let sysFetch = gpath(options, "system", "fetch")
+  let sysFetch = option(ctx, OPTION["system.fetch"])
   if isNil(sysFetch) {
     return try defaultHttpFetch(fullurl, fetchdef, ctx)
   }

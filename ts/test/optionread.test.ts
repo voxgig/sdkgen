@@ -140,6 +140,19 @@ const CPP_FORMS: [string, RegExp][] = [
     /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*sharedOptspec\(\)\s*,\s*(\{\s*)?"/],
 ]
 
+// A swift feature reads its own options from a map named as the client's is,
+// so a literal key is an option read only where it names a client option.
+const SWIFT_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\??\.options\b(?!\s*=[^=])/],
+  ['the copy optionsMap() hands a caller', /\bclient\??\.optionsMap\(\)/],
+  ['an option by a literal key in a map',
+    /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?options\)?\s*,\s*(\.string\()?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
+  ['a config default by its id', /\b(gp|gpath|getprop|getpath)\(\s*(ctx\??\.)?config\s*,\s*(\.string\()?"options"/],
+  ['a credential key constant', /\boption(Apikey|Secret)\b/],
+  ['a spec default by a literal key', /\b(gp|gpath|getprop|getpath)\(\s*SdkSchema\.optspec\s*,/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
@@ -147,6 +160,7 @@ const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:
 const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
 const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
 const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
+const SWIFT_CLIENT_MAP = /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?(self\.)?options\b|=\s*self\.options\b/
 
 // py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
@@ -246,6 +260,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]core[\\/]types\.hpp$/,
     roots: ['core', 'utility', 'feature'],
     skip: /^tm[\\/]cpp[\\/](utility[\\/]voxgigstruct|feature[\\/](hmac|secrets[\\/](plugin|sekreto)))[\\/]/,
+  },
+  // swift's runtime sits under Sources; the vendored libraries are not read.
+  swift: {
+    forms: SWIFT_FORMS,
+    client: SWIFT_CLIENT_MAP,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.swift$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.swift$/,
+    roots: ['Sources'],
+    skip: /^tm[\\/]swift[\\/]Sources[\\/]ProjectNameSDK[\\/](Struct|feature[\\/]secrets[\\/](plugins?|sekreto))[\\/]/,
   },
 }
 
@@ -593,6 +616,45 @@ describe('options are read through the table', () => {
     }
   })
 
+
+  test('swift: each form finds the read it names', () => {
+    const old = [
+      '  if "hmac" == gpath(options, "__derived__", "scheme", "kind").asString {',
+      '    let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""',
+      '  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()',
+      '  let apikey = getprop(.map(options), .string(optionApikey), .string(notFound))',
+      '  let auth = getprop(.map(options), .string("auth"))',
+      '  let allowOp = gpath(options, "allow", "op").asString ?? ""',
+      '    let authdecl = gp(gp(ctx.config, "options"), "auth").asMap',
+      '  for val in [gp(ctx.options, "maxBuffer"), gp(SdkSchema.optspec, "maxBuffer")] {',
+      '  return makeCleanConfig(gp(SdkSchema.optspec, "clean"))',
+    ]
+    for (const line of old) {
+      assert.ok(SWIFT_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '    return allowed(gpath(options, "allow", "op"), op)',
+      '    let extend: [BaseFeature] = (gp(options, "extend").asList?.items ?? [])',
+      '    let options = self.options',
+    ]) {
+      assert.ok(SWIFT_CLIENT_MAP.test(line), line)
+    }
+    for (const line of [
+      '    rootctx.options = clone(.map(options)).asMap ?? ProjectNameSdk.VMap()',
+      '    return clone(.map(options)).asMap ?? ProjectNameSdk.VMap()',
+      '    if options == nil, let b = basectx { options = b.options }',
+    ]) {
+      assert.ok(!SWIFT_FORMS.some(([, form]) => form.test(line)) && !SWIFT_CLIENT_MAP.test(line), line)
+    }
+    // A feature's own map, outside the client's file, where the client's form is not read.
+    for (const line of [
+      '    if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {',
+      '    let entity = gp(options, "entity").asMap ?? VMap()',
+      '  for val in [option(ctx, OPTION["limit.buffer"]), optionWalk(SdkSchema.optspec, optionPath("limit.buffer"))] {',
+    ]) {
+      assert.ok(!SWIFT_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
 
   for (const target of Object.keys(READERS)) {
     test(target + ': no template or component reads an option the old way', () => {
