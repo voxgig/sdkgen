@@ -3,7 +3,7 @@
 // The active transport is wrapped with a deadline of `ms` milliseconds
 // (default 30000; <= 0 disables). The transport is synchronous, so the
 // elapsed (injectable `now`) clock is checked around the inner call: when the
-// call took longer than the deadline its result is discarded and a `timeout`
+// call took longer than the deadline its answer is let go and a `timeout`
 // error is returned instead.
 
 const std = @import("std");
@@ -11,6 +11,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -98,6 +99,7 @@ fn with_timeout(track: *TimeoutTrack, options: Value, ctx: *Context, url: []cons
     const out = inner.invoke(ctx, url, fetchdef);
 
     if (sup.fopt_now(options) - start > ms) {
+        if (out) |res| transfer.cancelBody(res) else |_| {}
         track.count += 1;
         track.ms = ms;
         return ctx.fail("timeout", std.fmt.allocPrint(h.A(), "Request exceeded timeout of {d}ms", .{ms}) catch "Request exceeded timeout");

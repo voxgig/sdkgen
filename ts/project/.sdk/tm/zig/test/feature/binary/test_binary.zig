@@ -1631,6 +1631,7 @@ const Counted = struct {
     size: usize,
     pulls: usize = 0,
     cancelled: bool = false,
+    releases: usize = 0,
     fail_after: ?usize = null,
 
     fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
@@ -1648,6 +1649,7 @@ const Counted = struct {
     fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
         const self: *Counted = @ptrCast(@alignCast(p));
         self.cancelled = true;
+        self.releases += 1;
         return h.vnull();
     }
 
@@ -1850,6 +1852,39 @@ fn hH16() !void {
         rs.cancel();
         try check(d.cancelled, "an abandoned stream() kept its body");
     }
+}
+
+// The clock passes the connect limit while the fetch is out: at the lapse
+// the answer comes with no byte moved; after it, the fetch first finds the
+// upload's body refused.
+var h47_body: ?*Counted = null;
+var h47_reads = false;
+
+fn h47Reply(_: *Script, _: []const u8, def: Value) Value {
+    fake_now += 500;
+    const b = h.getp(def, "body");
+    if (h47_reads and b == .function) _ = h.call_vfn(b, h.vnull());
+    return h47_body.?.attach(answer(200, "OK", hdrs(withType(&.{}))));
+}
+
+fn hH47() !void {
+    const opts = h.jo(&.{ .{ "connect", h.vnum(100) }, .{ "now", h.callable(@ptrCast(&clock_anchor), fakeNow) } });
+    h47_reads = false;
+    h47_body = countedBody(1, 10);
+    try expectCode(bytesOf(try readEnt(scriptWith(h47Reply).fetch(), opts), h.vnull(), .{}), "timeout", "at the lapse");
+    const at = h47_body.?.releases;
+    var after: usize = 1;
+    if (hw != null and has("stream")) {
+        h47_reads = true;
+        h47_body = countedBody(1, 10);
+        const cl = via(scriptWith(h47Reply).fetch(), opts, h.vnull());
+        var produced: Produced = .{};
+        const src = try okOf(cl.Binary().stream(produced.reader(), null, null, null));
+        const e = try ent(cl, hw.?);
+        try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "timeout", "after the lapse");
+        after = h47_body.?.releases;
+    }
+    if (1 != at or 1 != after) return fail("the answers were let go at the lapse {d}, after the lapse {d} time(s)", .{ at, after });
 }
 
 fn hH42() !void {
@@ -2364,6 +2399,7 @@ test "binary: hardening" {
         add(&all, "H7: an error answer to a file point is read to 64 KiB, the rest let go", hH7);
         add(&all, "H13: the explain record never holds the transfer record", hH13);
         add(&all, "H16: a refused or abandoned download lets its body go", hH16);
+        add(&all, "H47: an answer that comes once the transfer timer has lapsed is let go", hH47);
         add(&all, "H20: a supplied fetch is asked not to follow, and its own redirect is refused", hH20);
         add(&all, "H22: the last progress report sees info()", hH22);
         add(&all, "H29: a coded answer is never digest-verified; identity listed twice is identity", hH29);

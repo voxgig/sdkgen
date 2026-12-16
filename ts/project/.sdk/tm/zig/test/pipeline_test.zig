@@ -124,6 +124,46 @@ test "pipeline test mode: the mock offers no text" {
     }
 }
 
+// An answer with a cancel that counts the times direct() lets it go: 1 for
+// one whose body it does not read, 0 for one it reads.
+const DirectHeld = struct {
+    status: i64,
+    json: bool,
+    released: usize = 0,
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *DirectHeld = @ptrCast(@alignCast(p));
+        self.released += 1;
+        return vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *DirectHeld = @ptrCast(@alignCast(p));
+        const out = h.jo(&.{ .{ "status", h.vnum(self.status) }, .{ "statusText", h.vstr("OK") }, .{ "headers", h.omap() } });
+        if (self.json) h.setp(out, "json", h.json_thunk(h.omap()));
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+
+    fn released_by_direct(status: i64, json: bool) usize {
+        const held = h.A().create(DirectHeld) catch unreachable;
+        held.* = .{ .status = status, .json = json };
+        const client = sdk.test_sdk(vnull(), vnull());
+        client.sdkUtility.fetcher = .{ .ctx = @ptrCast(held), .call = call };
+        _ = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
+        return held.released;
+    }
+};
+
+test "pipeline direct: a body it does not read is let go" {
+    const got = std.fmt.allocPrint(h.A(), "204 {d}, no json {d}, read {d}", .{
+        DirectHeld.released_by_direct(204, true),
+        DirectHeld.released_by_direct(200, false),
+        DirectHeld.released_by_direct(200, true),
+    }) catch "";
+    try testing.expectEqualStrings("204 1, no json 1, read 0", got);
+}
+
 test "pipeline make_response: 4xx sets result err and copies headers" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();

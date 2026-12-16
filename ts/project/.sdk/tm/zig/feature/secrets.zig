@@ -84,6 +84,7 @@ const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const utility = @import("../core/utility.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 
 // NAMED BUILD MODULES, not paths: the vendored trees under feature/secrets/
 // are the roots of the `sekreto` and `sekretoplugins` modules build.zig
@@ -760,6 +761,7 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
                 return res;
             };
 
+        transfer.cancelBody(res);
         reauth(st, fetchdef, token);
         attempt += 1;
     }
@@ -917,11 +919,13 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
     var hops: usize = 0;
     while (x.sameorigin and hops < REDIRECT_MAX) : (hops += 1) {
         at = moved(url, at, res) orelse break;
+        transfer.cancelBody(res);
         res = try send(ctx, sysfetch, at, x.method, headers, body);
     }
 
     const status = h.to_int(h.getp(res, "status"));
     if (200 > status or 300 <= status) {
+        transfer.cancelBody(res);
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
             "secrets: token exchange failed: {d} from {s}",

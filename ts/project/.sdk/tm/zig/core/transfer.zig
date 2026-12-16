@@ -329,8 +329,14 @@ pub fn timedFetch(ctx: *Context, t: *Transfer, fetch: Value, fullurl: []const u8
     }
 
     const out = h.call_vfn(fetch, h.ja(&.{ h.vstr(fullurl), def }));
-    if (t.lapse) |e| return h.jo(&.{.{ "__lapse__", h.vstr(e.msg) }});
-    if (!clock.moved and !clock.connectHeld()) return h.jo(&.{.{ "__lapse__", h.vstr(t.lapse.?.msg) }});
+    if (t.lapse) |e| {
+        cancelBody(out);
+        return h.jo(&.{.{ "__lapse__", h.vstr(e.msg) }});
+    }
+    if (!clock.moved and !clock.connectHeld()) {
+        cancelBody(out);
+        return h.jo(&.{.{ "__lapse__", h.vstr(t.lapse.?.msg) }});
+    }
     clock.moved = true;
     if (h.getp(out, "stream") == .function) h.setp(out, "stream", ticking(h.getp(out, "stream"), clock, false));
     return out;
