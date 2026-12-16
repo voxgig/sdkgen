@@ -428,8 +428,8 @@ describe('scaffold components are type-checked', () => {
 
 
 const CLONES_CFGOPTS = [
-  'c', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl',
-  'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig',
+  'c', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml',
+  'perl', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig',
 ]
 
 // php needs no clone: its arrays are copy-on-write value types, so merge
