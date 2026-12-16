@@ -3168,9 +3168,9 @@ feature asks it to and no `sleep` option is given, as every other target
 waits, lets a `go` client stream from several goroutines at once and count
 in its features each of the requests it makes at once, and keeps a test-mode
 client from writing into the config that the clients of a process share, in
-each target named for it below. It changes nothing an application
-calls, but a test that counted on no wait now takes as long as each delay:
-read
+each target named for it below. None of these changes anything an
+application calls, but a test that counted on no wait now takes as long as
+each delay: read
 [Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
 A `go` hook finds a stream's options only on that stream's own context: read
 [Expect a `go` client to stream from several goroutines at once](#expect-a-go-client-to-stream-from-several-goroutines-at-once).
@@ -3180,6 +3180,16 @@ the new one: read
 A `go` program reads a feature's record once the requests it describes have
 returned: read
 [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+
+The options table of 4.67.0 reaches the `rust`, `c` and `cpp` targets in
+4.77.0, as it reached `rb`, `php` and `perl` in 4.76.0. Construction builds
+a table of the options, and the client reads each option once, from the
+table, at the path the project's model gives it. The parts from
+[Catch a refused `rust`, `c` or `cpp` option by its new code](#catch-a-refused-rust-c-or-cpp-option-by-its-new-code)
+to [Move an option for `rust`, `c` and `cpp` as well](#move-an-option-for-rust-c-and-cpp-as-well)
+say which words a test of a `rust`, `c` or `cpp` SDK must change. Code of a
+project's own changes where it builds a `rust` `Control` that names each of
+its fields, or calls a `cpp` helper whose arguments changed.
 
 ### Expect the `ocaml` SDK to wait without a `sleep` option
 
@@ -3313,6 +3323,95 @@ that keeps an edited copy of one of these feature files in its
 `.sdk/tm/go/` takes this release's change to it, or that feature keeps
 racing.
 
+### Catch a refused `rust`, `c` or `cpp` option by its new code
+
+A `rust`, `c` or `cpp` client given an option at a path the model has moved
+it from is refused with `option_moved`, naming the path the option is set at
+now. One given a retired option is refused with `option_retired`, giving the
+reason the model records. 4.76.0 refused both with `options_invalid`, as
+keys the spec does not hold. The refusal takes the form it took before: an
+`Err` from the `rust` constructor, a `NULL` client with the error set in
+`c`, and an `sdk::SdkErrorPtr` thrown in `cpp`. So a test that expects
+`options_invalid` for them expects the new code instead. Any other invalid
+option is refused with `options_invalid`, as in 4.76.0.
+
+### Expect a refusal where a `rust`, `c` or `cpp` option is required
+
+Where the project's model marks an option `required`, a `rust`, `c` or `cpp`
+client made without it is refused with `option_required`, naming its path,
+unless the client is in test mode. 4.76.0 did not read the mark in these
+three. As in the targets that read the table before them, the mark is not
+read on an option a declared security scheme authenticates with.
+
+### Read `rust`, `c` and `cpp` options without `__derived__`
+
+`options_map()` on a `rust` client, `sdk_options_map(client)` in `c` and
+`optionsMap()` on a `cpp` client no longer carry `__derived__`, which held
+the values construction derives. Nor do the options each client holds: the
+root context's `options` in `rust`, and `client->options` in `c` and `cpp`.
+A hook or component reads those values through the accessor, by the entries
+of `DERIVED`, as [the API reference](../reference/api.md#options-in-a-template)
+describes. Where the API declares a scheme and auth is on, the options hold
+the name of the scheme the client uses at `auth.scheme`, as in `ts`; 4.76.0
+recorded it only where the options already held an `auth` map.
+
+### Build another `rust`, `c` or `cpp` client for other options
+
+A `rust`, `c` or `cpp` client now reads each option once. The options it
+holds are a copy made when it is built, so a change written into them at
+any depth, or a new map assigned in their place, reaches no request.
+`options_map()`, `sdk_options_map(client)` and `optionsMap()` each return a
+copy of the map the client reads. In 4.76.0 a `rust` root context shared the
+client's map, so a header written inside its `headers` was sent and a
+`base` written there was called; a new map assigned in their place reached
+no request then either. A `c` client's options, written into or replaced,
+reached every later request. A `cpp` client's did too: a header added to
+their `headers`, and a new `base`, went out on the next request, the
+`secrets` feature read its credential's header, prefix, and secret from them
+on each call, and a new map assigned without `allow` made `direct()` refuse
+each call. A feature's `init` now receives a map of its own options in all
+three, so a key it writes there leaves the client's options as they were.
+Build another client for other options, or give one call its own headers,
+as the next section describes.
+
+### Give one `rust`, `c` or `cpp` call its own headers
+
+An entity operation of a `rust`, `c` or `cpp` client takes `headers` in its
+control, for that call alone, as
+[the API reference](../reference/api.md#a-calls-headers) describes. A header
+given as `Value::Null` in `rust`, `v_null()` in `c` or `Value(nullptr)` in
+`cpp` is removed from that call. 4.76.0 ignored a `headers` key in a `c` or
+`cpp` control, so a call that passed one now sends those headers.
+
+The `rust` control is a struct, and `Control` gains a public field,
+`headers`, beside `accept` and `signal`. A `Control` built with
+`..Default::default()` or `..Control::new()`, as the generated code builds
+one, takes the field's empty default. One that names every field stops
+compiling until it names `headers: Value::Noval` too.
+
+### Call the `cpp` helpers by their new arguments
+
+A `cpp` SDK still declares `sdk::util::allowed`, which matches a name
+against a comma-separated `allow` option, but marks it deprecated, so the
+compiler warns of each call. `util::allowSet(list)`, declared in
+`utility/option.hpp`, builds the set of names such an option lists, and
+`util::allows(set, name)`, declared in `core/types.hpp`, asks it. A hook of
+the project's own that calls `util::allowed(list, name)` calls
+`util::allows(util::allowSet(list), name)` instead, with the same result.
+The `hmac` feature's `HmacFeature::signingFormat` takes the call's context
+in place of an options map. It is private to the feature, so only a
+project's own copy of `feature/hmac.hpp` calls it, and the compiler names
+each such call written for the old argument.
+
+### Move an option for `rust`, `c` and `cpp` as well
+
+A project's model can move an option to another `path`, and a `rust`, `c` or
+`cpp` client reads it there. Generation warns of a move, as `option-unread`,
+only for the targets that still read each option at the generator's path. A
+feature, hook or component of the project's own reads a moved option at its
+new path where it reads the option through the accessor
+[the API reference](../reference/api.md#options-in-a-template) describes.
+
 ### Know which generated files change in 4.77.0
 
 The files of each target change as follows.
@@ -3361,6 +3460,23 @@ The files of each target change as follows.
 | `js` | `test/sharedconfig.test.js` | New: as in `swift`. |
 | `rust` | `feature/test.rs` | As in `java`. |
 | `rust` | `tests/shared_config_test.rs` | New: as in `swift`. |
+| `rust` | `utility/option.rs` | New: the accessor every read of an option goes through, over the table construction builds. |
+| `rust` | `core/sdk.rs`, `core/schema.rs`, `utility/make_options.rs` and `utility/feature_init.rs` | Construction builds the table from the option records `core/schema.rs` now carries as `OPTION`, refuses a moved, retired or missing required option, and keeps the map it reads; the root context's `options` are a copy, and a feature's `init` receives a map of its own. |
+| `rust` | `core/context.rs`, `core/control.rs` and `utility/prepare_headers.rs` | A context holds the client's table, and an operation's `Control` takes `headers` for that call alone. |
+| `rust` | `utility/prepare_auth.rs` and the other files under `utility/` and `feature/` that read an option | Each reads it through the accessor, at the option's path. |
+| `rust` | The tests under `tests/` | Test the refusals, a call's headers, and that a write into the options reaches no request, and set each option at its path. |
+| `c` | `utility/option.c` | New: the accessor, as in `rust`. |
+| `c` | `core/client.c`, `core/schema.c`, `core/sdk.h`, `utility/make_options.c` and `utility/feature_init.c` | The same as in `rust`, with `client->options` the copy. |
+| `c` | `core/context.c`, `core/control.c` and `utility/prepare_headers.c` | The same as in `rust`, with the control's `headers` read from the control map. |
+| `c` | `core/config.c` | Written as data, not a literal, where the project's model moves a default the config holds or switches one off. |
+| `c` | `utility/prepare_auth.c` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
+| `c` | The tests under `tests/` | The same as in `rust`. |
+| `cpp` | `utility/option.cpp` and `utility/option.hpp` | New: the accessor, as in `rust`. |
+| `cpp` | `core/schema.hpp`, `core/types.hpp`, `utility/make_options.cpp` and `utility/feature_init.cpp` | The same as in `rust`, with `client->options` the copy and the control's `headers` read from the control map. |
+| `cpp` | `utility/prepare_headers.cpp` | A call's own headers replace the client's of the same name. |
+| `cpp` | `utility/prepare_auth.cpp`, `utility/prepare_method.hpp` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
+| `cpp` | The tests under `test/` | The same as in `rust`. |
+| `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

@@ -4,6 +4,7 @@ import {
   cmp,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -25,6 +26,8 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = Object.fromEntries(optionTable(model, target.name)
+    .map(({ id, ...entry }: any) => [id, entry]))
 
   // Beside config.hpp, in core, and for the same reason: core owns the
   // generated data, so nothing in utility or feature has to reach up for it.
@@ -33,8 +36,8 @@ const Schema = cmp(async function Schema(props: any) {
     Content(`// ${model.const.Name} SDK: generated schemas. Do not edit.
 //
 // Built from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for the option spec; entity \`fields{}.type\` for the
-// entity specs.
+// \`config.options\` for the option spec; the option records for the option
+// table; entity \`fields{}.type\` for the entity specs.
 
 #ifndef SDK_CORE_SCHEMA_HPP
 #define SDK_CORE_SCHEMA_HPP
@@ -53,6 +56,13 @@ inline const char* entityspec_json() {
 ${cppConfigLiterals(entityspec)};
 }
 
+// Each option by id: its slot in the table make-options builds, the path a
+// caller sets it at, the earlier paths a caller is refused at, and its flags.
+inline const char* option_json() {
+  return
+${cppConfigLiterals(option)};
+}
+
 // SHARED SPECS, the shape sharedConfig uses and for the same reasons: the
 // spec is read on every client construction and never mutated, so a per-call
 // parse would be pure waste. A function-local static in an inline function is
@@ -68,6 +78,11 @@ inline const Value& sharedOptspec() {
 
 inline const Value& sharedEntityspec() {
   static const Value shared = vs::parse_json(entityspec_json());
+  return shared;
+}
+
+inline const Value& sharedOption() {
+  static const Value shared = vs::parse_json(option_json());
   return shared;
 }
 

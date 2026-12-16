@@ -162,7 +162,7 @@ static std::shared_ptr<ProjectNameSDK> client(const Over& o, std::shared_ptr<Wir
     for (const auto& kv : *o.seam.as_map()) map_put(system, kv.first, kv.second);
   }
   map_put(system, "fetch", wireFetch(w));
-  return std::make_shared<ProjectNameSDK>(vmap({
+  return std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
     {"test", vmap({{"active", Value(!o.live)}})},
     {"apikey", Value(o.apikey)},
     {"secret", Value(o.secret)},
@@ -172,7 +172,7 @@ static std::shared_ptr<ProjectNameSDK> client(const Over& o, std::shared_ptr<Wir
     {"allow", vmap({{"op", Value(std::string("direct,graphql"))}})},
     {"auth", vmap({{"scheme", Value(as_str(getp(scheme(), "name")))}})},
     {"system", system},
-    {"feature", o.feature}}));
+    {"feature", o.feature}})));
 }
 
 static Value direct(std::shared_ptr<ProjectNameSDK> sdk, const std::string& method,
@@ -218,7 +218,7 @@ static Value named(const std::string& name, Value opts) {
 
 // The client signing with the format given in place of its API's.
 static void signingAs(std::shared_ptr<ProjectNameSDK> sdk, const Value& format) {
-  Value held = Struct::getpath(sdk->getRootCtx()->options, {"__derived__", "scheme", "hmac"});
+  Value held = getp(util::option(sdk->getRootCtx(), util::DERIVED().scheme), "hmac");
   for (const auto& kv : *format.as_map()) map_put(held, kv.first, kv.second);
 }
 
@@ -392,7 +392,7 @@ static void t_redirect_left_never_signed_again() {
     }
     return fhResponse(307, Value::undef(), vmap({{"location", Value(to)}}));
   };
-  auto sdk = std::make_shared<ProjectNameSDK>(vmap({
+  auto sdk = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
     {"test", vmap({{"active", Value(false)}})},
     {"apikey", Value(APIKEY)},
     {"secret", Value(SECRET)},
@@ -402,7 +402,7 @@ static void t_redirect_left_never_signed_again() {
     {"allow", vmap({{"op", Value(std::string("direct,graphql"))}})},
     {"auth", vmap({{"scheme", Value(as_str(getp(scheme(), "name")))}})},
     {"system", vmap({{"fetch", Value(fetch)}})},
-    {"feature", vmap({{"hmac", vmap({{"active", Value(true)}})}})}}));
+    {"feature", vmap({{"hmac", vmap({{"active", Value(true)}})}})}})));
   signingAs(sdk, vs::parse_json(VENDOR_FORMAT));
   Value res = sdk->direct(vmap({
     {"method", Value(std::string("GET"))},

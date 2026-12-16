@@ -56,7 +56,7 @@ int main(void) {
     "auth", v_null(),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(mock_ok, NULL)));
-  ProjectNameSDK* sdk = projectname_sdk_new(opts, NULL);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(opts), NULL);
   CHECK_STR_EQ(sdk->mode, "live", "plain client mode is live");
 
   PNError* err = NULL;
@@ -76,9 +76,9 @@ int main(void) {
     "system", cmap(1, "fetch", vfn(mock_retry, NULL)),
     "feature", cmap(1, "retry", cmap(3,
       "active", v_bool(true),
-      "minDelay", v_num(0),
+      "minDelay", v_int(0),
       "sleep", vfn(nosleep, NULL))));
-  ProjectNameSDK* rsdk = projectname_sdk_new(ropts, NULL);
+  ProjectNameSDK* rsdk = projectname_sdk_new(at_path(ropts), NULL);
   PNError* rerr = NULL;
   voxgig_value* rres = sdk_direct(rsdk,
     cmap(2, "path", v_str("/thing"), "method", v_str("GET")), &rerr);

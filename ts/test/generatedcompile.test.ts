@@ -21013,6 +21013,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'rust',
     needs: 'make and cargo',
     command: () => null == toolchain('cargo') ? null : makeTest(),
+    ran: /^test result: ok\. [1-9]\d* passed;/m,
   },
   {
     target: 'c',
@@ -21021,6 +21022,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cc = cCompiler()
       return null == cc ? null : makeTest(['CC=' + cc])
     },
+    ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },
   {
     target: 'cpp',
@@ -21029,6 +21031,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cxx = cxxCompiler()
       return null == cxx ? null : makeTest(['-j2', 'CXX=' + cxx])
     },
+    ran: /^[\w.-]+: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m,
   },
   {
     target: 'zig',

@@ -9,9 +9,10 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::control::ByteRange;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{get_str, getp, getpath, jo};
+use crate::core::helpers::{get_str, getp, jo};
 use crate::core::response::header_value;
 use crate::utility::binary::{io_error, sdk_error};
+use crate::utility::option::{feature_option, feature_options};
 use crate::utility::voxgigstruct::Value;
 
 pub const TRANSFER_CONNECT: u64 = 10000;
@@ -22,11 +23,7 @@ const LOOPBACK: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
 const IDEMPOTENT: [&str; 6] = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"];
 
 fn binary_options(ctx: &Rc<Context>) -> Value {
-    let options = match ctx.client() {
-        Some(client) => client.options_map(),
-        None => ctx.options.borrow().clone(),
-    };
-    getpath(&["feature", "binary"], &options)
+    feature_options(ctx, "binary")
 }
 
 pub const SAFE_MAX: u64 = 9007199254740991;
@@ -531,11 +528,7 @@ pub fn idempotent(ctx: &Rc<Context>, fetchdef: &Value) -> bool {
     if IDEMPOTENT.iter().any(|m| m.eq_ignore_ascii_case(&method)) {
         return true;
     }
-    let options = match ctx.client() {
-        Some(client) => client.options_map(),
-        None => Value::Noval,
-    };
-    let name = getpath(&["feature", "idempotency", "header"], &options)
+    let name = feature_option(ctx, "idempotency", "header")
         .as_str()
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| "idempotency-key".to_string());
