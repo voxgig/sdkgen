@@ -2155,13 +2155,15 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 
 ## Upgrade to 4.76.0
 
-4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
-writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal its
-answer once, has a `swift` SDK release a response's bytes before it parses
-the text, has an `rb` or `ocaml` SDK build and run its own tests in less
-time, and has the `ocaml` clients of one process share one config. It
-changes nothing an application calls. Each part below names its target and
-says who needs more than [the safe path](#the-safe-path).
+4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile
+and load, writes a `go` SDK's entity test setup once, has a `go-mcp` tool
+marshal its answer once, has a `swift` SDK release a response's bytes before
+it parses the text, has an `rb` or `ocaml` SDK build and run its own tests in
+less time, has the `ocaml` or Clojure clients of one process share one
+config, has the Java, Kotlin and C# tests read the shared config, and has a
+Java, Kotlin or Scala config hold each key once. It changes nothing an
+application calls. Each part below names its target and says who needs more
+than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2383,6 +2385,24 @@ clean and feature tests take 26 seconds where they took 28, at a peak of
 `FeatureCorpusTest.java` in its `.sdk/tm/`, takes this release's change to
 it, or those tests keep building the config.
 
+### Expect a Java, Kotlin or Scala config to hold each key once
+
+A Java, Kotlin or Scala SDK builds its config by parsing the JSON it
+carries, and the parse made a new string of each key it read, wherever the
+key repeated. The config of a model of 150 entities of ten fields holds
+22,379 keys, of 202 distinct texts. `makeConfig` now parses with
+`Json.parseModel`, which holds each distinct key once, so in Java that
+config takes 2.9 MB where it took 4.0 MB. The config holds the same keys
+and values as before. A response is still parsed by `Json.parse`, which
+holds its keys as it reads them, so no server chooses what a parse keeps.
+
+A project that keeps an edited copy of `utility/Json.java` or
+`utility/Json.kt` in its `.sdk/tm/` takes this release's change to it: the
+new config calls `Json.parseModel`, which an older copy lacks, so the SDK
+does not compile. One that keeps an edited copy of `Config_java.ts`,
+`Config_kotlin.ts` or `Config_scala.ts` in its `.sdk/src/cmp/` takes the
+change to it, or its config keeps a string per key.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2411,6 +2431,9 @@ it, or those tests keep building the config.
 | `java` | `test/<Entity>EntityTest.java`, `test/CleanTest.java`, `test/FeatureHarness.java` and `test/FeatureCorpusTest.java` | The tests read the shared config, where they built a fresh one. |
 | `kotlin` | `test/FeatureHarness.kt` | The same. |
 | `csharp` | `test/FeatureHarness.cs` | The same. |
+| `java` | `utility/Json.java` and `core/Config.java` | `Json.parseModel` holds each distinct key once, and `makeConfig` parses with it. |
+| `kotlin` | `utility/Json.kt` and `core/Config.kt` | The same. |
+| `scala` | `utility/Json.java` and `core/Config.scala` | The same. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

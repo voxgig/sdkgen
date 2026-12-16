@@ -22897,3 +22897,186 @@ describe('generated tests past what one JVM method holds load', () => {
       'longer tests the limit')
   })
 })
+
+
+// Each probe walks the config a fresh parse builds and counts each key that is
+// not the first String of its text, of every key the config holds.
+const KEYS_PROBE: Record<string, { file: string, source: (pkg: string) => string }> = {
+  java: {
+    file: 'test/ConfigKeysProbeTest.java',
+    source: (pkg) => `package ${pkg}.sdktest;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import ${pkg}.core.Config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+public class ConfigKeysProbeTest {
+  @Test
+  public void eachKeyIsHeldOnce() {
+    Map<String, String> first = new HashMap<>();
+    int[] count = { 0, 0 };
+    walk(Config.makeConfig(), first, count);
+    assertTrue(count[0] > first.size(), "no key repeats, of " + count[0]);
+    assertEquals(0, count[1], "keys held again, of " + count[0]);
+  }
+
+  static void walk(Object v, Map<String, String> first, int[] count) {
+    if (v instanceof Map) {
+      for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+        String k = (String) e.getKey();
+        String f = first.putIfAbsent(k, k);
+        count[0]++;
+        if (null != f && f != k) count[1]++;
+        walk(e.getValue(), first, count);
+      }
+    }
+    else if (v instanceof List) {
+      for (Object o : (List<?>) v) walk(o, first, count);
+    }
+  }
+}
+`,
+  },
+  kotlin: {
+    file: 'test/ConfigKeysProbeTest.kt',
+    source: (pkg) => `package ${pkg}.sdktest
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+import ${pkg}.core.Config
+
+class ConfigKeysProbeTest {
+  @Test
+  fun eachKeyIsHeldOnce() {
+    val first = HashMap<String, String>()
+    val count = intArrayOf(0, 0)
+    walk(Config.makeConfig(), first, count)
+    assertTrue(count[0] > first.size, "no key repeats, of " + count[0])
+    assertEquals(0, count[1], "keys held again, of " + count[0])
+  }
+
+  private fun walk(v: Any?, first: HashMap<String, String>, count: IntArray) {
+    when (v) {
+      is Map<*, *> -> for ((k, x) in v) {
+        val key = k as String
+        val f = first.putIfAbsent(key, key)
+        count[0]++
+        if (null != f && f !== key) count[1]++
+        walk(x, first, count)
+      }
+      is List<*> -> for (x in v) walk(x, first, count)
+    }
+  }
+}
+`,
+  },
+  scala: {
+    file: 'sdktest/ConfigKeysProbe.scala',
+    source: (pkg) => `import java.util.{HashMap, List => JList, Map => JMap}
+
+import ${pkg}.core.Config
+
+object ConfigKeysProbe {
+  def main(args: Array[String]): Unit = {
+    val first = new HashMap[String, String]()
+    var held = 0
+    var again = 0
+    def walk(v: Any): Unit = v match {
+      case m: JMap[_, _] =>
+        m.entrySet().forEach { e =>
+          val k = e.getKey.asInstanceOf[String]
+          val f = first.putIfAbsent(k, k)
+          held += 1
+          if (f != null && !(f eq k)) again += 1
+          walk(e.getValue)
+        }
+      case l: JList[_] => l.forEach(x => walk(x))
+      case _ =>
+    }
+    walk(Config.makeConfig())
+    println(s"config keys: $held held, $again held again")
+    if (held <= first.size || again != 0) sys.exit(1)
+  }
+}
+`,
+  },
+}
+
+
+// The package a generated test file names: its own, or that of the core it imports.
+function testPackage(files: Record<string, string>, path: string): string {
+  const found = /^package ([\w.]+)\.sdktest\b/m.exec(files[path]) ??
+    /^import ([\w.]+)\.core\.\{?Config\b/m.exec(files[path])
+  ok(null != found, 'no package in ' + path)
+  return found![1]
+}
+
+
+describe('a config parse holds each key once', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-keys-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  test('java: a config parse holds each key once', async (t) => {
+    const command = maven(['-Dtest=ConfigKeysProbeTest'])
+    if (null == command) return t.skip('needs maven and a JDK')
+
+    const sdkroot = Path.join(tmp, 'java')
+    const files = await generateTo('java', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.java.file),
+      KEYS_PROBE.java.source(testPackage(files, 'test/ConstructionTest.java')))
+
+    const ran = run(command.bin, command.args, sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('java: ' + tail(ran.out, 3))
+    ok(ran.ok && /Tests run: 1, Failures: 0, Errors: 0/.test(ran.out),
+      'java: a key is held more than once:\n' + tail(ran.out))
+  })
+
+
+  test('kotlin: a config parse holds each key once', async (t) => {
+    const command = gradleTest('*.ConfigKeysProbeTest')
+    if (null == command) return t.skip('needs gradle (and not windows, where gradle hangs)')
+
+    const sdkroot = Path.join(tmp, 'kotlin')
+    const files = await generateTo('kotlin', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.kotlin.file),
+      KEYS_PROBE.kotlin.source(testPackage(files, 'test/ConstructionTest.kt')))
+
+    const ran = run(command.bin, command.args, sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('kotlin: ' + tail(ran.out, 3))
+    ok(ran.ok, 'kotlin: a key is held more than once:\n' + tail(ran.out))
+  })
+
+
+  test('scala: a config parse holds each key once', async (t) => {
+    const scalacli = toolchain('scala-cli')
+    if (null == scalacli) return t.skip('needs scala-cli')
+
+    const sdkroot = Path.join(tmp, 'scala')
+    const files = await generateTo('scala', sdkroot)
+    Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.scala.file),
+      KEYS_PROBE.scala.source(testPackage(files, 'sdktest/ConstructionTest.scala')))
+
+    const ran = run(scalacli, ['run', '.', '--main-class', 'ConfigKeysProbe'], sdkroot, undefined, LARGE_TIMEOUT_MS)
+    if (ran.timedOut) return t.skip('scala: ' + tail(ran.out, 3))
+    ok(ran.ok && /^config keys: [1-9]\d* held, 0 held again$/m.test(ran.out),
+      'scala: a key is held more than once:\n' + tail(ran.out))
+  })
+})

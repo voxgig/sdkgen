@@ -113,7 +113,7 @@ import ${scalapackage}.utility.Json
 object Config {
 
   def makeConfig(): JMap[String, Object] =
-    Json.parse(configJson()).asInstanceOf[JMap[String, Object]]
+    Json.parseModel(configJson()).asInstanceOf[JMap[String, Object]]
 
   // SHARED CONFIG (sdkgen rung L2).
   //
