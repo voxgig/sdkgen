@@ -61,7 +61,7 @@ tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c aa3d741eb6e3
 tm/c/feature/base.c bb9766d14bfc
 tm/c/feature/support.c 5d93be930c38
-tm/c/feature/test.c 2ec39782c8ba
+tm/c/feature/test.c a114aa94b65b
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
@@ -77,6 +77,7 @@ tm/c/tests/pipeline_test.c 811217b49da2
 tm/c/tests/primary_corpus_test.c 43087f889d83
 tm/c/tests/primary_utility_test.c 1327b4498fe6
 tm/c/tests/server_variable_test.c 435ad864bab7
+tm/c/tests/shared_config_test.c bc9d0f574320
 tm/c/tests/struct_corpus_test.c abcbe555be91
 tm/c/tests/transport_test.c 4a63bd8b3027
 tm/c/tests/vendor/omni/json.c 28773159e589
@@ -332,7 +333,7 @@ tm/cpp/core/struct.hpp 762e8182dab3
 tm/cpp/core/types.hpp e9ab3907c418
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp e9ccac22fcf5
-tm/cpp/feature/test.hpp 4b2136160527
+tm/cpp/feature/test.hpp 4e4af9e2d68b
 tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
@@ -353,6 +354,7 @@ tm/cpp/test/primary_utility_test.cpp f1ef6b2b59cd
 tm/cpp/test/runner_support.hpp 0888f434975d
 tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 05700b8a06d9
+tm/cpp/test/shared_config_test.cpp cb50a762478b
 tm/cpp/test/struct_corpus_test.cpp 63c1c1fe1123
 tm/cpp/test/testlib.hpp 64f029038467
 tm/cpp/test/vendor/omni/json.hpp 98bcdd0efbe9

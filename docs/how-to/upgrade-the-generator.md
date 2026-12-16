@@ -2815,6 +2815,10 @@ same name renames it.
 | `csharp` | `test/SharedConfigTest.cs` | New: `SharedConfigTest`, which fails where the suite changed the shared config, and the assembly's test collection orderer, `SharedConfigLast`, which runs it after every other test collection. An assembly takes one orderer, so a project that sets its own keeps one of the two. |
 | `swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | As in `java`. |
 | `swift` | `Tests/<Name>SdkTests/SharedConfigTest.swift` | New: calls each operation in test mode at each of its endpoints, then compares the shared config with a newly built one. |
+| `c` | `feature/test.c` | As in `java`; the copy, and what `select` chose from it, are released in `reqd_names`. |
+| `c` | `tests/shared_config_test.c` | New: as in `swift`. |
+| `cpp` | `feature/test.hpp` | As in `java`. |
+| `cpp` | `test/shared_config_test.cpp` | New: as in `swift`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
