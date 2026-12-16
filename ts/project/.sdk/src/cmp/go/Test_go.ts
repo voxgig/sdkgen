@@ -71,8 +71,8 @@ func TestExists(t *testing.T) {
 })
 
 
-// Test-mode clients on parallel goroutines, each loading through a route
-// whose path parameter the mock selects from the shared config.
+// Test-mode clients, and one client shared, on parallel goroutines, each
+// loading through a route whose path parameter the mock selects from config.
 function TestModeClients({ entity, gomodule }: { entity: any[], gomodule: string }) {
   const found = entity.find((e: any) => 0 < routeParams(e.op?.load).length)
   if (null == found) {
@@ -104,6 +104,27 @@ func TestConcurrentTestModeClients(t *testing.T) {
 					${JSON.stringify(found.name)}: map[string]any{${key}: ${record}},
 				}}
 				client := sdk.TestSDK(seed, nil)
+				if _, err := client.${found.Name}(nil).Load(${record}, nil); err != nil {
+					t.Errorf("load %d: %v", i, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestConcurrentTestModeRequests(t *testing.T) {
+	seed := map[string]any{"entity": map[string]any{
+		${JSON.stringify(found.name)}: map[string]any{${key}: ${record}},
+	}}
+	client := sdk.TestSDK(seed, nil)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
 				if _, err := client.${found.Name}(nil).Load(${record}, nil); err != nil {
 					t.Errorf("load %d: %v", i, err)
 					return
