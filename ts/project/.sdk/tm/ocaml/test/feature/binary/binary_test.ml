@@ -2334,6 +2334,23 @@ let resume_hardening_cases (r : slot) =
         check "a partial is left beside the destination" (partials dir = []);
         check "the client holds a token for the slot" (h.bh_token () = None));
 
+    (* No clock is supplied, and a read blocked in the transport spends no
+       processor time. *)
+    add "H47: a stall that spends no processor time trips the idle limit" (fun () ->
+        let dir = tmpdir () in
+        scripted_by (fun _ _ _ ->
+            let res = quarters () in
+            let inner = getp res "stream" and pulls = ref 0 in
+            setp res "stream" (Func (fun _ v _ _ ->
+                incr pulls;
+                if 2 = !pulls then Unix.sleepf 0.6;
+                call_vfn inner v));
+            res);
+        let (_, h) = handle (sclient ~opts:[("idle", Num 200.); ("attempts", Num 1.)] ()) r in
+        let e = refused (fun () -> h.bh_save (Filename.concat dir "s.bin")) in
+        check_eq "code" e.err_code "timeout";
+        check ("the idle limit's error: " ^ e.err_msg) (contains e.err_msg "idle timeout of 200ms"));
+
     (* Every answer the loop leaves behind is let go once: a cut one before
        the rest is asked for, a refused continuation as it fails, an aborted
        one where the signal stopped it. *)

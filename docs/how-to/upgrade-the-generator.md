@@ -2199,6 +2199,11 @@ are for a project with a target of its own, an alias of a bundled target,
 components that call the generator's helpers, or a package that supplies a
 target.
 
+4.76.0 also times the `ocaml` SDK by the wall clock, which changes how a
+program that uses that SDK links. Read
+[Link the `ocaml` SDK with the `unix` library](#link-the-ocaml-sdk-with-the-unix-library)
+before regenerating an `ocaml` SDK.
+
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
 A Java, Kotlin or Scala SDK now builds its config, and each schema of its
@@ -2339,6 +2344,43 @@ context's `c_config`, now changes it for every client of the process. Such
 a program makes its client with a private copy instead:
 `Sdk_features.make_client_base ~config:(Sdk_config.make_config ())
 ~make_feature:Sdk_config.make_feature options`.
+
+### Link the `ocaml` SDK with the `unix` library
+
+Until 4.76.0 the `ocaml` SDK's default clock was `Sys.time`, which counts
+the processor time of the process. A call blocked on the network spends
+almost none, so a stall never reached the `timeout` feature's limit or a
+file transfer's connect and idle limits, and the durations that `metrics`,
+`telemetry`, `debug` and `audit` record read close to zero. The default
+clock is now `Unix.gettimeofday`, from the `unix` library that ships with
+OCaml. A caller who passes a feature's `now` option keeps that clock.
+
+The SDK's runtime refers to that library, so a program that links the SDK
+links it too. Add it to the `ocamlc` line, before the SDK's modules:
+
+```bash
+ocamlc -I +unix unix.cma <the SDK's include paths and modules> your_app.ml -o your_app
+```
+
+A link line without it stops with `No implementation provided for the
+following modules: Unix referenced from Sdk_helpers`. The SDK's own
+`Makefile` links the library in every recipe and puts it first in
+`FEATURE_LIB`, so a program linked with the Makefile's `$(INC)` and
+`$(FEATURE_LIB)` needs no edit. Neither does a program whose SDK carries
+the `hmac` or `secrets` feature, or the `binary` feature's `fs` plugin,
+since each of those linked the library already.
+
+Two more readings follow the clock. The `binary` feature paces its
+`progress` calls by elapsed time, at most one in each 100 milliseconds
+before the final call, where it counted processor time. The `retry`
+feature's delay follows a `Retry-After` header that gives an HTTP date, up
+to `maxDelay`, as in every other target. Before 4.76.0 the `ocaml` target
+ignored a date and applied its backoff.
+
+Two cases pin the clock, and `ts/test/generatedcompile.test.ts` runs both:
+the binary suite's `H47`, a transfer that stalls past the idle limit
+without spending processor time, and the feature suite's
+`timeout.blocked_call_times_out_without_now`.
 
 ### Expect a wide Java, Kotlin or Scala type to compile and load
 
@@ -3110,6 +3152,14 @@ says. The files of each target change as follows.
 | `py` | `<name>_sdk/__init__.py` | `client.options` is a copy made at construction, and `options_map()` copies the map the client reads. |
 | `py` | `test/test_construction.py` | Tests that a write into the options after construction reaches no request. |
 | `py` | `<name>_sdk/utility/make_url.py` | The query helpers pass `mypy --strict`; what they send is unchanged. |
+| `ocaml` | `sdk_helpers.ml` | The default clock is `Unix.gettimeofday`, where it was `Sys.time`. |
+| `ocaml` | `sdk_features.ml` | The `retry` feature reads a `Retry-After` date against the clock. |
+| `ocaml` | `sdk_transfer.ml` | A comment names the clock. |
+| `ocaml` | `Makefile` | Links `unix.cma` into every program, and puts `-I +unix` in `INC`. |
+| `ocaml` | `README.md` | The install section names the `unix` library. |
+| `ocaml` | `test/t_feature.ml` | A `timeout` case with no `now` option, and a `retry` case with a `Retry-After` date. |
+| `ocaml` | `feature/binary/BinaryFeature.ml` and `feature/binary/BinarySession.ml`, where the project has the `binary` feature | The progress interval reads the clock. |
+| `ocaml` | `test/feature/binary/binary_test.ml`, where the project has the `binary` feature | Case `H47`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

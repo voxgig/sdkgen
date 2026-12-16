@@ -36,7 +36,8 @@ let sleep_of opts (ms : float) =
     (match getp opts "sleep" with Func _ as f -> ignore (call_vfn f (Num ms)) | _ -> ())
 
 (* Sleeps as sleep_of does; true once fetchdef's signal is cancelled. The
-   SDK has no clock of its own to wait on, so the signal is read either side. *)
+   SDK waits only through the caller's sleep, so the signal is read either
+   side. *)
 let wait_of opts fetchdef (ms : float) =
   let signal = getp fetchdef "signal" in
   signal_cancelled signal || (sleep_of opts ms; signal_cancelled signal)
@@ -119,9 +120,8 @@ let log_feature () : feature =
 (* retry                                                               *)
 (* ------------------------------------------------------------------ *)
 
-(* RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None. A date
-   needs the wall clock, which the stdlib lacks: with no [now] it is None. *)
-let retry_after_ms value (now : float option) =
+(* RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None. *)
+let retry_after_ms value (now : float) =
   let is_ws c = c = ' ' || c = '\t' in
   let n = String.length value in
   let i = ref 0 and j = ref n in
@@ -141,7 +141,7 @@ let retry_after_ms value (now : float option) =
     let rec go k = if k + 3 > String.length hay then -1
       else if String.sub hay k 3 = x then k else go (k + 1) in go 0 in
   if len > 0 && num 0 len >= 0. then Some (num 0 len *. 1000.)
-  else if now = None || len <> 29 || String.sub s 3 2 <> ", " || s.[7] <> ' ' || s.[11] <> ' '
+  else if len <> 29 || String.sub s 3 2 <> ", " || s.[7] <> ' ' || s.[11] <> ' '
           || s.[16] <> ' ' || s.[19] <> ':' || s.[22] <> ':' || String.sub s 25 4 <> " GMT"
           || not (List.mem (String.sub s 0 3) ["Mon"; "Tue"; "Wed"; "Thu"; "Fri"; "Sat"; "Sun"])
   then None
@@ -160,7 +160,7 @@ let retry_after_ms value (now : float option) =
       let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy in
       let days = float_of_int (era * 146097 + doe - 719468) in
       let at = (((days *. 24. +. hour) *. 60. +. minute) *. 60. +. sec) *. 1000. in
-      Some (Float.max 0. (at -. Option.get now))
+      Some (Float.max 0. (at -. now))
     end
 
 let retry_feature () : feature =
@@ -173,7 +173,7 @@ let retry_feature () : feature =
       (match getp res_v "headers" with
        | Map _ as h -> (match header_ci h "retry-after" with
            | Noval | Null -> None
-           | v -> retry_after_ms (vstr_of v) None)
+           | v -> retry_after_ms (vstr_of v) (default_now_ms ()))
        | _ -> None)
     | _ -> None
   in
