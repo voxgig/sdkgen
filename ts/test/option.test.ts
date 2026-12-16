@@ -236,6 +236,15 @@ main: kit: option: region: { path: 'connection.endpoint.region', default: 'eu' }
       /option `feature.retry.count`: the default "eu" does not validate against the type/, ['retry'])
   })
 
+  // The struct package installed beside the generator refuses the first and
+  // admits the second; the ts and js ports at the targets' tag do the opposite.
+  test('a feature option\'s default is judged by the struct port the targets vendor', () => {
+    makeModel(['ts'], undefined,
+      `main: kit: option: 'feature.retry.count': { type: ${S('NIL')}, default: null }`, ['retry'])
+    refused(`main: kit: option: 'feature.retry.count': { type: ${S('SCALAR')}, default: 'eu' }`,
+      /the default "eu" does not validate against the type: Unknown validator \$SCALAR/, ['retry'])
+  })
+
   // The spec carries the type, and no target's config starts a client from
   // a client option's default.
   test('a client option with both a type and a default', () => {

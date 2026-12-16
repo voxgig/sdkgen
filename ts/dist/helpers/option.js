@@ -22,13 +22,13 @@ exports.schemeBound = schemeBound;
 exports.tableEntries = tableEntries;
 exports.warnAdoptedOptions = warnAdoptedOptions;
 const node_fs_1 = __importDefault(require("node:fs"));
-const node_path_1 = __importDefault(require("node:path"));
 const aontu_1 = require("aontu");
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const utility_1 = require("../utility");
 const canonSpec_1 = require("./canonSpec");
 const shipped_1 = require("./shipped");
+const StructUtility_1 = require("../vendor/StructUtility");
 const S_CHILD = (0, canonSpec_1.sentinel)('CHILD');
 const S_OPEN = (0, canonSpec_1.sentinel)('OPEN');
 const S_NIL = (0, canonSpec_1.sentinel)('NIL');
@@ -360,16 +360,12 @@ function adoptLegacy(records, kit, lenient) {
     };
     return found.map(({ from, rec }) => undefined === rec ? { from, write: '' } : { from, write: write(rec), rec });
 }
-let vendoredStruct = null;
-// The struct port the js target vendors: what a client validates with.
+// The struct port vendored at the targets' tag: a client's verdict, whatever
+// struct package the project installed.
 function structValidate(data, spec) {
-    if (null == vendoredStruct) {
-        vendoredStruct =
-            require(node_path_1.default.join((0, shipped_1.scaffoldFolder)(), 'tm', 'js', 'src', 'utility', 'StructUtility.js'));
-    }
     const errs = [];
     try {
-        vendoredStruct.validate(clone(data), clone(spec), { errs });
+        (0, StructUtility_1.validate)(clone(data), clone(spec), { errs });
     }
     catch (err) {
         errs.push(err?.message ?? String(err));

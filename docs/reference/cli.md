@@ -442,8 +442,10 @@ gate. What it checks:
 | `model-schema` | error | It does not unify with the base schema: a non-defaulted key is missing (`ext`, `comment.line`, `module.name`, a feature's `title`). This is what a consumer compiles. |
 | `target-publish-pinned` | error | The target model sets a publication value the *project* owns, so the project can no longer set it (concrete-vs-concrete is a conflict) — and the failure would name the project's file. |
 | `manifest-parity-surface` | error | A target's `parity` tier disagrees with its surface: `CONSUMER` on an SDK, or another tier on a target that is not one. A target is graded `CONSUMER` exactly when its surface is not `sdk`. |
-| `target-surface-unknown` | warn | The target declares a `surface` word this release does not know. Generation reads it as unknown and names the target by its title; a later release that introduces the word reads it. |
-| `target-surface-since` | info | The target declares a known `surface` word, and `engines.sdkgen` admits releases older than the one that first reads it. Those releases ignore the slot. |
+| `target-surface-unknown` | warn | The target declares a `surface` word the generator does not word itself (`sdk`, `cli`, `mcp`), and no `term` with both a `word` and a `noun` words it. Generation reads it as unknown and names the target by its title. Give a surface of the target's own a `term`; any other word is a misspelling. |
+| `target-surface-since` | info | The target declares `sdk`, `cli` or `mcp`, and `engines.sdkgen` admits releases older than the one that first reads it. Those releases ignore the slot. |
+| `target-term-since` | info | The target words its own surface with `term`, and `engines.sdkgen` admits releases older than 4.76.0, the first that reads it. Those releases ignore `term`. |
+| `target-term-ignored` | warn | The target gives a `term` to `sdk`, `cli` or `mcp`. The generator words those itself, so generation ignores the `term`. |
 | `target-facts` | error | The fact rules fail on the target's model alone, so a project that installs it cannot generate. |
 | `target-entity-off` | error | An SDK target switches its entity phase off. Its main module and documents still name the entity classes that phase writes, so the SDK does not build, and `generate` refuses it. |
 | `target-title-missing` | warn | A target model with no `title`. The generated documents name the target by the label of its origin, else by its name. |

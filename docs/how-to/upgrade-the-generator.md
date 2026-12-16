@@ -2863,6 +2863,30 @@ A target's install section names its registry by the spelling its language
 module gives. A registry the module does not list is printed as the model
 names it.
 
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.76.0 words
+neither for a target other than `py-data`: without a `term`, generation
+reads the surface as unknown and names the target by its title, and
+`package check` warns about it. A release before 4.76.0 ignores `term`, and
+`package check` notes that when the package's `engines.sdkgen` admits one.
+
 ### Read placeholders from the target in a package's suite
 
 `PLACEHOLDERS`, which the test kit exports, no longer lists `GOMODULE`.

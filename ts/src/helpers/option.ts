@@ -1,5 +1,4 @@
 import Fs from 'node:fs'
-import Path from 'node:path'
 
 import { Aontu } from 'aontu'
 import { each } from 'jostraca'
@@ -7,7 +6,8 @@ import { KIT } from '@voxgig/apidef'
 
 import { SdkGenError } from '../utility'
 import { anyOf, byExampleSpec, oneUnionPaths, optionalSpec, sentinel } from './canonSpec'
-import { scaffoldFolder, schemaFile } from './shipped'
+import { schemaFile } from './shipped'
+import { validate } from '../vendor/StructUtility'
 
 
 // An option, resolved: `path` is never empty, and a record derived from a
@@ -471,18 +471,12 @@ function adoptLegacy(records: OptionRecord[], kit: any, lenient: Leniency): Adop
 }
 
 
-let vendoredStruct: any = null
-
-
-// The struct port the js target vendors: what a client validates with.
+// The struct port vendored at the targets' tag: a client's verdict, whatever
+// struct package the project installed.
 function structValidate(data: any, spec: any): string[] {
-  if (null == vendoredStruct) {
-    vendoredStruct =
-      require(Path.join(scaffoldFolder(), 'tm', 'js', 'src', 'utility', 'StructUtility.js'))
-  }
   const errs: any[] = []
   try {
-    vendoredStruct.validate(clone(data), clone(spec), { errs })
+    validate(clone(data), clone(spec), { errs })
   }
   catch (err: any) {
     errs.push(err?.message ?? String(err))

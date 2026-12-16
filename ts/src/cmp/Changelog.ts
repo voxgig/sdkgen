@@ -2,7 +2,7 @@ import { Content, File, each } from 'jostraca'
 import { cmp } from '../helpers/component'
 import { fact } from '../helpers/facts'
 import { packageVersion } from '../helpers/packageMeta'
-import { SURFACE_WORD, documentOrder, surfaceOf } from '../helpers/surface'
+import { documentOrder, surfaceOf } from '../helpers/surface'
 import { definitionName, seriesList } from '../helpers/text'
 import { KIT, getModelPath } from '../types'
 
@@ -12,9 +12,9 @@ import { KIT, getModelPath } from '../types'
 function releaseScope(targets: any[]): string {
   const langs = targets.filter((t: any) => 'sdk' === surfaceOf(t))
     .map((t: any) => fact(t, 'title'))
-  const others = [...new Set(targets.map((t: any) => surfaceOf(t))
-    .filter((surface: string) => '' !== surface && 'sdk' !== surface))]
-    .map((surface: string) => SURFACE_WORD[surface])
+  const others = [...new Set(targets
+    .filter((t: any) => !['', 'sdk'].includes(surfaceOf(t)))
+    .map((t: any) => fact(t, 'term').word))]
 
   const surfaces = 0 === others.length ? '' : 1 === others.length ?
     'the ' + others[0] + ' surface' : seriesList(others) + ' surfaces'

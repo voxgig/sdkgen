@@ -319,7 +319,7 @@ Where a language's knowledge goes:
 | Type names, the string literal, reserved words, taken globals, the phrasing of an example call, the package's name and install line, the build and test commands, the placeholders its templates take, its rank in a list | `src/cmp/<t>/Language_<t>.ts`, which exports `LANG: Language` and the language-named helpers the target's own components call (`goModule`, `rbSafeTypeName`, `luaKey`, …) |
 | The words of a README section whose structure every target shares: errors, explanation, the station library, the root README's first example | `src/cmp/<t>/Wording_<t>.ts`, which exports `WORDING: Wording` |
 | Text only this target writes | a component of the target |
-| What the target IS: its title, registry, `provides`, `consumes`, module slots | `model/target/<t>.aontu` |
+| What the target IS: its title, registry, `provides`, `consumes`, module slots, and the `term` that words a `surface` other than `sdk`, `cli` and `mcp` | `model/target/<t>.aontu` |
 
 How the generator reads it:
 
@@ -1677,6 +1677,13 @@ Rules that keep it honest:
   its manifest section: a section left behind claiming files the tree no
   longer has failed as "vendored file is missing", which reads as a deleted
   template rather than a stale manifest.
+- **The generator vendors one file for itself.** A route with `root:
+  generator` writes struct's TypeScript port to `ts/src/vendor/`, which
+  `helpers/option.ts` validates a feature option's default with. The struct
+  package a project installs is a peer at `>=0.2`, and its verdicts differ
+  from the tag's (`test/option.test.ts` pins two). The build compiles the
+  file into the committed `ts/dist/`, and the target-name scan skips what
+  the manifest holds there.
 
 ## Releasing
 

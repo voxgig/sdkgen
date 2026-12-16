@@ -1,5 +1,18 @@
 {
  "library": {
+  "generator:struct/typescript": {
+   "repo": "https://github.com/voxgig/struct",
+   "commit": "a43afc1bcb34a8d58a870cc5f35875316ac355b8",
+   "version": "0.5.1",
+   "tag": "sdk-20261209-1102-0",
+   "root": "generator",
+   "file": {
+    "src/vendor/StructUtility.ts": {
+     "sha256": "b06e33e53b988e023c042ab3d4908526184b6855eb2794286526ef858195d183",
+     "upstream": "typescript/src/StructUtility.ts"
+    }
+   }
+  },
   "omni/c": {
    "repo": "https://github.com/voxgig/omni",
    "commit": "ef55ad0fa48470146a81a1d652c859b03ebab6fc",

@@ -104,6 +104,13 @@ main: kit: target: &: {
   surface:  *'' | string
   consumes: *'' | string
 
+  # The words for a surface the generator does not branch on: `word` in a
+  # list of surfaces, `noun` after the target's title.
+  term: {
+    word: *'' | string
+    noun: *'' | string
+  }
+
   codec: tier: *'none' | 'encoded' | 'streamed' | 'resumable'
 
   # No default: aontu extends a default list by a shorter one, not replaces it.
