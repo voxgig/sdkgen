@@ -122,12 +122,12 @@ function checkedSpec(label, spec, at = '') {
 }
 // What a record places at its path. Without a type, a client option is typed
 // by struct's own example, the default; a feature's option by `byExampleSpec`,
-// since the feature fills its own defaults.
+// since the feature fills its own defaults, at whatever path the model sets it.
 function recordSpec(rec) {
     if (undefined !== rec.type) {
         return rec.type;
     }
-    return isFeaturePath(rec.path) ? (0, canonSpec_1.byExampleSpec)(rec.default) : rec.default;
+    return null != rec.feature || isFeaturePath(rec.path) ? (0, canonSpec_1.byExampleSpec)(rec.default) : rec.default;
 }
 function declaredRecord(id, rec) {
     const out = {
@@ -533,6 +533,17 @@ function place(at, keys, value) {
     const last = keys[keys.length - 1];
     node[last] = isMap(node[last]) && isMap(value) ? { ...value, ...node[last] } : value;
 }
+function optionalAt(at, keys) {
+    let node = at;
+    for (const key of keys.slice(0, -1)) {
+        if (!isMap(node[key])) {
+            return;
+        }
+        node = node[key];
+    }
+    const last = keys[keys.length - 1];
+    node[last] = (0, canonSpec_1.optionalSpec)(node[last]);
+}
 function sorted(spec) {
     if (Array.isArray(spec)) {
         return spec.map(sorted);
@@ -572,8 +583,18 @@ function assembleOptionSpec(records, features, target, root = {}) {
     const order = records.filter((rec) => carried(rec, target) &&
         'feature' !== rec.path && !isFeaturePath(rec.path))
         .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    const moved = [];
     for (const rec of order) {
         place(client, pathKeys(rec), clone(recordSpec(rec)));
+        if (null != rec.feature) {
+            moved.push(pathKeys(rec));
+        }
+    }
+    // A feature's option the model moves stays optional, as in `featureSpec`.
+    // Wrapped once all are placed, deepest first, so an option placed beneath
+    // one merges into its map rather than replacing the union.
+    for (const keys of moved.sort((a, b) => b.length - a.length)) {
+        optionalAt(client, keys);
     }
     const spec = sorted(client);
     const feature = {

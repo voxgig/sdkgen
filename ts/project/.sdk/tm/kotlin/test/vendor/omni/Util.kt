@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/omni sdk-20261209-1102-0 (kotlin/src/Util.kt)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/omni sdk-20261216-1154-0 (kotlin/src/Util.kt)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Omni internal JSON utilities.
 //
@@ -8,6 +8,8 @@
 
 package voxgig.omni
 
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlin.math.abs
 import kotlin.math.truncate
 
@@ -121,15 +123,31 @@ fun quote(val_: String): String {
 }
 
 /** Compact JSON text with map keys sorted, identical in every port. */
-fun jsonstr(val_: Json): String = when (val_) {
+fun jsonstr(val_: Json): String = jsonstr(val_, Collections.newSetFromMap(IdentityHashMap()))
+
+// `seen` holds the ancestors of `val_` by identity, so a cycle renders as
+// "[Circular]" while a value shared by two siblings renders in full.
+private fun jsonstr(val_: Json, seen: MutableSet<Any>): String = when (val_) {
     is Json.Absent -> "undefined"
     is Json.Null -> "null"
     is Json.Bool -> if (val_.value) "true" else "false"
     is Json.Num -> numstr(val_.value)
     is Json.Str -> quote(val_.value)
-    is Json.JList -> "[" + val_.value.joinToString(",") { jsonstr(it) } + "]"
-    is Json.JMap ->
-        "{" + val_.value.keys.sorted().joinToString(",") { quote(it) + ":" + jsonstr(val_.value[it]!!) } + "}"
+    is Json.JList -> guarded(val_.value, seen) {
+        "[" + val_.value.joinToString(",") { jsonstr(it, seen) } + "]"
+    }
+    is Json.JMap -> guarded(val_.value, seen) {
+        "{" + val_.value.keys.sorted().joinToString(",") { quote(it) + ":" + jsonstr(val_.value[it]!!, seen) } + "}"
+    }
+}
+
+private fun guarded(node: Any, seen: MutableSet<Any>, render: () -> String): String {
+    if (!seen.add(node)) {
+        return quote("[Circular]")
+    }
+    val out = render()
+    seen.remove(node)
+    return out
 }
 
 /** Strings verbatim, everything else as compact JSON. */

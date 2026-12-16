@@ -531,6 +531,18 @@ static ProjectNameSDK* timed_client(const char* base, double idle) {
     "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))))), NULL);
 }
 
+static voxgig_value* frozen_now(void* ud, voxgig_value* arg) {
+  (void)ud; (void)arg;
+  return v_num(1000);
+}
+
+// The timeout feature's deadline of 50 ms, on a clock that never moves.
+static ProjectNameSDK* frozen_client(const char* base) {
+  return projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", v_null(),
+    "feature", cmap(1, "timeout", cmap(3, "active", v_bool(true), "ms", v_num(50),
+    "now", vfn(frozen_now, NULL))))), NULL);
+}
+
 static int REOPENED = 0;
 
 static voxgig_value* reopen_part(void* ud, voxgig_value* arg) {
@@ -1099,6 +1111,11 @@ int main(void) {
     res = fetch_on(timed, url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
     CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout,
       "L7: a record request fails the feature's own timeout");
+    res = fetch_on(frozen_client(lbase), url,
+      cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+    CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout &&
+      NULL != strstr(err->msg, "exceeded timeout of 50ms"),
+      "L7: the transport's lapse of the deadline is the feature's timeout");
   }
   kill(-limits, SIGKILL);
   kill(limits, SIGKILL);

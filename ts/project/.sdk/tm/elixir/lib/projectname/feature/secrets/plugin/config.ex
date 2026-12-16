@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/plugin sdk-20261209-1102-0 (elixir/lib/voxgig_plugin/config.ex)
-# Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261209-1102-0]
+# VENDORED: @voxgig/plugin sdk-20261216-1154-0 (elixir/lib/voxgig_plugin/config.ex)
+# Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 defmodule Voxgig.Plugin.Config do
   @moduledoc """
@@ -229,7 +229,9 @@ defmodule Voxgig.Plugin.Config do
   # The directive holds at EVERY precedence level, not only between
   # document levels - section 9.4 makes it a property of the shape, which
   # does not know which layer a value arrived from.
-  defp mergeone(base, over, _shape) when not is_map(base) or not is_map(over), do: over
+  defguardp is_plain_map(v) when is_map(v) and not is_struct(v)
+
+  defp mergeone(base, over, _shape) when not is_plain_map(base) or not is_plain_map(over), do: over
 
   defp mergeone(base, over, shape) do
     Enum.reduce(Types.keys(over), base, fn k, acc ->
@@ -254,7 +256,7 @@ defmodule Voxgig.Plugin.Config do
           # is element-wise by index, which for option maps is nearly
           # always wrong - ["a"] over ["x","y","z"] yielding ["a","y","z"]
           # is the defect station hit on secrets.providers.
-          is_map(b) and is_map(o) ->
+          is_plain_map(b) and is_plain_map(o) ->
             mergeone(b, o, nil)
 
           true ->
@@ -267,7 +269,7 @@ defmodule Voxgig.Plugin.Config do
 
   # Merge N levels below this key, replace below that.
   defp deepto(_base, over, n) when n <= 0, do: over
-  defp deepto(base, over, _n) when not is_map(base) or not is_map(over), do: over
+  defp deepto(base, over, _n) when not is_plain_map(base) or not is_plain_map(over), do: over
 
   defp deepto(base, over, n) do
     Enum.reduce(Types.keys(over), base, fn k, acc ->

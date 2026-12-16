@@ -64,6 +64,12 @@ static PNError* transport_error(Context* ctx, const char* url, const char* what,
   return e;
 }
 
+PNError* request_timeout_error(Context* ctx, int64_t ms) {
+  char msg[64];
+  snprintf(msg, sizeof(msg), "Request exceeded timeout of %lldms", (long long)ms);
+  return context_make_error(ctx, "timeout", msg);
+}
+
 #if defined(_WIN32)
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
@@ -291,6 +297,8 @@ typedef struct {
   int64_t last;
   int moved;
   const char* lapsed; // "connect" or "idle" once a limit expired
+  int64_t bound;      // the timeout feature's deadline in ms, else 0
+  int expired;        // a record request outlived its deadline
   // The call whose signal a blocked transfer read or write listens for.
   Context* ctx;
   int aborted;
@@ -312,6 +320,12 @@ static int64_t remaining(HttpConn* c) {
   int64_t left = (c->moved ? c->last : c->start) + ms - monotonic_ms();
   if (left <= 0) c->lapsed = c->moved ? "idle" : "connect";
   return left;
+}
+
+// A record request's wait ran out with its deadline.
+static const char* timed_out(HttpConn* c) {
+  if (!c->transfer) c->expired = 1;
+  return "timed out";
 }
 
 static void conn_moved(HttpConn* c) {
@@ -346,7 +360,7 @@ static long sock_send(void* io, const char* data, size_t len, const char** why) 
   for (;;) {
     int64_t left = remaining(c);
     if (left <= 0) {
-      *why = "timed out";
+      *why = timed_out(c);
       return -1;
     }
     if (stop(c)) {
@@ -357,7 +371,7 @@ static long sock_send(void* io, const char* data, size_t len, const char** why) 
     ssize_t n = send(c->fd, data, len, HTTP_SEND_FLAGS);
     if (0 <= n) return (long)n;
     if (EINTR == errno || (c->transfer && (EAGAIN == errno || EWOULDBLOCK == errno))) continue;
-    *why = EAGAIN == errno || EWOULDBLOCK == errno ? "timed out" : strerror(errno);
+    *why = EAGAIN == errno || EWOULDBLOCK == errno ? timed_out(c) : strerror(errno);
     return -1;
   }
 }
@@ -367,7 +381,7 @@ static long sock_recv(void* io, char* data, size_t len, const char** why) {
   for (;;) {
     int64_t left = remaining(c);
     if (left <= 0) {
-      *why = "timed out";
+      *why = timed_out(c);
       return -1;
     }
     if (stop(c)) {
@@ -378,7 +392,7 @@ static long sock_recv(void* io, char* data, size_t len, const char** why) {
     ssize_t n = recv(c->fd, data, len, 0);
     if (0 <= n) return (long)n;
     if (EINTR == errno || (c->transfer && (EAGAIN == errno || EWOULDBLOCK == errno))) continue;
-    *why = EAGAIN == errno || EWOULDBLOCK == errno ? "timed out" : strerror(errno);
+    *why = EAGAIN == errno || EWOULDBLOCK == errno ? timed_out(c) : strerror(errno);
     return -1;
   }
 }
@@ -439,7 +453,7 @@ static const char* dial(HttpConn* c, const char* host, int port, char* why, size
   const char* last = "no address";
   for (struct addrinfo* at = found; NULL != at; at = at->ai_next) {
     if (remaining(c) <= 0) {
-      last = "timed out";
+      last = timed_out(c);
       break;
     }
     int fd = socket(at->ai_family, at->ai_socktype, at->ai_protocol);
@@ -471,7 +485,7 @@ static const char* dial(HttpConn* c, const char* host, int port, char* why, size
         connected = 0 == problem;
         if (!connected) last = strerror(problem);
       } else {
-        last = 0 == ready ? "timed out" : strerror(errno);
+        last = 0 == ready ? timed_out(c) : strerror(errno);
       }
     } else if (!connected) {
       last = strerror(errno);
@@ -1533,8 +1547,9 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   // The timeout feature's deadline, where it set one, bounds a record request.
   int64_t deadline = HTTP_TIMEOUT_MS;
   voxgig_value* bounded = getp(fetchdef, "timeout");
-  if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) < deadline) {
+  if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) <= deadline) {
     deadline = to_int(bounded);
+    c.bound = deadline;
   }
   c.deadline = c.start + deadline;
   bad = dial(&c, proxied ? proxy.host : u.host, proxied ? proxy.port : u.port, why, sizeof(why));
@@ -1591,6 +1606,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     *err = c.aborted ? context_make_error(ctx, "request_aborted", "request aborted")
       : NULL != c.lapsed
       ? transfer_timeout_error(ctx, c.lapsed, 0 == strcmp(c.lapsed, "idle") ? c.idle_ms : c.connect_ms)
+      : c.expired && 0 < c.bound
+      ? request_timeout_error(ctx, c.bound)
       : transport_error(ctx, url, "the request failed", bad);
     free(r.raw.data);
     free(r.body.data);
