@@ -1869,7 +1869,7 @@ src/cmp/rb/Main_rb.ts b3debc78ff56
 src/cmp/rb/Package_rb.ts 3450cd25f1fc
 src/cmp/rb/PrepareAuth_rb.ts 702b79f6e711
 src/cmp/rb/ReadmeEntity_rb.ts 35fee75d4e36
-src/cmp/rb/ReadmeExamplesTest_rb.ts a1c088d74286
+src/cmp/rb/ReadmeExamplesTest_rb.ts fcc928edd9b3
 src/cmp/rb/ReadmeExplanation_rb.ts 413dee3011ac
 src/cmp/rb/ReadmeHowto_rb.ts 0a722ce7552c
 src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9

@@ -7342,6 +7342,33 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A process per block makes the check grow with the docs, a few blocks an entity.
+  test('rb: the README syntax check compiles every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['rb'])
+      const suite = findFile(out, 'test/readme_examples_test.rb')
+      ok(null != suite, 'rb: no readme_examples_test.rb generated')
+      const method = (name: string) => {
+        const m = new RegExp('\\n  def ' + name + '\\b[\\s\\S]*?\\n  end\\n').exec(suite!)
+        ok(null != m, 'rb: readme_examples_test.rb defines no ' + name)
+        return m![0]
+      }
+      const check = method('test_ruby_snippets_have_valid_syntax')
+      ok(/ruby_blocks\.each do \|blk\|[\s\S]*syntax_error\(blk\)/.test(check),
+        'rb: the syntax test does not check each block through syntax_error:\n' + check)
+      ok(!/Open3|Tempfile|system\(|spawn|`/.test(check),
+        'rb: the syntax test starts a process for each block:\n' + check)
+      const compile = method('syntax_error')
+      ok(/if defined\?\(RubyVM::InstructionSequence\)\s+begin\s+RubyVM::InstructionSequence\.compile\(blk\[:code\], "#\{blk\[:doc\]\} ##\{blk\[:n\]\}"\)/
+        .test(compile), 'rb: syntax_error does not compile the block in process, under its label:\n' + compile)
+      ok(/\n    else\n      ruby_c_error\(blk\[:code\]\)\n    end\n/.test(compile),
+        'rb: only a Ruby without RubyVM may fall back to ruby -c:\n' + compile)
+      strictEqual(suite!.split('"ruby", "-c"').length - 1, 1,
+        'rb: ruby -c is started from more than the fallback')
+      ok(method('ruby_c_error').includes('"ruby", "-c"'), 'rb: the fallback does not run ruby -c')
+    })
+
+
   // lua runner swap: the omni resolver, its vendored port and the
   // must-fail smoke test are generated; the superseded struct runner is
   // not. The struct resync rides along: the vendored struct is now the
