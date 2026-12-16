@@ -2156,8 +2156,9 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 ## Upgrade to 4.76.0
 
 4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
-and changes nothing an application calls. Each part below names its target
-and says who needs more than [the safe path](#the-safe-path).
+and writes a `go` SDK's entity test setup once. It changes nothing an
+application calls. Each part below names its target and says who needs more
+than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2184,6 +2185,33 @@ keeps an edited copy of `utility_java.ts`, `utility_kotlin.ts`,
 `.sdk/src/cmp/` takes this release's change to it, or its SDK keeps the old
 limit.
 
+### Expect one shared setup in a `go` SDK's entity tests
+
+A `go` SDK's entity and direct tests now call one setup, in a new generated
+file, `test/setup_test.go`, where each test file carried a copy of its own.
+Go compiles every test file of a package as one unit, so the copies added
+about 150 lines per entity to that unit. Each `<entity>_entity_test.go`
+keeps its `<entity>BasicSetup` function and each `<entity>_direct_test.go`
+its `<entity>DirectSetup` function, as a few lines that pass the entity's
+own values to the shared setup. The tests, their names, and what they check
+do not change, and `go test -run <Entity>` selects the tests it selected
+before. For a model of 280 entities the test package holds 4.0 MB of
+source where it held 5.2 MB, and building its test binaries takes 29
+seconds, with no process over 0.95 GB, where it took 34 seconds and 1.1 GB.
+
+Each `<entity>_direct_test.go` still declares `<entity>DirectSetupResult`,
+now as another name for the shared setup's `directTestSetup` type, so the
+old name still names the same fields. The shared setup defines `setupEntity`,
+`setupDirect`, `entitySetupSpec`, `directTestSetup`, `liveEnvDefaults` and
+`liveEnvOptions` in the `test` package. A test of the project's own in that
+package that defines one of those names renames it, or the package does not
+compile.
+
+A project that keeps an edited copy of `TestEntity_go.ts`, `TestDirect_go.ts`
+or `Test_go.ts` in `.sdk/src/cmp/go/` takes this release's change to all
+three together, with the new `TestSetup_go.ts`: the new entity and direct
+tests do not compile without the shared setup that `Test_go.ts` writes.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2192,6 +2220,8 @@ limit.
 | `kotlin` | `core/Config.kt` and `core/Schema.kt` | The same. |
 | `scala` | `core/Config.scala` and `core/Schema.scala` | The same. |
 | `clojure` | `src/sdk/config.clj` | A literal config too large for one method is built by private functions that `make-config` calls. |
+| `go` | `test/setup_test.go` | New: the setup every entity and direct test calls. |
+| `go` | `test/<entity>_entity_test.go`, `test/<entity>_direct_test.go` | Each setup function passes the entity's own values to the shared setup, and each file imports only what its tests use. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
