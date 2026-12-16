@@ -811,9 +811,9 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure`, `swift`, `lua`, `csharp` and `ocaml` targets read their options
-through the table, so a template or component written for one of them, a
-package's included, reads an option the same way. It then reads the option
+`clojure`, `swift`, `lua`, `csharp`, `ocaml` and `kotlin` targets read their
+options through the table, so a template or component written for one of them,
+a package's included, reads an option the same way. It then reads the option
 wherever a project sets it. The names below are those of `ts` and `js`.
 A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
@@ -831,8 +831,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `clojure` template](#in-a-clojure-template),
 [a `swift` template](#in-a-swift-template),
 [a `lua` template](#in-a-lua-template),
-[a `csharp` template](#in-a-csharp-template) and
-[an `ocaml` template](#in-an-ocaml-template) have names of their own.
+[a `csharp` template](#in-a-csharp-template),
+[an `ocaml` template](#in-an-ocaml-template) and
+[a `kotlin` template](#in-a-kotlin-template) have names of their own.
 
 ### `OPTION`
 
@@ -891,6 +892,19 @@ is in test mode. `SdkOption.OPTION[id]` is `null` where the target carries
 no record of that id. `SdkOption.Path(id)` gives the path a caller sets an
 option at, and `SdkOption.FeaturePath(name, key)` the same for a feature's
 option, which a message that names the option prints.
+
+### In a `kotlin` template
+
+The generated `core/Schema.kt` holds the entries as `Schema.option`, and
+`utility/Option.kt` holds them as `Option.OPTION`, keyed by id, beside the
+accessors as functions of the `Option` object: `Option.option(ctx,
+Option.OPTION["base"])`, `Option.featureOption`, `Option.featureOptions`,
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`, with
+the derived entries in `Option.DERIVED`: `Option.option(ctx,
+Option.DERIVED.testmode)` says whether the client is in test mode.
+`Option.path(id)` gives the path a caller sets an option at, and
+`Option.featurePath(name, key)` the path of a feature's option, which a
+message that names the option prints.
 
 ### In a `php` template
 

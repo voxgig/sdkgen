@@ -23,6 +23,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.fetcher
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
@@ -42,17 +43,13 @@ import KOTLINPACKAGE.utility.struct.Struct
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
 //
-// WHERE THE CREDENTIAL LIVES. Not in the options map. utility/PrepareAuth.kt's
-// prepareAuth calls `ctx.client.optionsMap()`, which is `Struct.clone(this
-// .options)`, on EVERY request - so a feature that wrote the resolved value
-// into the live options map would have one thread walking a
-// LinkedHashMap while another mutated it: a ConcurrentModificationException,
-// not merely a torn read. The credential is therefore held in FEATURE STATE
-// behind a lock, the options map stays frozen after construction, and the
-// credential header is rewritten per request at the transport - built
-// the same way prepareAuth builds it, from the same options.auth name and
-// prefix, so the two cannot drift. This is go's structural deviation, adopted for a
-// sharper version of go's own reason.
+// WHERE THE CREDENTIAL LIVES. In feature state behind a lock, never in the
+// options: they are fixed at construction, and a request runs on the caller's
+// thread, so a feature that wrote the resolved value into them would race
+// every concurrent operation. The credential header is rewritten per request
+// at the transport - built the same way prepareAuth builds it, from the same
+// auth name and prefix options, so the two cannot drift. This is go's
+// structural deviation, adopted for a sharper version of go's own reason.
 //
 // WHERE RESOLUTION HAPPENS. At the TRANSPORT SEAM, not in the PreSpec hook.
 // Resolution is effectively async (providers do IO) while prepareAuth is
@@ -115,10 +112,6 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     ctx.utility?.cleanAdd?.invoke(ctx, value)
   }
   private var fopts: MutableMap<String, Any?>? = null
-
-  // The LIVE options map (the root context's options - the same instance
-  // SdkClient holds). READ ONLY: this feature never writes to it.
-  private var liveopts: MutableMap<String, Any?> = linkedMapOf()
 
   // What prepareAuth was generated from: the config declares auth only
   // where it places a credential, and composes Basic where the primary or a
@@ -205,12 +198,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.client = ctx.client
     this.rootctx = ctx
     this.fopts = options
-    this.liveopts = ctx.options ?: linkedMapOf()
     this.active = FeatureOptions.foptBool(options, "active", false)
 
-    val authdecl = (ctx.config?.get("options") as? Map<*, *>)?.get("auth") as? Map<*, *>
-    this.declared = null != authdecl
-    this.basic = true == authdecl?.get("basic") ||
+    this.declared = Option.configOption(ctx, Option.OPTION["auth"]) is Map<*, *>
+    this.basic = (this.declared && true == Option.configOption(ctx, Option.OPTION["auth.basic"])) ||
       (ctx.config?.get("schemes") as? List<*>).orEmpty().any { "basic" == (it as? Map<*, *>)?.get("kind") }
 
     if (!this.active) {
@@ -257,7 +248,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // token (see hold).
     val x = this.exchange
     val seats = when {
-      null == x -> listOf(this.secretname to (this.liveopts["apikey"] as? String ?: ""))
+      null == x -> listOf(this.secretname to (Option.option(ctx, Option.OPTION["apikey"]) as? String ?: ""))
       x.client -> listOf(
         CLIENT_ID to FeatureOptions.foptStr(xopts, "clientid", ""),
         CLIENT_SECRET to FeatureOptions.foptStr(xopts, "clientsecret", ""),
@@ -421,7 +412,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
   // prepareAuth's decision: auth the config declares, not suppressed by
   // `auth: null`.
-  private fun authon(): Boolean = this.declared && null != this.liveopts["auth"]
+  private fun authon(): Boolean =
+    this.declared && null != Option.option(this.rootctx, Option.OPTION["auth"])
 
   // Resolve once, reporting whether a credential came out of it. That
   // boolean is the whole of what resolve() needs to tell a cacheable HIT
@@ -478,9 +470,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private fun hold(): Boolean {
     var apikey = getcred()
     if ("" == apikey) {
-      // A starting access token supplied as the OPTION: read from the
-      // frozen options map (no feature ever writes it).
-      val given = this.liveopts["apikey"]
+      // A starting access token supplied as the OPTION.
+      val given = Option.option(this.rootctx, Option.OPTION["apikey"])
       if (given is String) {
         apikey = given
       }
@@ -627,30 +618,28 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // Suppressed auth means NO header, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // null - but this is the function that writes the credential, so it is
-    // where the rule has to hold. The options map is FROZEN after
-    // construction (this feature never writes it), so the raw read is safe
-    // on any thread.
-    val auth = this.liveopts["auth"]
-    if (!authon() || auth !is Map<*, *>) {
+    // where the rule has to hold.
+    if (!authon()) {
       headers.remove("authorization")
       return
     }
 
     // The header prepareAuth wrote: auth.name, lower-cased.
-    val rawname = (auth as Map<String, Any?>)["name"]
+    val rawname = Option.option(this.rootctx, Option.OPTION["auth.name"])
     val name =
       if (rawname is String && "" != rawname) rawname.lowercase() else "authorization"
 
-    val value = if (this.basic && true == auth["basic"]) pair(token) else token
+    val value = if (this.basic && true == Option.option(this.rootctx, Option.OPTION["auth.basic"]))
+      pair(token) else token
 
-    val prefix = auth["prefix"]
+    val prefix = Option.option(this.rootctx, Option.OPTION["auth.prefix"])
     headers[name] =
       if (prefix is String && "" != prefix) "$prefix $value" else value
   }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   private fun pair(token: String): String {
-    val secret = this.liveopts["secret"] as? String ?: ""
+    val secret = Option.option(this.rootctx, Option.OPTION["password"]) as? String ?: ""
     val pair = Base64.getEncoder().encodeToString("$token:$secret".toByteArray(Charsets.UTF_8))
     register(pair)
     return pair
@@ -771,20 +760,18 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         if ("" == held) {
           throw SekretoError(
             "secrets: no client credentials: the provider chain has no '" + name +
-              "', and feature.secrets.exchange." + option + " is unset")
+              "', and " + Option.featurePath("secrets", "exchange") + "." + option + " is unset")
         }
       }
     } else if ("" == this.refresh) {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
-          this.secretname + "', and feature.secrets.exchange.refresh is unset")
+          this.secretname + "', and " + Option.featurePath("secrets", "exchange") + ".refresh is unset")
     }
-
-    val options = this.client!!.optionsMap()
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    val baseraw = options["base"]
+    val baseraw = Option.option(this.rootctx, Option.OPTION["base"])
     val base = (if (baseraw is String) baseraw else "").trimEnd('/')
     val url = if ("" != x.url) x.url else base + "/" + x.path.trimStart('/')
 

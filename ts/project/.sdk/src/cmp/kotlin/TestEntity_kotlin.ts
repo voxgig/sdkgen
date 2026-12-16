@@ -349,7 +349,7 @@ ${fixtureIdentity(entity)}
       val options = linkedMapOf<String, Any?>()
       options["entity"] = entityData["existing"]
 
-      var client = ${SDK}.testSDK(options, extra)
+      var client = ${SDK}.testSDK(options, extra?.let { RunnerSupport.atPath(it) })
 
       // Generate idmap via transform, matching TS pattern.
       val idnames = mutableListOf<Any?>()
@@ -398,7 +398,7 @@ ${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? ` 
         val liveOpts = RunnerSupport.liveClientOptions()
 ${authActive ? `        liveOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        liveOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        // An empty map, not null: merge answers null when its last entry is null.
         val mergedOpts = Struct.merge(Struct.jt(liveOpts, extra ?: linkedMapOf<String, Any?>()))
-        client = ${SDK}(Helpers.toMapAny(mergedOpts))
+        client = ${SDK}(Helpers.toMapAny(mergedOpts)?.let { RunnerSupport.atPath(it) })
       }
 
       val setup = RunnerSupport.EntityTestSetup()
@@ -1034,9 +1034,9 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
       linkedMapOf<String, Any?>("ctrl" to linkedMapOf<String, Any?>("throw" to false))).toList()
 
     if (hasFeature("rbac")) {
-      val denied = ${SDK}.testSDK(null, linkedMapOf<String, Any?>(
+      val denied = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>(
         "feature" to linkedMapOf<String, Any?>(
-          "rbac" to linkedMapOf<String, Any?>("active" to true, "deny" to true))))
+          "rbac" to linkedMapOf<String, Any?>("active" to true, "deny" to true)))))
       val denyerr = assertThrows(SdkError::class.java) {
         denied.${accessor}(null).stream("list", null, null).toList()
       }
@@ -1057,7 +1057,7 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
   @Test
   fun unexpected() {
     val hook = FailHook()
-    val client = ${SDK}(linkedMapOf<String, Any?>(
+    val client = RunnerSupport.extendedClient(linkedMapOf<String, Any?>(
       "feature" to linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to true)),
       "extend" to mutableListOf<Any?>(hook)))
 
@@ -1081,9 +1081,9 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
     out += `  @Test
   fun validate() {
     Assumptions.assumeTrue(hasFeature("validate"), "feature not present in this SDK: validate")
-    val client = ${SDK}.testSDK(null, linkedMapOf<String, Any?>(
+    val client = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>(
       "feature" to linkedMapOf<String, Any?>(
-        "validate" to linkedMapOf<String, Any?>("active" to true))))
+        "validate" to linkedMapOf<String, Any?>("active" to true)))))
     val err = assertThrows(SdkError::class.java) {
       client.${accessor}(null).${bad.op}(linkedMapOf<String, Any?>(${args}), null)
     }
@@ -1109,7 +1109,8 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   return `  @Test
   fun createRoute() {
     val client = ${SDK}.testSDK(null, null)
-    val byOption = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to ${given})).${accessor}(null)
+    val byOption = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("params" to ${given})))
+      .${accessor}(null)
     for ((ent, data) in listOf(client.${accessor}(${given}) to linkedMapOf<String, Any?>(),
         client.${accessor}(null) to ${given}, byOption to linkedMapOf<String, Any?>())) {
       val explain = linkedMapOf<String, Any?>()
@@ -1135,7 +1136,7 @@ function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string
   return `  @Test
   fun directRoute() {
     val given = ${given}
-    val fetchdef = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to given))
+    val fetchdef = ${SDK}.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("params" to given)))
       .prepare(linkedMapOf<String, Any?>("path" to ${kotlinString(path)}, "method" to "GET"))
     val url = fetchdef["url"].toString()
     for (v in given.values) {

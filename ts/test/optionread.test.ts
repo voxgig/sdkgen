@@ -38,6 +38,20 @@ const JAVA_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bSchema\.optspec\(\)\.get\(/],
 ]
 
+// A kotlin assignment builds the context; a nullable read is the same read.
+const KOTLIN_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\??\.options\b(?!\s*=[^=])/],
+  ['the copy optionsMap() hands a caller', /\bclient(!!|\?)?\.optionsMap\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\??\.)?options\b/],
+  ['a config default by its id', /\bconfig\??\.get\(\s*"options"\s*\)|\bconfig\??\[\s*"options"\s*\]/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bSchema\.optspec\s*(\[|\??\.get\()/],
+]
+
+const KOTLIN_CLIENT_MAP =
+  /\bget(prop|path)\(\s*this\.options\b|\bthis\.options\s*(\[|\??\.get\()|=\s*this\.options\s*$/
+
 const PY_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b_?(ctx|rootctx)\.options\b(?!\s*=[^=])/],
@@ -281,6 +295,14 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]core[\\/]SdkClient\.java$/,
     roots: ['core', 'utility', 'feature'],
     client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+  },
+  // A kotlin template's runtime sits in its package folders, as java's does.
+  kotlin: {
+    forms: KOTLIN_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.kt$/,
+    main: /[\\/]core[\\/]SdkClient\.kt$/,
+    roots: ['core', 'utility', 'feature'],
+    client: KOTLIN_CLIENT_MAP,
   },
   // php's runtime sits in its class folders; the vendored libraries are not read.
   php: {
@@ -531,6 +553,40 @@ describe('options are read through the table', () => {
     ]
     for (const line of consumerCalls) {
       assert.ok(!GO_CONSUMER_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('kotlin: each form finds the read it names', () => {
+    const old = [
+      '  if ("hmac" == Struct.getpath(options, listOf("__derived__", "scheme", "kind"))) {',
+      '    val max = Transfer.numericOption(ctx.options?.get("maxBuffer"),',
+      '    val base = ctx.spec?.base ?: (ctx.options?.get("base") as? String) ?: ""',
+      '  val options = ctx.client!!.optionsMap()',
+      '  val options = ctx.client?.optionsMap() ?: return null',
+      '  val apikey = Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)',
+      '    val ap = Struct.getpath(options, listOf("auth", "prefix"))',
+      '    val authdecl = (ctx.config?.get("options") as? Map<*, *>)?.get("auth") as? Map<*, *>',
+      '      Transfer.numericOption(Schema.optspec["maxBuffer"], 16777216L))',
+    ]
+    for (const line of old) {
+      assert.ok(KOTLIN_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '    if (Struct.getpath(this.options, listOf("feature", "test", "active")) == true) {',
+      '    val featureOpts = Helpers.toMapAny(Struct.getprop(this.options, "feature"))',
+      '    val options = this.options',
+    ]) {
+      assert.ok(KOTLIN_CLIENT_MAP.test(line), line)
+    }
+    for (const line of [
+      '    this.rootctx.options = Struct.clone(this.options) as MutableMap<String, Any?>',
+      '    val out = Struct.clone(this.options)',
+      '    if (this.options == null && basectx != null) {',
+      '      Option.walk(Schema.optspec, Option.path("clean.$it"))',
+      '    val entity = options["entity"]',
+    ]) {
+      assert.ok(!KOTLIN_FORMS.some(([, form]) => form.test(line)) && !KOTLIN_CLIENT_MAP.test(line), line)
     }
   })
 
