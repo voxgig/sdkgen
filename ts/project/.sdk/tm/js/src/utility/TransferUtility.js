@@ -427,6 +427,19 @@ function letGo(source, reason) {
 }
 
 
+// An answer the SDK does not hand on, its body unread.
+/**
+ * @param {any} res
+ * @returns {Promise<void>}
+ */
+async function cancelBody(res) {
+  try {
+    await letGo(res?.stream ?? res?.body)
+  }
+  catch (_e) { }
+}
+
+
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
 // `waiting` brackets each read, where only a pending read is timed.
 /**
@@ -549,13 +562,18 @@ async function timedTransfer(ctx, fetchdef, send) {
   TIMED.add(def)
 
   arm('connect')
+  /** @type {any} */
+  let sent
   let res
   try {
-    res = await Promise.race([send(def), lapse])
+    sent = send(def)
+    res = await Promise.race([sent, lapse])
   }
   catch (err) {
     settle()
     if (null != expired) {
+      // The answer may yet come; it is let go when it does.
+      Promise.resolve(sent).then(cancelBody, () => undefined)
       return expired
     }
     throw err
@@ -563,6 +581,7 @@ async function timedTransfer(ctx, fetchdef, send) {
 
   if (null != expired) {
     settle()
+    await cancelBody(res)
     return expired
   }
   if (null == res || res instanceof Error) {
@@ -727,6 +746,7 @@ module.exports = {
   TRANSFER_CONNECT,
   answeredFile,
   bodyFailure,
+  cancelBody,
   contentCoding,
   declaredType,
   essence,
