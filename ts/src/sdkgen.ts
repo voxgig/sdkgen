@@ -357,6 +357,16 @@ function SdkGen(opts: SdkGenOptions) {
 
     guardModel(model, log)
 
+    // Reloaded before the targets are bound, so the binding holds the language
+    // modules the reloaded components import.
+    let Root = spec.root
+
+    if (null == Root && null != config?.root) {
+      clear(config.root)
+      const rootModule: any = require(config.root)
+      Root = rootModule.Root
+    }
+
     bindTargets(model, folder)
     applyFacts(model)
 
@@ -370,14 +380,6 @@ function SdkGen(opts: SdkGenOptions) {
     warnAdoptedOptions(model, log)
     warnUnreadRenames(model, log)
     warnRequiredCredentials(model, log)
-
-    let Root = spec.root
-
-    if (null == Root && null != config?.root) {
-      clear(config.root)
-      const rootModule: any = require(config.root)
-      Root = rootModule.Root
-    }
 
     const jopts = {
       fs: () => fs,

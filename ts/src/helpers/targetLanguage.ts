@@ -17,7 +17,9 @@ type Supplied = {
   wording: Wording
 }
 
-const bound = new WeakMap<object, Map<string, Supplied>>()
+// On the model itself, where a copy of the model and a fresh load of this
+// module both find it.
+const BOUND = Symbol.for('@voxgig/sdkgen/targets')
 
 
 // A target that supplies no module reads as its origin did before targets
@@ -43,12 +45,12 @@ function bindTargets(model: any, folder: string): void {
   for (const name of Object.keys(model?.main?.[KIT]?.target ?? {})) {
     targets.set(name, supplied({ folder }, model, name))
   }
-  bound.set(model, targets)
+  model[BOUND] = targets
 }
 
 
 function suppliedBy(model: any, name: string, base?: any): Supplied {
-  const targets = null != model && 'object' === typeof model ? bound.get(model) : undefined
+  const targets = null != model && 'object' === typeof model ? model[BOUND] : undefined
   return targets?.get(name) ?? supplied(base, model, name)
 }
 

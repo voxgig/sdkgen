@@ -497,6 +497,14 @@ function SdkGen(opts) {
         // off too. See helpers/modelNames and helpers/flowGuard.
         (0, security_1.deriveSecurity)(model);
         (0, guardModel_1.guardModel)(model, log);
+        // Reloaded before the targets are bound, so the binding holds the language
+        // modules the reloaded components import.
+        let Root = spec.root;
+        if (null == Root && null != config?.root) {
+            clear(config.root);
+            const rootModule = require(config.root);
+            Root = rootModule.Root;
+        }
         (0, targetLanguage_1.bindTargets)(model, folder);
         (0, facts_1.applyFacts)(model);
         // A target that would generate an SDK broken at build or run time is a
@@ -508,12 +516,6 @@ function SdkGen(opts) {
         (0, option_1.warnAdoptedOptions)(model, log);
         (0, facts_1.warnUnreadRenames)(model, log);
         (0, facts_1.warnRequiredCredentials)(model, log);
-        let Root = spec.root;
-        if (null == Root && null != config?.root) {
-            clear(config.root);
-            const rootModule = require(config.root);
-            Root = rootModule.Root;
-        }
         const jopts = {
             fs: () => fs,
             folder,

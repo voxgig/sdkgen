@@ -1,11 +1,18 @@
 
 import { test, describe } from 'node:test'
-import { ok, deepStrictEqual, strictEqual } from 'node:assert'
+import { ok, deepStrictEqual, notStrictEqual, strictEqual } from 'node:assert'
 
 import Fs from 'node:fs'
+import Os from 'node:os'
 import Path from 'node:path'
 
-import { SCAFFOLD, STAGE, bundledLanguage, bundledTargets } from './generateharness'
+import { cmp } from 'jostraca'
+import { memfs } from 'memfs'
+
+import {
+  SCAFFOLD, STAGE, bundledLanguage, bundledTargets, layeredFs, makeLog, makeModel, makeRoot,
+} from './generateharness'
+import { SdkGen } from '../dist/sdkgen.js'
 import { bindTargets, languageFor, wordingFor } from '../dist/helpers/targetLanguage.js'
 
 
@@ -92,5 +99,83 @@ describe('a target states its own language', () => {
       }
     }
     ok(0 < shared, 'no consumer shares a helper with the target it wraps')
+  })
+})
+
+
+// Generation copies the model and reloads its components; neither may lose
+// what the targets supply.
+describe('a binding outlives copies of the model and reloads', () => {
+
+  const targets = bundledTargets()
+
+  test('a copy of the model reads what its targets supply', () => {
+    const model = modelOf(Object.fromEntries(targets.map((name: string) => [name, { name }])))
+    bindTargets(model, STAGE)
+    const copies = [
+      { ...model },
+      { ...model, main: { ...model.main, kit: { ...model.main.kit, repo: { host: 'h', path: 'p' } } } },
+    ]
+    for (const copy of copies) {
+      for (const target of targets) {
+        strictEqual(languageFor(copy, target), bundledLanguage(target), target)
+      }
+    }
+  })
+
+  test('a fresh load of the binding module reads what a generation bound', () => {
+    const model = modelOf({ go: { name: 'go' } })
+    bindTargets(model, STAGE)
+    const file = require.resolve('../dist/helpers/targetLanguage.js')
+    const held = require.cache[file]
+    delete require.cache[file]
+    try {
+      const fresh = require(file)
+      notStrictEqual(fresh.languageFor, languageFor, 'the module did not load afresh')
+      strictEqual(fresh.languageFor(model, 'go'), bundledLanguage('go'))
+    }
+    finally {
+      require.cache[file] = held
+    }
+  })
+
+  // Last in the file: the rebuild evicts and reloads modules this file holds.
+  test('a rebuild binds the language modules its reloaded components import', async () => {
+    const seen: any[] = []
+    const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-rebind-'))
+    const rootfile = Path.join(dir, 'Root.js')
+    ;(globalThis as any).__sdkgenRebind = (lang: any, binding: any) => makeRoot([
+      cmp(function Probe(props: any) {
+        if ('go' === props.target.name) {
+          seen.push([binding.languageFor(props.ctx$.model, 'go'), lang.LANG])
+        }
+      }),
+    ])
+    Fs.writeFileSync(rootfile, [
+      'const lang = require(' +
+        JSON.stringify(Path.join(STAGE, '.sdk', 'dist', 'cmp', 'go', 'Language_go.js')) + ')',
+      'const binding = require(' +
+        JSON.stringify(require.resolve('../dist/helpers/targetLanguage.js')) + ')',
+      'module.exports = { Root: globalThis.__sdkgenRebind(lang, binding) }',
+    ].join('\n') + '\n')
+
+    const cwd = process.cwd()
+    process.chdir(SCAFFOLD)
+    try {
+      const build = await SdkGen.makeBuild({ folder: STAGE, root: rootfile } as any)
+      for (let run = 0; run < 2; run++) {
+        const { fs } = memfs({})
+        const res = await build(makeModel(['go']), { fs: layeredFs(fs), log: makeLog(), spec: {} }, {})
+        ok(res.ok, 'run ' + run)
+      }
+    }
+    finally {
+      process.chdir(cwd)
+      Fs.rmSync(dir, { recursive: true, force: true })
+    }
+
+    strictEqual(seen.length, 2)
+    notStrictEqual(seen[0][1], seen[1][1], 'the rebuild did not reload the components')
+    seen.forEach(([bound, own]: any[], run: number) => strictEqual(bound, own, 'run ' + run))
   })
 })
