@@ -14,6 +14,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/spec.pm"));
 require(Cwd::abs_path("$__dir/prepare_method.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -34,14 +35,13 @@ $REGISTRY{make_spec} = sub {
   }
 
   my $point = $ctx->{point};
-  my $options = $ctx->{options};
   my $utility = $ctx->{utility};
 
-  my $base = ProjectNameHelpers::gp($options, 'base');
+  my $base = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
   $base = '' unless defined $base;
-  my $prefix = ProjectNameHelpers::gp($options, 'prefix');
+  my $prefix = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'path.prefix'});
   $prefix = '' unless defined $prefix;
-  my $suffix = ProjectNameHelpers::gp($options, 'suffix');
+  my $suffix = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'path.suffix'});
   $suffix = '' unless defined $suffix;
 
   my $parts = [];
@@ -55,13 +55,13 @@ $REGISTRY{make_spec} = sub {
 
   $ctx->{spec}{method} = $utility->{prepare_method}->($ctx);
 
-  my $allow_method = ProjectNameHelpers::gpath($options, 'allow.method');
-  my $allow_ok = ProjectNameUtilities::allowed($allow_method, $ctx->{spec}{method});
-  $allow_method = '' unless defined $allow_method && !ref $allow_method;
-  unless ($allow_ok) {
+  unless (ProjectNameOption::allows(
+    ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowmethod}), $ctx->{spec}{method})) {
+    my $allow_method = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.method'});
+    $allow_method = '' unless defined $allow_method && !ref $allow_method;
     my $shown = $ctx->{spec}{method} // '';
-    return (undef, $ctx->make_error('spec_method_allow',
-      "Method \"$shown\" not allowed by SDK option allow.method value: \"$allow_method\""));
+    return (undef, $ctx->make_error('spec_method_allow', "Method \"$shown\" not allowed by SDK option "
+      . $ProjectNameOption::OPTION{'allow.method'}{path} . " value: \"$allow_method\""));
   }
 
   $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);

@@ -54,6 +54,7 @@ declare(strict_types=1);
 // the same for a body of bytes. With clean off the canary MUST show.
 
 require_once __DIR__ . '/../${lower}_sdk.php';
+require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\\Framework\\TestCase;
 
@@ -486,9 +487,15 @@ class CleanTest extends TestCase
     // written on the transport's own copy, which no diagnostic reads.
     private static function signs(): bool
     {
-        $options = self::construct(['apikey' => self::CANARY['apikey'],
-            'secret' => self::CANARY['secret']])->options_map();
-        return 'hmac' === \\Voxgig\\Struct\\Struct::getpath($options, '__derived__.scheme.kind');
+        $sdk = self::construct(['apikey' => self::CANARY['apikey'], 'secret' => self::CANARY['secret']]);
+        $auth = ${Name}TestRunner::atHome($sdk->options_map())['auth'] ?? null;
+        $name = is_array($auth) ? ($auth['scheme'] ?? null) : null;
+        foreach ($sdk->get_root_ctx()->config['schemes'] ?? [] as $scheme) {
+            if ($name === ($scheme['name'] ?? null)) {
+                return 'hmac' === ($scheme['kind'] ?? null);
+            }
+        }
+        return false;
     }
 
     // A client the sweep cannot build leaves nothing swept: a harness error,
@@ -496,7 +503,7 @@ class CleanTest extends TestCase
     private static function construct(array $opts): ${Name}SDK
     {
         try {
-            return new ${Name}SDK(self::offline($opts));
+            return ${Name}TestRunner::extendedClient(self::offline($opts));
         } catch (\\Throwable $e) {
             throw new \\RuntimeException('clean harness: the client could not be constructed, ' .
                 'so nothing was swept: ' . $e->getMessage(), 0, $e);
@@ -796,7 +803,7 @@ class CleanTest extends TestCase
         }
         $watcher = self::capture_feature($sinks);
         try {
-            $sdk = new ${Name}SDK([
+            $sdk = ${Name}TestRunner::extendedClient([
                 'base' => 'https://api.example.test',
                 'apikey' => self::CANARY['apikey'],
                 'secret' => self::CANARY['secret'],
@@ -974,10 +981,10 @@ class CleanTest extends TestCase
         // message quotes the value it rejected.
         $rejected = null;
         try {
-            new ${Name}SDK(self::offline([
+            new ${Name}SDK(${Name}TestRunner::atPath(self::offline([
                 'apikey' => ['value' => self::CANARY['apikey']],
                 'clean' => ['values' => self::CANARY['value']],
-            ]));
+            ])));
         } catch (\\Throwable $e) {
             $rejected = $e;
         }
@@ -1041,12 +1048,13 @@ class CleanTest extends TestCase
 
         // The generated config's own clean block is read beside the caller's,
         // and is not changed by it.
-        $config = ['options' => ['clean' => ['keys' => 'zzsens', 'values' => self::CANARY['config']]]];
+        $cfgclean = ['keys' => 'zzsens', 'values' => self::CANARY['config']];
+        $config = ['options' => ${Name}TestRunner::atPath(['clean' => $cfgclean])];
         $util = $hooked->get_utility();
         $cfgctx = new ${Name}Context([
             'utility' => $util,
             'config' => $config,
-            'options' => ['clean' => ['values' => self::CANARY['value']]],
+            'options' => ${Name}TestRunner::atPath(['clean' => ['values' => self::CANARY['value']]]),
         ], null);
         $cfgctx->options = ($util->make_options)($cfgctx);
         $seeded = ($util->clean)($cfgctx, 'config ' . self::CANARY['config'] . ' caller ' . self::CANARY['value']);
@@ -1054,8 +1062,7 @@ class CleanTest extends TestCase
         $this->assertSame('config ' . self::MASK . ' caller ' . self::MASK, $seeded);
         $this->assertSame(['my_zzsens' => self::MASK, 'other' => 'y'],
             ($util->clean)($cfgctx, ['my_zzsens' => 'x', 'other' => 'y']));
-        $this->assertSame(['keys' => 'zzsens', 'values' => self::CANARY['config']],
-            $config['options']['clean']);
+        $this->assertSame($cfgclean, ${Name}TestRunner::atHome($config['options'])['clean'] ?? null);
 
         // With no clean option at all, the schema defaults still apply.
         $respond404 = self::scenarios()['notfound'];
@@ -1097,7 +1104,7 @@ class CleanTest extends TestCase
         $frule = $fclean($featured->get_root_ctx(), 'rule PLAINRULE-k7j5h3g1');
 
         // The clean registry holds every credential in plain form, and is no option.
-        $held = self::construct(['apikey' => self::CANARY['apikey']])->options_map();
+        $held = ${Name}TestRunner::atHome(self::construct(['apikey' => self::CANARY['apikey']])->options_map());
         $heldjson = (string)json_encode($held, JSON_PARTIAL_OUTPUT_ON_ERROR);
         $this->assertSame(self::CANARY['apikey'], $held['apikey'] ?? null);
         $this->assertSame([], self::leaks(preg_replace('/' . preg_quote(json_encode(self::CANARY['apikey']), '/') . '/',
@@ -1215,6 +1222,20 @@ class CleanTest extends TestCase
                 || str_contains($text, base64_encode(self::CANARY['apikey'] . ':' . self::CANARY['secret'])),
                 'the raw spec should carry the credential when clean is off');
         }
+    }
+
+    public function test_a_clean_setting_registers_nothing_where_the_model_places_it(): void
+    {
+        $util = new ${Name}Utility();
+        $ctx = new ${Name}Context([
+            'utility' => $util,
+            'config' => ['options' => []],
+            'options' => ${Name}TestRunner::atPath(['clean' => ['keys' => 'key,pass']]),
+        ], null);
+        $ctx->options = ($util->make_options)($ctx);
+
+        $this->assertSame('a key,pass b', ($util->clean)($ctx, 'a key,pass b'));
+        $this->assertSame(['pass' => self::MASK], ($util->clean)($ctx, ['pass' => 'v']));
     }
 
     public function test_no_body_of_bytes_leaves_the_sdk_in_any_form(): void

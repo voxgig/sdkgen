@@ -18,6 +18,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/clean.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
+require(Cwd::abs_path("$__dir/../utility/option.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 
 # Each attempt that reaches the base transport is signed afresh, with a new
@@ -49,7 +50,7 @@ sub init {
 
   $self->{client}{_hmac} //= { 'signed' => 0, 'refused' => 0 };
 
-  $self->{format} = signing_format($ctx->{options});
+  $self->{format} = signing_format($ctx);
   return unless defined $self->{format};
 
   # The signature's header is masked by its name, as a credential header is.
@@ -78,21 +79,24 @@ sub init {
 sub sign {
   my ($self, $ctx, $url, $fetchdef) = @_;
   my $fmt = $self->{format};
-  my $options = $ctx->{options} || {};
-  my $testmode = ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($options, '__derived__.testmode'));
+  my %option = map { ($_ => $ProjectNameOption::OPTION{$_}) } qw(apikey password system.now system.nonce);
+  my $testmode = ProjectNameHelpers::is_true(
+    ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{testmode}));
+  my $secret = ProjectNameOption::option($ctx, $option{password});
 
   my $secrets = $self->{client}{_secrets};
   my $held = Scalar::Util::blessed($secrets) && $secrets->can('credential') ? $secrets->credential : undef;
-  my $ident = filled($held) ? $held : $options->{apikey};
-  unless (filled($ident) && filled($options->{secret})) {
+  my $ident = filled($held) ? $held : ProjectNameOption::option($ctx, $option{apikey});
+  unless (filled($ident) && filled($secret)) {
     return ($fetchdef, undef) if $testmode;
     return (undef, $self->refuse($ctx, 'hmac_credential',
-      'the hmac scheme signs with the apikey and secret options, and '
-      . (filled($ident) ? 'secret' : 'apikey') . ' is not set'));
+      "the hmac scheme signs with the $option{apikey}{path} and $option{password}{path} options, and "
+      . (filled($ident) ? $option{password} : $option{apikey})->{path} . ' is not set'));
   }
 
-  my $key = key_bytes($options->{secret}, $fmt->{decode});
-  return (undef, $self->refuse($ctx, 'hmac_secret', "the secret option is not $fmt->{decode}"))
+  my $key = key_bytes($secret, $fmt->{decode});
+  return (undef, $self->refuse($ctx, 'hmac_secret',
+    "the $option{password}{path} option is not $fmt->{decode}"))
     unless defined $key;
 
   my $hashed = grep { 'bodyhash' eq $_ } @{ $fmt->{sign} }, @{ $fmt->{value} };
@@ -106,7 +110,8 @@ sub sign {
   $fetchdef = with_body_type($fetchdef)
     if grep { 'contenttype' eq $_ } @{ $fmt->{sign} }, @{ $fmt->{value} };
 
-  my $seam = $testmode && Voxgig::Struct::ismap($options->{system}) ? $options->{system} : {};
+  my $seam = $testmode ? { 'now' => ProjectNameOption::option($ctx, $option{'system.now'}),
+    'nonce' => ProjectNameOption::option($ctx, $option{'system.nonce'}) } : {};
   # Without a base, as in a test, the URL is a path alone.
   my ($host, $path, $query) = ("$url" =~ m{^(?:[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*))?([^?#]*)(?:\?([^#]*))?});
   $host //= '';
@@ -145,9 +150,9 @@ sub refuse {
 
 # The chosen scheme's format; undef where the client authenticates some other way.
 sub signing_format {
-  my ($options) = @_;
-  my $scheme = ProjectNameHelpers::gpath($options, '__derived__.scheme');
-  return undef unless Voxgig::Struct::ismap($options) && defined $options->{auth}
+  my ($ctx) = @_;
+  my $scheme = ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{scheme});
+  return undef unless defined ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{auth})
     && Voxgig::Struct::ismap($scheme) && 'hmac' eq ($scheme->{kind} // '');
   return $scheme->{hmac};
 }

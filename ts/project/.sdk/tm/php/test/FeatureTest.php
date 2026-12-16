@@ -18,6 +18,7 @@ declare(strict_types=1);
 // features' emit-once semantics covered.
 
 require_once __DIR__ . '/../projectname_sdk.php';
+require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\Framework\TestCase;
 
@@ -188,11 +189,11 @@ class FtHarness
             return [self::response(200, ['ok' => true, 'method' => $method]), null];
         };
 
-        $this->client = new FtClient($utility, [
+        $this->client = new FtClient($utility, Runner::atPath([
             'base' => $base,
             'headers' => $headers,
             'feature' => [],
-        ]);
+        ]));
 
         $this->rootctx = ($utility->make_context)([
             'client' => $this->client,
@@ -230,7 +231,8 @@ class FtHarness
     {
         if (!$this->rootctx->cleancfg instanceof \stdClass) {
             $this->rootctx->cleancfg =
-                ProjectNameClean::config(\Voxgig\Struct\Struct::getprop(ProjectNameSchema::optspec(), 'clean'));
+                ProjectNameClean::config(\Voxgig\Struct\Struct::getprop(
+                    Runner::atHome(ProjectNameSchema::optspec()), 'clean'));
         }
         return $this->rootctx->cleancfg;
     }
@@ -315,11 +317,12 @@ class FtHarness
         }
 
         ($utility->feature_hook)($ctx, 'PreSpec');
+        $given = Runner::atHome($this->client->options);
         $ctx->spec = new ProjectNameSpec([
             'method' => $method,
-            'base' => $this->client->options['base'],
+            'base' => $given['base'],
             'path' => $o['path'] ?? ('/' . $entity),
-            'headers' => array_merge($this->client->options['headers'], $o['headers'] ?? []),
+            'headers' => array_merge($given['headers'], $o['headers'] ?? []),
             'query' => $o['query'] ?? [],
             'body' => $o['body'] ?? null,
             'step' => 'start',

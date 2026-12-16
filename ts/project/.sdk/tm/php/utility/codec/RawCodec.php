@@ -7,6 +7,7 @@ require_once __DIR__ . '/../../schema.php';
 require_once __DIR__ . '/../Binary.php';
 require_once __DIR__ . '/../Media.php';
 require_once __DIR__ . '/../Transfer.php';
+require_once __DIR__ . '/../Option.php';
 
 class ProjectNameRawCodec
 {
@@ -19,8 +20,9 @@ class ProjectNameRawCodec
      */
     public static function maxBuffer(ProjectNameContext $ctx): int
     {
-        $spec = \Voxgig\Struct\Struct::getprop(ProjectNameSchema::optspec(), 'maxBuffer');
-        return ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null,
+        $spec = ProjectNameOption::walk(ProjectNameSchema::optspec(), ProjectNameOption::path('limit.buffer'));
+        return ProjectNameTransfer::numericOption(
+            ProjectNameOption::option($ctx, ProjectNameOption::entry('limit.buffer')),
             ProjectNameTransfer::numericOption($spec, self::DEFAULT_MAX));
     }
 
@@ -36,7 +38,7 @@ class ProjectNameRawCodec
     private static function tooLarge(ProjectNameContext $ctx, string $code, int $max, ?int $declared = null): ProjectNameError
     {
         return $ctx->make_error($code, 'response: body ' . (null === $declared ? 'is longer than' :
-            "of {$declared} bytes exceeds") . " maxBuffer ({$max} bytes)");
+            "of {$declared} bytes exceeds") . ' ' . ProjectNameOption::path('limit.buffer') . " ({$max} bytes)");
     }
 
     // Each chunk of a body as it arrives: a string is one chunk, a stream is

@@ -62,7 +62,16 @@ module ProjectNameUtilities
     def self.config(ctx)
       cfg = ctx.respond_to?(:cleancfg) ? ctx.cleancfg : (ctx.is_a?(Hash) ? ctx["cleancfg"] : nil)
       return cfg if cfg.is_a?(Hash)
-      make_config(ProjectNameSchema::OPTSPEC["clean"])
+      make_config(%w[active keys mask hint min].to_h do |key|
+        [key, ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, option_path("clean.#{key}"))]
+      end)
+    end
+
+    # @param id [String]
+    # @return [String]
+    def self.option_path(id)
+      entry = ProjectNameSchema::OPTION[id]
+      entry.nil? ? id : entry["path"]
     end
 
     # @param cleanopts [Hash, nil]
@@ -456,6 +465,13 @@ module ProjectNameUtilities
       end
     end
 
+    # Registration skips these, wherever the model places them: entity blocks
+    # hold settings and seeded records, the clean settings are no credential,
+    # and each feature block is registered alone.
+    UNREGISTERED = (["clean"] + (%w[entity feature test.entity] +
+      %w[active keys values mask hint min].map { |key| "clean.#{key}" })
+      .map { |id| option_path(id) }).uniq.freeze
+
     # A feature's name is not a field name: only the sensitive names inside
     # its settings count, so `secrets` does not make every setting a secret.
     # Entity blocks (per-entity settings, seeded records) hold no credential,
@@ -464,10 +480,8 @@ module ProjectNameUtilities
     # @param opts [Hash]
     # @return [void]
     def self.add_options(ctx, opts)
-      top = opts.reject { |k, _| k == "feature" || k == "entity" }
-      top["test"] = plain_settings(top["test"], nil) if top.key?("test")
-      add_sensitive(ctx, top)
-      feature = opts["feature"]
+      add_sensitive(ctx, UNREGISTERED.reduce(opts) { |node, path| without(node, path.split(".")) })
+      feature = ProjectNameStruct.getpath(opts, option_path("feature"))
       blocks = if feature.is_a?(Hash)
                  feature.to_a
                elsif feature.is_a?(Array)
@@ -476,6 +490,21 @@ module ProjectNameUtilities
                  [[nil, feature]]
                end
       blocks.each { |name, fopts| add_sensitive(ctx, plain_settings(fopts, name)) }
+    end
+
+    # A copy of the map with the value at the path left out; the given map is untouched.
+    # @param node [Object]
+    # @param keys [Array<String>]
+    # @return [Object]
+    def self.without(node, keys)
+      return node unless node.is_a?(Hash) && node.key?(keys[0])
+      out = node.dup
+      if keys.length == 1
+        out.delete(keys[0])
+      else
+        out[keys[0]] = without(node[keys[0]], keys[1..])
+      end
+      out
     end
 
     # @param block [Object]

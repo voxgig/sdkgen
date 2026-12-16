@@ -1,6 +1,7 @@
 # ProjectName SDK test runner
 
 require 'json'
+require_relative '../ProjectName_sdk'
 
 module ProjectNameTestRunner
   @env = {}
@@ -217,13 +218,119 @@ module ProjectNameTestRunner
     raise Minitest::Skip, "live run, main.kit.test.live.strict is false: #{error.message}"
   end
 
+  # Each option the model sets elsewhere than the generator: from where, to where.
+  MOVED = ProjectNameUtilities::OPTION.values.reject { |entry| entry["home"].nil? }.freeze
+  DEEPEST = ->(moves) {
+    moves.each_with_index.sort_by { |move, i| [-move[0].split(".").length, i] }.map(&:first).freeze
+  }
+  TO_PATH = DEEPEST.call(MOVED.map { |entry| [entry["home"], entry["path"]] })
+  TO_HOME = DEEPEST.call(MOVED.map { |entry| [entry["path"], entry["home"]] })
+
+  # Options a test writes at the generator's paths, at this SDK's model paths.
+  def self.at_path(opts)
+    moved(opts, TO_PATH)
+  end
+
+  # Options this SDK hands back, where the generator sets them.
+  def self.at_home(opts)
+    moved(opts, TO_HOME)
+  end
+
+  # Where this SDK's model sets what the generator sets at a path, and back.
+  def self.path_of(home)
+    renamed(home, TO_PATH)
+  end
+
+  def self.home_of(path)
+    renamed(path, TO_HOME)
+  end
+
+  def self.renamed(path, moves)
+    move = moves.select { |from, _| path == from || path.start_with?(from + ".") }
+      .max_by { |from, _| from.length }
+    move.nil? ? path : move[1] + path[move[0].length..]
+  end
+
+  # Deepest first, each value leaves the maps it emptied and merges into a map
+  # already at its new path. A feature list is moved as the map it names.
+  def self.moved(opts, moves)
+    return opts if moves.empty? || !opts.is_a?(Hash)
+    out = copy(opts)
+    list = out["feature"].is_a?(Array) ? out["feature"] : nil
+    named = ->(item) { item.is_a?(Hash) && item["name"].is_a?(String) }
+    unless list.nil?
+      out["feature"] = list.select(&named).to_h { |item| [item["name"], copy(item.reject { |k, _| k == "name" })] }
+    end
+    moves.each do |from, to|
+      found, val = take(out, from.split("."))
+      put(out, to.split("."), val) if found
+    end
+    unless list.nil?
+      fmap = out["feature"].is_a?(Hash) ? out["feature"] : {}
+      out["feature"] = list.map { |item| named.call(item) ? { "name" => item["name"] }.merge(fmap[item["name"]] || {}) : item } +
+        fmap.reject { |name, _| list.any? { |item| named.call(item) && name == item["name"] } }
+          .map { |name, val| { "name" => name }.merge(val) }
+    end
+    out
+  end
+
+  def self.copy(val)
+    val.is_a?(Hash) ? val.to_h { |k, v| [k, copy(v)] } : val
+  end
+
+  # Whether the value was there, even as nil, and the value.
+  def self.take(node, keys)
+    chain = [node]
+    keys[0...-1].each do |key|
+      node = node[key]
+      return [false, nil] unless node.is_a?(Hash)
+      chain << node
+    end
+    return [false, nil] unless node.key?(keys[-1])
+    val = node.delete(keys[-1])
+    i = chain.length - 1
+    while i.positive? && chain[i].empty?
+      chain[i - 1].delete(keys[i - 1])
+      i -= 1
+    end
+    [true, val]
+  end
+
+  def self.put(node, keys, val)
+    keys[0...-1].each do |key|
+      node[key] = {} unless node[key].is_a?(Hash)
+      node = node[key]
+    end
+    last = keys[-1]
+    node[last] = node[last].is_a?(Hash) && val.is_a?(Hash) ? val.merge(node[last]) : val
+  end
+
+  # A client with features of a test's own, given as `extend`. Where this SDK
+  # retires that option, each active one joins the client after construction,
+  # at the end of its features, as the constructor would have added it.
+  def self.extended_client(opts)
+    placed = at_path(opts)
+    extend = placed.is_a?(Hash) ? placed["extend"] : nil
+    if (ProjectNameUtilities::OPTION["extend"] || {})["retired"].nil? || !extend.is_a?(Array)
+      return ProjectNameSDK.new(placed)
+    end
+    client = ProjectNameSDK.new(placed.reject { |k, _| k == "extend" })
+    extend.each do |f|
+      active = f.respond_to?(:get_active) ? f.get_active : nil
+      client.get_utility.feature_add.call(client.get_root_ctx, f) if active == true
+    end
+    client
+  end
+
   # Whether a client of these options would sign: its scheme is one the hmac
   # feature signs with.
   def self.signs(opts = nil)
     opts = {} unless opts.is_a?(Hash)
     scope = opts.select { |k, _| ["auth", "server", "base"].include?(k) }
-    "hmac" == ProjectNameStruct.getpath(
-      ProjectNameSDK.test(nil, scope).options_map, "__derived__.scheme.kind")
+    held = at_home(ProjectNameSDK.test(nil, at_path(scope)).options_map)
+    name = ProjectNameStruct.getpath(held, "auth.scheme")
+    scheme = (ProjectNameConfig.shared_config["schemes"] || []).find { |s| name == s["name"] }
+    "hmac" == (scheme || {})["kind"]
   end
 
   # A test of where the credential goes needs a scheme that places one. Where
@@ -236,7 +343,7 @@ module ProjectNameTestRunner
 
     config = ProjectNameConfig.shared_config
     where = ->(auth) { (auth.is_a?(Hash) ? auth["in"] : nil) || "header" }
-    primary = where.call((config["options"] || {})["auth"])
+    primary = where.call((at_home(config["options"] || {}) || {})["auth"])
     placing = (config["schemes"] || []).find do |s|
       "hmac" != s["kind"] && primary == where.call(s["auth"])
     end

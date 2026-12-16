@@ -50,10 +50,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   def init(ctx, options)
     @client = ctx.client
     @options = options
+    own = options.is_a?(Hash) ? options : {}
     @bytes = {}
-    seed_slots(ProjectNameStruct.getprop(options, "binary"))
+    seed_slots(own["binary"])
 
-    entity = ProjectNameStruct.getprop(options, "entity")
+    entity = own["entity"]
     entity = {} unless entity.is_a?(Hash)
 
     @client.mode = "test"
@@ -190,7 +191,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     # per test via `SDK.test({ "net" => { "latency" => ..., ... } })`. When
     # "net" is absent the mock behaves exactly as before (no wrapping), so
     # existing generated tests are unaffected.
-    net = ProjectNameStruct.getprop(options, "net")
+    net = own["net"]
     net = nil unless net.is_a?(Hash)
     ctx.utility.fetcher = net.nil? ? test_fetcher : make_netsim(net, test_fetcher)
   end

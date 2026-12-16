@@ -6,7 +6,13 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { targetFeatures, canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+import {
+  targetFeatures, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 
 function projectPath(suffix?: string): string {
@@ -81,9 +87,37 @@ function perlListArgs(entity: any): string {
 }
 
 
+// Inline without an indent; with one, each key on a line of its own after its note.
+function perlObject(pairs: OptionPairs, indent?: string, step: string = '    '): string {
+  if (null == indent) {
+    return '{ ' + pairs.map(([k, v]) =>
+      perlStringLiteral(k) + ' => ' + (Array.isArray(v) ? perlObject(v) : v)).join(', ') + ' }'
+  }
+  const inner = indent + step
+  return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '# ' + note) +
+    '\n' + inner + perlStringLiteral(k) + ' => ' + (Array.isArray(v) ? perlObject(v, inner, step) : v) + ',')
+    .join('') + '\n' + indent + '}'
+}
+
+
+// The constructor refuses a templated URL it has no value for.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `$ENV{'${envName(model)}_APIKEY'}`] as [string, any]] : []),
+    ...(showSecret ? [['password', `$ENV{'${envName(model)}_SECRET'}`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, perlStringLiteral('<' + v.name + '>')])] as [string, any]]),
+  ])
+  return `${model.const.Name}SDK->new` + (0 === pairs.length ? '' : `(${perlObject(pairs, '')})`)
+}
+
+
 export {
   perlListArgs,
+  perlObject,
   perlStringLiteral,
+  quickClient,
   clean,
   projectPath,
   minPerl,
