@@ -29,8 +29,8 @@ inline Value authBag(SpecPtr spec, const AuthCredential& cred) {
 inline AuthCredential authProbe(bool basic, const Value& scheme = Value::undef()) {
   Value auth = fhMap({{"prefix", Value("Bearer")}, {"basic", Value(basic)}});
   if (scheme.is_string()) setp(auth, "scheme", scheme);
-  auto client = ProjectNameSDK::testSDK(Value::undef(), fhMap({
-    {"apikey", Value("K")}, {"secret", Value(basic ? "S" : "")}, {"auth", auth}}));
+  auto client = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(fhMap({
+    {"apikey", Value("K")}, {"secret", Value(basic ? "S" : "")}, {"auth", auth}})));
   auto utility = client->getUtility();
   CtxSpec cs;
   cs.client = client.get();

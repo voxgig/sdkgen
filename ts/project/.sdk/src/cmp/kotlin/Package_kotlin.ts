@@ -108,6 +108,8 @@ tasks.test {
     // One test JVM. A larger heap: gradle test -PtestMaxHeap=1g
     maxParallelForks = 1
     maxHeapSize = providers.gradleProperty("testMaxHeap").getOrElse("512m")
+    // Test classes in @Order, so test/SharedConfigTest.kt runs after every other.
+    systemProperty("junit.jupiter.testclass.order.default", "org.junit.jupiter.api.ClassOrderer\\$OrderAnnotation")
     // The canary sweep (test/CleanTest.kt) reports what it swept on stdout,
     // and the generator's compile lane reads that line from gradle's output.
     testLogging {

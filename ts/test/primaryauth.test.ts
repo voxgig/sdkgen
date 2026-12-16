@@ -71,17 +71,17 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   c: {
     file: 'c/tests/primary_corpus_test.c',
-    reads: /voxgig_is_map\(mget\(mget\(shared_config\(\), "options"\), "auth"\)\)/,
+    reads: /voxgig_is_map\(getp\(at_home\(mget\(shared_config\(\), "options"\)\), "auth"\)\)/,
     runs: /if \(places_credential\(\)\) \{\s*runset_with\("prepareAuth"/,
   },
   cpp: {
     file: 'cpp/test/primary_utility_test.cpp',
-    reads: /if \(!getp\(getp\(sharedConfig\(\), Value\("options"\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << "  SKIP \[prepareAuth\]: /,
+    reads: /if \(!getp\(sdktest::atHome\(getp\(sharedConfig\(\), Value\("options"\)\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << "  SKIP \[prepareAuth\]: /,
     runs: /runsection\("prepareAuth"/,
   },
   rust: {
     file: 'rust/tests/primary_utility_test.rs',
-    reads: /if !matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\) \{\s*println!\("SKIP prepareAuth: /,
+    reads: /if !matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\) \{\s*println!\("SKIP prepareAuth: /,
     runs: /runsection\(&mut run, "prepareAuth"/,
   },
   zig: {

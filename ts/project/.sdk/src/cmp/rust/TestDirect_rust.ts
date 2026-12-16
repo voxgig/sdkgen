@@ -233,13 +233,13 @@ fn ${evar}_direct_setup(mockres: Value) -> ${entity.Name}DirectSetup {
         // live_client_options() FIRST, so the generated entries below win:
         // sdk-test-control.json's test.client.options adds to the live
         // client, it does not redirect it.
-        let client = ${model.const.Name}SDK::new(to_map(&vs::merge(
+        let client = ${model.const.Name}SDK::new(at_path(&to_map(&vs::merge(
             &ja(vec![
                 live_client_options(),
                 jo(vec![${apikeyLiveField}${serverLiveField}]),
             ]),
             None,
-        )))
+        ))))
         .unwrap();
         let idmap = match to_map(&getp(&env, ${lit(entidEnvVar)})) {
             Value::Map(m) => Value::Map(m),
@@ -280,11 +280,11 @@ ${exampleIds.map(([key, ex]) => `        if getp(&idmap, ${lit(key)}).is_noval()
         ])
     });
 
-    let client = ${model.const.Name}SDK::new(jo(vec![
+    let client = ${model.const.Name}SDK::new(at_path(&jo(vec![
         ("auth", Value::Null),
         ("base", Value::str("http://localhost:8080")),
         ("system", jo(vec![("fetch", mock_fetch)])),
-    ]))
+    ])))
     .unwrap();
 
     ${entity.Name}DirectSetup {

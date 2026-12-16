@@ -1,11 +1,11 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileMethods,
-  entitySession, fileExampleVarName,
+  entitySession, fileExampleVarName, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cIdent, cVarName, cString, cLit } from './utility_c'
+import { cIdent, cVarName, cString, cLit, cOptions } from './utility_c'
 
 import { LANG } from './Language_c'
 
@@ -54,8 +54,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     ('' === slot ? 'NULL' : cString(slot)) + ')'
   const opened = feature ?
     'PNError* err = NULL;\n' +
-    Name + 'SDK* client = ' + ident + '_sdk_new(cmap(1,\n' +
-    '    "feature", cmap(1, "binary", cmap(1, "active", v_bool(true)))), &err);\n' : ''
+    Name + 'SDK* client = ' + ident + '_sdk_new(' +
+    cOptions(optionPairs(model, [['feature.binary.active', 'v_bool(true)']])) + ', &err);\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = 'Entity* ' + evar + ' = ' + ident + '_' + fn + '(client, NULL);\n'
   const digest = plugins.includes('digest')
 
@@ -142,9 +144,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
           'PNError** err)',
         returns: 'uint8_t*',
         desc: (feature ?
-          'The content, whole or one `range` (`{ start, length }` or `{ last }`), within ' +
-          '`maxBuffer`. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content, within `maxBuffer`.') +
+          'The content, whole or one `range` (`{ start, length }` or `{ last }`)' + within +
+          '. Options: `range`, `acceptWhole`, `ifMatch`.' :
+          'The whole content' + within + '.') +
           ' Malloc\'d, `*len` bytes, the caller\'s to `free`; `NULL` with `*err` set on failure.',
       },
       put: {

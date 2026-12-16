@@ -1,7 +1,8 @@
 // ProjectName SDK - makeOptions over a config that declares a credential, its
 // servers and its features: a client without the credential is refused unless
 // exempt, a server is chosen by name, and only a generated feature can be
-// switched on.
+// switched on. A built client's options are fixed, and a call's own headers
+// reach that call alone.
 
 #include <algorithm>
 #include <cctype>
@@ -15,17 +16,18 @@ static Value constructConfig() {
   return vmap({
     {"main", vmap({{"name", Value("Probe")}})},
     {"feature", vmap({{"secrets", vmap()}, {"test", vmap()}})},
-    {"options", vmap({
+    {"options", sdktest::atPath(vmap({
       {"base", Value("https://{region}.api.example.test")},
-      {"server", vmap({{"region", Value("eu")}})}})},
+      {"server", vmap({{"region", Value("eu")}})}}))},
     {"servers", vlist({
       vmap({{"name", Value("production")}, {"url", Value("https://{region}.api.example.test")},
             {"variables", vmap({{"region", Value("eu")}})}}),
       vmap({{"name", Value("sandbox")}, {"url", Value("https://sandbox.example.test")}})})},
-    {"credential", vlist({Value("apikey"), Value("secret")})}});
+    {"credential", vlist({Value(sdktest::pathOf("apikey")), Value(sdktest::pathOf("secret"))})}});
 }
 
-static Value construct(const Value& options) {
+// The options as given, wherever the model sets them.
+static Value constructRaw(const Value& options) {
   auto client = ProjectNameSDK::testSDK(Value::undef(), Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
@@ -37,17 +39,24 @@ static Value construct(const Value& options) {
   return utility->makeOptions(ctx);
 }
 
-static SdkErrorPtr refusal(const Value& options) {
+static Value construct(const Value& options) { return constructRaw(sdktest::atPath(options)); }
+
+static SdkErrorPtr refusal(const Value& options, bool raw = false) {
   try {
-    construct(options);
+    if (raw) {
+      constructRaw(options);
+    } else {
+      construct(options);
+    }
   } catch (const SdkErrorPtr& e) {
     return e;
   }
   return nullptr;
 }
 
-static void refusedWith(const Value& options, const std::string& code, const std::string& word) {
-  SdkErrorPtr err = refusal(options);
+static void refusedWith(const Value& options, const std::string& code, const std::string& word,
+                        bool raw = false) {
+  SdkErrorPtr err = refusal(options, raw);
   ASSERT_TRUE((bool)err, "expected a " + code + " error");
   if (err) {
     ASSERT_EQ(err->code, code, err->msg);
@@ -55,12 +64,21 @@ static void refusedWith(const Value& options, const std::string& code, const std
   }
 }
 
+// How make-options spells a map that sets one option, as a caller passes it.
+static std::string passedAt(const std::string& path, const std::string& value) {
+  std::vector<std::string> keys = sdktest::pathKeys(path);
+  std::string inner = value;
+  for (size_t i = keys.size() - 1; 0 < i; i--) inner = "vmap({{\"" + keys[i] + "\", " + inner + "}})";
+  return "{\"" + keys[0] + "\", " + inner + "}";
+}
+
 static void refuses_a_client_with_no_credential() {
-  refusedWith(vmap(), "auth_required", "apikey and secret options");
-  refusedWith(vmap(), "auth_required", "{\"auth\", Value(nullptr)}");
-  refusedWith(vmap({{"apikey", Value("k1")}}), "auth_required", "the secret option");
+  using sdktest::pathOf;
+  refusedWith(vmap(), "auth_required", pathOf("apikey") + " and " + pathOf("secret") + " options");
+  refusedWith(vmap(), "auth_required", passedAt(pathOf("auth"), "Value(nullptr)"));
+  refusedWith(vmap({{"apikey", Value("k1")}}), "auth_required", "the " + pathOf("secret") + " option");
   refusedWith(vmap({{"apikey", Value("k1")}, {"secret", Value("")}}), "auth_required",
-              "the secret option");
+              "the " + pathOf("secret") + " option");
   refusedWith(vmap({{"feature", vmap({{"secrets", vmap({{"active", Value(false)}})}})}}),
               "auth_required", "");
 }
@@ -79,7 +97,7 @@ static void exemptions() {
 static void names_a_server() {
   auto base = [](Value options) {
     map_put(options, "auth", Value(nullptr));
-    return getp(construct(options), "base");
+    return getp(sdktest::atHome(construct(options)), "base");
   };
   ASSERT_EQ_VAL(base(vmap({{"server", Value("sandbox")}})), Value("https://sandbox.example.test"),
                 "a name gives that server's URL");
@@ -112,6 +130,61 @@ static void refuses_an_unknown_feature() {
                "an unknown inactive feature constructs");
   ASSERT_FALSE((bool)refusal(vmap({{"auth", Value(nullptr)}, {"feature", vmap({{"nosuch", vmap()}})}})),
                "an unknown feature with no active flag constructs");
+}
+
+// A path inside another option's earlier or retired path is refused as that one.
+static bool covered(const std::string& path) {
+  for (const OptionEntry* e : util::optionEntries()) {
+    for (const std::string& was : e->was) {
+      if (0 == path.rfind(was + ".", 0)) return true;
+    }
+    if (!is_nullish(e->retired) && 0 == path.rfind(e->path + ".", 0)) return true;
+  }
+  return false;
+}
+
+// Where the model moves an option, its earlier path is refused, naming where
+// it is set now; a retired option is refused; the first required one, unset,
+// is refused outside test mode.
+static void refuses_an_option_where_it_was() {
+  int fails = sdktest::fails();
+  int moved = 0, retired = 0, required = 0;
+  auto off = [] { return sdktest::atPath(vmap({{"auth", Value(nullptr)}})); };
+  const Value given = Value("probe-was-q9");
+  for (const OptionEntry* entry : util::optionEntries()) {
+    for (const std::string& was : entry->was) {
+      if (covered(was)) continue;
+      Value opts = off();
+      sdktest::putAt(opts, sdktest::pathKeys(was), given);
+      refusedWith(opts, "option_moved",
+                  "the " + was + " option has moved: set " + entry->path + " instead", true);
+      moved++;
+    }
+    if (!is_nullish(entry->retired) && !covered(entry->path)) {
+      Value opts = off();
+      sdktest::putAt(opts, sdktest::pathKeys(entry->path), given);
+      std::string reason = as_str(entry->retired);
+      refusedWith(opts, "option_retired",
+                  "the " + entry->path + " option is retired" + (reason.empty() ? "" : ": " + reason),
+                  true);
+      retired++;
+    }
+    if (entry->required && 0 == required) {
+      refusedWith(off(), "option_required", "the " + entry->path + " option is required", true);
+      bool built = true;
+      try {
+        ProjectNameSDK::testSDK(Value::undef(), Value::undef());
+      } catch (const SdkErrorPtr&) {
+        built = false;
+      }
+      ASSERT_TRUE(built, "a required option unset refuses no test client");
+      required++;
+    }
+  }
+  if (fails == sdktest::fails()) {
+    std::cout << "refusals: " << moved << " moved, " << retired << " retired, " << required
+              << " required\n";
+  }
 }
 
 // A base of its own, so the client takes the first scheme, not a server's.
@@ -156,7 +229,7 @@ static bool queryHas(const std::string& url, const std::string& name) {
 static void keyless() {
   int fails = sdktest::fails();
   Value config = makeConfig();
-  Value options = getp(config, "options");
+  Value options = sdktest::atHome(getp(config, "options"));
   Value schemes = getp(config, "schemes");
   Value scheme = schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
   Value credential = getp(scheme, "credential").is_list() ? getp(scheme, "credential") : getp(config, "credential");
@@ -180,7 +253,8 @@ static void keyless() {
     sent->push_back(request);
     return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
   };
-  Value opts = vmap({{"base", Value(KEYLESS_BASE)}, {"system", vmap({{"fetch", Value(fetch)}})}});
+  Value opts = sdktest::atPath(vmap({{"base", Value(KEYLESS_BASE)},
+                                     {"system", vmap({{"fetch", Value(fetch)}})}}));
 
   std::vector<std::string> names;
   if (credential.is_list()) {
@@ -202,7 +276,8 @@ static void keyless() {
     }
     if (err) {
       ASSERT_EQ(err->code, std::string("auth_required"), err->msg);
-      ASSERT_TRUE(std::string::npos != err->msg.find("{\"auth\", Value(nullptr)}"), err->msg);
+      ASSERT_TRUE(std::string::npos != err->msg.find(passedAt(sdktest::pathOf("auth"), "Value(nullptr)")),
+                  err->msg);
     }
     ASSERT_EQ((int)sent->size(), 0, "keyless: a refused client sends nothing");
     if (fails == sdktest::fails()) std::cout << line << "\n";
@@ -238,7 +313,7 @@ static void keyless() {
 static void keyless_401() {
   int fails = sdktest::fails();
   Value config = makeConfig();
-  Value options = getp(config, "options");
+  Value options = sdktest::atHome(getp(config, "options"));
   Value schemes = getp(config, "schemes");
   Value scheme = schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
   auto listed = [&](const std::string& key) {
@@ -278,7 +353,7 @@ static void keyless_401() {
   auto answer = [&](const Value& extra) -> std::string {
     Value opts = vmap({{"base", Value(KEYLESS_BASE)}, {"system", vmap({{"fetch", Value(fetch)}})}});
     for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
-    auto client = std::make_shared<ProjectNameSDK>(opts);
+    auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
     UtilityPtr utility = client->getUtility();
     CtxSpec cs;
     cs.setOpname("list");
@@ -309,7 +384,7 @@ static void keyless_401() {
     if (1 < needs.size()) {
       std::vector<std::string> others(needs.begin() + 1, needs.end());
       Value only = vmap();
-      for (const auto& name : others) map_put(only, name, Value("k1"));
+      for (const auto& name : others) vs::setpath_v(only, Value(sdktest::homeOf(name)), Value("k1"));
       ASSERT_EQ(answer(only), bare + unset({needs[0]}), "keyless: the error names only the options not set");
       if (fails != sdktest::fails()) return;
       std::string set;
@@ -325,7 +400,7 @@ static void keyless_401() {
   }
   Value keyedOpts = vmap();
   for (const auto& name : needs.empty() ? std::vector<std::string>{"apikey"} : needs) {
-    map_put(keyedOpts, name, Value("k1"));
+    vs::setpath_v(keyedOpts, Value(sdktest::homeOf(name)), Value("k1"));
   }
   std::string keyed = answer(keyedOpts);
   ASSERT_EQ(keyed, bare, "keyless: the error with a credential");
@@ -368,12 +443,141 @@ static void keyless_401() {
             << (0 < removed ? ", removed " + std::to_string(removed) : std::string()) << "\n";
 }
 
+// The client reads its options once, from a map of its own that optionsMap()
+// copies: a write into its options, at any depth, or a new map assigned
+// there, changes no request.
+static void a_write_into_the_options_changes_no_request() {
+  auto sent = std::make_shared<std::vector<std::string>>();
+  vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    std::string url = textOf(vs::getelem(args, Value(int64_t(0))));
+    std::string line = 0 == url.rfind(KEYLESS_BASE, 0) ? "base" : url;
+    std::vector<std::string> probes;
+    Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) {
+        if (0 == lower(kv.first).rfind("x-probe-", 0)) probes.push_back(lower(kv.first));
+      }
+    }
+    std::sort(probes.begin(), probes.end());
+    for (const auto& probe : probes) line += " " + probe;
+    sent->push_back(line);
+    return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
+  };
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
+    {"base", Value(KEYLESS_BASE)}, {"auth", Value(nullptr)},
+    {"headers", vmap({{"x-probe-a", Value("1")}})},
+    {"system", vmap({{"fetch", Value(fetch)}})}})));
+  auto call = [&]() {
+    Value res = client->direct(vmap({{"path", Value("/probe")}, {"method", Value("GET")}}));
+    ASSERT_TRUE(is_true(getp(res, "ok")), "the probe request failed: " + sdktest::vstr(res));
+  };
+
+  call();
+  map_put(util::optionWalk(client->options, sdktest::pathOf("headers")), "x-probe-b", Value("2"));
+  call();
+  const std::string written = "https://written.example.test";
+  std::vector<std::string> keys = sdktest::pathKeys(sdktest::pathOf("base"));
+  Value up = client->options;
+  for (size_t i = 0; i + 1 < keys.size(); i++) up = mapget(up, keys[i]);
+  map_put(up, keys.back(), Value(written));
+  call();
+  client->options = sdktest::atPath(vmap({{"base", Value(written)},
+                                          {"headers", vmap({{"x-probe-c", Value("3")}})}}));
+  call();
+
+  ASSERT_EQ((int)sent->size(), 4, "one request a call");
+  for (const auto& line : *sent) ASSERT_EQ(line, std::string("base x-probe-a"), "a write reached a request");
+  Value held = util::optionWalk(client->optionsMap(), sdktest::pathOf("headers"));
+  ASSERT_TRUE(held.is_map() && map_contains(held, "x-probe-a") && !map_contains(held, "x-probe-b") &&
+              !map_contains(held, "x-probe-c"), "the options hold the caller's headers: " + sdktest::vstr(held));
+  ASSERT_EQ_VAL(util::optionWalk(client->optionsMap(), sdktest::pathOf("base")), Value(KEYLESS_BASE),
+                "the options hold the caller's base");
+}
+
+// D21: a call's control headers replace the client's of the same name,
+// whatever its case, for that call alone; a null removes one, a value under
+// a credential name is masked from then on, and one under the scheme's
+// header name is sent in place of the client's credential.
+static void headers_in_a_call_s_control_reach_that_call_alone() {
+  auto sent = std::make_shared<std::vector<std::string>>();
+  vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    std::vector<std::string> probes;
+    Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) {
+        std::string name = lower(kv.first);
+        if (0 == name.rfind("x-probe-", 0)) probes.push_back(name + "=" + textOf(kv.second));
+      }
+    }
+    std::sort(probes.begin(), probes.end());
+    std::string line;
+    for (const auto& probe : probes) line += (line.empty() ? "" : " ") + probe;
+    sent->push_back(line);
+    return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
+  };
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
+    {"base", Value(KEYLESS_BASE)}, {"auth", Value(nullptr)},
+    {"headers", vmap({{"x-probe-a", Value("1")}, {"x-probe-b", Value("2")}})},
+    {"system", vmap({{"fetch", Value(fetch)}})}})));
+  auto call = [&](const Value& headers) {
+    Value args = vmap({{"path", Value("/probe")}, {"method", Value("GET")}});
+    if (headers.is_map()) map_put(args, "ctrl", vmap({{"headers", headers}}));
+    Value res = client->direct(args);
+    ASSERT_TRUE(is_true(getp(res, "ok")), "the probe request failed: " + sdktest::vstr(res));
+  };
+
+  const std::string token = "call-token-k3v8";
+  call(vmap({{"X-Probe-A", Value("9")}, {"x-probe-b", Value(nullptr)}, {"x-probe-c", Value("3")}}));
+  call(Value::undef());
+  call(vmap({{"Authorization", Value("Bearer " + token)}}));
+
+  ASSERT_EQ((int)sent->size(), 3, "one request a call");
+  ASSERT_EQ((*sent)[0], std::string("x-probe-a=9 x-probe-c=3"), "the call's own headers");
+  ASSERT_EQ((*sent)[1], std::string("x-probe-a=1 x-probe-b=2"), "the next call's headers");
+  std::string seen = textOf(client->getUtility()->clean(client->getRootCtx(), Value("sent Bearer " + token)));
+  ASSERT_TRUE(std::string::npos == seen.find(token), "a call's credential header is masked: " + seen);
+
+  // Where the scheme places its credential in a header, a call's own goes in its place.
+  Value config = makeConfig();
+  Value schemes = getp(config, "schemes");
+  Value scheme = schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
+  Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth")
+                                             : getp(sdktest::atHome(getp(config, "options")), "auth");
+  std::string where = textOf(getp(auth, "in"));
+  const OptionEntry* key = util::OPTION("apikey");
+  if (!auth.is_map() || "hmac" == textOf(getp(scheme, "kind")) || !(where.empty() || "header" == where) ||
+      nullptr == key || !key->active) {
+    std::cout << "construction: no scheme sends a credential header, so a call's own goes unpinned\n";
+    return;
+  }
+  Value keyed = sdktest::atPath(vmap({
+    {"base", Value(KEYLESS_BASE)}, {"apikey", Value("client-key-q7")},
+    {"auth", vmap({{"name", Value("x-probe-key")}})},
+    {"feature", vmap({{"secrets", vmap({{"active", Value(false)}})}})},
+    {"system", vmap({{"fetch", Value(fetch)}})}}));
+  Value credential = getp(scheme, "credential").is_list() ? getp(scheme, "credential") : getp(config, "credential");
+  if (credential.is_list()) {
+    for (const Value& name : *credential.as_list()) vs::setpath_v(keyed, name, Value("client-key-q7"));
+  }
+  sent->clear();
+  client = std::make_shared<ProjectNameSDK>(keyed);
+  call(vmap({{"X-Probe-Key", Value("call-key-w2")}}));
+  ASSERT_EQ((int)sent->size(), 1, "one request a call");
+  if (1 == sent->size()) {
+    ASSERT_EQ((*sent)[0], std::string("x-probe-key=call-key-w2"),
+              "a call's credential header goes in place of the client's");
+  }
+}
+
 int main() {
   T_RUN(refuses_a_client_with_no_credential);
   T_RUN(exemptions);
   T_RUN(names_a_server);
   T_RUN(refuses_an_unknown_feature);
+  T_RUN(refuses_an_option_where_it_was);
   T_RUN(keyless);
   T_RUN(keyless_401);
+  T_RUN(a_write_into_the_options_changes_no_request);
+  T_RUN(headers_in_a_call_s_control_reach_that_call_alone);
   return sdktest::summary("construction_test");
 }

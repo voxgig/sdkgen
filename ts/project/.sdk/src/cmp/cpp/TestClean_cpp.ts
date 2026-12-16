@@ -419,7 +419,7 @@ static Value offline(const Value& opts) {
 static std::shared_ptr<${ProjectName}SDK> construct(const Value& opts) {
   const std::string harness = "clean harness: the client could not be constructed, so nothing was swept: ";
   try {
-    return std::make_shared<${ProjectName}SDK>(offline(opts));
+    return std::make_shared<${ProjectName}SDK>(sdktest::atPath(offline(opts)));
   } catch (const SdkErrorPtr& e) {
     throw std::runtime_error(harness + e->msg);
   } catch (const std::exception& e) {
@@ -431,8 +431,7 @@ static std::shared_ptr<${ProjectName}SDK> construct(const Value& opts) {
 // written on the transport's own copy, which no diagnostic reads.
 static bool signs() {
   auto sdk = construct(vmap({{"apikey", Value(CANARY_APIKEY)}, {"secret", Value(CANARY_SECRET)}}));
-  Value options = sdk->getRootCtx()->options;
-  Value name = Struct::getpath(options, {"auth", "scheme"});
+  Value name = Struct::getpath(sdktest::atHome(sdk->optionsMap()), {"auth", "scheme"});
   Value schemes = getp(sdk->getRootCtx()->config, "schemes");
   if (!schemes.is_list()) return false;
   for (const auto& s : *schemes.as_list()) {
@@ -695,10 +694,10 @@ static void no_credential_leaves_the_sdk() {
   // quotes the value it rejected.
   SdkErrorPtr rejected;
   try {
-    std::make_shared<${ProjectName}SDK>(offline(vmap({
+    std::make_shared<${ProjectName}SDK>(sdktest::atPath(offline(vmap({
       {"apikey", vmap({{"value", Value(CANARY_APIKEY)}})},
       {"clean", vmap({{"values", Value(CANARY_VALUE)}})},
-    })));
+    }))));
   } catch (const SdkErrorPtr& e) {
     rejected = e;
   }
@@ -774,7 +773,7 @@ static void no_credential_leaves_the_sdk() {
 
   // The clean registry holds every credential in plain form, and is no option.
   {
-    Value held = construct(vmap({{"apikey", Value(CANARY_APIKEY)}}))->optionsMap();
+    Value held = sdktest::atHome(construct(vmap({{"apikey", Value(CANARY_APIKEY)}}))->optionsMap());
     std::string heldjson = vs::jsonify(held, 0);
     ASSERT_TRUE(getp(held, "apikey").is_string() && CANARY_APIKEY == getp(held, "apikey").as_string(),
                 "optionsMap keeps the caller's apikey");
@@ -897,12 +896,12 @@ static void a_registered_value_used_as_a_name_is_masked() {
 static void the_generated_configs_own_clean_block_is_honoured() {
   auto client = construct(vmap());
   UtilityPtr utility = client->getUtility();
-  Value config = vmap({{"options", vmap({{"clean", vmap({
+  Value config = vmap({{"options", sdktest::atPath(vmap({{"clean", vmap({
     {"keys", Value("zzsens")}, {"values", Value("CONFIG-SEEDED-1")},
-  })}})}});
+  })}}))}});
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = vmap({{"clean", vmap({{"values", Value("CALLER-SEEDED-2")}})}});
+  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", Value("CALLER-SEEDED-2")}})}}));
   cs.config = config;
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   ctx->options = utility->makeOptions(ctx);
@@ -911,10 +910,28 @@ static void the_generated_configs_own_clean_block_is_honoured() {
   Value out = util::clean(ctx, vmap({{"my_zzsens", Value("x")}, {"other", Value("y")}}));
   ASSERT_EQ_VAL(getp(out, "my_zzsens"), Value(MASK), "the config's key name is sensitive");
   ASSERT_EQ_VAL(getp(out, "other"), Value("y"), "an ordinary name is kept");
-  ASSERT_EQ_VAL(Struct::getpath(config, {"options", "clean", "keys"}), Value("zzsens"),
+  Value cfgopts = sdktest::atHome(getp(config, "options"));
+  ASSERT_EQ_VAL(Struct::getpath(cfgopts, {"clean", "keys"}), Value("zzsens"),
                 "the config's keys are left alone");
-  ASSERT_EQ_VAL(Struct::getpath(config, {"options", "clean", "values"}), Value("CONFIG-SEEDED-1"),
+  ASSERT_EQ_VAL(Struct::getpath(cfgopts, {"clean", "values"}), Value("CONFIG-SEEDED-1"),
                 "the config's values are left alone");
+}
+
+
+// The key list is read where the model places it, and is no value to mask.
+static void a_clean_setting_registers_nothing_where_the_model_places_it() {
+  auto client = construct(vmap());
+  UtilityPtr utility = client->getUtility();
+  CtxSpec cs;
+  cs.utility = utility;
+  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"keys", Value("key,pass")}})}}));
+  cs.config = vmap({{"options", vmap()}});
+  CtxPtr ctx = utility->makeContext(cs, nullptr);
+  ctx->options = utility->makeOptions(ctx);
+  ASSERT_EQ_VAL(util::clean(ctx, Value("a key,pass b")), Value("a key,pass b"),
+                "the key list is not masked");
+  ASSERT_EQ_VAL(getp(util::clean(ctx, vmap({{"pass", Value("v")}})), "pass"), Value(MASK),
+                "a listed name is sensitive");
 }
 
 
@@ -1265,14 +1282,14 @@ static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks
   }
   std::shared_ptr<${ProjectName}SDK> sdk;
   try {
-    sdk = std::make_shared<${ProjectName}SDK>(vmap({
+    sdk = std::make_shared<${ProjectName}SDK>(sdktest::atPath(vmap({
       {"base", Value("https://api.example.test")},
       {"apikey", Value(CANARY_APIKEY)},
       {"secret", Value(CANARY_SECRET)},
       {"feature", feature},
       {"clean", clean},
       {"system", vmap({{"fetch", fetch}})},
-    }));
+    })));
   } catch (const SdkErrorPtr& e) {
     throw std::runtime_error("clean harness: the live client could not be constructed: " + e->msg);
   }
@@ -1408,6 +1425,7 @@ int main() {
   T_RUN(the_sweep_can_see_a_leak);
   T_RUN(a_registered_value_used_as_a_name_is_masked);
   T_RUN(the_generated_configs_own_clean_block_is_honoured);
+  T_RUN(a_clean_setting_registers_nothing_where_the_model_places_it);
   T_RUN(a_feature_name_is_read_as_a_name);
   T_RUN(no_body_of_bytes_leaves_the_sdk);
   T_RUN(the_sweep_can_see_a_body);

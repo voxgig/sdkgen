@@ -5,7 +5,7 @@
 #include "binary.hpp"
 #include "op_key.hpp"
 #include "param.hpp"
-#include "prepare_method.hpp"
+#include "option.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -137,17 +137,16 @@ Value selectPoint(CtxPtr ctx) {
   }
 
   OperationPtr op = ctx->op;
-  Value options = ctx->options;
 
-  Value allowOpVal = Struct::getpath(options, {"allow", "op"});
-  std::string allowOp = as_str(allowOpVal);
+  Value allowop = option(ctx, DERIVED().allowop);
   std::vector<std::string> keys = opKeys(ctx);
   if (std::none_of(keys.begin(), keys.end(),
-        [&](const std::string& key) { return allowed(allowOpVal, key); })) {
+        [&](const std::string& key) { return allows(allowop, key); })) {
     std::string action = opAction(ctx);
     throw ctx->makeError("point_op_allow",
         "Operation \"" + op->name + (action.empty() ? "" : ":" + action) +
-        "\" not allowed by SDK option allow.op value: \"" + allowOp + "\"");
+        "\" not allowed by SDK option " + optionPath("allow.op") + " value: \"" +
+        as_str(option(ctx, OPTION("allow.op"))) + "\"");
   }
 
   if (op->points.empty()) {

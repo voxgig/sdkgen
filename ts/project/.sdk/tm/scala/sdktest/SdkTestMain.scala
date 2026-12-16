@@ -1739,6 +1739,10 @@ object SdkTestMain {
       try fn()
       catch { case e: Throwable => fail(name, "SUITE THREW: " + e) }
     }
+    // Every client reads one config, so a suite that wrote into it changed
+    // what each client after it read.
+    check("sharedConfig", Config.sharedConfig().equals(Config.makeConfig()),
+      "a suite changed the config every client shares")
 
     val it = failures.iterator()
     while (it.hasNext) println("FAIL " + it.next())

@@ -16,6 +16,7 @@ Control* control_new(void) {
   c->transfer = voxgig_new_undef();
   c->signal = voxgig_new_undef();
   c->accept = NULL;
+  c->headers = voxgig_new_undef();
   return c;
 }
 
