@@ -82,6 +82,17 @@ const PERL_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\boptspec\(\)\s*->\s*\{/],
 ]
 
+// An assignment builds the context or the client; the copy clones the client's own map.
+const C_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy sdk_options_map() hands a caller', /\bsdk_options_map\((?!ProjectNameSDK\*)/],
+  ['the client\'s options map', /(?<!voxgig_clone\()\b(sdk|client(\([^)]*\))?)->_?options\b(?!\s*=[^=])/],
+  ['a config default by its id', /\bget\w*\(\s*(ctx->)?config\s*,\s*"options"/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bget\w*\(\s*shared_optspec\(\)\s*,\s*"/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -173,6 +184,13 @@ const READERS: Record<string, Reader> = {
     boundary: /[\\/]utility[\\/](make_options|option)\.pm$/,
     main: /[\\/]fragment[\\/]Main\.fragment\.pm$/,
     roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: PERL_CLIENT_MAP,
+  },
+  // A c template's runtime sits in its own folders, beside its tests.
+  c: {
+    forms: C_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.c$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.c$/,
+    roots: ['core', 'utility', 'feature'],
   },
   // go's sources sit at the top of its tree, beside its tests.
   go: {
@@ -414,6 +432,34 @@ describe('options are read through the table', () => {
       "  ProjectNameOption::walk(ProjectNameSchema::optspec(), $path);",
     ]) {
       assert.ok(!PERL_FORMS.some(([, form]) => form.test(line)) && !PERL_CLIENT_MAP.test(line), line)
+    }
+  })
+
+
+  test('c: each form finds the read it names', () => {
+    const old = [
+      '  voxgig_value* kind = getpath3(options, "__derived__", "scheme", "kind");',
+      '  voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;',
+      '  return allow_list_has(getpath2(sdk->options, "allow", "op"), op);',
+      '  const char* base = get_str(e->vt->client(e)->options, "base");',
+      '  const char* base = ctx->spec ? ctx->spec->base : get_str(ctx->options, "base");',
+      '  voxgig_value* declared = NULL == ctx->config ? NULL : getpath2(ctx->config, "options", "auth");',
+      '  voxgig_value* akey_key = voxgig_new_string(OPTION_APIKEY);',
+      '  int64_t fallback = transfer_numeric_option(getp(shared_optspec(), "maxBuffer"),',
+      '  voxgig_value* options = v_share(sdk->options);',
+    ]
+    for (const line of old) {
+      assert.ok(C_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '  sdk->_options = opts;',
+      '  rootctx->options = v_share(opts);',
+      '  ctx->options = cs.options ? cs.options : (basectx ? basectx->options : voxgig_new_undef());',
+      'voxgig_value* sdk_options_map(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }',
+      '  voxgig_value* sink = getp(af->options, "sink");',
+      '    option_walk(shared_optspec(), option_path("limit.buffer")), MAX_BUFFER_DEFAULT, 0);',
+    ]) {
+      assert.ok(!C_FORMS.some(([, form]) => form.test(line)), line)
     }
   })
 

@@ -150,7 +150,7 @@ const SUITES: Record<string, Suite> = {
   },
   c: {
     file: 'c/tests/feature/secrets/secrets_test.c',
-    gate: /int main\(void\) \{\s*(\/\/[^\n]*\n\s*)*if \(!voxgig_is_map\(getpath2\(shared_config\(\), "options", "auth"\)\)\) \{\s*printf\("SKIP \[secrets\]: [^"]+\\n"\);\s*RUN\(t_auth_off\);\s*TEST_SUMMARY\("secrets"\);\s*\}/,
+    gate: /int main\(void\) \{\s*(\/\/[^\n]*\n\s*)*if \(!voxgig_is_map\(getp\(at_home\(getp\(shared_config\(\), "options"\)\), "auth"\)\)\) \{\s*printf\("SKIP \[secrets\]: [^"]+\\n"\);\s*RUN\(t_auth_off\);\s*TEST_SUMMARY\("secrets"\);\s*\}/,
     whole: (src) => 2 === count(src, /^ {2,4}RUN\(t_auth_off\);$/gm) ? null : 'the auth-off case is not run in both branches',
   },
   cpp: {

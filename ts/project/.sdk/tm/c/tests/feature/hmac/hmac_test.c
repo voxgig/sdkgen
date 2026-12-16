@@ -189,7 +189,7 @@ static ProjectNameSDK* client(Over o, Wire* w, PNError** err) {
   voxgig_value* system = v_is_map(o.seam) ? o.seam : v_map();
   setp(system, "fetch", vfn(wire_fetch, w));
   voxgig_value* name = getp(scheme(), "name");
-  return projectname_sdk_new(cmap(10,
+  return projectname_sdk_new(at_path(cmap(10,
     "test", cmap(1, "active", v_bool(!o.live)),
     "apikey", v_str(o.apikey),
     "secret", v_str(o.secret),
@@ -199,7 +199,7 @@ static ProjectNameSDK* client(Over o, Wire* w, PNError** err) {
     "allow", cmap(1, "op", v_str("direct,graphql")),
     "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
     "system", system,
-    "feature", o.feature), err);
+    "feature", o.feature)), err);
 }
 
 static voxgig_value* direct(ProjectNameSDK* sdk, const char* method, const char* body,
@@ -255,8 +255,7 @@ static voxgig_value* named(const char* name, voxgig_value* opts) {
 
 // The client signing with the format given in place of its API's.
 static void signing_as(ProjectNameSDK* sdk, voxgig_value* format) {
-  const char* keys[4] = { "__derived__", "scheme", "hmac", NULL };
-  voxgig_value* held = getpath_c(sdk->rootctx->options, keys);
+  voxgig_value* held = getp(option_value(sdk->rootctx, DERIVED.scheme), "hmac");
   voxgig_map* fm = voxgig_as_map(format);
   for (size_t i = 0; i < fm->len; i++) setp(held, fm->entries[i].key, fm->entries[i].value);
 }
@@ -495,7 +494,7 @@ static void t_redirect_signed_afresh(void) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
   voxgig_value* name = getp(scheme(), "name");
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(9,
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(9,
     "test", cmap(1, "active", v_bool(false)),
     "apikey", v_str(APIKEY),
     "secret", v_str(SECRET),
@@ -504,7 +503,7 @@ static void t_redirect_signed_afresh(void) {
     "suffix", v_str(""),
     "allow", cmap(1, "op", v_str("direct,graphql")),
     "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
-    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true)))), NULL);
+    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true))))), NULL);
   CHECK(NULL != sdk, "redirect: a live client");
   if (NULL == sdk) {
     kill(server, SIGKILL);
@@ -639,7 +638,7 @@ static void t_redirect_left_never_signed_again(void) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port[0]);
   voxgig_value* name = getp(scheme(), "name");
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(9,
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(9,
     "test", cmap(1, "active", v_bool(false)),
     "apikey", v_str(APIKEY),
     "secret", v_str(SECRET),
@@ -648,7 +647,7 @@ static void t_redirect_left_never_signed_again(void) {
     "suffix", v_str(""),
     "allow", cmap(1, "op", v_str("direct,graphql")),
     "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
-    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true)))), NULL);
+    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true))))), NULL);
   CHECK(NULL != sdk, "chain: a live client");
   if (NULL == sdk) {
     kill(server, SIGKILL);

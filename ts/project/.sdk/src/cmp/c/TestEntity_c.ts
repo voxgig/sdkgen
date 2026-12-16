@@ -76,7 +76,7 @@ int main(void) {
       voxgig_value* sdkopts = cmap(1, "feature",
         cmap(1, "streaming", cmap(1, "active", v_bool(true))));
 
-      ${Name}SDK* strsdk = test_sdk(seed, sdkopts);
+      ${Name}SDK* strsdk = test_sdk(seed, at_path(sdkopts));
       Entity* se = ${ident}_${evar}(strsdk, NULL);
       PNError* serr = NULL;
       voxgig_value* items = ${evar}_stream(se, "list", NULL, NULL, &serr);
@@ -137,8 +137,8 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
 
     if (${feature('rbac')}) {
       PNError* derr = NULL;
-      Entity* de = ${ident}_${evar}(test_sdk(NULL, cmap(1, "feature",
-        cmap(1, "rbac", cmap(2, "active", v_bool(true), "deny", v_bool(true))))), NULL);
+      Entity* de = ${ident}_${evar}(test_sdk(NULL, at_path(cmap(1, "feature",
+        cmap(1, "rbac", cmap(2, "active", v_bool(true), "deny", v_bool(true)))))), NULL);
       ${evar}_stream(de, "list", NULL, NULL, &derr);
       CHECK(NULL != derr && 0 == strcmp(derr->code, "rbac_denied"),
         "stream: a denied operation fails the stream");
@@ -170,8 +170,8 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
     out += `
   if (${feature('validate')}) {
     PNError* verr = NULL;
-    Entity* ve = ${ident}_${evar}(test_sdk(NULL, cmap(1, "feature",
-      cmap(1, "validate", cmap(1, "active", v_bool(true))))), NULL);
+    Entity* ve = ${ident}_${evar}(test_sdk(NULL, at_path(cmap(1, "feature",
+      cmap(1, "validate", cmap(1, "active", v_bool(true)))))), NULL);
     ve->vt->${bad.op}(ve, cmap(${pairs.length}, ${args}), NULL, &verr);
     CHECK(NULL != verr && 0 == strcmp(verr->code, "validate_failed"),
       "an invalid request fails with validate_failed");
@@ -354,7 +354,7 @@ function routeTest(Name: string, ident: string, evar: string, entity: ModelEntit
     PNError* derr = NULL;
     CHECK(indata == indata->vt->create(indata, ${given}, cmap(1, "explain", explains[1]), &derr) &&
       NULL == derr, "create takes its route parameters from the data");
-    ${Name}SDK* dsdk = test_sdk(NULL, cmap(1, "params", ${given}));
+    ${Name}SDK* dsdk = test_sdk(NULL, at_path(cmap(1, "params", ${given})));
     Entity* byopt = ${ident}_${evar}(dsdk, NULL);
     PNError* perr = NULL;
     CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), cmap(1, "explain", explains[2]), &perr) &&
@@ -385,7 +385,7 @@ function directRouteTest(Name: string, model: Model, entity: ModelEntity): strin
   const shown = params.map((p) => ' && NULL != strstr(url, ' + cString(String(p.value)) + ')').join('')
   return `
   {
-    ${Name}SDK* xsdk = test_sdk(NULL, cmap(1, "params", ${given}));
+    ${Name}SDK* xsdk = test_sdk(NULL, at_path(cmap(1, "params", ${given})));
     PNError* xerr = NULL;
     voxgig_value* fetchdef = sdk_prepare(xsdk, cmap(2, "path", v_str(${cString(path)}),
       "method", v_str("GET")), &xerr);

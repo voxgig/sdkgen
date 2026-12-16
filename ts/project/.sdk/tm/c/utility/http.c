@@ -392,6 +392,21 @@ static long conn_recv(HttpConn* c, char* data, size_t len, const char** why) {
   return n;
 }
 
+// The TLS backend names an option by its id, and the model may move it.
+static void tls_refused(char* why, size_t len, const char* host, const char* refused) {
+  static const char* const IDS[] = { "tls.fingerprint", "tls.ca", NULL };
+  for (size_t i = 0; NULL != IDS[i]; i++) {
+    const char* at = strstr(refused, IDS[i]);
+    const char* path = NULL == at ? NULL : option_path(IDS[i]);
+    if (NULL != path) {
+      snprintf(why, len, "TLS with %s failed: %.*s%s%s", host, (int)(at - refused), refused,
+        path, at + strlen(IDS[i]));
+      return;
+    }
+  }
+  snprintf(why, len, "TLS with %s failed: %s", host, refused);
+}
+
 static const char* send_all(HttpConn* c, const char* data, size_t len) {
   while (0 < len) {
     const char* why = "the connection closed";
@@ -1534,7 +1549,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     char* refused = http_tls_open(io, u.host, pinned ? pin : NULL,
       NULL != bundle && '\0' != bundle[0] ? bundle : NULL, ca, &c.tls);
     if (NULL != refused) {
-      snprintf(why, sizeof(why), "TLS with %s failed: %s", u.host, refused);
+      tls_refused(why, sizeof(why), u.host, refused);
       free(refused);
       bad = why;
     }

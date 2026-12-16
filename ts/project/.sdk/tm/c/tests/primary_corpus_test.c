@@ -155,8 +155,12 @@ static Context* corpus_ctx(ProjectNameSDK* cl, voxgig_value* ctxmap) {
   if (dt && !v_is_noval(dt)) ctx->data = voxgig_retain(dt);
   voxgig_value* mt = mget(ctxmap, "match");
   if (mt && !v_is_noval(mt)) ctx->mtch = voxgig_retain(mt);
+  /* A case's own options are read as a context built by hand reads them. */
   voxgig_value* op = mget(ctxmap, "options");
-  if (voxgig_is_map(op)) ctx->options = voxgig_clone(op);
+  if (voxgig_is_map(op)) {
+    ctx->options = at_path(voxgig_clone(op));
+    ctx->optable = NULL;
+  }
   voxgig_value* cf = mget(ctxmap, "config");
   if (voxgig_is_map(cf)) ctx->config = voxgig_clone(cf);
   /* A context starts with no step output; a case may set some, such as the
@@ -236,7 +240,7 @@ static ProjectNameSDK* SHARED = NULL;
 static ProjectNameSDK* client_for(omni_json* spec) {
   omni_json* setup = omni_map_get(omni_map_get(omni_map_get(spec, "DEF"), "setup"), "a");
   if (omni_ismap(setup)) {
-    return test_sdk(v_undef(), omnivx_tovx(setup));
+    return test_sdk(v_undef(), at_path(omnivx_tovx(setup)));
   }
   return SHARED;
 }
@@ -396,7 +400,7 @@ static acred auth_credential(const char* scheme) {
   voxgig_value* auth = cmap(2, "prefix", v_str(""), "basic", v_bool(false));
   ProjectNameSDK* cl;
   if (NULL != scheme) setp(auth, "scheme", v_str(scheme));
-  cl = test_sdk(v_undef(), cmap(2, "apikey", v_str("PROBE"), "auth", auth));
+  cl = test_sdk(v_undef(), at_path(cmap(2, "apikey", v_str("PROBE"), "auth", auth)));
   Context* ctx = corpus_ctx(cl, cmap(1, "spec", cmap(1, "step", v_str("s"))));
 
   memset(&cred, 0, sizeof(cred));
@@ -485,14 +489,14 @@ static int auth_prep(omni_json* spec, omni_json* basic, ProjectNameSDK** cl, con
     return 0;
   }
   auth_retarget(basic, &cred);
-  *cl = test_sdk(v_undef(), opts);
+  *cl = test_sdk(v_undef(), at_path(opts));
   return 1;
 }
 
 /* Read from the config, never from a probe: a probe that finds no credential
  * is the regression this section exists to catch. */
 static int places_credential(void) {
-  return voxgig_is_map(mget(mget(shared_config(), "options"), "auth"));
+  return voxgig_is_map(getp(at_home(mget(shared_config(), "options")), "auth"));
 }
 
 static voxgig_value* s_prepare_auth(Context* c, voxgig_value* a, char** e) {
@@ -597,13 +601,17 @@ static voxgig_value* s_make_options(voxgig_value* a, char** e) {
   voxgig_value* in = arg_at(a, 0);
   Context* c = corpus_ctx(SHARED, v_map());
   voxgig_value* cf = mget(in, "config");
-  if (cf) c->config = voxgig_retain(cf);
+  if (cf) {
+    c->config = voxgig_clone(cf);
+    voxgig_value* cfo = mget(cf, "options");
+    if (voxgig_is_map(cfo)) setp(c->config, "options", at_path(cfo));
+  }
   voxgig_value* op = mget(in, "options");
-  if (op) c->options = voxgig_retain(op);
+  if (op) c->options = at_path(op);
   PNError* pe = NULL;
   voxgig_value* r = make_options_util(c, &pe);
   ERRSET(e, pe);
-  return r;
+  return NULL == r ? r : at_home(r);
 }
 static voxgig_value* s_operator(voxgig_value* a, char** e) {
   (void)e;

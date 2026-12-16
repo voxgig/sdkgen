@@ -1901,6 +1901,26 @@ To be confirmed and filed, and fixed in P4 unless noted.
   put the transfer back. Reading it as the default in both changes what an
   SDK that moves nothing does, so it waits for the canonical release with
   php's item above (R15). *Filed 2026-12-11 from P4.*
+- c's make-options differs from ts's in four places beyond the
+  `server_var_required` code filed above, none of them made by its port.
+  *Filed 2026-12-11 from P4.* Two change what an SDK that moves nothing
+  does, so they wait for the canonical release (R15). An invalid option is
+  refused as `options_invalid`, with struct's errors joined in its message,
+  where ts raises struct's own error, as go does. And `server_var_required`
+  writes `- pass` where ts writes `— pass`, as java and perl do. Two stay,
+  each for a reason of the language or its library. `auth_required` ends
+  `pass cmap(1, "<auth path>", v_null())`, and the server-variable refusal
+  names `cmap(1, "<server path>", cmap(1, "<name>", v_str("...")))`, each
+  nested at the option's path in the syntax a c caller writes, where ts
+  writes `auth: null` and `{ server: { <name>: '...' } }`. And a scheme
+  that signs with a digest other than SHA-256 is refused as `hmac_digest`,
+  which ts has no need of, since c's vendored crypto carries SHA-256
+  alone. c's options are a closed value union, so three slots of ts's have
+  no counterpart, as before: a `utility` entry is kept in `custom`, since
+  c's utility is a struct of functions with no member a value replaces;
+  there is no `extend`, since a feature instance is not a value; and no
+  `system.fetch` default is placed, since c has no runtime fetch, and the
+  transport is its own where the option is unset.
 
 ## 13. Risks
 
