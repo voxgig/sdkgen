@@ -2443,7 +2443,7 @@ writes a JSON request body on one line, with no indentation, as the `cpp`,
 `swift` and `zig` SDKs already did. It wrote the body indented by two
 spaces, one value to a line. The value the server parses is the same. A
 string or bytes the caller passes as the body still goes as given, and so
-do form, multipart and raw bodies. A body of 100 records of ten fields
+do form, multipart, and raw bodies. A body of 100 records of ten fields
 takes 17,606 bytes where it took 26,614, and one record 161 where it took
 202.
 
