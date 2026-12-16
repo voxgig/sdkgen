@@ -11091,9 +11091,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         .includes('"' + CPP_ROUNDS_ENV + '"'), 'cpp: the generated test reads no ' + CPP_ROUNDS_ENV)
       return cppConcurrency(sdkroot, make)
     },
+    every: true,
     ran: [
-      /concurrency_test: 5 tests, 5 checks, 0 failures/,
+      /concurrency_test: 7 tests, 7 checks, 0 failures/,
       /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
+      /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
+      /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
     ],
     race: CPP_TSAN_REPORT,
   },
@@ -11272,7 +11275,7 @@ describe('the cpp concurrency lane', () => {
   const RACE = 'WARNING: ThreadSanitizer: data race (pid=8672)'
   const ASLR = 'WARNING: ThreadSanitizer: memory layout is incompatible, possibly due to ' +
     'high-entropy ASLR.'
-  const PASSED = 'concurrency_test: 5 tests, 5 checks, 0 failures'
+  const PASSED = 'concurrency_test: 7 tests, 7 checks, 0 failures'
   const FAILED = 'the concurrency test FAILED against the generated cpp SDK:'
   const failed = (out: string): Run => ({ ok: false, out, unlaunchable: false, timedOut: false })
   const cpp = CONCURRENCY_LANES.find((lane) => 'cpp' === lane.target)!

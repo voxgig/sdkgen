@@ -28,6 +28,7 @@
 #include <exception>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,7 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Aggregates (mirrors the ts client._cost record).
+  // Aggregates (mirrors the ts client._cost record), changed under the lock.
   std::string currency = "USD";
   CostTotal total;
   std::map<std::string, CostBucket> ops;
@@ -105,19 +106,24 @@ public:
   void prePoint(CtxPtr ctx) override {
     if (!active) return;
 
-    // Mark the context as running through the pipeline, so charge knows a
-    // preDone is coming and does not commit the spend itself.
-    pending[ctx->id].piped = true;
+    double spent = 0.0;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      // Mark the context as running through the pipeline, so charge knows a
+      // preDone is coming and does not commit the spend itself.
+      pending[ctx->id].piped = true;
 
-    if (budget.limit <= 0.0 || total.amount < budget.limit) return;
+      spent = total.amount;
+      if (budget.limit <= 0.0 || spent < budget.limit) return;
 
-    budget.exceeded = true;
+      budget.exceeded = true;
+    }
 
     if (fopt::foptStr(options, "onBudget", "warn") != "deny") return;
 
     auto err = ctx->makeError("cost_budget",
                               "Cost budget of " + numstr(budget.limit) + " " + currency +
-                                  " is spent (" + numstr(total.amount) + " " + currency +
+                                  " is spent (" + numstr(spent) + " " + currency +
                                   " used)");
     // Short-circuit endpoint resolution; makePoint surfaces this error.
     ctx->out.pointError = err;
@@ -150,6 +156,7 @@ private:
     bool piped = false;
   };
 
+  std::mutex lock;
   std::map<std::string, Pending> pending;
   int seq = 0;
 
@@ -164,10 +171,14 @@ private:
   void finish(CtxPtr ctx, bool done) {
     if (!active) return;
 
-    auto it = pending.find(ctx->id);
-    if (it == pending.end()) return;
-    Pending p = it->second;
-    pending.erase(it);
+    Pending p;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      auto it = pending.find(ctx->id);
+      if (it == pending.end()) return;
+      p = it->second;
+      pending.erase(it);
+    }
 
     // A FAILED operation that made no attempt never reached the network:
     // prePoint creates the pending entry to mark the context as piped, and
@@ -211,20 +222,13 @@ private:
       source = "body";
     }
 
-    spend(amount, reported, estimated);
-
     std::string actor = "anonymous";
     std::string optActor = fopt::foptStr(options, "actor", "");
     if (!optActor.empty()) actor = optActor;
     if (ctx->ctrl && !ctx->ctrl->actor.empty()) actor = ctx->ctrl->actor;
 
-    total.calls++;
-    bump(ops, call.key, amount);
-    bump(actors, actor, amount);
-
-    seq++;
     Value record = vmap();
-    map_put(record, "seq", Value(seq));
+    map_put(record, "seq", Value(0));
     map_put(record, "entity", Value(call.entity));
     map_put(record, "op", Value(call.op));
     map_put(record, "actor", Value(actor));
@@ -233,8 +237,19 @@ private:
     map_put(record, "source", Value(source));
     map_put(record, "attempts", Value(p.attempts));
     if (!call.action.empty()) map_put(record, "action", Value(call.action));
-    record = ctx->utility->clean(ctx, record);
-    last = record;
+
+    // The spend, its sequence number and the last record change together.
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      spend(amount, reported, estimated);
+      total.calls++;
+      bump(ops, call.key, amount);
+      bump(actors, actor, amount);
+      seq++;
+      map_put(record, "seq", Value(seq));
+      record = ctx->utility->clean(ctx, record);
+      last = record;
+    }
 
     Value sink = getp(options, "sink");
     if (sink.is_injector()) {
@@ -275,22 +290,31 @@ private:
     // rate table followed by a 200 carrying the cost header is part estimate,
     // part reported, and collapsing both into the final attempt's category
     // would corrupt the split.
-    Pending& p = pending[ctx->id];
-    p.attempts++;
-    p.amount += amount;
-    if ("header" == source || "body" == source) p.reported += amount;
-    else p.estimated += amount;
-    p.source = source;
+    Pending direct;
+    bool piped = true;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      Pending& p = pending[ctx->id];
+      p.attempts++;
+      p.amount += amount;
+      if ("header" == source || "body" == source) p.reported += amount;
+      else p.estimated += amount;
+      p.source = source;
 
-    total.attempts++;
+      total.attempts++;
+
+      piped = p.piped;
+      if (!piped) {
+        direct = p;
+        pending.erase(ctx->id);
+      }
+    }
 
     // direct() and graphql() reach the transport without dispatching any
     // pipeline hooks, so there is no prePoint to gate on and no preDone to
     // commit. Their spend is committed here, or it would never be counted.
-    if (!p.piped) {
-      Pending copy = p;
-      pending.erase(ctx->id);
-      commit(ctx, copy, Call{"_.direct", "_", "direct", ""});
+    if (!piped) {
+      commit(ctx, direct, Call{"_.direct", "_", "direct", ""});
     }
 
     if (threw) {
@@ -373,6 +397,7 @@ private:
     return false;
   }
 
+  // spend and bump run under the lock.
   void spend(double amount, double reported, double estimated) {
     total.amount += amount;
     total.reported += reported;
