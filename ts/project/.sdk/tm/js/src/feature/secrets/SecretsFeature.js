@@ -1,6 +1,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
+const { cancelBody } = require('../../utility/TransferUtility')
 const { OPTION, configOption, featurePath, option } = require('../../utility/OptionUtility')
 const { Sekreto, envkey } = require('./sekreto')
 
@@ -521,12 +522,14 @@ class SecretsFeature extends BaseFeature {
         break
       }
       at = next
+      await cancelBody(res)
       res = await send(at)
     }
 
     const status = null == res ? 0 : res.status
 
     if (200 > status || 300 <= status) {
+      await cancelBody(res)
       throw new Error(
         'secrets: token exchange failed: ' + status + ' from ' + url)
     }
@@ -619,6 +622,7 @@ class SecretsFeature extends BaseFeature {
         this._cred = token
       }
 
+      await cancelBody(res)
       this._reauth(fetchdef, token)
 
       attempt++

@@ -814,6 +814,95 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
+  test('an answer the exchange or its retry does not hand on is let go once', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    // Each answer, as the status and path it answered and the times its body was let go.
+    const counting = (fetch: any) => {
+      const seen: { what: string, body: any }[] = []
+      return {
+        released: () => seen.map((s) => s.what + ': ' + s.body.released),
+        fetch: async (url: string, init: any) => {
+          const res: any = await fetch(url, init)
+          res.body = { released: 0, cancel() { this.released++; return Promise.resolve() } }
+          seen.push({ what: res.status + ' ' + url.slice(BASE.length), body: res.body })
+          return res
+        },
+      }
+    }
+
+    const shapes: Record<string, string[]> = {}
+
+    const retried = counting(stubfetch({ apiStatus: [401, 200] }).fetch)
+    await exchangeSdk(retried).direct({ path: '/thing' })
+    shapes.retried = retried.released()
+
+    const refused = counting(stubfetch({ apiStatus: [401], tokenok: 1 }).fetch)
+    await exchangeSdk(refused).direct({ path: '/thing' })
+    shapes.refused = refused.released()
+
+    const stub = stubfetch()
+    const moved = counting(async (url: string, init: any) => url.endsWith('/auth/token') ?
+      { status: 307, json: async () => ({}), headers: { location: '/api/moved/token' } } :
+      stub.fetch(url.replace('/moved/token', '/auth/token'), init))
+    await exchangeSdk(moved, { exchange: { active: true, redirect: 'same-origin' } })
+      .direct({ path: '/thing' })
+    shapes.moved = moved.released()
+
+    assert.deepEqual(shapes, {
+      retried: ['200 /auth/token: 0', '401 /thing: 1', '200 /auth/token: 0', '200 /thing: 0'],
+      refused: ['200 /auth/token: 0', '401 /thing: 0', '500 /auth/token: 1'],
+      moved: ['307 /auth/token: 1', '200 /moved/token: 0', '200 /thing: 0'],
+    })
+  })
+
+
+  // A teed body's cancel settles only once its twin is cancelled or read to the end.
+  test('an answer whose clone is kept unread holds up neither the retry nor the refusal', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const teed = (stub: any, status: number) => {
+      const kept: any[] = []
+      return {
+        kept,
+        fetch: async (url: string, init: any) => {
+          const res: any = await stub.fetch(url, init)
+          if (status !== res.status) {
+            return res
+          }
+          const real = new Response('{}', { status, headers: { 'content-type': 'application/json' } })
+          kept.push(real.clone())
+          return real
+        },
+      }
+    }
+    const settled = async (call: Promise<any>) => {
+      let timer: any
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 2000) })
+      try {
+        return await Promise.race([call, late])
+      }
+      finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const retried = teed(stubfetch({ apiStatus: [401, 200] }), 401)
+    const refused = teed(stubfetch({ apiStatus: [401], tokenok: 1 }), 500)
+    const shapes = {
+      retried: await settled(exchangeSdk(retried).direct({ path: '/thing' })),
+      refused: await settled(exchangeSdk(refused).direct({ path: '/thing' })),
+    }
+    for (const res of [...retried.kept, ...refused.kept]) {
+      await res.body.cancel()
+    }
+
+    assert.deepEqual(
+      Object.entries(shapes).map(([k, v]: any) => k + ': ' + ('late' === v ? 'late' : v.status)),
+      ['retried: 200', 'refused: 401'])
+  })
+
+
   test('auth: null suppresses the credential, refusal or not', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 

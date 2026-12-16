@@ -2,6 +2,7 @@ import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
+import { cancelBody } from '../../utility/TransferUtility'
 import { OPTION, configOption, featurePath, option } from '../../utility/OptionUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
@@ -390,12 +391,14 @@ class SecretsFeature extends BaseFeature {
         break
       }
       at = next
+      await cancelBody(res)
       res = await send(at)
     }
 
     const status = null == res ? 0 : res.status
 
     if (200 > status || 300 <= status) {
+      await cancelBody(res)
       throw new Error(
         "secrets: token exchange failed: " + status + " from " + url)
     }
@@ -471,6 +474,7 @@ class SecretsFeature extends BaseFeature {
         this._cred = token
       }
 
+      await cancelBody(res)
       this._reauth(fetchdef, token)
 
       attempt++
