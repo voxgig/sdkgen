@@ -3436,10 +3436,17 @@ The files of each target change as follows.
 ## Upgrade to 4.78.0
 
 4.78.0 lets each feature of a `go` client count every request the client
-makes at once, from several goroutines. Nothing an application calls
-changes, but a `go` program reads a feature's record once the requests it
-describes have returned: read
+makes at once, from several goroutines. It also corrects two things. A
+feature option that a project's model moves out of its feature takes, at its
+new path, the values its feature declares, and a `c` request that outlives
+the `timeout` feature's deadline fails with that feature's error, whichever
+clock reaches the deadline first. Nothing an application calls changes, but
+a `go` program reads a feature's record once the requests it describes have
+returned: read
 [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+A test that caught the `c` transport's own failure for such a request
+catches the timeout instead: read
+[Catch a lapsed `c` deadline as the feature's timeout](#catch-a-lapsed-c-deadline-as-the-features-timeout).
 
 In `ts` and `js`, a redirect from the client's base to a server that an
 operation declares for itself now keeps the client's credential, as a
@@ -3486,6 +3493,31 @@ that keeps an edited copy of one of these feature files in its
 `.sdk/tm/go/` takes this release's change to it, or that feature keeps
 racing.
 
+### Give a moved feature option the values it takes at home
+
+A feature option that a project's model moves out of `feature.<name>` was
+typed by its default at its new path, and was required there. A client
+refused a value its feature takes at home: a fraction at a moved
+`retry.delay.min`, whose default is the whole number `50`, in every target
+that reads options through the table. The option now takes the type its
+feature declares, and a client made without it is built, at any path the
+model gives it. Its default is what it was, since the config holds it at
+that path. The change reaches only a project that moves a feature option,
+and only where a value refused before is now taken.
+
+### Catch a lapsed `c` deadline as the feature's timeout
+
+The `c` transport bounds a record request by the deadline the `timeout`
+feature gives it, and reported a lapse of that deadline as its own failure,
+`fetch_transport`, with `the request failed: timed out`. The feature times
+the call by its own clock, so the error a request met at the deadline
+depended on which clock reached it first, and the feature counted only the
+lapses its own clock measured. Such a request now fails with `timeout`,
+`Request exceeded timeout of <ms>ms`, and the feature counts each lapse. The
+same holds at the feature's default of 30 seconds, which is also the
+transport's own limit. A file transfer's connect and idle limits are
+unchanged, and their errors still carry the limit in `timeout`.
+
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
 A `ts` or `js` client follows a redirect itself. A hop that changes origin
@@ -3514,6 +3546,12 @@ The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
+| Each SDK target, in a project that moves a feature option | its generated `Schema` module | The moved option takes its feature's type, and a client made without it is built. |
+| Each SDK target, where apidef 10.1.0 or later built the model | its generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`. Only `ts` and `js` read them. |
+| `c` | `utility/http.c` | A lapse of the `timeout` feature's deadline is reported as that feature's `timeout`. |
+| `c` | `feature/timeout.c` | The feature counts the lapse its transport reports. |
+| `c` | `core/sdk.h` | It declares `request_timeout_error`, the error both report. |
+| `c` | `tests/transport_test.c` and `tests/feature_test.c` | Three checks of a lapse, one on a clock that never moves. |
 | `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
 | `go` | `feature/test_feature.go` | The `test` feature's mock reads and writes its records for one request at a time. |
 | `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
@@ -3526,7 +3564,6 @@ The files of each target change as follows.
 | `ts` | `src/feature/secrets/SecretsFeature.ts` | Places no credential on a request that `bareRequest` built, and buys no token on its `401` or `403`. |
 | `ts` | `src/feature/binary/BinarySession.ts` | A private method is renamed; nothing a caller reads changes. |
 | `js` | `src/utility/OriginUtility.js`, `src/utility/FetcherUtility.js`, `src/Point.js`, `src/feature/hmac/HmacFeature.js`, `src/feature/secrets/SecretsFeature.js` and `src/feature/binary/BinarySession.js` | As in `ts`. |
-| Every SDK target | The generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`, where apidef 10.1.0 or later built the model. Only `ts` and `js` read them. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
