@@ -10975,21 +10975,26 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         sdkroot, undefined, 30 * 60 * 1000)
       return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
     },
+    // The detailed console logger shows what a passing test printed.
     command: () => {
       const dotnet = toolchain('dotnet')
       return null == dotnet ? null : {
         bin: dotnet,
         args: ['test', '--nologo', '--no-build', '-v', 'quiet',
-          '--logger', 'console;verbosity=normal',
+          '--logger', 'console;verbosity=detailed',
           '--filter', 'FullyQualifiedName~ConcurrencyTest', 'test'],
       }
     },
+    every: true,
     ran: [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFirstRequestsSucceed\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentResolutionsShareOneCachedOperation\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRegistrationKeepsEverySecretMasked\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRequestsSurviveRegistration\b/m,
-      /^\s*Total tests: 4\b/m,
+      /^\s*Passed \S*\.ConcurrencyTestModeTest\.ConcurrentTestModeRequests\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
+      /^\s*Total tests: 6\b/m,
+      /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
     ],
   },
   {
