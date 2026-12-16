@@ -2168,12 +2168,14 @@ a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
 each record, has a `py-data` frame hold one page of entities at a time, has
 the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
-level leaves out, and has a `list` in a `go`, `csharp` or `swift` SDK make
-less for each record. It changes nothing an application calls, but for a
-`rust` context's `client` field, a `swift` error's `ctx`, and what
-`py-data`'s `drain` returns. A `ts` or `js` logger that reports a level as
-off is no longer handed that level's records. Each part below names its
-target and says who needs more than [the safe path](#the-safe-path).
+level leaves out, has a `list` in a `go`, `csharp` or `swift` SDK make less
+for each record, and keeps a test-mode client from writing into the config
+that the clients of a process share, in each target named for it below. It
+changes nothing an application calls, but for a `rust` context's `client`
+field, a `swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts`
+or `js` logger that reports a level as off is no longer handed that level's
+records. Each part below names its target and says who needs more than
+[the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2677,6 +2679,27 @@ the context template (`core/context.go`, `core/Context.cs` or
 `Sources/ProjectNameSDK/core/Context.swift`) in its `.sdk/tm/<target>/`,
 takes this release's change to it, or its SDK keeps the old cost.
 
+### Expect a test-mode client to leave the shared config as built
+
+The `test` feature's mock found the required parameters of an operation
+with the struct library's `select`, which marks each child it reads with a
+`$KEY` property. Those children were the arguments of a point in the config
+that every client of the process shares. So a load, list, create, update,
+patch or remove in test mode left `$KEY` entries under the point's
+`args.params` and `args.query`, and where test-mode clients ran on parallel
+threads, as a project's own tests can, each wrote into maps that the others
+were reading. In `go` one client then read a map while another wrote it,
+which the runtime ends with a fatal error.
+
+The mock now selects over a copy of the point's arguments, a short list of
+small maps. After a test-mode operation the config no longer holds `$KEY`
+entries under `point.args`, and nothing else a program reads or calls
+changes. Each SDK the change reaches also compares the shared config with a
+newly built one after its tests have run test-mode operations, so a write
+into it fails the suite. The table below names the files, and where a check
+adds a name to the test tree, a test of the project's own that defines the
+same name renames it.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2777,6 +2800,9 @@ takes this release's change to it, or its SDK keeps the old cost.
 | `swift` | `Sources/<Name>Sdk/core/Context.swift` | A context makes a `Control` and a `Meta` map only where it does not take its base's, and its `Data`, `Reqdata`, `Match` and `Reqmatch` maps once. |
 | `swift` | `Sources/<Name>Sdk/core/Utility.swift` | A comment only. |
 | `swift` | `Tests/<Name>SdkTests/PipelineTest.swift` | Tests that each listed record is one entity on the client's utility, with each hook once, and that an entity uses a utility member set after it was made. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
+| `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
