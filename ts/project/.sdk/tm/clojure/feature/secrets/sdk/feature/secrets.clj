@@ -29,14 +29,13 @@
 ;; seam every request crosses, and it is late enough that the header
 ;; `u-prepare-auth` already built can simply be rewritten in place.
 ;;
-;; THE CREDENTIAL LIVES IN FEATURE STATE, never in the shared options map.
-;; The options map is read raw on every operation, and `client-options-map`
-;; hands out clones; a feature that wrote into it would both race
-;; concurrent operations and fail to reach the clones already taken. With
-;; the feature as sole holder the map is frozen after construction, and the
-;; header the wire sees is identical because the wrapper rebuilds it the
-;; way `u-prepare-auth` does, from the same `auth.prefix`, with the same
-;; `auth: nil` suppression.
+;; THE CREDENTIAL LIVES IN FEATURE STATE, never in the options. Every
+;; operation reads the table the client built at construction, and
+;; `client-options-map` hands out copies; a feature that wrote into either
+;; would race concurrent operations and reach nothing the pipeline reads.
+;; The header the wire sees is identical because the wrapper rebuilds it
+;; the way `u-prepare-auth` does, from the same `auth.prefix`, with the
+;; same `auth: nil` suppression.
 ;;
 ;; MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 ;; op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -48,8 +47,8 @@
 ;;
 ;; EXCHANGE: some APIs will not take a long-lived credential at all. What
 ;; the chain resolves is then a REFRESH token, which buys a short-lived
-;; ACCESS token from a token endpoint (`exchange.path`, relative to
-;; options.base); the access token is what every request carries, and when
+;; ACCESS token from a token endpoint (`exchange.path`, relative to the
+;; base option); the access token is what every request carries, and when
 ;; a response status in `exchange.statuses` (401) says it is spent the
 ;; wrapper buys another and retries the same request once.
 
@@ -175,17 +174,14 @@
             (core/ucall ctx :clean-add v)))))))
 
 
-;; The LIVE options map (the root context's validated options), which this
-;; feature only ever READS. `client-options-map` would hand back a clone,
-;; and a clone cannot answer "did the caller suppress auth" for the map the
-;; pipeline is actually using.
-(defn- liveopts [fa] (st fa :liveopts))
+;; An option as the pipeline reads it: from the table of the client's root
+;; context.
+(defn- opt [fa id] (core/option (st fa :rootctx) (core/OPTION id)))
 
 
 ;; `auth`, exactly as u-prepare-auth reads it: nil means SUPPRESSED (or
 ;; never set), and either way no credential goes out.
-(defn- auth-of [fa]
-  (let [o (liveopts fa)] (when (vs/ismap o) (vs/getprop o "auth"))))
+(defn- auth-of [fa] (opt fa "auth"))
 
 
 ;; u-prepare-auth's decision: auth the config declares, not suppressed by
@@ -196,7 +192,7 @@
 
 ;; Under Basic the token is the key half, as apikey is: u-prepare-auth's pair.
 (defn- pair! [fa token]
-  (let [secret (vs/getprop (liveopts fa) "secret")
+  (let [secret (opt fa "password")
         joined (.encodeToString (java.util.Base64/getEncoder)
                                 (.getBytes (str token ":" (if (string? secret) secret ""))
                                            "UTF-8"))]
@@ -293,18 +289,18 @@
         (when (or (nil? held) (= "" held))
           (throw (sekreto/sekretoerror
                   (str "secrets: no client credentials: the provider chain has no '"
-                       secret-name "', and feature.secrets.exchange." option " is unset")))))
+                       secret-name "', and " (core/feature-path "secrets" "exchange") "." option
+                       " is unset")))))
       (when (or (nil? refresh) (= "" refresh))
         (throw (sekreto/sekretoerror
                 (str "secrets: no refresh token: the provider chain has no '"
                      (st fa :secretname)
-                     "', and feature.secrets.exchange.refresh is unset")))))
+                     "', and " (core/feature-path "secrets" "exchange") ".refresh is unset")))))
 
-    (let [options (core/client-options-map (st fa :client))
-          ;; Without exchange.url the token endpoint is RELATIVE to the
+    (let [;; Without exchange.url the token endpoint is RELATIVE to the
           ;; base, which already carries whatever account or tenant
           ;; segment the server URL declares.
-          base0 (let [b (vs/getprop options "base")] (if (string? b) b ""))
+          base0 (let [b (opt fa "base")] (if (string? b) b ""))
           base (str/replace base0 #"/+$" "")
           url (if (= "" (:url x))
                 (str base "/" (str/replace (:path x) #"^/+" ""))
@@ -402,7 +398,7 @@
   (let [held (credential fa)
         apikey (if (seq held)
                  held
-                 (let [k (vs/getprop (liveopts fa) "apikey")]
+                 (let [k (opt fa "apikey")]
                    (if (string? k) k "")))]
     (swap! fa assoc :cred apikey)
     (cond
@@ -488,7 +484,7 @@
     (when (vs/ismap headers)
       ;; The header u-prepare-auth writes: auth.name, lower-cased, else the
       ;; name the API declares.
-      (let [given (vs/getpath (liveopts fa) "auth.name")
+      (let [given (opt fa "auth.name")
             name (if (and (string? given) (not= "" given))
                    (.toLowerCase ^String given java.util.Locale/ROOT)
                    core/HEADER-AUTH)]
@@ -497,10 +493,10 @@
           ;; gives.
           (vs/delprop headers name)
           (let [value (if (and (st fa :basic)
-                               (= true (vs/getpath (liveopts fa) "auth.basic")))
+                               (= true (opt fa "auth.basic")))
                         (pair! fa token)
                         token)
-                prefix (let [p (vs/getpath (liveopts fa) "auth.prefix")]
+                prefix (let [p (opt fa "auth.prefix")]
                          (if (string? p) p ""))]
             (.put ^java.util.Map headers name
                   (if (= "" prefix) value (str prefix " " value)))))))))
@@ -609,17 +605,16 @@
            :client (core/oget ctx :client)
            :rootctx ctx
            :options options
-           :liveopts (core/oget ctx :options)
            :active (= true (vs/getprop options "active")))
 
     ;; What u-prepare-auth was generated from: the config declares auth only
     ;; where it places a credential, and composes Basic where the primary or
     ;; a scheme the caller may choose is Basic.
-    (let [declared (vs/getpath (core/oget ctx :config) "options.auth")
+    (let [declared (core/config-option ctx (core/OPTION "auth"))
           schemes (vs/getpath (core/oget ctx :config) "schemes")]
       (swap! fa assoc
              :declared (vs/ismap declared)
-             :basic (or (and (vs/ismap declared) (= true (vs/getprop declared "basic")))
+             :basic (or (= true (core/config-option ctx (core/OPTION "auth.basic")))
                         (and (vs/islist schemes)
                              (boolean (some #(= "basic" (vs/getprop % "kind")) (vec schemes)))))))
 
@@ -643,7 +638,7 @@
             seated (filterv (fn [[_ v]] (seq v))
                             (cond
                               (nil? exchange)
-                              [[secretname (let [k (vs/getprop (core/oget ctx :options) "apikey")]
+                              [[secretname (let [k (core/option ctx (core/OPTION "apikey"))]
                                              (if (string? k) k ""))]]
 
                               (:client exchange)
@@ -695,7 +690,7 @@
   ([] (secrets-feature nil))
   ([plugins]
    (let [fa (atom {:name "secrets" :active false :version "0.1.0" :_options nil
-                   :client nil :options (vs/jm) :liveopts nil :declared false :basic false
+                   :client nil :rootctx nil :options (vs/jm) :declared false :basic false
                    :plugins (vec (or plugins []))
                    :secretname "apikey" :cache true :sek nil
                    :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil

@@ -140,6 +140,22 @@ const CPP_FORMS: [string, RegExp][] = [
     /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*sharedOptspec\(\)\s*,\s*(\{\s*)?"/],
 ]
 
+// A clojure context is an atom read with oget, and a feature reads its own
+// options from a map named as the client's is, so a literal key is an option
+// read only where it names a client option. The accessor itself is no read.
+const CLJ_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context',
+    /\((core\/)?oget\s+\S+\s+:options\)|\(:options\s+@_?(ctx|rootctx)\b|\bctx-options\b/],
+  ['the copy client-options-map hands a caller',
+    /(?<!\(defn options-map \[client\] )\((core\/)?client-options-map\s/],
+  ['an option by a literal key in a map',
+    /\(vs\/get(prop|path)\s+(opts|options)\s+"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
+  ['a config default by its id', /\(vs\/get(prop|path)\s+(\((core\/)?oget\s+\S+\s+:config\)|config)\s+"options\b/],
+  ['a credential key constant', /\bOPTION-(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\(vs\/get(prop|path)\s+(\(optspec\)|@optspec-parsed)\s+"/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
@@ -147,6 +163,7 @@ const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:
 const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
 const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
 const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
+const CLJ_CLIENT_MAP = /@\(:_?options\s+client\)/
 
 // py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
@@ -246,6 +263,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]core[\\/]types\.hpp$/,
     roots: ['core', 'utility', 'feature'],
     skip: /^tm[\\/]cpp[\\/](utility[\\/]voxgigstruct|feature[\\/](hmac|secrets[\\/](plugin|sekreto)))[\\/]/,
+  },
+  // A clojure template's runtime sits under src and its feature folders; the vendored libraries are not read.
+  clojure: {
+    forms: CLJ_FORMS,
+    client: CLJ_CLIENT_MAP,
+    boundary: /[\\/]src[\\/]sdk[\\/](make_options|option)\.clj$/,
+    main: /[\\/]src[\\/]sdk[\\/]client\.clj$/,
+    roots: ['src', 'feature'], comment: /^\s*(;|\/\/|\*|\/\*)/,
+    skip: /^tm[\\/]clojure[\\/](src[\\/]voxgig|feature[\\/]secrets[\\/]voxgig)[\\/]/,
   },
 }
 
@@ -590,6 +616,39 @@ describe('options are read through the table', () => {
       '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
     ]) {
       assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('clojure: each form finds the read it names', () => {
+    const old = [
+      '          feature-order (let [o (vs/getpath validated "__derived__.featureorder")]',
+      '   (let [params (vs/getprop (oget ctx :options) "params")',
+      '  (let [l (vs/getpath (ctx-options ctx) "feature.binary.hosts")]',
+      '  (core/allowed? (vs/getpath (core/client-options-map client) "allow.op") op))',
+      '              options (client-options-map (oget ctx :client))]',
+      '        base (or (vs/getprop options "base") "")',
+      '                (not (true? (vs/getpath opts "feature.hmac.active"))))',
+      '          primary (where (vs/getpath config "options.auth"))]',
+      '          cfgopts (let [c (vs/getprop config "options")] (if (vs/ismap c) c (vs/jm)))',
+      '                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)',
+      '    (if (vs/ismap cfg) cfg (make-clean-config (vs/getprop @optspec-parsed "clean")))))',
+      '  (numeric-option (vs/getprop (optspec) "maxBuffer") 16777216)))',
+    ]
+    for (const line of old) {
+      assert.ok(CLJ_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(CLJ_CLIENT_MAP.test('  (core/allowed? (vs/getpath @(:options client) "allow.op") op))'))
+    const builds = [
+      '    (core/oset! rootctx :options validated)',
+      '    (reset! (:options client) (vs/clone validated))',
+      '(defn options-map [client] (core/client-options-map client))',
+      '  ([fa k] (mget (:options @fa) k))',
+      '    (let [entity (let [e (vs/getprop options "entity")] (if (vs/ismap e) e (vs/jm)))]',
+      '                  (numeric-option (vs/getpath (optspec) (:path (OPTION "limit.buffer"))) 16777216)))',
+    ]
+    for (const line of builds) {
+      assert.ok(!CLJ_FORMS.some(([, form]) => form.test(line)) && !CLJ_CLIENT_MAP.test(line), line)
     }
   })
 

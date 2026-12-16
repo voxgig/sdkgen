@@ -6,7 +6,18 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+import {
+  canonScalarKey,
+  envName,
+  fact,
+  optionPairs,
+  requiredItems,
+  serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import { jvmStringChunks } from './Language_clojure'
 
@@ -194,11 +205,34 @@ function cljListMatch(entity: any): string {
 }
 
 
+// Option pairs as a struct map; given an indent, one top-level pair a line.
+function cljOptions(pairs: OptionPairs, indent?: string): string {
+  const pair = ([k, v]: [string, any, string?]) =>
+    JSON.stringify(k) + ' ' + (Array.isArray(v) ? cljOptions(v) : v)
+  return '(vs/jm ' + pairs.map(pair).join(null == indent ? ' ' : '\n' + indent) + ')'
+}
+
+
+// The quick start's client: each option it shows, at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `(System/getenv "${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ? [['password', `(System/getenv "${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return 0 === pairs.length ? '(api/make-sdk nil)' : `(api/make-sdk ${cljOptions(pairs)})`
+}
+
+
 export {
   cljListMatch,
+  cljOptions,
   cljStringChunks,
   clean,
   formatCljValue,
   cljString,
   projectPath,
+  quickClient,
 }

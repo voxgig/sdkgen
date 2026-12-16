@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`
+and `clojure` targets read their options through the table, so a template or
 component written for one of them, a package's included, reads an option
 the same way. It then reads the option wherever a project sets it. The
 names below are those of `ts` and
@@ -826,8 +826,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
-[a `c` template](#in-a-c-template) and
-[a `cpp` template](#in-a-cpp-template) have names of their own.
+[a `c` template](#in-a-c-template),
+[a `cpp` template](#in-a-cpp-template) and
+[a `clojure` template](#in-a-clojure-template) have names of their own.
 
 ### `OPTION`
 
@@ -940,6 +941,20 @@ derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
 the client is in test mode. `util::optionPath(id)` gives the path a caller
 sets an option at, and `util::featurePath(name, key)` the same for a
 feature's option, which a message that names the option prints.
+
+### In a `clojure` template
+
+The generated `src/sdk/schema.clj` holds the entries as JSON, and
+`src/sdk/option.clj`, which `sdk.core` loads, parses them into `OPTION`,
+a map keyed by id. The accessors are functions of `sdk.core`,
+in kebab case, and each takes the context atom:
+`(core/option ctx (core/OPTION "base"))`, `feature-option`,
+`feature-options`, `option-at`, `config-option` and `secrets-active?`, with
+the derived entries in `DERIVED`: `(core/option ctx (core/DERIVED
+"testmode"))` says whether the client is in test mode. An entry's `:path`
+is where a caller sets the option, and `(core/feature-path name key)` gives
+the same for a feature's option, which a message that names the option
+prints.
 
 ### A call's `headers`
 

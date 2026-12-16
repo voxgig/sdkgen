@@ -1775,6 +1775,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   spelling.
 - py and rb: F16's divergence. D20 closes it.
 - clojure copies the options on every operation in `op-allowed?`.
+  *Amended 2026-12-16 from P4.* Fixed: `op-allowed?` reads the `allowop`
+  set the table derives, as ts does, and copies nothing.
 - ocaml parses a dotted path on every `getpath_s` call.
 - F4's three options, in every target, retired in P6.
 - go's make-options differs from ts's in four places, each of which
@@ -2009,6 +2011,46 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the member a method, as ts's `options()` is, so the assignment fails to
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
+- clojure's make-options differs from ts's in five places, none of them
+  made by its port, and each is what an SDK that moves nothing does, so
+  each waits for the canonical release (R15). *Filed 2026-12-16 from P4.*
+  A caller's `clean.keys` list replaces the config's, as in go and php,
+  where ts merges the two by index. `auth_required` ends
+  `pass {"auth" nil}` where ts ends `pass auth: null`, which the generated
+  construction test pins; it is how a clojure caller writes the pair,
+  nested at the option's path, as perl's `=> undef` is. A server variable
+  it cannot fill raises `IllegalArgumentException`, uncleaned and uncoded
+  as ts's plain error is, so clojure is with ts, js and java in the item on
+  `server_var_required` above; it writes `- pass` where ts writes
+  `— pass`, as java and perl do, and names `{"server" {"<name>" "..."}}`
+  in clojure's syntax. A `station` feature, which only a caller's `extend`
+  atom can carry since clojure has no station port, keeps its sorted place
+  in the order, where ts and the other targets put it just after `test`.
+  And the constructor adds every `extend` atom after the features of the
+  order, inactive ones included, where ts gives an active instance the
+  place its name has in the order and adds the others only where active.
+  Two stay, each for a reason of the language. A `utility` key replaces
+  the member its camelCase name spells in kebab case, and any other is
+  kept in `:custom`, since clojure's utility is a map of keyword members.
+  And the JVM has no global `fetch`, so no `system.fetch` default is
+  placed: the transport chooses its own where the option is unset.
+- clojure's idempotency feature reads an empty `feature.idempotency.header`
+  as a header named `''`, as perl's does, where ts, and clojure's own
+  binary transfer, read it as the default `Idempotency-Key`. *Filed
+  2026-12-16 from P4.* Reading it as the default changes what an SDK that
+  moves nothing does, so it waits for the canonical release with php's
+  item above (R15).
+- clojure's `(:options client)` is an atom, and still takes a `reset!` or
+  a write into the map it holds (F16). Since D20 closed F16 in clojure it
+  holds a copy made at construction, so neither reaches a request, and
+  `options-map` copies the map the client reads, `(:_options client)`.
+  Before the port each of the three writes did: the pipeline read the
+  atom's map, copying it on each call, so a header added to its `headers`
+  map went out on the next request, a replaced `base` was called, and an
+  assigned map without `allow` refused every `direct` call. A construction
+  test pins all three writes, and fails on all three against 4.77.0's
+  templates. The canonical release can drop the atom, so the assignment
+  fails where it now does nothing. *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

@@ -21097,6 +21097,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'clojure',
     needs: 'make and the Clojure CLI',
     command: () => null == toolchain('clojure') ? null : makeTest(),
+    ran: /^SDK: PASS [1-9]\d*  FAIL 0\b/m,
   },
   {
     target: 'elixir',

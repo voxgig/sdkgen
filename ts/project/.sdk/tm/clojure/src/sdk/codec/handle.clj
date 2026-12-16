@@ -70,7 +70,7 @@
 
 (defn- method [f k] (get @f k))
 
-;; The whole body, or one range of it, within maxBuffer.
+;; The whole body, or one range of it, within the buffer limit.
 (defn bytes
   ([h] (bytes h nil nil))
   ([h opts] (bytes h opts nil))

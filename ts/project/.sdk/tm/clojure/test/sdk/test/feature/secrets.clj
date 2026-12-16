@@ -48,7 +48,8 @@
 ;; lower-cased as u-prepare-auth sends it, else the name the API declares.
 ;; Read from a default client because a test's `auth: nil` leaves no name.
 (def ^:private CREDHEADER
-  (let [name (vs/getpath (core/client-options-map (client/test-sdk nil (keyed-or nil))) "auth.name")]
+  (let [name (vs/getpath (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil)))))
+                         "auth.name")]
     (if (and (string? name) (not= "" name))
       (.toLowerCase ^String name java.util.Locale/ROOT)
       core/HEADER-AUTH)))
@@ -170,7 +171,7 @@
     (when auth (.put ^java.util.Map opts "auth" auth))
     (when auth-nil (.put ^java.util.Map opts "auth" nil))
     (when secrets (.put ^java.util.Map opts "feature" (vs/jm "secrets" secrets)))
-    (client/make-sdk (keyed-or opts))))
+    (client/make-sdk (t/at-path (keyed-or opts)))))
 
 
 (defn- sekopts [& kvs]
@@ -210,7 +211,8 @@
 ;; DEFAULT client's auth gives: under Basic the token is the key half of the
 ;; encoded pair, and a prefix is space-joined.
 (defn- credential [token secret]
-  (let [auth (vs/getprop (core/client-options-map (client/test-sdk nil (keyed-or nil))) "auth")
+  (let [auth (vs/getprop (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil)))))
+                         "auth")
         prefix (let [p (vs/getprop auth "prefix")] (if (string? p) p ""))
         value (if (= true (vs/getprop auth "basic"))
                 (.encodeToString (java.util.Base64/getEncoder)
@@ -251,10 +253,11 @@
   (let [exchange (vs/jm "active" true "refresh" "REFRESH01")]
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (client/direct (client/make-sdk
-                    (keyed-or (vs/jm "base" (:base o)
-                                     "allow" (vs/jm "op" ALLOWOP)
-                                     "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
-                                                                         "exchange" exchange)))))
+                    (t/at-path
+                     (keyed-or (vs/jm "base" (:base o)
+                                      "allow" (vs/jm "op" ALLOWOP)
+                                      "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
+                                                                          "exchange" exchange))))))
                    (vs/jm "path" "/thing"))))
 
 
@@ -272,7 +275,7 @@
         ctx (core/make-context
              (vs/jm "opname" opname "entity" {:get-name (fn [] "widget")})
              rootctx)
-        opts (core/client-options-map sdk)
+        opts (t/at-home (core/client-options-map sdk))
         gstr (fn [k] (let [v (vs/getprop opts k)] (if (string? v) v "")))
         spec (core/make-spec (vs/jm "base" (gstr "base") "prefix" (gstr "prefix")
                                     "suffix" (gstr "suffix") "path" "/widget"
@@ -365,9 +368,10 @@
 ;; A grant client with no system.fetch, asked once: the refusal it gets.
 (defn grant-getonly-probe []
   (let [res (client/direct (client/make-sdk
-                            (keyed-or (vs/jm "base" "http://127.0.0.1:9/api"
-                                             "allow" (vs/jm "op" ALLOWOP)
-                                             "feature" (vs/jm "secrets" (grant-secrets {} (client-store))))))
+                            (t/at-path
+                             (keyed-or (vs/jm "base" "http://127.0.0.1:9/api"
+                                              "allow" (vs/jm "op" ALLOWOP)
+                                              "feature" (vs/jm "secrets" (grant-secrets {} (client-store)))))))
                            (vs/jm "path" "/thing"))]
     (str (core/err-msg (vs/getprop res "err")))))
 
@@ -593,7 +597,7 @@
              (credential-is (:auth (call-at stub 0)) "CHAINKEY01" "chain")
              (t/is-eq (secrets/credential f) "CHAINKEY01" "held in feature state")
              ;; THE SHARED OPTIONS MAP IS NEVER WRITTEN.
-             (t/is-eq (vs/getprop (client/options-map sdk) "apikey") ""
+             (t/is-eq (vs/getprop (t/at-home (client/options-map sdk)) "apikey") ""
                       "the options map is untouched"))))
 
     (chk "secrets-custom-provider-is-asked-for-the-right-name"
@@ -825,7 +829,7 @@
                        "nothing on the wire, even though the chain resolved")
              ;; The suppression SURVIVES option validation rather than being
              ;; replaced by the optspec's default auth map.
-             (t/is-nil (vs/getprop (client/options-map sdk) "auth")
+             (t/is-nil (vs/getprop (t/at-home (client/options-map sdk)) "auth")
                        "options.auth is a present null"))))
 
     ;; ---- THE ACCESS-TOKEN EXCHANGE ----
@@ -904,9 +908,10 @@
                                  [(response 200 (vs/jm "ok" true)) nil]))))
                      _ (client/direct (live-sdk stub :secret "PASS01" :auth (vs/clone auth) :secrets (xsecrets))
                                       (vs/jm "path" "/thing"))
-                     fetchdef (client/prepare (client/test-sdk nil (keyed-or (vs/jm "apikey" "ACCESS02"
-                                                                                    "secret" "PASS01"
-                                                                                    "auth" (vs/clone auth))))
+                     fetchdef (client/prepare (client/test-sdk nil (t/at-path
+                                                                    (keyed-or (vs/jm "apikey" "ACCESS02"
+                                                                                     "secret" "PASS01"
+                                                                                     "auth" (vs/clone auth)))))
                                               (vs/jm "path" "/"))]
                  (t/is-eq (:auth (call-at stub 3)) (vs/getprop (vs/getprop fetchdef "headers") CREDHEADER)
                           (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))))
@@ -1132,7 +1137,7 @@
 ;; Read from the config, never from a probe: an SDK whose config declares no
 ;; auth places no credential, and these tests assert on the one it places.
 (defn run [rec]
-  (if (vs/ismap (vs/getprop (vs/getprop (config/make-config) "options") "auth"))
+  (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/make-config) "options")) "auth"))
     (do (run-checks rec)
         (auth-off rec true))
     (do (println "SKIP secrets: this SDK's config declares no auth, so it places no credential")
