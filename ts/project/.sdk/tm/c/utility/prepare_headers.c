@@ -151,7 +151,7 @@ static char* cookie_pair(const char* wire, voxgig_value* val) {
 }
 
 // Removes every header of the name, whatever its case.
-static void drop_named(voxgig_value* out, const char* name) {
+static void remove_named(voxgig_value* out, const char* name) {
   voxgig_map* om = voxgig_as_map(out);
   for (size_t j = om->len; j > 0; j--) {
     if (same_name(om->entries[j - 1].key, name)) {
@@ -179,7 +179,7 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     voxgig_release(given);
     voxgig_map* cm = voxgig_as_map(call);
     for (size_t i = 0; i < cm->len; i++) {
-      drop_named(out, cm->entries[i].key);
+      remove_named(out, cm->entries[i].key);
       voxgig_value* val = cm->entries[i].value;
       if (!v_is_noval(val) && !v_is_null(val)) setp(out, cm->entries[i].key, val);
     }
@@ -199,7 +199,7 @@ voxgig_value* prepare_headers_util(Context* ctx) {
     char* key = (char*)malloc(n + 1);
     for (size_t k = 0; k < n; k++) key[k] = (char)tolower((unsigned char)wire[k]);
     key[n] = '\0';
-    drop_named(out, key);
+    remove_named(out, key);
     char* text = voxgig_stringify(val, -1);
     setp(out, key, voxgig_new_string_take(text, strlen(text)));
     free(key);
