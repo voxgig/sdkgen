@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java` targets read their
-options through the table, so a template or component written for one of
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java` and `cpp` targets read
+their options through the table, so a template or component written for one of
 them, a package's included, reads an option the same way. It then reads the
 option wherever a project sets it. The names below are those of `ts` and
 `js`. A `go` template takes each from the generated `core` package, in Go's
@@ -822,8 +822,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 `secrets_active?` for `secretsActive`:
 `ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
 `schema.rb` holds the entries. [A `java` template](#in-a-java-template),
-[a `php` template](#in-a-php-template) and
-[a `perl` template](#in-a-perl-template) have names of their own.
+[a `php` template](#in-a-php-template),
+[a `perl` template](#in-a-perl-template) and
+[a `cpp` template](#in-a-cpp-template) have names of their own.
 
 ### `OPTION`
 
@@ -894,6 +895,19 @@ the package `<Name>Option`, in snake case:
 the derived entries in `%<Name>Option::DERIVED`. An entry's `path` is where
 a caller sets the option, and `feature_path($name, $key)` gives the same for
 a feature's option, which a message that names the option prints.
+
+### In a `cpp` template
+
+The generated `core/schema.hpp` holds the entries, and `util::OPTION(id)`
+gives the one for an id. The accessors are functions of the namespace
+`sdk::util`: `core/types.hpp` declares `option`, `featureOption` and
+`OPTION`, and `utility/option.hpp` declares `featureOptions`, `optionAt`,
+`configOption` and `secretsActive`. A read is
+`util::option(ctx, util::OPTION("base"))`, and `util::DERIVED()` holds the
+derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
+the client is in test mode. `util::optionPath(id)` gives the path a caller
+sets an option at, and `util::featurePath(name, key)` the same for a
+feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 

@@ -277,7 +277,7 @@ public:
     // explicit seat belongs to `exchange.refresh`, and apikey is left alone
     // to serve as the starting access token (see resolve).
     //
-    // Read with mapget, not foptStr: an explicitly EMPTY apikey means
+    // Read as set, not through foptStr: an explicitly EMPTY apikey means
     // "defer to the chain", and foptStr would answer its default for it.
     // The client grant seats its client id and secret there instead.
     std::vector<std::pair<std::string, Value>> seated;

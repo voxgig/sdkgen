@@ -21001,6 +21001,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cxx = cxxCompiler()
       return null == cxx ? null : makeTest(['-j2', 'CXX=' + cxx])
     },
+    ran: /^[\w.-]+: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m,
   },
   {
     target: 'zig',

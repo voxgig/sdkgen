@@ -36,7 +36,7 @@ static void basic() {
 
   auto client = ProjectNameSDK::testSDK(
       Value::undef(),
-      fhMap({{"apikey", Value("APIKEY01")}, {"utility", customUtils}}));
+      sdktest::atPath(fhMap({{"apikey", Value("APIKEY01")}, {"utility", customUtils}})));
 
   UtilityPtr u = client->getUtility();
 

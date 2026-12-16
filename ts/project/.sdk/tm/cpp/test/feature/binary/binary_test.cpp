@@ -32,6 +32,7 @@
 
 #include "../../../core/sdk.hpp"
 #include "../../../feature/binary/BinaryFeature.hpp"
+#include "../../testlib.hpp"
 
 using namespace sdk;
 
@@ -492,7 +493,7 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   }
   // An entity holds its client by pointer: each client lives until the end.
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
-  keep.push_back(std::make_shared<ProjectNameSDK>(all));
+  keep.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(all)));
   return keep.back();
 }
 
@@ -1155,7 +1156,7 @@ std::shared_ptr<ProjectNameSDK> recordingClient(const Value& binary = Value::und
     for (const auto& kv : *sdkopts.as_map()) map_put(all, kv.first, kv.second);
   }
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
-  keep.push_back(std::make_shared<ProjectNameSDK>(all));
+  keep.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(all)));
   return keep.back();
 }
 
@@ -1235,7 +1236,7 @@ std::shared_ptr<ProjectNameSDK> offline(const Slot& s, Value seed = Value::undef
     { "binary", vmap({ { s.entity, vmap({ { "p1", vmap({ { keyOf(s), seed } }) } }) } }) } });
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
   keep.push_back(ProjectNameSDK::testSDK(testopts,
-    vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
+    sdktest::atPath(vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } }))));
   return keep.back();
 }
 
@@ -1617,7 +1618,7 @@ std::shared_ptr<ProjectNameSDK> scripted(Script fn, const Value& binary = Value:
     for (const auto& kv : *sdkopts.as_map()) map_put(all, kv.first, kv.second);
   }
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
-  keep.push_back(std::make_shared<ProjectNameSDK>(all));
+  keep.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(all)));
   return keep.back();
 }
 
@@ -3272,7 +3273,7 @@ std::shared_ptr<ProjectNameSDK> resumeOffline(const std::string& seed, const Val
     { "net", net } });
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
   keep.push_back(ProjectNameSDK::testSDK(testopts,
-    vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
+    sdktest::atPath(vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } }))));
   return keep.back();
 }
 
@@ -3558,8 +3559,8 @@ std::shared_ptr<ProjectNameSDK> sessionClient(const std::string& base, Value fet
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
-  keep.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(base) },
-    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } })));
+  keep.push_back(std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({ { "base", Value(base) },
+    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } }))));
   return keep.back();
 }
 

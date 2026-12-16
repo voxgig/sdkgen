@@ -1901,6 +1901,34 @@ To be confirmed and filed, and fixed in P4 unless noted.
   put the transfer back. Reading it as the default in both changes what an
   SDK that moves nothing does, so it waits for the canonical release with
   php's item above (R15). *Filed 2026-12-11 from P4.*
+- cpp's make-options differs from ts's in three places, none of them made
+  by its port, and each is what an SDK that moves nothing does, so each
+  waits for the canonical release (R15). *Filed 2026-12-11 from P4.* An
+  invalid option is refused as `options_invalid`, as in go, where ts raises
+  struct's error. `auth_required` ends `pass {"auth", Value(nullptr)}`
+  where ts ends `pass auth: null`, which the generated construction test
+  pins; it is how a cpp caller writes the pair, as perl's `=> undef` is. And
+  `server_var_required`, coded as the item above says, writes `- pass` where
+  ts writes `— pass`, as java and perl do, and names the map to pass in
+  cpp's syntax. It merges `clean.keys` by index and falls back to the
+  default on a fractional `limit.buffer`, as ts does. Four stay, each for a
+  reason of the language. The options are a closed value union, so a
+  `utility` entry is kept by name in `custom` rather than replacing a
+  member, no `system.fetch` default is placed, since a `Value` holds no
+  native function, and there is no `extend`, so `feature_unknown` names
+  only the features the SDK generates. And a scheme that signs with a
+  digest the vendored crypto lacks is refused as `hmac_digest`, as the
+  target's `sign: digest` declares.
+- cpp's `client->options` is a public member and still takes an assignment
+  (F16). Since D20 closed F16 in cpp it holds a copy made at construction,
+  so neither an assignment there nor a write inside it reaches a request,
+  where before the port a write inside it did, a header added to its
+  `headers` map or a replaced `base`, and the `secrets` feature read its
+  credential's header, prefix and secret, and the base URL, from it on each
+  call. `optionsMap()` copies the map the client reads, and the
+  construction test pins all three writes. The canonical release can make
+  the member a method, as ts's `options()` is, so the assignment fails to
+  compile where it now does nothing. *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 
