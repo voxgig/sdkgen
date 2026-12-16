@@ -107,11 +107,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
     s.s.some((sp: any) => sp.apply === 'TextFieldMark'))
 
   const filetest = dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''
+  const othertests = validateTest(model, entity) + routeTest(model, entity) + filetest
 
   // Each package a test reads only on some entities is imported only there.
+  // A basic flow always reads core and vs: its create does, and without one
+  // so does the record it takes from the fixture. Without a basic flow they
+  // are read only where the list, validate, route or file test reads them.
   const gates = dobasic ? liveGates(entity, basicflow) : []
   const needsOs = dofile || gates.some((gate: any) => gate.getOnly)
   const needsStrings = hasList || 0 < routeParams((entity.op as any)?.create).length
+  const needsCore = dobasic || hasList || /\bcore\./.test(othertests)
+  const needsVs = dobasic || /\bvs\./.test(othertests)
 
   File({ name: entity.name + '_entity_test.' + target.ext }, () => {
 
@@ -120,10 +126,9 @@ const TestEntity = cmp(function TestEntity(props: any) {
 import (${dofile ? '\n\t"context"' : ''}${needsFmt || dofile ? '\n\t"fmt"' : ''}${needsOs ? '\n\t"os"' : ''}${needsStrings ? '\n\t"strings"' : ''}
 	"testing"
 
-	sdk "${gomodule}"
-	"${gomodule}/core"${dofile ? `\n\tsdkentity "${gomodule}/entity"` : ''}
+	sdk "${gomodule}"${needsCore ? `\n\t"${gomodule}/core"` : ''}${dofile ? `\n\tsdkentity "${gomodule}/entity"` : ''}${needsVs ? `
 
-	vs "${gomodule}/utility/struct"
+	vs "${gomodule}/utility/struct"` : ''}
 )
 
 ${liveStrictNote(strict, '//')}
@@ -192,7 +197,7 @@ ${hasList ? `
 			}
 		}
 	})
-${failureTests(model, entity)}` : ''}${validateTest(model, entity)}${routeTest(model, entity)}${filetest}`)
+${failureTests(model, entity)}` : ''}${othertests}`)
 
     if (dobasic) {
       Content(`

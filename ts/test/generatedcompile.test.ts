@@ -68,7 +68,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { APP_SESSION_MODEL, CODEC_MODEL, KEPT_MODEL, SESSION_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, FILE_ALONE_MODEL, KEPT_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -17674,6 +17674,50 @@ describe('the codec model\'s file flows run as generated entity tests', () => {
       await fileFlowRun(t, lane, tmp, CODEC_MODEL)
     })
   }
+})
+
+
+// go refuses to compile a package that imports what it does not use, and an
+// entity's test file is written when either of its flows is active: with the
+// basic flows off the file flows still build and run, among them one whose
+// entity takes nothing a request could get wrong.
+describe('the file flows run where an entity has no basic flow', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-filealone-'))
+    writeEntityData(tmp, makeModel(['ts'], undefined, FILE_ALONE_MODEL))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('go: file flow lane: the file flows run without a basic flow', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no usable go toolchain here (go)')
+    }
+    const root = Path.join(tmp, 'go')
+    const out = await generateTo('go', root, FILE_ALONE_MODEL)
+    for (const ent of ['episode', 'artwork', 'logo']) {
+      const text = out['test/' + ent + '_entity_test.go'] ?? ''
+      ok(/t\.Run\("file"/.test(text) && !/t\.Run\("basic"/.test(text), ent + ': not a file test alone')
+    }
+
+    const built = run(go, ['vet', './...'], root)
+    if (built.unlaunchable) {
+      return t.skip('go: the toolchain could not be started here: ' + tail(built.out, 3))
+    }
+    ok(built.ok, 'go: the generated SDK does not build:\n' + tail(built.out))
+
+    const res = run(go, ['test', './test/', '-run', '^Test(Episode|Artwork|Logo)Entity$', '-v', '-count=1'], root)
+    ok(res.ok, 'go: the file flows failed:\n' + failedTail(res.out))
+    const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
+    deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow', 'FileLogoFlow'], tail(res.out))
+    ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
+  })
 })
 
 

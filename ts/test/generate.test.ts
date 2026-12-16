@@ -25,7 +25,7 @@ import {
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
 } from './generateharness'
-import { CODEC_MODEL } from './codeccases'
+import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
@@ -2389,6 +2389,42 @@ main: kit: feature: station: {
     for (const fn of ['setupEntity', 'setupDirect']) {
       strictEqual((setup.match(new RegExp('^func ' + fn + '\\(', 'gm')) || []).length, 1, fn)
     }
+  })
+
+
+  // go refuses to compile a package that imports what it does not use, and an
+  // entity's test file is written when either of its flows is active. With the
+  // setup in a file of its own, what a test file reads depends on its flows:
+  // a file flow that creates, one that only reads, and one whose entity takes
+  // nothing a request could get wrong each read different packages.
+  test('go: a test file uses every package it imports, whichever flows are active', async () => {
+    const gaps: string[] = []
+    const shapes: [string, string, string[]][] = [
+      ['both flows', CODEC_MODEL, ['episode', 'artwork']],
+      ['the file flow alone', FILE_ALONE_MODEL, ['episode', 'artwork', 'logo']],
+    ]
+    for (const [label, model, entities] of shapes) {
+      const out = await generate(['go'], undefined, model)
+      for (const ent of entities) {
+        const text = out['go/test/' + ent + '_entity_test.go'] ?? ''
+        ok(/t\.Run\("file"/.test(text), label + ': ' + ent + ' has no file test')
+        strictEqual(/t\.Run\("basic"/.test(text), 'both flows' === label, label + ': ' + ent)
+      }
+      for (const [name, text] of filesFor(out, 'go').filter(([n]) => /_test\.go$/.test(n))) {
+        const block = /^import \(\n([\s\S]*?)^\)\n/m.exec(text)
+        if (null == block) continue
+        const body = text.slice(block.index + block[0].length)
+        for (const line of block[1].split('\n')) {
+          const named = /^\s*(?:(\w+) )?"([^"]+)"$/.exec(line)
+          if (null == named) continue
+          const pkg = named[1] ?? named[2].split('/').pop() as string
+          if (!new RegExp('\\b' + pkg + '\\.').test(body)) {
+            gaps.push(label + ': ' + name + ' imports ' + pkg + ' and does not use it')
+          }
+        }
+      }
+    }
+    deepStrictEqual(gaps, [])
   })
 
 
