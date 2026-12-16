@@ -337,9 +337,13 @@
                                             (nil? (second answer)))
                                    (moved url at (first answer)))]
                         (if next
-                          (recur next (fetch next fetchdef) (inc hops))
+                          (do (core/cancel-body (first answer))
+                              (recur next (fetch next fetchdef) (inc hops)))
                           answer)))]
 
+      ;; A transport may return an answer beside its error.
+      (when (some? err)
+        (core/cancel-body res))
       (when (core/sdk-error? err)
         (core/sdk-throw err))
       (when (some? err)
@@ -348,6 +352,7 @@
 
       (let [status (core/to-int (vs/getprop res "status"))]
         (when (or (< status 200) (>= status 300))
+          (core/cancel-body res)
           (throw (sekreto/sekretoerror
                   (str "secrets: token exchange failed: " status " from " url))))
 
@@ -546,7 +551,8 @@
                           (try (buy fa) (catch Throwable _ nil)))]
               (if (nil? token)
                 [res err]
-                (do (reauth! fa fetchdef token)
+                (do (core/cancel-body res)
+                    (reauth! fa fetchdef token)
                     (recur (inc attempt)))))))))))
 
 

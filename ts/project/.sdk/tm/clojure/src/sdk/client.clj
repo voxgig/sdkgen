@@ -169,7 +169,9 @@
             url (or (vs/getprop fetchdef "url") "")
             [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
         (cond
-          fetch-err (vs/jm "ok" false "err" (core/ucall ctx :clean fetch-err))
+          ;; A transport may return an answer beside its error.
+          fetch-err (do (core/cancel-body fetched)
+                        (vs/jm "ok" false "err" (core/ucall ctx :clean fetch-err)))
           (nil? fetched) (vs/jm "ok" false "err" (core/ctx-error ctx "direct_no_response" "response: undefined"))
           (vs/ismap fetched)
           (let [status (core/to-int (vs/getprop fetched "status"))
@@ -193,6 +195,8 @@
                        (not (core/binary-response? nil (core/header-value headers "content-type"))))
               (vs/setprop out "text" text))
             (when body-err (vs/setprop out "err" (core/ucall ctx :clean body-err)))
+            ;; No reader is handed on: a body direct did not read is let go.
+            (core/cancel-body fetched)
             out)
           :else (vs/jm "ok" false "err" (core/ctx-error ctx "direct_invalid" "invalid response type")))))))
 

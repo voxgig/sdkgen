@@ -713,7 +713,7 @@
                   [res err]
 
                   (and streamed (not (fn? reopen)))
-                  (do (when (some? err) (core/cancel-body res))
+                  (do (core/cancel-body res)
                       [nil (retry-spent ctx res err)])
 
                   :else
@@ -724,8 +724,7 @@
                             (vs/jm "attempt" (inc attempt)
                                    "status" (when (vs/ismap res) (vs/getprop res "status"))
                                    "error" (when (some? err) (core/err-msg err)) "wait" wait)))
-                    ;; A transport may return an answer beside its error.
-                    (when (some? err) (core/cancel-body res))
+                    (core/cancel-body res)
                     (if (cancel-wait fa wait fetchdef)
                       (aborted ctx)
                       (recur (inc attempt)
@@ -759,11 +758,19 @@
                 ;; caller paused between the two would otherwise find a late
                 ;; response complete and take it. The future notes when it
                 ;; finished, so a response or a failure after the deadline is
-                ;; a timeout however late the caller looks.
+                ;; a timeout however late the caller looks. An answer no one
+                ;; waits for any more is let go by whichever of landing and
+                ;; abandoning comes second.
                 (let [now (let [n (opt fa "now")] (if (fn? n) n #(System/currentTimeMillis)))
                       start (now)
                       arrived (atom Long/MAX_VALUE)
-                      fut (future (try (inner ctx url fetchdef) (finally (reset! arrived (now)))))
+                      lock (Object.)
+                      gone (atom false)
+                      landed (atom nil)
+                      fut (future (let [r (try (inner ctx url fetchdef) (finally (reset! arrived (now))))]
+                                    (when (locking lock (reset! landed r) @gone)
+                                      (core/cancel-body (first r)))
+                                    r))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
                       r (try (deref fut (long remaining) ::timeout)
@@ -771,7 +778,7 @@
                                (if (late?) ::timeout (throw (or (.getCause e) e)))))]
                   (if (or (= r ::timeout) (late?))
                     (do (future-cancel fut) (track! ms)
-                        (when (and (vector? r) (some? (second r))) (core/cancel-body (first r)))
+                        (core/cancel-body (first (locking lock (reset! gone true) @landed)))
                         [nil (core/ctx-error ctx "timeout" (str "Request exceeded timeout of " ms "ms"))])
                     r)))))]
     (swap! fa assoc

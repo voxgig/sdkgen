@@ -1435,7 +1435,27 @@
               (let [[body seen] (counted 3 10)
                     [f _] (scripted (fn [_ _ _] (answer status [["content-type" type]] body)))]
                 (refused #(handle-bytes (h (via f))))
-                (t/is-true (:closed @seen) (str "the body of a " status " was kept")))))]])
+                (t/is-true (:closed @seen) (str "the body of a " status " was kept")))))]
+         ;; The timer cannot stop a supplied fetch, only interrupt it: the answer
+         ;; comes after the call gave up, or as it gives up.
+         ["H47: an answer that comes once the transfer timer has lapsed is let go"
+          (fn []
+            (let [let-go (fn [wait]
+                           (let [released (atom 0)
+                                 [f calls] (quiet (fn [_ _ _]
+                                                    (wait)
+                                                    (answer 200 (typed) HFILE [["cancel" #(swap! released inc)]])))]
+                             (t/is-eq (:code (refused #(handle-bytes (h (via f [["connect" 20]]))))) "timeout" "code")
+                             (loop [n 0] (when (and (zero? @released) (< n 100)) (Thread/sleep 10) (recur (inc n))))
+                             (Thread/sleep 50)
+                             (t/is-eq (count @calls) 1 "one request")
+                             @released))
+                  got {"after the lapse" (let-go #(let [until (+ (System/currentTimeMillis) 150)]
+                                                    (while (< (System/currentTimeMillis) until)
+                                                      (try (Thread/sleep 10) (catch InterruptedException _ nil)))))
+                       "as the call gives up" (let-go #(try (Thread/sleep 5000) (catch InterruptedException _ nil)))}]
+              (when-not (= {"after the lapse" 1 "as the call gives up" 1} got)
+                (t/fail! (str "the answers were let go " got " time(s)")))))]])
       (when (and r (has "stream"))
         [["H42: a stream() that was never read is let go by cancel()"
           (fn []

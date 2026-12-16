@@ -211,6 +211,30 @@
       (chk "fetcher-redirect-body" #(with-origins redirect-body-check))
       (chk "fetcher-redirect-limit" #(with-origins redirect-limit-check))
 
+      ;; ---- direct ----
+      ;; direct() hands on no reader, so it lets go of the answer it ends with,
+      ;; and of one returned beside an error.
+      (chk "direct-lets-go-once-an-answer-it-does-not-read"
+           (fn [] (let [answer (fn [status released & [as]]
+                                 (let [in (proxy [java.io.ByteArrayInputStream] [(.getBytes "held" "UTF-8")]
+                                            (close [] (swap! released inc)))]
+                                   (cond-> (vs/jm "status" status "statusText" "X" (if (= :body as) "body" "stream") in
+                                                  "headers" (vs/jm "content-type" "application/octet-stream"))
+                                     (= :cancel as) (doto (.put "cancel" (fn [] (.close ^java.io.Closeable in)))))))
+                        sent (fn [reply]
+                               (let [released (atom 0)
+                                     sdk (client/make-sdk (vs/jm "base" "http://direct.test/api" "auth" nil
+                                                                 "utility" (vs/jm "fetcher" (fn [_ _ _] (reply released)))))]
+                                 (client/direct sdk (vs/jm "path" "/thing"))
+                                 @released))]
+                    (t/is-eq {"no content" (sent (fn [r] [(answer 204 r) nil]))
+                              "a stream" (sent (fn [r] [(answer 200 r) nil]))
+                              "a body" (sent (fn [r] [(answer 200 r :body) nil]))
+                              "its own cancel" (sent (fn [r] [(answer 200 r :cancel) nil]))
+                              "beside an error" (sent (fn [r] [(answer 200 r) (core/make-error-obj "boom" "boom")]))}
+                             {"no content" 1 "a stream" 1 "a body" 1 "its own cancel" 1 "beside an error" 1}
+                             "the answers were let go"))))
+
       ;; ---- make-point ----
       (chk "point-rejects-disallowed-op"
            (fn [] (let [ctx (make-ctx sdk "nope")

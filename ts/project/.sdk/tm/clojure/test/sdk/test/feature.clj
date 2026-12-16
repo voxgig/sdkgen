@@ -193,6 +193,18 @@
   (t/is-eq (rcode res) "request_aborted" "request_aborted")
   (t/is-true (< (- (System/currentTimeMillis) started) 5000) "ended at the cancel"))
 
+;; An answer whose reader counts the times it is let go.
+(defn- held [status released]
+  (doto ^java.util.Map (make-response status (vs/jm "ok" true) nil)
+    (.put "stream" (proxy [java.io.ByteArrayInputStream] [(.getBytes "held" "UTF-8")]
+                     (close [] (swap! released inc))))))
+
+;; Waits up to a second for an answer let go on another thread, then a little
+;; longer, so a second let-go would be seen too.
+(defn- settle [done?]
+  (loop [n 0] (when (and (not (done?)) (< n 100)) (Thread/sleep 10) (recur (inc n))))
+  (Thread/sleep 50))
+
 ;; ---------------------------------------------------------------------------
 ;; The suite.
 ;; ---------------------------------------------------------------------------
@@ -525,6 +537,32 @@
            (fn [] (let [[server calls] (recording-server (fn [_n _fd] [(make-response 503 nil nil) nil]))
                         h (make-harness [(fspec "retry" "active" false)] :server server)]
                     (h-op h) (t/is-eq (count @calls) 1 "one call"))))
+    (check "retry-lets-go-once-an-answer-it-tries-again-after" "retry"
+           (fn [] (let [released [(atom 0) (atom 0) (atom 0)]
+                        [server _] (recording-server (fn [n _fd] [(held ([503 503 200] (dec n)) (released (dec n))) nil]))
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 0 "maxDelay" 0 "jitter" false)] :server server)
+                        [res _] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" (vs/jm "method" "GET" "headers" (vs/jm)))]
+                    (t/is-eq (vs/getprop res "status") 200 "the last answer is handed on")
+                    (t/is-eq (mapv deref released) [1 1 0] "the answers were let go"))))
+    (check "retry-lets-go-once-an-answer-a-spent-stream-is-not-sent-again-for" "retry"
+           (fn [] (let [released (atom 0)
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 0 "maxDelay" 0 "jitter" false)]
+                                        :server (fn [_ _ _] [(held 503 released) nil]))
+                        fd (vs/jm "method" "PUT" "headers" (vs/jm) "duplex" "half"
+                                  "body" (java.io.ByteArrayInputStream. (.getBytes "stream" "UTF-8")))
+                        [_ err] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd)]
+                    (t/is-eq (:code err) "binary_source_spent" "spent")
+                    (t/is-eq @released 1 "the answer was let go"))))
+    (check "retry-lets-go-once-an-answer-in-hand-when-the-wait-is-aborted" "retry"
+           (fn [] (let [released (atom 0)
+                        aborted (atom false)
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 10 "maxDelay" 10 "jitter" false
+                                                "sleep" (fn [_] (reset! aborted true)))]
+                                        :server (fn [_ _ _] [(held 503 released) nil]))
+                        fd (vs/jm "method" "GET" "headers" (vs/jm) "signal" (fn [] @aborted))
+                        [_ err] ((core/uget (:rootctx h) :fetcher) (:rootctx h) "http://api.test/x" fd)]
+                    (t/is-eq (:code err) "request_aborted" "aborted")
+                    (t/is-eq @released 1 "the answer was let go"))))
 
     ;; ---- cancel ----
     ;; A signal answering true soon after the call starts ends each wait at
@@ -585,6 +623,24 @@
     (check "timeout-inactive-does-not-wrap" "timeout"
            (fn [] (let [h (make-harness [(fspec "timeout" "active" false)])]
                     (t/is-eq (get (h-op h) "ok") true "ok"))))
+    ;; The future is cancelled, which interrupts it; a transport that answers
+    ;; all the same answers after the call has given up.
+    (check "timeout-lets-go-once-an-answer-that-comes-too-late" "timeout"
+           (fn [] (let [late (atom 0)
+                        slow (atom 0)
+                        clocked (make-harness [(fspec "timeout" "ms" 20 "now" (worker-clock 300))]
+                                              :server (fn [_ _ _] [(held 200 late) nil]))
+                        deadline (make-harness [(fspec "timeout" "ms" 20)]
+                                               :server (fn [_ _ _]
+                                                         (let [until (+ (System/currentTimeMillis) 150)]
+                                                           (while (< (System/currentTimeMillis) until)
+                                                             (try (Thread/sleep 10) (catch InterruptedException _ nil))))
+                                                         [(held 200 slow) nil]))]
+                    (t/is-eq (rcode (h-op clocked)) "timeout" "late by the clock")
+                    (t/is-eq (rcode (h-op deadline)) "timeout" "after the deadline")
+                    (settle #(and (pos? @late) (pos? @slow)))
+                    (t/is-eq {"late by the clock" @late "after the deadline" @slow}
+                             {"late by the clock" 1 "after the deadline" 1} "the answers were let go"))))
 
     ;; ---- ratelimit ----
     (check "ratelimit-throttles-after-burst" "ratelimit"

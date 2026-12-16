@@ -2950,12 +2950,15 @@
                                                         (when (some? total) (str " of " total)) " bytes."))
                  assoc :cause e))))
 
-;; Lets an unread or abandoned body go.
+;; Lets an unread or abandoned body go, once: by the answer's own cancel where
+;; it has one, else by closing its reader, a reader held as both stream and
+;; body once.
 (defn cancel-body [response]
   (let [c (rget response "cancel")
-        in (rget response "stream")]
-    (when (fn? c) (try (c) (catch Throwable _ nil)))
-    (when (instance? java.io.Closeable in) (try (.close ^java.io.Closeable in) (catch Throwable _ nil)))
+        in (or (rget response "stream") (rget response "body"))]
+    (cond
+      (fn? c) (try (c) (catch Throwable _ nil))
+      (instance? java.io.Closeable in) (try (.close ^java.io.Closeable in) (catch Throwable _ nil)))
     nil))
 
 (defn- input-chunks [^java.io.InputStream in]
@@ -3623,16 +3626,26 @@
 
 ;; A supplied fetch on a file transfer, under the transfer's limits: connect
 ;; until it returns (the call is all of it this side can see), then idle
-;; between the reads of the response stream it answers.
+;; between the reads of the response stream it answers. An answer that lands
+;; once the call has given up on it is let go, by whichever of the two comes
+;; second.
 (defn- timed-supplied [ctx sys-fetch fullurl fetchdef]
   (let [{:keys [connect idle]} (transfer-limits ctx)]
     (if (or (nil? (transfer-of ctx fetchdef)) (and (zero? connect) (zero? idle)))
       (sys-fetch fullurl fetchdef)
-      (let [fut (future (sys-fetch fullurl fetchdef))
+      (let [lock (Object.)
+            gone (atom false)
+            landed (atom nil)
+            fut (future (let [r (sys-fetch fullurl fetchdef)]
+                          (when (locking lock (reset! landed r) @gone)
+                            (cancel-body (first r)))
+                          r))
             got (try (if (pos? connect) (deref fut connect ::late) @fut)
                      (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e))))]
         (if (= ::late got)
-          (do (future-cancel fut) [nil (transfer-timeout-error ctx "connect" connect)])
+          (do (future-cancel fut)
+              (cancel-body (first (locking lock (reset! gone true) @landed)))
+              [nil (transfer-timeout-error ctx "connect" connect)])
           (let [[res err] got
                 in (when (vs/ismap res) (vs/getprop res "stream"))]
             (when (instance? java.io.InputStream in)
