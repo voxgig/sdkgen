@@ -17,7 +17,16 @@ public final class Context {
   public var out: [String: Any?] = [:]
   public var ctrl: Control = Control()
   public var meta: VMap = VMap()
-  public var client: ProjectNameSDK?
+  // The client holds its own root context ("owner"), so that context holds it
+  // weakly; a context made from it holds the client for as long as it lives.
+  private var heldClient: ProjectNameSDK?
+  private weak var ownerClient: ProjectNameSDK?
+  private var owned = false
+  public var client: ProjectNameSDK? {
+    get { heldClient ?? ownerClient }
+    set { heldClient = newValue }
+  }
+  public var clientFreed: Bool { owned && nil == client }
   public var utility: Utility?
   public var op: Operation?
   public var point: VMap?
@@ -46,8 +55,15 @@ public final class Context {
     id = "C" + String(Int.random(in: 10_000_000...99_999_999))
 
     // Client
-    if let sdk = ctxProp(ctxmap, "client") as? ProjectNameSDK { client = sdk }
-    if client == nil, let b = basectx { client = b.client }
+    if let sdk = ctxProp(ctxmap, "client") as? ProjectNameSDK {
+      heldClient = sdk
+    } else if let sdk = ctxProp(ctxmap, "owner") as? ProjectNameSDK {
+      ownerClient = sdk
+      owned = true
+    } else if let b = basectx {
+      heldClient = b.client
+      owned = b.owned
+    }
 
     // Utility
     if let util = ctxProp(ctxmap, "utility") as? Utility { utility = util }

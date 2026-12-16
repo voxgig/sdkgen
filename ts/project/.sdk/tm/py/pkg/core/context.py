@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 import random
-from typing import Any
+from typing import Any, overload
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.control import ProjectNameControl
@@ -14,9 +14,39 @@ from projectname_sdk.core.error import ProjectNameError
 from projectname_sdk.core.helpers import get_ctx_prop, to_map
 
 
+class _OpMap:
+    # An operation's map, made when first read: an entity's context, made
+    # for every listed record, reads none of them.
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.held = "_" + name
+
+    @overload
+    def __get__(self, ctx: None, owner: type | None = None) -> _OpMap: ...
+
+    @overload
+    def __get__(self, ctx: object, owner: type | None = None) -> dict[str, Any]: ...
+
+    def __get__(self, ctx: object | None, owner: type | None = None) -> _OpMap | dict[str, Any]:
+        if ctx is None:
+            return self
+        val: dict[str, Any] | None = getattr(ctx, self.held)
+        if val is None:
+            val = {}
+            setattr(ctx, self.held, val)
+        return val
+
+    def __set__(self, ctx: object, val: dict[str, Any] | None) -> None:
+        setattr(ctx, self.held, val)
+
+
 class ProjectNameContext:
+    out = _OpMap()
+    data = _OpMap()
+    reqdata = _OpMap()
+    match = _OpMap()
+    reqmatch = _OpMap()
+
     id: str
-    out: dict[str, Any]
     unexpected_fired: bool
     client: Any
     utility: Any
@@ -30,10 +60,6 @@ class ProjectNameContext:
     entity: Any
     shared: dict[str, Any] | None
     opmap: dict[str, ProjectNameOperation]
-    data: dict[str, Any]
-    reqdata: dict[str, Any]
-    match: dict[str, Any]
-    reqmatch: dict[str, Any]
     sources: dict[str, Any] | None
     point: dict[str, Any] | None
     spec: ProjectNameSpec | None
@@ -44,7 +70,7 @@ class ProjectNameContext:
     def __init__(self, ctxmap: dict[str, Any] | None = None,
                  basectx: ProjectNameContext | None = None) -> None:
         self.id = "C" + str(random.randint(10000000, 99999999))
-        self.out = {}
+        self.out = None
         # Set by make_error as it fires PreUnexpected, which fires once per
         # operation.
         self.unexpected_fired = False
@@ -169,10 +195,10 @@ class ProjectNameContext:
             self.opmap = {}
 
         # Data
-        self.data = to_map(get_ctx_prop(ctxmap, "data")) or {}
-        self.reqdata = to_map(get_ctx_prop(ctxmap, "reqdata")) or {}
-        self.match = to_map(get_ctx_prop(ctxmap, "match")) or {}
-        self.reqmatch = to_map(get_ctx_prop(ctxmap, "reqmatch")) or {}
+        self.data = to_map(get_ctx_prop(ctxmap, "data")) or None
+        self.reqdata = to_map(get_ctx_prop(ctxmap, "reqdata")) or None
+        self.match = to_map(get_ctx_prop(ctxmap, "match")) or None
+        self.reqmatch = to_map(get_ctx_prop(ctxmap, "reqmatch")) or None
 
         # The values of the point's binary fields, lifted out of reqdata;
         # None until the lift has run.

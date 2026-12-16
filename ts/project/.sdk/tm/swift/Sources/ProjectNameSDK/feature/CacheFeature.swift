@@ -7,7 +7,7 @@
 import Foundation
 
 public final class CacheFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var store: [String: CacheEntry] = [:]
   private var order: [String] = []

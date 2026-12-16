@@ -447,6 +447,42 @@ describe('EntityTypes emitters — a field named with a keyword', () => {
 })
 
 
+// The JVM caps a method's parameter slots at 255, so a record, data class or
+// case class past its target's limit becomes a class of properties.
+describe('EntityTypes emitters — a type past the JVM parameter limit', () => {
+  function wideModel(fields: number): any {
+    const model: any = makeModel()
+    model.main[KIT].entity.wide = {
+      active: true, name: 'wide',
+      fields: Object.fromEntries(['id', ...Array.from({ length: fields - 1 }, (_, f) => 'f' + f)]
+        .map((n) => [n, { n, t: '`$STRING`' }])),
+      op: {},
+    }
+    return model
+  }
+
+  for (const [lang, ext, re, most, kept, past, member] of [
+    ['java', 'java', /DemoTypes\.java$/, 254, 'public record Wide(', 'public static final class Wide {',
+      /^ {4}public String f\d+;$/gm],
+    ['kotlin', 'kt', /DemoTypes\.kt$/, 245, 'data class Wide(', '  class Wide {',
+      /^ {4}var f\d+: String\? = null$/gm],
+    ['scala', 'scala', /DemoTypes\.scala$/, 254, 'final case class Wide(', 'final class Wide {',
+      /^ {4}var f\d+: String = null$/gm],
+  ] as const) {
+    test(`${lang}: a type of ${most} fields keeps its shape, and one of more is a class of properties`,
+      async () => {
+        const at = findFile((await render(lang, { name: lang, ext }, wideModel(most))).files, re)
+        ok(at.includes(kept) && !at.includes(past), `${lang}: ${most} fields changed shape`)
+
+        const out = findFile((await render(lang, { name: lang, ext }, wideModel(most + 1))).files, re)
+        ok(!out.includes(kept), `${lang}: ${most + 1} fields kept the shape that cannot hold them`)
+        const body = section(out, new RegExp(past.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), /^ {2}\}$/m)
+        strictEqual((body.match(member) || []).length, most, `${lang}: a member is missing:\n${body}`)
+      })
+  }
+})
+
+
 describe('entityTypeCollisions', () => {
   const { entityTypeCollisions, warnEntityTypeCollisions, names } = sdkgen
 

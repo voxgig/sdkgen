@@ -37,6 +37,12 @@ function kotlinProp(name: string): string {
 const LANG = 'kotlin'
 
 
+// A data class's copy$default takes the instance, each field, an int mask for
+// every 32 of them and a marker, and the JVM caps a method's parameter slots at
+// 255. Past that kotlinc still compiles the class, and the JVM refuses to load it.
+const DATA_CLASS_MAX_FIELDS = 245
+
+
 function emitRecord(typeName: string, items: any[], log?: any): void {
   const seen = new Set<string>()
   const usable = items.filter((it: any) => {
@@ -63,6 +69,19 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
 
   if (0 === usable.length) {
     Content(`  class ${typeName}
+
+`)
+    return
+  }
+
+  if (DATA_CLASS_MAX_FIELDS < usable.length) {
+    const props = usable
+      .map((it: any) => `    var ${kotlinProp(it.name)}: ${canonToType(it.type, LANG)} = null\n`)
+      .join('')
+    Content(`  // More fields than a data class holds: its copy method would take more
+  // parameters than a JVM method can.
+  class ${typeName} {
+${props}  }
 
 `)
     return

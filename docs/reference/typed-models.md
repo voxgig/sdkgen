@@ -154,6 +154,10 @@ per-language decision:
   type would accept a value no SDK can send yet.
 - `list` ops return `T[]` via op-kind inference in the op fragments, not
   via a sentinel.
+- A JVM method takes at most 255 parameter slots. So a Java or Scala type
+  of more than 254 fields, and a Kotlin type of more than 245, is a class
+  with a constructor of no arguments and a mutable member per field, rather
+  than a record, case class or data class.
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in
   ts/py/csharp/swift/rust; inherent nullability on the JVM; comment-only in
   c/cpp; dart renders all fields nullable and notes requiredness in docs.

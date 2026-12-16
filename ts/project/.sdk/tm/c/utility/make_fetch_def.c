@@ -118,7 +118,9 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
     bool scalar = voxgig_is_string(body) || voxgig_is_number(body) || voxgig_is_bool(body);
     bool encode = voxgig_is_node(body) || (scalar && media_is_json_request(ctx->point));
     if (encode) {
-      char* js = voxgig_jsonify(body, NULL);
+      voxgig_value* flags = cmap(1, "indent", v_int(0));
+      char* js = voxgig_jsonify(body, flags);
+      voxgig_release(flags);
       setp(fetchdef, "body", v_str(js ? js : ""));
       free(js);
     } else {

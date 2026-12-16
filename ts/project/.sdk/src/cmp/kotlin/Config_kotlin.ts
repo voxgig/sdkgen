@@ -122,7 +122,7 @@ ${pluginImportBlock}
 object Config {
 
   fun makeConfig(): MutableMap<String, Any?> {
-    return Json.parse(configJson()) as MutableMap<String, Any?>
+    return Json.parseModel(configJson()) as MutableMap<String, Any?>
   }
 
   // SHARED CONFIG (sdkgen rung L2).

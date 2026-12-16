@@ -17,6 +17,8 @@ from __future__ import annotations
 import sys
 from typing import Any, Callable
 
+from .frames import to_records
+
 
 # Safety backstop. A server that always reports "more" (or a cursor that
 # never advances) would otherwise loop forever inside a notebook cell with
@@ -73,7 +75,8 @@ def drain(
     progress_after — only show progress once this many pages have been fetched,
                   so the common single-page case prints nothing at all
 
-    Returns the accumulated records.
+    Returns the accumulated records, plain: each page's entity objects are
+    read and let go before the next page is fetched.
 
     When the SDK's paging feature is INACTIVE there is no `_paging` state, so
     this makes exactly one call and returns it — the correct degradation, not
@@ -95,8 +98,14 @@ def drain(
             batch = list(page)
         else:
             batch = [page]
+        page = None
 
-        rows.extend(batch)
+        # Only the rows the limit keeps are read.
+        if limit is not None and 0 <= limit < len(rows) + len(batch):
+            batch = batch[:limit - len(rows)]
+        got = len(batch)
+        rows.extend(to_records(batch))
+        batch = None
 
         if pages >= progress_after + 1:
             _progress(len(rows), pages, quiet)
@@ -110,7 +119,7 @@ def drain(
             break
 
         # An empty page that still claims more would spin forever.
-        if len(batch) == 0:
+        if got == 0:
             break
 
         nxt = _next_ctrl(paging)

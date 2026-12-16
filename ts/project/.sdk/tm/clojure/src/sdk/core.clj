@@ -1045,7 +1045,7 @@
 (defn request-body [point body]
   (cond
     (or (bytes? body) (instance? java.io.InputStream body)) body
-    (or (vs/isnode body) (json-request? point)) (vs/jsonify body)
+    (or (vs/isnode body) (json-request? point)) (vs/jsonify body (vs/jm "indent" 0))
     :else body))
 
 (defn- media-header? [^java.util.Map headers name]

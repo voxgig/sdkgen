@@ -8,7 +8,7 @@
 import Foundation
 
 public final class RatelimitFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private let lock = NSLock()
   private var tokens: Double = 0

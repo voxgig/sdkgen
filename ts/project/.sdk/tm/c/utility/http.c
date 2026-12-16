@@ -1232,7 +1232,9 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
     bytes = voxgig_as_string(body);
     blen = voxgig_string_len(body);
   } else if (!v_is_noval(body) && !v_is_null(body)) {
-    encoded = voxgig_jsonify(body, NULL);
+    voxgig_value* flags = cmap(1, "indent", v_int(0));
+    encoded = voxgig_jsonify(body, flags);
+    voxgig_release(flags);
     bytes = NULL == encoded ? "" : encoded;
     blen = strlen(bytes);
   }

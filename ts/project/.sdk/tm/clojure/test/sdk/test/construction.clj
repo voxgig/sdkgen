@@ -147,7 +147,37 @@
             (println (str "keyless: 401 with the caller's own header: sent " (:sent tally) ", bare " (:read tally)
                           (when (pos? (:removed tally)) (str ", removed " (:removed tally)))))))))))
 
+;; The accessor and load of the first entity whose load takes a path
+;; parameter, or nil.
+(defn- param-load []
+  (first (for [[ename ent] (vs/getprop (config/shared-config) "entity")
+               :let [points (vs/getpath ent "op.load.points")]
+               :when (and (vs/islist points) (some #(vs/islist (vs/getpath % "args.params")) (vec points)))
+               :let [accessor (requiring-resolve (symbol "sdk.api" ename))
+                     load (requiring-resolve (symbol (str "sdk.entity." ename) "load"))]
+               :when (and accessor load)]
+           [ename accessor load])))
+
 (defn run [rec]
+  ;; Every client reads the one config, and each keeps its own options.
+  (t/run-check rec "construction-shared-config"
+    (fn []
+      (let [given {"one" "https://one.example.test" "two" "https://two.example.test"}
+            made (into {} (for [[k base] given]
+                            [k (client/test-sdk nil (vs/jm "base" base "headers" (vs/jm "x-client" k)))]))
+            config-of (fn [c] (core/oget (core/client-root-ctx c) :config))
+            shared (config/shared-config)]
+        (doseq [[k c] made]
+          (t/is-true (identical? shared (config-of c)) (str "client " k " reads the shared config"))
+          (t/is-eq (vs/getprop (client/options-map c) "base") (get given k) (str "client " k " keeps its base"))
+          (t/is-eq (vs/getpath (client/options-map c) "headers.x-client") k (str "client " k " keeps its headers")))
+        ;; A test-mode load reads its point's parameters from the config.
+        (when-let [[ename accessor load] (param-load)]
+          (let [c (client/test-sdk (vs/jm "entity" (vs/jm ename (vs/jm "L1" (vs/jm "id" "L1")))) nil)]
+            (try (load (accessor c nil) (vs/jm "id" "L1") nil) (catch Throwable _ nil))))
+        (t/is-true (.equals ^Object shared (config/make-config))
+                   "the shared config holds no client's options, and nothing a load wrote"))))
+
   (t/run-check rec "construction-keyless"
     (fn []
       (let [cfg (config/make-config)

@@ -808,6 +808,28 @@ public class PrimaryUtilityTest {
         "expected body to contain name");
   }
 
+  @Test
+  public void makeFetchDefCompactBody() {
+    ProjectNameSDK client = client();
+    Utility utility = utility();
+    Context ctx = makeTestFullCtx(client, utility);
+    ctx.spec = new Spec(fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", new LinkedHashMap<>(), "query", new LinkedHashMap<>(),
+        "headers", new LinkedHashMap<>(), "method", "POST", "step", "start",
+        "body", fhMap("thing", fhMap("items", List.of(1, true, fhMap("box", "a  b"))))));
+    ctx.result = new Result(new LinkedHashMap<>());
+
+    Map<String, Object> fetchdef = utility.makeFetchDef.apply(ctx);
+    assertEquals("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}", fetchdef.get("body"));
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (Object given : List.of("{\n  \"box\": 1\n}", "{\n  }".getBytes(StandardCharsets.UTF_8))) {
+      ctx.spec.body = given;
+      assertTrue(given == utility.makeFetchDef.apply(ctx).get("body"), "expected the body as given");
+    }
+  }
+
   static Object placed(Object options) {
     return options instanceof Map ? RunnerSupport.atPath((Map<String, Object>) options) : options;
   }

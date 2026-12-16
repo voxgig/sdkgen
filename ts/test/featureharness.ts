@@ -494,7 +494,7 @@ function makeClient(spec: {
           headers: ctx.spec.headers,
           // Serialised as makeFetchDef serialises a structured body.
           body: null == body || 'object' !== typeof body || media.isRawValue(body) ?
-            body : struct.jsonify(body),
+            body : struct.jsonify(body, { indent: 0 }),
         }
         if (null != ctx.ctrl.signal) {
           fetchdef.signal = ctx.ctrl.signal

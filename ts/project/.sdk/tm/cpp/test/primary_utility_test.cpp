@@ -500,6 +500,34 @@ static void makeFetchDefWithBody() {
   ASSERT_TRUE(as_str(body).find("\"name\"") != std::string::npos, "expected body to contain name");
 }
 
+static void makeFetchDefCompactBody() {
+  auto c = client();
+  UtilityPtr utility = c->getUtility();
+  CtxPtr ctx = makeTestFullCtx(c, utility);
+  Value items = vlist({Value(1), Value(true), fhMap({{"box", Value("a  b")}})});
+  ctx->spec = std::make_shared<Spec>(fhMap({
+      {"base", Value("http://localhost:8080")},
+      {"prefix", Value("")},
+      {"path", Value("items")},
+      {"suffix", Value("")},
+      {"params", vmap()},
+      {"query", vmap()},
+      {"headers", vmap()},
+      {"method", Value("POST")},
+      {"step", Value("start")},
+      {"body", fhMap({{"thing", fhMap({{"items", items}})}})}}));
+  ctx->result = std::make_shared<Result>(vmap());
+
+  Value fetchdef = utility->makeFetchDef(ctx);
+  ASSERT_EQ_VAL(getp(fetchdef, "body"), Value("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}"),
+                "expected the body without indentation");
+
+  // A string on a point that declares no JSON body goes as given.
+  std::string given = "{\n  \"box\": 1\n}";
+  ctx->spec->body = Value(given);
+  ASSERT_EQ_VAL(getp(utility->makeFetchDef(ctx), "body"), Value(given), "expected the body as given");
+}
+
 // --- makeOptions ------------------------------------------------------------
 
 static void makeOptionsBasic() {
@@ -948,6 +976,7 @@ int main(int argc, char** argv) {
   T_RUN(makeContextBasic);
   T_RUN(makeFetchDefBasic);
   T_RUN(makeFetchDefWithBody);
+  T_RUN(makeFetchDefCompactBody);
   T_RUN(makeOptionsBasic);
   T_RUN(makeRequestBasic);
   T_RUN(makeResponseBasic);
