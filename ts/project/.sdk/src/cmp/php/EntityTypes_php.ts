@@ -6,15 +6,14 @@ import {
   File, Content, Folder,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, phpTypeName, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'php'
+import { LANG, phpTypeName } from './Language_php'
 
 
 function validName(name: string): boolean {
@@ -52,7 +51,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 
   Folder({ name: 'types' }, () => {
 
-    File({ name: model.const.Name + 'Types.' + LANG }, () => {
+    File({ name: model.const.Name + 'Types.' + LANG.name }, () => {
 
       Content(`<?php
 declare(strict_types=1);

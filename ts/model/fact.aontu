@@ -29,19 +29,14 @@ main: kit: target: &: {
 
   derive: {
     origin: match(maybe(..origname), "", maybe(..name), maybe(..origname))
-    legacy: match(maybe(..scaffold), true, match(.origin,
-      "go-cli", { surface: "cli", consumes: "go" },
-      "go-mcp", { surface: "mcp", consumes: "go" },
-      "py-data", { surface: "data", consumes: "py" },
-      { surface: "", consumes: "" }), { surface: "", consumes: "" })
-    wraps: match(maybe(..consumes), "", maybe(.legacy.consumes), maybe(..consumes))
+    wraps: match(maybe(..consumes), "", maybe(..legacy.consumes), maybe(..consumes))
   }
   fact: {
     origin: maybe(..derive.origin)
-    surface: match(maybe(..surface), "", match(maybe(..derive.legacy.surface), "",
-      match(maybe(.phase.entity), false, "", "sdk"), maybe(..derive.legacy.surface)),
+    surface: match(maybe(..surface), "", match(maybe(..legacy.surface), "",
+      match(maybe(.phase.entity), false, "", "sdk"), maybe(..legacy.surface)),
       maybe(..surface))
-    surfaceFrom: match(maybe(..surface), "", match(maybe(..derive.legacy.surface), "",
+    surfaceFrom: match(maybe(..surface), "", match(maybe(..legacy.surface), "",
       match(maybe(.phase.entity), false, "unknown", "entities"), "legacy"), "slot")
     place: match(maybe(..output), { root: true }, "root", { path: "" }, "folder", "external")
     link: {
@@ -184,8 +179,7 @@ schemes: &: {
   }
 }
 
-# A credential and its placement are listed only where the client takes it.
-# Keyed by option id.
+# A credential and its placement, by option id, only where the client takes it.
 main: kit: fact: optdoc: {
   apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   password: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)

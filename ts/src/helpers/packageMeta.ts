@@ -1,12 +1,14 @@
 
-import { each, names } from 'jostraca'
+import { each } from 'jostraca'
 
 import { KIT, nom } from '@voxgig/apidef'
 
 import { surfaceName, surfaceOf } from './surface'
 import { fact } from './facts'
 import { kindCollection } from './kindCollection'
-import { LANG_LABEL, langLabel } from './title'
+import { trimChar } from './text'
+import { languageFor } from './targetLanguage'
+import type { LanguagePackage, PackageInput } from './language'
 
 const PUBLISHER = 'Voxgig'
 const PUBLISHER_URL = 'https://voxgig.com'
@@ -130,55 +132,45 @@ function diagramHref(model: any): string {
 }
 
 
-function goModule(model: any, target: string): string {
-  const declared = model?.main?.[KIT]?.target?.[target]?.module?.path
-  if (null != declared && '' !== declared) {
-    return String(declared)
-  }
-
-  const { host, path } = repoInfo(model)
-  return `${host}/${path}/${target}`
-}
-
-
 function packageVersion(model: any, target: string): string {
   const declared = model?.main?.[KIT]?.target?.[target]?.publish?.version
   return null != declared && '' !== declared ? String(declared) : '0.0.1'
 }
 
 
-function goVersion(model: any, target: string, fallback?: string): string {
-  const declared = model?.main?.[KIT]?.target?.[target]?.module?.goversion
-  if (null != declared && '' !== declared) {
-    return String(declared)
-  }
-  return fallback || '1.21'
+function packageOf(model: any, target: string): LanguagePackage {
+  return languageFor(model, target).package ?? {}
 }
 
 
-function goPackageIdent(model: any, target: string): string {
-  const declared = model?.main?.[KIT]?.target?.[target]?.module?.package
-  if (null != declared && '' !== declared) {
-    return String(declared)
+// `tagsUrl` is read only by the language that asks, so a model that names no
+// repository still has a package name.
+function packageInput(model: any, target: string): PackageInput {
+  const slug = model.name
+  return {
+    model,
+    target,
+    slug,
+    origin: model.origin || 'voxgig-sdk',
+    base: sdkName(slug),
+    get tagsUrl() { return repoInfo(model).tagsUrl },
   }
-
-  const ident = (s: string) => String(s || '').replace(/[^a-z0-9]/gi, '').toLowerCase()
-
-  const org = ident((model.origin || 'voxgig-sdk').replace(/-sdk$/, ''))
-  let slug = ident(model.name)
-
-  if ('' !== org && slug.startsWith(org)) {
-    slug = slug.slice(org.length)
-  }
-
-  return org + slug + 'sdk'
 }
 
 
-// A registry named `none` is no registry: c, cpp and zig declare it.
+// A package released by its tag alone, as its language says or the language
+// of the target it wraps does.
+function tagOnly(model: any, target: string): boolean {
+  if (true === packageOf(model, target).tagged) return true
+  const wraps = fact(model.main[KIT].target[target], 'consumes')
+  return '' !== wraps && true === packageOf(model, wraps).tagged
+}
+
+
+// A registry named `none` is no registry.
 function registryState(model: any, target: string): 'tag' | 'pending' | 'active' | 'inactive' {
   const reg = model?.main?.[KIT]?.target?.[target]?.publish?.registry
-  if (null == reg || '' === registryName(model, target) || goFamily(model, target)) return 'tag'
+  if (null == reg || '' === registryName(model, target) || tagOnly(model, target)) return 'tag'
   if (true === reg.active) return 'active'
   const s = reg.state
   if ('active' === s || 'inactive' === s || 'pending' === s) return s
@@ -191,245 +183,98 @@ function isPublished(model: any, target: string): boolean {
   return 'active' === registryState(model, target)
 }
 
-// Go installs from its git tag whatever the registry, as does a target built on it.
-function goFamily(model: any, target: string): boolean {
-  if ('go' === originName(model, target)) return true
-  const wraps = fact(model.main[KIT].target[target], 'consumes')
-  return '' !== wraps && 'go' === originName(model, wraps)
-}
-
-// The registry a target uploads to (npm | pypi | packagist | ...), or '' for a tag-only port.
+// The registry a target uploads to, or '' for a target released by tag alone.
 function registryName(model: any, target: string): string {
   const reg = model?.main?.[KIT]?.target?.[target]?.publish?.registry
   const name = (reg && reg.name) ? String(reg.name) : ''
   return 'none' === name ? '' : name
 }
 
-const REGISTRY_LABEL: Record<string, string> = {
-  npm: 'npm',
-  pypi: 'PyPI',
-  packagist: 'Packagist',
-  rubygems: 'RubyGems',
-  luarocks: 'LuaRocks',
-  'crates.io': 'crates.io',
-  nuget: 'NuGet',
-  'maven-central': 'Maven Central',
-  clojars: 'Clojars',
-  hex: 'Hex',
-  cpan: 'CPAN',
-  opam: 'opam',
-  swiftpm: 'Swift Package Manager',
-}
-
-function registryLabel(name: string): string {
-  return REGISTRY_LABEL[name] || name
+// The target's registry as prose names it: its language's spelling, else the
+// name its model gives.
+function registryLabel(model: any, target: string): string {
+  const name = registryName(model, target)
+  return packageOf(model, target).registries?.[name] || name
 }
 
 
 // What an install section says of the target's registry.
 function registryNote(model: any, target: string): string {
   const state = registryState(model, target)
-  const label = registryLabel(registryName(model, target))
+  const label = registryLabel(model, target)
   return 'tag' === state ? 'This package is not published to a package registry.' :
     'active' === state ? 'This package is published to ' + label + '.' :
       'This package is ' + ('inactive' === state ? 'not' : 'not yet') + ' published to ' + label + '.'
 }
 
-// The install route for a target not on a registry: `go get <module>@latest`
-// for go, resolved by the proxy from the `go/vX.Y.Z` tag, and `go install` for
-// go-cli and go-mcp, whose main package is the module root. A port with no
-// registry gets '', and its README's build steps are the route. A declared
-// registry gets a "not yet on <registry>" pointer to the git tag.
+// The install route for a target not on a registry: its language's command
+// from the release tag, else a pointer to the tags for a declared registry.
 function vendorCommand(model: any, target: string): string {
-  const { tagsUrl } = repoInfo(model)
-  switch (originName(model, target)) {
-    // `target`, not the literal — the case says WHICH command, the argument
-    // says whose module. Writing the literal here reintroduces the same bug
-    // the switch above exists to fix, one level down, which is exactly what
-    // the first cut of this change did.
-    case 'go':
-      return `go get ${packageName(model, target)}@latest`
-    case 'go-cli':
-    case 'go-mcp':
-      return `go install ${packageName(model, target)}@latest`
-    default: {
-      const reg = registryName(model, target)
-      return '' === reg ? '' : `not yet on ${reg} — install from the git tag: ${tagsUrl}`
-    }
+  const vendor = packageOf(model, target).vendor
+  if (null != vendor) {
+    return vendor(packageName(model, target), packageInput(model, target))
   }
+  const reg = registryName(model, target)
+  return '' === reg ? '' : `not yet on ${reg} — install from the git tag: ${repoInfo(model).tagsUrl}`
 }
 
 // The API's name fact without a trailing "API", for "the <name> public API".
 function apiName(model: any): string {
-  const stripped = String(fact(model.main[KIT], 'apiName').raw).trim()
-    .replace(/\s*API\s*$/i, '').trim()
+  const raw = String(fact(model.main[KIT], 'apiName').raw).trim()
+  const stripped = (/api$/i.test(raw) ? raw.slice(0, -3) : raw).trim()
   return stripped || nom(model, 'Name') || model.name
 }
 
-function packageName(model: any, eco: string): string {
-  const slug = model.name
-  const origin = model.origin || 'voxgig-sdk'
-  const base = sdkName(slug)
-  const npmScoped = `@${origin}/${base}`
-
-  const ECO_TARGET: Record<string, string> = {
-    npm: 'ts', pypi: 'py', gem: 'rb', luarocks: 'lua', composer: 'php',
-  }
-  const declared = model?.main?.[KIT]?.target?.[ECO_TARGET[eco] || eco]
-    ?.publish?.registry?.package
-  const jvm = JVM_ORIGINS.includes(originName(model, eco))
+// The name a target publishes under: the one its model declares under the
+// target's own name, else the one its language forms, else `<origin>-<base>`.
+function packageName(model: any, target: string): string {
+  const x = packageInput(model, target)
+  const pkg = packageOf(model, target)
+  const declared = model?.main?.[KIT]?.target?.[target]?.publish?.registry?.package
   if (null != declared && '' !== declared) {
-    return jvm && !String(declared).includes(':') ? mavenGroup(origin) + ':' + declared : String(declared)
+    return null == pkg.declared ? String(declared) : pkg.declared(String(declared), x)
   }
-
-  // The lookup above is keyed by the target's OWN name, so an alias reads its
-  // own declared package. The switch below is about FORM — npm scoping,
-  // slash-separated composer names — which belongs to the language, so it
-  // follows the origin. Passing `ts2` here without this would miss every case
-  // and fall to `default`, silently publishing under a non-npm name.
-  switch (originName(model, eco)) {
-    case 'npm':
-    case 'ts':
-      return npmScoped
-    case 'js':
-      return `${npmScoped}-js`
-    case 'pypi':
-    case 'py':
-    case 'gem':
-    case 'rb':
-    case 'luarocks':
-    case 'lua':
-      return `${origin}-${base}`
-    case 'composer':
-    case 'php':
-      return `${origin}/${base}`
-    // `eco`, not the literal: the case is chosen by the LANGUAGE but the
-    // module belongs to the target that asked. `packageName(model, 'go2')`
-    // returning go's module was the same conflation one level down.
-    case 'go':
-    case 'go-cli':
-    case 'go-mcp':
-      return goModule(model, eco)
-    case 'py-data':
-      return `${origin}-${base}-data`
-    case 'java':
-    case 'kotlin':
-    case 'scala':
-      return mavenGroup(origin) + ':' + base
-    case 'rust':
-    case 'ocaml':
-      return `${origin.replace(/-sdk$/, '')}-${base}`.toLowerCase().replace(/[^a-z0-9-]/g, '-')
-    case 'zig':
-      return zigName(`${slug}_sdk`)
-    case 'elixir':
-      return String(slug).toLowerCase().replace(/[^a-z0-9_]+/g, '_')
-    case 'csharp':
-      return projectName(slug) + '.Sdk'
-    case 'perl':
-      return projectName(slug) + 'SDK'
-    case 'swift':
-      return projectName(slug) + 'Sdk'
-    case 'clojure':
-      return `org.clojars.${origin}/${base}`
-    default:
-      return `${origin}-${base}`
-  }
+  return null == pkg.name ? `${x.origin}-${x.base}` : pkg.name(x)
 }
 
 
-// The project's Name as the Root names its classes and modules.
-function projectName(slug: string): string {
-  const named: any = {}
-  names(named, String(slug))
-  return named.Name
+// The project's own name on a registry that scopes names by owner.
+function scopedName(model: any): string {
+  return `@${model.origin || 'voxgig-sdk'}/${sdkName(model.name)}`
 }
 
 
-// A zig package name is an identifier zig holds to ZIG_NAME_MAX; a longer one
-// keeps its head and gains a hash of the whole.
-const ZIG_NAME_MAX = 32
-
-function zigName(raw: string): string {
-  const snake = raw.toLowerCase().replace(/[^a-z0-9_]/g, '_')
-  const name = /^[0-9]/.test(snake) ? '_' + snake : snake
-  return name.length <= ZIG_NAME_MAX ? name :
-    name.slice(0, ZIG_NAME_MAX - 9) + '_' + crc32(name).toString(16).padStart(8, '0')
+// The name of the project's main package: what the target whose language
+// claims it declares, else the project's scoped name. An alias is not it.
+function mainPackage(model: any): string {
+  const targets = model?.main?.[KIT]?.target ?? {}
+  const main = Object.keys(targets).find((name: string) => {
+    const language = languageFor(model, name)
+    return true === language.package?.main && name === language.name
+  })
+  const declared = null == main ? undefined : targets[main]?.publish?.registry?.package
+  return null != declared && '' !== declared ? String(declared) : scopedName(model)
 }
 
 
-// CRC-32 (IEEE 802.3, reflected), the one zig's std.hash.Crc32 computes.
-function crc32(text: string): number {
-  let crc = 0xffffffff
-  for (let i = 0; i < text.length; i++) {
-    crc ^= text.charCodeAt(i) & 0xff
-    for (let b = 0; b < 8; b++) {
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0
-}
-
-
-// A JVM package is published as `<group>:<artifact>`; a declared name without
-// a group is the artifact.
-const JVM_ORIGINS = ['java', 'kotlin', 'scala']
-
-function mavenGroup(origin: string): string {
-  return 'com.' + origin.replace(/-sdk$/, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
-}
-
-
-// For any other consumer packageName would answer the SDK's own name.
-const NAMED_CONSUMERS = ['go-cli', 'go-mcp', 'py-data']
-
+// A consumer has a package name where it declares one or its language names it.
 function hasPackageName(model: any, target: string): boolean {
   const declared = model?.main?.[KIT]?.target?.[target]
   if ('sdk' === surfaceOf(declared)) {
     return true
   }
   const pkg = declared?.publish?.registry?.package
-  return (null != pkg && '' !== pkg) || NAMED_CONSUMERS.includes(originName(model, target))
+  return (null != pkg && '' !== pkg) || true === packageOf(model, target).named
 }
 
-// Copy-paste install command for a target, using the REAL package name.
-// Only a package that is actually live on its registry (isPublished) gets a
-// registry install command; everything else (pending / inactive / tag-only,
-// including the whole go family) returns the git-tag vendor command instead,
-// so a README never prints a `npm install ...` that 404s.
+// The install command for a target. Only a package live on its registry
+// gets the registry's command; any other gets the route from the release tag.
 function installCommand(model: any, target: string): string {
   if (!isPublished(model, target)) {
     return vendorCommand(model, target)
   }
-  switch (originName(model, target)) {
-    case 'ts':
-    case 'js':
-      return `npm install ${packageName(model, target)}`
-    case 'py':
-    case 'py-data':
-      return `pip install ${packageName(model, target)}`
-    case 'php':
-      return `composer require ${packageName(model, target)}`
-    case 'rb':
-      return `gem install ${packageName(model, target)}`
-    case 'lua':
-      return `luarocks install ${packageName(model, target)}`
-    case 'go':
-      return `go get ${packageName(model, target)}`
-    case 'rust':
-      return `cargo add ${packageName(model, target)}`
-    case 'csharp':
-      return `dotnet add package ${packageName(model, target)}`
-    case 'perl':
-      return `cpanm ${packageName(model, target)}`
-    case 'ocaml':
-      return `opam install ${packageName(model, target)}`
-    // No package manager installs these: the release tag is the route.
-    case 'c':
-    case 'zig':
-      return `install from the git tag: ${repoInfo(model).tagsUrl}`
-    default:
-      return ''
-  }
+  const install = packageOf(model, target).install
+  return null == install ? '' : install(packageName(model, target), packageInput(model, target))
 }
 
 function pkgDescription(model: any, target: string): string {
@@ -528,7 +373,7 @@ function contributorList(model: any): { name: string, url: string }[] {
 }
 
 function envToken(name: any): string {
-  return String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  return trimChar(String(name || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_'), '_')
 }
 
 
@@ -542,14 +387,14 @@ export {
   PUBLISHER_URL,
   SECURITY_EMAIL,
   GENERATOR_URL,
-  LANG_LABEL,
-  langLabel,
   originName,
   repoInfo,
   diagramHref,
   releaseBranch,
   apiName,
   packageName,
+  packageInput,
+  mainPackage,
   hasPackageName,
   installCommand,
   registryState,
@@ -569,9 +414,6 @@ export {
   contributorList,
   envName,
   envToken,
-  goModule,
-  goVersion,
-  goPackageIdent,
   packageVersion,
   docsSiteUrl,
 }

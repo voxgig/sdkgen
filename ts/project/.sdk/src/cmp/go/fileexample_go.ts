@@ -10,6 +10,8 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { exampleValue, goObject } from './utility_go'
 
+import { LANG } from './Language_go'
+
 
 // The names the file examples declare or call, which the entity's variable must not take.
 const LOCALS = ['any', 'byte', 'client', 'content', 'context', 'created', 'entity', 'err', 'errors',
@@ -46,7 +48,7 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function mapLiteral(items: Item[]): string {
-  return 'map[string]any{' + items.map((it) => litString('go', it.name) + ': ' + it.code).join(', ') + '}'
+  return 'map[string]any{' + items.map((it) => litString(LANG, it.name) + ': ' + it.code).join(', ') + '}'
 }
 
 
@@ -59,9 +61,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const Name = model.const.Name
   const slots = entitySlots(ent)
   const camel = camelify(ent.name)
-  const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), target.name, LOCALS)
+  const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
-  const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString('go', slot)) + ')'
+  const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   const opened = feature ? 'client, err := sdk.New' + Name + 'SDK(' +
     goObject(optionPairs(model, [['feature.binary.active', 'true']]), '', '    ', 1) + ')\n' + CHECK : ''
   const buffer = optionPath(model, 'limit.buffer')
@@ -89,13 +91,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const write = null == writer ? undefined : opened + instance +
     eVar + '.Data(' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
     'source := client.Binary.Bytes([]byte{1, 2, 3, 4}, ' +
-    (null == writeType ? 'nil' : 'map[string]any{"type": ' + litString('go', writeType) + '}') + ')\n' +
+    (null == writeType ? 'nil' : 'map[string]any{"type": ' + litString(LANG, writeType) + '}') + ')\n' +
     'if _, err := ' + handle(writer.name) + '.Put(context.Background(), source, ' +
     (feature && digest ? 'map[string]any{"digest": "sha-256"}' : 'nil') + ', nil); err != nil {\n' +
     '    panic(err)\n' +
     '}'
 
-  const file = litString('go', ent.name + '.bin')
+  const file = litString(LANG, ent.name + '.bin')
   const resume = null == reader ? undefined : opened + instance +
     eVar + '.Match(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
     'handle := ' + handle(reader.name) + '\n' +

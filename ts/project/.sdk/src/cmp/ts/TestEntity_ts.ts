@@ -35,8 +35,6 @@ import {
   each,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  jsKey,
-  jsProp,
   hasLiveScenarios,
   liveStrict,
   liveStrictNote,
@@ -56,6 +54,8 @@ import {
   projectPath
 } from './utility_ts'
 
+import { LANG, jsKey, jsProp } from './Language_ts'
+
 
 // The steps a live run leaves out, for the live harness: a GET-only run's
 // when the guard is set, else those any live run leaves out.
@@ -74,7 +74,7 @@ function excludedArg(entity: any, flow: any): string {
 // that only a live run reads.
 function liveJson(value: any): string {
   return undefined === value ? 'undefined' :
-    'JSON.parse(' + templateSafe('ts', JSON.stringify(JSON.stringify(value))) + ')'
+    'JSON.parse(' + templateSafe(LANG, JSON.stringify(JSON.stringify(value))) + ')'
 }
 
 
@@ -111,7 +111,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe('ts', JSON.stringify(v.dflt))},`).join('')
+    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
         server: {${svars
       .map((v: any) => `
@@ -933,7 +933,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
       return
     }
     const client = ${SDK}.test(undefined, atPath({ feature: { validate: { active: true } } }))
-    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('ts', JSON.stringify(bad.args))} as any),
+    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe(LANG, JSON.stringify(bad.args))} as any),
       (err: any) => 'validate_failed' === err.code)
   })
 `

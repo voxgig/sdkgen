@@ -13,8 +13,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-
-const LANG = 'csharp'
+import { LANG } from './Language_csharp'
 
 
 const CS_KEYWORDS = new Set<string>([

@@ -9,7 +9,9 @@ import {
 
 import { cIdent, cVarName, cString } from './utility_c'
 
-const lit = (text: any): string => stringLiteral('c', String(text))
+import { LANG } from './Language_c'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -109,8 +111,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list returns one entity per mock record, and sets *err on failure.
 Entity* ${evar} = ${acc}(client, NULL);
-Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${testArg}, NULL, &err);
-// ${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL) is a mock record`
+Entity** ${entityListVar(evar, LANG)} = ${evar}->vt->list(${evar}, ${testArg}, NULL, &err);
+// ${entityListVar(evar, LANG)}[i]->vt->data(${entityListVar(evar, LANG)}[i], NULL) is a mock record`
     : primaryOp
     ? `// Entity ops return the entity and set *err on failure.
 Entity* ${evar} = ${acc}(client, NULL);

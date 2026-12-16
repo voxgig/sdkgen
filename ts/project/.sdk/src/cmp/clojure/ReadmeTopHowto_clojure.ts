@@ -1,7 +1,9 @@
 
 import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
-const lit = (text: any): string => stringLiteral('clojure', String(text))
+import { LANG } from './Language_clojure'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

@@ -4,7 +4,6 @@ exports.ReadmeRefFeatures = void 0;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const FeatureDocs_1 = require("./FeatureDocs");
-const packageMeta_1 = require("../helpers/packageMeta");
 const ReadmeRefFeatures = (0, component_1.cmp)(function ReadmeRefFeatures(props) {
     const { target, ctx$ } = props;
     const { model } = ctx$;
@@ -13,7 +12,7 @@ const ReadmeRefFeatures = (0, component_1.cmp)(function ReadmeRefFeatures(props)
         return;
     }
     const on = features.filter((f) => f.on).map((f) => f.name);
-    const ordered = (0, FeatureDocs_1.honoursActivationOrder)({ name: (0, packageMeta_1.originName)(model, target.name) });
+    const ordered = (0, FeatureDocs_1.honoursActivationOrder)(model, target.name);
     const wrapping = features.filter((f) => f.wraps);
     const hooked = features.filter((f) => 'none' === f.transport);
     // Order decides nothing until one wrapping feature sits inside another.

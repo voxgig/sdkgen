@@ -1,0 +1,12 @@
+declare const DOLLAR: Record<string, string>;
+declare function cString(s: string): string;
+declare function ocamlString(s: string): string;
+declare const swiftString: (s: string) => string;
+declare function elixirString(s: string): string;
+declare function cljString(s: string): string;
+declare function perlString(s: string): string;
+declare function csString(s: string): string;
+declare function phpString(s: string): string;
+declare function rbString(s: string): string;
+declare const STRING_LITERAL: Record<string, (s: string) => string>;
+export { DOLLAR, STRING_LITERAL, cString, cljString, csString, elixirString, ocamlString, perlString, swiftString, phpString, rbString, };

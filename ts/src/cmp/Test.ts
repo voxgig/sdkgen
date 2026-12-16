@@ -7,6 +7,7 @@ import { cmp } from '../helpers/component'
 import { requirePath } from '../utility'
 
 import { ensureStdrep } from '../helpers/stdrep'
+import { targetLanguage } from '../helpers/targetLanguage'
 
 
 import { liveHint } from '../helpers/resolved'
@@ -25,7 +26,7 @@ const Test = cmp(function Test(props: any) {
   const points = Object.values(model.main.kit.entity || {}).flatMap((entity: any) =>
     Object.values(entity.op || {}).flatMap((op: any) => op.points || [])) as any[]
   if (points.some(point => liveHint(point))) {
-    const supported = ['ts', 'js'].includes(target.name)
+    const supported = true === targetLanguage(ctx$, target).sdk?.recipes
     File({ name: 'live-coverage.json' }, () => Content(JSON.stringify({
       version: 1, target: target.name, scenarios: supported ? 'supported' : 'unsupported',
       points: points.map(point => point.co?.id || point.m + ' ' + point.o),

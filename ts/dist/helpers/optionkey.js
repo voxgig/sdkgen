@@ -1,12 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.jsObject = jsObject;
 exports.optionPairs = optionPairs;
+exports.optionMap = optionMap;
 exports.optionPath = optionPath;
 exports.serverVariableOption = serverVariableOption;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
-const naming_1 = require("./naming");
 const option_1 = require("./option");
 function activeRecord(model, id) {
     const rec = (0, facts_1.fact)(model.main[apidef_1.KIT], 'option')[id];
@@ -51,14 +50,14 @@ function optionPairs(model, values) {
     }
     return out;
 }
-// With an indent, one key per line, each note a comment on the line before it.
-function jsObject(pairs, indent, step = '  ') {
-    if (null == indent) {
-        return 0 === pairs.length ? '{}' : '{ ' + pairs.map(([k, v]) => (0, naming_1.jsKey)(k) + ': ' + (Array.isArray(v) ? jsObject(v) : v)).join(', ') + ' }';
+// A map literal of option pairs, nested as the pairs are and spelled as the
+// language says; '' for none.
+function optionMap(pairs, spell) {
+    if (0 === pairs.length) {
+        return '';
     }
-    const inner = indent + step;
-    return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '// ' + note) +
-        '\n' + inner + (0, naming_1.jsKey)(k) + ': ' + (Array.isArray(v) ? jsObject(v, inner, step) : v) + ',')
-        .join('') + '\n' + indent + '}';
+    const map = (items) => spell.open + items.map(([k, v]) => spell.key(k) + spell.sep +
+        ('string' === typeof v ? spell.str(v) : map(v))).join(', ') + spell.close;
+    return map(pairs);
 }
 //# sourceMappingURL=optionkey.js.map

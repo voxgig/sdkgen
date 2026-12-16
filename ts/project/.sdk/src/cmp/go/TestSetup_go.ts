@@ -3,8 +3,10 @@ import { KIT, Model } from '@voxgig/apidef'
 
 import { cmp, File, Content, fact, isAuthActive, stringLiteral } from '@voxgig/sdkgen'
 
+import { LANG } from './Language_go'
 
-const lit = (text: any): string => stringLiteral('go', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // The setup every entity's entity and direct tests call. The ts target writes

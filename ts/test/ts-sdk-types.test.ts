@@ -5,11 +5,13 @@ import { deepStrictEqual, strictEqual } from 'node:assert'
 import Path from 'node:path'
 import Fs from 'node:fs'
 
-import {
-  isTsSdkType, isTsReservedType, tsSafeTypeName, tsMatchTypeName, goMatchTypeName, pyMatchTypeName, tsTypeName, entityClassName,
-  entityConstructorName,
-  opTypeName,
-} from '../dist/sdkgen.js'
+import { entityClassName, opTypeName } from '../dist/sdkgen.js'
+
+import { bundledModule } from './generateharness'
+
+const { isTsSdkType, isTsReservedType, tsSafeTypeName, tsMatchTypeName, tsTypeName } = bundledModule('ts')
+const { goMatchTypeName, goConstructorName: entityConstructorName } = bundledModule('go')
+const { pyMatchTypeName } = bundledModule('py')
 
 
 
@@ -63,7 +65,7 @@ describe('ts SDK type guard', () => {
       bound.filter((n) => !isTsSdkType(n) && !isTsReservedType(n)),
       [],
       'The ts entity file binds these names beside the entity data type, but ' +
-      'TS_SDK_TYPES in helpers/naming.ts does not list them. An API entity of ' +
+      'TS_SDK_TYPES in src/cmp/ts/Language_ts.ts does not list them. An API entity of ' +
       'the same name fails the ts build with "Duplicate identifier". Add them.',
     )
   })

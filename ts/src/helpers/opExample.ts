@@ -1,55 +1,22 @@
-
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import { opRequestShape, opParams, exampleRequired } from './opShape'
 import type { OpShapeItem } from './opShape'
-
-import { phpEntityAccessor, entityListVar, jsKey, luaKey } from './naming'
+import { entityListVar, exampleVarName } from './naming'
 import { stringLiteral } from './sourcestring'
+import type { Language } from './language'
+import type { IntroExample } from './wording'
 
 
-type ExampleLang = 'ts' | 'js' | 'py' | 'php' | 'rb' | 'lua' | 'go'
-
-// The languages a literal is written in: the call languages, and JSON.
-type LiteralLang = ExampleLang | 'json'
-
-// The call languages, in the order a reader is likeliest to want one.
-const EXAMPLE_LANGS: ExampleLang[] = ['ts', 'js', 'py', 'go', 'php', 'rb', 'lua']
-
-
-// The language of a section shared by every target: its own, else TypeScript.
-function helperLang(target: string): ExampleLang {
-  return EXAMPLE_LANGS.includes(target as ExampleLang) ? target as ExampleLang : 'ts'
-}
-
-
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1)
-}
-
-
-const NULL_LIT: Record<LiteralLang, string> = {
-  ts: 'null', js: 'null', py: 'None', php: 'null', rb: 'nil', lua: 'nil', go: 'nil', json: 'null',
-}
-
-
-// A type-correct literal for a canonical type sentinel, in the target language.
-function litFor(lang: LiteralLang, type: any, text: string = 'example'): string {
+// A type-correct literal for a canonical type sentinel, in the language.
+function litFor(language: Language, type: any, text: string = 'example'): string {
+  const ex = language.example ?? {}
   const k = canonScalarKey(type)
-  if ('NULL' === k) return NULL_LIT[lang]
+  if ('NULL' === k) return ex.nul ?? 'null'
   if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'py' === lang ? 'True' : ('rb' === lang ? 'true' : 'true')
-  if ('ARRAY' === k) return ('lua' === lang) ? '{}' : ('go' === lang ? '[]any{}' : '[]')
-  // PHP has no `{}` literal (`["data" => {}]` does not parse) and its arrays
-  // serve as maps; Ruby and Lua spell an empty map their own way too.
-  if ('OBJECT' === k) {
-    if ('go' === lang) return 'map[string]any{}'
-    if ('php' === lang) return '[]'
-    if ('rb' === lang) return '{}'
-    if ('lua' === lang) return '{}'
-    if ('py' === lang) return '{}'
-    return '{}'
-  }
+  if ('BOOLEAN' === k) return ex.truth ?? 'true'
+  if ('ARRAY' === k) return ex.array ?? '[]'
+  if ('OBJECT' === k) return ex.object ?? '{}'
   return `"${text}"`
 }
 
@@ -62,21 +29,14 @@ function idLiteral(ent: any, op: string, idF: string | null): string {
 }
 
 
-// A string literal in the target language.
-function litString(lang: LiteralLang, s: string): string {
-  return stringLiteral(lang, s)
+function litString(language: Language, s: string): string {
+  return stringLiteral(language, s)
 }
 
 
-function litPair(lang: LiteralLang, name: string, value: string): string {
-  switch (lang) {
-    case 'php':
-    case 'rb': return `${litString(lang, name)} => ${value}`
-    case 'lua': return `${luaKey(name)} = ${value}`
-    case 'ts':
-    case 'js': return `${jsKey(name)}: ${value}`
-    default: return `${litString(lang, name)}: ${value}`
-  }
+function litPair(language: Language, name: string, value: string): string {
+  const pair = language.example?.pair
+  return null == pair ? `${litString(language, name)}: ${value}` : pair(name, value)
 }
 
 
@@ -109,62 +69,37 @@ function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
 
 
 function matchArg(
-  lang: LiteralLang, ent: any, op: string, idF: string | null, idLit: string
+  language: Language, ent: any, op: string, idF: string | null, idLit: string
 ): string {
+  const ex = language.example ?? {}
   const items = requiredItems(ent, op)
-  if (0 === items.length) return 'go' === lang ? 'nil' : ('json' === lang ? '{}' : '')
+  if (0 === items.length) return ex.noMatch ?? ''
   const pairs = items.map((it: any) =>
-    litPair(lang, it.name, it.name === idF ? idLit : litFor(lang, it.type)))
-  switch (lang) {
-    case 'py': return `{${pairs.join(', ')}}`
-    case 'php': return `[${pairs.join(', ')}]`
-    case 'go': return `map[string]any{${pairs.join(', ')}}`
-    default: return `{ ${pairs.join(', ')} }`
-  }
-}
-
-
-// Java's Map.of has an overload per pair count up to ten, and Map.ofEntries takes any.
-function javaMap(count: number, pkg = ''): { open: string, pair: (kv: string) => string } {
-  const many = 10 < count
-  return {
-    open: pkg + (many ? 'Map.ofEntries(' : 'Map.of('),
-    pair: (kv: string) => many ? pkg + 'Map.entry(' + kv + ')' : kv,
-  }
-}
-
-
-function javaMapOf(pairs: string[], pkg = ''): string {
-  const map = javaMap(pairs.length, pkg)
-  return map.open + pairs.map(map.pair).join(', ') + ')'
-}
-
-
-// Map.of rejects a null value, so a Java or Scala map leaves out a null-only member.
-function javaMapItems(items: any[]): any[] {
-  return items.filter((it: any) => 'NULL' !== canonScalarKey(it.type))
+    litPair(language, it.name, it.name === idF ? idLit : litFor(language, it.type)))
+  const [open, close] = ex.match ?? ['{ ', ' }']
+  return open + pairs.join(', ') + close
 }
 
 
 // A list's required route and query parameters.
-function listMatchArg(lang: LiteralLang, ent: any): string {
-  return matchArg(lang, ent, 'list', null, '')
+function listMatchArg(language: Language, ent: any): string {
+  return matchArg(language, ent, 'list', null, '')
 }
 
 
 // A test-mode list call's pairs and the record seeded for it: the mock gives a
 // seeded record its key as `id`, so `id` and the load key are sent as that key.
-function seededList(lang: LiteralLang, ent: any, idF: string | null, key: string):
+function seededList(language: Language, ent: any, idF: string | null, key: string):
   { call: string[], record: string[] } {
   const items = [...requiredItems(ent, 'list')]
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
   const lit = (it: any): string =>
-    litFor(lang, it.type, it.name === idF || 'id' === it.name ? key : 'example')
+    litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example')
   const record = new Map<string, string>(null == idF ? [] : [[idF, `"${key}"`]])
   items.forEach((it: any) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)))
   return {
-    call: items.map((it: any) => litPair(lang, it.name, lit(it))),
-    record: [...record].map(([name, value]) => litPair(lang, name, value)),
+    call: items.map((it: any) => litPair(language, it.name, lit(it))),
+    record: [...record].map(([name, value]) => litPair(language, name, value)),
   }
 }
 
@@ -183,15 +118,11 @@ function dataItems(ent: any, op: string, idF: string | null): any[] {
 }
 
 
-function dataArg(lang: LiteralLang, ent: any, op: string, idF: string | null): string {
+function dataArg(language: Language, ent: any, op: string, idF: string | null): string {
   const chosen = dataItems(ent, op, idF)
-  const pairs = chosen.map((it: any) => litPair(lang, it.name, litFor(lang, it.type)))
-  switch (lang) {
-    case 'php': return `[${pairs.join(', ')}]`
-    case 'lua': return `{ ${pairs.join(', ')} }`
-    case 'go': return `map[string]any{${pairs.join(', ')}}`
-    default: return `{ ${pairs.join(', ')} }`
-  }
+  const pairs = chosen.map((it: any) => litPair(language, it.name, litFor(language, it.type)))
+  const [open, close] = language.example?.data ?? ['{ ', ' }']
+  return open + pairs.join(', ') + close
 }
 
 
@@ -226,59 +157,58 @@ type PrimaryCall = {
 }
 
 
-// Render the entity's PRIMARY-op invocation in `lang`. `eName` is the
-// Capitalised entity name, `eLower` the variable-safe lowercase name, `op` the
-// primary op name. Method spelling / factory syntax follow each language's
-// idiom (Go PascalCase + ctrl arg, Lua `:` calls, Ruby paren-less factory).
+// The entity's primary-op call, spelled as the language's `example` part says:
+// `eName` is the capitalised entity name and `eLower` its variable.
 function primaryOpCall(
-  lang: ExampleLang,
+  language: Language,
   eName: string,
   eLower: string,
   op: string,
   idF: string | null,
   ent: any,
 ): PrimaryCall {
+  const ex = language.example ?? {}
   const isMatch = 'load' === op || 'remove' === op
   const isList = 'list' === op
   const isData = 'create' === op || 'update' === op || 'patch' === op
   const idLit = idLiteral(ent, op, idF)
 
-  const method = 'go' === lang ? cap(op) : op
-  let factory: string
-  let sep: string
-  if ('go' === lang) { factory = `client.${eName}(nil)`; sep = '.' }
-  else if ('lua' === lang) { factory = `client:${eName}()`; sep = ':' }
-  else if ('rb' === lang) { factory = `client.${eName}`; sep = '.' }
-  // php mangles an accessor that would collide with an SDK class member
-  // (see phpEntityAccessor); the example has to call the name that is
-  // actually declared, or it invokes the SDK's own method instead.
-  else if ('php' === lang) { factory = `$client->${phpEntityAccessor(eName)}()`; sep = '->' }
-  else { factory = `client.${eName}()`; sep = '.' }
+  const method = null == ex.method ? op : ex.method(op)
+  const factory = null == ex.factory ? `client.${eName}()` : ex.factory(eName)
 
   let arg: string
   if (isList) {
-    arg = listMatchArg(lang, ent)
+    arg = listMatchArg(language, ent)
   } else if (isMatch) {
-    arg = matchArg(lang, ent, op, idF, idLit)
+    arg = matchArg(language, ent, op, idF, idLit)
   } else if (isData) {
-    arg = dataArg(lang, ent, op, idF)
+    arg = dataArg(language, ent, op, idF)
   } else {
-    arg = 'go' === lang ? 'nil' : ''
+    arg = ex.noArg ?? ''
   }
-  if ('go' === lang) {
-    arg = arg + ', nil'
+  if (null != ex.args) {
+    arg = ex.args(arg)
   }
 
-  const expr = `${factory}${sep}${method}(${arg})`
-  const resultVar = isList ? entityListVar(eLower, lang) : eLower
+  const expr = `${factory}${ex.sep ?? '.'}${method}(${arg})`
+  const resultVar = isList ? entityListVar(eLower, language) : eLower
   return { expr, resultVar, isVoid: 'remove' === op }
 }
 
 
+// The entity's primary-op call for the intro example, or null where the op
+// is not one an example calls.
+function introCall(language: Language, x: IntroExample): PrimaryCall | null {
+  const ex = x.entity.Name
+  return ['list', 'load', 'create', 'update', 'patch'].includes(String(x.op))
+    ? primaryOpCall(language, ex, exampleVarName(ex.toLowerCase(), language), x.op!, x.idF, x.entity)
+    : null
+}
+
+
 export {
-  EXAMPLE_LANGS,
-  helperLang,
   primaryOpCall,
+  introCall,
   idLiteral,
   requiredItems,
   requestExampleItems,
@@ -290,9 +220,6 @@ export {
   dataArg,
   dataItems,
   exampleArgItems,
-  javaMap,
-  javaMapOf,
-  javaMapItems,
   litFor,
   litPair,
   litString,
@@ -300,7 +227,5 @@ export {
 
 export type {
   ArgItem,
-  ExampleLang,
-  LiteralLang,
   PrimaryCall,
 }

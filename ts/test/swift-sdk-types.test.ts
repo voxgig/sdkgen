@@ -5,7 +5,9 @@ import { deepStrictEqual } from 'node:assert'
 import Path from 'node:path'
 import Fs from 'node:fs'
 
-import { isSwiftSdkType } from '../dist/sdkgen.js'
+import { bundledModule } from './generateharness'
+
+const { isSwiftSdkType } = bundledModule('swift')
 
 
 
@@ -70,7 +72,7 @@ describe('swift SDK type guard', () => {
       unguarded,
       [],
       'These swift types are declared in the SDK module but missing from ' +
-      'SWIFT_SDK_TYPES in helpers/naming.ts. An API entity of the same name ' +
+      'SWIFT_SDK_TYPES in src/cmp/swift/Language_swift.ts. An API entity of the same name ' +
       'will fail the swift build with "invalid redeclaration". Add them.',
     )
   })

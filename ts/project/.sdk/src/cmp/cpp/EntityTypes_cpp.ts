@@ -15,8 +15,7 @@ import {
 
 import { CPP_RESERVED } from './utility_cpp'
 
-
-const LANG = 'cpp'
+import { LANG } from './Language_cpp'
 
 
 function cppIdent(name: string): boolean {

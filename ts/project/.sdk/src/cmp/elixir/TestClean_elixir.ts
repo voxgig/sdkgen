@@ -3,7 +3,6 @@ import {
   each,
   File,
   Content,
-  elixirAccessor,
   entityCollection,
   fact,
 } from '@voxgig/sdkgen'
@@ -16,6 +15,8 @@ import {
 import {
   elixirString,
 } from './utility_elixir'
+
+import { elixirAccessor } from './Language_elixir'
 
 
 // The canary sweep, the elixir port of TestClean_ts.ts: see that component.

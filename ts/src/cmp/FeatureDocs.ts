@@ -1,5 +1,6 @@
 import { featureApplies } from '../helpers/applicability'
 import { fact } from '../helpers/facts'
+import { languageFor } from '../helpers/targetLanguage'
 
 import { camelify, each } from 'jostraca'
 
@@ -77,10 +78,9 @@ function codeList(names: string[]): string {
 }
 
 
-const FIXED_ORDER_TARGETS = ['lean']
-
-function honoursActivationOrder(target: any): boolean {
-  return !FIXED_ORDER_TARGETS.includes(target?.name)
+// Whether a target's features run in the order they were added.
+function honoursActivationOrder(model: any, name: string): boolean {
+  return false !== languageFor(model, name).sdk?.ordered
 }
 
 

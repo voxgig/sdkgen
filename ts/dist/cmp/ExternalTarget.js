@@ -38,8 +38,7 @@ const ExternalTarget = (0, component_1.cmp)(function ExternalTarget(props) {
     }
     const entity = model.main[apidef_1.KIT].entity || {};
     const feature = model.main[apidef_1.KIT].feature || {};
-    // Consumer targets (go-cli, go-mcp, py-data, seneca-provider) switch every
-    // phase off and emit everything from Main.
+    // A consumer target switches every phase off and emits everything from Main.
     const phase = (0, facts_1.fact)(target, 'phase');
     const phaseActive = (name) => true === phase[name];
     (0, jostraca_2.Project)({}, () => {

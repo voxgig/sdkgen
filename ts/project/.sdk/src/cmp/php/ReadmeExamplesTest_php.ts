@@ -1,5 +1,5 @@
 
-import { cmp, File, Content, fact, featureDocs, entitySession, phpEntityAccessor } from '@voxgig/sdkgen'
+import { cmp, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 
 import { fileSeed } from './fileexample_php'
 import { formatPhpArray } from './utility_php'
+
+import { phpEntityAccessor } from './Language_php'
 
 
 // A PHP single-quoted literal: no interpolation, whatever the name holds.

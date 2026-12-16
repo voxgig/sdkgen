@@ -32,8 +32,10 @@ import {
 
 import { perlStringLiteral } from './utility_perl'
 
+import { LANG } from './Language_perl'
 
-const lit = (text: any): string => stringLiteral('perl', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Blocked without the ids its request needs, rather than sent with undef.
