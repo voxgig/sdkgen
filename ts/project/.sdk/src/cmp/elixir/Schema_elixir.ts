@@ -54,7 +54,8 @@ defmodule ${Name}.Schema do
 
     case :persistent_term.get(key, nil) do
       nil ->
-        spec = ${Name}.Json.parse(data)
+        # Kept: parsed inside a caller's struct scope, it would be freed with it.
+        spec = Voxgig.Struct.keep(${Name}.Json.parse(data))
         :persistent_term.put(key, spec)
         spec
 

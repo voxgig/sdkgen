@@ -398,8 +398,9 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # A vault provider's own requests meet the GET-only guard too.
+  # The specs may carry option nodes into the chain's Agent, outside the heap.
   defp build(f, specs, plugs, cache) do
-    Sekreto.new(specs,
+    Sekreto.new(S.keep(specs),
       plugins: plugs,
       cache: cache,
       refuse: fn method, url -> refusal(f, method, url) end

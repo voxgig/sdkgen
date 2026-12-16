@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/omni sdk-20261209-1102-0 (ruby/lib/voxgig_omni/util.rb)
-# Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+# VENDORED: @voxgig/omni sdk-20261216-1154-0 (ruby/lib/voxgig_omni/util.rb)
+# Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Omni internal JSON utilities.
 #
@@ -168,17 +168,29 @@ module VoxgigOmni
     end
 
     # Compact JSON text with map keys sorted, identical in every port.
-    def jsonstr(val)
+    # `seen` holds the ancestors of `val` only, so a cycle renders as
+    # "[Circular]" while a value shared by two siblings renders in full.
+    def jsonstr(val, seen = nil)
       return 'undefined' if val.equal?(ABSENT)
       return 'null' if val.nil?
       return val ? 'true' : 'false' if val.is_a?(TrueClass) || val.is_a?(FalseClass)
       return quote(val) if val.is_a?(String)
       return numstr(val) if isnum(val)
-      return '[' + val.map { |entry| jsonstr(entry) }.join(',') + ']' if islist(val)
 
-      if ismap(val)
-        keys = val.keys.map(&:to_s).sort
-        return '{' + keys.map { |key| quote(key) + ':' + jsonstr(val[key]) }.join(',') + '}'
+      if islist(val) || ismap(val)
+        seen ||= {}.compare_by_identity
+        return quote('[Circular]') if seen.key?(val)
+
+        seen[val] = true
+        out =
+          if islist(val)
+            '[' + val.map { |entry| jsonstr(entry, seen) }.join(',') + ']'
+          else
+            keys = val.keys.map(&:to_s).sort
+            '{' + keys.map { |key| quote(key) + ':' + jsonstr(val[key], seen) }.join(',') + '}'
+          end
+        seen.delete(val)
+        return out
       end
 
       return '[Function]' if val.is_a?(Proc) || val.is_a?(Method)

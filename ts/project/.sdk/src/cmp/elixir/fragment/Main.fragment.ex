@@ -148,7 +148,10 @@ defmodule ProjectName do
     client
   end
 
-  def prepare(client, fetchargs \\ nil) do
+  def prepare(client, fetchargs \\ nil),
+    do: ProjectName.Pipeline.scoped(fn -> prepare_(client, fetchargs) end)
+
+  defp prepare_(client, fetchargs) do
     fetchargs = if S.ismap(fetchargs), do: fetchargs, else: S.jm([])
     ctrl = H.or_(H.to_map(S.getprop(fetchargs, "ctrl")), S.jm([]))
 
@@ -251,7 +254,10 @@ defmodule ProjectName do
   # its own allow.op token first. Private, rather than a flag on fetchargs: a
   # caller-supplied marker would let anyone opt straight back out of the gate
   # by passing it.
-  defp raw_request(client, fetchargs) do
+  defp raw_request(client, fetchargs),
+    do: ProjectName.Pipeline.scoped(fn -> raw_request_(client, fetchargs) end)
+
+  defp raw_request_(client, fetchargs) do
     fetchdef =
       try do
         prepare(client, fetchargs)

@@ -518,7 +518,7 @@ defmodule ProjectName.MakeOptions do
           spec = S.clone(optspec)
           Enum.each(top, &S.delprop(spec, &1))
           Enum.each(named, &S.delprop(S.getprop(spec, "feature"), &1))
-          :persistent_term.put(key, spec)
+          :persistent_term.put(key, S.keep(spec))
           spec
 
         spec ->
