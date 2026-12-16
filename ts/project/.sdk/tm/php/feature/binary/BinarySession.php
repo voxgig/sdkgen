@@ -10,6 +10,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../utility/Binary.php';
 require_once __DIR__ . '/../../utility/Media.php';
 require_once __DIR__ . '/../../utility/Transfer.php';
+require_once __DIR__ . '/../../utility/Option.php';
 require_once __DIR__ . '/../../utility/Fetcher.php';
 
 // An upload session's driver: send(), token() and resume() of a session
@@ -78,7 +79,7 @@ class ProjectNameBinarySessions
 
     private static function apiOrigin(ProjectNameContext $ctx): ?array
     {
-        $base = $ctx->options['base'] ?? null;
+        $base = ProjectNameOption::option($ctx, ProjectNameOption::entry('base'));
         if (!is_string($base) || '' === (string)parse_url($base, PHP_URL_HOST)) {
             return null;
         }

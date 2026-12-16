@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK paging feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/Option.php';
 
 // Pagination support for list operations. On the way out (PreRequest) it
 // stamps page/limit (or a cursor) into the request query; on the way back
@@ -234,7 +235,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         }
 
         // A link to another origin is recorded, never followed, and ends the walk.
-        $base = $ctx->spec !== null ? $ctx->spec->base : ($ctx->options['base'] ?? '');
+        $base = $ctx->spec !== null ? $ctx->spec->base
+            : (ProjectNameOption::option($ctx, ProjectNameOption::entry('base')) ?? '');
         if (is_string($paging['next']) && $ctx->spec !== null) {
             $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '');
         }

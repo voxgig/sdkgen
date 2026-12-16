@@ -23,6 +23,7 @@ require(Cwd::abs_path("$__dir/../../utility/binary.pm"));
 require(Cwd::abs_path("$__dir/../../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/../../utility/fetcher.pm"));
+require(Cwd::abs_path("$__dir/../../utility/option.pm"));
 
 
 package ProjectNameBinarySession;
@@ -100,7 +101,7 @@ sub origin_of {
 
 sub api_origin {
   my ($ctx) = @_;
-  return origin_of(ProjectNameHelpers::gp($ctx->{options}, 'base'));
+  return origin_of(ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base}));
 }
 
 # The API's own origin, or a host the hosts option names.

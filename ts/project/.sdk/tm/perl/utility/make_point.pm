@@ -16,6 +16,7 @@ require(Cwd::abs_path("$__dir/prepare_method.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
 require(Cwd::abs_path("$__dir/op_key.pm"));
 require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -130,17 +131,17 @@ sub _select_point {
   }
 
   my $op = $ctx->{op};
-  my $options = $ctx->{options};
 
-  my $allow_op = ProjectNameHelpers::gpath($options, 'allow.op');
-  my $allow_ok = grep { ProjectNameUtilities::allowed($allow_op, $_) }
+  my $allowop = ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{allowop});
+  my $allow_ok = grep { ProjectNameOption::allows($allowop, $_) }
     ProjectNameUtilities::op_keys($ctx);
-  $allow_op = '' unless defined $allow_op && !ref $allow_op;
   unless ($allow_ok) {
+    my $allow_op = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'allow.op'});
+    $allow_op = '' unless defined $allow_op && !ref $allow_op;
     my $action = ProjectNameUtilities::op_action($ctx);
     my $named = defined $action ? "$op->{name}:$action" : $op->{name};
-    return (undef, $ctx->make_error('point_op_allow',
-      "Operation \"$named\" not allowed by SDK option allow.op value: \"$allow_op\""));
+    return (undef, $ctx->make_error('point_op_allow', "Operation \"$named\" not allowed by SDK option "
+      . $ProjectNameOption::OPTION{'allow.op'}{path} . " value: \"$allow_op\""));
   }
 
   if (!@{ $op->{points} }) {

@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { perlStringLiteral } from './utility_perl'
+import { perlObject, perlStringLiteral } from './utility_perl'
 
 import { LANG } from './Language_perl'
 
@@ -31,10 +31,17 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `$ENV{'${env}'}`])
+  // One option per line, a nested block on its key's line.
+  const fetchClient = `${model.const.Name}SDK->new({` + optionPairs(model, [...credential,
+    ['base', "'http://localhost:8080'"], ['system.fetch', '$mock_fetch']])
+    .map(([k, v]) => '\n    ' + perlStringLiteral(k) + ' => ' + (Array.isArray(v) ? perlObject(v) : v) + ',')
+    .join('') + '\n})'
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
@@ -150,10 +157,7 @@ my $mock_fetch = sub {
     }, undef);
 };
 
-my $client = ${model.const.Name}SDK->new({${credential.map(([name, env]) => `\n    '${name}' => $ENV{'${env}'},`).join('')}
-    'base' => 'http://localhost:8080',
-    'system' => { 'fetch' => $mock_fetch },
-});
+my $client = ${fetchClient};
 \`\`\`
 
 ### Run live tests

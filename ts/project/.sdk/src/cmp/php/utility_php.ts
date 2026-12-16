@@ -2,6 +2,17 @@
 import * as Path from 'node:path'
 
 import {
+  envName,
+  fact,
+  optionPairs,
+  serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
+
+import {
   clone,
   walk,
 } from '@voxgig/struct'
@@ -106,9 +117,53 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// Option pairs as a php array literal: inline, or with an indent one key per
+// line, each nested block on lines of its own.
+function phpOptionArray(pairs: OptionPairs, indent?: string, step: string = '    '): string {
+  if (null == indent) {
+    return '[' + pairs.map(([k, v]) =>
+      JSON.stringify(k) + ' => ' + (Array.isArray(v) ? phpOptionArray(v) : v)).join(', ') + ']'
+  }
+  const inner = indent + step
+  return '[' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '// ' + note) +
+    '\n' + inner + JSON.stringify(k) + ' => ' +
+    (Array.isArray(v) ? phpOptionArray(v, inner, step) : v) + ',')
+    .join('') + '\n' + indent + ']'
+}
+
+
+// A key-value pair at a dotted path, as php writes it inside an array.
+function phpPair(path: string, value: string): string {
+  const keys = path.split('.')
+  let out = "'" + keys.pop() + "' => " + value
+  for (const key of keys.reverse()) {
+    out = "'" + key + "' => [" + out + ']'
+  }
+  return out
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ? [['password', `getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return `new ${model.const.Name}SDK(${0 === pairs.length ? '' : phpOptionArray(pairs, '')})`
+}
+
+
 export {
   clean,
   formatPhpArray,
   formatPhpValue,
+  phpOptionArray,
+  phpPair,
   projectPath,
+  quickClient,
 }

@@ -54,6 +54,7 @@ sub new {
     $self->{ctrl}{signal} = $ctrl_raw->{signal} if ref $ctrl_raw->{signal} eq 'CODE';
     $self->{ctrl}{accept} = $ctrl_raw->{accept}
       if defined $ctrl_raw->{accept} && !ref $ctrl_raw->{accept};
+    $self->{ctrl}{headers} = $ctrl_raw->{headers} if Voxgig::Struct::ismap($ctrl_raw->{headers});
   }
   elsif ($basectx && $basectx->{ctrl}
       && !defined ProjectNameHelpers::get_ctx_prop($ctxmap, 'opname')) {
@@ -71,6 +72,10 @@ sub new {
 
   my $o = $gcp->($ctxmap, 'options');
   $self->{options} = Voxgig::Struct::ismap($o) ? $o : ($basectx ? $basectx->{options} : undef);
+
+  # The options read once, by slot, when make_options built them.
+  my $ot = $gcp->($ctxmap, 'optable');
+  $self->{optable} = Voxgig::Struct::islist($ot) ? $ot : ($basectx ? $basectx->{optable} : undef);
 
   # The clean registry, beside the options rather than in them.
   $self->{cleancfg} = $gcp->($ctxmap, 'cleancfg') // ($basectx ? $basectx->{cleancfg} : undef);

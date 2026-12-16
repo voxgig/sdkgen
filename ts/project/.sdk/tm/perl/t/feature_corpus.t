@@ -25,6 +25,8 @@ use JSON::PP ();
 
 use ProjectNameSDK;
 
+my $OPTION = ProjectNameSchema::option();
+
 my $TEST_JSON = Cwd::abs_path("$FindBin::Bin/../SDKREL/.sdk/test/test.json");
 
 unless (defined $TEST_JSON && -e $TEST_JSON) {
@@ -125,6 +127,97 @@ sub scripted_fetcher {
 }
 
 
+# Each option by every name a case may give it: its id and each path it was
+# set at; and each feature option by its feature and the key its source reads.
+my (%BYNAME, %BYKEY);
+for my $id (sort keys %$OPTION) {
+  my $entry = $OPTION->{$id};
+  $BYNAME{$id} = $entry;
+  $BYNAME{$_} = $entry for @{ $entry->{was} || [] };
+  $BYKEY{"$entry->{feature}.$entry->{key}"} = $entry if defined $entry->{feature};
+}
+my @NAMES = sort keys %BYNAME;
+
+
+# Where this SDK sets an option, by its id; a name no option has, beneath one
+# that has, follows it.
+sub path_of {
+  my ($name) = @_;
+  my ($head) = sort { length($b) <=> length($a) }
+    grep { $name eq $_ || 0 == index($name, "$_.") } @NAMES;
+  return defined $head ? $BYNAME{$head}{path} . substr($name, length $head) : $name;
+}
+
+
+# A value at a dotted path, merged with a map already there unless it replaces it.
+sub place {
+  my ($node, $path, $value, $replace) = @_;
+  my @keys = split /\./, $path;
+  my $last = pop @keys;
+  for my $key (@keys) {
+    $node->{$key} = {} unless Voxgig::Struct::ismap($node->{$key});
+    $node = $node->{$key};
+  }
+  my $here = $node->{$last};
+  $node->{$last} = !$replace && Voxgig::Struct::ismap($here) && Voxgig::Struct::ismap($value)
+    ? { %$here, %$value } : $value;
+  return;
+}
+
+
+sub place_options {
+  my ($node, $prefix, $options) = @_;
+  for my $key (sort keys %$node) {
+    my $value = $node->{$key};
+    my $name = '' eq $prefix ? $key : "$prefix.$key";
+    if (Voxgig::Struct::ismap($value) && %$value && grep { 0 == index($_, "$name.") } @NAMES) {
+      place_options($value, $name, $options);
+    }
+    else {
+      place($options, path_of($name), $value);
+    }
+  }
+  return;
+}
+
+
+# A case names an option by its id, or a path it was set at: each is placed
+# where this SDK sets it, before tokens are read, so a token stays as the case
+# wrote it. A feature's own key is renamed within its entry while the option
+# stays in the feature's block.
+sub translated {
+  my ($kase) = @_;
+  my %options;
+  place_options($kase->{options} || {}, '', \%options);
+
+  my $block = path_of('feature') . '.';
+  my $entry = sub {
+    my ($item) = @_;
+    return $item unless Voxgig::Struct::ismap($item) && defined $item->{name} && !ref $item->{name};
+    my $own = $block . $item->{name} . '.';
+    my %out;
+    for my $key (sort keys %$item) {
+      my $opt = 'name' eq $key ? undef
+        : $BYNAME{"feature.$item->{name}.$key"} // $BYKEY{"$item->{name}.$key"};
+      if (!defined $opt) {
+        $out{$key} = $item->{$key};
+      }
+      elsif (0 == index($opt->{path}, $own)) {
+        place(\%out, substr($opt->{path}, length $own), $item->{$key});
+      }
+      else {
+        place(\%options, $opt->{path}, $item->{$key});
+      }
+    }
+    return \%out;
+  };
+
+  my $feature = $kase->{feature};
+  $feature = [ map { $entry->($_) } @$feature ] if Voxgig::Struct::islist($feature);
+  return { %$kase, 'options' => \%options, 'feature' => $feature };
+}
+
+
 # Build a client the way a caller would.
 #
 # The plain constructor, not the test-mode one: the `test` feature is
@@ -134,10 +227,15 @@ sub scripted_fetcher {
 sub build_client {
   my ($kase, $sent, $at, $got) = @_;
   # A case's `options` are client options beside its features: a credential,
-  # a seam, even `test` itself.
-  my $opts = { 'test' => { 'active' => 1 }, %{ $kase->{options} || {} } };
-  $opts->{utility} = { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) };
-  $opts->{feature} = $kase->{feature} if defined $kase->{feature};
+  # a seam, even `test` itself. A key a token became is a dotted path.
+  my $opts = {};
+  place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
+  my $given = {};
+  place($given, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
+  $opts = { %$opts, %$given };
+  place($opts, path_of('feature'), $kase->{feature}, 1) if defined $kase->{feature};
+  place($opts, path_of('utility'),
+    { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
   return ProjectNameSDK->new($opts);
 }
 
@@ -454,16 +552,11 @@ sub step_once {
     is($items, $step->{items}, "$op->{key}: items streamed") if defined $step->{items};
     return $items;
   }
-  return invoke($client, $op, $ctrl, $args) unless Voxgig::Struct::ismap($step->{headers});
-  my $options = $client->{options};
-  my $had = exists $options->{headers};
-  my $prior = $options->{headers};
-  $options->{headers} = { %{ $prior || {} }, %{ $step->{headers} } };
-  my $ok = eval { invoke($client, $op, $ctrl, $args); 1 };
-  my $err = $@;
-  if ($had) { $options->{headers} = $prior } else { delete $options->{headers} }
-  die $err unless $ok;
-  return;
+  # A step's headers are its call's own, passed through the control.
+  $ctrl = { %{ $ctrl || {} },
+    'headers' => { %{ ($ctrl || {})->{headers} || {} }, %{ $step->{headers} } } }
+    if Voxgig::Struct::ismap($step->{headers});
+  return invoke($client, $op, $ctrl, $args);
 }
 
 
@@ -555,6 +648,78 @@ sub subset {
   }
 
   is($actual, $expect, $path);
+}
+
+
+# #WAS and #NOW: an option's earlier path and the path it is set at now;
+# #RETIRED: an option that is retired; #REQUIRED: one that is required.
+sub option_tokens {
+  my @entries = map { $OPTION->{$_} } sort keys %$OPTION;
+  my %tokens;
+  my ($moved) = grep { $_->{active} && @{ $_->{was} || [] } } @entries;
+  @tokens{ '#WAS', '#NOW' } = ($moved->{was}[0], $moved->{path}) if $moved;
+  my ($retired) = grep { defined $_->{retired} } @entries;
+  $tokens{'#RETIRED'} = $retired->{path} if $retired;
+  my ($required) = grep { $_->{active} && $_->{required} } @entries;
+  $tokens{'#REQUIRED'} = $required->{path} if $required;
+  return \%tokens;
+}
+
+
+# One case of any section: refused at construction, or its steps run against a
+# client of its options, then what it expects of the requests, the sink and,
+# for a feature section, the feature's own record.
+sub run_case {
+  my ($kase, $by_key, $label, $name) = @_;
+  if (defined $kase->{refused}) {
+    refusal($kase, $label);
+    return;
+  }
+
+  my $sent = [];
+  my @at;
+  my $got = [];
+  my $sunk = [];
+  my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) },
+    $sent, \@at, $got);
+
+  # A case-level ctrl is one control object every step shares.
+  my $shared = $kase->{ctrl};
+  for my $step (@{ $kase->{op} || [] }) {
+    my $op = defined $step->{direct} ? $DIRECT : $by_key->{ $step->{op} // '' };
+    ok(defined $op, "$label: operation " . ($step->{op} // '') . ' is known') or next;
+    my $ctrl = $step->{ctrl} || $shared || {};
+    my $wanterr = $step->{err};
+
+    for my $err (calls($client, $op, $step, $ctrl)) {
+      if (!defined $wanterr) {
+        ok(!defined $err, "$label: $op->{key} succeeded")
+          or diag("failed unexpectedly: $err");
+        next;
+      }
+
+      ok(defined $err, "$label: $op->{key} failed as expected") or next;
+
+      if (!ref $wanterr) {
+        # The CODE, not the message: make_error prefixes and humanises the
+        # text, so matching it would pass on any error mentioning the word.
+        my $code = (Scalar::Util::blessed($err) && $err->can('code'))
+          ? $err->code : undef;
+        is($code, $wanterr, "$label: error code");
+      }
+    }
+  }
+
+  if (my $pace = $kase->{pace}) {
+    my $most = busiest(\@at, $pace->{ms});
+    ok($most <= $pace->{max},
+      "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
+  }
+
+  check_sent($sent, $got, $kase->{sent}, $label) if defined $kase->{sent};
+  subset($sunk, $kase->{sink}, "$label: sink") if defined $kase->{sink};
+  subset(record($client, $name), $kase->{out}, "$label: _$name") if defined $name;
+  return;
 }
 
 
@@ -702,12 +867,12 @@ sub run_binary_case {
   my ($kase, $ref) = @_;
   my $label = $kase->{name} || '';
   my @sent;
-  my $opts = {
-    %{ $kase->{options} || {} },
-    'test' => { 'active' => 1 },
-    'utility' => { 'fetcher' => bytes_fetcher($kase->{res} || [ { status => 200, body => '' } ], \@sent) },
-  };
-  $opts->{feature} = $kase->{feature} if defined $kase->{feature};
+  my $opts = {};
+  place($opts, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
+  place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
+  place($opts, path_of('feature'), $kase->{feature}, 1) if defined $kase->{feature};
+  place($opts, path_of('utility'), { 'fetcher' => bytes_fetcher($kase->{res}
+    || [ { status => 200, body => '' } ], \@sent) }, 1);
   my $client = ProjectNameSDK->new($opts);
   my $acc = $ref->{accessor};
   my $ent = $client->$acc();
@@ -769,7 +934,7 @@ sub run_binary_section {
   }
   my $ran = 0;
   for my $raw (@$cases) {
-    my $kase = resolve($raw, { '#SLOT1' => $ref->{slot}, '#MEDIA' => $ref->{media} });
+    my $kase = resolve(translated($raw), { '#SLOT1' => $ref->{slot}, '#MEDIA' => $ref->{media} });
     my $label = $kase->{name} || '';
     $ran++;
     my $done = eval { run_binary_case($kase, $ref); 1 };
@@ -869,62 +1034,12 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     @tokens{ '#ALT', '#ACCEPT' } = ($alt->[0]{key}, $alt->[1]) if $alt;
     my $signing = signing_scheme($probe, $raw->{format});
     $tokens{'#HMAC'} = $signing->{name} if $signing;
-    my $kase = resolve($raw, \%tokens);
+    my $kase = resolve(translated($raw), \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
 
-    if (defined $kase->{refused}) {
-      refusal($kase, $label);
-      next;
-    }
-
     # Every failing case is reported, not only the first.
-    my $done = eval {
-      my $sent = [];
-      my @at;
-      my $got = [];
-      my $sunk = [];
-      my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) },
-        $sent, \@at, $got);
-
-      # A case-level ctrl is one control object every step shares.
-      my $shared = $kase->{ctrl};
-      for my $step (@{ $kase->{op} || [] }) {
-        my $op = defined $step->{direct} ? $DIRECT : $by_key{ $step->{op} // '' };
-        ok(defined $op, "$label: operation " . ($step->{op} // '') . ' is known') or next;
-        my $ctrl = $step->{ctrl} || $shared || {};
-        my $wanterr = $step->{err};
-
-        for my $err (calls($client, $op, $step, $ctrl)) {
-          if (!defined $wanterr) {
-            ok(!defined $err, "$label: $op->{key} succeeded")
-              or diag("failed unexpectedly: $err");
-            next;
-          }
-
-          ok(defined $err, "$label: $op->{key} failed as expected") or next;
-
-          if (!ref $wanterr) {
-            # The CODE, not the message: make_error prefixes and humanises the
-            # text, so matching it would pass on any error mentioning the word.
-            my $code = (Scalar::Util::blessed($err) && $err->can('code'))
-              ? $err->code : undef;
-            is($code, $wanterr, "$label: error code");
-          }
-        }
-      }
-
-      if (my $pace = $kase->{pace}) {
-        my $most = busiest(\@at, $pace->{ms});
-        ok($most <= $pace->{max},
-          "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
-      }
-
-      check_sent($sent, $got, $kase->{sent}, $label) if defined $kase->{sent};
-      subset($sunk, $kase->{sink}, "$label: sink") if defined $kase->{sink};
-      subset(record($client, $name), $kase->{out}, "$label: _$name");
-      1;
-    };
+    my $done = eval { run_case($kase, \%by_key, $label, $name); 1 };
     fail("$label: $@") unless $done;
   }
 
@@ -944,6 +1059,59 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   diag(sprintf('feature.%s: ran %d of %d case(s) against %d operation(s)',
     $name, $ran, scalar(@$cases), scalar(@ops)));
   ok($ran > 0, "at least one feature.$name case ran");
+}
+
+
+# The option sections. A case needing an option this SDK does not have (#WAS,
+# #RETIRED, #REQUIRED) skips by name, and a section whose every case does is
+# inert.
+for my $name (sort keys %{ $CORPUS->{option} || {} }) {
+  my $cases = ((($CORPUS->{option}{$name} || {})->{basic} || {})->{set}) || [];
+  ok(scalar(@$cases) > 0, "corpus section option.$name has cases") or next;
+
+  my $options = option_tokens();
+  my %by_key = map { $_->{key} => $_ } @ops;
+  my $ran = 0;
+  my @lacking;
+  for my $raw (@$cases) {
+    my $text = Voxgig::Struct::stringify($raw);
+    my $need = tokens_used($raw);
+    my ($absent) = grep { !defined $options->{$_} && $text =~ /\Q$_\E\b/ }
+      ('#WAS', '#NOW', '#RETIRED', '#REQUIRED');
+    if (defined $absent) {
+      diag(sprintf('skip "%s": needs %s, which this SDK does not have', $raw->{name} // '', $absent));
+      push @lacking, $absent;
+      next;
+    }
+    if ($need > scalar(@ops)) {
+      diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
+        $raw->{name} // '', $need, scalar(@ops)));
+      next;
+    }
+    my $missing = missing_feature($raw, \%have);
+    if (defined $missing) {
+      diag(sprintf('skip "%s": needs the %s feature, which this SDK does not generate',
+        $raw->{name} // '', $missing));
+      next;
+    }
+
+    my %tokens = %$options;
+    $tokens{ '#OP' . ($_ + 1) } = $ops[$_]{key} for 0 .. $need - 1;
+    my $kase = resolve(translated($raw), \%tokens);
+    my $label = $kase->{name} || '';
+    $ran++;
+    my $done = eval { run_case($kase, \%by_key, $label); 1 };
+    fail("$label: $@") unless $done;
+  }
+
+  if (0 == $ran && scalar(@lacking) == scalar(@$cases)) {
+    my %named = map { $_ => 1 } @lacking;
+    diag(sprintf('option.%s: inert (every case needs an option this SDK does not have: %s)',
+      $name, join(', ', sort keys %named)));
+    next;
+  }
+  diag(sprintf('option.%s: ran %d of %d case(s)', $name, $ran, scalar(@$cases)));
+  ok($ran > 0, "at least one option.$name case ran");
 }
 
 done_testing();
