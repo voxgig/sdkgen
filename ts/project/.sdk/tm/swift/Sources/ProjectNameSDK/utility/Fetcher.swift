@@ -567,7 +567,7 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
     return try one(fullurl, fetchdef)
   }
 
-  throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
+  throw ctx.makeError("fetch_invalid", optionPath("system.fetch") + " is not a valid function")
 }
 
 

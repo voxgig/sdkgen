@@ -21001,6 +21001,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'swift',
     needs: 'make and swift',
     command: () => null == toolchain('swift') ? null : makeTest(),
+    ran: /^\s*Executed [1-9]\d* tests?, with (?:[1-9]\d* tests? skipped and )?0 failures\b/m,
   },
   {
     target: 'rust',
