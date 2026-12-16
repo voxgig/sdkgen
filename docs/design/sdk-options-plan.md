@@ -2098,6 +2098,56 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The port was written without a
   swift toolchain, so neither that test nor the reading of the earlier
   templates has been run. *Filed 2026-12-16 from P4.*
+- lua's make-options differs from ts's in six places, none of them made
+  by its port, and each stays for a reason of the language. *Filed
+  2026-12-16 from P4.* A `utility` key replaces the member its camelCase
+  name spells in snake case, and any other is kept in `custom`, as in php,
+  since lua's utility members are snake case. The transport in
+  `system.fetch` and the `extend` instances are held out of struct's
+  clone, merge and validation, which make data of a table that carries
+  functions, and are put back after. `extend` is consumed once its
+  features are added: the options and the table drop it, since each
+  instance holds its client and struct's clone has no cycle guard, so
+  `options_map()` never shows it, where ts's `options()` does. No
+  `system.fetch` default is placed, since lua has no runtime fetch: the
+  fetcher falls back to its own transport where the option is unset, as
+  rb's does. A scheme that signs with a digest the vendored crypto lacks
+  is refused as `hmac_digest`, as in rust, c and cpp. And two messages
+  are spelled in lua, each what a lua caller writes: `auth_required` ends
+  `pass <auth path> = false`, as the item on `auth = false` above says,
+  and a server variable it cannot fill is refused naming
+  `{ server = { <name> = "..." } }`, at the option's path, where ts writes
+  `{ server: { <name>: '...' } }`. That refusal is a plain error, uncoded
+  and uncleaned, as ts's is, so lua is with ts, js and java in the item on
+  `server_var_required` above. It merges `clean.keys` by index, falls back
+  to the default on a fractional `limit.buffer`, and raises struct's own
+  error, cleaned, on an invalid option, as ts does.
+- lua reads an empty `feature.idempotency.header` as a header named `''`
+  in its idempotency feature and in its binary transfer alike, as perl
+  does, where ts reads it as the default `Idempotency-Key`. Reading it as
+  the default changes what an SDK that moves nothing does, so it waits for
+  the canonical release with php's item above (R15). *Filed 2026-12-16
+  from P4.*
+- lua's `client.options` is a field of the client's table and still takes
+  an assignment (F16). Since D20 closed F16 in lua it holds a copy made at
+  construction, so neither an assignment there nor a write inside it
+  reaches a request, and `options_map()` copies the map the client reads.
+  In 4.77.0 the field was the map the root context read: a header written
+  inside its `headers`, a replaced `base` and a replaced `apikey` reached
+  the next request, and clearing its `auth` sent no credential, which
+  4.77.0's own secrets suite pinned as the one suppression lua could
+  express. A map assigned in its place was what `direct()` read, so one
+  without `allow` refused the call, and what every call took its headers
+  from. A construction test pins a nested write, a replaced `base` and an
+  assignment, and fails on 4.77.0's templates. `auth = false` at
+  construction, which 4.77.0 read too, is the suppression now, and the
+  secrets suite's two tests of it say so in their names. The canonical
+  release can make the field read-only, as filed for py above, so the
+  assignment fails where it now does nothing. *Filed 2026-12-16 from P4.*
+- lua removes a header from one call with `false`, since a table holds no
+  nil, where ts removes one given as `null` (D21): `{ headers = {
+  ["x-request-id"] = false } }`. It is how a lua caller writes the pair, as
+  `auth = false` is, so it stays. *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

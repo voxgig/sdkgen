@@ -113,7 +113,7 @@ const SUITES: Record<string, Suite> = {
   },
   lua: {
     file: 'lua/test/feature/secrets/secrets_feature_test.lua',
-    gate: /^describe\("secrets", function\(\)\s*(--[^\n]*\n\s*)*if nil == \(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\("[^"]+"\)\s*return\s*end/m,
+    gate: /^describe\("secrets", function\(\)\s*(--[^\n]*\n\s*)*if nil == runner\.at_home\(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\("[^"]+"\)\s*return\s*end/m,
     whole: (src) => 2 === count(src, /^describe\(/gm) &&
       1 === count(src, /^describe\("secrets with auth off", function\(\)$/gm)
       ? null : 'not the gated describe and the auth-off one',

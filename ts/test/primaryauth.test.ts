@@ -66,7 +66,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   lua: {
     file: 'lua/test/primary_utility_test.lua',
-    reads: /if nil == \(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\(/,
+    reads: /if nil == testrunner\.at_home\(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\(/,
     runs: /runsection, "prepareAuth"/,
   },
   c: {

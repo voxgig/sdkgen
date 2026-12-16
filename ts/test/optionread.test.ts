@@ -169,6 +169,21 @@ const SWIFT_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\b(gp|gpath|getprop|getpath)\(\s*SdkSchema\.optspec\s*,/],
 ]
 
+// A lua feature reads its own options from a table named as the client's is,
+// so a literal key is an option read only where it names a client option.
+const LUA_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /\b_?client:options_map\(\)/],
+  ['an option by a literal key in a map',
+    /\bvs\.get(prop|path)\(\s*(ctx\.)?(options|opts)\s*(or\s*\{\}\s*)?,\s*"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
+  ['a config default by its id',
+    /(?<![\w.])(ctx\.)?config\.options\b|\bget(prop|path)\(\s*(ctx\.)?config\s*,\s*["']options\b/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key',
+    /\bOPTSPEC\s*(\.\w|\[)|\bget(prop|path)\(\s*(schema\.)?OPTSPEC\s*(or\s*\{\}\s*)?,\s*"/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
@@ -178,9 +193,11 @@ const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|ge
 const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
 const CLJ_CLIENT_MAP = /@\(:_?options\s+client\)/
 const SWIFT_CLIENT_MAP = /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?(self\.)?options\b|=\s*self\.options\b/
+const LUA_CLIENT_MAP = /\bself\._?options\b\s*(\.\w|\[)|\bget(prop|path)\(\s*self\._?options\b/
 
 // py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
+const LUA_COMMENT = /^\s*(--|\/\/|\*|\/\*)/
 
 // A target's runtime sits under `src` unless its reader names other roots.
 type Reader = {
@@ -295,6 +312,14 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.swift$/,
     roots: ['Sources'],
     skip: /^tm[\\/]swift[\\/]Sources[\\/]ProjectNameSDK[\\/](Struct|feature[\\/]secrets[\\/](plugins?|sekreto))[\\/]/,
+  },
+  // A lua template's runtime sits in its own folders, beside its tests; the vendored libraries are not read.
+  lua: {
+    forms: LUA_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.lua$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.lua$/,
+    roots: ['core', 'utility', 'feature'], comment: LUA_COMMENT, client: LUA_CLIENT_MAP,
+    skip: /^tm[\\/]lua[\\/](utility[\\/]struct|feature[\\/](hmac[\\/]crypto|secrets[\\/](plugin|sekreto|native)))[\\/.]/,
   },
 }
 
@@ -714,6 +739,45 @@ describe('options are read through the table', () => {
       assert.ok(!SWIFT_FORMS.some(([, form]) => form.test(line)), line)
     }
   })
+
+
+  test('lua: each form finds the read it names', () => {
+    const old = [
+      '  local testmode = vs.getpath(options, "__derived__.testmode") == true',
+      '  local max = xfer.numeric_option(vs.getprop(ctx.options, "maxBuffer"), MAX_BUFFER)',
+      '  local base = ctx.spec ~= nil and ctx.spec.base or (ctx.options or {})["base"]',
+      '  local options = ctx.client:options_map()',
+      '  local options = self.client:options_map()',
+      '  local b = vs.getprop(options, "base")',
+      '  local declared = vs.getpath(ctx.config, "options.auth")',
+      '  local apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)',
+      '    spec = schema.OPTSPEC.clean',
+      '    xfer.numeric_option(vs.getprop(schema.OPTSPEC or {}, "maxBuffer"), DEFAULT_MAX))',
+    ]
+    for (const line of old) {
+      assert.ok(LUA_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '  local featureorder = vs.getpath(self.options, "__derived__.featureorder")',
+      '  return helpers.allowed(vs.getpath(self.options, "allow.op"), op)',
+      '    self.options["extend"] = nil',
+    ]) {
+      assert.ok(LUA_CLIENT_MAP.test(line), line)
+    }
+    for (const line of [
+      '  rootctx.options = self._options',
+      '  local out = vs.clone(self._options)',
+      '  self.options = vs.clone(self._options)',
+      '  drop(self._options, OPTION.extend.path)',
+      '    xfer.numeric_option(optionmod.walk(schema.OPTSPEC, BUFFER.path), DEFAULT_MAX))',
+      '  local known = type(ssl.config) == "table" and ssl.config.options or nil',
+    ]) {
+      assert.ok(!LUA_FORMS.some(([, form]) => form.test(line)) && !LUA_CLIENT_MAP.test(line), line)
+    }
+    // A feature's own map, outside the client's file, where the client's form is not read.
+    assert.ok(!LUA_FORMS.some(([, form]) => form.test('  local sink = self.options["sink"]')))
+  })
+
 
   for (const target of Object.keys(READERS)) {
     test(target + ': no template or component reads an option the old way', () => {

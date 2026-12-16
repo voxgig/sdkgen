@@ -811,11 +811,11 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure` and `swift` targets read their options through the table, so a template or
-component written for one of them, a package's included, reads an option
-the same way. It then reads the option wherever a project sets it. The
-names below are those of `ts` and
-`js`. A `go` template takes each from the generated `core` package, in Go's
+`clojure`, `swift` and `lua` targets read their options through the table, so
+a template or component written for one of them, a package's included, reads
+an option the same way. It then reads the option wherever a project sets it.
+The names below are those of `ts` and `js`.
+A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
 `utility/option.py`. An `rb` template calls them in snake case on the
@@ -828,8 +828,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `rust` template](#in-a-rust-template),
 [a `c` template](#in-a-c-template),
 [a `cpp` template](#in-a-cpp-template),
-[a `clojure` template](#in-a-clojure-template) and
-[a `swift` template](#in-a-swift-template) have names of their own.
+[a `clojure` template](#in-a-clojure-template),
+[a `swift` template](#in-a-swift-template) and
+[a `lua` template](#in-a-lua-template) have names of their own.
 
 ### `OPTION`
 
@@ -969,6 +970,18 @@ id the target carries no record of gives `nil`, which the accessor reads as
 no value. `optionPath(id)` gives the path a caller sets an option at, and
 `featurePath(name, key)` the path of a feature's option, which a message
 that names the option prints.
+
+### In a `lua` template
+
+The generated `schema.lua` holds the entries as `OPTION`, keyed by id, and
+the module `utility/option.lua` returns them beside the accessors, in snake
+case: `option(ctx, OPTION.base)` or `option(ctx, OPTION["auth.prefix"])`,
+`feature_option`, `feature_options`, `option_at`, `config_option` and
+`secrets_active`, with the derived entries in `DERIVED`:
+`option(ctx, DERIVED.testmode)` says whether the client is in test mode. A
+template takes them with `require("utility.option")`. An entry's `path` is
+where a caller sets the option, and `feature_path(name, key)` gives the same
+for a feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 

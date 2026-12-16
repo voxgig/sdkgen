@@ -238,7 +238,7 @@ describe("${entity.Name}Entity", function()
     -- Inbound: streaming active -> yields each item from the feature.
     local config = require("config_shared")()
     if type(config.feature) == "table" and config.feature.streaming ~= nil then
-      local streamsdk = sdk.test(seed, { feature = { streaming = { active = true } } })
+      local streamsdk = sdk.test(seed, runner.at_path({ feature = { streaming = { active = true } } }))
       local got = {}
       for item in streamsdk:${entity.Name}(nil):stream("list", nil, nil) do
         if vs.islist(item) then
@@ -361,7 +361,7 @@ ${fixtureIdentity(entity)}
   local options = {}
   options["entity"] = entity_data["existing"]
 
-  local client = sdk.test(options, extra)
+  local client = sdk.test(options, runner.at_path(extra))
 
 `)
 
@@ -415,7 +415,7 @@ ${fixtureIdentity(entity)}
       },
       extra or {},
     })
-    client = sdk.new(helpers.to_map(merged_opts))
+    client = sdk.new(runner.at_path(helpers.to_map(merged_opts)))
   end
 
   local live = env["${ENVVAR.live}"] == "TRUE"
@@ -1066,7 +1066,7 @@ function failureTests(entity: ModelEntity): string {
 
     local config = require("config_shared")()
     if type(config.feature) == "table" and config.feature.rbac ~= nil then
-      local denied = sdk.test(nil, { feature = { rbac = { active = true, deny = true } } })
+      local denied = sdk.test(nil, runner.at_path({ feature = { rbac = { active = true, deny = true } } }))
       local dok, derr = pcall(function()
         for _ in denied:${Entity}(nil):stream("list", nil, nil) do end
       end)
@@ -1086,7 +1086,7 @@ function failureTests(entity: ModelEntity): string {
 
   it("should fire PreUnexpected", function()
     local hook = FailHook.new()
-    local client = sdk.new({ feature = { test = { active = true } }, extend = { hook } })
+    local client = runner.extended_client({ feature = { test = { active = true } }, extend = { hook } })
 
     local out, err = client:${Entity}(nil):list(nil, nil)
     assert.is_nil(out)
@@ -1117,7 +1117,7 @@ function validateTest(entity: ModelEntity): string {
       pending("feature not present in this SDK: validate")
       return
     end
-    local client = sdk.test(nil, { feature = { validate = { active = true } } })
+    local client = sdk.test(nil, runner.at_path({ feature = { validate = { active = true } } }))
     local _, err = client:${entity.Name}(nil):${bad.op}({ ${args} }, nil)
     assert.are.equal("validate_failed", type(err) == "table" and err.code or nil)
   end)
