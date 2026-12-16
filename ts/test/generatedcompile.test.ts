@@ -16119,6 +16119,8 @@ describe('probes driven through a generated SDK', () => {
       ('' === extra ? '' : '-agent')
     if (!generated.has(key)) {
       const sdkroot = Path.join(tmp, key)
+      // Standing before the test that generates it, the tree outlives that test.
+      Fs.mkdirSync(sdkroot, { recursive: true })
       generated.set(key, generateTo(target, sdkroot, MEDIA_MODEL + extra, features).then(() => sdkroot))
     }
     return generated.get(key)!
