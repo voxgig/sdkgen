@@ -3431,6 +3431,7 @@ The files of each target change as follows.
 | `cpp` | `utility/prepare_headers.cpp` | A call's own headers replace the client's of the same name. |
 | `cpp` | `utility/prepare_auth.cpp`, `utility/prepare_method.hpp` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
 | `cpp` | The tests under `test/` | The same as in `rust`. |
+| `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

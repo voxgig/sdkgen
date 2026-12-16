@@ -144,13 +144,13 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
   const key = showKey && null != optionPath(model, 'apikey')
   const secret = showSecret && null != optionPath(model, 'password')
   const pairs: OptionPairs = optionPairs(model, [
-    ...(key ? [['apikey', 'Value(apikey ? apikey : "")'] as [string, any]] : []),
+    ...(key ? [['apikey', 'Value(key ? key : "")'] as [string, any]] : []),
     ...(secret ? [['password', 'Value(secret ? secret : "")'] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Value("<' + v.name + '>")'])] as [string, any]]),
   ])
   return 0 === pairs.length ? 'auto client = ' + SDK + '::create();' :
-    (key ? 'const char* apikey = std::getenv("' + envName(model) + '_APIKEY");\n' : '') +
+    (key ? 'const char* key = std::getenv("' + envName(model) + '_APIKEY");\n' : '') +
     (secret ? 'const char* secret = std::getenv("' + envName(model) + '_SECRET");\n' : '') +
     'auto client = std::make_shared<' + SDK + '>(vmap({' +
     pairs.map(([k, v]) => '\n    {"' + cppEscape(k) + '", ' + cppOptionValue(v) + '},').join('') +
