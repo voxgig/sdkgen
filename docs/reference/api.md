@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`,
+`cpp` and `swift` targets read their options through the table, so a template or
 component written for one of them, a package's included, reads an option
 the same way. It then reads the option wherever a project sets it. The
 names below are those of `ts` and
@@ -826,8 +826,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
-[a `c` template](#in-a-c-template) and
-[a `cpp` template](#in-a-cpp-template) have names of their own.
+[a `c` template](#in-a-c-template),
+[a `cpp` template](#in-a-cpp-template) and
+[a `swift` template](#in-a-swift-template) have names of their own.
 
 ### `OPTION`
 
@@ -940,6 +941,19 @@ derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
 the client is in test mode. `util::optionPath(id)` gives the path a caller
 sets an option at, and `util::featurePath(name, key)` the same for a
 feature's option, which a message that names the option prints.
+
+### In a `swift` template
+
+The generated `core/Schema.swift` holds the entries as `SdkSchema.option`,
+and `utility/Option.swift` holds them as `OPTION`, keyed by id, beside the
+accessors as functions of the SDK's module: `option(ctx, OPTION["base"])`,
+`featureOption`, `featureOptions`, `optionAt`, `configOption` and
+`secretsActive`, with the derived entries in `DERIVED`:
+`option(ctx, DERIVED.testmode)` says whether the client is in test mode. An
+id the target carries no record of gives `nil`, which the accessor reads as
+no value. `optionPath(id)` gives the path a caller sets an option at, and
+`featurePath(name, key)` the path of a feature's option, which a message
+that names the option prints.
 
 ### A call's `headers`
 

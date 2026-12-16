@@ -1767,9 +1767,22 @@ To be confirmed and filed, and fixed in P4 unless noted.
   SDK's own error there, as `auth_required` is.
 - swift ends the process with `fatalError` on an invalid option or a
   missing server variable, since its initialiser cannot throw
-  (`tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift:136`).
+  (`makeOptionsUtil` in `tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift`).
+  *Amended 2026-12-16 from P4.* Left as it is: making the initialiser
+  throw changes its signature, a break no minor may make (R15). The port
+  gathers every refusal into that one trap, which ends with the message
+  of the error `makeOptionsThrowing` raises, checking in ts's order, and
+  the refusals the design adds take the same path. The generated
+  construction test checks each of them by its code through
+  `makeOptionsThrowing`, as the keyless test checks `auth_required`
+  through `requireCredential`.
 - swift's schema falls back to an empty spec when its JSON fails to parse
   (`src/cmp/swift/Schema_swift.ts`), so validation would pass anything.
+  *Fixed 2026-12-16 from P4:* the schema traps on first use, naming the
+  parse error, which changes nothing for an SDK whose generated schema
+  parses. Its config fell back to an empty map the same way
+  (`src/cmp/swift/Config_swift.ts`), which builds every client without the
+  model's defaults, and traps the same way now.
 - lua has no `auth: null`: a nil in a table is an absent key. #579 spells
   it `auth = false` there, and D29's `auth.active` gives every target one
   spelling.
@@ -2009,6 +2022,40 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the member a method, as ts's `options()` is, so the assignment fails to
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
+- swift's make-options differs from ts's in three places beyond the trap
+  and the `server_var_required` code filed above, none of them made by its
+  port, and each is what an SDK that moves nothing does, so each waits for
+  the canonical release (R15). *Filed 2026-12-16 from P4.* An invalid
+  option is refused as `options_invalid`, as in go, where ts raises
+  struct's error. `server_var_required` writes `- pass` where ts writes
+  `— pass`, as java and perl do. And a `utility` key replaces a member
+  only for `fetcher` and `multipartBoundary`, keeping any other in
+  `custom`, where ts replaces the member the key names: each member has a
+  closure type of its own, so each needs a cast of its own, which waits
+  for a change built where a swift toolchain compiles it. Three stay, each
+  for a reason of the language. `auth_required` ends
+  `pass options.entries["auth"] = .null`, and the server-variable refusal
+  names `options.entries["server"] = .map(server)` with the variable set
+  in it, each nested at the option's path in the syntax a swift caller
+  writes, where ts writes `auth: null` and `{ server: { <name>: '...' } }`.
+  No `system.fetch` default is placed, since swift has no runtime `fetch`
+  to place, and the transport is its own where the option is unset. And a
+  scheme that signs with a digest other than SHA-256 is refused as
+  `hmac_digest`, as in c, cpp and rust, since the vendored crypto carries
+  SHA-256 alone.
+- swift's root context still takes a write into its `options`, a public
+  property that a context built by hand needs, and `getRootCtx()` hands it
+  to any caller, where ts keeps its root context to the client. Since D20
+  closed F16 in swift it holds a copy made at construction, as rust's
+  does, so no write into it reaches a request. Before the port it held the
+  client's own map: each call copied its headers from that map and read
+  `base` through its parent context, so by the templates' code a header
+  written inside `headers` and a replaced `base` were sent, and a map
+  assigned in place of the whole sent its `base`. `optionsMap()` copied
+  the client's map then too, and the client's own map was private. A
+  construction test pins all three writes. The port was written without a
+  swift toolchain, so neither that test nor the reading of the earlier
+  templates has been run. *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

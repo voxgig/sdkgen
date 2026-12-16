@@ -1028,7 +1028,7 @@ new default, and added.
 
 A target says that it reads its options through the table with
 `provides: { option: true }` in its model. The `ts`, `js`, `go`, `py`, `rb`,
-`php`, `perl`, `java`, `rust`, `c` and `cpp` targets do. A target that
+`php`, `perl`, `java`, `rust`, `c`, `cpp` and `swift` targets do. A target that
 wraps another declares it where each option it sets for its client goes at
 the option's path, as `go-cli`, `go-mcp` and `py-data` do.
 
@@ -1059,7 +1059,8 @@ holds, the config is written as data, whatever
 `main.kit.config.repr` says, since the literal form writes each default at
 its id. `options()` still returns the validated map, a copy, keyed by path,
 as `options_map()` does in `py`, `php`, `perl` and `rust`, `options_map`
-in `rb`, `sdk_options_map(client)` in `c` and `optionsMap()` in `cpp`.
+in `rb`, `sdk_options_map(client)` in `c` and `optionsMap()` in `cpp` and
+`swift`.
 
 ### Feature options are records too
 
