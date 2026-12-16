@@ -229,7 +229,7 @@ let offline (opts : value) : value =
 (* A client the sweep cannot build leaves nothing swept: a harness error, not
  * a leak. *)
 let construct (opts : value) : sdk_client =
-  try Sdk_client.make (offline opts)
+  try Sdk_client.make (at_path (offline opts))
   with e ->
     failwith ("clean harness: the client could not be constructed, so nothing was swept: "
               ^ Printexc.to_string e)
@@ -238,7 +238,7 @@ let construct (opts : value) : sdk_client =
  * written on the transport's own copy, which no diagnostic reads. *)
 let signs () : bool =
   let c = construct (jo [("apikey", Str (canary_of "apikey")); ("secret", Str (canary_of "secret"))]) in
-  let name = getpath_s c.cl_options "auth.scheme" in
+  let name = getpath_s (at_home (client_options_map c)) "auth.scheme" in
   match getp (Sdk_config.make_config ()) "schemes" with
   | List r -> List.exists (fun s -> getp s "kind" = Str "hmac" && veq (getp s "name") name) !r
   | _ -> false
@@ -456,9 +456,9 @@ let () =
        * message quotes the value it rejected. *)
       let rejected =
         try
-          ignore (Sdk_client.make (offline (jo [
+          ignore (Sdk_client.make (at_path (offline (jo [
               ("apikey", jo [("value", Str (canary_of "apikey"))]);
-              ("clean", jo [("values", Str (canary_of "value"))])])));
+              ("clean", jo [("values", Str (canary_of "value"))])]))));
           None
         with e -> Some e in
       (match rejected with
@@ -506,8 +506,9 @@ let () =
       value_forms sinks "direct" direct;
       (* The clean registry holds every credential in plain form, and is no option. *)
       let key = canary_of "apikey" in
-      let held = client_options_map (construct (jo [("apikey", Str key)])) in
-      let heldjson = jsonify held in
+      let given = client_options_map (construct (jo [("apikey", Str key)])) in
+      let held = at_home given in
+      let heldjson = jsonify given in
       check_vstr "options_map keeps the caller's apikey" (getp held "apikey") key;
       let heldrest =
         let n = String.length key and m = String.length heldjson in
@@ -627,10 +628,10 @@ let () =
 let () =
   test "clean.the_generated_configs_own_clean_block_is_honoured" (fun () ->
       let base = make_context_impl (default_ctxspec ()) None in
-      let config = jo [("options", jo [("clean", jo [
-          ("keys", Str "zzsens"); ("values", Str "CONFIG-SEEDED-1")])])] in
+      let config = jo [("options", at_path (jo [("clean", jo [
+          ("keys", Str "zzsens"); ("values", Str "CONFIG-SEEDED-1")])]))] in
       let cctx = { base with c_config = config;
-                             c_options = jo [("clean", jo [("values", Str "CALLER-SEEDED-2")])] } in
+                             c_options = at_path (jo [("clean", jo [("values", Str "CALLER-SEEDED-2")])]) } in
       let opts = make_options_util cctx in
       let ctx = { cctx with c_options = opts } in
       check_vstr "both seeded values are masked"
@@ -638,8 +639,21 @@ let () =
       let out = clean_util ctx (jo [("my_zzsens", Str "x"); ("other", Str "y")]) in
       check_vstr "the config's key name is sensitive" (getp out "my_zzsens") mask;
       check_vstr "an ordinary name is kept" (getp out "other") "y";
-      check_vstr "the config's keys are left alone" (getpath_s config "options.clean.keys") "zzsens";
-      check_vstr "the config's values are left alone" (getpath_s config "options.clean.values") "CONFIG-SEEDED-1")
+      check_vstr "the config's keys are left alone"
+        (getpath_s config ("options." ^ path_of "clean.keys")) "zzsens";
+      check_vstr "the config's values are left alone"
+        (getpath_s config ("options." ^ path_of "clean.values")) "CONFIG-SEEDED-1")
+
+(* A clean setting is never a secret, wherever the model places it: a moved
+ * list of key names is not registered, though a name it holds is masked. *)
+let () =
+  test "clean.a_clean_setting_registers_nothing_where_the_model_places_it" (fun () ->
+      let base = make_context_impl (default_ctxspec ()) None in
+      let ctx = { base with c_config = jo [("options", empty_map ())];
+                            c_options = at_path (jo [("clean", jo [("keys", Str "key,pass")])]) } in
+      ignore (make_options_util ctx);
+      check_vstr "the list of key names is kept" (clean_util ctx (Str "a key,pass b")) "a key,pass b";
+      check_vstr "a name the list holds is masked" (getp (clean_util ctx (jo [("pass", Str "v")])) "pass") mask)
 
 let () =
   test "clean.add_sensitive_registers_every_scalar_under_a_sensitive_name" (fun () ->
@@ -861,11 +875,11 @@ let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : va
   if signs () then setp feature "hmac" (jo [("active", Bool true)]);
   let clean = jo [("values", Str (canary_of "value"))] in
   List.iter (fun (k, v) -> setp clean k v) cleanopts;
-  let client = Sdk_client.make (jo [
+  let client = Sdk_client.make (at_path (jo [
       ("base", Str "https://api.example.test");
       ("apikey", Str (canary_of "apikey")); ("secret", Str (canary_of "secret"));
       ("feature", feature); ("clean", clean);
-      ("system", jo [("fetch", fetch)])]) in
+      ("system", jo [("fetch", fetch)])])) in
   client.cl_features <- client.cl_features @ [capture_feature sinks];
   client
 

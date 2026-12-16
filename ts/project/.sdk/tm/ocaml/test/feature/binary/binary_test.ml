@@ -18,6 +18,12 @@ let check what ok = if not ok then raise (Check what)
 let check_eq what got want =
   if got <> want then raise (Check (what ^ ": got " ^ String.escaped got ^ ", want " ^ String.escaped want))
 
+(* Clients of options written where the generator sets them, at this SDK's model paths. *)
+let make_client (opts : value) : sdk_client = Sdk_client.make (Testutil.at_path opts)
+
+let test_client (testopts : value) (opts : value) : sdk_client =
+  Sdk_client.test_with testopts (Testutil.at_path opts)
+
 let plugins = Sdk_config.binary_plugins ()
 
 let has name =
@@ -173,7 +179,7 @@ let select (point : value) = match action point with "" -> [] | a -> [("$action"
 (* The entities the generator marked as upload sessions: a session's append
    is its driver's, not a slot. *)
 let session_entities () : string list =
-  let probe = Sdk_client.make (jo [("base", Str "http://probe.test"); ("auth", Null)]) in
+  let probe = make_client (jo [("base", Str "http://probe.test"); ("auth", Null)]) in
   List.filter (fun ename ->
       match Sdk_client.entity probe ename Noval with
       | Some ent -> ent.e_session <> None
@@ -216,7 +222,7 @@ let slots () =
   (!read, !write, !multipart)
 
 let client ?(opts = []) ?(sdk = []) () : sdk_client =
-  Sdk_client.make (jo ([("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
+  make_client (jo ([("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let handle (cl : sdk_client) (s : slot) : entity_obj * binary_handle =
@@ -700,7 +706,7 @@ let recording fetch_body =
       json_answer 200 [("etag", Str "\"v2\"")] "{\"id\":\"p1\"}")
 
 let join_client ?(sdk = []) fetch =
-  Sdk_client.make (jo ([("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
+  make_client (jo ([("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo [("active", Bool true); ("connect", Num 5000.); ("idle", Num 5000.)])])] @ sdk))
 
 let join_cases (s : slot) =
@@ -788,7 +794,7 @@ let limit_fetch = Func (fun _ args _ _ ->
 let limit_client ?(timeout = []) opts =
   clock := 0.;
   let now = Func (fun _ _ _ _ -> Num !clock) in
-  Sdk_client.make (jo [("base", Str "http://limits.test"); ("auth", Null); ("system", jo [("fetch", limit_fetch)]);
+  make_client (jo [("base", Str "http://limits.test"); ("auth", Null); ("system", jo [("fetch", limit_fetch)]);
                        ("feature", jo ([("binary", jo (("now", now) :: opts))]
                                        @ (if timeout = [] then [] else [("timeout", jo (("now", now) :: timeout))])))])
 
@@ -849,7 +855,7 @@ let store_client (reads : slot list) =
         (jo [("data", ja (List.init 1000 (fun i -> vint_of (Char.code (seed_of s.s_slot).[i]))));
              ("type", Str (get_str_d (getp s.s_point "response") "media" "application/octet-stream"))]))
     reads;
-  Sdk_client.test_with (jo [("entity", records); ("binary", seeds)])
+  test_client (jo [("entity", records); ("binary", seeds)])
     (jo [("feature", jo [("binary", jo [("active", Bool true)])])])
 
 let store_cases (reads : slot list) (writes : slot list) =
@@ -971,7 +977,7 @@ let scripted = Func (fun _ args _ _ ->
     !script !calls url def)
 
 let sclient ?(opts = []) ?(sdk = []) () : sdk_client =
-  Sdk_client.make (jo ([("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
+  make_client (jo ([("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let media_of (s : slot) = get_str_d (getp s.s_point "response") "media" "application/octet-stream"
@@ -1217,7 +1223,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
              let metrics = ref Noval and audit = ref Noval in
              let keep cell = Func (fun _ v _ _ -> cell := clone v; Noval) in
              script := (fun _ _ _ -> reply media [body]);
-             let cl = Sdk_client.make (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
+             let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
                                            ("feature", jo [("binary", jo [("active", Bool true)]);
                                                            ("metrics", jo [("active", Bool true); ("sink", keep metrics)]);
                                                            ("audit", jo [("active", Bool true); ("sink", keep audit)])])]) in
@@ -1515,7 +1521,7 @@ let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
          check "size" ((info_of h).ti_size = Some (String.length content)));
 
      add "B10: a put the store answers counts the bytes sent" (fun () ->
-         let cl = Sdk_client.test_with (jo [("entity", jo [(w.s_entity, jo [("p1", jo (params w.s_point))])])])
+         let cl = test_client (jo [("entity", jo [(w.s_entity, jo [("p1", jo (params w.s_point))])])])
              (jo [("feature", jo [("binary", jo [("active", Bool true)])])]) in
          let (_, h) = handle cl w in
          ignore (h.bh_put (Sdk_binary.bytes content));
@@ -1597,7 +1603,7 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
         feature's own clock; a network that waits as long lapses. *)
      add "H30: the idle limit times the network, not a reader that waits" (fun () ->
          let clock = ref 0. and wait = 1500. in
-         let cl = Sdk_client.make (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
+         let cl = make_client (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
                                        ("feature", jo [("binary", jo [("active", Bool true); ("idle", Num 1000.);
                                                                       ("now", Func (fun _ _ _ _ -> Num !clock))])])]) in
          let chunks () = List.init 4 (fun _ -> String.make 50000 'i') in
@@ -1766,7 +1772,7 @@ let resume_fetch = Func (fun _ args _ _ ->
     | None -> reply ~status ~headers:h "" (pieces part))
 
 let rclient ?(opts = []) () : sdk_client =
-  Sdk_client.make (jo [("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", resume_fetch)]);
+  make_client (jo [("base", Str "http://listener.test"); ("auth", Null); ("system", jo [("fetch", resume_fetch)]);
                        ("feature", jo [("binary", jo (("active", Bool true) :: opts))])])
 
 let partials dir =
@@ -1977,7 +1983,7 @@ let resume_cases (r : slot) =
     let seed = version 3 in
     let offline ?(opts = []) net =
       let key = if r.s_slot = "" then "$body" else r.s_slot in
-      Sdk_client.test_with
+      test_client
         (jo [("entity", jo [(r.s_entity, jo [("p1", jo (params r.s_point))])]);
              (* Text, not an array of bytes: the options merge walks an array
                 element by element. *)
@@ -2485,7 +2491,7 @@ let fault_transport_cases (r : slot) =
                          :: (match record with
                              | Some (en, p) when en <> r.s_entity -> [(en, jo [("p1", jo (params p))])]
                              | _ -> [])) in
-       let cl = Sdk_client.test_with
+       let cl = test_client
            (jo [("entity", records);
                 ("binary", jo [(r.s_entity, jo [("p1", jo [(key, jo [("data", Str seed); ("type", Str (media_of r))])])])]);
                 ("net", jo [("body", jo [("cut", jo [("after", Num 10.)]); ("corrupt", jo [("at", Num 2.)])])])])
@@ -2521,7 +2527,7 @@ let session_content seed = String.init session_size (fun i -> Char.chr ((i * 13 
 
 let session_refs () : sref list =
   let config = getp (Sdk_config.make_config ()) "entity" in
-  let probe = Sdk_client.make (jo [("base", Str "http://probe.test"); ("auth", Null)]) in
+  let probe = make_client (jo [("base", Str "http://probe.test"); ("auth", Null)]) in
   List.filter_map (fun ename ->
       match Sdk_client.entity probe ename Noval with
       | Some { e_session = Some d; _ } ->
@@ -2646,7 +2652,7 @@ let listener = Func (fun _ args _ _ ->
     end)
 
 let session_client ?(opts = []) ?(sdk = []) (fetch : value) : sdk_client =
-  Sdk_client.make (jo ([("base", Str s_base); ("auth", Null); ("system", jo [("fetch", fetch)]);
+  make_client (jo ([("base", Str s_base); ("auth", Null); ("system", jo [("fetch", fetch)]);
                         ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
 
 let chunked n = [("session", jo [("chunk", vint_of n)])]

@@ -72,11 +72,11 @@ let live_client () : sdk_client =
       Sdk_helpers.jo [
         ("status", Num 200.); ("statusText", Str "OK"); ("headers", Sdk_helpers.jo []);
         ("json", Sdk_helpers.json_thunk (Sdk_helpers.jo [("ok", Bool true)]))]) in
-  Sdk_client.make (Sdk_helpers.jo [
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
       ("auth", Null);
       ("base", Str "http://concurrency.test/api");
       ("allow", Sdk_helpers.jo [("op", Str "direct")]);
-      ("system", Sdk_helpers.jo [("fetch", fetch)])])
+      ("system", Sdk_helpers.jo [("fetch", fetch)])]))
 
 (* Registers thread n's secrets, then counts the thread out of registering. *)
 let register_secrets (cl : sdk_client) (round : int) (n : int) (registering : int Atomic.t) : unit =
