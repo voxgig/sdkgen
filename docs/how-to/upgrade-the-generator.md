@@ -3109,6 +3109,7 @@ says. The files of each target change as follows.
 | `perl` | The tests under `t/` | The same as in `rb`. |
 | `py` | `<name>_sdk/__init__.py` | `client.options` is a copy made at construction, and `options_map()` copies the map the client reads. |
 | `py` | `test/test_construction.py` | Tests that a write into the options after construction reaches no request. |
+| `py` | `<name>_sdk/utility/make_url.py` | The query helpers pass `mypy --strict`; what they send is unchanged. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
