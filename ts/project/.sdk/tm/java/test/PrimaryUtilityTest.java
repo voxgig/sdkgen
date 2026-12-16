@@ -330,7 +330,9 @@ public class PrimaryUtilityTest {
     ProjectNameSDK initClient = ProjectNameSDK.testSDK();
     Utility initUtility = initClient.getUtility();
     Context ctx = makeTestCtx(initClient, initUtility, null);
-    ((Map<String, Object>) ctx.options.get("feature")).put("initfeat", fhMap("active", true));
+    // Options of its own, read as given: a context with no table.
+    ctx.optable = null;
+    ctx.options = RunnerSupport.atPath(fhMap("feature", fhMap("initfeat", fhMap("active", true))));
 
     final boolean[] initCalled = { false };
     TestInitFeature feature = new TestInitFeature();
@@ -347,7 +349,8 @@ public class PrimaryUtilityTest {
     ProjectNameSDK initClient = ProjectNameSDK.testSDK();
     Utility initUtility = initClient.getUtility();
     Context ctx = makeTestCtx(initClient, initUtility, null);
-    ((Map<String, Object>) ctx.options.get("feature")).put("nofeat", fhMap("active", false));
+    ctx.optable = null;
+    ctx.options = RunnerSupport.atPath(fhMap("feature", fhMap("nofeat", fhMap("active", false))));
 
     final boolean[] initCalled = { false };
     TestInitFeature feature = new TestInitFeature();
