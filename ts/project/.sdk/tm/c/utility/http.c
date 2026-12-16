@@ -1459,9 +1459,10 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
 
   // The tls option comes first; the environment's pin and bundle stand in
   // where the option sets neither.
-  voxgig_value* options = NULL != ctx && NULL != ctx->client ? sdk_options_map(ctx->client) : NULL;
-  const char* optpin = NULL == options ? NULL : get_str(getp(options, "tls"), "fingerprint");
-  const char* ca = NULL == options ? NULL : get_str(getp(options, "tls"), "ca");
+  voxgig_value* pinv = option_value(ctx, option_entry("tls.fingerprint"));
+  voxgig_value* cav = option_value(ctx, option_entry("tls.ca"));
+  const char* optpin = voxgig_is_string(pinv) ? voxgig_as_string(pinv) : NULL;
+  const char* ca = voxgig_is_string(cav) ? voxgig_as_string(cav) : NULL;
   if (NULL != ca && '\0' == ca[strspn(ca, " \t\r\n")]) ca = NULL;
   int fromopt = NULL != optpin && '\0' != optpin[strspn(optpin, " \t\r\n")];
   const char* pintext = fromopt ? optpin + strspn(optpin, " \t\r\n") : NULL;
@@ -1470,16 +1471,20 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   int pinned = NULL != pintext && '\0' != pintext[0];
   unsigned char pin[32];
   if (pinned && !parse_pin(pintext, pin)) {
+    char why[256];
+    snprintf(why, sizeof(why), "%s is not a SHA-256 fingerprint of 64 hex digits",
+      option_path("tls.fingerprint"));
     *err = transport_error(ctx, url, "the server cannot be verified", fromopt
-      ? "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
-      : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
+      ? why : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
     return NULL;
   }
   if (u.tls) {
     if (!http_tls_available()) {
-      *err = transport_error(ctx, url, "an https:// request needs TLS, and this SDK was built "
-        "without it (TLS=none): rebuild it with TLS=openssl, or supply options.system.fetch",
-        NULL);
+      char what[256];
+      snprintf(what, sizeof(what), "an https:// request needs TLS, and this SDK was built "
+        "without it (TLS=none): rebuild it with TLS=openssl, or supply options.%s",
+        option_path("system.fetch"));
+      *err = transport_error(ctx, url, what, NULL);
       return NULL;
     }
   }

@@ -549,7 +549,9 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
   }
 
   // A link to another origin is recorded, never followed, and ends the walk.
-  const char* base = ctx->spec ? ctx->spec->base : get_str(ctx->options, "base");
+  voxgig_value* given = ctx->spec ? NULL : option_value(ctx, option_entry("base"));
+  const char* base = ctx->spec ? ctx->spec->base
+    : voxgig_is_string(given) ? voxgig_as_string(given) : NULL;
   if (ctx->spec && voxgig_is_string(getp(paging, "next"))) {
     char* resolved = paging_resolve(voxgig_as_string(getp(paging, "next")), ctx->spec->url);
     setp(paging, "next", v_str(resolved));

@@ -860,6 +860,7 @@ typedef struct CtxSpec {
   voxgig_value* entopts;
   voxgig_value* options;
   voxgig_value* cleancfg;
+  voxgig_value* optable;    // NULL => the base context's
   Entity* entity;
   voxgig_value* shared;
   voxgig_value* data;
@@ -1103,6 +1104,7 @@ voxgig_value* clean_cfg(voxgig_value* cleancfg, voxgig_value* val);
 voxgig_value* clean_make_config(voxgig_value* cleanopts);
 voxgig_value* clean_split_values(voxgig_value* values);
 void clean_add_sensitive_cfg(voxgig_value* cleancfg, voxgig_value* val);
+void clean_add_secret_cfg(voxgig_value* cleancfg, voxgig_value* val);
 void clean_add_sensitive_util(Context* ctx, voxgig_value* val);
 void clean_error_util(Context* ctx, PNError* err);
 char* clean_base64(const char* in); // returns malloc'd

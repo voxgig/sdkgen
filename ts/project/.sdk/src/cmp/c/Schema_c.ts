@@ -5,6 +5,8 @@ import {
   entitySpecMap,
   optionSpec,
   optionTable,
+  stringLiteral,
+  templateSafe,
 } from '@voxgig/sdkgen'
 
 
@@ -15,8 +17,9 @@ import {
 
 import {
   cStringLiteral,
-  cText,
 } from './utility_c'
+
+import { LANG } from './Language_c'
 
 
 const Schema = cmp(async function Schema(props: any) {
@@ -28,25 +31,26 @@ const Schema = cmp(async function Schema(props: any) {
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
   const option = optionTable(model, target.name)
+  const text = (s: string) => stringLiteral(LANG, s)
 
   // A list of paths shares one NULL-terminated array, named once for each.
   const was = option.filter((entry: any) => 0 < entry.was.length)
-    .map((entry: any) => `static const char* const WAS_${entry.slot}[] = { ${entry.was.map(cText).join(', ')}, NULL };
+    .map((entry: any) => `static const char* const WAS_${entry.slot}[] = { ${entry.was.map(text).join(', ')}, NULL };
 `).join('')
 
   const entries = option.map((entry: any) => {
     const fields = [
-      `.id = ${cText(entry.id)}`,
+      `.id = ${text(entry.id)}`,
       `.slot = ${entry.slot}`,
-      `.path = ${cText(entry.path)}`,
-      ...(null == entry.home ? [] : [`.home = ${cText(entry.home)}`]),
+      `.path = ${text(entry.path)}`,
+      ...(null == entry.home ? [] : [`.home = ${text(entry.home)}`]),
       ...(0 === entry.was.length ? [] : [`.was = WAS_${entry.slot}`]),
       ...(entry.active ? ['.active = true'] : []),
       ...(entry.required ? ['.required = true'] : []),
       ...(entry.secret ? ['.secret = true'] : []),
-      ...(null == entry.retired ? [] : [`.retired = ${cText(entry.retired)}`]),
-      ...(undefined === entry.default ? [] : [`.dflt = ${cText(JSON.stringify(entry.default))}`]),
-      ...(null == entry.feature ? [] : [`.feature = ${cText(entry.feature)}`, `.key = ${cText(entry.key)}`]),
+      ...(null == entry.retired ? [] : [`.retired = ${text(entry.retired)}`]),
+      ...(undefined === entry.default ? [] : [`.dflt = ${text(JSON.stringify(entry.default))}`]),
+      ...(null == entry.feature ? [] : [`.feature = ${text(entry.feature)}`, `.key = ${text(entry.key)}`]),
     ]
     return '  { ' + fields.join(', ') + ' },\n'
   }).join('')
@@ -71,12 +75,12 @@ ${cStringLiteral(JSON.stringify(optspec))};
 static const char ENTITYSPEC_DATA[] =
 ${cStringLiteral(JSON.stringify(entityspec))};
 
-${was}
+${templateSafe(LANG, was)}
 // Each option, in slot order: its slot in the table make_options builds, the
 // path a caller sets it at, the earlier paths a caller is refused at, its
 // flags, and the default, as JSON, of an option that is off.
 const OptionEntry OPTION_ENTRIES[] = {
-${entries}};
+${templateSafe(LANG, entries)}};
 
 const size_t OPTION_COUNT = sizeof(OPTION_ENTRIES) / sizeof(OPTION_ENTRIES[0]);
 

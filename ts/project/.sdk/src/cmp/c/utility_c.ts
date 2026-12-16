@@ -129,24 +129,6 @@ function cString(s: string): string {
 }
 
 
-// A C string literal of any text, in ASCII: each other byte of its UTF-8 is an
-// octal escape, and a `?` is escaped, since -std=c11 reads trigraphs.
-function cText(s: string): string {
-  let out = '"'
-  for (const ch of s) {
-    const cp = ch.codePointAt(0) as number
-    const bytes = cp < 0x80 ? [cp] : cp < 0x800 ? [0xc0 | cp >> 6, 0x80 | cp & 63] :
-      cp < 0x10000 ? [0xe0 | cp >> 12, 0x80 | cp >> 6 & 63, 0x80 | cp & 63] :
-        [0xf0 | cp >> 18, 0x80 | cp >> 12 & 63, 0x80 | cp >> 6 & 63, 0x80 | cp & 63]
-    for (const byte of bytes) {
-      out += '\\' === ch || '"' === ch || '?' === ch ? '\\' + ch :
-        0x20 <= byte && byte < 0x7f ? ch : '\\' + byte.toString(8).padStart(3, '0')
-    }
-  }
-  return out + '"'
-}
-
-
 function cStringLiteral(json: string, chunkSize: number = 2000): string {
   const parts: string[] = []
   let i = 0
@@ -192,7 +174,6 @@ export {
   cLit,
   cString,
   cStringLiteral,
-  cText,
   clean,
   cIdent,
   cName,

@@ -46,7 +46,7 @@ bool transfer_view(Context* ctx, voxgig_value* fetchdef, TransferView* out) {
 }
 
 static voxgig_value* binary_options(Context* ctx) {
-  return getpath2(NULL == ctx ? NULL : ctx->options, "feature", "binary");
+  return feature_options(ctx, "binary");
 }
 
 static int same_text(const char* a, const char* b) {
@@ -457,8 +457,8 @@ bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef) {
   for (size_t i = 0; NULL != SAFE[i]; i++) {
     if (same_text(method, SAFE[i])) return true;
   }
-  const char* name = get_str(getpath2(NULL == ctx ? NULL : ctx->options, "feature",
-    "idempotency"), "header");
+  voxgig_value* header = feature_option(ctx, "idempotency", "header");
+  const char* name = voxgig_is_string(header) ? voxgig_as_string(header) : NULL;
   if (NULL == name || '\0' == name[0]) name = "idempotency-key";
   voxgig_value* headers = getp(fetchdef, "headers");
   if (!voxgig_is_map(headers)) return false;

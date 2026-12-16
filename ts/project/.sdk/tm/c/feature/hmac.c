@@ -77,9 +77,12 @@ static const char* header_value(voxgig_value* headers, const char* name) {
 }
 
 // The chosen scheme's format; none where the client authenticates some other way.
-static voxgig_value* signing_format(voxgig_value* options) {
-  voxgig_value* scheme = getpath2(options, "__derived__", "scheme");
-  if (!v_is_map(getp(options, "auth")) || !v_str_eq(getp(scheme, "kind"), "hmac")) return NULL;
+static voxgig_value* signing_format(Context* ctx) {
+  voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
+  if (!v_is_map(option_value(ctx, option_entry("auth"))) ||
+      !v_str_eq(getp(scheme, "kind"), "hmac")) {
+    return NULL;
+  }
   return getp(scheme, "hmac");
 }
 
@@ -349,24 +352,26 @@ static voxgig_value* with_header(voxgig_value* fetchdef, const char* name, const
 static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_value* fetchdef,
                           PNError** err) {
   voxgig_value* format = st->format;
-  voxgig_value* options = ctx->options;
-  bool testmode = voxgig_is_bool(getpath2(options, "__derived__", "testmode")) &&
-    voxgig_as_bool(getpath2(options, "__derived__", "testmode"));
+  voxgig_value* mode = option_value(ctx, DERIVED.testmode);
+  bool testmode = voxgig_is_bool(mode) && voxgig_as_bool(mode);
+  const char* apikey = option_path("apikey");
+  const char* password = option_path("password");
 
   const char* held = get_str(getp(ctx->shared, "secrets"), "credential");
-  const char* id = filled(held) ? held : get_str(options, "apikey");
-  const char* secret = get_str(options, "secret");
+  voxgig_value* given = option_value(ctx, option_entry("apikey"));
+  voxgig_value* secretv = option_value(ctx, option_entry("password"));
+  const char* id = filled(held) ? held : voxgig_is_string(given) ? voxgig_as_string(given) : NULL;
+  const char* secret = voxgig_is_string(secretv) ? voxgig_as_string(secretv) : NULL;
   if (!filled(id) || !filled(secret)) {
     if (testmode) return v_share(fetchdef);
-    char why[128];
-    snprintf(why, sizeof(why),
-      "the hmac scheme signs with the apikey and secret options, and %s is not set",
-      filled(id) ? "secret" : "apikey");
+    char why[512];
+    snprintf(why, sizeof(why), "the hmac scheme signs with the %s and %s options, and %s is not set",
+      apikey, password, filled(id) ? password : apikey);
     *err = refuse(st->track, ctx, "hmac_credential", why);
     return NULL;
   }
 
-  voxgig_value* scheme = getpath2(options, "__derived__", "scheme");
+  voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
   const char* digest = make_options_uncarried_digest(scheme);
   if (NULL != digest) {
     const char* sdkname = get_str(getp(ctx->config, "main"), "name");
@@ -380,8 +385,8 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
   Bytes key;
   const char* decode = text(format, "decode");
   if (!key_bytes(secret, decode, &key)) {
-    char why[64];
-    snprintf(why, sizeof(why), "the secret option is not %s", decode);
+    char why[320];
+    snprintf(why, sizeof(why), "the %s option is not %s", password, decode);
     *err = refuse(st->track, ctx, "hmac_secret", why);
     return NULL;
   }
@@ -400,13 +405,14 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
     return NULL;
   }
 
-  voxgig_value* seam = testmode ? getp(options, "system") : NULL;
+  voxgig_value* seamnonce = testmode ? option_value(ctx, option_entry("system.nonce")) : NULL;
+  voxgig_value* seamnow = testmode ? option_value(ctx, option_entry("system.now")) : NULL;
   char *host, *path, *query;
   split_url(url, &host, &path, &query);
 
   char* nonce;
-  if (NULL != seam && voxgig_is_string(getp(seam, "nonce"))) {
-    nonce = strdup(voxgig_as_string(getp(seam, "nonce")));
+  if (voxgig_is_string(seamnonce)) {
+    nonce = strdup(voxgig_as_string(seamnonce));
   } else {
     voxgig_value* size = getpath2(format, "nonce", "bytes");
     size_t n = voxgig_is_number(size) && 1 <= to_int(size) ? (size_t)to_int(size) : 16;
@@ -415,8 +421,7 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
     nonce = encode(bytes, n, text(getp(format, "nonce"), "output"));
     free(bytes);
   }
-  int64_t ms = NULL != seam && voxgig_is_number(getp(seam, "now"))
-    ? (int64_t)(voxgig_as_double(getp(seam, "now")) * 1000) : now_ms();
+  int64_t ms = voxgig_is_number(seamnow) ? (int64_t)(voxgig_as_double(seamnow) * 1000) : now_ms();
   char when[STAMP_SIZE];
   stamp(ms, text(format, "time"), when);
 
@@ -497,7 +502,7 @@ static void hmac_init(Feature* f, Context* ctx, voxgig_value* options) {
   hf->active = fopt_bool(options, "active", false);
   if (!hf->active) return;
 
-  voxgig_value* format = signing_format(ctx->options);
+  voxgig_value* format = signing_format(ctx);
   if (NULL == format) return;
 
   // The signature's header is masked by its name, as a credential header is.

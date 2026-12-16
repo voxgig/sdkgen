@@ -80,7 +80,7 @@ void option_place(voxgig_value* map, const char* path, voxgig_value* val) {
     }
     voxgig_value* next = voxgig_map_get(voxgig_as_map(node), key);
     if (!v_is_map(next)) {
-      if (remove) {
+      if (remove || v_is_list(next)) {
         free(key);
         return;
       }
@@ -215,14 +215,15 @@ voxgig_value* feature_options(Context* ctx, const char* name) {
     const OptionEntry* entry = &OPTION_ENTRIES[i];
     if (NULL == entry->feature || 0 != strcmp(name, entry->feature)) continue;
     voxgig_value* val = option_value(ctx, entry);
-    if (!v_is_noval(val) && !v_is_null(val)) setp(out, entry->key, val);
+    if (!v_is_noval(val)) setp(out, entry->key, val);
+    voxgig_release(val);
   }
   free(prefix);
   return out;
 }
 
 // Each option read once at its path, or its default where it is off, then
-// the derived values.
+// the derived values, which the table takes.
 voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived) {
   voxgig_value* table = voxgig_new_list();
   voxgig_list* l = voxgig_as_list(table);
@@ -239,7 +240,7 @@ voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived) {
   voxgig_value* values[] = { derived.featureorder, derived.testmode, derived.scheme,
     derived.allowmethod, derived.allowop };
   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
-    voxgig_list_push(l, NULL == values[i] ? voxgig_new_undef() : voxgig_retain(values[i]));
+    voxgig_list_push(l, NULL == values[i] ? voxgig_new_undef() : values[i]);
   }
   return table;
 }
