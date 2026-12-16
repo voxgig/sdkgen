@@ -2274,8 +2274,9 @@ let test_feature () : feature =
              else if point_depth cand < point_depth point then cand
              else point) first rest)
     | _ -> Noval in
+  (* select marks each child it reads, and the point is the shared config's. *)
   let reqd_names point kind =
-    let reqd_args = select (getpath_s point ("args." ^ kind)) (jo [("reqd", Bool true)]) in
+    let reqd_args = select (clone (getpath_s point ("args." ^ kind))) (jo [("reqd", Bool true)]) in
     transform reqd_args (ja [Str "`$EACH`"; Str ""; Str "`$KEY.name`"]) in
   (* The entity's declared identity field (`entity.id.field`), where it names
      one other than the `id` every record already carries. *)

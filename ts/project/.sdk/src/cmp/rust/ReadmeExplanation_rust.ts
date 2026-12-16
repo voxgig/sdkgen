@@ -1,7 +1,7 @@
 
 import { cmp, Content } from '@voxgig/sdkgen'
 
-import { crateIdent } from './utility_rust'
+import { THREADS_TEXT, crateIdent } from './utility_rust'
 
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
@@ -36,6 +36,9 @@ The public API is re-exported from the crate root, so \`use ${rustcrate}::{...}\
 reaches the SDK client, \`Value\`, and the \`jo\` / \`ja\` / \`getp\` helpers
 directly. Import entity or utility modules only when needed.
 
+### Clients and threads
+
+${THREADS_TEXT}
 `)
 
 })

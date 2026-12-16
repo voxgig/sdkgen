@@ -838,6 +838,30 @@ describe("PrimaryUtility", function()
   end)
 
 
+  it("makeFetchDef-compact-body", function()
+    local ctx = make_test_full_ctx(client, utility)
+    local body = { thing = { items = { 1, true, { box = "a  b" } } } }
+    ctx.spec = Spec.new({
+      base = "http://localhost:8080", prefix = "", path = "items", suffix = "",
+      params = {}, query = {}, headers = {}, method = "POST", step = "start",
+      body = body,
+    })
+    ctx.result = Result.new({})
+
+    local fetchdef, err = utility.make_fetch_def(ctx)
+    assert.is_nil(err, "should not be error")
+    assert.are.equal('{"thing":{"items":[1,true,{"box":"a  b"}]}}', fetchdef["body"])
+    assert.are.same(body, require("dkjson").decode(fetchdef["body"]))
+
+    -- A string on a point that declares no JSON body goes as given.
+    local given = '{\n  "box": 1\n}'
+    ctx.spec.body = given
+    fetchdef, err = utility.make_fetch_def(ctx)
+    assert.is_nil(err, "should not be error")
+    assert.are.equal(given, fetchdef["body"])
+  end)
+
+
   it("makeOptions-basic", function()
     runsection("makeOptions", function(vin)
       if type(vin) ~= "table" then

@@ -1,13 +1,15 @@
 
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, jsKey,
+  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  jsObject, optionPairs, optionPath,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { exampleValue } from './utility_js'
+
+import { LANG, jsKey, jsObject } from './Language_js'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -43,7 +45,7 @@ function objectLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : '\'' + slot + '\'') + ')'
   const opened = feature ? 'const client = new ' + model.Name + 'SDK(' +

@@ -9,6 +9,8 @@ import {
 
 import { zigVarName } from './utility_zig'
 
+import { LANG } from './Language_zig'
+
 
 // A type-correct zig expression constructing a voxgig struct Value.
 function zigLit(type: any): string {
@@ -65,8 +67,8 @@ const client = sdk.test_sdk(h.vnull(), h.vnull());
     }
     const eVar = zigVarName(exampleEntity.name)
     const ok = 'list' === primaryOp
-      ? `.ok => |${entityListVar(eVar, 'zig')}| {
-        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
+      ? `.ok => |${entityListVar(eVar, LANG)}| {
+        for (${entityListVar(eVar, LANG)}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },`

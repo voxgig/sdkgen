@@ -380,8 +380,10 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
     let key = item[0].asString ?? ""
     let val = item[1]
     if !isNil(val) {
-      url += qsep + escurl(.string(key)) + "=" + escurl(.string(stringify(val)))
-      qsep = "&"
+      for pair in queryPairs(ctx, key, val) {
+        url += qsep + pair
+        qsep = "&"
+      }
       if !authquery.contains(key) {
         resmatch.entries[key] = val
       }
@@ -390,6 +392,50 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
 
   result.resmatch = resmatch
   return url
+}
+
+private let queryDelimiter: [String: String] = [
+  "spaceDelimited": "%20", "pipeDelimited": "%7C", "tabDelimited": "%09",
+]
+
+private func escKey(_ key: String) -> String { escurl(.string(key)) }
+
+private func escVal(_ val: Value) -> String { escurl(.string(stringify(val))) }
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+private func queryPairs(_ ctx: Context, _ key: String, _ val: Value) -> [String] {
+  let isList = islist(val)
+  let isMap = ismap(val)
+  if !isList && !isMap {
+    return [escKey(key) + "=" + escVal(val)]
+  }
+  let args = gpath(ctx.point, "args", "query").asList?.items ?? []
+  let arg = args.first { gp($0, "orig").asString == key }
+    ?? args.first { gp($0, "name").asString == key }
+    ?? .noval
+  let style = gp(arg, "style").asString ?? "form"
+  let explode = gp(arg, "explode").asBool ?? ("form" == style)
+  var pairs: [String] = []
+  var parts: [String] = []
+  for item in items(val) {
+    let k = item[0].asString ?? ""
+    let v = item[1]
+    if isMap && "deepObject" == style {
+      pairs.append(escKey(key + "[" + k + "]") + "=" + escVal(v))
+    } else if explode {
+      pairs.append(escKey(isList ? key : k) + "=" + escVal(v))
+    } else if isList {
+      parts.append(escVal(v))
+    } else {
+      parts.append(escKey(k))
+      parts.append(escVal(v))
+    }
+  }
+  if !parts.isEmpty {
+    pairs.append(escKey(key) + "=" + parts.joined(separator: queryDelimiter[style] ?? ","))
+  }
+  return pairs
 }
 
 func makeFetchDefUtil(_ ctx: Context) throws -> VMap {

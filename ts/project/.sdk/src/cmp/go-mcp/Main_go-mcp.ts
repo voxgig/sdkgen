@@ -4,8 +4,8 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, listMatchArg, dataArg, idLiteral,
   consumedTarget, fact, targetFeatures, entitySlots,
-  File, Content, Fragment, Slot, goModule, goVersion, packageVersion, MCP_WRITE_OPS,
-  optionPath, serverVariableOption,
+  File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
+  optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
 import type { McpTool } from '@voxgig/sdkgen'
@@ -18,6 +18,8 @@ import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { goModule, goVersion } from './Language_go-mcp'
 
 
 const MCP_GO_SDK_VERSION = 'v1.6.0'
@@ -103,7 +105,7 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
   const spec = { ...TOOL_SPEC[tool.op] }
   const names = entityNames(tool)
   if ('list' === tool.op) {
-    const parented = tool.entities.filter((ent: any) => '{}' !== listMatchArg('json', ent))
+    const parented = tool.entities.filter((ent: any) => '{}' !== listMatchArg(JSON_LANG, ent))
       .map((ent: any) => String(ent.name).toLowerCase())
     const rest = paging ? 'omit it for the first page' : 'omit it to list without a filter'
     spec.optional = parented.length < names.length
@@ -117,7 +119,7 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
   else if ('load' === tool.op || 'remove' === tool.op) {
     const matches = [...new Set(tool.entities.map((ent: any) => {
       const idF = entityIdField(ent)
-      return JSON.stringify(JSON.parse(matchArg('json', ent, tool.op, idF, idLiteral(ent, tool.op, idF))))
+      return JSON.stringify(JSON.parse(matchArg(JSON_LANG, ent, tool.op, idF, idLiteral(ent, tool.op, idF))))
     }))]
     spec.help = 1 !== matches.length ? spec.help + ' by its identifying fields' :
       '{}' === matches[0] ? 'empty match map, as the record needs no naming' :
@@ -139,8 +141,8 @@ function toolExample(tool: McpTool): string {
   const name = String(ent.name).toLowerCase()
   const spec = TOOL_SPEC[tool.op]
   const idF = entityIdField(ent)
-  const arg = 'Data' === spec.field ? dataArg('json', ent, tool.op, idF) :
-    matchArg('json', ent, tool.op, idF, idLiteral(ent, tool.op, idF))
+  const arg = 'Data' === spec.field ? dataArg(JSON_LANG, ent, tool.op, idF) :
+    matchArg(JSON_LANG, ent, tool.op, idF, idLiteral(ent, tool.op, idF))
   return 'list' === tool.op && '{}' === arg ? `{ "entity": "${name}" }` :
     `{ "entity": "${name}", "${spec.key}": ${arg} }`
 }

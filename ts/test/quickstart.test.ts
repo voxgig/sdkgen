@@ -195,6 +195,83 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
 
 
 
+// A nested entity is one whose path needs a parent's id: a link by path
+// parameter, held as a string or as a record of kind `param`.
+describe('a quick start takes its nested entity from the links by path parameter', () => {
+  const PLANET = '$.main.kit.entity.planet'
+  const PARAM = { kind: 'param', entity: PLANET }
+  const OTHERS = [
+    { kind: 'segment', entity: PLANET },
+    { kind: 'query', via: 'planet_id', entity: PLANET },
+    { kind: 'body', via: 'planet_id', entity: PLANET },
+    { kind: 'field', via: 'planet_id', entity: PLANET },
+  ]
+
+  type Run = { calls: string[], shown: { top: string, readme: Record<string, string> }, files: Record<string, string> }
+  const run: Record<string, Run> = {}
+
+  before(async () => {
+    const make = async (ancestors?: any[]) => {
+      const model = makeModel(TARGETS, undefined, NESTED, ['test'])
+      if (null != ancestors) {
+        model.main[KIT].entity.satellite.relations = { ancestors, area: '$.main.kit.area.core' }
+        model.main[KIT].area = { core: { name: 'core', segment: 'core' } }
+        applyFacts(model)
+      }
+      const calls = fact(model.main[KIT], 'quick').top.calls.map((c: any) => c.entity + '.' + c.op)
+      const files = await generateFiles(model, docsRoot({ nodes: [] }))
+      return { calls, shown: quickStarts(files), files }
+    }
+    run.plain = await make()
+    run.typed = await make([[PARAM]])
+    run.mixed = await make([[OTHERS[0]], [OTHERS[1], PARAM, OTHERS[2]], [OTHERS[3]]])
+    run.others = await make(OTHERS.map((link) => [link]))
+    run.unlinked = await make([])
+  })
+
+  // The root README's entity diagram is the one place that draws links of every kind.
+  const DIAGRAM = /The semantic entities [^\n]*\n\n```mermaid\n[\s\S]*?\n```\n\n/
+  const undrawn = (file: string, text: string) => 'README.md' === file ? text.replace(DIAGRAM, '') : text
+  const moved = (a: Run, b: Run) => Object.keys(a.files)
+    .filter((file) => undrawn(file, a.files[file]) !== undrawn(file, b.files[file]))
+  const arrows = (r: Run) => r.files['README.md'].match(/^ {2}e_\w+ -- \w+ --> e_\w+$/gm) ?? []
+
+  // go and js show a nested load in the root quick start alone.
+  const ROOT_ONLY = ['go', 'js']
+
+  test('the string form shows the nested load, in the root quick start and the tutorials', () => {
+    deepStrictEqual(run.plain.calls, ['planet.list', 'planet.load', 'satellite.load'])
+    deepStrictEqual(run.unlinked.calls, ['planet.list', 'planet.load'])
+    ok(run.plain.shown.top !== run.unlinked.shown.top, 'the root quick start shows no nested load')
+    deepStrictEqual(TARGETS.filter((t: string) =>
+      run.plain.shown.readme[t] === run.unlinked.shown.readme[t]), ROOT_ONLY)
+    deepStrictEqual(TARGETS.filter((t: string) =>
+      !ROOT_ONLY.includes(t) && !/satellite/i.test(run.plain.shown.readme[t])), [])
+  })
+
+  for (const form of ['typed', 'mixed']) {
+    test('a `param` record, ' + ('typed' === form ? 'alone' : 'among links of the other kinds') +
+      ', writes every document as the string form does, but for the arrow the diagram draws', () => {
+      deepStrictEqual(run[form].calls, run.plain.calls)
+      deepStrictEqual(Object.keys(run[form].files), Object.keys(run.plain.files))
+      deepStrictEqual(moved(run[form], run.plain), [])
+      deepStrictEqual(arrows(run.plain), ['  e_planet -- param --> e_satellite'])
+      deepStrictEqual(arrows(run[form]), ['typed' === form ?
+        '  e_planet -- param --> e_satellite' : '  e_planet -- segment --> e_satellite'])
+    })
+  }
+
+  test('links of the other kinds alone write every document as no link does, but for the diagram', () => {
+    deepStrictEqual(run.others.calls, run.unlinked.calls)
+    deepStrictEqual(Object.keys(run.others.files), Object.keys(run.unlinked.files))
+    deepStrictEqual(moved(run.others, run.unlinked), [])
+    deepStrictEqual(arrows(run.unlinked), [])
+    deepStrictEqual(arrows(run.others), ['  e_planet -- segment --> e_satellite'])
+  })
+})
+
+
+
 // Every call a quick start makes is one its scope's fact judges. The judged
 // calls need no credential here and every other operation needs one, so the
 // key is off; switching every other operation off must then leave the scope's

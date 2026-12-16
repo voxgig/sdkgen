@@ -9,6 +9,8 @@ import {
 import { cljListMatch, cljString } from './utility_clojure'
 import { fileLang } from './fileexample_clojure'
 
+import { LANG } from './Language_clojure'
+
 
 // A type-correct Clojure literal for a field's canonical type. The create
 // example builds a real struct map, so array/object render as (vs/jt)/(vs/jm).
@@ -161,7 +163,7 @@ ${requireLine()}(def ${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg}
       Content(`#### Example: List
 
 \`\`\`clojure
-${requireLine()}(def ${entityListVar(eLow, 'clojure')} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(entity)} nil))
+${requireLine()}(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(entity)} nil))
 \`\`\`
 
 `)

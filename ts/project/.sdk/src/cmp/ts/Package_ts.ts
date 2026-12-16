@@ -102,7 +102,7 @@ const Package = cmp(async function Package(props: any) {
       'test-some': npmScriptTestSome(
         ['--enable-source-maps', '--experimental-test-isolation=none'], 'dist-test/**/*.test.js'),
       'pretest-utility': 'npm run build',
-      'test-utility': 'node --enable-source-maps --test "dist-test/utility/*.test.js"',
+      'test-utility': 'node --enable-source-maps --test-concurrency=1 --test "dist-test/utility/*.test.js"',
 
       'pretest-coverage': 'npm run build',
       'test-coverage': 'node --test-concurrency=1 --experimental-test-coverage ' +

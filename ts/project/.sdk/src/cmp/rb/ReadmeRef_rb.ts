@@ -10,6 +10,8 @@ import {
 import { rbListArgs } from './utility_rb'
 import { fileLang } from './fileexample_rb'
 
+import { LANG } from './Language_rb'
+
 
 // A type-correct Ruby literal for a field's canonical type — the create body
 // is EXECUTED by the doc test, so it must carry a real value per field.
@@ -21,7 +23,7 @@ function rbLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'true'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('rb', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -185,7 +187,7 @@ same parameters as \`direct()\`. Raises on error.
       const idF = entityIdField(ent)
       // Sanitise the local variable name — an entity whose lowercased name is
       // a Ruby keyword (e.g. `self`) would otherwise emit uncompilable code.
-      const eVar = exampleVarName(ent.name, 'rb')
+      const eVar = exampleVarName(ent.name, LANG)
 
       Content(`
 ---
@@ -216,7 +218,7 @@ ${eVar} = client.${ent.Name}
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'rb').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -281,7 +283,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `{ ${matchItems.map((it: any) =>
-                `${litString('rb', it.name)} => ${rbLit(it.type,
+                `${litString(LANG, it.name)} => ${rbLit(it.type,
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')} }`
               : ''
             Content(`\`\`\`ruby
@@ -310,7 +312,7 @@ results.each { |item| puts item.data_get }
 result = client.${ent.Name}.create({
 `)
             createItems.map((it: any) => {
-              Content(`  ${litString('rb', it.name)} => ${rbLit(it.type, 'example_' + it.name)}, # ${canonToType(it.type, 'rb')}
+              Content(`  ${litString(LANG, it.name)} => ${rbLit(it.type, 'example_' + it.name)}, # ${canonToType(it.type, LANG)}
 `)
             })
             Content(`})
@@ -326,7 +328,7 @@ result = client.${ent.Name}.create({
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-              `  ${litString('rb', it.name)} => ${rbLit(it.type,
+              `  ${litString(LANG, it.name)} => ${rbLit(it.type,
                 it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
 
             Content(`\`\`\`ruby

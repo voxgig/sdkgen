@@ -86,7 +86,7 @@ func requestBody(point map[string]any, body any) any {
 		return body
 	}
 	if vs.IsNode(body) || isJSONRequest(point) {
-		return vs.Jsonify(body)
+		return vs.Jsonify(body, map[string]any{"indent": 0})
 	}
 	return body
 }

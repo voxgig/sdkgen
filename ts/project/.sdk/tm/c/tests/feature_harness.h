@@ -524,7 +524,9 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
                                 "headers", v_share(spec->headers));
   // Serialised, as make_fetch_def serialises a structured body.
   if (spec->body && voxgig_is_node(spec->body)) {
-    char* js = voxgig_jsonify(spec->body, NULL);
+    voxgig_value* flags = cmap(1, "indent", v_int(0));
+    char* js = voxgig_jsonify(spec->body, flags);
+    voxgig_release(flags);
     setp(fetchdef, "body", v_str(js ? js : ""));
     free(js);
   }

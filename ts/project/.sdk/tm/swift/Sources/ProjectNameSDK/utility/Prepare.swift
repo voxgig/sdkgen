@@ -54,7 +54,7 @@ func callArgs(_ ctx: Context, _ kind: String) -> [(name: String, wire: String, v
 }
 
 func prepareHeadersUtil(_ ctx: Context) -> VMap {
-  let options = ctx.client!.optionsMap()
+  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()
   let headers = gp(options, "headers")
   let out = mediaHeaders(ctx.point, isNil(headers) ? VMap() : (clone(headers).asMap ?? VMap()))
 

@@ -33,8 +33,10 @@ import {
 
 import { rustVarName } from './utility_rust'
 
+import { LANG } from './Language_rust'
 
-const lit = (text: any): string => stringLiteral('rust', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 function rawLit(text: string): string {
   let fence = '##'
@@ -186,19 +188,19 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   const evar = rustVarName(entity.name)
 
-  File({ name: entity.name + '_direct_test.' + target.ext }, () => {
+  const stem = entity.name + '_direct_test'
+
+  File({ name: stem + '.' + target.ext }, () => {
 
     Content(`// Generated direct-call tests for the ${entity.name} entity (mirrors the
 // go TestDirect generator; the live-mode path uses idmap-provided IDs).
 
 #![allow(unused_variables, unused_imports, dead_code)]
 
-mod common;
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::*;
+use crate::common::*;
 
 use ${rustcrate}::core::helpers::{getp, ja, jo, json_thunk, setp, to_int, to_map};
 use ${rustcrate}::utility::voxgigstruct as vs;
@@ -585,6 +587,8 @@ ${liveQueryBlock(loadPoint)}    if setup.live {
 `)
     }
   })
+
+  props.stems?.push(stem)
 })
 
 

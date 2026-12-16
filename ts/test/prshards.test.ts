@@ -73,10 +73,10 @@ describe('pull-request shards', () => {
     }
   })
 
-  test('run in the first shard each command npm test runs beside the test files', () => {
+  test('run in the first shard each command the whole suite runs beside the test files', () => {
     const pkg = JSON.parse(Fs.readFileSync(Path.join(TS, 'package.json'), 'utf8'))
     const run = (s: number) => PR.steps(s, 'parts').map((step: any) => step.args)
-    for (const command of pkg.scripts.test.split(' && ')) {
+    for (const command of pkg.scripts['test-whole'].split(' && ')) {
       const [node, ...args] = command.split(' ')
       strictEqual(node, 'node', command)
       if (args.includes(PR.TESTS)) {
@@ -96,6 +96,13 @@ describe('pull-request shards', () => {
     }
   })
 
+  test('pass no concurrency of their own, so a runner keeps its default', () => {
+    for (const s of SHARDS) {
+      deepStrictEqual(PR.steps(s, 'parts', { [PR.JOBS]: '3' }).flatMap((step: any) => step.args)
+        .filter((a: string) => a.startsWith('--test-concurrency')), [], 'shard ' + s)
+    }
+  })
+
   test('take every nth test of a file from the kth, and all of them between the parts', () => {
     deepStrictEqual(partNames('1/1').names, ['a', 'b', 'c', 'd', 'e', 'f', 'g'])
     deepStrictEqual(partNames('1/3').names, ['a', 'd', 'g'])
@@ -105,6 +112,45 @@ describe('pull-request shards', () => {
       const run = partNames(bad)
       ok(0 !== run.status && run.output.includes('SDKGEN_TEST_PART must be k/n'), bad)
       deepStrictEqual(run.names, [], bad)
+    }
+  })
+})
+
+
+describe('npm test', () => {
+
+  const pkg = JSON.parse(Fs.readFileSync(Path.join(TS, 'package.json'), 'utf8'))
+  const last = (steps: any[]) => steps[steps.length - 1].args
+
+  test('runs the gates, then every unit of every shard', () => {
+    strictEqual(pkg.scripts.test, 'node build/pr-shards.js ' + PR.ALL)
+    const steps = PR.steps(PR.ALL, 'parts', {})
+    deepStrictEqual(steps.slice(0, -1).map((step: any) => step.args), PR.GATES)
+    const files = last(steps).filter((a: string) => a.endsWith('.test.js')).sort()
+    const shards = SHARDS.flatMap((s) => last(PR.steps(s, 'parts')))
+      .filter((a: string) => a.endsWith('.test.js')).sort()
+    strictEqual(files.length, PR.units().length)
+    deepStrictEqual(files, shards)
+  })
+
+  test('runs one test file at a time unless SDKGEN_TEST_JOBS says how many', () => {
+    const concurrency = (env: Record<string, string>) =>
+      last(PR.steps(PR.ALL, 'parts', env)).filter((a: string) => a.startsWith('--test-concurrency'))
+    deepStrictEqual(concurrency({}), ['--test-concurrency=1'])
+    deepStrictEqual(concurrency({ [PR.JOBS]: '' }), ['--test-concurrency=1'])
+    deepStrictEqual(concurrency({ [PR.JOBS]: '3' }), ['--test-concurrency=3'])
+  })
+
+  test('refuses a count of test files that is not a whole number above zero', () => {
+    for (const bad of ['0', '-1', '1.5', 'two', ' 2']) {
+      strictEqual(PR.jobs({ [PR.JOBS]: bad }), null, bad)
+      const env: Record<string, string | undefined> = { ...process.env, [PR.JOBS]: bad }
+      delete env.NODE_TEST_CONTEXT
+      const run = spawnSync(process.execPath, [Path.join(TS, 'build', 'pr-shards.js'), PR.ALL],
+        { env, encoding: 'utf8' })
+      strictEqual(run.status, 2, bad + ': ' + run.stdout + run.stderr)
+      ok(run.stderr.includes(PR.JOBS + ' must be a whole number'), bad + ': ' + run.stderr)
+      strictEqual(run.stdout, '', bad + ': it ran something')
     }
   })
 })

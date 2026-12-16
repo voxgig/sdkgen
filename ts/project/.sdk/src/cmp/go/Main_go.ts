@@ -5,7 +5,7 @@ import {
   cmp, each, names, cmap,
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
-  entityConstructorName, entityCollection, goModule, goPackageIdent, pluginExcludes,
+  entityCollection, pluginExcludes,
   stationLibrary,
   targetFeatures,
   codecExcludes,
@@ -38,6 +38,8 @@ import { MainEntity } from './MainEntity_go'
 import { EntityTypes } from './EntityTypes_go'
 import { PrepareAuth } from './PrepareAuth_go'
 import { CodecIndex } from './CodecIndex_go'
+
+import { goConstructorName, goModule, goPackageIdent } from './Language_go'
 
 
 const Main = cmp(async function Main(props: any) {
@@ -198,7 +200,7 @@ func init() {
 
     each(entity, (ent: any) => {
       Content(`	core.New${ent.Name}EntityFunc = func(client *core.${model.const.Name}SDK, entopts map[string]any) core.${model.const.Name}EntityBase {
-		return entity.${entityConstructorName(ent, entityCollection(model))}(client, entopts)
+		return entity.${goConstructorName(ent, entityCollection(model))}(client, entopts)
 	}
 `)
     })

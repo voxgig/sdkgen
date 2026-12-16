@@ -72,9 +72,26 @@ function wrapText(text: string, width = 72, first = '', rest = ''): string {
 }
 
 
+// Loops where a pattern such as /_+$/ backtracks on a long run of `ch`.
+function trimCharEnd(text: string, ch: string): string {
+  let to = text.length
+  while (0 < to && ch === text[to - 1]) to--
+  return text.slice(0, to)
+}
+
+
+function trimChar(text: string, ch: string): string {
+  let from = 0
+  while (from < text.length && ch === text[from]) from++
+  return trimCharEnd(text.slice(from), ch)
+}
+
+
 export {
   definitionName,
   modelText,
   seriesList,
+  trimChar,
+  trimCharEnd,
   wrapText,
 }

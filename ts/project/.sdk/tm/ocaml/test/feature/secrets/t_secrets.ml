@@ -720,6 +720,8 @@ let () =
         ((match getp tc "url" with Str u -> u | _ -> "") = "http://secrets.test/api/auth/token");
       check "the body is JSON-marshalled with the refresh token"
         (getp (body_of tc) "refresh_token" = Str "R1");
+      check "the body has no indentation"
+        (getp (getp tc "fetchdef") "body" = Str "{\"refresh_token\":\"R1\"}");
       check "the exchange follows no redirect"
         (getp (getp tc "fetchdef") "redirect" = Str "manual"));
 

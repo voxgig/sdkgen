@@ -8,7 +8,9 @@ import {
 
 import { ocamlListMatch, ocamlOpField, ocamlVarName, ocamlString } from './utility_ocaml'
 
-const lit = (text: any): string => stringLiteral('ocaml', String(text))
+import { LANG } from './Language_ocaml'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 
@@ -63,8 +65,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = primaryOp
     ? ('list' === primaryOp
       ? `(* Entity ops resolve to the ENTITY (list: one per record) and raise on error. *)
-  let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).${field} ${testArg} Noval in
-  List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, 'ocaml')}  (* the mock records *)`
+  let ${entityListVar(fn, LANG)} = (Sdk_client.${fn} client Noval).${field} ${testArg} Noval in
+  List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, LANG)}  (* the mock records *)`
       : `(* Entity ops resolve to the ENTITY and raise on error. *)
   let ${fn} = (Sdk_client.${fn} client Noval).${field} ${testArg} Noval in
   print_endline (stringify (${fn}.e_data_get ()))  (* the mock response record *)`)

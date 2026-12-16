@@ -15,6 +15,9 @@
 #
 # Entity modules (sdk_entity_*.ml) and per-entity tests are discovered by
 # wildcard; they are mutually independent so their relative order is free.
+#
+# Each module compiles once, to its own .cmo, and every executable links the
+# .cmo files it needs, in the order of its source list below.
 
 OCAMLC = ocamlc
 CC ?= cc
@@ -157,6 +160,28 @@ PRIMARY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
 SMOKE_SRC = utility/vregex.ml utility/voxgig_struct.ml \
   $(OMNI) test/omni_smoke_test.ml
 
+# One compile per module, with every include path a test executable uses.
+%.cmo: %.ml
+	$(OCAMLC) $(INC) -I +unix -I +threads -c $<
+
+# Each module's .cmo waits for the one before it in a source list, since
+# ocamlc needs the .cmi of every module a module uses. So a list compiles in
+# its own order, under `make -j` too, and a changed module recompiles every
+# module after it.
+cmo_after = $(foreach pair,$(join $(addsuffix :,$(wordlist 2,$(words $(1)),$(1:.ml=.cmo))),$(1:.ml=.cmo)),$(if $(findstring :,$(pair)),$(eval $(subst :,: ,$(pair)))))
+
+$(call cmo_after,$(SDK_TEST))
+$(call cmo_after,$(FEATURE_SUITE))
+$(call cmo_after,$(CONCURRENCY_SRC))
+$(call cmo_after,$(CODEC_SUITE))
+$(call cmo_after,$(BINARY_SUITE))
+$(call cmo_after,$(CORPUS_SRC))
+$(call cmo_after,$(SMOKE_SRC))
+# The primary suite's test module follows the SDK and the corpus engine, which
+# need nothing of each other.
+$(call cmo_after,$(SDK) test/testutil.ml test/primary_utility_test.ml)
+test/primary_utility_test.cmo: $(OMNI:.ml=.cmo)
+
 .PHONY: test test-sdk test-feature test-omni test-corpus test-primary test-concurrency test-codec test-binary build lint clean
 
 test: test-sdk test-omni test-corpus test-primary test-concurrency $(if $(CODEC_TESTS),test-codec) $(if $(BINARY_TESTS),test-binary)
@@ -192,43 +217,43 @@ SDK_UNIX = $(if $(filter unix.cma,$(FEATURE_LIB)),,unix.cma)
 # Every executable that links the RUNTIME links the gated feature tier with
 # it: library archives FIRST (an archive must precede the modules that use
 # it), stub objects and link flags LAST.
-run_sdk_test: $(SDK_TEST) $(FEATURE_OBJ)
-	$(OCAMLC) $(INC) -I +unix $(SDK_UNIX) $(FEATURE_LIB) $(SDK_TEST) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_sdk_test
+run_sdk_test: $(SDK_TEST:.ml=.cmo) $(FEATURE_OBJ)
+	$(OCAMLC) $(INC) -I +unix $(SDK_UNIX) $(FEATURE_LIB) $(SDK_TEST:.ml=.cmo) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_sdk_test
 
-run_feature_test: $(FEATURE_SUITE) $(FEATURE_OBJ)
-	$(OCAMLC) $(INC) -I +unix $(SDK_UNIX) $(FEATURE_LIB) $(FEATURE_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_feature_test
+run_feature_test: $(FEATURE_SUITE:.ml=.cmo) $(FEATURE_OBJ)
+	$(OCAMLC) $(INC) -I +unix $(SDK_UNIX) $(FEATURE_LIB) $(FEATURE_SUITE:.ml=.cmo) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_feature_test
 
-run_omni_smoke: $(SMOKE_SRC)
-	$(OCAMLC) $(INC) $(SMOKE_SRC) -o run_omni_smoke
+run_omni_smoke: $(SMOKE_SRC:.ml=.cmo)
+	$(OCAMLC) $(INC) $(SMOKE_SRC:.ml=.cmo) -o run_omni_smoke
 
-run_struct_corpus: $(CORPUS_SRC)
-	$(OCAMLC) $(INC) $(CORPUS_SRC) -o run_struct_corpus
+run_struct_corpus: $(CORPUS_SRC:.ml=.cmo)
+	$(OCAMLC) $(INC) $(CORPUS_SRC:.ml=.cmo) -o run_struct_corpus
 
-run_primary_corpus: $(PRIMARY_SRC) $(FEATURE_OBJ)
-	$(OCAMLC) $(INC) $(FEATURE_LIB) $(PRIMARY_SRC) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_primary_corpus
+run_primary_corpus: $(PRIMARY_SRC:.ml=.cmo) $(FEATURE_OBJ)
+	$(OCAMLC) $(INC) $(FEATURE_LIB) $(PRIMARY_SRC:.ml=.cmo) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_primary_corpus
 
-run_concurrency_test: $(CONCURRENCY_SRC) $(FEATURE_OBJ)
+run_concurrency_test: $(CONCURRENCY_SRC:.ml=.cmo) $(FEATURE_OBJ)
 	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
-	  $(CONCURRENCY_SRC) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_concurrency_test
+	  $(CONCURRENCY_SRC:.ml=.cmo) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_concurrency_test
 
-run_codec_test: $(CODEC_SUITE) $(FEATURE_OBJ)
+run_codec_test: $(CODEC_SUITE:.ml=.cmo) $(FEATURE_OBJ)
 	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
-	  $(CODEC_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_codec_test
+	  $(CODEC_SUITE:.ml=.cmo) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_codec_test
 
-run_binary_test: $(BINARY_SUITE) $(FEATURE_OBJ)
+run_binary_test: $(BINARY_SUITE:.ml=.cmo) $(FEATURE_OBJ)
 	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
-	  $(BINARY_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_test
+	  $(BINARY_SUITE:.ml=.cmo) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_test
 
 # Type-check the SDK library (a clean compile means it is sound).
 build: lint
-lint:
-	$(OCAMLC) $(INC) -c $(SDK)
+lint: $(SDK:.ml=.cmo)
 	@echo ok
 
 clean:
 	rm -f *.cmi *.cmo test/*.cmi test/*.cmo utility/*.cmi utility/*.cmo \
 	  test/vendor/omni/*.cmi test/vendor/omni/*.cmo \
-	  feature/*.cmi feature/*.cmo feature/*/*/*.cmi feature/*/*/*.cmo \
+	  feature/*.cmi feature/*.cmo feature/*/*.cmi feature/*/*.cmo \
+	  feature/*/*/*.cmi feature/*/*/*.cmo \
 	  feature/*/*/*.o test/feature/*/*.cmi test/feature/*/*.cmo \
 	  codec/*.cmi codec/*.cmo feature/*/*/*/*.cmi feature/*/*/*/*.cmo \
 	  run_sdk_test run_feature_test run_omni_smoke run_struct_corpus run_primary_corpus run_concurrency_test run_codec_test run_binary_test a.out

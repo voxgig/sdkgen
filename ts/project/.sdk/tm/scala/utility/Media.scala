@@ -80,7 +80,7 @@ object Media {
   // on a point that declares a JSON body.
   def requestBody(point: Object, body: Object): Object = body match {
     case _: Array[Byte] | _: java.io.InputStream => body
-    case _ if Struct.isnode(body) || isJsonRequest(point) => Struct.jsonify(body)
+    case _ if Struct.isnode(body) || isJsonRequest(point) => Struct.jsonify(body, java.util.Map.of("indent", 0))
     case _ => body
   }
 

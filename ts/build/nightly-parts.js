@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 
-// Runs one part of the nightly suite: `node build/nightly-parts.js <part>`.
-// A target's lanes run in the part that lists it; REST skips their union and
-// runs everything else. test/nightlyparts.test.ts guards the partition and
-// the workflow's matrix.
+// Runs parts of the nightly suite, one after another:
+// `node build/nightly-parts.js <part>...`. A target's lanes run in the part
+// that lists it; REST skips their union and runs everything else.
+// test/nightlyparts.test.ts guards the partition and the workflow's matrices.
 
 const Fs = require('node:fs')
 const Path = require('node:path')
@@ -73,24 +73,38 @@ function shell(args) {
 }
 
 
-async function main(part) {
-  const run = steps(part)
-  if (null == run) {
-    console.error('usage: node build/nightly-parts.js <part>, where <part> is one of: ' +
+// Each named part with its steps, in the order given; null unless every name
+// is a part and none is named twice.
+function plan(parts) {
+  const known = [...Object.keys(PARTS), REST]
+  if (0 === parts.length || parts.some((p) => !known.includes(p)) ||
+    new Set(parts).size !== parts.length) {
+    return null
+  }
+  return parts.map((part) => ({ part, steps: steps(part) }))
+}
+
+
+async function main(parts) {
+  const runs = plan(parts)
+  if (null == runs) {
+    console.error('usage: node build/nightly-parts.js <part>..., each <part> once, one of: ' +
       [...Object.keys(PARTS), REST].join(', '))
     process.exitCode = 2
     return
   }
 
-  await say('nightly part ' + part + ': ' +
-    (REST === part ? 'everything no other part runs' : PARTS[part].join(' ')))
-
   let failed = 0
-  for (const step of run) {
-    await say('$ node ' + (step.show ?? shell(step.args)))
-    const done = spawnSync(process.execPath, step.args, { cwd: TS, stdio: 'inherit' })
-    if (0 !== done.status) {
-      failed++
+  for (const run of runs) {
+    await say('nightly part ' + run.part + ': ' +
+      (REST === run.part ? 'everything no other part runs' : PARTS[run.part].join(' ')))
+
+    for (const step of run.steps) {
+      await say('$ node ' + (step.show ?? shell(step.args)))
+      const done = spawnSync(process.execPath, step.args, { cwd: TS, stdio: 'inherit' })
+      if (0 !== done.status) {
+        failed++
+      }
     }
   }
   process.exitCode = 0 === failed ? 0 : 1
@@ -98,7 +112,7 @@ async function main(part) {
 
 
 if (require.main === module) {
-  main(process.argv[2])
+  main(process.argv.slice(2))
 }
 
-module.exports = { PARTS, REST, TESTS, LANES, namePattern, testFiles, steps }
+module.exports = { PARTS, REST, TESTS, LANES, namePattern, testFiles, steps, plan }

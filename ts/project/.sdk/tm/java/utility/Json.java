@@ -1,6 +1,7 @@
 package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,10 +22,20 @@ public final class Json {
   private Json() {}
 
   public static Object parse(String src) {
+    return parse(src, null);
+  }
+
+  // The JSON the SDK carries repeats its keys throughout, so each distinct key
+  // is held once. Never for a response: a server would choose what is held.
+  public static Object parseModel(String src) {
+    return parse(src, new HashMap<>());
+  }
+
+  private static Object parse(String src, Map<String, String> keys) {
     if (src == null) {
       throw new IllegalArgumentException("json: null input");
     }
-    Parser p = new Parser(src);
+    Parser p = new Parser(src, keys);
     p.ws();
     Object out = p.value();
     p.ws();
@@ -45,10 +56,12 @@ public final class Json {
 
   private static final class Parser {
     final String s;
+    final Map<String, String> keys;
     int pos = 0;
 
-    Parser(String s) {
+    Parser(String s, Map<String, String> keys) {
       this.s = s;
+      this.keys = keys;
     }
 
     boolean done() {
@@ -126,6 +139,12 @@ public final class Json {
       while (true) {
         ws();
         String key = string();
+        if (keys != null) {
+          String held = keys.putIfAbsent(key, key);
+          if (held != null) {
+            key = held;
+          }
+        }
         ws();
         expect(':');
         ws();

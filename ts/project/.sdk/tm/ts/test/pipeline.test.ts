@@ -187,7 +187,7 @@ describe('pipeline:makeResult', () => {
 
   test('list op wraps resdata into entity instances', () => {
     const made: any[] = []
-    const entity = { make: () => ({ data: (d: any) => made.push(d) }) }
+    const entity = { make: () => ({ _absorb: (d: any) => made.push(d) }) }
     const ctx = base({
       op: { name: 'list', entity: 'x' }, entity,
       spec: { step: 's' }, result: { resdata: [{ a: 1 }, { a: 2 }] },
@@ -198,7 +198,7 @@ describe('pipeline:makeResult', () => {
   })
 
   test('an empty list yields an empty resdata array', () => {
-    const ctx = base({ op: { name: 'list', entity: 'x' }, entity: { make: () => ({ data: () => { } }) }, spec: { step: 's' }, result: { resdata: [] } })
+    const ctx = base({ op: { name: 'list', entity: 'x' }, entity: { make: () => ({ _absorb: () => { } }) }, spec: { step: 's' }, result: { resdata: [] } })
     const r = (stdutil as any).makeResult(ctx)
     deepStrictEqual(r.resdata, [])
   })
@@ -206,6 +206,85 @@ describe('pipeline:makeResult', () => {
   test('short-circuits on a preset result', () => {
     const preset = { ok: true }
     strictEqual((stdutil as any).makeResult(base({ out: { result: preset }, spec: {}, result: {} })), preset)
+  })
+})
+
+
+// The first entity the client makes, whatever this API names it.
+function anEntity(client: any): any {
+  for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(client)).sort()) {
+    if (!/^[A-Z]/.test(m) || 'function' !== typeof client[m]) { continue }
+    try {
+      const ent = client[m]()
+      if (null != ent && 'function' === typeof ent.make) { return ent }
+    }
+    catch (_e) { }
+  }
+  return null
+}
+
+// These records as a list operation's result, shaped by makeResult.
+function listed(client: any, ent: any, records: any[]): any[] {
+  const utility = client._rootctx.utility
+  const ctx = utility.makeContext({ opname: 'list' }, ent._entctx)
+  ctx.spec = { step: '' }
+  ctx.result = { ok: false, resdata: records }
+  return utility.makeResult(ctx).resdata
+}
+
+const ITEMS = [{ id: 'item0' }, { id: 'item1' }, { id: 'item2' }]
+const isItem = (v: any) => null != v && 'object' === typeof v && /^item\d$/.test(v.id)
+
+
+describe('pipeline:makeResult holds each listed record once', () => {
+
+  test('each record is one entity on the client utility, with each hook once', (t) => {
+    const client: any = ProjectNameSDK.test()
+    const ent = anEntity(client)
+    if (null == ent) { return t.skip('this SDK has no entity') }
+
+    const utility = client._rootctx.utility
+    const fired: string[] = []
+    const hook = utility.featureHook
+    utility.featureHook = (ctx: any, name: string) => (fired.push(name), hook(ctx, name))
+    let copies = 0
+    const struct = utility.struct
+    utility.struct = { ...struct, clone: (v: any) => (copies += isItem(v) ? 1 : 0, struct.clone(v)) }
+
+    const out = listed(client, ent, ITEMS.map((item) => ({ ...item })))
+    const count = (name: string) => fired.filter((f) => name === f).length
+    deepStrictEqual([count('PostConstructEntity'), count('SetData'), count('GetData')], [3, 3, 3])
+    strictEqual(copies, 3, 'a listed record was copied ' + copies + ' times for 3 records')
+    for (const e of out) {
+      strictEqual(e._utility, utility)
+    }
+    deepStrictEqual(out.map((e: any) => e.data()), ITEMS)
+  })
+
+  test("an entity's context makes its maps when first read", (t) => {
+    const ent = anEntity(ProjectNameSDK.test())
+    if (null == ent) { return t.skip('this SDK has no entity') }
+    const ctx = ent._entctx
+    const own = Object.getOwnPropertyNames(ctx)
+    deepStrictEqual(['out', 'data', 'reqdata', 'match', 'reqmatch', 'current']
+      .filter((name) => own.includes(name)), [])
+    for (const name of ['out', 'data', 'reqdata', 'match', 'reqmatch']) {
+      const made = ctx[name]
+      deepStrictEqual(made, {})
+      strictEqual(ctx[name], made, name + ' is made once')
+    }
+  })
+
+  test('an entity sees a utility member the client sets after the entity was made', (t) => {
+    const client: any = ProjectNameSDK.test()
+    const ent = anEntity(client)
+    if (null == ent) { return t.skip('this SDK has no entity') }
+    const seen: string[] = []
+    const utility = client._rootctx.utility
+    const hook = utility.featureHook
+    utility.featureHook = (ctx: any, name: string) => (seen.push(name), hook(ctx, name))
+    ent.data({ id: 'item0' })
+    deepStrictEqual(seen, ['SetData', 'GetData'])
   })
 })
 

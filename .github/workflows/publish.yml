@@ -75,6 +75,9 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The lanes keep each toolchain's own daemons and job counts: a runner is
+  # used once, and has the memory for them.
+  SDKGEN_LANE_LEAN: '0'
 
 jobs:
   guard:

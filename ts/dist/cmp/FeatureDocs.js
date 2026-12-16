@@ -5,6 +5,7 @@ exports.codeList = codeList;
 exports.honoursActivationOrder = honoursActivationOrder;
 const applicability_1 = require("../helpers/applicability");
 const facts_1 = require("../helpers/facts");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const jostraca_1 = require("jostraca");
 const types_1 = require("../types");
 function isWrapping(feat) {
@@ -49,8 +50,8 @@ function codeList(names) {
     return code.length < 2 ? code.join('') :
         code.slice(0, -1).join(', ') + ' and ' + code[code.length - 1];
 }
-const FIXED_ORDER_TARGETS = ['lean'];
-function honoursActivationOrder(target) {
-    return !FIXED_ORDER_TARGETS.includes(target?.name);
+// Whether a target's features run in the order they were added.
+function honoursActivationOrder(model, name) {
+    return false !== (0, targetLanguage_1.languageFor)(model, name).sdk?.ordered;
 }
 //# sourceMappingURL=FeatureDocs.js.map

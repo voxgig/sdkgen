@@ -1,7 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
-  phpEntityAccessor, optionPairs, optionPath,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -9,6 +9,7 @@ import type { FileLang } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { phpOptionArray } from './utility_php'
+import { LANG, phpEntityAccessor } from './Language_php'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -26,7 +27,7 @@ function phpValue(type: any, placeholder: string): { code: string, value: any } 
   if ('BOOLEAN' === k) return { code: 'true', value: true }
   if ('ARRAY' === k) return { code: '[]', value: [] }
   if ('OBJECT' === k) return { code: '[]', value: {} }
-  return { code: litString('php', placeholder), value: placeholder }
+  return { code: litString(LANG, placeholder), value: placeholder }
 }
 
 
@@ -46,7 +47,7 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function arrayLiteral(items: Item[]): string {
-  return '[' + items.map((it) => litString('php', it.name) + ' => ' + it.code).join(', ') + ']'
+  return '[' + items.map((it) => litString(LANG, it.name) + ' => ' + it.code).join(', ') + ']'
 }
 
 
@@ -54,11 +55,11 @@ function arrayLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = '$' + fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = '$' + fileExampleVarName(ent.name, LANG, LOCALS)
   const accessor = '$client->' + phpEntityAccessor(ent.Name) + '()'
   const cls = entityClassName(ent, entityCollection(model), true)
   const err = model.const.Name + 'Error'
-  const handle = (slot: string) => eVar + '->binary(' + ('' === slot ? '' : litString('php', slot)) + ')'
+  const handle = (slot: string) => eVar + '->binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
   const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
   const opened = feature ? '$client = new ' + model.const.Name + 'SDK(' +
     (0 === switched.length ? '' : phpOptionArray(switched)) + ');\n' : ''
@@ -83,10 +84,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     eVar + ' = ' + accessor + ';\n' +
     eVar + '->data_set(' + arrayLiteral(fileIdentity(ent, String(writer.write), 'write')) + ');\n\n' +
     handle(writer.name) + '->put($client->binary()->bytes("\\x01\\x02\\x03\\x04"' +
-    (null == writeType ? '' : ', ["type" => ' + litString('php', writeType) + ']') + ')' +
+    (null == writeType ? '' : ', ["type" => ' + litString(LANG, writeType) + ']') + ')' +
     (feature && digest ? ', ["digest" => "sha-256"]' : '') + ');'
 
-  const file = litString('php', ent.name + '.bin')
+  const file = litString(LANG, ent.name + '.bin')
   const resume = null == reader ? undefined : opened +
     eVar + ' = ' + accessor + ';\n' +
     eVar + '->match_set(' + arrayLiteral(fileIdentity(ent, String(reader.read), 'read')) + ');\n\n' +

@@ -22,7 +22,7 @@ test('compact schema preserves field, argument, point, flow and relation semanti
           id: { h: Id, r: true, t: "\`$STRING\`" }
           hidden: { h: Hidden, r: true, t: "\`$STRING\`", a: false }
         }
-        relations: ancestors: [[path($.main.kit.entity.planet)]]
+        relations: ancestors: [[{ kind: param, entity: path($.main.kit.entity.planet) }]]
         op: load: {
           name: load
           points: [{

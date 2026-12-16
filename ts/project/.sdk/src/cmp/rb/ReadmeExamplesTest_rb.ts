@@ -67,8 +67,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 # ../REFERENCE.md, extracts every fenced ruby block (tagged by source doc +
 # index) and enforces:
 #
-#   1. SYNTAX — 'ruby -c' on every block. Every documented ruby example must
-#      parse.
+#   1. SYNTAX — every block is compiled, not run, in this process; a Ruby
+#      without RubyVM checks each with 'ruby -c'. Every documented ruby
+#      example must parse.
 #   2. RUN — every RUNNABLE block (one that constructs the SDK, drives client.,
 #      or performs an entity op load/list/create/update/patch/remove) is EXECUTED
 #      offline in seeded test mode (${model.const.Name}SDK.test) against the real
@@ -239,19 +240,39 @@ ${idFieldLines}
     refute_empty ruby_blocks, "docs should contain ruby examples"
   end
 
-  # Every ruby block across all three docs must parse (ruby -c).
+  # Every ruby block across all three docs must parse.
   def test_ruby_snippets_have_valid_syntax
     failures = []
     ruby_blocks.each do |blk|
-      Tempfile.create(["readme_rb_", ".rb"]) do |f|
-        f.write(blk[:code])
-        f.flush
-        out, status = Open3.capture2e("ruby", "-c", f.path)
-        out.force_encoding(Encoding::UTF_8)
-        failures << "#{blk[:doc]} ##{blk[:n]}:\\n#{out}\\n#{blk[:code]}" unless status.success?
-      end
+      error = syntax_error(blk)
+      failures << "#{blk[:doc]} ##{blk[:n]}:\\n#{error}\\n#{blk[:code]}" unless error.nil?
     end
     assert_equal [], failures, "docs ruby blocks with syntax errors:\\n#{failures.join("\\n\\n")}"
+  end
+
+  # The block's syntax error, or nil. CRuby compiles the block in this process
+  # without running it, which also refuses a top-level break, next, redo, retry
+  # or yield that 'ruby -c' may pass. Any other Ruby runs 'ruby -c' on it.
+  def syntax_error(blk)
+    if defined?(RubyVM::InstructionSequence)
+      begin
+        RubyVM::InstructionSequence.compile(blk[:code], "#{blk[:doc]} ##{blk[:n]}")
+        nil
+      rescue SyntaxError => e
+        e.message
+      end
+    else
+      ruby_c_error(blk[:code])
+    end
+  end
+
+  def ruby_c_error(code)
+    Tempfile.create(["readme_rb_", ".rb"]) do |f|
+      f.write(code)
+      f.flush
+      out, status = Open3.capture2e("ruby", "-c", f.path)
+      status.success? ? nil : out.force_encoding(Encoding::UTF_8)
+    end
   end
 
   # Build the SDK 'entity' fixture option (as Ruby source) for the entities a

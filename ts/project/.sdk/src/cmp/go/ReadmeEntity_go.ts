@@ -9,6 +9,8 @@ import {
 import { exampleValue, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
+import { LANG } from './Language_go'
+
 
 // Operation method spelling differs between Go and other languages — Go
 // uses PascalCase methods with explicit ctrl arg, others use lowercase
@@ -93,7 +95,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'go').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -110,7 +112,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `map[string]any{${loadItems.map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(entity, entity.op && entity.op.load, it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(entity, entity.op && entity.op.load, it.name,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')}}`
         : 'nil'
       Content(`#### Example: Load
@@ -130,12 +132,12 @@ fmt.Println(${eVar}.(sdk.Entity).Data()) // the loaded entity's record
       Content(`#### Example: List
 
 \`\`\`go
-${entityListVar(eVar, 'go')}, err := client.${entity.Name}(nil).List(${listMatchArg('go', entity)}, nil)
+${entityListVar(eVar, LANG)}, err := client.${entity.Name}(nil).List(${listMatchArg(LANG, entity)}, nil)
 if err != nil {
     panic(err)
 }
 // A []any of entities, one per record.
-for _, item := range ${entityListVar(eVar, 'go')}.([]any) {
+for _, item := range ${entityListVar(eVar, LANG)}.([]any) {
     fmt.Println(item.(sdk.Entity).Data())
 }
 \`\`\`
@@ -157,7 +159,7 @@ for _, item := range ${entityListVar(eVar, 'go')}.([]any) {
 result, err := client.${entity.Name}(nil).Create(map[string]any{
 `)
       createItems.map((it: any) => {
-        Content(`    ${litString('go', it.name)}: ${exampleValue(entity, entity.op && entity.op.create, it.name, 'example_' + it.name)},
+        Content(`    ${litString(LANG, it.name)}: ${exampleValue(entity, entity.op && entity.op.create, it.name, 'example_' + it.name)},
 `)
       })
       Content(`}, nil)

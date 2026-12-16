@@ -18,8 +18,6 @@ import {
   cmp,
   snakify,
   isAuthActive,
-  jsProp, jsOptProp,
-  jsKey,
   pointParts,
   pointSlash,
   pointIsGraphql,
@@ -43,8 +41,10 @@ import {
   projectPath
 } from './utility_js'
 
+import { LANG, jsKey, jsOptProp, jsProp } from './Language_js'
 
-const lit = (text: any): string => stringLiteral('js', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -453,7 +453,7 @@ ${varAsserts}`)}
 
 
 function jsLit(value: any): string {
-  return 'string' === typeof value ? litString('js', value) : String(value)
+  return 'string' === typeof value ? litString(LANG, value) : String(value)
 }
 
 

@@ -128,7 +128,7 @@ function entityDataSpec(ent) {
     return spec;
 }
 function entityOpSpec(ent, opname) {
-    const { items } = (0, opShape_1.opRequestShape)(ent, opname);
+    const { items } = (0, opShape_1.opTypeShape)(ent, opname);
     if (0 === items.length) {
         return null;
     }

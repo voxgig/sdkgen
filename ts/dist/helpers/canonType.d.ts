@@ -1,11 +1,5 @@
-type CanonLang = 'ts' | 'js' | 'py' | 'php' | 'rb' | 'lua' | 'go' | 'csharp' | 'java' | 'kotlin' | 'scala' | 'swift' | 'dart' | 'rust' | 'c' | 'cpp' | 'elixir';
-declare const CANON_TYPE: Record<string, Record<CanonLang, string>>;
-declare const CANON_ANY: Record<CanonLang, string>;
-declare const CANON_UNION_JOIN: Partial<Record<CanonLang, string>>;
-declare const PANDAS_DTYPE: Record<string, string>;
-declare function canonToDtype(sentinel: unknown): string;
+import type { Language } from './language';
 declare function canonKey(sentinel: unknown): string;
 declare function canonScalarKey(sentinel: unknown): string;
-declare function canonToType(sentinel: unknown, lang: string): string;
-export { canonToType, canonToDtype, canonKey, canonScalarKey, CANON_TYPE, CANON_ANY, CANON_UNION_JOIN, PANDAS_DTYPE, };
-export type { CanonLang, };
+declare function canonToType(sentinel: unknown, language: Language): string;
+export { canonToType, canonKey, canonScalarKey, };

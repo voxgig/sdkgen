@@ -10,47 +10,22 @@ const optional_1 = require("../helpers/optional");
 const FeatureDocs_1 = require("./FeatureDocs");
 const FeatureHook_1 = require("./FeatureHook");
 const opShape_1 = require("../helpers/opShape");
-const opExample_1 = require("../helpers/opExample");
 const mcpTools_1 = require("../helpers/mcpTools");
-const canonType_1 = require("../helpers/canonType");
-const naming_1 = require("../helpers/naming");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const text_1 = require("../helpers/text");
 const facts_1 = require("../helpers/facts");
 const optionkey_1 = require("../helpers/optionkey");
 const surface_1 = require("../helpers/surface");
 const copymerge_1 = require("../helpers/copymerge");
+const diagram_1 = require("../helpers/diagram");
 const packageMeta_1 = require("../helpers/packageMeta");
 const SDKGEN_REPO = 'https://github.com/voxgig/sdkgen';
 const VOXGIG_SDK = 'https://voxgig.com/sdk/';
-// A type-correct TS example literal for a model field, keyed off its canonical
-// type sentinel — mirrors the per-language `exampleValue`, but inline because
-// this neutral component renders the intro `ts` block directly.
-function tsExampleLiteral(type) {
-    const k = (0, canonType_1.canonScalarKey)(type);
-    if ('NULL' === k)
-        return 'null';
-    if ('INTEGER' === k || 'NUMBER' === k)
-        return '1';
-    if ('BOOLEAN' === k)
-        return 'true';
-    if ('ARRAY' === k)
-        return '[]';
-    if ('OBJECT' === k)
-        return '{}';
-    return `'example'`;
-}
 function installCommand(target, model) {
     return (0, packageMeta_1.installCommand)(model, target.name);
 }
 function pickLeadTarget(sdkTargets) {
     return sdkTargets[0];
-}
-const EXAMPLE_FENCE = {
-    ts: 'ts', js: 'js', py: 'python', go: 'go', php: 'php', rb: 'ruby', lua: 'lua',
-};
-function exampleLang(model, sdkTargets) {
-    const langs = sdkTargets.map((t) => (0, packageMeta_1.originName)(model, t.name));
-    return opExample_1.EXAMPLE_LANGS.find((lang) => langs.includes(lang));
 }
 // What the constructor needs, at the options' paths: the credential where the
 // quick start shows one, and each server variable the URL has no default for.
@@ -64,46 +39,6 @@ function clientNeeds(model) {
         ...(0 === svars.length ? [] :
             [[(0, optionkey_1.serverVariableOption)(model), svars.map((v) => [v.name, '...'])]]),
     ]);
-}
-// A map literal of those needs in an example language, or '' for none.
-function clientArgs(lang, model) {
-    const needs = clientNeeds(model);
-    if (0 === needs.length) {
-        return '';
-    }
-    const js = 'ts' === lang || 'js' === lang;
-    const str = (v) => js ? "'" + v + "'" : JSON.stringify(v);
-    const map = (pairs, open, close, key, sep) => open + pairs.map(([k, v]) => key(k) + sep +
-        ('string' === typeof v ? str(v) : map(v, open, close, key, sep))).join(', ') + close;
-    switch (lang) {
-        case 'ts':
-        case 'js': return map(needs, '{ ', ' }', naming_1.jsKey, ': ');
-        case 'py': return map(needs, '{', '}', str, ': ');
-        case 'go': return map(needs, 'map[string]any{', '}', str, ': ');
-        case 'php': return map(needs, '[', ']', str, ' => ');
-        case 'rb': return map(needs, '{', '}', str, ' => ');
-        case 'lua': return map(needs, '{', '}', (k) => '[' + str(k) + ']', ' = ');
-        default: return '';
-    }
-}
-// A client and one call in a language other than ts, whose example
-// ReadmeTop builds itself.
-function entityExample(lang, Name, call, args) {
-    switch (lang) {
-        case 'js': return `const client = new ${Name}SDK(${args})` +
-            (call ? `\nconst ${call.resultVar} = await ${call.expr}` : '');
-        case 'py': return `client = ${Name}SDK(${args})` +
-            (call ? `\n${call.resultVar} = ${call.expr}` : '');
-        case 'go': return `client, err := sdk.New${Name}SDK(${'' === args ? 'nil' : args})` +
-            (call ? `\n${call.resultVar}, err := ${call.expr}` : '');
-        case 'php': return `$client = new ${Name}SDK(${args});` +
-            (call ? `\n$${call.resultVar} = ${call.expr};` : '');
-        case 'rb': return `client = ${Name}SDK.new${'' === args ? '' : '(' + args + ')'}` +
-            (call ? `\n${call.resultVar} = ${call.expr}` : '');
-        case 'lua': return `local client = sdk.new(${args})` +
-            (call ? `\nlocal ${call.resultVar}, err = ${call.expr}` : '');
-        default: return '';
-    }
 }
 const ReadmeTopTitle = (0, component_1.cmp)(function ReadmeTopTitle(props) {
     const { model, tagline, apiSummary, websiteLine, metaSourceLine } = props.s;
@@ -146,6 +81,42 @@ ${tagline}
 
 `);
     }
+});
+const ReadmeTopEntityDiagram = (0, component_1.cmp)(function ReadmeTopEntityDiagram(props) {
+    const { model, activeEntities } = props.s;
+    const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
+    if ('none' === diagram.form) {
+        return;
+    }
+    const names = new Map(activeEntities.map((e) => [e.name, e.Name]));
+    const title = (name) => names.get(name) ?? name;
+    const id = (prefix, name) => prefix + name.replace(/\W/g, '_');
+    const label = (kind) => kind.replace(/\W/g, '') || 'link';
+    const node = (cell) => 'entity' === cell.kind ? id('e_', cell.name) :
+        'area' === cell.kind ? id('a_', cell.name) : 'm_rest';
+    (0, jostraca_1.Content)(`The semantic entities of the API are shown in this diagram:
+
+`);
+    // Mermaid reads a bare `end`, `class` or `graph` as a keyword: every node id is prefixed.
+    const lines = ['flowchart LR'];
+    diagram.boxes.forEach((box) => lines.push(`  ${id('e_', box.name)}["${title(box.name)}${0 < box.more ? `<br/>+${box.more} more` : ''}"]`));
+    diagram.areas.forEach((area) => lines.push(`  ${id('a_', area.name)}(["${area.title}<br/>${area.count} entities"])`));
+    if (0 < diagram.rest) {
+        lines.push(`  m_rest("${diagram.rest} more ${1 === diagram.rest ? 'entity' : 'entities'}")`);
+    }
+    diagram.links.forEach((link) => lines.push(`  ${id('e_', link.from)} -- ${label(link.kind)} --> ${id('e_', link.to)}`));
+    diagram.rows.forEach((row) => lines.push('  ' + row.map(node).join(' ~~~ ')));
+    // A relative link would load GitHub's diagram frame in place of the page.
+    if ('' !== diagram.href) {
+        diagram.boxes.forEach((box) => lines.push(`  click ${id('e_', box.name)} href "${diagram.href}#${(0, diagram_1.diagramAnchor)(box.name)}"`));
+        const counted = [...diagram.areas.map((area) => id('a_', area.name)), ...(0 < diagram.rest ? ['m_rest'] : [])];
+        counted.forEach((name) => lines.push(`  click ${name} href "${diagram.href}#entities"`));
+    }
+    (0, jostraca_1.Content)(`\`\`\`mermaid
+${lines.join('\n')}
+\`\`\`
+
+`);
 });
 const ReadmeTopSurfaceLine = (0, component_1.cmp)(function ReadmeTopSurfaceLine(props) {
     const { hasCli, hasMcp, sdkTargets, consumerTargets, external, langList, definition } = props.s;
@@ -203,6 +174,7 @@ ${aboutMd}
 });
 const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(props) {
     const { model, activeEntities, sdkTargets } = props.s;
+    const { ctx$ } = props;
     if (activeEntities.length > 0) {
         const entNames = activeEntities.map((e) => e.Name);
         const entCount = entNames.length;
@@ -218,54 +190,19 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
             ? ''
             : ' See the [Entities](#entities) table below for the full list.';
         const exEnt = activeEntities[0];
-        const ex = exEnt.Name;
-        const exLower = (0, naming_1.exampleVarName)(ex.toLowerCase(), 'ts');
-        // The example call uses the entity's PRIMARY op — an op it actually
-        // exposes (prefer list -> the array, then load -> the record, else a
-        // create with its required fields). A create-only entity therefore never
-        // shows a phantom .list()/.load() that would not compile. If it exposes
-        // only remove (or nothing), the op line is omitted entirely.
-        const primaryOp = (0, opShape_1.entityPrimaryOp)(exEnt);
-        let exCall = '';
-        const exIdField = (0, opShape_1.entityIdField)(exEnt);
-        const exListArg = (0, opExample_1.listMatchArg)('ts', exEnt);
-        const exLoadArg = (0, opExample_1.matchArg)('ts', exEnt, 'load', exIdField, (0, opExample_1.idLiteral)(exEnt, 'load', exIdField));
-        if ('list' === primaryOp) {
-            exCall = `const items = await client.${ex}().list(${exListArg})`;
-        }
-        else if ('load' === primaryOp) {
-            exCall = `const ${exLower} = await client.${ex}().load(${exLoadArg})`;
-        }
-        else if ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp) {
-            const exIdF = (0, opShape_1.entityIdField)(exEnt);
-            // Drop the id only when the request shape says it is OPTIONAL. It is
-            // server-assigned on a normal create, but an op whose id comes from a
-            // PATH PARAMETER requires it, and the typed CreateData then rejects a
-            // body without it. Same rule as dataArg in helpers/opExample.
-            const shapeItems = (0, opExample_1.requestExampleItems)(exEnt, primaryOp)
-                .filter((it) => (it.name !== exIdF && it.name !== 'id') || !it.optional);
-            const required = shapeItems.filter((it) => !it.optional);
-            const chosen = required.length ? required : shapeItems.slice(0, 3);
-            const bodyLines = chosen.map((it) => `  ${(0, naming_1.jsKey)(it.name)}: ${tsExampleLiteral(it.type)},`);
-            const body = bodyLines.length ? `\n${bodyLines.join('\n')}\n` : '';
-            exCall = `const ${exLower} = await client.${ex}().${primaryOp}({${body}})`;
-        }
         const opList = (0, opShape_1.introOps)(model).map((o) => '`' + o + '`').join(', ');
-        // In the SDK's own language: ts when it has one, else the first the
-        // example helpers can write, else no example at all.
-        const lang = exampleLang(model, sdkTargets);
-        let snippet = '';
-        if ('ts' === lang) {
-            snippet = `const client = new ${model.Name}SDK(${clientArgs('ts', model)})${exCall ? '\n' + exCall : ''}`;
-        }
-        else if (null != lang) {
-            const call = ['list', 'load', 'create', 'update', 'patch'].includes(String(primaryOp))
-                ? (0, opExample_1.primaryOpCall)(lang, ex, (0, naming_1.exampleVarName)(ex.toLowerCase(), lang), primaryOp, exIdField, exEnt)
-                : null;
-            snippet = entityExample(lang, model.Name, call, clientArgs(lang, model));
-        }
+        // In the language of the target whose rank is lowest among those that
+        // write the example; with none, no example at all.
+        const writer = sdkTargets
+            .map((t) => ({ intro: (0, targetLanguage_1.targetWording)(ctx$, t).intro, fence: (0, targetLanguage_1.targetLanguage)(ctx$, t).fence ?? '' }))
+            .filter((w) => null != w.intro)
+            .sort((a, b) => a.intro.rank - b.intro.rank)[0];
+        const snippet = null == writer ? '' : writer.intro.example({
+            model, Name: model.Name, entity: exEnt, op: (0, opShape_1.entityPrimaryOp)(exEnt),
+            idF: (0, opShape_1.entityIdField)(exEnt), needs: clientNeeds(model),
+        });
         const exBlock = '' === snippet ? '.' :
-            `:\n\n\`\`\`${EXAMPLE_FENCE[lang]}\n${snippet}\n\`\`\``;
+            `:\n\n\`\`\`${writer.fence}\n${snippet}\n\`\`\``;
         (0, jostraca_1.Content)(`## Entities, not endpoints
 
 This SDK exposes the API as ${surface} that you
@@ -306,9 +243,9 @@ const ReadmeTopPackages = (0, component_1.cmp)(function ReadmeTopPackages(props)
     const { model, pkgTargets } = props.s;
     // 3. Packages — real published package name + install command per
     // ecosystem. A package that is NOT yet live on its registry (the fleet
-    // default: 'pending') must NOT advertise a `npm install ...` that 404s —
+    // default: 'pending') must NOT advertise an install command that fails —
     // its Install cell links to the target README's install section instead,
-    // as do go-cli and go-mcp, which the Go proxy cannot install.
+    // as does one whose language gives no command.
     if (pkgTargets.length > 0) {
         (0, jostraca_1.Content)(`## Packages
 
@@ -447,6 +384,10 @@ Then add it to your agent's MCP config (Claude Desktop, Cursor, etc.):
 });
 const ReadmeTopEntities = (0, component_1.cmp)(function ReadmeTopEntities(props) {
     const { model, activeEntities } = props.s;
+    // Each box of the entity diagram leads to its entity's row.
+    const diagram = (0, facts_1.fact)(model.main[types_1.KIT], 'diagram');
+    const anchor = (name) => 'none' !== diagram.form && '' !== diagram.href ?
+        `<a id="${(0, diagram_1.diagramAnchor)(name)}"></a>` : '';
     if (activeEntities.length > 0) {
         (0, jostraca_1.Content)(`## Entities
 
@@ -460,7 +401,7 @@ The API exposes ${activeEntities.length === 1 ? 'one entity' : activeEntities.le
             const entdesc = (0, facts_1.fact)(ent, 'desc').cell ||
                 `The ${ent.Name} entity${opNames.length ? ' (' + opNames.join(', ') + ')' : ''}.`;
             const path = (0, opShape_1.entityPath)(ent);
-            (0, jostraca_1.Content)(`| **${ent.Name}** | ${entdesc} | \`${path}\` |
+            (0, jostraca_1.Content)(`| ${anchor(ent.name)}**${ent.Name}** | ${entdesc} | \`${path}\` |
 `);
         });
         const opBold = (0, opShape_1.introOps)(model).map((o) => '**' + o + '**').join(', ');
@@ -677,13 +618,12 @@ The ${definition}(s) this SDK was generated from are kept in the
 
 `);
     if (upstream.raw) {
-        // A per-tenant server URL carries an OpenAPI server variable —
-        // `https://{instance}.dreamapply.com/api` — and is the right thing to
-        // SHOW, because it tells the reader the host is theirs to fill in. It is
-        // not a thing to LINK: the braces are not a resolvable address, so a
-        // markdown link renders as clickable and dead. Show it as code instead.
-        const templated = /[{}]/.test(upstream.raw);
-        (0, jostraca_1.Content)(templated
+        // A server URL is where a client sends its routes, not a page: many APIs
+        // answer 404 at it, and a templated one (`https://{instance}.example.com`)
+        // is not even an address. So it is shown as code, and only a contact URL
+        // or a home page is linked.
+        const server = upstream.raw === String((0, text_1.modelText)(model).servers?.[0]?.url ?? '');
+        (0, jostraca_1.Content)(server || /[{}]/.test(upstream.raw)
             ? `- Upstream API: ${upstream.code}
 `
             : `- Upstream API: [${upstream.inline}](${upstream.link})
@@ -790,6 +730,7 @@ const ReadmeTop = (0, component_1.cmp)(function ReadmeTop(props) {
     };
     (0, jostraca_1.File)({ name: 'README.md' }, () => {
         ReadmeTopTitle({ s });
+        ReadmeTopEntityDiagram({ s });
         ReadmeTopSurfaceLine({ s });
         ReadmeTopFeatureLine({ s });
         ReadmeTopAbout({ s });

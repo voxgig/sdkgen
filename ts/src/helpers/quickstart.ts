@@ -1,6 +1,7 @@
 import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
+import { hasParamAncestors } from './ancestors'
 import { entityIdField, entityOps, entityPrimaryOp, opRequestShape } from './opShape'
 
 
@@ -39,7 +40,7 @@ type QuickScope = 'top' | 'readme' | 'surface' | 'data'
 // The calls each scope's quick starts make, across every target, which make a
 // subset: `top` the root README's, `readme` a target README's tutorial,
 // `surface` every call, since a consumer sets its credential once, and `data`
-// the first table py-data's notebook and README load, found as py-data finds
+// the first table a data consumer's notebook and README load, found as it finds
 // it, or, with no table, every call, since its credentials step serves them all.
 function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
   const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
@@ -48,7 +49,7 @@ function quickCalls(model: any): Record<QuickScope, QuickCall[]> {
 
   const first = named[0]
   const nested = named.find(({ e }) =>
-    0 < (e.relations?.ancestors?.length ?? 0) && entityOps(e).includes('load') &&
+    hasParamAncestors(e) && entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) => !it.optional && it.name !== entityIdField(e)))
 
   const table = each(entity).find((e: any) =>

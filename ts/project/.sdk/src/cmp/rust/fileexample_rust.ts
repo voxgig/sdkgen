@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { crateIdent, rustMethodName } from './utility_rust'
 
+import { LANG } from './Language_rust'
+
 
 // The names the file examples declare or call beside the entity's own variable.
 const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'i', 'info', 'jo', 'keep', 'resumed', 'source', 'token']
@@ -53,7 +55,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const Name = model.const.Name
   const err = Name + 'Error'
   const slots = entitySlots(ent)
-  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const method = rustMethodName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))
   // A lone unnamed slot's accessor takes no argument.

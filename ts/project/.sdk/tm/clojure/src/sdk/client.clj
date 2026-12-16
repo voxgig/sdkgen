@@ -27,7 +27,7 @@
 (defn make-sdk [options]
   (let [options (or options (vs/jm))
         utility (core/make-utility)
-        cfg (config/make-config)
+        cfg (config/shared-config)
         client (with-meta
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})

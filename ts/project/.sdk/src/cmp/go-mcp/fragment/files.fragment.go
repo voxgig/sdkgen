@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -312,11 +311,7 @@ func describeFile(info map[string]any, rel string) (*mcp.CallToolResult, any, er
 			desc[key] = val
 		}
 	}
-	body, err := json.MarshalIndent(desc, "", "  ")
-	if err != nil {
-		return toolError(fmt.Sprintf("marshal: %v", err))
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}, desc, nil
+	return answer(desc)
 }
 
 // fileHandleFor names the record by the query's fields and returns the

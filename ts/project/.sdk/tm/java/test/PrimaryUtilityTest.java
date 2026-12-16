@@ -687,6 +687,7 @@ public class PrimaryUtilityTest {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  // It gets this JVM's heap ceiling, which a larger test heap raises.
   @Test
   public void fetcherGetOnlyGuard() throws Exception {
     String out;
@@ -696,6 +697,8 @@ public class PrimaryUtilityTest {
     else {
       ProcessBuilder pb = new ProcessBuilder(
           ProcessHandle.current().info().command().orElse("java"),
+          "-Xmx" + Runtime.getRuntime().maxMemory() / 1048576 + "m", "-XX:+UseSerialGC",
+          "-XX:TieredStopAtLevel=1",
           "-cp", System.getProperty("java.class.path"), PrimaryUtilityTest.class.getName());
       pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE");
       pb.redirectError(ProcessBuilder.Redirect.INHERIT);
@@ -803,6 +806,28 @@ public class PrimaryUtilityTest {
         "expected body string, got " + fetchdef.get("body"));
     assertTrue(((String) fetchdef.get("body")).contains("\"name\""),
         "expected body to contain name");
+  }
+
+  @Test
+  public void makeFetchDefCompactBody() {
+    ProjectNameSDK client = client();
+    Utility utility = utility();
+    Context ctx = makeTestFullCtx(client, utility);
+    ctx.spec = new Spec(fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", new LinkedHashMap<>(), "query", new LinkedHashMap<>(),
+        "headers", new LinkedHashMap<>(), "method", "POST", "step", "start",
+        "body", fhMap("thing", fhMap("items", List.of(1, true, fhMap("box", "a  b"))))));
+    ctx.result = new Result(new LinkedHashMap<>());
+
+    Map<String, Object> fetchdef = utility.makeFetchDef.apply(ctx);
+    assertEquals("{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}", fetchdef.get("body"));
+
+    // A string or bytes on a point that declares no JSON body go as given.
+    for (Object given : List.of("{\n  \"box\": 1\n}", "{\n  }".getBytes(StandardCharsets.UTF_8))) {
+      ctx.spec.body = given;
+      assertTrue(given == utility.makeFetchDef.apply(ctx).get("body"), "expected the body as given");
+    }
   }
 
   static Object placed(Object options) {

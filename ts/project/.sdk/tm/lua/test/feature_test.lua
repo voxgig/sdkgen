@@ -343,7 +343,7 @@ local function make_client(spec)
         method = ctx.spec.method,
         headers = ctx.spec.headers,
         -- Serialised, as make_fetch_def serialises a structured body.
-        body = type(body) == "table" and vs.jsonify(body) or body,
+        body = type(body) == "table" and vs.jsonify(body, { indent = 0 }) or body,
         signal = ctx.ctrl.signal,
         transfer = ctx.ctrl.transfer,
         reopen = o.reopen,

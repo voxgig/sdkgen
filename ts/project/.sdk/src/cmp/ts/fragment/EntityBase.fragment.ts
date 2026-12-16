@@ -51,7 +51,8 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
     this._client = client
     this._entopts = entopts
-    this._utility = client.utility()
+    // The client's own utility, as every context of the client holds it.
+    this._utility = client._rootctx.utility
     this._data = {}
     this._match = this._utility.struct.clone(match)
     this._deleted = false
@@ -90,6 +91,14 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
 
 
   data(this: any, data?: Partial<D>): D {
+    this._absorb(data)
+    return this._utility.struct.clone(this._data)
+  }
+
+
+  // data() without the copy it hands back, for a listed record: makeResult
+  // keeps the entity, not the copy.
+  _absorb(this: any, data?: Partial<D>): void {
     const struct = this._utility.struct
     const featureHook = this._utility.featureHook
 
@@ -106,9 +115,6 @@ class ProjectNameEntityBase<D = any, M = Partial<D>> {
     }
 
     featureHook(this._entctx, 'GetData')
-    let out = struct.clone(this._data)
-
-    return out
   }
 
 

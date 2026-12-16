@@ -9,7 +9,9 @@ import {
 
 import { crateIdent, rustVarName, rustMethodName } from './utility_rust'
 
-const lit = (text: any): string => stringLiteral('rust', String(text))
+import { LANG } from './Language_rust'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

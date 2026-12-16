@@ -10,6 +10,8 @@ import {
 import { exampleValue, goOptionRef, goVarName } from './utility_go'
 import { fileLang } from './fileexample_go'
 
+import { LANG } from './Language_go'
+
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
   load: {
@@ -210,7 +212,7 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'go').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -278,7 +280,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `map[string]any{${matchItems.map((it: any) =>
-                `${litString('go', it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
+                `${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : 'nil'
             Content(`\`\`\`go
@@ -293,7 +295,7 @@ fmt.Println(result.(sdk.Entity).Data())
           }
           else if ('list' === opname) {
             Content(`\`\`\`go
-results, err := client.${ent.Name}(nil).List(${listMatchArg('go', ent)}, nil)
+results, err := client.${ent.Name}(nil).List(${listMatchArg(LANG, ent)}, nil)
 if err != nil {
     panic(err)
 }
@@ -316,7 +318,7 @@ for _, item := range results.([]any) {
 result, err := client.${ent.Name}(nil).Create(map[string]any{
 `)
             createItems.map((it: any) => {
-              Content(`    ${litString('go', it.name)}: ${exampleValue(ent, ent.op && ent.op.create, it.name, 'example_' + it.name)},
+              Content(`    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op.create, it.name, 'example_' + it.name)},
 `)
             })
             Content(`}, nil)
@@ -337,7 +339,7 @@ fmt.Println(result.(sdk.Entity).Data())
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-              `    ${litString('go', it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
+              `    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
                 it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
 
             Content(`\`\`\`go

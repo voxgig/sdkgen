@@ -20,6 +20,6 @@ type FeatureDoc = {
 };
 declare function featureDocs(model: any, target?: any): FeatureDoc[];
 declare function codeList(names: string[]): string;
-declare function honoursActivationOrder(target: any): boolean;
+declare function honoursActivationOrder(model: any, name: string): boolean;
 export { featureDocs, codeList, honoursActivationOrder, };
 export type { FeatureDoc };

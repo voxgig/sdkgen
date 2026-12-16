@@ -1,0 +1,11 @@
+import { legacyConsumer } from '../legacy/consumer';
+import { legacyProjectPackages } from '../legacy/package';
+import { legacyTitle } from '../legacy/title';
+import type { Language } from './language';
+import type { Wording } from './wording';
+declare function bindTargets(model: any, folder: string): void;
+declare function languageFor(model: any, name: string): Language;
+declare function wordingFor(model: any, name: string): Wording;
+declare function targetLanguage(ctx$: any, target: any): Language;
+declare function targetWording(ctx$: any, target: any): Wording;
+export { bindTargets, languageFor, wordingFor, targetLanguage, targetWording, legacyConsumer, legacyProjectPackages, legacyTitle, };

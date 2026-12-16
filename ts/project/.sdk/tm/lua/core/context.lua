@@ -12,14 +12,25 @@ local helpers = require("core.helpers")
 
 ---@class ProjectNameContext
 local Context = {}
-Context.__index = Context
+
+-- An operation's maps, each made when first read: an entity's context, made
+-- for every listed record, reads none of them.
+local OPMAPS = { out = true, data = true, reqdata = true, match = true, reqmatch = true }
+
+Context.__index = function(self, key)
+  if OPMAPS[key] then
+    local map = {}
+    rawset(self, key, map)
+    return map
+  end
+  return Context[key]
+end
 
 
 function Context.new(ctxmap, basectx)
   local self = setmetatable({}, Context)
 
   self.id = "C" .. tostring(math.random(10000000, 99999999))
-  self.out = {}
   -- Set by make_error as it fires PreUnexpected, which fires once per
   -- operation.
   self.unexpected_fired = false
@@ -146,10 +157,10 @@ function Context.new(ctxmap, basectx)
   end
 
   -- Data
-  self.data = helpers.to_map(helpers.get_ctx_prop(ctxmap, "data")) or {}
-  self.reqdata = helpers.to_map(helpers.get_ctx_prop(ctxmap, "reqdata")) or {}
-  self.match = helpers.to_map(helpers.get_ctx_prop(ctxmap, "match")) or {}
-  self.reqmatch = helpers.to_map(helpers.get_ctx_prop(ctxmap, "reqmatch")) or {}
+  self.data = helpers.to_map(helpers.get_ctx_prop(ctxmap, "data"))
+  self.reqdata = helpers.to_map(helpers.get_ctx_prop(ctxmap, "reqdata"))
+  self.match = helpers.to_map(helpers.get_ctx_prop(ctxmap, "match"))
+  self.reqmatch = helpers.to_map(helpers.get_ctx_prop(ctxmap, "reqmatch"))
 
   -- The values of the point's binary fields, lifted out of reqdata.
   self.sources = helpers.to_map(helpers.get_ctx_prop(ctxmap, "sources"))

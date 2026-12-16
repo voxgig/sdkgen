@@ -16,6 +16,8 @@ exports.liveStepExamples = liveStepExamples;
 exports.directPoint = directPoint;
 exports.flowLoadRoute = flowLoadRoute;
 exports.flowLoadReadsRecord = flowLoadReadsRecord;
+exports.flowOwnIdParams = flowOwnIdParams;
+exports.flowRemoveChecked = flowRemoveChecked;
 exports.liveFlowRoutes = liveFlowRoutes;
 exports.liveEntity = liveEntity;
 exports.liveFlowSteps = liveFlowSteps;
@@ -33,6 +35,7 @@ const graphqlPoint_1 = require("./graphqlPoint");
 const getMatchEntries_1 = require("./getMatchEntries");
 const resolved_1 = require("./resolved");
 const opShape_1 = require("./opShape");
+const pointPath_1 = require("./pointPath");
 function liveStrict(model, target) {
     const perTarget = null == target ? undefined :
         model?.main?.[types_1.KIT]?.target?.[target]?.test?.live?.strict;
@@ -317,6 +320,20 @@ function flowLoadRoute(entity, step) {
 }
 function flowLoadReadsRecord(entity, step) {
     return (flowLoadRoute(entity, step)?.args || []).some((arg) => null != arg.field);
+}
+// The entity's own id as a step binds it under the route's name for it.
+function flowOwnIdParams(entity, step) {
+    const own = new Set(plainPoints(entity, step?.o).map((point) => {
+        const parts = (0, pointPath_1.pointParts)(point);
+        const last = parts[parts.length - 1] ?? '';
+        return last.startsWith('{') ? last.slice(1, -1) : '';
+    }));
+    return (0, getMatchEntries_1.getMatchEntries)(step).map(([name]) => name)
+        .filter((name) => 'id' !== name && !name.endsWith('$') && own.has(name));
+}
+function flowRemoveChecked(entity, step) {
+    return 'remove' === step?.o && null != entity?.id &&
+        (0, opShape_1.opReachable)(entity?.op?.load, ['id', ...(0, getMatchEntries_1.getMatchEntries)(step).map(([name]) => name)]);
 }
 // The flow, each load of a known record naming its route and record fields.
 function liveFlowRoutes(entity, flow) {

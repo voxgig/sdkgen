@@ -1,10 +1,11 @@
 .PHONY: test build clean publish
 
+# No MSBuild node or compiler server outlives a recipe.
 test:
-	dotnet test test/ProjectNameSDKTest.csproj
+	dotnet test --disable-build-servers test/ProjectNameSDKTest.csproj
 
 build:
-	dotnet build ProjectNameSDK.csproj
+	dotnet build --disable-build-servers ProjectNameSDK.csproj
 
 clean:
 ifeq ($(OS),Windows_NT)

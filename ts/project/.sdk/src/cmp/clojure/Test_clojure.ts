@@ -43,19 +43,26 @@ const Test = cmp(function Test(props: any) {
             [sdk.testutil :as t]
             [clojure.string]
             [voxgig.struct :as vs]${requires}))
-
-(defn run [rec]
 `)
 
-        // Per-entity accessor / create+list smoke / stream checks
-        // (sorted-key order via each() keeps output byte-stable).
+        // A function is one JVM method, whose code has a fixed limit, so each
+        // entity's checks sit in a function of their own that run calls.
         each(entity, (e: any) => {
+          Content(`
+(defn- run-${e.name} [rec]
+`)
           TestEntity({ target, entity: e })
+          TestDirect({ target, entity: e })
+          Content(`  nil)
+`)
         })
 
-        // Per-entity direct()/prepare() escape-hatch checks.
+        Content(`
+(defn run [rec]
+`)
         each(entity, (e: any) => {
-          TestDirect({ target, entity: e })
+          Content(`  (run-${e.name} rec)
+`)
         })
 
         // The content rule's own rows, where a file flow reads it.

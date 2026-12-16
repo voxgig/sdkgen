@@ -1,7 +1,9 @@
 
 import { cmp, Content, directRoute, stringLiteral } from '@voxgig/sdkgen'
 
-const lit = (text: any): string => stringLiteral('java', String(text))
+import { LANG } from './Language_java'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

@@ -115,6 +115,7 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 
     // Append query string from spec.query.
     let mut qsep = "?";
+    let point = ctx.point.borrow().clone();
     if let Value::Map(qm) = &query {
         let entries: Vec<(String, Value)> = qm
             .borrow()
@@ -123,13 +124,11 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
             .collect();
         for (key, val) in entries {
             if !val.is_noval() && !val.is_null() {
-                url.push_str(&format!(
-                    "{}{}={}",
-                    qsep,
-                    vs::esc_url(&Value::str(key.clone())),
-                    vs::esc_url(&Value::str(vs::stringify(&val, None, false)))
-                ));
-                qsep = "&";
+                for pair in query_pairs(&point, &key, &val) {
+                    url.push_str(qsep);
+                    url.push_str(&pair);
+                    qsep = "&";
+                }
                 if !authquery.contains(&key) {
                     setp(&resmatch, &key, val);
                 }
@@ -140,4 +139,82 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
     result.borrow_mut().resmatch = resmatch;
 
     Ok(url)
+}
+
+fn query_delimiter(style: &str) -> &'static str {
+    match style {
+        "spaceDelimited" => "%20",
+        "pipeDelimited" => "%7C",
+        "tabDelimited" => "%09",
+        _ => ",",
+    }
+}
+
+fn esc_key(key: &str) -> String {
+    vs::esc_url(&Value::str(key))
+}
+
+fn esc_val(val: &Value) -> String {
+    vs::esc_url(&Value::str(vs::stringify(val, None, false)))
+}
+
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+fn query_pairs(point: &Value, key: &str, val: &Value) -> Vec<String> {
+    let is_list = vs::is_list(val);
+    let is_map = vs::is_map(val);
+    if !is_list && !is_map {
+        return vec![format!("{}={}", esc_key(key), esc_val(val))];
+    }
+    let args: Vec<Value> = match getp(&getp(point, "args"), "query") {
+        Value::List(ql) => ql.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let declared = |field: &str| {
+        args.iter()
+            .find(|qd| matches!(getp(qd, field), Value::Str(wire) if wire == key))
+            .cloned()
+    };
+    let arg = declared("orig").or_else(|| declared("name")).unwrap_or(Value::Noval);
+    let style = match getp(&arg, "style") {
+        Value::Str(style) => style,
+        _ => "form".to_string(),
+    };
+    let explode = match getp(&arg, "explode") {
+        Value::Bool(explode) => explode,
+        _ => "form" == style,
+    };
+    let entries: Vec<Value> = match vs::items(val) {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let mut pairs = Vec::new();
+    let mut parts = Vec::new();
+    for entry in entries {
+        let (k, v) = match &entry {
+            Value::List(pair) => {
+                let pair = pair.borrow();
+                let k = match pair.first() {
+                    Some(Value::Str(k)) => k.clone(),
+                    _ => String::new(),
+                };
+                (k, pair.get(1).cloned().unwrap_or(Value::Noval))
+            }
+            _ => continue,
+        };
+        if is_map && "deepObject" == style {
+            pairs.push(format!("{}={}", esc_key(&format!("{}[{}]", key, k)), esc_val(&v)));
+        } else if explode {
+            pairs.push(format!("{}={}", esc_key(if is_list { key } else { &k }), esc_val(&v)));
+        } else if is_list {
+            parts.push(esc_val(&v));
+        } else {
+            parts.push(esc_key(&k));
+            parts.push(esc_val(&v));
+        }
+    }
+    if !parts.is_empty() {
+        pairs.push(format!("{}={}", esc_key(key), parts.join(query_delimiter(&style))));
+    }
+    pairs
 }

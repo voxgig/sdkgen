@@ -8,6 +8,8 @@ main: kit: target: 'go-cli': {
   ext: go
   comment: line: "//"
   module: name: '$$name$$'
+  module: path: *'' | string
+  module: goversion: *'' | string
   base: 'BASE'
   surface: 'cli'
   consumes: 'go'

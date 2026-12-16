@@ -5,51 +5,16 @@ import { cmp } from '../helpers/component'
 import { KIT, getModelPath } from '../types'
 import { fact } from '../helpers/facts'
 import { isAuthActive } from '../utility'
-import {
-  installCommand, isPublished, originName, repoInfo,
-} from '../helpers/packageMeta'
+import { installCommand, isPublished, repoInfo } from '../helpers/packageMeta'
+import { languageFor } from '../helpers/targetLanguage'
 import { entityOps } from '../helpers/opShape'
 import { seriesList, wrapText } from '../helpers/text'
-
-
-// Targets whose operations return their result as a plain value: lean has no
-// entity layer, so there is no instance to return.
-const VALUE_RESULT_ORIGINS = ['lean']
-
-// Targets whose client has no direct or prepare method: every lean call is an
-// entity operation.
-const DIRECTLESS_ORIGINS = ['lean']
-
-
-// Each target's test-mode constructor, as its README's test mode section writes it.
-const TEST_CLIENT: Record<string, (Name: string) => string> = {
-  ts: (N) => N + 'SDK.test()',
-  js: (N) => N + 'SDK.test()',
-  py: (N) => N + 'SDK.test()',
-  rb: (N) => N + 'SDK.test',
-  php: (N) => N + 'SDK::test()',
-  perl: (N) => N + 'SDK->test()',
-  lua: () => 'sdk.test()',
-  go: () => 'sdk.Test()',
-  java: (N) => N + 'SDK.testSDK(null, null)',
-  kotlin: (N) => N + 'SDK.testSDK(null, null)',
-  scala: (N) => N + 'SDK.testSDK(null, null)',
-  swift: (N) => N + 'SDK.testSDK(nil, nil)',
-  csharp: (N) => N + 'SDK.TestSDK(null, null)',
-  rust: () => 'test_sdk(Value::Noval, Value::Noval)',
-  c: () => 'test_sdk(NULL, NULL)',
-  cpp: (N) => N + 'SDK::testSDK()',
-  zig: () => 'sdk.test_sdk(h.vnull(), h.vnull())',
-  elixir: (N) => N + '.test()',
-  clojure: () => '(api/test-sdk nil nil)',
-  ocaml: () => 'Sdk_client.test ()',
-}
 
 
 // A target installs by its command, or from the release tag when none installs it.
 function installCommandOf(model: any, name: string): string {
   const cmd = installCommand(model, name)
-  return '' !== cmd && (isPublished(model, name) || 'go' === originName(model, name)) ? cmd : ''
+  return '' !== cmd && (isPublished(model, name) || null != languageFor(model, name).package?.vendor) ? cmd : ''
 }
 
 
@@ -60,7 +25,7 @@ function installStep(model: any, name: string, tags: string): string {
 
 
 function testClient(model: any, name: string): string {
-  const client = TEST_CLIENT[originName(model, name)]
+  const client = languageFor(model, name).sdk?.testClient
   return null == client ? 'its test-mode constructor, as its README shows'
     : '`' + client(model.const.Name) + '`'
 }
@@ -72,12 +37,12 @@ function cap(s: string): string {
 
 
 function returnsEntity(model: any, name: string): boolean {
-  return !VALUE_RESULT_ORIGINS.includes(originName(model, name))
+  return false !== languageFor(model, name).sdk?.entity
 }
 
 
 function hasDirect(model: any, name: string): boolean {
-  return !DIRECTLESS_ORIGINS.includes(originName(model, name))
+  return false !== languageFor(model, name).sdk?.direct
 }
 
 

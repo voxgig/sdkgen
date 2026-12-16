@@ -1554,6 +1554,7 @@ public class SecretsFeatureTest {
 
     // A GET-only run refuses the purchase before anything is sent. A JVM
     // cannot set its own environment, so the probe runs in a child JVM.
+    // It gets this JVM's heap ceiling, which a larger test heap raises.
     String out;
     if ("TRUE".equals(System.getenv("VOXGIG_GETONLY_GUARD"))) {
       out = getOnlyGrantProbe();
@@ -1561,6 +1562,8 @@ public class SecretsFeatureTest {
     else {
       ProcessBuilder pb = new ProcessBuilder(
           ProcessHandle.current().info().command().orElse("java"),
+          "-Xmx" + Runtime.getRuntime().maxMemory() / 1048576 + "m", "-XX:+UseSerialGC",
+          "-XX:TieredStopAtLevel=1",
           "-cp", System.getProperty("java.class.path"), SecretsFeatureTest.class.getName());
       pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE");
       pb.redirectError(ProcessBuilder.Redirect.INHERIT);

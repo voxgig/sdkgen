@@ -44,7 +44,8 @@ class EntyClass
 
         $this->_name = "entityname";
         $this->_client = $client;
-        $this->_utility = $client->get_utility();
+        // The client's own utility, as every context of the client holds it.
+        $this->_utility = $client->get_root_ctx()->utility;
         $this->_entopts = $entopts;
         $this->_data = [];
         $this->_match = [] === $match ? [] : (ProjectNameHelpers::to_map(Struct::clone($match)) ?? []);

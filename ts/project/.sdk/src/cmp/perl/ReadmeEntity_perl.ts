@@ -9,6 +9,8 @@ import {
 import { perlListArgs, perlStringLiteral } from './utility_perl'
 import { fileLang } from './fileexample_perl'
 
+import { LANG } from './Language_perl'
+
 
 // A type-correct, executable Perl literal for a field's canonical type. The
 // create example is EXECUTED by the doc test, so a placeholder must be a real
@@ -150,8 +152,8 @@ my $${eVar} = $client->${entity.Name}->load(${loadArg});
 
 \`\`\`perl
 # an arrayref of entities, one per record; data_get reads each record
-my $${entityListVar(eVar, 'perl')} = $client->${entity.Name}->list${perlListArgs(entity)};
-print $_->data_get->{id}, "\\n" for @$${entityListVar(eVar, 'perl')};
+my $${entityListVar(eVar, LANG)} = $client->${entity.Name}->list${perlListArgs(entity)};
+print $_->data_get->{id}, "\\n" for @$${entityListVar(eVar, LANG)};
 \`\`\`
 
 `)

@@ -169,6 +169,16 @@ describe('AgentGuideTop', () => {
     ok(!agents!.includes('src/feature/<name>/AGENTS.md'), 'no per-feature guide for a flat-layout project')
   })
 
+  test('lists a placeholder only where a target of the project takes it', async () => {
+    const withGo = find(await render(AgentGuideTop, {}), '/p/AGENTS.md')!
+    ok(withGo.includes('`GOMODULE` (Go module path), `FEATURE_Name`'), 'the placeholder of the go target')
+
+    const without = find(await render(AgentGuideTop, {}, undefined,
+      { model: makeModel({ targets: { go: { active: false, ...T_GO } } }) }), '/p/AGENTS.md')!
+    ok(!without.includes('GOMODULE'), 'no target of the project takes it')
+    ok(without.includes('(Pascal-case SDK name),\n`FEATURE_Name`'), 'the rest of the list stands')
+  })
+
   test('emits a thin CLAUDE.md pointing at AGENTS.md', async () => {
     const files = await render(AgentGuideTop, {})
     const claude = find(files, '/p/CLAUDE.md')

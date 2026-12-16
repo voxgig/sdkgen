@@ -97,7 +97,7 @@ public final class Media {
       return body;
     }
     if (Struct.isnode(body) || isJsonRequest(point)) {
-      return Struct.jsonify(body);
+      return Struct.jsonify(body, Map.of("indent", 0));
     }
     return body;
   }
