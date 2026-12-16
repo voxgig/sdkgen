@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`,
+`cpp` and `zig` targets read their options through the table, so a template or
 component written for one of them, a package's included, reads an option
 the same way. It then reads the option wherever a project sets it. The
 names below are those of `ts` and
@@ -826,8 +826,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
-[a `c` template](#in-a-c-template) and
-[a `cpp` template](#in-a-cpp-template) have names of their own.
+[a `c` template](#in-a-c-template),
+[a `cpp` template](#in-a-cpp-template) and
+[a `zig` template](#in-a-zig-template) have names of their own.
 
 ### `OPTION`
 
@@ -940,6 +941,23 @@ derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
 the client is in test mode. `util::optionPath(id)` gives the path a caller
 sets an option at, and `util::featurePath(name, key)` the same for a
 feature's option, which a message that names the option prints.
+
+### In a `zig` template
+
+The generated `core/schema.zig` holds the entries as `OPTION`, an array in
+slot order, and `utility/option.zig` holds the accessors as functions, in
+snake case: `option.option(ctx, option.entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`, with
+the derived entries in `DERIVED`: `option.option(ctx,
+&option.DERIVED.testmode)` says whether the client is in test mode.
+`entry(id)` gives an option's entry, or `null` where the target carries no
+record of that id. A read returns a copy of the value the table holds, since
+generated code changes the maps it reads, and `held` returns the table's own
+value, for a read that only inspects it. `path(id)` gives the path a caller
+sets an option at, and `feature_path(name, key)` the path of a feature's
+option, which a message that names the option prints. The SDK's root module
+exports the accessors as `option`, so code that imports the SDK reads
+`sdk.option.path("base")`.
 
 ### A call's `headers`
 
