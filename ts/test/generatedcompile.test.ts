@@ -10880,6 +10880,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentOperationResolution /m,
       /^--- PASS: TestConcurrentCleanRegistry /m,
       /^--- PASS: TestConcurrentRequestsWhileRegistering /m,
+      /^--- PASS: TestConcurrentStreams /m,
     ],
     race: GO_RACE_REPORT,
   },

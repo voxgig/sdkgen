@@ -2168,12 +2168,14 @@ a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
 each record, has a `py-data` frame hold one page of entities at a time, has
 the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
-level leaves out, and has a `list` in a `go`, `csharp`, `swift`, `java`,
-`kotlin`, `scala` or `clojure` SDK make less for each record. It changes
-nothing an application calls, but for a `rust` context's `client` field, a
-`swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts` or `js`
-logger that reports a level as off is no longer handed that level's records.
-Each part below names its target and says who needs more than
+level leaves out, has a `list` in a `go`, `csharp`, `swift`, `java`,
+`kotlin`, `scala` or `clojure` SDK make less for each record, and lets a
+`go` client stream from several goroutines at once. It changes nothing an
+application calls, but for a `rust` context's `client` field, a `swift`
+error's `ctx`, and what `py-data`'s `drain` returns. A `ts` or `js` logger
+that reports a level as off is no longer handed that level's records, and a
+`go` hook finds a stream's options only on that stream's own context. Each
+part below names its target and says who needs more than
 [the safe path](#the-safe-path).
 
 4.76.0 also moves what the generator knew about each language into the
@@ -2872,6 +2874,43 @@ target with a token of its own declares it the same way, and `leaks` then
 covers it. `textGuard` takes its rule about a copied `console` call as the
 `reference` option, and applies that rule when the caller gives none.
 
+### Expect a `go` client to stream from several goroutines at once
+
+An entity's `Stream` in a `go` SDK wrote the call's options into its
+context's `Meta` map, under `stream`. A context takes the meta map of the
+context it is made from, so a stream's context held the map of the client's
+root context, which every context of the client holds. Each `Stream` call,
+on any entity of the client, wrote into that one map. Two goroutines that
+streamed on one client at once could stop the program with
+`fatal error: concurrent map writes`, which `recover` cannot catch, and
+`go test -race` reported a data race inside the SDK. The options of the last
+stream also stayed in the client's meta for as long as the client lived.
+
+A stream's context now holds a meta map of its own: a copy of the one it
+takes, with the call's options under `stream`. Nothing writes into the map
+the client's contexts share. In the generated suite, twenty rounds of eight
+goroutines that each stream a `list` once on one client ended with
+`fatal error: concurrent map writes`, with and without the race detector,
+and now pass under it. The new `TestConcurrentStreams`, in
+`test/concurrency_test.go`, checks that, and that each stream's context
+carries its own call's options.
+
+A hook that reads `ctx.Meta["stream"]` on a stream's context finds the
+call's options there, as before. A hook that read them on another context of
+the client, such as that of an operation made after a stream, finds nothing
+there now. A value a hook writes into `ctx.Meta` on a stream's context stays
+on that context, where it went into the map every context of the client
+holds, and a value written into that map after the stream began does not
+reach the stream's context. A `meta` map passed in `Stream`'s `args` is
+copied, and gains no `stream` entry.
+
+The test defines `streamOptionsHook`, `listStream` and `listStreamer` in the
+`test` package. A test of the project's own in that package that defines
+one of those names renames it, or the package does not compile. A project
+that keeps an edited copy of `Entity.fragment.go` in its
+`.sdk/src/cmp/go/fragment/` takes this release's change to it, or its
+streams keep writing into the shared map.
+
 ### Know which generated files change in 4.76.0
 
 Every project's root `Makefile` and root guide for agents change as
@@ -2988,6 +3027,8 @@ says. The files of each target change as follows.
 | `clojure` | `src/sdk/entity/<entity>.clj` | An entity holds the client's utility, not a copy. |
 | `clojure` | `src/sdk/core.clj` | A comment only. |
 | `clojure` | `test/sdk/test/pipeline.clj` | Tests that each listed record is one entity on the client's utility, with `PostConstructEntity` and `SetData` once each. |
+| `go` | `entity/<entity>_entity.go` | `Stream` gives its context a meta map of its own, with the call's options under `stream`. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentStreams`, streams on one client from several goroutines at once. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

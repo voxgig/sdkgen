@@ -723,7 +723,7 @@ src/cmp/go/TestSetup_go.ts ce4feace57ed
 src/cmp/go/Test_go.ts ea839b1e7ab7
 src/cmp/go/Wording_go.ts 87bff35c239c
 src/cmp/go/fileexample_go.ts 614d09b25348
-src/cmp/go/fragment/Entity.fragment.go d7e79fd90153
+src/cmp/go/fragment/Entity.fragment.go d4dafc972b94
 src/cmp/go/fragment/EntityCreateOp.fragment.go 117bf3641e41
 src/cmp/go/fragment/EntityListOp.fragment.go e596b4b5f394
 src/cmp/go/fragment/EntityLoadOp.fragment.go abc0af44b045
@@ -756,7 +756,7 @@ tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
 tm/go/test/codec_test.go 66fb1820509c
-tm/go/test/concurrency_test.go a81121bdeda9
+tm/go/test/concurrency_test.go 128b5dad90ef
 tm/go/test/construction_test.go 898fed335ee7
 tm/go/test/custom_utility_test.go d42c96a38a11
 tm/go/test/feature_corpus_test.go ca3c15cd0b95
