@@ -1,11 +1,12 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { cppEscape, cppVarName } from './utility_cpp'
+import { cppEscape, cppOptionValue, cppVarName } from './utility_cpp'
 
 import { LANG } from './Language_cpp'
 
@@ -61,8 +62,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     (only || '' === slot ? '' : JSON.stringify(slot)) + ')'
   const digest = plugins.includes('digest')
 
-  const opened = feature ? 'auto client = std::make_shared<' + SDK +
-    '>(vmap({{"feature", vmap({{"binary", vmap({{"active", Value(true)}})}})}}));\n' : ''
+  const opened = feature ? 'auto client = std::make_shared<' + SDK + '>(' +
+    cppOptionValue(optionPairs(model, [['feature.binary.active', 'Value(true)']])) + ');\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'auto ' + eVar + ' = client->' + acc + '();\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -121,9 +124,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts, ctrl)',
         returns: 'std::vector<uint8_t>',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), ' +
-          'within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' +
+          within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

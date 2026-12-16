@@ -6,6 +6,7 @@ use crate::core::helpers::{jo, setp};
 use crate::core::response::Response;
 use crate::utility::binary::max_buffer;
 use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::option::path;
 use crate::utility::transfer::{answered_file, body_failure, header_integer, length_failure, HeaderInt};
 use crate::utility::voxgigstruct::Value;
 
@@ -14,7 +15,7 @@ fn too_large(ctx: &Context, code: &str, max: usize, declared: Option<usize>) -> 
         Some(n) => format!("of {} bytes exceeds", n),
         None => "is longer than".to_string(),
     };
-    ctx.make_error(code, &format!("response: body {} maxBuffer ({} bytes)", what, max))
+    ctx.make_error(code, &format!("response: body {} {} ({} bytes)", what, path("limit.buffer"), max))
 }
 
 // The whole body, refused past the bound: by its declared length before a

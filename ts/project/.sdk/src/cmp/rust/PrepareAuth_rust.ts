@@ -98,42 +98,40 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::${spec.errtype};
-use crate::core::helpers::{getp, getpath, ja, jo, setp};
+use crate::core::helpers::{getp, ja, jo, setp};
 use crate::core::spec::Spec;
 use crate::core::types::OutVal;
 ${withBasic ? `use crate::utility::clean::{base64_encode, clean_add};
 ` : 'header' === spec.where ? `use crate::utility::clean::clean_add;
 ` : ''}${'cookie' === spec.where ? `use crate::utility::prepare_headers::cookie_keep;
 ` : ''}${'header' === spec.where ? `use crate::utility::param::call_args;
-` : ''}use crate::utility::make_options::secrets_active;
+` : ''}use crate::utility::option::{entry, option, option_at, secrets_active, DERIVED};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 ${credComment(spec.where)}
 const CRED_NAME: &str = "${ruststr(credLiteral(spec.where, spec.name))}";
 ${'cookie' === spec.where ? `const COOKIE_HEADER: &str = "cookie";
-` : ''}const OPTION_APIKEY: &str = "apikey";
-${withBasic ? `const OPTION_SECRET: &str = "secret";
-` : ''}const NOT_FOUND: &str = "__NOTFOUND__";
-
+` : ''}
 /// The client's \`auth.name\` option, when set, replaces the name the API declares.
-fn auth_name(options: &Value) -> String {
-    match getpath(&["auth", "name"], options) {
+fn auth_name(ctx: &Context) -> String {
+    match option(ctx, entry("auth.name")) {
         Value::Str(s) if !s.is_empty() => ${'header' === spec.where ? 's.to_lowercase()' : 's'},
         _ => CRED_NAME.to_string(),
     }
 }
 ${'cookie' === spec.where ? COOKIE_HELPER : ''}
 ${'header' !== spec.where ? '' : `
+fn named(ctx: &Context, key: &str) -> bool {
+    let key = key.to_lowercase();
+    key == CRED_NAME || key == auth_name(ctx)
+}
+
 /// A header the caller set under the scheme's name in another case is not
 /// cleared, and goes out.
-fn own_spelled(headers: &Value, options: &Value) -> bool {
-    let declared = auth_name(options);
+fn own_spelled(headers: &Value, ctx: &Context) -> bool {
     match headers {
-        Value::Map(m) => m.borrow().keys().any(|k| {
-            let k = k.to_lowercase();
-            k == CRED_NAME || k == declared
-        }),
+        Value::Map(m) => m.borrow().keys().any(|k| named(ctx, k)),
         _ => false,
     }
 }
@@ -141,13 +139,13 @@ fn own_spelled(headers: &Value, options: &Value) -> bool {
 /// Whether a credential went onto this request under the scheme's name, kept on
 /// the call's context for the error a 401 or 403 becomes. None where the secrets
 /// feature places the credential, later and perhaps on another thread.
-fn credential_mark(ctx: &Rc<Context>, options: &Value, sent: bool) {
-    if secrets_active(options) {
+fn credential_mark(ctx: &Rc<Context>, sent: bool) {
+    if secrets_active(ctx) {
         return;
     }
 ${'header' !== spec.where ? '' : `    if !sent {
         if let Some(spec) = ctx.spec.borrow().clone() {
-            if own_spelled(&spec.borrow().headers, options) {
+            if own_spelled(&spec.borrow().headers, ctx) {
                 return;
             }
         }
@@ -155,7 +153,7 @@ ${'header' !== spec.where ? '' : `    if !sent {
 `}    let mark = if sent {
         jo(vec![("sent", Value::Bool(true))])
     } else {
-        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {
+        let needs = match getp(&option(ctx, &DERIVED.scheme), "needs") {
             Value::List(items) => Value::List(items),
             _ => getp(&ctx.config.borrow(), "needs"),
         };
@@ -165,13 +163,13 @@ ${'header' !== spec.where ? '' : `    if !sent {
         };
         let unset: Vec<Value> = needs
             .iter()
-            .filter(|need| match getp(options, &vs::stringify(need, None, false)) {
+            .filter(|need| match option_at(ctx, &vs::stringify(need, None, false)) {
                 Value::Str(s) => s.is_empty(),
                 _ => true,
             })
             .cloned()
             .collect();
-        let auth = getp(options, "auth");
+        let auth = option(ctx, entry("auth"));
         jo(vec![
             ("sent", Value::Bool(false)),
             ("off", Value::Bool(auth.is_noval() || auth.is_null())),
@@ -188,48 +186,52 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
     })?;
 
     let ${bag} = spec.borrow().${bag}.clone();
-    let options = match ctx.client() {
-        Some(client) => client.options_map(),
-        None => ctx.options.borrow().clone(),
-    };
 ${'header' !== spec.where ? '' : `
     // A call passing the credential header as an argument its operation
     // declares sends that value, under the declared or the run-time name.
-    let declared = auth_name(&options);
-    let mut own = false;
-    for (_, wire, val) in call_args(ctx, "header") {
-        let wire = wire.to_lowercase();
-        if !(val.is_noval() || val.is_null()) && (wire == CRED_NAME || wire == declared) {
-            // A redirect to another origin drops what the registry knows.
-            clean_add(ctx, &vs::stringify(&val, None, false));
-            own = true;
+    let mut own: Vec<Value> = call_args(ctx, "header")
+        .into_iter()
+        .filter(|(_, wire, val)| !(val.is_noval() || val.is_null()) && named(ctx, wire))
+        .map(|(_, _, val)| val)
+        .collect();
+    // A call's own header of that name is the caller's credential too.
+    let call = ctx.ctrl.borrow().borrow().headers.clone();
+    if let Value::Map(call) = call {
+        for (key, val) in call.borrow().iter() {
+            if !(val.is_noval() || val.is_null()) && named(ctx, key) {
+                own.push(val.clone());
+            }
         }
     }
-    if own {
-        credential_mark(ctx, &options, true);
+    if !own.is_empty() {
+        // A redirect to another origin drops what the registry knows.
+        for val in &own {
+            clean_add(ctx, &vs::stringify(val, None, false));
+        }
+        credential_mark(ctx, true);
         return Ok(spec);
     }
 `}
     // Public APIs that need no auth omit the options.auth block entirely.
-    let auth = getp(&options, "auth");
+    let auth = option(ctx, entry("auth"));
     if auth.is_noval() || auth.is_null() {
         ${clear(spec.where, 'CRED_NAME')};
-        credential_mark(ctx, &options, false);
+        credential_mark(ctx, false);
         return Ok(spec);
     }
 ${signedBlock(spec.signed, spec.where)}
-    let name = auth_name(&options);
+    let name = auth_name(ctx);
 
     // A credential left under the declared name would travel beside the renamed one.
     if name != CRED_NAME {
         ${clear(spec.where, 'CRED_NAME')};
     }
 
-    let apikey = vs::get_prop(&options, &Value::str(OPTION_APIKEY), Value::str(NOT_FOUND));
+    let apikey = option(ctx, entry("apikey"));
 
     let skip = match &apikey {
         Value::Noval | Value::Null => true,
-        Value::Str(s) => s == NOT_FOUND || s.is_empty(),
+        Value::Str(s) => s.is_empty(),
         _ => false,
     };
 `
@@ -240,12 +242,12 @@ ${signedBlock(spec.signed, spec.where)}
     // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
     // The password may be empty (RFC 7617): Lob, for one, documents the key as
     // the user with a blank password (\`curl -u key:\`).
-    if let Value::Bool(true) = getpath(&["auth", "basic"], &options) {
-        let secret = vs::get_prop(&options, &Value::str(OPTION_SECRET), Value::str(NOT_FOUND));
+    if let Value::Bool(true) = option(ctx, entry("auth.basic")) {
+        let secret = option(ctx, entry("password"));
 
         let no_secret = match &secret {
             Value::Noval | Value::Null => true,
-            Value::Str(s) => s == NOT_FOUND || s.is_empty(),
+            Value::Str(s) => s.is_empty(),
             _ => false,
         };
 
@@ -265,7 +267,7 @@ ${signedBlock(spec.signed, spec.where)}
             // registration covers.
             clean_add(ctx, &b64);
 
-            let auth_prefix = match getpath(&["auth", "prefix"], &options) {
+            let auth_prefix = match option(ctx, entry("auth.prefix")) {
                 Value::Str(s) => s,
                 _ => String::new(),
             };
@@ -281,7 +283,7 @@ ${signedBlock(spec.signed, spec.where)}
             }
         }
 
-        credential_mark(ctx, &options, !skip);
+        credential_mark(ctx, !skip);
         return Ok(spec);
     }
 `
@@ -293,7 +295,7 @@ ${signedBlock(spec.signed, spec.where)}
 ${place(spec.where)}
     }
 
-    credential_mark(ctx, &options, !skip);
+    credential_mark(ctx, !skip);
     Ok(spec)
 }
 `
@@ -305,7 +307,7 @@ ${place(spec.where)}
 // A signing scheme places no credential: the hmac feature signs each attempt.
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
-    if let Value::Str(kind) = getpath(&["__derived__", "scheme", "kind"], &options) {
+    if let Value::Str(kind) = getp(&option(ctx, &DERIVED.scheme), "kind") {
         if "hmac" == kind {
             ${clear(where, 'CRED_NAME')};
             return Ok(spec);
@@ -387,7 +389,7 @@ function place(where: string): string {
         set_cookie(&headers, &name, Some(apikey_val.as_str()));`
   }
 
-  return `        let auth_prefix = match getpath(&["auth", "prefix"], &options) {
+  return `        let auth_prefix = match option(ctx, entry("auth.prefix")) {
             Value::Str(s) => s,
             _ => String::new(),
         };

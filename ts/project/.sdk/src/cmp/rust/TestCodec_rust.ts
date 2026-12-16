@@ -225,7 +225,7 @@ pub struct CodecEntity {
 pub type Client = Rc<${Name}SDK>;
 
 pub fn new_client(options: Value) -> Client {
-    ${Name}SDK::new(options).expect("the codec suite's client")
+    ${Name}SDK::new(crate::common::at_path(&options)).expect("the codec suite's client")
 }
 
 ${adapters.join('\n')}

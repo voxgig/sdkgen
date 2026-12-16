@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { crateIdent, rustVarName, rustMethodName } from './utility_rust'
+import { crateIdent, rustOptions, rustVarName, rustMethodName } from './utility_rust'
 
 import { LANG } from './Language_rust'
 
@@ -31,10 +31,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `Value::str(std::env::var("${env}").unwrap_or_default())`])
+  const baseClient = `${model.const.Name}SDK::new(` +
+    rustOptions(optionPairs(model, [...credential, ['base', 'Value::str("http://localhost:8080")']]), '') + ')'
 
   const rustcrate = crateIdent(model)
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -149,9 +153,7 @@ ${testModeExample}
 Override the base URL to reach a local or staging server:
 
 \`\`\`rust
-let client = ${model.const.Name}SDK::new(jo(vec![${credential.map(([name, env]) => `\n    ("${name}", Value::str(std::env::var("${env}").unwrap_or_default())),`).join('')}
-    ("base", Value::str("http://localhost:8080")),
-]))
+let client = ${baseClient}
 .expect("valid client options");
 \`\`\`
 

@@ -917,7 +917,8 @@ public class TestFeature : BaseFeature
         var reqdArgs = new List<object?>();
         foreach (var kind in new[] { "params", "query" })
         {
-            var argsPath = StructUtils.GetPath(point, StructUtils.Jt("args", kind));
+            // Select marks each child it reads, and the point is the shared config's.
+            var argsPath = StructUtils.Clone(StructUtils.GetPath(point, StructUtils.Jt("args", kind)));
             reqdArgs.AddRange(StructUtils.Select(argsPath,
                 new Dictionary<string, object?> { ["reqd"] = true }));
         }

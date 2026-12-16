@@ -5,6 +5,7 @@ import {
   Folder,
   cmp,
   configDefinition,
+  configPlaced,
   configReprSetting,
   each,
   isConfigData,
@@ -213,7 +214,8 @@ const Config = cmp(async function Config(props: any) {
 
   const { def: configDef, json } = configDefinition(model, target.name)
   const configJson = templateSafe(JSON_LANG, json)
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const asData = isConfigData(configJson, configReprSetting(model)) ||
+    configPlaced(model, target.name)
 
   // The feature block comes from configDefinition's def, not from f.config,
   // so the literal carries each feature's `transport` role (station design

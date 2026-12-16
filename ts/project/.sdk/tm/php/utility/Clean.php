@@ -80,16 +80,18 @@ class ProjectNameClean
 
     // Every scalar under a sensitive name, at any depth and of any shape: a
     // credential mistyped as a map or a number is still a credential, and
-    // the validation error that rejects it quotes it.
+    // the validation error that rejects it quotes it. Under a credential's own
+    // record, every scalar is one, whatever its key.
     /**
      * @param ?ProjectNameContext $ctx
      * @param mixed $val
+     * @param bool $under
      * @return void
      */
-    public static function add_sensitive(?ProjectNameContext $ctx, mixed $val): void
+    public static function add_sensitive(?ProjectNameContext $ctx, mixed $val, bool $under = false): void
     {
         $seen = [];
-        self::walk_sensitive($ctx, $val, false, 0, $seen);
+        self::walk_sensitive($ctx, $val, $under, 0, $seen);
     }
 
     private static function walk_sensitive(
@@ -216,15 +218,20 @@ class ProjectNameClean
     }
 
     // A context without a registry (make_error is reached with a bare one)
-    // falls back to the schema defaults, so nothing leaves raw for want of a
-    // constructor.
+    // falls back to the schema defaults, read where the option records put
+    // them, so nothing leaves raw for want of a constructor.
     private static function config_of(?ProjectNameContext $ctx): \stdClass
     {
         if (null !== $ctx && $ctx->cleancfg instanceof \stdClass) {
             return $ctx->cleancfg;
         }
-        require_once __DIR__ . '/../schema.php';
-        return self::config(\Voxgig\Struct\Struct::getprop(ProjectNameSchema::optspec(), 'clean'));
+        require_once __DIR__ . '/Option.php';
+        $spec = [];
+        foreach (['active', 'keys', 'mask', 'hint', 'min'] as $key) {
+            $spec[$key] = ProjectNameOption::walk(ProjectNameSchema::optspec(),
+                ProjectNameOption::path('clean.' . $key));
+        }
+        return self::config($spec);
     }
 
     private static function normkey(mixed $key): string

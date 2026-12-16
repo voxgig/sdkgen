@@ -171,9 +171,12 @@ function render(spec: {
 
 #![allow(dead_code, unused_imports)]
 
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use common::{at_home, at_path};
 use ${rustcrate}::core::helpers::{getp, getpath, jo, json_thunk, setp, vfn};
 use ${rustcrate}::core::response::Response;
 use ${rustcrate}::core::types::OutVal;
@@ -514,9 +517,8 @@ fn signs() -> bool {
         ("apikey", Value::str(CANARY_APIKEY)),
         ("secret", Value::str(CANARY_SECRET)),
     ]));
-    let root = sdk.get_root_ctx();
-    let name = getpath(&["auth", "scheme"], &root.options.borrow());
-    let schemes = getp(&root.config.borrow(), "schemes");
+    let name = getpath(&["auth", "scheme"], &at_home(&sdk.options_map()));
+    let schemes = getp(&sdk.get_root_ctx().config.borrow(), "schemes");
     let signs = match schemes {
         Value::List(l) => l.borrow().iter().any(|s| {
             name == getp(s, "name") && Value::str("hmac") == getp(s, "kind")
@@ -533,7 +535,7 @@ fn construct(opts: Value) -> Rc<${Name}SDK> {
 }
 
 fn construct_live(opts: Value) -> Rc<${Name}SDK> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ${Name}SDK::new(opts))) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ${Name}SDK::new(at_path(&opts)))) {
         Ok(Ok(sdk)) => sdk,
         Ok(Err(err)) => panic!(
             "clean harness: the client could not be constructed, so nothing was swept: {}",
@@ -863,10 +865,10 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
 
     // A credential mistyped as a map is rejected by validation, whose message
     // quotes the value it rejected.
-    match ${Name}SDK::new(offline(jo(vec![
+    match ${Name}SDK::new(at_path(&offline(jo(vec![
         ("apikey", jo(vec![("value", Value::str(CANARY_APIKEY))])),
         ("clean", jo(vec![("values", Value::str(CANARY_VALUE))])),
-    ]))) {
+    ])))) {
         Ok(_) => panic!("a credential mistyped as a map should be rejected"),
         Err(err) => {
             push(&sinks, "rejected:msg", err.msg.clone());
@@ -938,7 +940,7 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     push_value(&sinks, "direct", &raw);
 
     // The clean registry holds every credential in plain form, and is no option.
-    let held = construct(jo(vec![("apikey", Value::str(CANARY_APIKEY))])).options_map();
+    let held = at_home(&construct(jo(vec![("apikey", Value::str(CANARY_APIKEY))])).options_map());
     let heldjson = vs::jsonify(&held, None);
     assert_eq!(getp(&held, "apikey"), Value::str(CANARY_APIKEY));
     assert!(
@@ -1132,17 +1134,17 @@ fn clean_honours_the_generated_config_clean_block() {
     let utility = construct(Value::empty_map()).get_utility();
     let config = jo(vec![(
         "options",
-        jo(vec![(
+        at_path(&jo(vec![(
             "clean",
             jo(vec![("keys", Value::str("zzsens")), ("values", Value::str("CONFIG-SEEDED-1"))]),
-        )]),
+        )])),
     )]);
     let ctx = utility.make_context(
         CtxSpec {
-            options: Some(jo(vec![(
+            options: Some(at_path(&jo(vec![(
                 "clean",
                 jo(vec![("values", Value::str("CALLER-SEEDED-2"))]),
-            )])),
+            )]))),
             config: Some(config.clone()),
             ..Default::default()
         },
@@ -1160,8 +1162,28 @@ fn clean_honours_the_generated_config_clean_block() {
     );
     assert_eq!(getp(&out, "my_zzsens"), Value::str(MASK));
     assert_eq!(getp(&out, "other"), Value::str("y"));
-    assert_eq!(getpath(&["options", "clean", "keys"], &config), Value::str("zzsens"));
-    assert_eq!(getpath(&["options", "clean", "values"], &config), Value::str("CONFIG-SEEDED-1"));
+    let cfgopts = at_home(&getp(&config, "options"));
+    assert_eq!(getpath(&["clean", "keys"], &cfgopts), Value::str("zzsens"));
+    assert_eq!(getpath(&["clean", "values"], &cfgopts), Value::str("CONFIG-SEEDED-1"));
+
+    // A clean setting registers nothing, wherever the model places it.
+    let keysctx = utility.make_context(
+        CtxSpec {
+            options: Some(at_path(&jo(vec![("clean", jo(vec![("keys", Value::str("key,pass"))]))]))),
+            config: Some(jo(vec![("options", Value::empty_map())])),
+            ..Default::default()
+        },
+        None,
+    );
+    let keysopts = utility.make_options(&keysctx).unwrap();
+    *keysctx.options.borrow_mut() = keysopts;
+    assert_eq!(
+        clean::clean_str(&keysctx, "a key,pass b"),
+        "a key,pass b",
+        "a clean keys list is not registered as a secret"
+    );
+    let applied = clean::clean_util(&keysctx, &jo(vec![("pass", Value::str("v"))]));
+    assert_eq!(getp(&applied, "pass"), Value::str(MASK), "the clean keys list applies");
 }
 
 #[test]

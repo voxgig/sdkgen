@@ -238,7 +238,7 @@ ${hasList ? `
     # Inbound: streaming active -> yields each item from the feature.
     cfg = ${model.const.Name}Config.shared_config
     if cfg["feature"].is_a?(Hash) && cfg["feature"].key?("streaming")
-      sdk = ${model.const.Name}SDK.test(seed, { "feature" => { "streaming" => { "active" => true } } })
+      sdk = ${model.const.Name}SDK.test(seed, Runner.at_path({ "feature" => { "streaming" => { "active" => true } } }))
       got = []
       sdk.${entity.Name}(nil).stream("list", nil, nil).each do |item|
         if item.is_a?(Array)
@@ -342,7 +342,7 @@ ${fixtureIdentity(entity)}
   options = {}
   options["entity"] = entity_data["existing"]
 
-  client = ${model.const.Name}SDK.test(options, extra)
+  client = ${model.const.Name}SDK.test(options, Runner.at_path(extra))
 
 `)
 
@@ -396,7 +396,7 @@ ${fixtureIdentity(entity)}
       },
       extra || {},
     ])
-    client = ${model.const.Name}SDK.new(Helpers.to_map(merged_opts))
+    client = ${model.const.Name}SDK.new(Runner.at_path(Helpers.to_map(merged_opts)))
   end
 
   live = env["${ENVVAR.live}"] == "TRUE"
@@ -999,7 +999,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
     cfg = ${Name}Config.shared_config
     if cfg["feature"].is_a?(Hash) && cfg["feature"].key?("rbac")
-      denied = ${Name}SDK.test(nil, { "feature" => { "rbac" => { "active" => true, "deny" => true } } })
+      denied = ${Name}SDK.test(nil, Runner.at_path({ "feature" => { "rbac" => { "active" => true, "deny" => true } } }))
       err = assert_raises(StandardError) do
         denied.${Entity}(nil).stream("list", nil, nil).to_a
       end
@@ -1018,7 +1018,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
   def test_unexpected
     hook = FailHook.new
-    client = ${Name}SDK.new({ "feature" => { "test" => { "active" => true } }, "extend" => [hook] })
+    client = Runner.extended_client({ "feature" => { "test" => { "active" => true } }, "extend" => [hook] })
 
     err = assert_raises(StandardError) do
       client.${Entity}(nil).list(nil, nil)
@@ -1049,7 +1049,7 @@ function validateTest(model: Model, entity: ModelEntity): string {
     unless cfg["feature"].is_a?(Hash) && cfg["feature"].key?("validate")
       skip("feature not present in this SDK: validate")
     end
-    client = ${Name}SDK.test(nil, { "feature" => { "validate" => { "active" => true } } })
+    client = ${Name}SDK.test(nil, Runner.at_path({ "feature" => { "validate" => { "active" => true } } }))
     err = assert_raises(StandardError) do
       client.${entity.Name}(nil).${bad.op}({ ${args} }, nil)
     end
@@ -1070,7 +1070,7 @@ function routeTest(model: Model, entity: ModelEntity): string {
   return `
   def test_create_route
     client = ${model.const.Name}SDK.test(nil, nil)
-    dflt = ${model.const.Name}SDK.test(nil, { "params" => ${given} })
+    dflt = ${model.const.Name}SDK.test(nil, Runner.at_path({ "params" => ${given} }))
     [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}],
      [dflt.${entity.Name}(nil), {}]].each do |ent, data|
       explain = {}
@@ -1095,7 +1095,7 @@ function directRouteTest(model: Model, entity: ModelEntity): string {
   return `
   def test_direct_route
     given = ${given}
-    fetchdef = ${model.const.Name}SDK.test(nil, { "params" => given })
+    fetchdef = ${model.const.Name}SDK.test(nil, Runner.at_path({ "params" => given }))
       .prepare({ "path" => ${formatRubyValue(path)}, "method" => "GET" })
     given.each_value { |val| assert_includes fetchdef["url"], val.to_s }
   end
@@ -1120,7 +1120,7 @@ function validateListTest(model: Model, entity: ModelEntity): string {
     unless cfg["feature"].is_a?(Hash) && cfg["feature"].key?("validate")
       skip("feature not present in this SDK: validate")
     end
-    opts = { "feature" => { "validate" => { "active" => true, "request" => false, "response" => true } } }
+    opts = Runner.at_path({ "feature" => { "validate" => { "active" => true, "request" => false, "response" => true } } })
     listed = ${Name}SDK.test(${seed(seeds.valid)}, opts).${entity.Name}(nil).list(nil, nil)
     assert_equal ["v1"], listed.map { |ent| ent.data_get["id"] }
 ${null == seeds.invalid ? '' : `    err = assert_raises(StandardError) do

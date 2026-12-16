@@ -46,17 +46,17 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   rb: {
     file: 'rb/test/primary_utility_test.rb',
-    reads: /unless ProjectNameConfig\.shared_config\["options"\]\.key\?\("auth"\)\s*skip\(/,
+    reads: /unless ProjectNameTestRunner\.at_home\(ProjectNameConfig\.shared_config\["options"\] \|\| \{\}\)\.key\?\("auth"\)\s*skip\(/,
     runs: /runsection\("prepareAuth"/,
   },
   php: {
     file: 'php/test/PrimaryUtilityTest.php',
-    reads: /if \(!array_key_exists\('auth', ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\) \{\s*\$this->markTestSkipped\(/,
+    reads: /if \(!array_key_exists\('auth', Runner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
     runs: /runsection\('prepareAuth'/,
   },
   perl: {
     file: 'perl/t/primary_utility.t',
-    reads: /skip\("[^"]+", 2\)\s*unless exists ProjectNameConfig::make_config\(\)->\{options\}\{auth\};/,
+    reads: /skip\("[^"]+", 2\)\s*unless exists ProjectNameTestRunner::at_home\(ProjectNameConfig::make_config\(\)->\{options\} \/\/ \{\}\)->\{auth\};/,
     runs: /runsection\('prepareAuth'/,
   },
   java: {
@@ -71,17 +71,17 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   c: {
     file: 'c/tests/primary_corpus_test.c',
-    reads: /voxgig_is_map\(mget\(mget\(shared_config\(\), "options"\), "auth"\)\)/,
+    reads: /voxgig_is_map\(getp\(at_home\(mget\(shared_config\(\), "options"\)\), "auth"\)\)/,
     runs: /if \(places_credential\(\)\) \{\s*runset_with\("prepareAuth"/,
   },
   cpp: {
     file: 'cpp/test/primary_utility_test.cpp',
-    reads: /if \(!getp\(getp\(sharedConfig\(\), Value\("options"\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << "  SKIP \[prepareAuth\]: /,
+    reads: /if \(!getp\(sdktest::atHome\(getp\(sharedConfig\(\), Value\("options"\)\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << "  SKIP \[prepareAuth\]: /,
     runs: /runsection\("prepareAuth"/,
   },
   rust: {
     file: 'rust/tests/primary_utility_test.rs',
-    reads: /if !matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\) \{\s*println!\("SKIP prepareAuth: /,
+    reads: /if !matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\) \{\s*println!\("SKIP prepareAuth: /,
     runs: /runsection\(&mut run, "prepareAuth"/,
   },
   zig: {

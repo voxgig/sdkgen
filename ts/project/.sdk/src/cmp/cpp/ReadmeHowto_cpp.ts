@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -154,7 +154,7 @@ ${ENVVAR.live}=TRUE${apikeyEnvLine}${serverEnvLine}
 \`\`\`
 
 ${liveEnvNote}The SDK has no HTTP transport of its own: a client sends nothing until it
-is given a \`system.fetch\`. The entity tests build their live client from
+is given a \`${optionPath(model, 'system.fetch') ?? 'system.fetch'}\`. The entity tests build their live client from
 these variables without one, so a live run fails at its first request with
 \`fetch_no_transport\`.
 

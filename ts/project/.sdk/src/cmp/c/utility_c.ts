@@ -4,7 +4,13 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+import {
+  sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 
 // C reserved keywords illegal as identifiers.
@@ -169,9 +175,33 @@ function cListMatch(entity: any): string {
 }
 
 
+// Option pairs as a cmap: one pair a line at the top, a nested map inline.
+function cOptions(pairs: OptionPairs, nested: boolean = false): string {
+  const items = pairs.map(([k, v]) => cString(k) + ', ' + (Array.isArray(v) ? cOptions(v, true) : v))
+  return 'cmap(' + pairs.length + ',' +
+    (nested ? ' ' + items.join(', ') : items.map((i) => '\n    ' + i).join(',')) + ')'
+}
+
+
+// The quick start's client: the constructor refuses a templated URL it has
+// no value for.
+function quickClient(model: any, ident: string, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `v_str(getenv("${envName(model)}_APIKEY"))`] as [string, any]] : []),
+    ...(showSecret ? [['password', `v_str(getenv("${envName(model)}_SECRET"))`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `v_str(${cString('<' + v.name + '>')})`])] as [string, any]]),
+  ])
+  return `${ident}_sdk_new(` + (0 === pairs.length ? 'NULL' : cOptions(pairs)) + ', &err)'
+}
+
+
 export {
   cListMatch,
   cLit,
+  cOptions,
+  quickClient,
   cString,
   cStringLiteral,
   clean,

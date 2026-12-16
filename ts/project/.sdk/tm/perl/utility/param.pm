@@ -10,6 +10,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -79,7 +80,7 @@ sub param_value {
 # (ProjectNameContext $ctx, Str $name, Str|undef $orig) -> Any
 sub param_default {
   my ($ctx, $name, $orig) = @_;
-  my $params = ProjectNameHelpers::gp($ctx->{options}, 'params');
+  my $params = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{params});
 
   my $val = ProjectNameHelpers::gp($params, $name);
   $val = ProjectNameHelpers::gp($params, $orig)

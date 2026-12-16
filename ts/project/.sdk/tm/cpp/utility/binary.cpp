@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "media.hpp"
+#include "option.hpp"
 #include "../core/schema.hpp"
 #include "../core/sdk.hpp"
 
@@ -121,8 +122,9 @@ int64_t numericOption(const Value& v, int64_t fallback, int64_t min) {
 }
 
 std::size_t maxBuffer(CtxPtr ctx) {
-  int64_t fallback = numericOption(getp(sharedOptspec(), "maxBuffer"), 16777216);
-  return static_cast<std::size_t>(numericOption(getp(ctx->options, "maxBuffer"), fallback));
+  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),
+                                   16777216);
+  return static_cast<std::size_t>(numericOption(option(ctx, OPTION("limit.buffer")), fallback));
 }
 
 // A plain value as the text of a form pair or a multipart part.

@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Param.php';
 require_once __DIR__ . '/PrepareMethod.php';
+require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/OpKey.php';
 require_once __DIR__ . '/Binary.php';
 
@@ -99,19 +100,20 @@ class ProjectNameMakePoint
         }
 
         $op = $ctx->op;
-        $options = $ctx->options;
 
-        $allow_op = \Voxgig\Struct\Struct::getpath($options, 'allow.op');
+        $allowop = ProjectNameOption::option($ctx, ProjectNameOption::derived('allowop'));
         $admitted = false;
         foreach (ProjectNameOpKey::keys($ctx) as $key) {
-            $admitted = $admitted || ProjectNamePrepareMethod::allowed($allow_op, $key);
+            $admitted = $admitted || ProjectNameOption::allows($allowop, $key);
         }
         if (!$admitted) {
+            $allow_op = ProjectNameOption::option($ctx, ProjectNameOption::entry('allow.op'));
             $shown = is_string($allow_op) ? $allow_op : '';
             $action = ProjectNameOpKey::action($ctx);
             $named = null === $action ? $op->name : $op->name . ':' . $action;
             return [null, $ctx->make_error('point_op_allow',
-                "Operation \"{$named}\" not allowed by SDK option allow.op value: \"{$shown}\"")];
+                "Operation \"{$named}\" not allowed by SDK option " .
+                ProjectNameOption::path('allow.op') . " value: \"{$shown}\"")];
         }
 
         if (empty($op->points)) {

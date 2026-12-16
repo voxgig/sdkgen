@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Graphql.php';
 require_once __DIR__ . '/PrepareMethod.php';
+require_once __DIR__ . '/Option.php';
 require_once __DIR__ . '/Media.php';
 
 require_once __DIR__ . '/../core/Spec.php';
@@ -28,12 +29,11 @@ class ProjectNameMakeSpec
         }
 
         $point = $ctx->point;
-        $options = $ctx->options;
         $utility = $ctx->utility;
 
-        $base = \Voxgig\Struct\Struct::getprop($options, 'base') ?? '';
-        $prefix = \Voxgig\Struct\Struct::getprop($options, 'prefix') ?? '';
-        $suffix = \Voxgig\Struct\Struct::getprop($options, 'suffix') ?? '';
+        $base = ProjectNameOption::option($ctx, ProjectNameOption::entry('base')) ?? '';
+        $prefix = ProjectNameOption::option($ctx, ProjectNameOption::entry('path.prefix')) ?? '';
+        $suffix = ProjectNameOption::option($ctx, ProjectNameOption::entry('path.suffix')) ?? '';
 
         $parts = [];
         if ($point) {
@@ -54,12 +54,14 @@ class ProjectNameMakeSpec
         // never a silently-allowed empty method.
         $method = ($utility->prepare_method)($ctx);
 
-        $allow_method = \Voxgig\Struct\Struct::getpath($options, 'allow.method');
-        if (!ProjectNamePrepareMethod::allowed($allow_method, $method)) {
+        if (!ProjectNameOption::allows(
+            ProjectNameOption::option($ctx, ProjectNameOption::derived('allowmethod')), $method)) {
             $shown = is_string($method) ? $method : '';
+            $allow_method = ProjectNameOption::option($ctx, ProjectNameOption::entry('allow.method'));
             $list = is_string($allow_method) ? $allow_method : '';
             return [null, $ctx->make_error('spec_method_allow',
-                "Method \"{$shown}\" not allowed by SDK option allow.method value: \"{$list}\"")];
+                "Method \"{$shown}\" not allowed by SDK option " .
+                ProjectNameOption::path('allow.method') . " value: \"{$list}\"")];
         }
         $ctx->spec->method = $method;
 

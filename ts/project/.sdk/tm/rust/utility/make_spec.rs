@@ -3,9 +3,10 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{allowed, getp, getpath, setp};
+use crate::core::helpers::{getp, setp};
 use crate::core::spec::Spec;
 use crate::core::types::OutVal;
+use crate::utility::option::{allows, entry, option, path, DERIVED};
 use crate::utility::voxgigstruct::Value;
 
 pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNameError> {
@@ -22,12 +23,11 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     }
 
     let point = ctx.point.borrow().clone();
-    let options = ctx.options.borrow().clone();
 
     let specmap = Value::empty_map();
-    setp(&specmap, "base", getp(&options, "base"));
-    setp(&specmap, "prefix", getp(&options, "prefix"));
-    setp(&specmap, "suffix", getp(&options, "suffix"));
+    setp(&specmap, "base", option(ctx, entry("base")));
+    setp(&specmap, "prefix", option(ctx, entry("path.prefix")));
+    setp(&specmap, "suffix", option(ctx, entry("path.suffix")));
     setp(&specmap, "parts", getp(&point, "parts"));
     setp(&specmap, "step", Value::str("start"));
 
@@ -37,17 +37,16 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     let method = crate::utility::prepare_method::prepare_method_util(ctx);
     spec.borrow_mut().method = method.clone();
 
-    let allow_method_val = getpath(&["allow", "method"], &options);
-    let allow_method = match &allow_method_val {
-        Value::Str(s) => s.clone(),
-        _ => String::new(),
-    };
-    if !allowed(&allow_method_val, &method) {
+    if !allows(&option(ctx, &DERIVED.allowmethod), &method) {
+        let allow_method = match option(ctx, entry("allow.method")) {
+            Value::Str(s) => s,
+            _ => String::new(),
+        };
         return Err(ctx.make_error(
             "spec_method_allow",
             &format!(
-                "Method \"{}\" not allowed by SDK option allow.method value: \"{}\"",
-                method, allow_method
+                "Method \"{}\" not allowed by SDK option {} value: \"{}\"",
+                method, path("allow.method"), allow_method
             ),
         ));
     }

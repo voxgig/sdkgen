@@ -260,7 +260,7 @@ fn ${evar}_entity_stream() {
             jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]),
         )]);
 
-        let testsdk = test_sdk(seed.clone(), sdkopts);
+        let testsdk = test_sdk(seed.clone(), at_path(&sdkopts));
         let ent = testsdk.${method}(Value::Noval);
         let items: Vec<Value> = ent
             .stream("list", Value::empty_map(), Value::empty_map())
@@ -375,7 +375,7 @@ ${liveExcludedLines(plan).map((line) => '        println!("{}", ' + JSON.stringi
 ${fixtureIdentity(entity)}
     let options = jo(vec![("entity", getp(&entity_data, "existing"))]);
 
-    let client = test_sdk(options, extra.clone());
+    let client = test_sdk(options, at_path(&extra));
 
     // Generate idmap via transform, matching the TS pattern.
     let idmap = vs::transform(
@@ -453,7 +453,7 @@ ${fixtureIdentity(entity)}
             ]),
             None,
         );
-        ${model.const.Name}SDK::new(to_map(&merged)).unwrap()
+        ${model.const.Name}SDK::new(at_path(&to_map(&merged))).unwrap()
     } else {
         client
     };
@@ -1140,10 +1140,10 @@ fn ${evar}_entity_stream_error() {
         .is_ok());
 
     if !${feature('rbac')} {
-        let denied = test_sdk(Value::Noval, jo(vec![(
+        let denied = test_sdk(Value::Noval, at_path(&jo(vec![(
             "feature",
             jo(vec![("rbac", jo(vec![("active", Value::Bool(true)), ("deny", Value::Bool(true))]))]),
-        )]));
+        )])));
         let denyerr = denied
             .${method}(Value::Noval)
             .stream("list", Value::empty_map(), Value::empty_map())
@@ -1192,10 +1192,10 @@ fn ${evar}_entity_validate() {
         seen.set(seen.get() + 1);
         panic!("onInvalid failure")
     });
-    let client = test_sdk(Value::Noval, jo(vec![(
+    let client = test_sdk(Value::Noval, at_path(&jo(vec![(
         "feature",
         jo(vec![("validate", jo(vec![("active", Value::Bool(true)), ("onInvalid", on_invalid)]))]),
-    )]));
+    )])));
     let err = client
         .${method}(Value::Noval)
         .${bad.op}(jo(vec![${args}]), Value::Noval)
@@ -1240,7 +1240,7 @@ fn ${evar}_entity_freed() {
     } else {
         jo(vec![("feature", jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]))])
     };
-    let client = test_sdk(seed, sdkopts);
+    let client = test_sdk(seed, at_path(&sdkopts));
 
     let made = {
         let ent = client.${method}(Value::Noval);
@@ -1293,7 +1293,7 @@ function routeTest(entity: ModelEntity, evar: string, method: string): string {
 #[test]
 fn ${evar}_entity_create_route() {
     let client = test_sdk(Value::Noval, Value::Noval);
-    let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
+    let dflt = test_sdk(Value::Noval, at_path(&jo(vec![("params", ${given})])));
     for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given}),
         (dflt.${method}(Value::Noval), jo(vec![]))] {
         let explain = jo(vec![]);
@@ -1327,7 +1327,7 @@ function directRouteTest(model: Model, entity: ModelEntity, evar: string): strin
   return `
 #[test]
 fn ${evar}_entity_direct_route() {
-    let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
+    let dflt = test_sdk(Value::Noval, at_path(&jo(vec![("params", ${given})])));
     let fetchdef = dflt
         .prepare(jo(vec![("path", Value::str(${JSON.stringify(path)})), ("method", Value::str("GET"))]))
         .expect("prepare should fill its route");

@@ -236,14 +236,15 @@ sub init {
   my ($self, $ctx, $options) = @_;
   $self->{client} = $ctx->{client};
   $self->{options} = $options;
+  my $own = Voxgig::Struct::ismap($options) ? $options : {};
 
-  my $entity = ProjectNameHelpers::gp($options, 'entity');
+  my $entity = $own->{entity};
   unless (Voxgig::Struct::ismap($entity)) {
     $entity = {};
-    $options->{entity} = $entity if Voxgig::Struct::ismap($options);
+    $own->{entity} = $entity;
   }
   $self->{bytes} = {};
-  $self->_seed_slots(ProjectNameHelpers::gp($options, 'binary'));
+  $self->_seed_slots($own->{binary});
 
   $self->{client}{mode} = 'test';
 
@@ -397,7 +398,7 @@ sub init {
   # per test via `SDK->test({ net => { latency => ..., ... } })`. When
   # "net" is absent the mock behaves exactly as before (no wrapping), so
   # existing generated tests are unaffected.
-  my $net = ProjectNameHelpers::gp($options, 'net');
+  my $net = $own->{net};
   $net = undef unless Voxgig::Struct::ismap($net);
   $ctx->{utility}{fetcher} = defined $net
     ? $self->make_netsim($net, $test_fetcher)
@@ -683,7 +684,8 @@ sub build_args {
   # (e.g. GET /result?trace_id=), which has no path param at all.
   my $reqd = [];
   for my $kind ('params', 'query') {
-    my $args_path = ProjectNameHelpers::gpath($point, "args.$kind");
+    # select marks each child it reads, and the point is the shared config's.
+    my $args_path = Voxgig::Struct::clone(ProjectNameHelpers::gpath($point, "args.$kind"));
     my $reqd_args = Voxgig::Struct::select($args_path,
       { 'reqd' => Voxgig::Struct::JTRUE() });
     my $names = Voxgig::Struct::transform($reqd_args, ['`$EACH`', '', '`$KEY.name`']);

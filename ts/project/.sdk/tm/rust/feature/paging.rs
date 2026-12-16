@@ -7,6 +7,7 @@ use crate::core::spec::Spec;
 use crate::core::helpers::{get_bool, getp, getpath, setp};
 use crate::core::types::Feature;
 use crate::feature::support::*;
+use crate::utility::option::{entry, option};
 use crate::utility::voxgigstruct::ordered_map::OrderedMap;
 use crate::utility::voxgigstruct::Value;
 
@@ -491,7 +492,7 @@ impl Feature for PagingFeature {
         // A link to another origin is recorded, never followed, and ends the walk.
         let base = match ctx.spec.borrow().as_ref() {
             Some(sp) => sp.borrow().base.clone(),
-            None => getp(&ctx.options.borrow(), "base").as_str().unwrap_or("").to_string(),
+            None => option(ctx, entry("base")).as_str().unwrap_or("").to_string(),
         };
         let url = ctx.spec.borrow().as_ref().map(|sp| sp.borrow().url.clone());
         if let (Some(l), Some(u)) = (getp(&paging, "next").as_str(), url) {

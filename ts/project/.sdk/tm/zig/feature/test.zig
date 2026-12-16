@@ -240,7 +240,9 @@ fn pick_point(points: Value) Value {
 // Each name is read from its arg: this struct port's `$EACH` transform answers
 // null for every `$KEY.name`, where the other ports answer the names.
 fn reqd_names(point: Value, kind: []const u8) Value {
-    const args_path = h.getpath(&.{ "args", kind }, point);
+    // select marks each child it reads, and the point is the shared config's.
+    // The copy lives in the SDK's arena, freed with it at exit.
+    const args_path = h.clone(h.getpath(&.{ "args", kind }, point));
     const reqd_args = vs.select(h.A(), args_path, h.jo(&.{.{ "reqd", h.vbool(true) }})) catch return h.olist();
     const names = h.olist();
     if (reqd_args == .array) {

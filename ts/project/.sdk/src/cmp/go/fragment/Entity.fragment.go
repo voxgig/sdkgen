@@ -231,7 +231,15 @@ func (e *EntyClass) Stream(action string, args map[string]any, callopts map[stri
 
 	utility := e.utility
 	ctx := utility.MakeContext(ctxmap, e.entctx)
-	ctx.Meta["stream"] = callopts
+
+	// The meta it takes is the map every context of the client shares, so
+	// the call's options go in a copy of its own.
+	meta := make(map[string]any, len(ctx.Meta)+1)
+	for k, v := range ctx.Meta {
+		meta[k] = v
+	}
+	meta["stream"] = callopts
+	ctx.Meta = meta
 
 	send := func(item core.StreamItem) bool {
 		select {

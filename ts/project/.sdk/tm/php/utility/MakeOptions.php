@@ -4,14 +4,20 @@ declare(strict_types=1);
 // ProjectName SDK utility: make_options
 
 require_once __DIR__ . '/../core/Helpers.php';
+require_once __DIR__ . '/Option.php';
 
 class ProjectNameMakeOptions
 {
+    private const CLEAN = ['active', 'keys', 'values', 'mask', 'hint', 'min'];
+
+    // The auth options a scheme sets, by the key after `auth.` in each option's id.
+    private const SCHEME_AUTH = ['prefix', 'basic', 'in', 'name'];
+
     // The secrets feature supplies the credential at the transport, after the
     // construction check and the auth step.
     public static function secrets_active(mixed $options): bool
     {
-        return \Voxgig\Struct\Struct::getpath($options, 'feature.secrets.active') === true;
+        return ProjectNameOption::secretsActive((object)['options' => $options]);
     }
 
     private static function to_array_deep(mixed $val): mixed
@@ -55,7 +61,7 @@ class ProjectNameMakeOptions
     // The caller's scheme, else the named server's, else the default server's
     // where the caller gave no base, else the primary.
     private static function auth_scheme(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
-        array $config, array $given, bool $authsuppressed, string $sdkname): ?array
+        array $config, mixed $given, bool $authsuppressed, string $sdkname): ?array
     {
         $maps = function (mixed $list): array {
             $list = self::to_array_deep($list);
@@ -67,18 +73,20 @@ class ProjectNameMakeOptions
         }
 
         $servers = $maps($config['servers'] ?? null);
+        $named = self::read($given, 'server.name');
+        $givenbase = self::read($given, 'base');
         $server = null;
-        if (is_string($given['server'] ?? null)) {
+        if (is_string($named)) {
             foreach ($servers as $s) {
-                if ($given['server'] === ($s['name'] ?? null)) {
+                if ($named === ($s['name'] ?? null)) {
                     $server = $s;
                     break;
                 }
             }
-        } elseif (!is_string($given['base'] ?? null) || '' === $given['base']) {
+        } elseif (!is_string($givenbase) || '' === $givenbase) {
             $server = $servers[0] ?? null;
         }
-        $asked = \Voxgig\Struct\Struct::getpath($given, 'auth.scheme');
+        $asked = self::read($given, 'auth.scheme');
         $name = is_string($asked) && '' !== $asked ? $asked : ($server['scheme'] ?? null);
         if (!is_string($name) || '' === $name) {
             return $schemes[0];
@@ -114,20 +122,36 @@ class ProjectNameMakeOptions
                 (empty($names) ? 'none' : implode(', ', $names))));
         }
 
-        // prepareAuth places a credential where the primary scheme does, and nowhere else.
+        // prepare_auth places a credential where the primary scheme does, and nowhere else.
         $where = function (mixed $auth): string {
             $in = is_array($auth) ? ($auth['in'] ?? null) : null;
             return is_string($in) && '' !== $in ? $in : 'header';
         };
-        $cfgauth = self::to_array_deep(\Voxgig\Struct\Struct::getpath($config, 'options.auth'));
-        if ('hmac' !== ($found['kind'] ?? null) && $where($found['auth'] ?? null) !== $where($cfgauth)) {
+        $primary = self::read($config['options'] ?? null, 'auth.in');
+        $primary = is_string($primary) && '' !== $primary ? $primary : 'header';
+        if ('hmac' !== ($found['kind'] ?? null) && $where($found['auth'] ?? null) !== $primary) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_placement',
                 $sdkname . ": the auth scheme '" . $name . "' sends its credential in the " .
-                $where($found['auth'] ?? null) . ', and this client places one in the ' .
-                $where($cfgauth)));
+                $where($found['auth'] ?? null) . ', and this client places one in the ' . $primary));
         }
 
         return $found;
+    }
+
+    // A copy of the config's options with the primary's auth options replaced by
+    // the scheme's, each at its option's path.
+    private static function scheme_auth(array $cfgopts, array $auth): array
+    {
+        self::place($cfgopts, ProjectNameOption::path('auth'), []);
+        foreach (self::SCHEME_AUTH as $key) {
+            $path = ProjectNameOption::path('auth.' . $key);
+            if (array_key_exists($key, $auth)) {
+                self::place($cfgopts, $path, $auth[$key]);
+            } else {
+                $cfgopts = self::without($cfgopts, $path);
+            }
+        }
+        return $cfgopts;
     }
 
     // The spec less the optional entries the options leave out, one per set:
@@ -136,11 +160,9 @@ class ProjectNameMakeOptions
 
     private static function given_optspec(mixed $optspec, mixed $opts): mixed
     {
+        $fpath = ProjectNameOption::path('feature');
         $top = self::unused_optional($optspec, $opts);
-        $named = self::unused_optional(
-            \Voxgig\Struct\Struct::getprop($optspec, 'feature'),
-            \Voxgig\Struct\Struct::getprop($opts, 'feature')
-        );
+        $named = self::unused_optional(self::walk($optspec, $fpath), self::walk($opts, $fpath));
         if ([] === $top && [] === $named) {
             return $optspec;
         }
@@ -151,13 +173,13 @@ class ProjectNameMakeOptions
                 $spec = \Voxgig\Struct\Struct::delprop($spec, $name);
             }
             if ([] !== $named) {
-                $feature = \Voxgig\Struct\Struct::getprop($spec, 'feature');
+                $feature = self::walk($spec, $fpath);
                 foreach ($named as $name) {
                     $feature = \Voxgig\Struct\Struct::delprop($feature, $name);
                 }
                 // Not Struct::setprop: on an array it calls ctype_digit, which
                 // `php -n` lacks where ctype is a shared extension.
-                $spec['feature'] = $feature;
+                self::place($spec, $fpath, $feature);
             }
             self::$given_optspec[$key] = $spec;
         }
@@ -201,158 +223,101 @@ class ProjectNameMakeOptions
      */
     public static function call(ProjectNameContext $ctx): array
     {
-        $options = $ctx->options ?? [];
-
-        // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-        //
-        // `ProjectNameSchema::optspec()` is built from the model:
-        // `main.kit.optspec` for the standard options, plus one entry per
-        // feature this target carries, taken from that feature's own
-        // `config.options` / `config.optspec`. Editing this file to add an
-        // option would put it back where it was — one of twenty
-        // hand-maintained copies of a schema nothing cross-checked — so add
-        // it to the model instead and every ported target validates it.
-        //
-        // Required explicitly rather than left to the classmap: the generated
-        // SDK is exercised (README examples, the compile checks) without a
-        // dumped composer autoload.
+        // Required here, not left to a classmap: the generated SDK also runs
+        // without a dumped composer autoload.
         require_once __DIR__ . '/../schema.php';
         require_once __DIR__ . '/../core/Context.php';
         require_once __DIR__ . '/Fetcher.php';
+
+        // The option spec is generated from the option records and each
+        // feature's own options: an option is added to the model, never here.
         $optspec = ProjectNameSchema::optspec();
 
+        $options = $ctx->options ?? [];
         $config = $ctx->config ?? [];
-        $cfgopts = isset($config['options']) && is_array($config['options']) ? $config['options'] : [];
+        $cfgopts = is_array($config['options'] ?? null) ? $config['options'] : [];
 
-        // The secret registry exists BEFORE validation, fed from the raw
-        // input, so the constructor's own rejection of a mistyped credential
-        // is clean too.
-        $block = function (mixed $clean): array {
-            return is_object($clean) ? get_object_vars($clean) : (is_array($clean) ? $clean : []);
-        };
-        $rawclean = $block($options['clean'] ?? null);
-        $cfgclean = $block($cfgopts['clean'] ?? null);
-        $specclean = $block(\Voxgig\Struct\Struct::getprop($optspec, 'clean'));
-        $cleancfg = ProjectNameClean::config(array_merge($specclean, $cfgclean, $rawclean));
-        $cleanctx = new ProjectNameContext(['cleancfg' => $cleancfg], null);
-        $rawopts = is_object($options) ? get_object_vars($options)
-            : (is_array($options) ? $options : []);
-        unset($rawopts['clean']);
-        ProjectNameClean::add_options($cleanctx, $rawopts);
-        foreach ([$cfgclean, $rawclean] as $source) {
-            foreach (ProjectNameClean::splitvalues($source['values'] ?? null) as $raw) {
-                ProjectNameClean::add($cleanctx, $raw);
-            }
+        $sdkname = \Voxgig\Struct\Struct::getpath($config, 'main.name');
+        if (!is_string($sdkname) || $sdkname === '') {
+            $sdkname = 'SDK';
         }
-
-        // Merge custom utility overrides.
-        //
-        // A key naming a real utility member REPLACES it; anything else is
-        // attached as a custom extra. This mirrors ts, where the utility is an
-        // open object and one setprop does both.
-        //
-        // Without the replace half this was a no-op: every entry went to
-        // `utility->custom`, which nothing reads, so a caller passing
-        // `'utility' => ['fetcher' => $myTransport]` - the documented way to
-        // script the transport, and the seam the shared feature corpus runs
-        // on - was silently ignored while ts and js honoured it.
-        //
-        // Option keys are camelCase, as ts spells them; members here are
-        // snake_case. Converting rather than listing keeps the mapping to one
-        // rule, so a utility added later is overridable without touching this.
-        $custom_utils = \Voxgig\Struct\Struct::getprop($options, 'utility');
-        if ((is_array($custom_utils) || is_object($custom_utils)) && $ctx->utility) {
-            $utility = $ctx->utility;
-            foreach ((array)$custom_utils as $k => $v) {
-                // Public utility names are camelCase and carry no underscore,
-                // so an underscore means the caller named something of their
-                // own - possibly the INTERNAL spelling of a real member.
-                // `make_error` must stay an extension in `custom`; replacing
-                // the pipeline function with it (ts, js and go all keep it)
-                // would break the error path on the next request, silently.
-                $public_name = false === strpos((string)$k, '_');
-                $member = strtolower(preg_replace('/([A-Z])/', '_$1', (string)$k));
-                if ($public_name && 'custom' !== $member
-                    && property_exists($utility, $member)) {
-                    $utility->$member = $v;
-                } else {
-                    $utility->custom[$k] = $v;
-                }
-            }
-        }
-
-        // Preserve system.fetch before merge/validate.
-        $sys_fetch = ProjectNameFetcher::systemFetch($options);
 
         // Feature INSTANCES supplied at construction (the station adopt path)
-        // are consumed by the constructor's feature-add loop straight from the
-        // RAW construction options - extend is consumed exactly once, at
-        // construction. Strip it here so it never enters the cloned option
-        // map: Struct::clone flattens arbitrary objects, and options_map()
-        // re-clones $this->options on every request.
+        // go to the table as given: Struct::clone flattens arbitrary objects.
+        // A retired extend stays, to be refused below.
+        $xentry = ProjectNameOption::entry('extend');
+        $extend = null;
+        if (null !== $xentry && true === $xentry['active']) {
+            $extend = self::walk($options, $xentry['path']);
+            if (null !== $extend) {
+                $options = self::without($options, $xentry['path']);
+            }
+        }
         $extended = [];
-        foreach (is_array($options['extend'] ?? null) ? $options['extend'] : [] as $ef) {
+        foreach (is_array($extend) ? $extend : [] as $ef) {
             if (is_object($ef) && method_exists($ef, 'get_name')) {
                 $extended[] = $ef->get_name();
             }
         }
-        if (isset($options['extend'])) {
-            unset($options['extend']);
-        }
 
-        // The station feature's binding handle and caller opts are live
-        // values (connect/adopt/st->options() plant them): hold them aside so
-        // the clone below cannot flatten them, and reattach after validate.
-        $station_handle = null;
-        $station_caller = null;
-        $station_has_caller = false;
-        if (is_array($options['feature']['station'] ?? null)) {
-            if (is_object($options['feature']['station']['station'] ?? null)) {
-                $station_handle = $options['feature']['station']['station'];
-                unset($options['feature']['station']['station']);
-            }
-            if (array_key_exists('calleropts', $options['feature']['station'])) {
-                $station_caller = $options['feature']['station']['calleropts'];
-                $station_has_caller = true;
-                unset($options['feature']['station']['calleropts']);
+        // The station feature's binding handle and caller opts are live values,
+        // held aside from the clone and validation, then put back.
+        $held = [];
+        foreach (['station', 'calleropts'] as $key) {
+            $path = ProjectNameOption::featurePath('station', $key);
+            if (self::present($options, $path)
+                && ('calleropts' === $key || is_object(self::walk($options, $path)))) {
+                $held[$path] = self::walk($options, $path);
+                $options = self::without($options, $path);
             }
         }
 
-        // `auth: null` is the documented way to disable auth outright, and
-        // prepareAuth honours it before it ever reads the apikey. It cannot
-        // survive validate: depending on the struct port a stored null is
-        // either REPLACED by the optspec default - transmitting the
-        // credential the caller withheld - or REJECTED outright. Withhold the
-        // key for validate, then put the null back. Same fix as ts/js/go
-        // makeOptions.
-        //
-        // Suppliedness cannot be recovered after validate, hence here, and it
-        // must tell an ABSENT auth from a present null: array_key_exists
-        // rather than isset, which is false for both.
-        $authsuppressed = is_array($options)
-            && array_key_exists('auth', $options)
-            && null === $options['auth'];
+        // `auth: null` switches auth off. A stored null does not survive
+        // validation, which replaces or rejects it, so it is withheld there
+        // and put back after: only a present null is a suppression.
+        $authpath = ProjectNameOption::path('auth');
+        $authsuppressed = self::present($options, $authpath) && null === self::walk($options, $authpath);
 
-        $opts = \Voxgig\Struct\Struct::clone($options);
-        $opts = self::to_array_deep($opts);
+        $given = $options;
+        $opts = self::to_array_deep(\Voxgig\Struct\Struct::clone($options));
         if (!is_array($opts)) {
             $opts = [];
         }
 
-        if ($authsuppressed) {
-            unset($opts['auth']);
+        // The secret registry exists BEFORE validation, fed from the raw
+        // input, so the constructor's own rejection of a mistyped credential
+        // is clean too. An absent setting is left out of each layer.
+        $layer = function (mixed $node): array {
+            $out = [];
+            foreach (self::CLEAN as $key) {
+                $val = self::read($node, 'clean.' . $key);
+                if (null !== $val) {
+                    $out[$key] = $val;
+                }
+            }
+            return $out;
+        };
+        $cleancfg = ProjectNameClean::config(array_merge($layer($optspec), $layer($cfgopts), $layer($opts)));
+        $cleanctx = new ProjectNameContext(['cleancfg' => $cleancfg], null);
+        self::add_settings($cleanctx, $opts);
+        foreach ([self::read($cfgopts, 'clean.values'), self::read($opts, 'clean.values')] as $values) {
+            foreach (ProjectNameClean::splitvalues($values) as $raw) {
+                ProjectNameClean::add($cleanctx, $raw);
+            }
         }
 
-        // Feature add-order. options['feature'] may be given as an ordered LIST
-        // of ['name'=>..., 'active'=>..., ...] entries (the list position IS the
-        // order in which features are added), or as a ['name'=>[opts]] map.
-        // Normalize a list to a map (so merge/validate/init are unchanged) and
-        // remember the explicit order; a map defaults to test-first so the
-        // `test` mock transport is installed as the base of the wrapper chain.
+        if ($authsuppressed) {
+            $opts = self::without($opts, $authpath);
+        }
+
+        // The feature option may be an ordered LIST of entries, whose position
+        // is the add-order, or a map. A list becomes a map and its order is kept.
+        $fpath = ProjectNameOption::path('feature');
         $featureorder = [];
-        if (isset($opts['feature']) && is_array($opts['feature']) && array_is_list($opts['feature'])) {
+        $flist = self::walk($opts, $fpath);
+        if (is_array($flist) && array_is_list($flist)) {
             $fmap = [];
-            foreach ($opts['feature'] as $entry) {
+            foreach ($flist as $entry) {
                 if (!is_array($entry)) {
                     continue;
                 }
@@ -365,33 +330,61 @@ class ProjectNameMakeOptions
                 $fmap[$name] = $fopts;
                 $featureorder[] = $name;
             }
-            $opts['feature'] = $fmap;
+            self::place($opts, $fpath, $fmap);
+        }
+        self::add_secrets($cleanctx, $opts);
+
+        // Refused before validation: a moved or retired option, naming where it is set now.
+        $refused = ProjectNameOption::refusedOption($opts);
+        if (null !== $refused) {
+            $rentry = $refused['entry'];
+            throw ProjectNameClean::call($cleanctx, $refused['moved']
+                ? $ctx->make_error('option_moved', $sdkname . ': the ' . $refused['at'] .
+                    ' option has moved: set ' . $rentry['path'] . ' instead')
+                : $ctx->make_error('option_retired', $sdkname . ': the ' . $refused['at'] .
+                    ' option is retired' . ('' === $rentry['retired'] ? '' : ': ' . $rentry['retired'])));
         }
 
-        $fdefaults = self::feature_defaults($config['feature'] ?? null, $opts['feature'] ?? null);
+        $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath));
         if (null !== $fdefaults) {
-            $opts['feature'] = $fdefaults;
-        }
-
-        $sdkname = \Voxgig\Struct\Struct::getpath($config, 'main.name');
-        if (!is_string($sdkname) || $sdkname === '') {
-            $sdkname = 'SDK';
+            self::place($opts, $fpath, $fdefaults);
         }
 
         // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
         $scheme = self::auth_scheme($ctx, $cleanctx, is_array($config) ? $config : [],
-            $rawopts, $authsuppressed, $sdkname);
+            $given, $authsuppressed, $sdkname);
         if (is_array($scheme['auth'] ?? null)) {
-            $cfgopts['auth'] = $scheme['auth'];
+            $cfgopts = self::scheme_auth($cfgopts, $scheme['auth']);
         }
 
-        // Empty [] would be treated as a list and clobber the map under merge;
-        // substitute an empty stdClass to preserve map semantics.
+        // A key naming a real utility member REPLACES it; anything else is
+        // attached as a custom extra. Option keys are camelCase, as ts spells
+        // them, and members snake_case; a key with an underscore is the
+        // caller's own name, so `make_error` stays an extension in `custom`.
+        $custom_utils = self::read($given, 'utility');
+        if ((is_array($custom_utils) || is_object($custom_utils)) && $ctx->utility) {
+            $utility = $ctx->utility;
+            foreach ((array)$custom_utils as $k => $v) {
+                $public_name = false === strpos((string)$k, '_');
+                $member = strtolower(preg_replace('/([A-Z])/', '_$1', (string)$k));
+                if ($public_name && 'custom' !== $member
+                    && property_exists($utility, $member)) {
+                    $utility->$member = $v;
+                } else {
+                    $utility->custom[$k] = $v;
+                }
+            }
+        }
+
+        $sys_fetch = self::read($given, 'system.fetch');
+
+        // An empty [] reads as a list and would clobber a map under merge.
         $cfgopts = ProjectNameHelpers::empty_maps($cfgopts, $optspec);
         $opts = ProjectNameHelpers::empty_maps($opts, $optspec);
         $cfgopts_merge = empty($cfgopts) ? new \stdClass() : $cfgopts;
         $opts_merge = empty($opts) ? new \stdClass() : $opts;
         $merged = \Voxgig\Struct\Struct::merge([(object)[], $cfgopts_merge, $opts_merge]);
+        self::add_secrets($cleanctx, $merged);
         try {
             $validated = \Voxgig\Struct\Struct::validate($merged, self::given_optspec($optspec, $merged));
         } catch (\Throwable $err) {
@@ -403,74 +396,69 @@ class ProjectNameMakeOptions
             $opts = [];
         }
 
+        if ($sys_fetch) {
+            self::place($opts, ProjectNameOption::path('system.fetch'), $sys_fetch);
+        }
+
         // Restore the suppression the optspec default would otherwise erase.
         if ($authsuppressed) {
-            $opts['auth'] = null;
+            self::place($opts, $authpath, null);
         }
 
-        // Reattach the station binding handle held aside above (the feature
-        // optspec is `$OPEN`, so the extra keys are legal; they were only
-        // kept out of the clone/validate round-trip).
-        if (null !== $station_handle || $station_has_caller) {
-            if (!is_array($opts['feature'] ?? null)) {
-                $opts['feature'] = [];
-            }
-            if (!is_array($opts['feature']['station'] ?? null)) {
-                $opts['feature']['station'] = [];
-            }
-            if (null !== $station_handle) {
-                $opts['feature']['station']['station'] = $station_handle;
-            }
-            if ($station_has_caller) {
-                $opts['feature']['station']['calleropts'] = $station_caller;
-            }
+        foreach ($held as $path => $val) {
+            self::place($opts, $path, $val);
         }
 
-        // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-        // Every placeholder must resolve to a non-empty value: from
-        // $options['server'] (user), else the config default. A placeholder
-        // that resolves to '' is a construction ERROR in live mode — the URL
-        // cannot work — but in test mode substitutes the deterministic value
-        // "test-<name>" so offline tests need no configuration.
-        $testmode =
-            \Voxgig\Struct\Struct::getpath($opts, 'test.active') === true
-            || \Voxgig\Struct\Struct::getpath($opts, 'feature.test.active') === true;
+        $testmode = true === self::read($opts, 'test.active')
+            || true === self::read($opts, 'feature.test.active');
+
+        foreach ($testmode ? [] : ProjectNameSchema::option() as $entry) {
+            $val = self::walk($opts, $entry['path']);
+            if (true === $entry['required'] && (null === $val || '' === $val)) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('option_required',
+                    $sdkname . ': the ' . $entry['path'] . ' option is required'));
+            }
+        }
 
         // A server named by the caller gives the base URL, unless the caller
         // gave one, and its own variables' defaults.
-        $server = $opts['server'] ?? null;
-        $given = $rawopts['server'] ?? null;
-        if (is_string($given)) {
-            $named = null;
+        $named = self::read($given, 'server.name');
+        $givenbase = self::read($given, 'base');
+        $server = self::read($opts, 'server.name');
+        if (is_string($named)) {
+            $found = null;
             $names = [];
             $servers = \Voxgig\Struct\Struct::getprop($config, 'servers');
             foreach (is_array($servers) ? $servers : [] as $s) {
                 $s = is_object($s) ? get_object_vars($s) : $s;
                 if (is_array($s) && is_string($s['name'] ?? null)) {
                     $names[] = $s['name'];
-                    if (null === $named && $given === $s['name']) {
-                        $named = $s;
+                    if (null === $found && $named === $s['name']) {
+                        $found = $s;
                     }
                 }
             }
-            if (null === $named) {
+            if (null === $found) {
                 throw ProjectNameClean::call($cleanctx, $ctx->make_error('server_unknown',
-                    $sdkname . ": no server is named '" . $given . "': the API declares " .
+                    $sdkname . ": no server is named '" . $named . "': the API declares " .
                     (empty($names) ? 'none' : implode(', ', $names))));
             }
-            $givenbase = $rawopts['base'] ?? null;
             if (!is_string($givenbase) || $givenbase === '') {
-                $opts['base'] = $named['url'] ?? null;
+                self::place($opts, ProjectNameOption::path('base'), $found['url'] ?? null);
             }
-            $server = $named['variables'] ?? null;
+            $server = $found['variables'] ?? null;
         }
         $server = is_object($server) ? get_object_vars($server) : (is_array($server) ? $server : []);
 
-        $base = $opts['base'] ?? null;
+        // Each placeholder of a templated base URL takes its server variable;
+        // one left empty is refused, unless the client is in test mode, where
+        // it reads "test-<name>".
+        $base = self::read($opts, 'base');
         if (is_string($base) && strpos($base, '{') !== false) {
-            $opts['base'] = preg_replace_callback(
+            $vpath = ProjectNameOption::path('server.name');
+            self::place($opts, ProjectNameOption::path('base'), preg_replace_callback(
                 '/\{([A-Za-z0-9_]+)\}/',
-                function ($m) use ($server, $testmode, $sdkname, $base, $cleanctx) {
+                function ($m) use ($server, $testmode, $sdkname, $base, $cleanctx, $vpath) {
                     $name = $m[1];
                     $val = $server[$name] ?? '';
                     if (!is_string($val)) {
@@ -484,12 +472,12 @@ class ProjectNameMakeOptions
                         throw ProjectNameClean::call($cleanctx, new \InvalidArgumentException(
                             $sdkname . ": the server variable '" . $name . "' is required: " .
                             "the API base URL is '" . $base . "' — pass " .
-                            "['server' => ['" . $name . "' => '...']] in the SDK options"));
+                            self::passed($vpath, "['" . $name . "' => '...']") . ' in the SDK options'));
                     }
                     return $val;
                 },
                 $base
-            );
+            ));
         }
 
         // An active feature is one this SDK generates, or one an extend
@@ -498,7 +486,8 @@ class ProjectNameMakeOptions
         $generated = array_map('strval', array_keys(is_array($config['feature'] ?? null)
             ? $config['feature'] : []));
         sort($generated, SORT_STRING);
-        $fmap = is_array($opts['feature'] ?? null) ? $opts['feature'] : [];
+        $fmap = self::walk($opts, $fpath);
+        $fmap = is_array($fmap) ? $fmap : [];
         $fnames = array_map('strval', array_keys($fmap));
         sort($fnames, SORT_STRING);
         foreach ($fnames as $fname) {
@@ -515,86 +504,170 @@ class ProjectNameMakeOptions
         $missing = [];
         $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
             : \Voxgig\Struct\Struct::getprop($config, 'credential');
-        foreach (is_array($credential) ? $credential : [] as $name) {
-            $val = $opts[$name] ?? null;
+        foreach (is_array($credential) ? $credential : [] as $path) {
+            $val = self::walk($opts, (string)$path);
             if (!is_string($val) || $val === '') {
-                $missing[] = $name;
+                $missing[] = $path;
             }
         }
         if (!empty($missing) && !$authsuppressed && !$testmode && !self::secrets_active($opts)) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('auth_required',
                 $sdkname . ': the API requires a credential: set the ' . implode(' and ', $missing) .
                 ' option' . (1 < count($missing) ? 's' : '') . ', or, for a client that calls ' .
-                "only endpoints needing no credential, pass 'auth' => null"));
+                'only endpoints needing no credential, pass ' . self::pair($authpath, 'null')));
         }
 
-        if (null !== $scheme) {
-            if (is_array($opts['auth'] ?? null)) {
-                $opts['auth']['scheme'] = $scheme['name'] ?? null;
-            }
+        if (null !== $scheme && !$authsuppressed) {
+            self::place($opts, ProjectNameOption::path('auth.scheme'), $scheme['name'] ?? null);
             if ('hmac' === ($scheme['kind'] ?? null) && !$testmode
-                && \Voxgig\Struct\Struct::getpath($opts, 'feature.hmac.active') !== true) {
+                && true !== self::read($opts, 'feature.hmac.active')) {
                 $which = in_array('hmac', $generated, true)
-                    ? 'is not active: set feature.hmac.active, or' : 'is not in this SDK:';
+                    ? 'is not active: set ' . ProjectNameOption::featurePath('hmac', 'active') . ', or'
+                    : 'is not in this SDK:';
                 throw ProjectNameClean::call($cleanctx, $ctx->make_error('hmac_inactive',
                     $sdkname . ": the auth scheme '" . ($scheme['name'] ?? '') . "' signs every " .
                     'request, and the hmac feature that signs ' . $which .
-                    ' choose another scheme with auth.scheme'));
+                    ' choose another scheme with ' . ProjectNameOption::path('auth.scheme')));
             }
         }
 
-        if ($sys_fetch) {
-            if (!is_array($opts['system'] ?? null)) {
-                $opts['system'] = [];
+        // Names an explicit list order leaves out follow it test-first, then
+        // sorted, so the outcome is deterministic and `test` is the base
+        // transport of a map. A feature this SDK generates is placed too where
+        // its switch sits outside the map.
+        $listed = array_map('strval', array_keys($fmap));
+        foreach ($generated as $gname) {
+            if (!in_array($gname, $listed, true)
+                && true === self::read($opts, 'feature.' . $gname . '.active')) {
+                $listed[] = $gname;
             }
-            $opts['system']['fetch'] = $sys_fetch;
         }
-
-        // Resolve the feature add-order: an explicit list order (above) wins, and
-        // the names it leaves out follow it test-first, then sorted, so the
-        // outcome is deterministic and `test` is the base transport of a map.
-        {
-            $fmap = $opts['feature'] ?? null;
-            $names = is_array($fmap)
-                ? array_values(array_filter(array_keys($fmap), function ($n) use ($featureorder) {
-                    return is_string($n) && !in_array($n, $featureorder, true);
-                }))
-                : [];
-            sort($names, SORT_STRING);
-            if (in_array('test', $names, true)) {
-                $rest = array_merge(['test'], array_values(array_filter($names, function ($n) {
-                    return $n !== 'test';
-                })));
-            } else {
-                $rest = $names;
-            }
-            // Station special case, mirroring test's: its transport wrap must
-            // sit immediately outside the base transport (inside every other
-            // transport wrap), so map-form activation hoists it to just after
-            // test - or first, when no test entry exists. Without this the
-            // sorted default would init station last and wrap OUTSIDE the
-            // recording features, turning its wire-truth events into fiction.
-            $si = array_search('station', $rest, true);
-            if (false !== $si) {
-                array_splice($rest, $si, 1);
-                $ti = array_search('test', $rest, true);
-                array_splice($rest, false === $ti ? 0 : $ti + 1, 0, ['station']);
-            }
-            $featureorder = array_merge($featureorder, $rest);
+        $names = array_values(array_filter($listed, fn ($n) => !in_array($n, $featureorder, true)));
+        sort($names, SORT_STRING);
+        if (in_array('test', $names, true)) {
+            $names = array_merge(['test'], array_values(array_filter($names, fn ($n) => $n !== 'test')));
         }
-
-        // Again over the merged result: the config's own defaults can carry one.
-        $merged = $opts;
-        unset($merged['clean']);
-        ProjectNameClean::add_options($cleanctx, $merged);
-
-        $opts['__derived__'] = [
-            'featureorder' => $featureorder, 'testmode' => $testmode, 'scheme' => $scheme,
-        ];
+        // Station's transport wrap sits just outside the base transport, as test's is the base.
+        $si = array_search('station', $names, true);
+        if (false !== $si) {
+            array_splice($names, $si, 1);
+            $ti = array_search('test', $names, true);
+            array_splice($names, false === $ti ? 0 : $ti + 1, 0, ['station']);
+        }
+        $featureorder = array_merge($featureorder, $names);
 
         // Beside the options, not in them: options_map hands them to callers.
         $ctx->cleancfg = $cleancfg;
 
+        // Again over the merged result: the config's own defaults can carry one.
+        self::add_settings($cleanctx, $opts);
+
+        // Last, once the options are final: each is read here, once, by its path.
+        $ctx->optable = ProjectNameOption::makeOptionTable($opts, [
+            'featureorder' => $featureorder,
+            'testmode' => $testmode,
+            'scheme' => null === $scheme || $authsuppressed ? null : $scheme,
+            'allowmethod' => ProjectNameOption::allowSet(self::read($opts, 'allow.method')),
+            'allowop' => ProjectNameOption::allowSet(self::read($opts, 'allow.op')),
+        ]);
+        if (null !== $xentry && true === $xentry['active']) {
+            $ctx->optable[$xentry['slot']] = $extend;
+        }
+
         return $opts;
+    }
+
+    // An option's value at its path in a map, by its id.
+    private static function read(mixed $node, string $id): mixed
+    {
+        return self::walk($node, ProjectNameOption::path($id));
+    }
+
+    private static function walk(mixed $node, string $path): mixed
+    {
+        return ProjectNameOption::walk($node, $path);
+    }
+
+    private static function present(mixed $node, string $path): bool
+    {
+        return ProjectNameOption::present($node, $path);
+    }
+
+    // Sets a value at a path, making the maps on the way.
+    private static function place(mixed &$node, string $path, mixed $value): void
+    {
+        $keys = explode('.', $path);
+        $last = array_pop($keys);
+        $at = &$node;
+        foreach ($keys as $key) {
+            if (!is_array($at)) {
+                $at = [];
+            }
+            if (!is_array($at[$key] ?? null)) {
+                $at[$key] = [];
+            }
+            $at = &$at[$key];
+        }
+        if (!is_array($at)) {
+            $at = [];
+        }
+        $at[$last] = $value;
+    }
+
+    // A copy of the map without the value at the path; the given map is untouched.
+    private static function without(mixed $node, string $path): mixed
+    {
+        $keys = explode('.', $path);
+        $key = array_shift($keys);
+        if (is_array($node) && array_key_exists($key, $node)) {
+            if ([] === $keys) {
+                unset($node[$key]);
+            } else {
+                $node[$key] = self::without($node[$key], implode('.', $keys));
+            }
+        } elseif ($node instanceof \stdClass && property_exists($node, $key)) {
+            $node = clone $node;
+            if ([] === $keys) {
+                unset($node->$key);
+            } else {
+                $node->$key = self::without($node->$key, implode('.', $keys));
+            }
+        }
+        return $node;
+    }
+
+    private static function add_secrets(ProjectNameContext $cleanctx, mixed $opts): void
+    {
+        foreach (ProjectNameSchema::option() as $entry) {
+            if (true === $entry['active'] && true === $entry['secret']) {
+                ProjectNameClean::add_sensitive($cleanctx, self::walk($opts, $entry['path']), true);
+            }
+        }
+    }
+
+    // Registration skips the clean settings wherever the model places them.
+    private static function add_settings(ProjectNameContext $cleanctx, array $opts): void
+    {
+        $opts = self::without($opts, 'clean');
+        foreach (self::CLEAN as $key) {
+            $opts = self::without($opts, ProjectNameOption::path('clean.' . $key));
+        }
+        ProjectNameClean::add_options($cleanctx, $opts);
+    }
+
+    // A value as a caller passes it at a path: `['a' => ['b' => value]]`.
+    private static function passed(string $path, string $value): string
+    {
+        return '[' . self::pair($path, $value) . ']';
+    }
+
+    private static function pair(string $path, string $value): string
+    {
+        $keys = explode('.', $path);
+        $out = "'" . array_pop($keys) . "' => " . $value;
+        foreach (array_reverse($keys) as $key) {
+            $out = "'" . $key . "' => [" . $out . ']';
+        }
+        return $out;
     }
 }
