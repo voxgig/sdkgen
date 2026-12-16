@@ -612,7 +612,9 @@ a fresh copy its body plan supplies, and only on a method that may be
 repeated: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any
 method whose request carries the idempotency key. Without a fresh copy the
 first failure is final, and the call fails with `binary_source_spent`, its
-cause the failure itself. Nothing buffers a stream to make it re-sendable.
+cause the failure itself. Where that failure is an answer, its status and
+headers stay readable and its body is let go unread. Nothing buffers a
+stream to make it re-sendable.
 `retry` owns an attempt that failed before the response body; a download
 that fails inside its body is not requested again.
 
