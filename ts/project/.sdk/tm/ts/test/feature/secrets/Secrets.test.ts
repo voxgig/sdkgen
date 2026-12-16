@@ -814,6 +814,49 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   })
 
 
+  test('an answer the exchange or its retry does not hand on is let go once', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    // Each answer, as the status and path it answered and the times its body was let go.
+    const counting = (fetch: any) => {
+      const seen: { what: string, body: any }[] = []
+      return {
+        released: () => seen.map((s) => s.what + ': ' + s.body.released),
+        fetch: async (url: string, init: any) => {
+          const res: any = await fetch(url, init)
+          res.body = { released: 0, cancel() { this.released++; return Promise.resolve() } }
+          seen.push({ what: res.status + ' ' + url.slice(BASE.length), body: res.body })
+          return res
+        },
+      }
+    }
+
+    const shapes: Record<string, string[]> = {}
+
+    const retried = counting(stubfetch({ apiStatus: [401, 200] }).fetch)
+    await exchangeSdk(retried).direct({ path: '/thing' })
+    shapes.retried = retried.released()
+
+    const refused = counting(stubfetch({ apiStatus: [401], tokenok: 1 }).fetch)
+    await exchangeSdk(refused).direct({ path: '/thing' })
+    shapes.refused = refused.released()
+
+    const stub = stubfetch()
+    const moved = counting(async (url: string, init: any) => url.endsWith('/auth/token') ?
+      { status: 307, json: async () => ({}), headers: { location: '/api/moved/token' } } :
+      stub.fetch(url.replace('/moved/token', '/auth/token'), init))
+    await exchangeSdk(moved, { exchange: { active: true, redirect: 'same-origin' } })
+      .direct({ path: '/thing' })
+    shapes.moved = moved.released()
+
+    assert.deepEqual(shapes, {
+      retried: ['200 /auth/token: 0', '401 /thing: 1', '200 /auth/token: 0', '200 /thing: 0'],
+      refused: ['200 /auth/token: 0', '401 /thing: 0', '500 /auth/token: 1'],
+      moved: ['307 /auth/token: 1', '200 /moved/token: 0', '200 /thing: 0'],
+    })
+  })
+
+
   test('auth: null suppresses the credential, refusal or not', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
