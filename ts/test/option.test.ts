@@ -21,6 +21,8 @@ import { PAYCONEX_MODEL } from './hmacvectors'
 import { sandboxLoad } from './featureharness'
 
 const { jsObject } = bundledModule('ts')
+// The struct port a client validates its options with, as the fact pass does.
+const { validate } = require(Path.join(SCAFFOLD, 'tm', 'js', 'src', 'utility', 'StructUtility.js'))
 
 
 const BT = String.fromCharCode(96)
@@ -565,6 +567,16 @@ describe('option records: the table a target reads them through', () => {
       ['not in this SDK', ''])
     deepStrictEqual([entry(table, 'headers').retired, entry(table, 'headers').default],
       ['', { 'content-type': 'application/json' }])
+  })
+
+  test('a feature option the project moves keeps its feature\'s type, and stays optional', () => {
+    const home = optionSpec(model(''), 'ts').feature.retry[2].minDelay
+    const moved: any = optionSpec(model(`main: kit: option: 'feature.retry.delay.min': path: 'retry.delay.min'`), 'ts')
+    deepStrictEqual(moved.retry.delay.min, home)
+    const spec = { retry: { delay: { min: moved.retry.delay.min } } }
+    deepStrictEqual(validate({ retry: { delay: { min: 1.5 } } }, spec), { retry: { delay: { min: 1.5 } } })
+    deepStrictEqual(validate({}, spec).retry.delay.min, undefined)
+    throws(() => validate({ retry: { delay: { min: 'soon' } } }, spec), /retry\.delay\.min/)
   })
 
   test('the config holds each default where the project sets its option, and the model keeps its own', () => {

@@ -122,12 +122,12 @@ function checkedSpec(label, spec, at = '') {
 }
 // What a record places at its path. Without a type, a client option is typed
 // by struct's own example, the default; a feature's option by `byExampleSpec`,
-// since the feature fills its own defaults.
+// since the feature fills its own defaults, at whatever path the model sets it.
 function recordSpec(rec) {
     if (undefined !== rec.type) {
         return rec.type;
     }
-    return isFeaturePath(rec.path) ? (0, canonSpec_1.byExampleSpec)(rec.default) : rec.default;
+    return null != rec.feature || isFeaturePath(rec.path) ? (0, canonSpec_1.byExampleSpec)(rec.default) : rec.default;
 }
 function declaredRecord(id, rec) {
     const out = {
@@ -573,7 +573,9 @@ function assembleOptionSpec(records, features, target, root = {}) {
         'feature' !== rec.path && !isFeaturePath(rec.path))
         .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     for (const rec of order) {
-        place(client, pathKeys(rec), clone(recordSpec(rec)));
+        const spec = clone(recordSpec(rec));
+        // A feature's option the model moves stays optional, as in `featureSpec`.
+        place(client, pathKeys(rec), null == rec.feature ? spec : (0, canonSpec_1.optionalSpec)(spec));
     }
     const spec = sorted(client);
     const feature = {
