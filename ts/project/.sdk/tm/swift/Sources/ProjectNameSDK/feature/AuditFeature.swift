@@ -11,7 +11,7 @@
 import Foundation
 
 public final class AuditFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
   private var seq = 0
 

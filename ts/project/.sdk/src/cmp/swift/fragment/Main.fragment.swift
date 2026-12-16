@@ -36,7 +36,7 @@ public final class ProjectNameSDK {
     let config = SdkConfig.sharedConfig()
 
     var ctxmap: [String: Any?] = [
-      "client": self,
+      "owner": self,
       "utility": utility,
       "config": config,
       "shared": ProjectNameSdk.VMap(),

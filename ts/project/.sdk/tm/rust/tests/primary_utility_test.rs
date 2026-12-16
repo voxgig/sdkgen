@@ -887,12 +887,12 @@ fn primary_make_options_basic() {
                     Value::Map(m) => Some(Value::Map(m)),
                     _ => None,
                 },
+                client: Some(client.clone()),
+                utility: Some(utility.clone()),
                 ..Default::default()
             },
             None,
         );
-        *ctx.client.borrow_mut() = Some(client.clone());
-        *ctx.utility.borrow_mut() = Some(utility.clone());
         utility.make_options(&ctx)
     });
 }

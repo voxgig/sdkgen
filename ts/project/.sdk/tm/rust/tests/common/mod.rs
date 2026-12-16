@@ -407,13 +407,12 @@ pub fn make_ctx_from_map(
                 Value::Map(m) => Some(Value::Map(m)),
                 _ => None,
             },
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
             ..Default::default()
         },
         None,
     );
-
-    *ctx.client.borrow_mut() = Some(client.clone());
-    *ctx.utility.borrow_mut() = Some(utility.clone());
 
     if ctx.options.borrow().is_noval() {
         *ctx.options.borrow_mut() = client.options_map();

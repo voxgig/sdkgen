@@ -529,12 +529,21 @@ private func sendOnce(
 }
 
 func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> Value {
-  if ctx.client!.mode != "live" {
+  guard let client = ctx.client else {
+    throw ctx.clientFreed
+      ? ctx.makeError("client_freed",
+        "Client freed: the ProjectNameSDK client of this context has been dropped (URL was: \"\(fullurl)\")")
+      : ctx.makeError("fetch_no_client", "Expected context client.")
+  }
+  // The steps below read the client from the context again.
+  defer { withExtendedLifetime(client) {} }
+
+  if client.mode != "live" {
     throw ctx.makeError("fetch_mode_block",
-      "Request blocked by mode: \"\(ctx.client!.mode)\" (URL was: \"\(fullurl)\")")
+      "Request blocked by mode: \"\(client.mode)\" (URL was: \"\(fullurl)\")")
   }
 
-  let options = ctx.client!.optionsMap()
+  let options = client.optionsMap()
   if gpath(options, "feature", "test", "active") == .bool(true) {
     throw ctx.makeError("fetch_test_block",
       "Request blocked as test feature is active (URL was: \"\(fullurl)\")")

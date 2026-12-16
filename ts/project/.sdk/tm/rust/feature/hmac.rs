@@ -78,7 +78,7 @@ impl Feature for HmacFeature {
         }
 
         // The base transport asks it to sign each redirect hop it follows itself.
-        if let Some(client) = ctx.client.borrow().as_ref() {
+        if let Some(client) = ctx.client() {
             let (record, format) = (record.clone(), format.clone());
             *client.signer.borrow_mut() =
                 Some(Rc::new(move |ctx2, url, fetchdef| sign(&record, &format, ctx2, url, fetchdef)));

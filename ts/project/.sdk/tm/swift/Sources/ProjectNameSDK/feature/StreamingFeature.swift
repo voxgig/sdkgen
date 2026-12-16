@@ -8,7 +8,7 @@
 import Foundation
 
 public final class StreamingFeature: BaseFeature {
-  private var client: ProjectNameSDK?
+  private weak var client: ProjectNameSDK?
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._streaming record).
@@ -37,7 +37,8 @@ public final class StreamingFeature: BaseFeature {
     }
 
     result.streaming = true
-    result.stream = { self.iterate(result) }
+    // Weak: the closure lives on the result, whose entities hold the client.
+    result.stream = { [weak result] in result.map { self.iterate($0) } ?? [] }
 
     opened += 1
   }

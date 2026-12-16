@@ -248,9 +248,7 @@ impl Feature for SecretsFeature {
         state.rootctx = Rc::downgrade(ctx);
 
         state.mode = ctx
-            .client
-            .borrow()
-            .clone()
+            .client()
             .map(|c| c.mode.borrow().clone())
             .unwrap_or_else(|| "live".to_string());
         state.options = ctx.options.borrow().clone();

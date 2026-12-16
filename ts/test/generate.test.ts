@@ -7758,6 +7758,22 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A client is not Send, and each thread that makes one builds the config.
+  test('rust: the README and REFERENCE say what each thread\'s config costs', async () => {
+    const out = await generate(['rust'])
+    for (const doc of ['rust/README.md', 'rust/REFERENCE.md']) {
+      const text = (findFile(out, doc) ?? '').replace(/\s+/g, ' ')
+      ok(text.includes('Each thread that makes a client holds one copy of the model\'s config'),
+        doc + ': does not say each thread holds a copy of the config')
+      ok(/For a model of 20 entities, .* one client on one thread .* MB/.test(text)
+        && /One client on each of four threads raised it by about [0-9.]+ MB/.test(text),
+        doc + ': gives no measured size')
+      ok(text.includes('A program with many threads makes its clients on a few of them'),
+        doc + ': does not advise a program with many threads')
+    }
+  })
+
+
   // A skill per SDK follows agentskills.io: name and description frontmatter.
   test('every target: a SKILL.md beside it and one at the root, naming each operation', async () => {
     const out = await generate(sdkTargets())
