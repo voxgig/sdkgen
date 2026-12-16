@@ -20864,9 +20864,16 @@ function projectReads(files: Record<string, string>): string[] {
   const reads = new Set<string>()
   const quoted = /\.sdk\/test\/((?:entity\/[^/"'\s]+\/[^/"'\s]+TestData\.json)|test\.json)/g
   const joined = /"entity",\s*"([^"]+)",\s*"([^"]+TestData\.json)"/g
+  // go's entity tests name the file in a spec that setup_test.go joins.
+  const spec = /\bname:\s*"([^"]+)",\s*data:\s*"([^"]+TestData\.json)"/g
+  const joinsSpec = Object.values(files)
+    .some((content) => /"entity",\s*spec\.name,\s*spec\.data\)/.test(content))
   for (const content of Object.values(files)) {
     for (const m of content.matchAll(quoted)) reads.add('.sdk/test/' + m[1])
     for (const m of content.matchAll(joined)) reads.add('.sdk/test/entity/' + m[1] + '/' + m[2])
+    if (joinsSpec) {
+      for (const m of content.matchAll(spec)) reads.add('.sdk/test/entity/' + m[1] + '/' + m[2])
+    }
   }
   return [...reads].sort()
 }
