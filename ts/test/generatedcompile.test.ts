@@ -11104,11 +11104,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     target: 'py',
     runner: 'test/test_concurrency.py',
     needs: 'python3 with pytest',
-    command: () => pytest(['test/test_concurrency.py', '-v', '-p', 'no:cacheprovider']),
+    // -rP shows what a passing test printed, the features line among it.
+    command: () => pytest(['test/test_concurrency.py', '-v', '-rP', '-p', 'no:cacheprovider']),
+    every: true,
     ran: [
       /::test_concurrent_resolutions_share_one_cached_operation PASSED/,
       /::test_concurrent_registration_keeps_every_secret_masked PASSED/,
       /::test_concurrent_requests_survive_registration PASSED/,
+      /::test_concurrent_features_count_each_request_once PASSED/,
+      /::test_concurrent_test_mode_requests_succeed PASSED/,
+      /^features: ran ([1-9]\d*) of \1$/m,
     ],
   },
   {

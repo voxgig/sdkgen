@@ -64,6 +64,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = None
+        # Requests at once share the records and the call count, under this lock.
+        self._mock_lock = threading.Lock()
         # A slot's bytes, beside the records and never in them.
         self._slots_lock = threading.Lock()
         self._bytes = {}
@@ -86,7 +88,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
         test_self = self
 
-        def test_fetcher(fctx, _fullurl, _fetchdef):
+        def answer(fctx, _fullurl, _fetchdef):
             # Shape the mock payload the way the real API would, so the op's
             # response transform recovers the entity from it. A point carrying
             # transform.res of `body.item` describes an API that answers
@@ -215,6 +217,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, ent)
 
             return respond(404, None, {"statusText": "Unknown operation"})
+
+        def test_fetcher(fctx, fullurl, fetchdef):
+            with test_self._mock_lock:
+                return answer(fctx, fullurl, fetchdef)
 
         # Optional network behaviour simulation over the mock transport.
         # Enable per test via SDK.test({"net": {"latency": ..., ...}}). When
@@ -390,8 +396,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             lambda ms: self._wait(ms, vs.getprop(net, "sleep")))
 
         def netsim_fetcher(fctx, url, fetchdef):
-            self._netcalls += 1
-            call = self._netcalls
+            with self._mock_lock:
+                self._netcalls += 1
+                call = self._netcalls
 
             if vs.getprop(net, "offline") is True:
                 if sleep(pick_latency(), fetchdef):
