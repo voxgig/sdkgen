@@ -476,7 +476,7 @@ describe('EntityTypes emitters — a type past the JVM parameter limit', () => {
 
         const out = findFile((await render(lang, { name: lang, ext }, wideModel(most + 1))).files, re)
         ok(!out.includes(kept), `${lang}: ${most + 1} fields kept the shape that cannot hold them`)
-        const body = section(out, new RegExp(past.trim().replace(/[{}]/g, '\\$&')), /^ {2}\}$/m)
+        const body = section(out, new RegExp(past.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), /^ {2}\}$/m)
         strictEqual((body.match(member) || []).length, most, `${lang}: a member is missing:\n${body}`)
       })
   }
