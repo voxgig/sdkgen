@@ -506,6 +506,43 @@ static void test_timeout_inactive_does_not_wrap(void) {
   CHECK(fh_op(&h, op_load()).ok, "timeout inactive: expected success");
 }
 
+// The transport saw the deadline lapse before the feature's clock moved.
+static voxgig_value* rep_deadline(void* ud, int64_t n, voxgig_value* fd, Context* ctx,
+                                  PNError** e) {
+  (void)ud; (void)n; (void)fd;
+  *e = request_timeout_error(ctx, 10);
+  return NULL;
+}
+
+static voxgig_value* rep_idle(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd;
+  *e = transfer_timeout_error(ctx, "idle", 1000);
+  return NULL;
+}
+
+static void test_timeout_records_reported_lapse(void) {
+  if (!fh_present("timeout")) return;
+  FhClock clock = fh_clock_new();
+  Fetcher* srv = fh_recorder(rep_deadline, NULL, NULL);
+  Feature* f = feature_timeout_new();
+  FhFeat feats[] = {{f, cmap(2, "ms", v_num(10), "now", fh_now_fn(&clock))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpResult res = fh_op(&h, op_load());
+  CHECK_STR_EQ(fh_err_code(res.err), "timeout", "timeout: a reported lapse fails timeout");
+  CHECK_INT_EQ(fh_track_int(f, "count"), 1, "timeout: a reported lapse is recorded");
+}
+
+static void test_timeout_leaves_transfer_lapse(void) {
+  if (!fh_present("timeout")) return;
+  FhClock clock = fh_clock_new();
+  Fetcher* srv = fh_recorder(rep_idle, NULL, NULL);
+  Feature* f = feature_timeout_new();
+  FhFeat feats[] = {{f, cmap(2, "ms", v_num(10), "now", fh_now_fn(&clock))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  fh_op(&h, op_load());
+  CHECK_INT_EQ(fh_track_int(f, "count"), 0, "timeout: a transfer's idle lapse is not recorded");
+}
+
 // =============================================================================
 // ratelimit
 // =============================================================================
@@ -2331,6 +2368,8 @@ int main(void) {
   RUN(test_timeout_fast_request_passes);
   RUN(test_timeout_ms_zero_disables);
   RUN(test_timeout_inactive_does_not_wrap);
+  RUN(test_timeout_records_reported_lapse);
+  RUN(test_timeout_leaves_transfer_lapse);
   // ratelimit
   RUN(test_ratelimit_throttles_once_burst_spent);
   RUN(test_ratelimit_burst_defaults_to_rate_and_refills);
