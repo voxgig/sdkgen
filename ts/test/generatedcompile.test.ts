@@ -11027,7 +11027,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         args: ['-B', 'test', '-Dtest=ConcurrencyTest', '-DfailIfNoSpecifiedTests=false'],
       }
     },
-    ran: [/Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m],
+    every: true,
+    ran: [
+      /Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /^features: ran ([1-9]\d*) of \1$/m,
+    ],
   },
   {
     target: 'kotlin',
