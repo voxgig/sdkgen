@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { LANG, luaKey } from './Language_lua'
+import { quickClient } from './utility_lua'
 
 
 // A type-correct, executable Lua literal for a param: numeric/boolean/table
@@ -33,16 +34,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`apikey = os.getenv("${envName(model)}_APIKEY"),`] : []),
-    ...(showSecret ? [`secret = os.getenv("${envName(model)}_SECRET"),`] : []),
-    ...(0 === svars.length ? [] : [`server = {` +
-      svars.map((v: any) => `\n    ["${v.name}"] = "<${v.name}>",`).join('') + `\n  },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `sdk.new()`
-    : `sdk.new({${ctorFields.map((f: string) => '\n  ' + f).join('')}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   const shown = null != exampleEntity &&
     ['list', 'load'].some((op: string) => entityOps(exampleEntity).includes(op))

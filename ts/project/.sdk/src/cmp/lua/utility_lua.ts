@@ -6,6 +6,19 @@ import {
   walk,
 } from '@voxgig/struct'
 
+import {
+  envName,
+  fact,
+  optionPairs,
+  serverVariableOption,
+} from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
+
+import { luaKey, luaString } from './Language_lua'
+
 
 function projectPath(suffix?: string): string {
   return Path.normalize(Path.join(__dirname, '../../..', suffix ?? ''))
@@ -120,10 +133,42 @@ function luaLongString(s: string): string {
   return '[' + eq + '[' + s + ']' + eq + ']'
 }
 
+// A table of option pairs, on one line, or one pair to a line under indent.
+// A key already written as `[...]` is kept as written.
+function luaObject(pairs: OptionPairs, indent?: string, step: string = '  '): string {
+  const key = (k: string): string => k.startsWith('[') ? k : luaKey(k)
+  if (null == indent) {
+    return '{ ' + pairs.map(([k, v]) =>
+      key(k) + ' = ' + (Array.isArray(v) ? luaObject(v) : v)).join(', ') + ' }'
+  }
+  const inner = indent + step
+  return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '-- ' + note) +
+    '\n' + inner + key(k) + ' = ' + (Array.isArray(v) ? luaObject(v, inner, step) : v) + ',')
+    .join('') + '\n' + indent + '}'
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ? [['password', `os.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => ['[' + luaString(v.name) + ']', `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return `sdk.new(${0 === pairs.length ? '' : luaObject(pairs, '')})`
+}
+
+
 export {
   luaLongString,
   clean,
   formatLuaTable,
   formatLuaValue,
+  luaObject,
   projectPath,
+  quickClient,
 }

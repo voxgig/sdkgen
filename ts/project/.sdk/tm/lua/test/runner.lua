@@ -357,14 +357,211 @@ end
 runner.UNKEYED = "a client of these options signs, and this SDK declares" ..
   " no scheme placing a credential where its primary does"
 
+-- Each option the model sets elsewhere than the generator: from where, to
+-- where, deepest first.
+local MOVED = {}
+for _, entry in pairs(require("schema").OPTION) do
+  if entry.home ~= nil then MOVED[#MOVED + 1] = entry end
+end
+table.sort(MOVED, function(a, b) return a.slot < b.slot end)
+
+local function depth(path)
+  return select(2, string.gsub(path, "%.", "")) + 1
+end
+
+local function deepest(moves)
+  local order = {}
+  for i, move in ipairs(moves) do order[move] = i end
+  table.sort(moves, function(a, b)
+    if depth(a[1]) ~= depth(b[1]) then return depth(a[1]) > depth(b[1]) end
+    return order[a] < order[b]
+  end)
+  return moves
+end
+
+local TO_PATH, TO_HOME = {}, {}
+for _, entry in ipairs(MOVED) do
+  TO_PATH[#TO_PATH + 1] = { entry.home, entry.path }
+  TO_HOME[#TO_HOME + 1] = { entry.path, entry.home }
+end
+deepest(TO_PATH)
+deepest(TO_HOME)
+
+local function keys_of(path)
+  local keys = {}
+  for key in string.gmatch(path, "[^.]+") do keys[#keys + 1] = key end
+  return keys
+end
+
+-- Data: a table with no metatable, or one the struct library marks.
+local function plain(val)
+  if type(val) ~= "table" then return false end
+  local mt = getmetatable(val)
+  return mt == nil or mt.__jsontype ~= nil
+end
+
+local function copy(val)
+  if not plain(val) then return val end
+  local out = {}
+  for k, v in pairs(val) do out[k] = copy(v) end
+  return setmetatable(out, getmetatable(val))
+end
+
+-- Whether the value was there and the value, which leaves the maps it emptied.
+local function take(node, keys)
+  local chain = { node }
+  for i = 1, #keys - 1 do
+    node = node[keys[i]]
+    if not plain(node) then return false, nil end
+    chain[#chain + 1] = node
+  end
+  local val = node[keys[#keys]]
+  if val == nil then return false, nil end
+  node[keys[#keys]] = nil
+  local i = #chain
+  while 1 < i and next(chain[i]) == nil do
+    chain[i - 1][keys[i - 1]] = nil
+    i = i - 1
+  end
+  return true, val
+end
+
+-- A value set at a path merges into a map already there, which wins.
+local function put(node, keys, val)
+  for i = 1, #keys - 1 do
+    if not plain(node[keys[i]]) then node[keys[i]] = {} end
+    node = node[keys[i]]
+  end
+  local last = keys[#keys]
+  if plain(node[last]) and plain(val) then
+    local out = copy(val)
+    for k, v in pairs(node[last]) do out[k] = v end
+    val = out
+  end
+  node[last] = val
+end
+
+local function named(item)
+  return plain(item) and type(item.name) == "string"
+end
+
+-- A feature list is moved as the map it names.
+local function moved(opts, moves)
+  if #moves == 0 or not plain(opts) then return opts end
+  local out = copy(opts)
+  local list = (plain(out.feature) and vs.islist(out.feature)) and out.feature or nil
+  if list ~= nil then
+    local fmap = {}
+    for _, item in ipairs(list) do
+      if named(item) then
+        local own = {}
+        for k, v in pairs(item) do if k ~= "name" then own[k] = v end end
+        fmap[item.name] = own
+      end
+    end
+    out.feature = fmap
+  end
+  for _, move in ipairs(moves) do
+    local found, val = take(out, keys_of(move[1]))
+    if found then put(out, keys_of(move[2]), val) end
+  end
+  if list ~= nil then
+    local fmap = plain(out.feature) and out.feature or {}
+    local rebuilt, listed = {}, {}
+    for _, item in ipairs(list) do
+      if named(item) then
+        local entry = { name = item.name }
+        for k, v in pairs(fmap[item.name] or {}) do entry[k] = v end
+        rebuilt[#rebuilt + 1] = entry
+        listed[item.name] = true
+      else
+        rebuilt[#rebuilt + 1] = item
+      end
+    end
+    local rest = {}
+    for name in pairs(fmap) do
+      if not listed[name] then rest[#rest + 1] = name end
+    end
+    table.sort(rest)
+    for _, name in ipairs(rest) do
+      local entry = { name = name }
+      for k, v in pairs(fmap[name]) do entry[k] = v end
+      rebuilt[#rebuilt + 1] = entry
+    end
+    out.feature = rebuilt
+  end
+  return out
+end
+
+-- Options a test writes at the generator's paths, at this SDK's model paths.
+function runner.at_path(opts)
+  return moved(opts, TO_PATH)
+end
+
+-- Options this SDK hands back, where the generator sets them.
+function runner.at_home(opts)
+  return moved(opts, TO_HOME)
+end
+
+local function renamed(path, moves)
+  local found = nil
+  for _, move in ipairs(moves) do
+    if (path == move[1] or string.sub(path, 1, #move[1] + 1) == move[1] .. ".")
+      and (found == nil or #move[1] > #found[1]) then
+      found = move
+    end
+  end
+  return found == nil and path or found[2] .. string.sub(path, #found[1] + 1)
+end
+
+-- Where this SDK's model sets what the generator sets at a path, and back.
+function runner.path_of(home)
+  return renamed(home, TO_PATH)
+end
+
+function runner.home_of(path)
+  return renamed(path, TO_HOME)
+end
+
+-- A client with features of a test's own, given as `extend`. Where this SDK
+-- retires that option, each active one joins the client after construction,
+-- at the end of its features, as the constructor would have added it.
+function runner.extended_client(opts, make)
+  local sdk = require("project-name-_sdk")
+  make = make or sdk.new
+  local placed = runner.at_path(opts)
+  local extend = plain(placed) and placed.extend or nil
+  if (require("schema").OPTION.extend or {}).retired == nil or type(extend) ~= "table" then
+    return make(placed)
+  end
+  local own = {}
+  for k, v in pairs(placed) do
+    if k ~= "extend" then own[k] = v end
+  end
+  local client = make(own)
+  local utility = client:get_utility()
+  local rootctx = client:get_root_ctx()
+  for _, f in ipairs(extend) do
+    if type(f) == "table" and type(f.get_name) == "function" then
+      local on = require("utility.option").feature_option(rootctx, f:get_name(), "active")
+      if on == true or (on == nil and f.active == true) then
+        utility.feature_add(rootctx, f)
+        utility.feature_init(rootctx, f)
+      end
+    end
+  end
+  return client
+end
+
+
 -- Whether a client of these options would sign: its scheme is one the hmac
 -- feature signs with.
 function runner.signs(opts)
   local scope = {}
   for _, key in ipairs({ "auth", "server", "base" }) do scope[key] = (opts or {})[key] end
   local config = require("config_shared")()
-  local client = require("project-name-_sdk").test(nil, scope)
-  local name = vs.getpath(client._rootctx.options, "auth.scheme")
+  local client = require("project-name-_sdk").test(nil, runner.at_path(scope))
+  local name = vs.getpath(runner.at_home(client:options_map()), "auth.scheme")
   for _, s in ipairs(type(config.schemes) == "table" and config.schemes or {}) do
     if s.name == name and s.kind == "hmac" then return true end
   end
@@ -382,7 +579,7 @@ function runner.keyed(opts)
   local config = require("config_shared")()
   local schemes = type(config.schemes) == "table" and config.schemes or {}
   local function placement(auth) return type(auth) == "table" and auth["in"] or "header" end
-  local primary = placement((config.options or {}).auth)
+  local primary = placement(runner.at_home(config.options or {}).auth)
   for _, s in ipairs(schemes) do
     if s.kind ~= "hmac" and placement(s.auth) == primary then
       local auth = {}

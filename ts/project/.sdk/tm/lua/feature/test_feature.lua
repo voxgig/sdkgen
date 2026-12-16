@@ -318,14 +318,15 @@ end
 function TestFeature:init(ctx, options)
   self.client = ctx.client
   self.options = options
+  local own = type(options) == "table" and options or {}
 
-  local entity = vs.getprop(options, "entity")
+  local entity = own.entity
   if type(entity) ~= "table" then
     entity = {}
   end
 
   self.bytes = {}
-  self:_seed_slots(vs.getprop(options, "binary"))
+  self:_seed_slots(own.binary)
   if type(options) == "table" and type(options.entity) ~= "table" then
     options.entity = entity
   end
@@ -512,7 +513,7 @@ function TestFeature:init(ctx, options)
   -- per test via `SDK.test({ net = { latency = ..., failTimes = ... } })`.
   -- When `net` is absent the mock behaves exactly as before (no wrapping),
   -- so existing generated tests are unaffected.
-  local net = vs.getprop(options, "net")
+  local net = own.net
   if type(net) ~= "table" then
     ctx.utility.fetcher = test_fetcher
   else

@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: the digests the request signer carries.
 
 local vs = require("utility.struct.struct")
+local OPTION = require("utility.option").OPTION
 
 -- The vendored crypto has SHA-256 alone.
 local CARRIED = { sha256 = true }
@@ -17,7 +18,8 @@ end
 
 local function refusal(sdkname, scheme, digest)
   return sdkname .. ": the auth scheme '" .. scheme .. "' signs with " .. digest ..
-    ", which this SDK's language does not carry yet: choose another scheme with auth.scheme"
+    ", which this SDK's language does not carry yet: choose another scheme with " ..
+    OPTION["auth.scheme"].path
 end
 
 return {

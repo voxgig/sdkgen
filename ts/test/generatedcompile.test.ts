@@ -20968,6 +20968,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       return null == lua || null == toolchain('busted') || !probeOk(lua, ['-e', 'require "dkjson"'])
         ? null : makeTest()
     },
+    ran: /^[1-9]\d* success(es)? \/ 0 failures \/ 0 errors \//m,
   },
   {
     target: 'csharp',
