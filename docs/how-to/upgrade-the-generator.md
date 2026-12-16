@@ -2835,6 +2835,8 @@ same name renames it.
 | `ts` | `test/sharedconfig.test.ts` | New: as in `swift`. |
 | `js` | `src/feature/test/TestFeature.js` | As in `java`. |
 | `js` | `test/sharedconfig.test.js` | New: as in `swift`. |
+| `rust` | `feature/test.rs` | As in `java`. |
+| `rust` | `tests/shared_config_test.rs` | New: as in `swift`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
