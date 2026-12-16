@@ -14,16 +14,25 @@ class ProjectNameContext
   # makes each Hash operation atomic; a Ruby without one needs this lock.
   OPMAP_LOCK = Mutex.new
 
-  attr_accessor :id, :out, :client, :utility, :ctrl, :meta, :config,
+  attr_accessor :id, :client, :utility, :ctrl, :meta, :config,
                 :entopts, :options, :cleancfg, :entity, :shared, :opmap,
-                :data, :reqdata, :match, :reqmatch, :point,
+                :point,
                 :spec, :result, :response, :op, :unexpected_fired, :sources,
                 :transfer
+  attr_writer :out, :data, :reqdata, :match, :reqmatch
+
+  # An operation's maps, each made when first read: an entity's context,
+  # made for every listed record, reads none of them.
+  def out; @out ||= {}; end
+  def data; @data ||= {}; end
+  def reqdata; @reqdata ||= {}; end
+  def match; @match ||= {}; end
+  def reqmatch; @reqmatch ||= {}; end
 
   def initialize(ctxmap = {}, basectx = nil)
     ctxmap ||= {}
     @id = "C#{rand(10000000..99999999)}"
-    @out = {}
+    @out = nil
     # Set by make_error as it fires PreUnexpected, which fires once per
     # operation.
     @unexpected_fired = false
@@ -70,10 +79,10 @@ class ProjectNameContext
     om = ProjectNameHelpers.get_ctx_prop(ctxmap, "opmap")
     @opmap = om.is_a?(Hash) ? om : (basectx&.opmap || {})
 
-    @data = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "data")) || {}
-    @reqdata = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqdata")) || {}
-    @match = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "match")) || {}
-    @reqmatch = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch")) || {}
+    @data = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "data"))
+    @reqdata = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqdata"))
+    @match = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "match"))
+    @reqmatch = ProjectNameHelpers.to_map(ProjectNameHelpers.get_ctx_prop(ctxmap, "reqmatch"))
     # The values of the point's binary fields, lifted out of reqdata.
     @sources = nil
     # A binary handle's transfer: the control's own record, counted in place.

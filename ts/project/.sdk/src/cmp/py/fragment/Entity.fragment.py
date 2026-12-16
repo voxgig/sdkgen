@@ -30,7 +30,8 @@ class EntyClass:
 
         self._name = "entityname"
         self._client = client
-        self._utility = client.get_utility()
+        # The client's own utility, as every context of the client holds it.
+        self._utility = client.get_root_ctx().utility
         self._entopts = entopts
         self._data = {}
         self._deleted = False
