@@ -2156,8 +2156,9 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 ## Upgrade to 4.76.0
 
 4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
-writes a `go` SDK's entity test setup once, and has a `go-mcp` tool marshal
-its answer once. It changes nothing an application calls. Each part below
+writes a `go` SDK's entity test setup once, has a `go-mcp` tool marshal its
+answer once, and has a `swift` SDK release a response's bytes before it
+parses the text. It changes nothing an application calls. Each part below
 names its target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
@@ -2230,6 +2231,15 @@ their answer is the result's `StructuredContent`, a `json.RawMessage`. Code
 of the project's own in the server's package that reads their second return
 value reads that field.
 
+### Expect a `swift` response to release its bytes before the parse
+
+A `swift` SDK's transport now releases a response's `Data` once it has
+decoded the text, before the parse makes its own copy of that text. A JSON
+response was held as its `Data`, its text and the copy the parse reads at
+once; it is now held as its text and that copy. The text a result keeps does
+not change. Over a fetch of a 48 MB JSON body on Linux, the process's peak
+resident size rises by 140 to 150 MB where it rose by 200 MB.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2241,6 +2251,7 @@ value reads that field.
 | `go` | `test/setup_test.go` | New: the setup every entity and direct test calls. |
 | `go` | `test/<entity>_entity_test.go`, `test/<entity>_direct_test.go` | Each setup function passes the entity's own values to the shared setup, and each file imports only what its tests use. |
 | `go-mcp` | `tools.go`, `files.go` | A tool marshals its answer once, and copies no record after `Data()`. |
+| `swift` | `Sources/<Name>Sdk/utility/Fetcher.swift` | A response's bytes are released before its text is parsed. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
