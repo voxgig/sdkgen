@@ -82,9 +82,7 @@ inline std::string originText(const std::string& url) {
 }
 
 inline std::string apiOrigin(const CtxPtr& ctx) {
-  Value options = ctx->options.is_map() ? ctx->options
-    : (nullptr == ctx->client ? Value::undef() : ctx->client->optionsMap());
-  return originText(as_str(getp(options, "base")));
+  return originText(as_str(util::option(ctx, util::OPTION("base"))));
 }
 
 // The API's own origin, or a host the hosts option names.

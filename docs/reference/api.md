@@ -810,10 +810,11 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java` targets read their
-options through the table, so a template or component written for one of
-them, a package's included, reads an option the same way. It then reads the
-option wherever a project sets it. The names below are those of `ts` and
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
+`cpp` targets read their options through the table, so a template or
+component written for one of them, a package's included, reads an option
+the same way. It then reads the option wherever a project sets it. The
+names below are those of `ts` and
 `js`. A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -822,8 +823,11 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 `secrets_active?` for `secretsActive`:
 `ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
 `schema.rb` holds the entries. [A `java` template](#in-a-java-template),
-[a `php` template](#in-a-php-template) and
-[a `perl` template](#in-a-perl-template) have names of their own.
+[a `php` template](#in-a-php-template),
+[a `perl` template](#in-a-perl-template),
+[a `rust` template](#in-a-rust-template),
+[a `c` template](#in-a-c-template) and
+[a `cpp` template](#in-a-cpp-template) have names of their own.
 
 ### `OPTION`
 
@@ -894,6 +898,48 @@ the package `<Name>Option`, in snake case:
 the derived entries in `%<Name>Option::DERIVED`. An entry's `path` is where
 a caller sets the option, and `feature_path($name, $key)` gives the same for
 a feature's option, which a message that names the option prints.
+
+### In a `rust` template
+
+The generated `core/schema.rs` holds the entries as `OPTION`, a slice in slot
+order, and `utility/option.rs` holds the accessors as functions, in snake
+case: `option(ctx, entry("base"))`, `feature_option`, `feature_options`,
+`option_at`, `config_option` and `secrets_active`, with the derived entries
+in `DERIVED`: `option(ctx, &DERIVED.testmode)` says whether the client is in
+test mode. `entry(id)` gives an option's entry, or `None` where the target
+carries no record of that id. A read returns a copy of the value the table
+holds, since generated code changes the maps it reads. `path(id)` gives the
+path a caller sets an option at, and `feature_path(name, key)` the path of a
+feature's option, which a message that names the option prints.
+
+### In a `c` template
+
+The generated `core/schema.c` holds the entries in `OPTION_ENTRIES`, in
+slot order, with `OPTION_COUNT` beside them, and `option_entry(id)` gives
+an option's entry by its id. `utility/option.c` holds the accessors:
+`option_value(ctx, option_entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`, with
+the derived entries in `DERIVED`: `option_value(ctx, DERIVED.testmode)`
+says whether the client is in test mode. Each read returns a reference the
+caller holds. The accessor is not named `option`, since the SDK's header
+renames each name it declares, and that name would rename the
+`struct option` of `getopt` in a program that includes the header.
+`option_path(id)` gives the path a caller sets an option at, and
+`feature_path(name, key)` the path of a feature's option, as a string the
+caller frees, which a message that names the option prints.
+
+### In a `cpp` template
+
+The generated `core/schema.hpp` holds the entries, and `util::OPTION(id)`
+gives the one for an id. The accessors are functions in `sdk::util`:
+`core/types.hpp` declares `option`, `featureOption` and
+`OPTION`, and `utility/option.hpp` declares `featureOptions`, `optionAt`,
+`configOption` and `secretsActive`. A read is
+`util::option(ctx, util::OPTION("base"))`, and `util::DERIVED()` holds the
+derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
+the client is in test mode. `util::optionPath(id)` gives the path a caller
+sets an option at, and `util::featurePath(name, key)` the same for a
+feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 

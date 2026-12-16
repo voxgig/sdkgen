@@ -344,8 +344,8 @@ static bool slotted(const BinarySlotDef* defs, size_t n, const char* op, const c
 // fails the suite, rather than reading as an SDK with no binary slot.
 static ProjectNameSDK* probe_client(void) {
   PNError* err = NULL;
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(2, "base", v_str("http://127.0.0.1:1"),
-    "auth", v_null()), &err);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(2, "base", v_str("http://127.0.0.1:1"),
+    "auth", v_null())), &err);
   if (NULL == sdk) {
     fprintf(stderr, "binary: no probe client: %s\n", NULL == err ? "" : err->msg);
     abort();
@@ -753,7 +753,7 @@ static ProjectNameSDK* client(voxgig_value* opts, voxgig_value* sdkopts) {
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
   }
   PNError* err = NULL;
-  ProjectNameSDK* sdk = projectname_sdk_new(all, &err);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(all), &err);
   if (NULL == sdk) {
     fprintf(stderr, "binary: no client: %s\n", NULL == err ? "" : err->msg);
     abort();
@@ -1711,7 +1711,7 @@ static ProjectNameSDK* offline(const Slot* s, voxgig_value* seed, voxgig_value* 
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  return test_sdk(testopts, opts);
+  return test_sdk(testopts, at_path(opts));
 }
 
 static bool seeded(const uint8_t* got, size_t len, const Slot* s, size_t from, size_t n) {
@@ -2378,7 +2378,7 @@ static ProjectNameSDK* scripted(voxgig_value* (*fn)(int, const char*, voxgig_val
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
   }
-  return projectname_sdk_new(all, NULL);
+  return projectname_sdk_new(at_path(all), NULL);
 }
 
 static const Slot* READ0 = NULL;
@@ -3926,7 +3926,8 @@ static ProjectNameSDK* offline_net(voxgig_value* net) {
     "entity", cmap(1, READ0->entity, cmap(1, "p1", params(READ0->point))),
     "binary", cmap(1, READ0->entity, cmap(1, "p1", cmap(1, key_of(READ0), data))),
     "net", net);
-  return test_sdk(testopts, cmap(1, "feature", cmap(1, "binary", cmap(1, "active", v_bool(true)))));
+  return test_sdk(testopts, at_path(cmap(1, "feature",
+    cmap(1, "binary", cmap(1, "active", v_bool(true))))));
 }
 
 static bool offline_save(voxgig_value* net, voxgig_value* opts, PNError** err, BinaryInfo* info,
@@ -5305,7 +5306,7 @@ static ProjectNameSDK* sclient(const char* base, voxgig_value* binopts, voxgig_v
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
   }
   PNError* err = NULL;
-  ProjectNameSDK* sdk = projectname_sdk_new(all, &err);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(all), &err);
   if (NULL == sdk) {
     fprintf(stderr, "binary: no client: %s\n", NULL == err ? "" : err->msg);
     abort();

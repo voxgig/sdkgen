@@ -351,7 +351,7 @@ inline std::shared_ptr<::omni::Provider> sdk_provider(std::shared_ptr<ProjectNam
   provider->client = [](const Json& options) -> std::shared_ptr<::omni::Provider> {
     Value opts = to_sdk(options);
     if (!opts.is_map()) opts = vmap();
-    return sdk_provider(ProjectNameSDK::testSDK(Value::undef(), opts));
+    return sdk_provider(ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(opts)));
   };
 
   // Client options may reference the runner store.

@@ -2,7 +2,9 @@
 
 #include <cctype>
 
+#include "clean.hpp"
 #include "media.hpp"
+#include "option.hpp"
 #include "param.hpp"
 #include "../core/sdk.hpp"
 
@@ -33,17 +35,30 @@ std::string cookiePair(const std::string& wire, const Value& val) {
 }  // namespace
 
 Value prepareHeaders(CtxPtr ctx) {
-  Value options = ctx->client->optionsMap();
-  Value headers = getp(options, "headers");
-  Value out = is_nullish(headers) ? vmap() : Helpers::toMapAny(Struct::clone(headers));
-  if (!out.is_map()) out = vmap();
-  out = mediaHeaders(ctx->point, out);
-
-  // A header argument replaces a default of the same name, whatever its case.
   auto lower = [](std::string s) {
     for (auto& ch : s) ch = (char)std::tolower((unsigned char)ch);
     return s;
   };
+
+  // A call's own headers replace the client's of the same name, whatever its case.
+  Value own = Helpers::toMapAny(Struct::clone(option(ctx, OPTION("headers"))));
+  if (!own.is_map()) own = vmap();
+  Value call = ctx->ctrl ? ctx->ctrl->headers : Value::undef();
+  if (call.is_map()) {
+    cleanAddSensitive(ctx, vmap({{"headers", call}}));
+    for (const auto& kv : *call.as_map()) {
+      std::string name = lower(kv.first);
+      for (const auto& item : Struct::items(own)) {
+        std::string key = as_str(pair_key(item));
+        if (lower(key) == name) map_remove(own, key);
+      }
+      if (!is_nullish(kv.second)) map_put(own, kv.first, kv.second);
+    }
+  }
+
+  Value out = mediaHeaders(ctx->point, own);
+
+  // A header argument replaces a default of the same name, whatever its case.
   for (const auto& arg : callArgs(ctx, "header")) {
     if (is_nullish(arg.val)) continue;
     std::string wire = lower(arg.wire);

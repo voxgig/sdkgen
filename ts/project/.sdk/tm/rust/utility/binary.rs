@@ -7,6 +7,7 @@ use crate::core::control::{tick, BinaryCtrl, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, jo, setp};
 use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::option::{entry, option, path, walk};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -551,11 +552,11 @@ pub type Encoder =
 
 pub fn max_buffer(ctx: &Context) -> usize {
     let spec = crate::utility::transfer::numeric_option(
-        &getp(&crate::core::schema::optspec(), "maxBuffer"),
+        &walk(&crate::core::schema::optspec(), &path("limit.buffer")),
         DEFAULT_MAX_BUFFER as u64,
         0,
     );
-    crate::utility::transfer::numeric_option(&getp(&ctx.options.borrow(), "maxBuffer"), spec, 0) as usize
+    crate::utility::transfer::numeric_option(&option(ctx, entry("limit.buffer")), spec, 0) as usize
 }
 
 // The data keys whose values are file content: a multipart or form body's

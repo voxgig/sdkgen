@@ -134,7 +134,7 @@ const SUITES: Record<string, Suite> = {
   },
   rust: {
     file: 'rust/tests/feature/secrets/main.rs',
-    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\)\s*\}/,
+    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\)\s*\}/,
     each: {
       test: /^#\[test\]\nfn (?!auth_off_)/gm,
       guarded: /^#\[test\]\nfn \w+\(\) \{\n {4}if skipped_without_auth\(\) \{\n {8}return;\n {4}\}\n/gm,
@@ -150,12 +150,12 @@ const SUITES: Record<string, Suite> = {
   },
   c: {
     file: 'c/tests/feature/secrets/secrets_test.c',
-    gate: /int main\(void\) \{\s*(\/\/[^\n]*\n\s*)*if \(!voxgig_is_map\(getpath2\(shared_config\(\), "options", "auth"\)\)\) \{\s*printf\("SKIP \[secrets\]: [^"]+\\n"\);\s*RUN\(t_auth_off\);\s*TEST_SUMMARY\("secrets"\);\s*\}/,
+    gate: /int main\(void\) \{\s*(\/\/[^\n]*\n\s*)*if \(!voxgig_is_map\(getp\(at_home\(getp\(shared_config\(\), "options"\)\), "auth"\)\)\) \{\s*printf\("SKIP \[secrets\]: [^"]+\\n"\);\s*RUN\(t_auth_off\);\s*TEST_SUMMARY\("secrets"\);\s*\}/,
     whole: (src) => 2 === count(src, /^ {2,4}RUN\(t_auth_off\);$/gm) ? null : 'the auth-off case is not run in both branches',
   },
   cpp: {
     file: 'cpp/test/feature/secrets/secrets_test.cpp',
-    gate: /int main\(\) \{\s*(\/\/[^\n]*\n\s*)*if \(!getp\(getp\(sharedConfig\(\), Value\("options"\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << " {2}SKIP \[secrets\]: [^"]+\\n";\s*RUN\(t_auth_off\);\s*return sdktest::summary\("secrets_test"\);\s*\}/,
+    gate: /int main\(\) \{\s*(\/\/[^\n]*\n\s*)*if \(!getp\(sdktest::atHome\(getp\(sharedConfig\(\), Value\("options"\)\)\), Value\("auth"\)\)\.is_map\(\)\) \{\s*std::cout << " {2}SKIP \[secrets\]: [^"]+\\n";\s*RUN\(t_auth_off\);\s*return sdktest::summary\("secrets_test"\);\s*\}/,
     whole: (src) => 2 === count(src, /^ {2,4}RUN\(t_auth_off\);$/gm) ? null : 'the auth-off case is not run in both branches',
   },
   ocaml: {

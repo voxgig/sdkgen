@@ -10,15 +10,15 @@ using namespace sdk;
 static const std::string BASE = "https://api.example.test/bot{zzvar}";
 
 static Value baseOf(const std::shared_ptr<ProjectNameSDK>& client) {
-  return getp(client->optionsMap(), "base");
+  return getp(sdktest::atHome(client->optionsMap()), "base");
 }
 
 static void a_missing_or_empty_value_fails_construction() {
   for (const Value& server : {vmap(), vmap({{"zzvar", Value("")}})}) {
     SdkErrorPtr err;
     try {
-      std::make_shared<ProjectNameSDK>(vmap({{"base", Value(BASE)}, {"server", server},
-                                              {"auth", Value(nullptr)}}));
+      std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({{"base", Value(BASE)}, {"server", server},
+                                                             {"auth", Value(nullptr)}})));
     } catch (const SdkErrorPtr& e) {
       err = e;
     }
@@ -32,20 +32,20 @@ static void a_missing_or_empty_value_fails_construction() {
 }
 
 static void a_server_value_fills_the_base() {
-  auto client = std::make_shared<ProjectNameSDK>(vmap({
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
     {"base", Value(BASE)}, {"server", vmap({{"zzvar", Value("T1")}})}, {"auth", Value(nullptr)},
-  }));
+  })));
   ASSERT_EQ_VAL(baseOf(client), Value("https://api.example.test/botT1"), "a server value fills the base");
 }
 
 static void test_mode_fills_the_base() {
-  auto client = std::make_shared<ProjectNameSDK>(vmap({
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
     {"base", Value(BASE)}, {"test", vmap({{"active", Value(true)}})},
-  }));
+  })));
   ASSERT_EQ_VAL(baseOf(client), Value("https://api.example.test/bottest-zzvar"),
                 "the test option fills test-<name>");
 
-  auto mock = ProjectNameSDK::testSDK(Value::undef(), vmap({{"base", Value(BASE)}}));
+  auto mock = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"base", Value(BASE)}})));
   ASSERT_EQ_VAL(baseOf(mock), Value("https://api.example.test/bottest-zzvar"),
                 "the test feature fills test-<name>");
 }

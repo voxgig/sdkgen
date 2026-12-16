@@ -220,7 +220,8 @@ public:
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
-    std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));
+    std::string base = ctx->spec ? ctx->spec->base
+      : as_str(util::option(ctx, util::OPTION("base")));
     if (ctx->spec && getp(paging, "next").is_string()) {
       map_put(paging, "next", Value(resolve(getp(paging, "next").as_string(), ctx->spec->url)));
     }
