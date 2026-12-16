@@ -59,10 +59,11 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
        | None ->
          (* A map or a list is JSON, and so is a scalar on a point that declares
             a JSON body. Anything else goes as given. *)
+         let json b = Str (jsonify ~flags:(jo [("indent", Num 0.)]) b) in
          (match spec.sp_body with
           | Noval -> ()
-          | (Map _ | List _) as b -> setp fetchdef "body" (Str (jsonify b))
+          | (Map _ | List _) as b -> setp fetchdef "body" (json b)
           | (Str _ | Num _ | Bool _) as b when is_json_request ctx.c_point ->
-            setp fetchdef "body" (Str (jsonify b))
+            setp fetchdef "body" (json b)
           | b -> setp fetchdef "body" b);
          (fetchdef, None))

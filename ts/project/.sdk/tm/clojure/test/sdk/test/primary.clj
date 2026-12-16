@@ -142,6 +142,24 @@
                  (t/is-nil err "no err")
                  (t/is-eq (vs/getprop fetchdef "method") "GET" "GET")
                  (t/is-true (str/includes? (str (vs/getprop fetchdef "url")) "/api/items/item01") "url includes")))))
+
+    (t/run-check rec "primary-make-fetch-def-compact-body"
+      (fn [] (let [ctx (core/make-context (vs/jm "opname" "create" "client" sdk "utility" utility) nil)
+                   fetch (fn [body]
+                           (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" ""
+                                                                       "path" "items" "suffix" "" "params" (vs/jm)
+                                                                       "query" (vs/jm) "headers" (vs/jm)
+                                                                       "method" "POST" "step" "start" "body" body)))
+                           (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+                             (t/is-nil err "no err")
+                             (vs/getprop fetchdef "body")))]
+               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :result (core/make-result (vs/jm)))
+               (t/is-eq (fetch (vs/jm "thing" (vs/jm "items" (vs/jt 1 true (vs/jm "box" "a  b")))))
+                        "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}" "no indentation")
+               ;; A string or bytes on a point that declares no JSON body go as given.
+               (doseq [given ["{\n  \"box\": 1\n}" (.getBytes "{\n  }" "UTF-8")]]
+                 (t/is-true (identical? given (fetch given)) "as given")))))
     nil))
 
 (defn run-corpus

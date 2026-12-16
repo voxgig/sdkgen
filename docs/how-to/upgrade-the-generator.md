@@ -2161,9 +2161,10 @@ its answer once, has a `swift` SDK release a response's bytes before it parses
 the text, has an `rb` or `ocaml` SDK build and run its own tests in less time,
 has a `zig` SDK compile the SDK fewer times for its tests, has the `ocaml` or
 Clojure clients of one process share one config, has the Java, Kotlin and C#
-tests read the shared config, and has a Java, Kotlin or Scala config hold each
-key once. It changes nothing an application calls. Each part below names its
-target and says who needs more than [the safe path](#the-safe-path).
+tests read the shared config, has a Java, Kotlin or Scala config hold each key
+once, and has the SDKs of seventeen targets send a JSON request body without
+indentation. It changes nothing an application calls. Each part below names
+its target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2434,6 +2435,31 @@ copy of `Main_zig.ts`, or to `model_files` in the fragment if its memory
 grows with the model, and a suite that does not import the SDK moves to
 `engine_files`.
 
+### Expect a JSON request body without indentation
+
+An SDK in `ts`, `js`, `py`, `rb`, `php`, `lua`, `perl`, `go`, `java`,
+`kotlin`, `scala`, `csharp`, `clojure`, `rust`, `c`, `elixir` or `ocaml` now
+writes a JSON request body on one line, with no indentation, as the `cpp`,
+`swift` and `zig` SDKs already did. It wrote the body indented by two
+spaces, one value to a line. The value the server parses is the same. A
+string or bytes the caller passes as the body still goes as given, and so
+do form, multipart and raw bodies. A body of 100 records of ten fields
+takes 17,606 bytes where it took 26,614, and one record 161 where it took
+202.
+
+The change is seen only where the body's text is read as text: a server or a
+recorded fixture that compares the bytes of the body, a signature computed
+outside the SDK over the indented body, the `body` of the fetch definition
+that a hook or the explain record holds, and the `bodySize` that the `debug`
+feature and the explain record report. The `hmac` feature signs the body the
+transport sends, so its signature follows the change. In `perl` and `ocaml`,
+the `secrets` feature's token exchange sends its JSON body on one line too, as
+the other targets did.
+
+A project that keeps an edited copy of a file this part changes, which the
+table below lists, takes this release's change to it, or its SDK keeps
+indenting.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2467,6 +2493,29 @@ grows with the model, and a suite that does not import the SDK moves to
 | `scala` | `utility/Json.java` and `core/Config.scala` | The same. |
 | `zig` | `build.zig` | The `test` step builds one artifact for the suites that need little memory, and one for each other suite. |
 | `zig` | `test/sdk_test.zig` | New: imports the suites that share that artifact. |
+| `ts` | `src/utility/MakeFetchDefUtility.ts`, `test/utility/PrimaryUtility.test.ts`, `test/feature/harness.ts` | A JSON request body is written without indentation, and the tests expect it so. |
+| `js` | `src/utility/MakeFetchDefUtility.js`, `test/utility/PrimaryUtility.test.js`, `test/feature/harness.js` | The same. |
+| `py` | `<name>_sdk/utility/media.py`, `test/test_primary_utility.py`, `test/feature_harness.py` | The same. |
+| `rb` | `utility/media.rb`, `test/primary_utility_test.rb` | The same. |
+| `php` | `utility/Media.php`, `test/PrimaryUtilityTest.php` | The same. |
+| `lua` | `utility/media.lua`, `test/primary_utility_test.lua`, `test/feature_test.lua` | The same. |
+| `perl` | `utility/media.pm`, `t/primary_utility.t`, `t/feature.t` | The same. |
+| `go` | `utility/media.go`, `test/primary_utility_test.go` | The same. |
+| `java` | `utility/Media.java`, `test/PrimaryUtilityTest.java`, `test/FeatureHarness.java` | The same. |
+| `kotlin` | `utility/Media.kt`, `test/PrimaryUtilityTest.kt`, `test/FeatureHarness.kt` | The same. |
+| `scala` | `utility/Media.scala`, `sdktest/SdkTestMain.scala` | The same. |
+| `csharp` | `utility/Media.cs`, `test/PrimaryUtilityTest.cs`, `test/FeatureHarness.cs` | The same. |
+| `clojure` | `src/sdk/core.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature.clj` | The same. |
+| `rust` | `utility/make_fetch_def.rs`, `tests/primary_utility_test.rs`, `tests/common/mod.rs` | The same. |
+| `c` | `utility/make_fetch_def.c`, `tests/primary_utility_test.c`, `tests/feature_harness.h` | The same. |
+| `elixir` | `lib/<name>/make_fetch_def.ex`, `test/pipeline_test.exs`, `test/support/feature_harness.ex` | The same. |
+| `ocaml` | `sdk_make_fetch_def.ml`, `test/t_pipeline.ml`, `test/harness.ml` | The same. |
+| `cpp` | `test/primary_utility_test.cpp` | Tests that a JSON request body is written without indentation, as it already was. |
+| `rust` | `feature/hmac.rs` | The `hmac` feature signs a body that is not yet text as JSON without indentation. |
+| `ocaml` | `feature/hmac_feature.ml` | The same. |
+| `c` | `feature/hmac.c`, `utility/http.c` | The `hmac` feature and the transport write a body that is not yet text as JSON without indentation. |
+| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature's token exchange writes its JSON body without indentation. |
+| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The same. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

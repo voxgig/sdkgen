@@ -204,7 +204,7 @@ internal class FhHarness
         {
             // Serialised, as MakeFetchDef serialises a structured body.
             fetchdef["body"] = StructUtils.IsNode(ctx.Spec.Body)
-                ? StructUtils.Jsonify(ctx.Spec.Body) : ctx.Spec.Body;
+                ? StructUtils.Jsonify(ctx.Spec.Body, 0) : ctx.Spec.Body;
         }
         if (ctx.Ctrl.Signal is CancellationToken signal)
         {

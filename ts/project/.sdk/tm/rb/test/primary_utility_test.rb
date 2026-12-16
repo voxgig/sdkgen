@@ -540,6 +540,30 @@ class PrimaryUtilityTest < Minitest::Test
     assert_includes body_str, "\"name\""
   end
 
+  def test_make_fetch_def_compact_body
+    ctx = make_test_full_ctx(@client, @utility)
+    body = { "thing" => { "items" => [1, true, { "box" => "a  b" }] } }
+    ctx.spec = ProjectNameSpec.new({
+      "base" => "http://localhost:8080", "prefix" => "", "path" => "items", "suffix" => "",
+      "params" => {}, "query" => {}, "headers" => {}, "method" => "POST", "step" => "start",
+      "body" => body,
+    })
+    ctx.result = ProjectNameResult.new({})
+
+    fetchdef, err = @utility.make_fetch_def.call(ctx)
+    assert_nil err, "should not be error: #{err}"
+    assert_equal '{"thing":{"items":[1,true,{"box":"a  b"}]}}', fetchdef["body"]
+    assert_equal body, JSON.parse(fetchdef["body"])
+
+    # A string or bytes on a point that declares no JSON body go as given.
+    ["{\n  \"box\": 1\n}", "{\n  }".b].each do |given|
+      ctx.spec.body = given
+      fetchdef, err = @utility.make_fetch_def.call(ctx)
+      assert_nil err, "should not be error: #{err}"
+      assert_same given, fetchdef["body"]
+    end
+  end
+
 
   # === makeOptions ===
 

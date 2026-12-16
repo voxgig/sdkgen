@@ -178,7 +178,7 @@ end
 ---@return any
 function M.request_body(point, body)
   if type(body) == "table" or (type(body) ~= "userdata" and M.is_json_request(point)) then
-    return vs.jsonify(body)
+    return vs.jsonify(body, { indent = 0 })
   end
   return body
 end

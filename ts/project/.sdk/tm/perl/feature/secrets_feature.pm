@@ -692,7 +692,7 @@ sub _buy_once {
   # configured request-field name) carrying a quote, backslash or newline
   # must arrive as that literal value, not as malformed JSON.
   my $body = $client ? $self->_grantbody()
-    : Voxgig::Struct::jsonify({ $x->{request} => $self->{refresh} });
+    : Voxgig::Struct::jsonify({ $x->{request} => $self->{refresh} }, { indent => 0 });
 
   my $fetchdef = {
     'method' => $x->{method},

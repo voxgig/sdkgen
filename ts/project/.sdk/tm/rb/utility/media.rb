@@ -105,7 +105,7 @@ module ProjectNameUtilities
   # @return [Object]
   def self.request_body(point, body)
     return body if body.respond_to?(:read) || (body.is_a?(String) && body.encoding == Encoding::BINARY)
-    return ProjectNameStruct.jsonify(body) if ProjectNameStruct.isnode(body) || json_request?(point)
+    return ProjectNameStruct.jsonify(body, { "indent" => 0 }) if ProjectNameStruct.isnode(body) || json_request?(point)
     body
   end
 
