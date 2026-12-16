@@ -163,12 +163,16 @@ static voxgig_value* pick_point(voxgig_value* points) {
   return point;
 }
 
+// select marks each child it reads, and the point is the shared config's, so
+// it reads a copy, released here with what select chose from it.
 static voxgig_value* reqd_names(voxgig_value* point, const char* kind) {
-  voxgig_value* args_path = getpath2(point, "args", kind);
-  voxgig_value* reqd_args = voxgig_select(args_path, cmap(1, "reqd", v_bool(true)));
+  voxgig_value* args_copy = voxgig_clone(getpath2(point, "args", kind));
+  voxgig_value* reqd_args = voxgig_select(args_copy, cmap(1, "reqd", v_bool(true)));
+  voxgig_release(args_copy);
   voxgig_value* reqd_spec =
       clist(3, v_str("`$EACH`"), v_str(""), v_str("`$KEY.name`"));
   voxgig_value* reqd = voxgig_transform(reqd_args, reqd_spec, NULL);
+  voxgig_release(reqd_args);
   if (!voxgig_is_list(reqd)) reqd = v_list();
   return reqd;
 }

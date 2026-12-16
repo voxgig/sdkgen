@@ -3165,9 +3165,17 @@ says. The files of each target change as follows.
 
 4.77.0 makes an `ocaml` SDK wait when its `retry`, `ratelimit` or `netsim`
 feature asks it to and no `sleep` option is given, as every other target
-waits. It changes nothing an application calls, but a test that counted on
-no wait now takes as long as each delay: read
+waits, lets a `go` client stream from several goroutines at once, and keeps a
+test-mode client from writing into the config that the clients of a process
+share, in each target named for it below. It changes nothing an application
+calls, but a test that counted on no wait now takes as long as each delay:
+read
 [Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
+A `go` hook finds a stream's options only on that stream's own context: read
+[Expect a `go` client to stream from several goroutines at once](#expect-a-go-client-to-stream-from-several-goroutines-at-once).
+A `go` project with a `TestMain` of its own in `test/` moves its setup into
+the new one: read
+[Expect a test-mode client to leave the shared config as built](#expect-a-test-mode-client-to-leave-the-shared-config-as-built).
 
 ### Expect the `ocaml` SDK to wait without a `sleep` option
 
@@ -3200,14 +3208,114 @@ and ending in `_without_sleep`, among them
 `cancel.retry_backoff_without_sleep`, and `ts/test/generatedcompile.test.ts`
 runs them in an SDK generated with every feature.
 
+### Expect a `go` client to stream from several goroutines at once
+
+An entity's `Stream` in a `go` SDK wrote the call's options into its
+context's `Meta` map, under `stream`. A context takes the meta map of the
+context it is made from, so a stream's context held the map of the client's
+root context, which every context of the client holds. Each `Stream` call,
+on any entity of the client, wrote into that one map. Two goroutines that
+streamed on one client at once could stop the program with
+`fatal error: concurrent map writes`, which `recover` cannot catch, and
+`go test -race` reported a data race inside the SDK. The options of the last
+stream also stayed in the client's meta for as long as the client lived.
+
+A stream's context now holds a meta map of its own: a copy of the one it
+takes, with the call's options under `stream`. Nothing writes into the map
+the client's contexts share. In the generated suite, twenty rounds of eight
+goroutines that each stream a `list` once on one client ended with
+`fatal error: concurrent map writes`, with and without the race detector,
+and now pass under it. The new `TestConcurrentStreams`, in
+`test/concurrency_test.go`, checks that, and that each stream's context
+carries its own call's options.
+
+A hook that reads `ctx.Meta["stream"]` on a stream's context finds the
+call's options there, as before. A hook that read them on another context of
+the client, such as that of an operation made after a stream, finds nothing
+there now. A value a hook writes into `ctx.Meta` on a stream's context stays
+on that context, where it went into the map every context of the client
+holds, and a value written into that map after the stream began does not
+reach the stream's context. A `meta` map passed in `Stream`'s `args` is
+copied, and gains no `stream` entry.
+
+The test defines `streamOptionsHook`, `listStream` and `listStreamer` in the
+`test` package. A test of the project's own in that package that defines
+one of those names renames it, or the package does not compile. A project
+that keeps an edited copy of `Entity.fragment.go` in its
+`.sdk/src/cmp/go/fragment/` takes this release's change to it, or its
+streams keep writing into the shared map.
+
+### Expect a test-mode client to leave the shared config as built
+
+The `test` feature's mock found the required parameters of an operation
+with the struct library's `select`, which marks each child it reads with a
+`$KEY` property. Those children were the arguments of a point in the config
+that every client of the process shares. So a load, list, create, update,
+patch or remove in test mode left `$KEY` entries under the point's
+`args.params` and `args.query`, and where test-mode clients ran on parallel
+threads, as a project's own tests can, each wrote into maps that the others
+were reading. In `go` one client then read a map while another wrote it,
+which the runtime ends with a fatal error.
+
+The mock now selects over a copy of the point's arguments, a short list of
+small maps. After a test-mode operation the config no longer holds `$KEY`
+entries under `point.args`, and nothing else a program reads or calls
+changes. Each SDK the change reaches also compares the shared config with a
+newly built one after its tests have run test-mode operations, so a write
+into it fails the suite. The table below names the files, and where a check
+adds a name to the test tree, a test of the project's own that defines the
+same name renames it. In `go` a test package can hold one `TestMain`, so a
+project with its own in `test/` moves its setup into the new one, in an edited
+copy of `test/shared_config_test.go` in its `.sdk/tm/go/`, or its tests do not
+compile.
+
 ### Know which generated files change in 4.77.0
 
-The files of the `ocaml` target change as follows.
+The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
 | `ocaml` | `sdk_features.ml` | A wait without a `sleep` option sleeps with `Unix.sleepf`, in slices of at most 10 milliseconds where the call has a signal. |
 | `ocaml` | `test/t_feature.ml` | Nine cases of waits without a `sleep` option. |
+| `go` | `entity/<entity>_entity.go` | `Stream` gives its context a meta map of its own, with the call's options under `stream`. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentStreams`, streams on one client from several goroutines at once. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
+| `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |
+| `java` | `feature/TestFeature.java` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `java` | `pom.xml` | Surefire runs the test classes in the order their `@Order` annotations give. |
+| `java` | `test/SharedConfigTest.java` | New: runs after every other test class, and fails where they changed the shared config. |
+| `kotlin` | `feature/TestFeature.kt` | As in `java`. |
+| `kotlin` | `build.gradle.kts` | The test task runs the test classes in the order their `@Order` annotations give. |
+| `kotlin` | `test/SharedConfigTest.kt` | New: as in `java`. |
+| `scala` | `feature/TestFeature.scala` | As in `java`. |
+| `scala` | `sdktest/SdkTestSupport.scala` and `sdktest/SdkTestMain.scala` | Each test program fails where its tests changed the shared config. |
+| `csharp` | `feature/TestFeature.cs` | As in `java`. |
+| `csharp` | `test/SharedConfigTest.cs` | New: `SharedConfigTest`, which fails where the suite changed the shared config, and the assembly's test collection orderer, `SharedConfigLast`, which runs it after every other test collection. An assembly takes one orderer, so a project that sets its own keeps one of the two. |
+| `swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | As in `java`. |
+| `swift` | `Tests/<Name>SdkTests/SharedConfigTest.swift` | New: calls each operation in test mode at each of its endpoints, then compares the shared config with a newly built one. |
+| `c` | `feature/test.c` | As in `java`; the copy, and what `select` chose from it, are released in `reqd_names`. |
+| `c` | `tests/shared_config_test.c` | New: as in `swift`. |
+| `cpp` | `feature/test.hpp` | As in `java`. |
+| `cpp` | `test/shared_config_test.cpp` | New: as in `swift`. |
+| `zig` | `feature/test.zig` | As in `java`. |
+| `zig` | `test/generated_test.zig` | A last test loads through a route with a path parameter in test mode, then compares the shared config with a newly built one. |
+| `rb` | `feature/test_feature.rb` | As in `java`. |
+| `rb` | `test/shared_config_test.rb` | New: fails the run, once every test has finished, where they changed the shared config. |
+| `perl` | `feature/test_feature.pm` | As in `java`. |
+| `perl` | `t/shared_config.t` | New: as in `swift`. |
+| `lua` | `feature/test_feature.lua` | As in `java`. |
+| `lua` | `test/shared_config_test.lua` | New: as in `swift`. |
+| `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
+| `elixir` | `test/shared_config_test.exs` | New: as in `swift`. |
+| `py` | `<name>_sdk/feature/test_feature.py` | As in `java`. |
+| `py` | `test/test_shared_config.py` | New: as in `swift`. |
+| `ts` | `src/feature/test/TestFeature.ts` | As in `java`. |
+| `ts` | `test/sharedconfig.test.ts` | New: as in `swift`. |
+| `js` | `src/feature/test/TestFeature.js` | As in `java`. |
+| `js` | `test/sharedconfig.test.js` | New: as in `swift`. |
+| `rust` | `feature/test.rs` | As in `java`. |
+| `rust` | `tests/shared_config_test.rs` | New: as in `swift`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

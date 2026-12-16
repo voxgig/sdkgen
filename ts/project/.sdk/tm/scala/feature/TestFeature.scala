@@ -473,7 +473,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     // (e.g. GET /result?trace_id=), which has no path param at all.
     val reqdArgs = Struct.jt()
     for (kind <- List("params", "query")) {
-      val argsPath = Struct.getpath(point, java.util.List.of("args", kind))
+      // select marks each child it reads, and the point is the shared config's.
+      val argsPath = Struct.clone(Struct.getpath(point, java.util.List.of("args", kind)))
       reqdArgs.addAll(Struct.select(argsPath, Struct.jm("reqd", java.lang.Boolean.TRUE)))
     }
     val reqd = Struct.transform(reqdArgs, Struct.jt("`$EACH`", "", "`$KEY.name`"))

@@ -808,7 +808,9 @@ private:
     // (e.g. GET /result?trace_id=), which has no path param at all.
     Value reqdArgs = vlist();
     for (const char* kind : {"params", "query"}) {
-      Value argsPath = Struct::getpath(point, {"args", kind});
+      // select marks each child it reads, and the point is the shared config's.
+      // The copy is freed with the last of argsPath and reqdArgs.
+      Value argsPath = Struct::clone(Struct::getpath(point, {"args", kind}));
       for (auto& p : Struct::select(argsPath, vmap({{"reqd", Value(true)}}))) {
         reqdArgs.as_list()->push_back(p);
       }
