@@ -37,6 +37,11 @@ Updated again at about 23:10 UTC: every lane passed on `cd2728e1`, but
 and main at `e1470828` merged in as `8c0921ac`. Every lane runs again.
 The rows and steps that changed say so.
 
+Updated again at about 23:30 UTC: main at `a9bc8287`, with
+voxgig/sdkgen#858 and an "Upgrade to 4.78.1", merged in as `f145baac`,
+so every lane runs again on the head that follows. The rows and steps
+that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -89,7 +94,7 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, and `e331096b` moves it to 4.79.0. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, `e331096b` moves it to 4.79.0, and main at `a9bc8287` merged in as `f145baac`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
 | The release after it | 4.77.0, tag `v4.77.0` at `8cfa981f` | Published to npm at 19:30 UTC, without next step 1. |
 | The release after that | 4.78.0, tag `v4.78.0` at `239a5892` | Published to npm at 22:03 UTC, without next step 1, which now goes in 4.79.0. |
@@ -221,11 +226,22 @@ does not. The maintainer has ruled:
      part has a new "Upgrade to 4.79.0" of its own. The build changes
      nothing in `ts/dist` but the floor's copy, the five gates are clean,
      and 29 suites pass, 1,336 tests, among them every one that reads the
-     floor or the generator's version. Every lane runs again on the head
-     that follows.
+     floor or the generator's version. The lanes on `a3c20217` were
+     stopped as they started, when main at `a9bc8287` gained
+     voxgig/sdkgen#858, which puts the `secrets` feature's credential where
+     the scheme carries it in every target and adds "Upgrade to 4.78.1"
+     where "Upgrade to 4.79.0" went. It merged in as `f145baac`, with
+     main's part first. This branch touches no template, and the
+     add-output golden takes both sides' lines. The build leaves `ts/dist`
+     unchanged, the five gates are clean, and the 11 suites the merges
+     touch pass, 815 tests. Every lane runs again on the head that follows.
 2. **The release.** 4.76.0 shipped at 16:44 UTC with #834, and 4.77.0 at
-   19:30 UTC and 4.78.0 at 22:03 UTC without step 1. The next one, 4.79.0
-   by the upgrade guide, carries step 1. The maintainer starts it, or asks
+   19:30 UTC and 4.78.0 at 22:03 UTC without step 1. Main's upgrade guide
+   names the next release 4.78.1, for voxgig/sdkgen#858's fix, while step
+   1 names 4.79.0, a minor release for a new capability. A release that
+   carries both takes one of the two numbers: at 4.79.0, main's 4.78.1
+   part moves into it; at 4.78.1, `TERM_SINCE`, `package check`'s note
+   and the `term` part move to 4.78.1. The maintainer starts it, or asks
    for it.
 3. **The language pack's pull request.** The branch adds `Language_<t>.ts`
    and `Wording_<t>.ts` for `dart`, `haskell` and `lean`, and raises the
