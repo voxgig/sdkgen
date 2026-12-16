@@ -810,8 +810,8 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `rust`,
+`c` and `cpp` targets read their options through the table, so a template or
 component written for one of them, a package's included, reads an option
 the same way. It then reads the option wherever a project sets it. The
 names below are those of `ts` and
@@ -823,6 +823,7 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 `secrets_active?` for `secretsActive`:
 `ProjectNameUtilities.option(ctx, ProjectNameSchema::OPTION["base"])`, where
 `schema.rb` holds the entries. [A `java` template](#in-a-java-template),
+[a `kotlin` template](#in-a-kotlin-template),
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
@@ -871,6 +872,19 @@ Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
 the derived entries in `Option.DERIVED`.
 `Option.path(id)` gives the path a caller sets an option at, which a message
 that names the option prints.
+
+### In a `kotlin` template
+
+The generated `core/Schema.kt` holds the entries as `Schema.option`, and
+`utility/Option.kt` holds them as `Option.OPTION`, keyed by id, beside the
+accessors as functions of the `Option` object: `Option.option(ctx,
+Option.OPTION["base"])`, `Option.featureOption`, `Option.featureOptions`,
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`, with
+the derived entries in `Option.DERIVED`: `Option.option(ctx,
+Option.DERIVED.testmode)` says whether the client is in test mode.
+`Option.path(id)` gives the path a caller sets an option at, and
+`Option.featurePath(name, key)` the path of a feature's option, which a
+message that names the option prints.
 
 ### In a `php` template
 

@@ -2009,6 +2009,52 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the member a method, as ts's `options()` is, so the assignment fails to
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
+- kotlin's make-options and readers differ from ts's in six places beyond
+  the `server_var_required` code filed above, none of them made by its
+  port. *Filed 2026-12-16 from P4.* Three change what an SDK that moves
+  nothing does, so they wait for the canonical release (R15). An invalid
+  option is refused as `options_invalid`, with struct's message cleaned,
+  where ts raises struct's own error, as go, rust, c and cpp do.
+  `server_var_required` writes `- pass` where ts writes `— pass`, as java,
+  perl, c and cpp do. And the raw codec truncates a fractional
+  `limit.buffer`, as go's `readWithin` does, where ts, and kotlin's own
+  bound on a stream body, fall back to the default. Three stay, each for a
+  reason of the language. `auth_required` ends `pass "auth" to null`, and
+  the server-variable refusal names `"server" to mapOf("<name>" to "...")`,
+  each nested at the option's path in the syntax a kotlin caller writes,
+  where ts writes `auth: null` and `{ server: { <name>: '...' } }`. A
+  `utility` key replaces the member of the utility class its name spells,
+  found by reflection, and any other is kept in `custom`, since the
+  utility is a class with declared members. And no `system.fetch` default
+  is placed, since kotlin has no runtime `fetch`: the transport chooses
+  its own where the option is unset. It merges the `clean` settings as ts
+  does.
+- kotlin's transfer, deciding whether a write is keyed, reads an empty
+  `feature.idempotency.header` as a header named `''`, where ts, and
+  kotlin's own idempotency feature, read it as the default
+  `Idempotency-Key`, as php's and rust's transfers do. *Filed 2026-12-16
+  from P4.* Reading it as the default changes what an SDK that moves
+  nothing does, so it waits for the canonical release with php's item
+  above (R15).
+- kotlin's root context still takes a write into its `options`, a public
+  `var` that a context built by hand needs, and `getRootCtx()` hands that
+  context to any caller, where ts's `_rootctx` is private by convention.
+  So the root context holds a copy made at construction, where ts's holds
+  the map its table is read from, and since D20 closed F16 in kotlin no
+  write into it reaches a request. Before the port the root context shared
+  the client's map: a header written inside `headers` was sent and a
+  replaced `base` was called, by `direct()` and an entity operation alike.
+  A map assigned in place of the whole reached no request through
+  `direct()`, but each later entity operation read its base, path and
+  permissions from it: one without `allow` refused every operation with
+  `point_op_allow`, and one with another `base` sent every operation
+  there, with the client's own headers. `optionsMap()` copies the map the
+  client reads, which only the generated client class can reach. A
+  construction test pins all three writes through `direct()`, as its
+  siblings do, and fails on the first two against the templates before
+  the port. *Filed 2026-12-16 from P4.* The canonical release can make the
+  field read-only outside the SDK, so an assignment fails to compile where
+  it now does nothing.
 
 ## 13. Risks
 
