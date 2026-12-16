@@ -5,6 +5,7 @@ import {
   fact,
   entitySpecMap,
   optionSpec,
+  optionTable,
   rawStringLiteral,
 } from '@voxgig/sdkgen'
 
@@ -22,6 +23,8 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = Object.fromEntries(optionTable(model, target.name)
+    .map(({ id, ...entry }: any) => [id, entry]))
 
   File({ name: 'schema.' + target.ext }, () => {
     Content(`<?php
@@ -30,13 +33,16 @@ declare(strict_types=1);
 // ${model.const.Name} ${fact(target, 'title')} SDK: generated schemas. Do not edit.
 //
 // Generated from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for OPTSPEC; entity \`fields{}.type\` for ENTITYSPEC.
+// \`config.options\` for OPTSPEC; the option records for OPTION; entity
+// \`fields{}.type\` for ENTITYSPEC.
 
 class ${model.const.Name}Schema
 {
     private const OPTSPEC_DATA = ${rawStringLiteral(JSON.stringify(optspec))};
 
     private const ENTITYSPEC_DATA = ${rawStringLiteral(JSON.stringify(entityspec))};
+
+    private const OPTION_DATA = ${rawStringLiteral(JSON.stringify(option))};
 
     // A UNION, not ?array. schema_decode hands back an empty stdClass for an
     // EMPTY map - that is the whole point of decoding without the assoc flag,
@@ -48,6 +54,8 @@ class ${model.const.Name}Schema
     private static array|\\stdClass|null $optspec = null;
 
     private static array|\\stdClass|null $entityspec = null;
+
+    private static ?array $option = null;
 
     // Decoded ONCE, on first use. The spec is read on every client
     // construction and never mutated, so decoding per call would be pure
@@ -69,6 +77,16 @@ class ${model.const.Name}Schema
             self::$entityspec = self::schema_decode(json_decode(self::ENTITYSPEC_DATA));
         }
         return self::$entityspec;
+    }
+
+    // Each option by id: its slot in the table make_options builds, the path a
+    // caller sets it at, the earlier paths a caller is refused at, and its flags.
+    public static function option(): array
+    {
+        if (self::$option === null) {
+            self::$option = json_decode(self::OPTION_DATA, true);
+        }
+        return self::$option;
     }
 
     /**

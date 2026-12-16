@@ -10,6 +10,7 @@ require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/media'
 require_relative '../utility/binary'
 require_relative '../utility/clean'
+require_relative '../utility/option'
 
 # Each attempt that reaches the base transport is signed afresh, with a new
 # nonce and timestamp, so a retry is never a replay; a response that never
@@ -37,7 +38,7 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
       @client.instance_variable_set(:@_hmac, { "signed" => 0, "refused" => 0 })
     end
 
-    @format = ProjectNameHmacFeature.signing_format(ctx.options)
+    @format = ProjectNameHmacFeature.signing_format(ctx)
     return if @format.nil?
 
     # The signature's header is masked by its name, as a credential header is.
@@ -62,21 +63,25 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
 
   def sign(ctx, url, fetchdef)
     fmt = @format
-    options = ctx.options
-    testmode = ProjectNameStruct.getpath(options, "__derived__.testmode") == true
+    records = ProjectNameUtilities::OPTION
+    testmode = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["testmode"]) == true
+    secret = ProjectNameUtilities.option(ctx, records["password"])
 
     secrets = @client.instance_variable_get(:@_secrets)
     held = secrets.respond_to?(:credential) ? secrets.credential : nil
-    ident = filled?(held) ? held : options["apikey"]
-    unless filled?(ident) && filled?(options["secret"])
+    ident = filled?(held) ? held : ProjectNameUtilities.option(ctx, records["apikey"])
+    unless filled?(ident) && filled?(secret)
       return fetchdef, nil if testmode
       return nil, refuse(ctx, "hmac_credential",
-        "the hmac scheme signs with the apikey and secret options, and " +
-        (filled?(ident) ? "secret" : "apikey") + " is not set")
+        "the hmac scheme signs with the #{records["apikey"]["path"]} and " \
+        "#{records["password"]["path"]} options, and " +
+        (filled?(ident) ? records["password"] : records["apikey"])["path"] + " is not set")
     end
 
-    key = ProjectNameHmacFeature.key_bytes(options["secret"], fmt["decode"])
-    return nil, refuse(ctx, "hmac_secret", "the secret option is not " + fmt["decode"]) if key.nil?
+    key = ProjectNameHmacFeature.key_bytes(secret, fmt["decode"])
+    if key.nil?
+      return nil, refuse(ctx, "hmac_secret", "the #{records["password"]["path"]} option is not " + fmt["decode"])
+    end
 
     hashed = fmt["sign"].include?("bodyhash") || fmt["value"].include?("bodyhash")
     body = hashed ? body_bytes(ctx, fetchdef) : "".b
@@ -90,7 +95,8 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
       fetchdef = ProjectNameHmacFeature.with_body_type(fetchdef)
     end
 
-    seam = testmode && options["system"].is_a?(Hash) ? options["system"] : {}
+    seam = testmode ? { "now" => ProjectNameUtilities.option(ctx, records["system.now"]),
+                        "nonce" => ProjectNameUtilities.option(ctx, records["system.nonce"]) } : {}
     # Without a base, as in a test, the URL is a path alone.
     at = URI.parse(url.to_s)
     query = at.query.to_s
@@ -151,10 +157,10 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
   end
 
   # The chosen scheme's format; nil where the client authenticates some other way.
-  def self.signing_format(options)
-    scheme = ProjectNameStruct.getpath(options, "__derived__.scheme")
-    return nil unless options.is_a?(Hash) && !options["auth"].nil? &&
-                      scheme.is_a?(Hash) && "hmac" == scheme["kind"]
+  def self.signing_format(ctx)
+    scheme = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["scheme"])
+    return nil if ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["auth"]).nil? ||
+                  !scheme.is_a?(Hash) || "hmac" != scheme["kind"]
     scheme["hmac"]
   end
 

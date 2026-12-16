@@ -22,6 +22,8 @@ class ProjectNameContext implements \JsonSerializable
     public ?array $config;
     public ?array $entopts;
     public ?array $options;
+    // Each option read once by make_options, by slot: the client's own, inherited.
+    public ?array $optable = null;
     // The clean registry, beside the options rather than in them.
     public ?\stdClass $cleancfg = null;
     public mixed $entity;
@@ -80,6 +82,9 @@ class ProjectNameContext implements \JsonSerializable
             if (isset($ctrl_raw['signal'])) {
                 $this->ctrl->signal = $ctrl_raw['signal'];
             }
+            if (isset($ctrl_raw['headers']) && is_array($ctrl_raw['headers'])) {
+                $this->ctrl->headers = $ctrl_raw['headers'];
+            }
         } elseif ($basectx !== null && $basectx->ctrl !== null
             && ProjectNameHelpers::get_ctx_prop($ctxmap, "opname") === null) {
             $this->ctrl = $basectx->ctrl;
@@ -96,6 +101,8 @@ class ProjectNameContext implements \JsonSerializable
 
         $o = ProjectNameHelpers::get_ctx_prop($ctxmap, 'options');
         $this->options = is_array($o) ? $o : ($basectx ? $basectx->options : null);
+        $ot = ProjectNameHelpers::get_ctx_prop($ctxmap, 'optable');
+        $this->optable = is_array($ot) ? $ot : ($basectx ? $basectx->optable : null);
         $cc = ProjectNameHelpers::get_ctx_prop($ctxmap, 'cleancfg');
         $this->cleancfg = $cc instanceof \stdClass ? $cc : ($basectx ? $basectx->cleancfg : null);
 

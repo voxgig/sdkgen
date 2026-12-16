@@ -1,6 +1,7 @@
 # ProjectName SDK utility: param
 require_relative 'struct/voxgig_struct'
 require_relative '../core/helpers'
+require_relative 'option'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @param paramdef [Hash{String=>Object}] a ParamDef: one entry of a point's
@@ -71,7 +72,7 @@ module ProjectNameUtilities
   # @param orig [String, nil]
   # @return [Object]
   def self.param_default(ctx, name, orig = nil)
-    params = ProjectNameStruct.getprop(ctx.options, "params")
+    params = ProjectNameUtilities.option(ctx, OPTION["params"])
 
     val = ProjectNameStruct.getprop(params, name)
     val = ProjectNameStruct.getprop(params, orig) if val.nil? && orig.is_a?(String) && !orig.empty?

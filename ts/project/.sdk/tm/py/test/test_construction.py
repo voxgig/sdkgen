@@ -12,6 +12,7 @@ import pytest
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.schema import OPTION
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 from test.runner import at_home, at_path, home_of, path_of
 
@@ -260,3 +261,39 @@ def test_construction_keyless_401():
             assert 0 == len(needs) or said.startswith(bare + ": "), said
     print("keyless: 401 with the caller's own header: sent %d, bare %d%s" %
           (sent, read, ", removed %d" % removed if removed else ""))
+
+
+# The client reads its options once, from a map of its own that options_map
+# copies: a write into its options, at any depth, a replaced entry, or a new
+# map assigned there, changes no request.
+def test_construction_a_write_into_the_options_changes_no_request():
+    sent = []
+
+    def fetcher(ctx, fullurl, fetchdef):
+        given = (fetchdef or {}).get("headers") or {}
+        sent.append(sorted(k for k in (str(h).lower() for h in given) if k.startswith("x-probe-")))
+        return {"status": 200, "statusText": "OK", "headers": {},
+                "json": lambda: {}, "body": "{}"}, None
+
+    client = ProjectNameSDK(at_path({"base": KEYLESS_BASE, "auth": None,
+                                     "headers": {"x-probe-a": "1"},
+                                     "utility": {"fetcher": fetcher}}))
+
+    def call():
+        res = client.direct({"path": "/probe", "method": "GET"})
+        assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
+
+    call()
+    vs.getpath(client.options, path_of("headers"))["x-probe-b"] = "2"
+    call()
+    *up, key = path_of("headers").split(".")
+    parent = client.options
+    for name in up:
+        parent = parent[name]
+    parent[key] = {"x-probe-c": "3"}
+    call()
+    client.options = at_path({"headers": {"x-probe-d": "4"}})
+    call()
+    assert [["x-probe-a"]] * 4 == sent
+    held = vs.getpath(client.options_map(), path_of("headers")) or {}
+    assert ["x-probe-a"] == [k for k in held if str(k).startswith("x-probe-")]

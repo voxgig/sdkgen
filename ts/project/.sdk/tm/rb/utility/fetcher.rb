@@ -7,6 +7,7 @@ require 'json'
 require 'zlib'
 require 'timeout'
 require_relative 'transfer'
+require_relative 'option'
 
 # A response body as it arrives: each chunk read from the connection when the
 # caller takes it, so nothing is held but the chunk in hand.
@@ -96,15 +97,14 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Array(Array, nil), Array(nil, String)]
   def self.tls_trust(ctx)
-    options = ctx.client.options_map
-    fingerprint = ProjectNameStruct.getpath(options, "tls.fingerprint")
-    ca = ProjectNameStruct.getpath(options, "tls.ca")
+    fingerprint = ProjectNameUtilities.option(ctx, OPTION["tls.fingerprint"])
+    ca = ProjectNameUtilities.option(ctx, OPTION["tls.ca"])
     fingerprint = fingerprint.is_a?(String) ? fingerprint.strip : ""
     ca = ca.is_a?(String) ? ca.strip : ""
     return nil, nil if fingerprint.empty? && ca.empty?
     pin = fingerprint.downcase.delete_prefix("sha256:").delete(":")
     if !fingerprint.empty? && pin !~ /\A[0-9a-f]{64}\z/
-      return nil, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+      return nil, "#{OPTION["tls.fingerprint"]["path"]} is not a SHA-256 fingerprint of 64 hex digits"
     end
     [[fingerprint.empty? ? nil : pin, ca], nil]
   end
@@ -678,13 +678,12 @@ module ProjectNameUtilities
         "Request blocked by mode: \"#{ctx.client.mode}\" (URL was: \"#{fullurl}\")")
     end
 
-    options = ctx.client.options_map
-    if ProjectNameStruct.getpath(options, "feature.test.active") == true
+    if ProjectNameUtilities.feature_option(ctx, "test", "active") == true
       return nil, ctx.make_error("fetch_test_block",
         "Request blocked as test feature is active (URL was: \"#{fullurl}\")")
     end
 
-    sys_fetch = ProjectNameStruct.getpath(options, "system.fetch")
+    sys_fetch = ProjectNameUtilities.option(ctx, OPTION["system.fetch"])
     transfer = ProjectNameUtilities.transfer_of(ctx, fetchdef)
     limits = transfer.nil? ? nil : ProjectNameUtilities.transfer_limits(ctx)
     # The caller's own "manual" keeps every 3xx as the answer.
@@ -702,7 +701,7 @@ module ProjectNameUtilities
       return ProjectNameUtilities.follow_redirects(ctx, own, fullurl, fetchdef)
     end
     unless sys_fetch.is_a?(Proc)
-      return nil, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
+      return nil, ctx.make_error("fetch_invalid", "#{OPTION["system.fetch"]["path"]} is not a valid function")
     end
 
     supplied = if limits.nil?

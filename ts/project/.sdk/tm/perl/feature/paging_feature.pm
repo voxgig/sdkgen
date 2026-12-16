@@ -21,6 +21,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/option.pm"));
 
 package ProjectNamePagingFeature;
 
@@ -229,7 +230,8 @@ sub PreResult {
   }
 
   # A link to another origin is recorded, never followed, and ends the walk.
-  my $base = $ctx->{spec} ? $ctx->{spec}{base} : ($ctx->{options} || {})->{base};
+  my $base = $ctx->{spec} ? $ctx->{spec}{base}
+    : ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base});
   if (defined $paging->{next} && !ref $paging->{next} && $ctx->{spec}) {
     $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url});
   }
