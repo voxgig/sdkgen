@@ -1548,6 +1548,29 @@ func TestFeatureActionKeys(t *testing.T) {
 		}
 	})
 
+	// The sequence number is cleaned with the record it numbers.
+	seqKey := map[string]any{"clean": map[string]any{"keys": "seq"}}
+
+	t.Run("audit-a-sequence-number-under-a-sensitive-key-is-masked-in-the-record", func(t *testing.T) {
+		fhSkipWithout(t, "audit")
+		f := feat.NewAuditFeature()
+		h := fhMakeWith(seqKey, nil, fhF(f, nil))
+		h.op(fhOpSpec{entity: "episode", op: "load", reqmatch: audio()})
+		if 1 != len(f.Records) || f.Records[0]["seq"] != "[redacted]" {
+			t.Errorf("expected one record with a masked seq, got %v", f.Records)
+		}
+	})
+
+	t.Run("cost-a-sequence-number-under-a-sensitive-key-is-masked-in-the-record", func(t *testing.T) {
+		fhSkipWithout(t, "cost")
+		f := feat.NewCostFeature()
+		h := fhMakeWith(seqKey, nil, fhF(f, map[string]any{"rates": map[string]any{"*": 1}}))
+		h.op(fhOpSpec{entity: "episode", op: "load", reqmatch: audio()})
+		if nil == f.Last || f.Last["seq"] != "[redacted]" {
+			t.Errorf("expected the last record with a masked seq, got %v", f.Last)
+		}
+	})
+
 	t.Run("rbac-a-secret-action-is-cleaned-in-the-record", func(t *testing.T) {
 		fhSkipWithout(t, "rbac")
 		f := feat.NewRbacFeature()
