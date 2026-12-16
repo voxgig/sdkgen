@@ -3,6 +3,7 @@ package feature
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -13,6 +14,7 @@ type TelemetryFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._telemetry record).
+	mu          sync.Mutex
 	Spans       []map[string]any
 	ActiveSpans int
 }
@@ -55,7 +57,9 @@ func (f *TelemetryFeature) PrePoint(ctx *core.Context) {
 		"start":         foptNow(f.options)(),
 	}
 	ctx.Out[telemetrySpanKey] = span
+	f.mu.Lock()
 	f.ActiveSpans++
+	f.mu.Unlock()
 }
 
 func (f *TelemetryFeature) PreRequest(ctx *core.Context) {
@@ -110,8 +114,10 @@ func (f *TelemetryFeature) close(ctx *core.Context, ok bool) {
 
 	out := fclean(ctx, span)
 
+	f.mu.Lock()
 	f.ActiveSpans--
 	f.Spans = append(f.Spans, out)
+	f.mu.Unlock()
 
 	fsink(f.options["exporter"], out)
 }

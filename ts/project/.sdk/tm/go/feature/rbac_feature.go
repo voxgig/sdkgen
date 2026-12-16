@@ -1,6 +1,8 @@
 package feature
 
 import (
+	"sync"
+
 	"GOMODULE/core"
 	"GOMODULE/utility"
 )
@@ -12,6 +14,7 @@ type RbacFeature struct {
 	granted map[string]bool
 
 	// Activity tracking (mirrors the ts client._rbac record).
+	mu      sync.Mutex
 	Allowed int
 	Denied  int
 	Last    map[string]any
@@ -85,11 +88,6 @@ func (f *RbacFeature) reject(ctx *core.Context, required string) {
 }
 
 func (f *RbacFeature) track(ctx *core.Context, required string, allowed bool) {
-	if allowed {
-		f.Allowed++
-	} else {
-		f.Denied++
-	}
 	opname := ""
 	if ctx.Op != nil {
 		opname = ctx.Op.Name
@@ -102,7 +100,16 @@ func (f *RbacFeature) track(ctx *core.Context, required string, allowed bool) {
 	if action := utility.OpAction(ctx); "" != action {
 		last["action"] = action
 	}
-	f.Last = fclean(ctx, last)
+	last = fclean(ctx, last)
+
+	f.mu.Lock()
+	if allowed {
+		f.Allowed++
+	} else {
+		f.Denied++
+	}
+	f.Last = last
+	f.mu.Unlock()
 }
 
 func (f *RbacFeature) opname(ctx *core.Context) string {
