@@ -2166,11 +2166,13 @@ once, has the SDKs of seventeen targets send a JSON request body without
 indentation, frees a `rust` or `swift` client once the caller lets it go, has
 a `rust` SDK's README say what each thread's copy of the config costs, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
-each record, and has a `py-data` frame hold one page of entities at a time. It
-changes nothing an application calls, but for a `rust` context's `client`
-field, a `swift` error's `ctx`, and what `py-data`'s `drain` returns. Each part
-below names its target and says who needs more than
-[the safe path](#the-safe-path).
+each record, has a `py-data` frame hold one page of entities at a time, and
+has the `log` feature of a `ts`, `js` or `go` SDK build no record for a line
+its level leaves out. It changes nothing an application calls, but for a
+`rust` context's `client` field, a `swift` error's `ctx`, and what
+`py-data`'s `drain` returns. A `ts` or `js` logger that reports a level as
+off is no longer handed that level's records. Each part below names its
+target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2593,6 +2595,39 @@ takes this release's change to it, or its frames keep every page's entities.
 Code of the project's own that calls `drain` and reads an entity from what it
 returns reads a plain record, the one the entity's `data_get()` returned.
 
+### Expect the `log` feature to build no record for a line its level leaves out
+
+With the `log` feature on, a `ts`, `js` or `go` SDK built the record of each
+hook, a cleaned copy of the call's operation, spec and context, before the
+logger applied its level. A line the level left out still cost the copy, at
+every pipeline hook and three times for each record a `list` returns. The
+feature now asks the logger first, and builds nothing for a level that is
+off. Over a `list` of 50 records at `warn`, the feature called `clean` 312
+times in `ts` and `js` and 156 times in `go`, and now makes no call to it. A
+line the logger writes is the line it wrote before.
+
+The built-in logger answers from the `level` option, by the same comparison
+that picks the lines it writes. In `ts` and `js` a logger passed as the
+`logger` option is asked through its `isLevelEnabled` method, which a pino
+logger has. Without one, the feature reads the `level` the logger exposes,
+where that is `trace`, `debug`, `info`, `warn`, `error`, `fatal`, or
+`silent`. A logger with neither, or with another `level`, is called for every
+record, as before, and so is one whose `isLevelEnabled` or `level` throws, or
+whose `isLevelEnabled` answers anything but `false`. In `go` the feature asks
+the `*slog.Logger`'s handler through `Enabled`, which `slog` already asked
+before it wrote, so a handler now answers twice for each line written.
+
+Nothing changes for a caller unless the caller's own logger reports a level as
+off and still relied on being handed the records of that level. A `ts` or
+`js` logger whose `isLevelEnabled` answers `false`, or whose `level` leaves
+the level out, is no longer handed them: one that counted or kept them at
+that level counts or keeps none. A `go` handler that answers `false` was never
+handed them.
+
+A project that keeps an edited copy of `LogFeature.ts`, `LogFeature.js` or
+`log_feature.go` in its `.sdk/tm/` takes this release's change to it, or its
+SDK keeps building every record.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2679,6 +2714,9 @@ returns reads a plain record, the one the entity's `data_get()` returned.
 | `perl` | `entity/<entity>_entity.pm` and `t/pipeline.t` | The same as in `php`. |
 | `py-data` | `<name>_data/fetch.py` | `drain` reads each page into plain records before it fetches the next, and reads only the records a `limit` keeps. |
 | `py-data` | `test/test_fetch.py` | Tests that a page's items are let go before the next page is fetched, and that a `limit` reads only the records it keeps. |
+| `ts` | `src/feature/log/LogFeature.ts` | The feature asks the logger whether a level is on before it builds a record, and the built-in logger answers through `isLevelEnabled`. |
+| `js` | `src/feature/log/LogFeature.js` | The same. |
+| `go` | `feature/log_feature.go` | The feature asks the logger's handler whether a level is on before it builds a record. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
