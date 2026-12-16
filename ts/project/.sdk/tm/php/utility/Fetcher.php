@@ -341,21 +341,6 @@ class ProjectNameFetcher
         return null !== ProjectNameTransfer::of($ctx, $fetchdef) || self::carriesFile($ctx);
     }
 
-    // A body that is not read is let go.
-    /**
-     * @param mixed $res
-     * @return void
-     */
-    public static function releaseBody(mixed $res): void
-    {
-        $body = is_array($res) ? ($res['stream'] ?? $res['body'] ?? null) : null;
-        if (is_resource($body)) {
-            @fclose($body);
-        } elseif (is_object($body) && method_exists($body, 'close')) {
-            $body->close();
-        }
-    }
-
     // A GET or HEAD follows a redirect, unless the fetch definition says
     // "manual", each hop passing the GET-only guard first; past REDIRECT_MAX
     // hops, or where a body would go to another origin, the 3xx is the
@@ -387,7 +372,7 @@ class ProjectNameFetcher
 
             if ($governed && (true === ($res['redirected'] ?? null) ||
                 (is_string($res['url'] ?? null) && '' !== $res['url'] && self::origin($res['url']) !== self::origin($url)))) {
-                self::releaseBody($res);
+                ProjectNameTransfer::cancelBody($res);
                 return [null, ProjectNameTransfer::redirectRefused($ctx, $status,
                     'the transport followed a redirect itself')];
             }
@@ -396,7 +381,7 @@ class ProjectNameFetcher
             $filed = null === ProjectNameTransfer::of($ctx, $def) && self::carriesFile($ctx) &&
                 in_array($status, self::FILE_REDIRECT, true);
             $unfollowed = function (string $why) use ($ctx, $res, $status): array {
-                self::releaseBody($res);
+                ProjectNameTransfer::cancelBody($res);
                 return [null, ProjectNameTransfer::redirectRefused($ctx, $status, $why)];
             };
 
@@ -464,12 +449,12 @@ class ProjectNameFetcher
             if (!$left && is_callable($signer)) {
                 [$nextdef, $refused] = $signer($ctx, $next, $nextdef);
                 if (null !== $refused) {
-                    self::releaseBody($res);
+                    ProjectNameTransfer::cancelBody($res);
                     return [null, $refused];
                 }
             }
 
-            self::releaseBody($res);
+            ProjectNameTransfer::cancelBody($res);
             $url = $next;
             $def = $nextdef;
         }

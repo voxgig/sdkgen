@@ -306,6 +306,7 @@ class ProjectNameSDK implements \JsonSerializable
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
 
         if ($fetch_err) {
+            ProjectNameTransfer::cancelBody($fetched);
             return ["ok" => false, "err" => ($utility->clean)($ctx, $fetch_err)];
         }
 
@@ -327,8 +328,8 @@ class ProjectNameSDK implements \JsonSerializable
 
             $json_data = null;
             $body_err = null;
+            $jf = Struct::getprop($fetched, "json");
             if (!$no_body) {
-                $jf = Struct::getprop($fetched, "json");
                 if (is_callable($jf)) {
                     try {
                         $json_data = $jf();
@@ -348,6 +349,10 @@ class ProjectNameSDK implements \JsonSerializable
                     $body_err = ProjectNameResultBody::unreadable($ctx, $status, $headers,
                         Struct::getprop($fetched, "body"), $sent, $failed);
                 }
+            }
+            // An answer whose body direct() does not read is let go.
+            if ($no_body || !is_callable($jf)) {
+                ProjectNameTransfer::cancelBody($fetched);
             }
 
             $out = [
