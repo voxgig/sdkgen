@@ -5,6 +5,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -18,6 +19,7 @@ type ProxyFeature struct {
 
 	// Activity tracking (mirrors the ts client._proxy record); the url here
 	// is the cleaned one, the routing target keeps its userinfo.
+	mu     sync.Mutex
 	Routed int
 	Url    string
 }
@@ -101,7 +103,9 @@ func (f *ProxyFeature) route(url string, fetchdef map[string]any) map[string]any
 	}
 	out["proxy"] = f.url
 
+	f.mu.Lock()
 	f.Routed++
+	f.mu.Unlock()
 	return out
 }
 
