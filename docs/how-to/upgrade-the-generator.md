@@ -2163,11 +2163,12 @@ has a `zig` SDK compile the SDK fewer times for its tests, has the `ocaml` or
 Clojure clients of one process share one config, has the Java, Kotlin and C#
 tests read the shared config, has a Java, Kotlin or Scala config hold each key
 once, has the SDKs of seventeen targets send a JSON request body without
-indentation, frees a `rust` or `swift` client once the caller lets it go, and
-has a `rust` SDK's README say what each thread's copy of the config costs. It
-changes nothing an application calls, but for a `rust` context's `client`
-field and a `swift` error's `ctx`. Each part below names its target and says
-who needs more than [the safe path](#the-safe-path).
+indentation, frees a `rust` or `swift` client once the caller lets it go, has
+a `rust` SDK's README say what each thread's copy of the config costs, and has
+a `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
+each record. It changes nothing an application calls, but for a `rust`
+context's `client` field and a `swift` error's `ctx`. Each part below names
+its target and says who needs more than [the safe path](#the-safe-path).
 
 ### Expect a large Java, Kotlin, Scala or Clojure config to compile
 
@@ -2519,6 +2520,54 @@ the model's config, how large that copy was for a model of 20 entities, and
 that a program with many threads makes its clients on a few of them. The
 SDK's code does not change.
 
+### Expect a listed record to hold the client's own utility
+
+A `list` operation makes one entity for each record. In a `py`, `rb`, `php`,
+`lua` or `perl` SDK each entity now holds the client's own utility. It held a
+copy, an object of more than 30 members that `get_utility()` made for each
+record. A `ts` or `js` entity already held the client's utility, since
+`utility()` returns it there. A `ts` or `js` `list` now copies each record
+once, where `data()` made a second copy that `makeResult` dropped.
+
+In a `ts`, `js`, `py`, `rb` or `lua` SDK, a context now makes its `out`,
+`data`, `reqdata`, `match` and `reqmatch` maps when one is first read, as
+`ts` and `js` do for `current` too. An entity's context, made for each listed
+record, does not need them. A map read before anything is written to it reads
+as empty, as before. A `php` or `perl` context still makes them with the
+context: an empty PHP array allocates nothing, and Perl code reads and writes
+them as hash members, which a map made when first read would not keep. The
+hooks fire as before: `PostConstructEntity` and `SetData` once for each record,
+and in `ts` and `js` `GetData` once for each record too.
+
+For a `list` of 10,000 records of about 150 bytes each, from a transport that
+holds the body in memory, a program that keeps the entities peaks at this
+resident size:
+
+| Target | Before | After |
+| --- | --- | --- |
+| `ts` | 96 MB | 85 MB |
+| `js` | 96 MB | 85 MB |
+| `py` | 67 MB | 49 MB |
+| `rb` | 65 MB | 57 MB |
+| `php` | 73 MB | 68 MB |
+| `lua` | 55 MB | 30 MB |
+| `perl` | 121 MB | 97 MB |
+
+An entity in a `py`, `rb`, `php`, `lua` or `perl` SDK now uses a utility
+member that is set on the client after the entity was made, such as a
+`feature_hook` or `fetcher` that a test sets on the client's own utility. It
+used the member its copy held when it was made. A request already went
+through the client's `fetcher`. `get_utility()` still returns a copy, and a
+member set on that copy reaches no entity.
+
+A project that keeps an edited copy of a file this part changes, which the
+table below lists, takes this release's change to it, or its SDK keeps the
+old cost. In `ts` and `js`, `makeResult` now calls the entity's `_absorb()`
+where it called `data()`: a project that keeps an edited copy of
+`EntityBase.fragment.ts` or `EntityBase.fragment.js` in its `.sdk/src/cmp/`
+takes this release's change to it, or every `list` fails with
+`ent._absorb is not a function`.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2590,6 +2639,19 @@ SDK's code does not change.
 | `swift` | `Tests/<Name>SdkTests/<Entity>EntityTest.swift` | The freed case as in `rust`. |
 | `rust` | `README.md` | A section, Clients and threads, says what each thread that makes a client holds. |
 | `rust` | `REFERENCE.md` | The same, under Threads. |
+| `ts` | `src/Context.ts` | `out`, `data`, `reqdata`, `match`, `reqmatch` and `current` are made when first read. |
+| `ts` | `src/<Name>EntityBase.ts` | An entity holds the client's utility, and `_absorb()` takes a listed record without the copy that `data()` returns. |
+| `ts` | `src/utility/MakeResultUtility.ts` | A listed record goes to its entity through `_absorb()`. |
+| `ts` | `test/pipeline.test.ts` | Tests that each listed record is one entity on the client's utility, with each hook once and one copy of the record, that an entity's context makes its maps when first read, and that an entity uses a utility member set after it was made. |
+| `js` | `src/Context.js`, `src/<Name>EntityBase.js`, `src/utility/MakeResultUtility.js` and `test/pipeline.test.js` | The same. |
+| `py` | `<name>_sdk/core/context.py` | `out`, `data`, `reqdata`, `match` and `reqmatch` are made when first read. |
+| `py` | `<name>_sdk/entity/<entity>_entity.py` | An entity holds the client's utility, not a copy. |
+| `py` | `test/test_pipeline.py` | The tests of `ts`, without the count of copies. |
+| `rb` | `core/context.rb`, `entity/<entity>_entity.rb` and `test/pipeline_test.rb` | The same as in `py`. |
+| `lua` | `core/context.lua`, `entity/<entity>_entity.lua` and `test/pipeline_test.lua` | The same as in `py`. |
+| `php` | `entity/<entity>_entity.php` | An entity holds the client's utility, not a copy. |
+| `php` | `test/PipelineTest.php` | Tests that each listed record is one entity on the client's utility, with each hook once, and that an entity uses a utility member set after it was made. |
+| `perl` | `entity/<entity>_entity.pm` and `t/pipeline.t` | The same as in `php`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

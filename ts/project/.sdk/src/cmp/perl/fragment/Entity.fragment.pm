@@ -43,7 +43,8 @@ sub new {
   my $self = bless {
     _name => 'entityname',
     _client => $client,
-    _utility => $client->get_utility,
+    # The client's own utility, as every context of the client holds it.
+    _utility => $client->get_root_ctx->{utility},
     _entopts => $entopts,
     _data => {},
     _deleted => 0,

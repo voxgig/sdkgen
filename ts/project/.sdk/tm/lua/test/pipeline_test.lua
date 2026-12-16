@@ -327,6 +327,96 @@ describe("pipeline", function()
   end)
 
 
+  describe("makeResult holds each listed record once", function()
+    local sdk = require("project-name-_sdk")
+
+    local function items()
+      return { { id = "item0" }, { id = "item1" }, { id = "item2" } }
+    end
+
+    -- The first entity the client makes, whatever this API names it.
+    local function an_entity(client)
+      local names = {}
+      for name in pairs(client:get_root_ctx().config.entity or {}) do
+        table.insert(names, name)
+      end
+      table.sort(names)
+      for _, name in ipairs(names) do
+        local accessor = name:gsub("_(%l)", string.upper):gsub("^%l", string.upper)
+        local ok, ent = pcall(function() return client[accessor](client) end)
+        if ok and type(ent) == "table" and type(ent.make) == "function" then
+          return ent
+        end
+      end
+      return nil
+    end
+
+    -- A hook that records each name it fires, in front of the client's own.
+    local function recording(utility, fired)
+      local hook = utility.feature_hook
+      utility.feature_hook = function(ctx, name)
+        table.insert(fired, name)
+        return hook(ctx, name)
+      end
+    end
+
+    local function count(list, name)
+      local n = 0
+      for _, v in ipairs(list) do
+        if v == name then n = n + 1 end
+      end
+      return n
+    end
+
+    it("each record is one entity on the client utility, with each hook once", function()
+      local client = sdk.test(nil, nil)
+      local ent = an_entity(client)
+      if ent == nil then return pending("this SDK has no entity") end
+      local utility = client:get_root_ctx().utility
+      local fired = {}
+      recording(utility, fired)
+
+      local ctx = utility.make_context({ opname = "list" }, ent._entctx)
+      ctx.spec = Spec.new({ step = "s" })
+      ctx.result = Result.new({ ok = true, resdata = items() })
+      local r, err = utility.make_result(ctx)
+      assert.is_nil(err)
+
+      assert.are.same({ 3, 3, 0 }, {
+        count(fired, "PostConstructEntity"), count(fired, "SetData"), count(fired, "GetData"),
+      })
+      local got = {}
+      for _, listed in ipairs(r.resdata) do
+        assert.are.equal(utility, listed._utility)
+        table.insert(got, listed:data_get())
+      end
+      assert.are.same(items(), got)
+    end)
+
+    it("an entity's context makes its maps when first read", function()
+      local ent = an_entity(sdk.test(nil, nil))
+      if ent == nil then return pending("this SDK has no entity") end
+      local ctx = ent._entctx
+      for _, name in ipairs({ "out", "data", "reqdata", "match", "reqmatch" }) do
+        assert.is_nil(rawget(ctx, name), name .. " was made before it was read")
+        local made = ctx[name]
+        assert.are.same({}, made)
+        assert.are.equal(made, ctx[name])
+      end
+    end)
+
+    it("an entity sees a utility member the client sets after the entity was made", function()
+      local client = sdk.test(nil, nil)
+      local ent = an_entity(client)
+      if ent == nil then return pending("this SDK has no entity") end
+      local seen = {}
+      recording(client:get_root_ctx().utility, seen)
+      ent:data_set({ id = "item0" })
+      assert.are.same({ "SetData" }, seen)
+    end)
+  end)
+
+
   describe("makeRequest", function()
 
     local function request_ctx(fetcher)

@@ -439,6 +439,79 @@ class PipelineTest extends TestCase
         $this->assertSame($preset, $got);
     }
 
+    private const ITEMS = [['id' => 'item0'], ['id' => 'item1'], ['id' => 'item2']];
+
+    // The first entity the client makes, whatever this API names it.
+    private function an_entity(object $client): object
+    {
+        $methods = get_class_methods($client);
+        sort($methods);
+        foreach ($methods as $m) {
+            if (!preg_match('/^[A-Z]/', $m)) {
+                continue;
+            }
+            try {
+                $ent = $client->$m();
+            } catch (\Throwable $e) {
+                continue;
+            }
+            if (is_object($ent) && method_exists($ent, 'make')) {
+                return $ent;
+            }
+        }
+        $this->markTestSkipped('this SDK has no entity');
+    }
+
+    // A hook that records each name it fires, in front of the client's own.
+    private static function recording(ProjectNameUtility $utility, array &$fired): void
+    {
+        $hook = $utility->feature_hook;
+        $utility->feature_hook = function ($ctx, $name) use ($hook, &$fired) {
+            $fired[] = $name;
+            return $hook($ctx, $name);
+        };
+    }
+
+    private static function held(object $ent, string $name): mixed
+    {
+        return (fn() => $this->$name)->call($ent);
+    }
+
+    public function test_make_result_each_listed_record_is_one_entity_on_the_client_utility(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $ent = $this->an_entity($client);
+        $utility = $client->get_root_ctx()->utility;
+        $fired = [];
+        self::recording($utility, $fired);
+
+        $ctx = ($utility->make_context)(['opname' => 'list'], self::held($ent, '_entctx'));
+        $ctx->spec = new ProjectNameSpec(['step' => 's']);
+        $ctx->result = new ProjectNameResult(['ok' => true, 'resdata' => self::ITEMS]);
+        [$result, $err] = ($utility->make_result)($ctx);
+        $this->assertNull($err);
+
+        $counts = array_map(
+            fn($name) => count(array_keys($fired, $name, true)),
+            ['PostConstructEntity', 'SetData', 'GetData'],
+        );
+        $this->assertSame([3, 3, 0], $counts);
+        foreach ($result->resdata as $listed) {
+            $this->assertSame($utility, self::held($listed, '_utility'));
+        }
+        $this->assertSame(self::ITEMS, array_map(fn($listed) => $listed->data_get(), $result->resdata));
+    }
+
+    public function test_an_entity_sees_a_utility_member_the_client_sets_after_the_entity_was_made(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $ent = $this->an_entity($client);
+        $seen = [];
+        self::recording($client->get_root_ctx()->utility, $seen);
+        $ent->data_set(['id' => 'item0']);
+        $this->assertSame(['SetData'], $seen);
+    }
+
 
     // --- make_request -----------------------------------------------------------
 
