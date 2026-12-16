@@ -77,20 +77,20 @@ const SUITES: Record<string, Suite> = {
   },
   rb: {
     file: 'rb/test/feature/secrets/secrets_feature_test.rb',
-    gate: /def setup\s*return if name\.start_with\?\("test_auth_off_"\)\s*unless ProjectNameConfig\.shared_config\["options"\]\.key\?\("auth"\)\s*skip\(/,
+    gate: /def setup\s*return if name\.start_with\?\("test_auth_off_"\)\s*unless ProjectNameTestRunner\.at_home\(ProjectNameConfig\.shared_config\["options"\] \|\| \{\}\)\.key\?\("auth"\)\s*skip\(/,
     whole: (src) => 1 !== count(src, /< Minitest::Test$/gm) ? 'not one test class'
       : 1 === count(src, /^ {2}def test_auth_off_\w+$/gm) ? null : 'not one auth-off test',
   },
   php: {
     file: 'php/test/feature/secrets/SecretsTest.php',
-    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth', ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\) \{\s*\$this->markTestSkipped\(/,
+    gate: /protected function setUp\(\): void\s*\{\s*\$test = method_exists\(\$this, 'name'\) \? \$this->name\(\) : \$this->getName\(\);\s*if \('testAuthOffPlacesNoCredentialAndBuysNoToken' === \$test\) \{\s*return;\s*\}\s*if \(!array_key_exists\('auth',\s*ProjectNameTestRunner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
     whole: (src) => 1 !== count(src, /extends TestCase$/gm) ? 'not one test class'
       : 1 === count(src, /public function testAuthOffPlacesNoCredentialAndBuysNoToken\(\): void/g)
         ? null : 'not one auth-off test',
   },
   perl: {
     file: 'perl/t/feature/secrets/secrets.t',
-    gate: /^if \(!exists ProjectNameConfig::make_config\(\)->\{options\}\{auth\}\) \{\s*auth_off\('config'\);\s*SKIP: \{\s*skip\("[^"]+", 1\);\s*\}\s*done_testing;\s*exit 0;\s*\}/m,
+    gate: /^if \(!exists ProjectNameTestRunner::at_home\(ProjectNameConfig::make_config\(\)->\{options\} \/\/ \{\}\)->\{auth\}\) \{\s*auth_off\('config'\);\s*SKIP: \{\s*skip\("[^"]+", 1\);\s*\}\s*done_testing;\s*exit 0;\s*\}/m,
     before: /^(SKIP: )?\{$|^subtest\b/m,
     whole: (src) => 1 === count(src, /^auth_off\('option', 'auth' => undef\);$/gm)
       ? null : 'the auth-off case does not run where the config declares auth',

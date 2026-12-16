@@ -7,6 +7,7 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Binary.php';
 require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Transfer.php';
+require_once __DIR__ . '/../utility/Option.php';
 require_once __DIR__ . '/binary/BinarySession.php';
 
 // Moves an entity's bytes through its binary handle: ranges, conditional
@@ -749,10 +750,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $transfer['total'] = $length;
 
         $memory = 'memory' === $mode;
-        $max = ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null, self::MAX_BUFFER);
+        $max = ProjectNameTransfer::numericOption(
+            ProjectNameOption::option($ctx, ProjectNameOption::entry('limit.buffer')), self::MAX_BUFFER);
         if ($memory && null !== $length && $length > $max) {
             throw $ctx->make_error('binary_too_large', "response: body of {$length} bytes exceeds " .
-                "maxBuffer ({$max} bytes)");
+                ProjectNameOption::path('limit.buffer') . " ({$max} bytes)");
         }
 
         $offered = 206 === $status ? null : $value('repr-digest');
@@ -791,7 +793,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             'length' => $length,
             'cap' => $memory ? $max : (null === $length ?
                 ProjectNameTransfer::numericOption($this->options['maxBytes'] ?? null, self::MAX_BYTES) : null),
-            'capName' => $memory ? 'maxBuffer' : 'maxBytes',
+            'capName' => $memory ? ProjectNameOption::path('limit.buffer') : 'maxBytes',
             'digest' => isset($this->plugins['digest']) ? $digest : null,
             'coded' => $encoded,
         ];

@@ -49,6 +49,39 @@ const PY_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bOPTSPEC(\.get\(|\[)/],
 ]
 
+const RB_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)&?\.options\b(?!\s*=[^=])/],
+  ['the copy options_map hands a caller', /\bclient&?\.options_map\b/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx&?\.)?options\b/],
+  ['a config default by its id', /\bconfig\[\s*["']options["']\s*\]/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC\s*\[/],
+]
+
+const PHP_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /(\$|->)_?(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /->options_map\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*\$(ctx->)?options\b/i],
+  ['a config default by its id',
+    /\bconfig(\(\))?\s*\[\s*['"]options['"]\s*\]|\bget(prop|path)\(\s*\$(ctx->)?config\s*,\s*['"]options\b/i],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /::optspec\(\)\s*\[/],
+]
+
+const PERL_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context',
+    /\$_?(ctx|rootctx)->\{options\}(?!\s*=[^=~])|\{_?rootctx\}\s*(->)?\s*\{options\}(?!\s*=[^=~])/],
+  ['the copy options_map() hands a caller', /->options_map\b/],
+  ['an option by a literal key in a map', /\b(gpath|gp|getpath|getprop)\(\s*\$(ctx->\{)?options\b/],
+  ['a config default by its id',
+    /\{config\}\s*(->)?\s*\{options\}|\$config->\{options\}|\b(gpath|gp|getpath|getprop)\(\s*\$(ctx->\{)?config\}?\s*,\s*'options\b/],
+  ['a credential key constant', /\$OPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\boptspec\(\)\s*->\s*\{/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -73,8 +106,10 @@ const GO_CONSUMER_FORMS: [string, RegExp][] = [
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
 const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
+const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
+const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
 
-// A py target's templates comment with a hash, its components as ts does.
+// py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
 
 // A target's runtime sits under `src` unless its reader names other roots.
@@ -108,6 +143,13 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]Main_py-data\.ts$/,
     roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
   },
+  // An rb template's runtime sits in its own folders, beside its tests.
+  rb: {
+    forms: RB_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.rb$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.rb$/,
+    roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: RB_CLIENT_MAP,
+  },
   // A java template's runtime sits in its package folders.
   java: {
     forms: JAVA_FORMS,
@@ -115,6 +157,22 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]core[\\/]SdkClient\.java$/,
     roots: ['core', 'utility', 'feature'],
     client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+  },
+  // php's runtime sits in its class folders; the vendored libraries are not read.
+  php: {
+    forms: PHP_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.php$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.php$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\$this->options\s*\[|\bget(prop|path)\(\s*\$this->options\b/i,
+    skip: /^tm[\\/]php[\\/](utility[\\/]struct|feature[\\/]secrets[\\/](plugin|sekreto))[\\/]/,
+  },
+  // A perl template's runtime sits in its package folders, as java's does.
+  perl: {
+    forms: PERL_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.pm$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.pm$/,
+    roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: PERL_CLIENT_MAP,
   },
   // go's sources sit at the top of its tree, beside its tests.
   go: {
@@ -301,6 +359,85 @@ describe('options are read through the table', () => {
     assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
     assert.ok(!PY_FORMS.some(([, form]) =>
       form.test('                vs.getpath(OPTSPEC, OPTION["limit.buffer"]["path"])):')))
+  })
+
+
+  test('rb: each form finds the read it names', () => {
+    const old = [
+      'featureorder = ProjectNameStruct.getpath(@options, "__derived__.featureorder")',
+      'max = Float(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"].to_s : "", exception: false)',
+      'options = ctx.client.options_map',
+      'base = ProjectNameStruct.getprop(options, "base") || ""',
+      'cfgopts = config["options"].is_a?(Hash) ? config["options"] : {}',
+      'secret = ${spec.Name}Struct.getprop(options, OPTION_SECRET, NOT_FOUND)',
+      'make_config(ProjectNameSchema::OPTSPEC["clean"])',
+      'allow_op = ProjectNameStruct.getpath(@options, "allow.op")',
+    ]
+    for (const line of old) {
+      assert.ok(RB_FORMS.some(([, form]) => form.test(line)) || RB_CLIENT_MAP.test(line), line)
+    }
+    const builds = [
+      '    @_rootctx.options = @options',
+      '    out = ProjectNameStruct.clone(@options)',
+      '      numeric_option(ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, entry["path"]), RAW_DEFAULT_MAX))',
+      '    @options = options.is_a?(Hash) ? options : {}',
+    ]
+    for (const line of builds) {
+      assert.ok(!RB_FORMS.some(([, form]) => form.test(line)) && !RB_CLIENT_MAP.test(line), line)
+    }
+  })
+
+
+  test('perl: each form finds the read it names', () => {
+    const old = [
+      "  my $needs = ProjectNameHelpers::gpath($options, '__derived__.scheme.needs');",
+      '  my $options = $ctx->{options} || {};',
+      '  my $options = $ctx->{client}->options_map;',
+      "  my $apikey = Voxgig::Struct::getprop($options, $OPTION_APIKEY, $NOT_FOUND);",
+      "  my $declared = ProjectNameHelpers::gpath($ctx->{config}, 'options.auth');",
+      "  return origin_of(ProjectNameHelpers::gp($ctx->{options}, 'base'));",
+      "  my $limit = ProjectNameSchema::optspec()->{maxBuffer};",
+    ]
+    for (const line of old) {
+      assert.ok(PERL_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      "    ProjectNameHelpers::gpath($self->{options}, 'allow.op'), $op);",
+      "  my $extend = $self->{options}{extend};",
+    ]) {
+      assert.ok(PERL_CLIENT_MAP.test(line), line)
+    }
+    for (const line of [
+      '  $self->{_rootctx}{options} = $self->{options};',
+      '  $ctx->{options} = $utility->{make_options}->($ctx);',
+      '  my $out = Voxgig::Struct::clone($self->{options});',
+      "  ProjectNameOption::walk(ProjectNameSchema::optspec(), $path);",
+    ]) {
+      assert.ok(!PERL_FORMS.some(([, form]) => form.test(line)) && !PERL_CLIENT_MAP.test(line), line)
+    }
+  })
+
+
+  test('php: each form finds the read it names', () => {
+    const old = [
+      "$testmode = true === Struct::getpath($options, ['__derived__', 'testmode']);",
+      "$max = ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null, self::MAX_BUFFER);",
+      '$options = $ctx->client->options_map();',
+      "$base = Struct::getprop($options, 'base');",
+      "$configopts = $ctx->config['options'] ?? [];",
+      "$co = \\Voxgig\\Struct\\Struct::getprop($config, 'options');",
+      '$apikey = Struct::getprop($options, self::OPTION_APIKEY, self::NOT_FOUND);',
+      "$dflt = ProjectNameSchema::optspec()['maxBuffer'] ?? null;",
+      '$opts = $this->_rootctx->options;',
+    ]
+    for (const line of old) {
+      assert.ok(PHP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(READERS.php.client?.test('return ProjectNamePrepareMethod::allowed(Struct::getpath($this->options, "allow.op"), $op);'))
+    assert.ok(!PHP_FORMS.some(([, form]) => form.test('        $this->_rootctx->options = $this->options;')))
+    assert.ok(!PHP_FORMS.some(([, form]) => form.test("        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 1000;")))
+    assert.ok(!PHP_FORMS.some(([, form]) =>
+      form.test("            ProjectNameOption::walk(ProjectNameSchema::optspec(), ProjectNameOption::path('limit.buffer')),")))
   })
 
 

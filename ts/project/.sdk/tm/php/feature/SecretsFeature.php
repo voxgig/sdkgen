@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
+require_once __DIR__ . '/../utility/Option.php';
 require_once __DIR__ . '/secrets/sekreto/src/Sekreto.php';
 
 // A custom provider given as a MAP of callables, adapted to the object
@@ -107,13 +108,6 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     /** @var array<string,mixed> */
     private array $options = [];
 
-    // The processed options as they stood at construction, for the values
-    // that cannot change afterwards: `auth` (including a suppressing null)
-    // and a starting access token. Held rather than re-cloned per request -
-    // options_map() is a deep clone, and this runs on every send.
-    /** @var array<string,mixed> */
-    private array $liveopts = [];
-
     // What prepare_auth was generated from: the config declares auth only
     // where it places a credential, and composes Basic where the primary or a
     // scheme the caller may choose is Basic.
@@ -176,14 +170,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     {
         $this->client = $ctx->client;
         $this->options = $options;
-        $this->liveopts = is_array($ctx->options) ? $ctx->options : [];
         $this->active = ($options['active'] ?? null) === true;
         $this->rootctx = $ctx;
 
-        $declared = \Voxgig\Struct\Struct::getpath($ctx->config, 'options.auth');
-        $this->declared = is_array($declared);
+        $this->declared = is_array(ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth')));
         $schemes = \Voxgig\Struct\Struct::getpath($ctx->config, 'schemes');
-        $this->basic = ($this->declared && true === ($declared['basic'] ?? null))
+        $this->basic = ($this->declared
+                && true === ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.basic')))
             || (is_array($schemes) && [] !== array_filter($schemes,
                 fn ($s) => is_array($s) && 'basic' === ($s['kind'] ?? null)));
 
@@ -237,7 +230,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // starting access token (see resolve_once). The client grant seats
         // its client id and secret there instead.
         if (null === $this->exchange) {
-            $given = [$this->secretname => $this->liveopts['apikey'] ?? null];
+            $given = [$this->secretname => $this->opt('apikey')];
         } elseif (self::GRANT_CLIENT === $this->exchange['grant']) {
             $given = [
                 self::CLIENT_ID => $xopts['clientid'] ?? null,
@@ -469,7 +462,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     {
         $apikey = $this->cred;
         if ('' === $apikey) {
-            $starting = $this->liveopts['apikey'] ?? null;
+            $starting = $this->opt('apikey');
             $apikey = is_string($starting) ? $starting : '';
             if ('' !== $apikey) {
                 $this->setcred($apikey);
@@ -606,20 +599,20 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 if (null === $value || '' === $value) {
                     throw new \Voxgig\Sekreto\SekretoError(
                         "secrets: no client credentials: the provider chain has no '" .
-                        $name . "', and feature.secrets.exchange." . $option . ' is unset');
+                        $name . "', and " . ProjectNameOption::featurePath('secrets', 'exchange') . '.' .
+                        $option . ' is unset');
                 }
             }
         } elseif (null === $this->refresh || '' === $this->refresh) {
             throw new \Voxgig\Sekreto\SekretoError(
                 "secrets: no refresh token: the provider chain has no '" .
-                $this->secretname . "', and feature.secrets.exchange.refresh is unset");
+                $this->secretname . "', and " . ProjectNameOption::featurePath('secrets', 'exchange') .
+                '.refresh is unset');
         }
-
-        $options = $this->client->options_map();
 
         // Without exchange.url the token endpoint is RELATIVE to the base, which
         // already carries whatever account or tenant segment the server URL declares.
-        $base = $options['base'] ?? '';
+        $base = $this->opt('base');
         $base = is_string($base) ? rtrim($base, '/') : '';
         $url = '' !== $x['url'] ? $x['url'] : $base . '/' . ltrim($x['path'], '/');
 
@@ -759,7 +752,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         }
 
         // The header prepare_auth writes: auth.name, lower-cased.
-        $name = \Voxgig\Struct\Struct::getpath($this->liveopts, 'auth.name');
+        $name = $this->opt('auth.name');
         $name = is_string($name) && '' !== $name
             ? strtolower($name) : 'authorization';
 
@@ -771,10 +764,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         }
 
         $value = $this->basic
-            && true === (\Voxgig\Struct\Struct::getpath($this->liveopts, 'auth.basic') ?? null)
+            && true === $this->opt('auth.basic')
             ? $this->pair($token) : $token;
 
-        $prefix = \Voxgig\Struct\Struct::getpath($this->liveopts, 'auth.prefix');
+        $prefix = $this->opt('auth.prefix');
         if (!is_string($prefix)) {
             $prefix = '';
         }
@@ -788,13 +781,19 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // `auth: null`.
     private function authon(): bool
     {
-        return $this->declared && null !== ($this->liveopts['auth'] ?? null);
+        return $this->declared && null !== $this->opt('auth');
+    }
+
+    // A client option as make_options read it, by id.
+    private function opt(string $id): mixed
+    {
+        return ProjectNameOption::option($this->rootctx, ProjectNameOption::entry($id));
     }
 
     // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
     private function pair(string $token): string
     {
-        $secret = $this->liveopts['secret'] ?? null;
+        $secret = $this->opt('password');
         $pair = base64_encode($token . ':' . (is_string($secret) ? $secret : ''));
         $this->_register($pair);
         return $pair;

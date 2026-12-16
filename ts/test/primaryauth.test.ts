@@ -46,17 +46,17 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   rb: {
     file: 'rb/test/primary_utility_test.rb',
-    reads: /unless ProjectNameConfig\.shared_config\["options"\]\.key\?\("auth"\)\s*skip\(/,
+    reads: /unless ProjectNameTestRunner\.at_home\(ProjectNameConfig\.shared_config\["options"\] \|\| \{\}\)\.key\?\("auth"\)\s*skip\(/,
     runs: /runsection\("prepareAuth"/,
   },
   php: {
     file: 'php/test/PrimaryUtilityTest.php',
-    reads: /if \(!array_key_exists\('auth', ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\) \{\s*\$this->markTestSkipped\(/,
+    reads: /if \(!array_key_exists\('auth', Runner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
     runs: /runsection\('prepareAuth'/,
   },
   perl: {
     file: 'perl/t/primary_utility.t',
-    reads: /skip\("[^"]+", 2\)\s*unless exists ProjectNameConfig::make_config\(\)->\{options\}\{auth\};/,
+    reads: /skip\("[^"]+", 2\)\s*unless exists ProjectNameTestRunner::at_home\(ProjectNameConfig::make_config\(\)->\{options\} \/\/ \{\}\)->\{auth\};/,
     runs: /runsection\('prepareAuth'/,
   },
   java: {

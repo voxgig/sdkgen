@@ -1636,7 +1636,10 @@ A `py` client reads each option once, when it is built. 4.68.0 read the map
 that `client.options` holds again on every call, so a change written into
 that map reached later requests. Such a change now reaches no request, and
 nor does a new map assigned to `client.options`, an assignment that still
-succeeds. A feature's `init` receives a copy of its options, so a write
+succeeds. A change written inside one of the maps it holds still reached a
+request until 4.76.0, as
+[Build another client for other options](#build-another-client-for-other-options)
+describes. A feature's `init` receives a copy of its options, so a write
 into that map leaves the client's options as they were. Build another
 client for other options, or give one call its own headers, as the next
 section describes.
@@ -2175,6 +2178,16 @@ nothing an application calls, but for a `rust` context's `client` field, a
 logger that reports a level as off is no longer handed that level's records.
 Each part below names its target and says who needs more than
 [the safe path](#the-safe-path).
+
+The options table of 4.67.0 reaches the `rb`, `php` and `perl` targets in
+4.76.0, as it reached `go`, `py` and `java` in 4.69.0. Construction builds
+a table of the options, and the client reads each option once, from the
+table, at the path the project's model gives it. A change written inside a
+`py` client's options no longer reaches a request, as 4.69.0 said. The parts
+from
+[Catch a refused option as the SDK's error in `rb`, `php` and `perl`](#catch-a-refused-option-as-the-sdks-error-in-rb-php-and-perl)
+to [Move an option for `rb`, `php` and `perl` as well](#move-an-option-for-rb-php-and-perl-as-well)
+say which words a test of an `rb`, `php` or `perl` SDK must change.
 
 4.76.0 also moves what the generator knew about each language into the
 target that owns it. The generator's own source, base model, and command
@@ -2762,6 +2775,95 @@ A project that keeps an edited copy of the entity fragment
 `.sdk/tm/<target>/`, takes this release's change to it, or its SDK keeps the
 old cost.
 
+### Catch a refused option as the SDK's error in `rb`, `php` and `perl`
+
+An `rb`, `php` or `perl` client given an option at a path the model has
+moved it from is refused with `option_moved`, naming the path the option is
+set at now. One given a retired option is refused with `option_retired`,
+giving the reason the model records. 4.75.0 refused both as keys the spec
+does not hold, with `Unexpected keys at field <root>`: in `rb` as a
+`RuntimeError`, in `php` as an `Exception` and in `perl` as a message. The
+new refusals are the SDK's own error in all three, so an `rb` test that
+expects `RuntimeError` for them expects the SDK's error class instead. In
+`php` that class extends `Exception`, and in `perl` the error reads as its
+message, so a test there that catches the old type still catches the new
+one. Any other invalid option is refused as in 4.75.0.
+
+### Expect a refusal where an `rb`, `php` or `perl` option is required
+
+Where the project's model marks an option `required`, an `rb`, `php` or
+`perl` client made without it is refused with `option_required`, naming its
+path, unless the client is in test mode. 4.75.0 did not read the mark in
+these three. As in `ts`, `js`, `go`, `py` and `java`, the mark is not read
+on an option a declared security scheme authenticates with.
+
+### Read `rb`, `php` and `perl` options without `__derived__`
+
+`options_map` on an `rb` client and `options_map()` on a `php` or `perl`
+one no longer carry `__derived__`, which held the values construction
+derives. Nor do the options each client holds: `client.options` in `rb`,
+`$client->options` in `php` and `$client->{options}` in `perl`. A hook or
+component reads those values through the accessor, by the entries of
+`DERIVED`, as [the API reference](../reference/api.md#options-in-a-template)
+describes. Where the API declares a scheme and auth is on, the options hold
+the name of the scheme the client uses at `auth.scheme`, as in `ts`; 4.75.0
+recorded it only where the options already held an `auth` map. The
+generated `prepare_auth.rb` no longer defines `OPTION_APIKEY`,
+`OPTION_SECRET` and `NOT_FOUND`, and its `own_spelled?`, `credential_mark`
+and `signing_format` take the call's context in place of an options map.
+
+### Build another client for other options
+
+A `py` client reads each option once, when it is built, and 4.69.0 said
+that a change written into the map `client.options` holds reaches no
+request. A change written inside one of the maps it holds, such as a header
+added to its `headers`, still reached every later request, since the client
+read that same map. `client.options` now holds a copy made when the client
+is built, and `options_map()` copies the map the client reads, so it no
+longer shows a change written into `client.options`.
+
+An `rb`, `php` or `perl` client now reads each option once as well. The
+options it holds are a copy made when it is built, so a change written into
+them at any depth, or a new map assigned in their place, reaches no
+request, and `options_map` copies the map the client reads. In 4.75.0, an
+`rb` client read the map `client.options` holds on every call, so a change
+written into it reached later requests. A header added to a `php` client's
+options reached every later request, a new `base` reached `direct()`
+alone, and a new map assigned in their place could stop `direct()` with an
+error. A header added to a `perl` client's options, or a new `base`,
+reached every later request, and a new map assigned in their place sent its
+headers and made `direct()` refuse each call. A feature's `init` now
+receives a copy of its options in `rb` and `perl`, as in `php`, so a write
+into that map leaves the client's options as they were. Build another
+client for other options, or give one call its own headers, as the next
+section describes.
+
+### Give one `rb`, `php` or `perl` call its own headers
+
+An entity operation of an `rb`, `php` or `perl` client takes `headers` in
+its control, for that call alone, as
+[the API reference](../reference/api.md#a-calls-headers) describes. A header
+given as `nil` in `rb`, `null` in `php` or `undef` in `perl` is removed from
+that call. 4.75.0 ignored a `headers` key in such a control, so a call that
+passed one now sends those headers.
+
+### Switch auth off in `php` and `perl` without the `hmac` feature
+
+Where the scheme a client uses signs each request and the `hmac` feature is
+not active, a `php` or `perl` client with auth switched off was refused
+with `hmac_inactive` in 4.75.0, although with auth off it signs nothing. It
+is now built, as a `ts`, `js`, `go`, `py`, `java` or `rb` client already
+was. A test that expects that refusal expects a client instead.
+
+### Move an option for `rb`, `php` and `perl` as well
+
+A project's model can move an option to another `path`, and an `rb`, `php`
+or `perl` client reads it there. Generation warns of a move, as
+`option-unread`, only for the targets that still read each option at the
+generator's path. A feature, hook or component of the project's own reads a
+moved option at its new path where it reads the option through the accessor
+[the API reference](../reference/api.md#options-in-a-template) describes.
+
 ### Let the upgrade add each target's language module
 
 Each bundled target gains `src/cmp/<lang>/Language_<lang>.ts`, and each SDK
@@ -2988,6 +3090,26 @@ says. The files of each target change as follows.
 | `clojure` | `src/sdk/entity/<entity>.clj` | An entity holds the client's utility, not a copy. |
 | `clojure` | `src/sdk/core.clj` | A comment only. |
 | `clojure` | `test/sdk/test/pipeline.clj` | Tests that each listed record is one entity on the client's utility, with `PostConstructEntity` and `SetData` once each. |
+| `rb` | `utility/option.rb` | New: the accessor every read of an option goes through, over the table construction builds. |
+| `rb` | `<Name>_sdk.rb`, `schema.rb`, `utility/make_options.rb` and `utility/feature_init.rb` | Construction builds the table from the option records `schema.rb` now carries, refuses a moved, retired or missing required option, and keeps the map it reads; `client.options` is a copy, and a feature's `init` receives a copy of its options. |
+| `rb` | `core/context.rb`, `core/control.rb` and `utility/prepare_headers.rb` | An operation's control takes `headers` for that call alone. |
+| `rb` | `config.rb` | Written as data, not a literal, where the project's model moves a default the config holds or switches one off. |
+| `rb` | `utility/prepare_auth.rb` and the other files under `utility/` and `feature/` that read an option | Each reads it through the accessor, at the option's path. |
+| `rb` | The tests under `test/` | Test the refusals, a call's headers, and that a write into the options reaches no request, and set each option at its path. |
+| `php` | `utility/Option.php` | New: the accessor, as in `rb`. |
+| `php` | `<name>_sdk.php`, `schema.php`, `utility/MakeOptions.php` and `utility/FeatureInit.php` | The same as in `rb`, with `$client->options` the copy, and `hmac_inactive` refused only while auth is on. |
+| `php` | `core/Context.php`, `core/Control.php` and `utility/PrepareHeaders.php` | The same as in `rb`. |
+| `php` | `config.php` | The same as in `rb`. |
+| `php` | `utility/PrepareAuth.php` and the other files under `utility/` and `feature/` that read an option | The same as in `rb`. |
+| `php` | The tests under `test/` | The same as in `rb`. |
+| `perl` | `utility/option.pm` | New: the accessor, as in `rb`. |
+| `perl` | `lib/<Name>SDK.pm`, `schema.pm`, `utility/make_options.pm` and `utility/feature_init.pm` | The same as in `php`, with `$client->{options}` the copy. |
+| `perl` | `core/context.pm`, `core/control.pm` and `utility/prepare_headers.pm` | The same as in `rb`. |
+| `perl` | `utility/prepare_auth.pm` and the other files under `utility/` and `feature/` that read an option | The same as in `rb`. |
+| `perl` | The tests under `t/` | The same as in `rb`. |
+| `py` | `<name>_sdk/__init__.py` | `client.options` is a copy made at construction, and `options_map()` copies the map the client reads. |
+| `py` | `test/test_construction.py` | Tests that a write into the options after construction reaches no request. |
+| `py` | `<name>_sdk/utility/make_url.py` | The query helpers pass `mypy --strict`; what they send is unchanged. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

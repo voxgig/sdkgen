@@ -393,7 +393,7 @@ def ${entity.name}_direct_setup(mockres)
     # test.client.options adds to the live client, it does not redirect it.
     merged_opts = Runner.live_client_options.merge({${apikeyLiveField}${serverLiveField}
     })
-    client = ${model.const.Name}SDK.new(merged_opts)
+    client = ${model.const.Name}SDK.new(Runner.at_path(merged_opts))
     idmap = env[${lit(entidEnvVar)}]
 ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for an id *_ENTID does not give.
     idmap = { ${exampleIds.map(([key, ex]) => `${lit(key)} => ${formatRubyValue(ex)}`).join(', ')} }
@@ -420,13 +420,13 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
     }, nil
   }
 
-  client = ${model.const.Name}SDK.new({
+  client = ${model.const.Name}SDK.new(Runner.at_path({
     "auth" => nil,
     "base" => "http://localhost:8080",
     "system" => {
       "fetch" => mock_fetch,
     },
-  })
+  }))
 
   {
     client: client,

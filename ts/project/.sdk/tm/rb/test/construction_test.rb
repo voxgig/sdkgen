@@ -7,30 +7,36 @@
 require "minitest/autorun"
 require "uri"
 require_relative "../ProjectName_sdk"
+require_relative "runner"
 
 class ConstructionTest < Minitest::Test
+  RUNNER = ProjectNameTestRunner
+
   CONFIG = {
     "main" => { "name" => "Probe" },
     "feature" => { "secrets" => {}, "test" => {} },
-    "options" => {
+    "options" => RUNNER.at_path({
       "base" => "https://{region}.api.example.test",
       "server" => { "region" => "eu" },
-    },
+    }),
     "servers" => [
       { "name" => "production", "url" => "https://{region}.api.example.test",
         "variables" => { "region" => "eu" } },
       { "name" => "sandbox", "url" => "https://sandbox.example.test" },
     ],
-    "credential" => ["apikey", "secret"],
+    "credential" => [RUNNER.path_of("apikey"), RUNNER.path_of("secret")],
   }.freeze
+
+  # The config's options where the generator sets them.
+  CONFIGURED = RUNNER.at_home(ProjectNameConfig.shared_config["options"] || {})
 
   def construct(options)
     client = ProjectNameSDK.test(nil, nil)
     utility = client.get_utility
-    ctx = utility.make_context.call({ "options" => options, "config" => CONFIG }, nil)
+    ctx = utility.make_context.call({ "options" => RUNNER.at_path(options), "config" => CONFIG }, nil)
     ctx.client = client
     ctx.utility = utility
-    utility.make_options.call(ctx)
+    RUNNER.at_home(utility.make_options.call(ctx))
   end
 
   def refused(options, code, *words)
@@ -40,9 +46,10 @@ class ConstructionTest < Minitest::Test
   end
 
   def test_construction_refuses_a_client_with_no_credential
-    refused({}, "auth_required", "apikey and secret options", "\"auth\" => nil")
-    refused({ "apikey" => "k1" }, "auth_required", "the secret option")
-    refused({ "apikey" => "k1", "secret" => "" }, "auth_required", "the secret option")
+    both = "#{RUNNER.path_of("apikey")} and #{RUNNER.path_of("secret")} options"
+    refused({}, "auth_required", both, "\"#{RUNNER.path_of("auth")}\" => nil")
+    refused({ "apikey" => "k1" }, "auth_required", "the #{RUNNER.path_of("secret")} option")
+    refused({ "apikey" => "k1", "secret" => "" }, "auth_required", "the #{RUNNER.path_of("secret")} option")
     refused({ "feature" => { "secrets" => { "active" => false } } }, "auth_required")
   end
 
@@ -86,7 +93,12 @@ class ConstructionTest < Minitest::Test
       "feature_unknown", "no feature is named '[redacted]'")
     assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => { "active" => false } } })
     assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => {} } })
-    assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => on }, "extend" => [Carrier.new] })
+    carried = { "auth" => nil, "feature" => { "nosuch" => on }, "extend" => [Carrier.new] }
+    if ProjectNameUtilities::OPTION["extend"]["retired"].nil?
+      assert_kind_of Hash, construct(carried)
+    else
+      refused(carried, "option_retired", "the extend option is retired")
+    end
   end
 
   # A base of its own, so the client takes the first scheme, not a server's.
@@ -97,7 +109,7 @@ class ConstructionTest < Minitest::Test
   # project requires the credential, when construction is refused.
   def test_construction_keyless
     config = ProjectNameConfig.shared_config
-    options = config["options"] || {}
+    options = CONFIGURED
     scheme = (config["schemes"] || [])[0] || {}
     credential = scheme["credential"].is_a?(Array) ? scheme["credential"] : (config["credential"] || [])
     auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : (options["auth"] || {})
@@ -115,15 +127,15 @@ class ConstructionTest < Minitest::Test
     opts = { "base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher } }
 
     unless credential.empty?
-      err = assert_raises(ProjectNameError) { ProjectNameSDK.new(opts) }
+      err = assert_raises(ProjectNameError) { ProjectNameSDK.new(RUNNER.at_path(opts)) }
       assert_equal "auth_required", err.code, err.message
-      (credential + ["\"auth\" => nil"]).each { |name| assert_includes err.message, name }
+      (credential + ["\"#{RUNNER.path_of("auth")}\" => nil"]).each { |name| assert_includes err.message, name }
       assert_empty sent, "a refused client sent a request"
       puts "keyless: refused without #{credential.join(", ")}"
       return
     end
 
-    res = ProjectNameSDK.new(opts).direct({ "path" => "/keyless", "method" => "GET" })
+    res = ProjectNameSDK.new(RUNNER.at_path(opts)).direct({ "path" => "/keyless", "method" => "GET" })
     assert_equal true, res["ok"], "the request failed: #{res["err"].inspect}"
     assert_equal 1, sent.length, "one request"
 
@@ -147,7 +159,7 @@ class ConstructionTest < Minitest::Test
   # switched off it says that, and with a credential it reads as it always has.
   def test_construction_keyless_401
     config = ProjectNameConfig.shared_config
-    options = config["options"] || {}
+    options = CONFIGURED
     scheme = (config["schemes"] || [])[0] || {}
     credential = scheme["credential"].is_a?(Array) ? scheme["credential"] : (config["credential"] || [])
     needs = scheme["needs"].is_a?(Array) ? scheme["needs"] : (config["needs"] || [])
@@ -166,7 +178,7 @@ class ConstructionTest < Minitest::Test
     point = { "parts" => [], "args" => { "params" => [] }, "params" => [], "alias" => {}, "transform" => {} }
 
     answer = lambda do |set|
-      client = ProjectNameSDK.new({ "base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher } }.merge(set))
+      client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher } }.merge(set)))
       utility = client.get_utility
       ctx = utility.make_context.call({ "opname" => "list", "point" => point }, client.get_root_ctx)
       [utility.make_spec, utility.make_request, utility.make_response].each do |step|
@@ -186,7 +198,7 @@ class ConstructionTest < Minitest::Test
       assert_equal(needs.empty? ? bare : bare + unset.call(needs), answer.call({}))
       puts "keyless: 401 names #{needs.empty? ? "no option" : named}"
       if 1 < needs.length
-        assert_equal(bare + unset.call(needs.take(1)), answer.call(needs.drop(1).to_h { |name| [name, "k1"] }))
+        assert_equal(bare + unset.call(needs.take(1)), answer.call(needs.drop(1).to_h { |name| [RUNNER.home_of(name), "k1"] }))
         puts "keyless: 401 with #{needs.drop(1).join(" and ")} set names #{needs.first}"
       end
     end
@@ -194,7 +206,7 @@ class ConstructionTest < Minitest::Test
       assert_equal "#{bare}: auth is switched off for this client", answer.call({ "auth" => nil })
       puts "keyless: 401 with auth off says so"
     end
-    keyed = answer.call((needs.empty? ? ["apikey"] : needs).to_h { |name| [name, "k1"] })
+    keyed = answer.call((needs.empty? ? ["apikey"] : needs).to_h { |name| [RUNNER.home_of(name), "k1"] })
     assert_equal bare, keyed
     puts "keyless: 401 with a credential reads #{keyed}"
     return unless credential.empty?
@@ -224,5 +236,35 @@ class ConstructionTest < Minitest::Test
     end
     puts "keyless: 401 with the caller's own header: sent #{sent}, bare #{read}" \
       "#{removed.positive? ? ", removed #{removed}" : ""}"
+  end
+
+  # The client reads its options once, from a map of its own that options_map
+  # copies: a write into its options, at any depth, or a new map assigned
+  # there, changes no request.
+  def test_construction_a_write_into_the_options_changes_no_request
+    sent = []
+    fetcher = lambda do |_ctx, fullurl, fetchdef|
+      given = (fetchdef || {})["headers"] || {}
+      sent << [fullurl.to_s.start_with?(KEYLESS_BASE),
+        given.keys.map { |k| k.to_s.downcase }.select { |k| k.start_with?("x-probe-") }.sort]
+      [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
+    end
+    client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => nil,
+      "headers" => { "x-probe-a" => "1" }, "utility" => { "fetcher" => fetcher } }))
+    call = -> { assert_equal true, client.direct({ "path" => "/probe", "method" => "GET" })["ok"] }
+
+    call.call
+    ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))["x-probe-b"] = "2"
+    call.call
+    written = "https://written.example.test"
+    *up, key = RUNNER.path_of("base").split(".")
+    (up.empty? ? client.options : ProjectNameStruct.getpath(client.options, up.join(".")))[key] = written
+    call.call
+    client.options = RUNNER.at_path({ "base" => written, "headers" => { "x-probe-c" => "3" } })
+    call.call
+    assert_equal [[true, ["x-probe-a"]]] * 4, sent
+    held = ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("headers")) || {}
+    assert_equal ["x-probe-a"], held.keys.select { |k| k.to_s.start_with?("x-probe-") }
+    assert_equal KEYLESS_BASE, ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("base"))
   end
 end

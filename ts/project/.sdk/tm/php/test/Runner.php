@@ -321,6 +321,171 @@ class ProjectNameTestRunner
         \PHPUnit\Framework\Assert::markTestSkipped("live run, main.kit.test.live.strict is false: " . $e->getMessage());
     }
 
+    // Each option the model sets elsewhere than the generator, deepest first:
+    // from where to where, or back.
+    private static function moves(bool $back): array
+    {
+        $out = [];
+        foreach (ProjectNameSchema::option() as $entry) {
+            if (isset($entry['home'])) {
+                $out[] = $back ? [$entry['path'], $entry['home']] : [$entry['home'], $entry['path']];
+            }
+        }
+        usort($out, fn (array $a, array $b): int =>
+            substr_count($b[0], '.') <=> substr_count($a[0], '.'));
+        return $out;
+    }
+
+    /** Options a test writes at the generator's paths, at this SDK's model paths. */
+    public static function atPath(mixed $opts): mixed
+    {
+        return self::moved($opts, self::moves(false));
+    }
+
+    /** Options this SDK hands back, where the generator sets them. */
+    public static function atHome(mixed $opts): mixed
+    {
+        return self::moved($opts, self::moves(true));
+    }
+
+    /** Where this SDK's model sets what the generator sets at a path, and back. */
+    public static function pathOf(string $home): string
+    {
+        return self::renamed($home, self::moves(false));
+    }
+
+    public static function homeOf(string $path): string
+    {
+        return self::renamed($path, self::moves(true));
+    }
+
+    private static function renamed(string $path, array $moves): string
+    {
+        $found = null;
+        foreach ($moves as [$from, $to]) {
+            if (($path === $from || str_starts_with($path, $from . '.'))
+                && (null === $found || strlen($from) > strlen($found[0]))) {
+                $found = [$from, $to];
+            }
+        }
+        return null === $found ? $path : $found[1] . substr($path, strlen($found[0]));
+    }
+
+    private static function plain(mixed $val): bool
+    {
+        return is_array($val) && ([] === $val || !array_is_list($val));
+    }
+
+    // Each value leaves the maps it emptied and merges into a map already at
+    // its new path. A feature list is moved as the map it names.
+    private static function moved(mixed $opts, array $moves): mixed
+    {
+        if ([] === $moves || !self::plain($opts)) {
+            return $opts;
+        }
+        $out = $opts;
+        $named = fn ($item) => is_array($item) && is_string($item['name'] ?? null);
+        $list = is_array($out['feature'] ?? null) && [] !== $out['feature'] && array_is_list($out['feature'])
+            ? $out['feature'] : null;
+        if (null !== $list) {
+            $out['feature'] = [];
+            foreach (array_filter($list, $named) as $item) {
+                $rest = $item;
+                unset($rest['name']);
+                $out['feature'][$item['name']] = $rest;
+            }
+        }
+        foreach ($moves as [$from, $to]) {
+            [$found, $val] = self::take($out, explode('.', $from));
+            if ($found) {
+                self::put($out, explode('.', $to), $val);
+            }
+        }
+        if (null !== $list) {
+            $fmap = self::plain($out['feature'] ?? null) ? $out['feature'] : [];
+            $names = array_map(fn ($item) => $item['name'], array_filter($list, $named));
+            $out['feature'] = array_map(fn ($item) => $named($item)
+                ? array_merge(['name' => $item['name']],
+                    is_array($fmap[$item['name']] ?? null) ? $fmap[$item['name']] : [])
+                : $item, $list);
+            foreach ($fmap as $name => $rest) {
+                if (!in_array((string) $name, $names, true)) {
+                    $out['feature'][] = array_merge(['name' => (string) $name], is_array($rest) ? $rest : []);
+                }
+            }
+        }
+        return $out;
+    }
+
+    // The value at the keys, taken out with each map it leaves empty: [found, value].
+    private static function take(array &$node, array $keys): array
+    {
+        $key = array_shift($keys);
+        if (!array_key_exists($key, $node)) {
+            return [false, null];
+        }
+        if ([] === $keys) {
+            $val = $node[$key];
+            unset($node[$key]);
+            return [true, $val];
+        }
+        if (!self::plain($node[$key])) {
+            return [false, null];
+        }
+        $taken = self::take($node[$key], $keys);
+        if ($taken[0] && [] === $node[$key]) {
+            unset($node[$key]);
+        }
+        return $taken;
+    }
+
+    private static function put(array &$node, array $keys, mixed $val): void
+    {
+        $key = array_shift($keys);
+        if ([] === $keys) {
+            $node[$key] = self::plain($node[$key] ?? null) && self::plain($val)
+                ? array_replace($val, $node[$key]) : $val;
+            return;
+        }
+        if (!self::plain($node[$key] ?? null)) {
+            $node[$key] = [];
+        }
+        self::put($node[$key], $keys, $val);
+    }
+
+    /**
+     * A client with features of a test's own, given as `extend`. Where this
+     * SDK retires that option, each active one joins the client after
+     * construction, at the end of its features, as the constructor would
+     * have added it.
+     */
+    public static function extendedClient(array $opts): ProjectNameSDK
+    {
+        $placed = self::atPath($opts);
+        $extend = $placed['extend'] ?? null;
+        if (null === (ProjectNameSchema::option()['extend']['retired'] ?? null) || !is_array($extend)) {
+            return new ProjectNameSDK($placed);
+        }
+        unset($placed['extend']);
+        $client = new ProjectNameSDK($placed);
+        $root = $client->get_root_ctx();
+        $utility = $client->get_utility();
+        foreach ($extend as $f) {
+            if (!is_object($f) || !method_exists($f, 'get_name')) {
+                continue;
+            }
+            $active = ProjectNameOption::featureOption($root, $f->get_name(), 'active');
+            $own = method_exists($f, 'get_active') ? $f->get_active() : ($f->active ?? null);
+            if (true === $active || (null === $active && true === $own)) {
+                ($utility->feature_add)($root, $f);
+                // A php feature wraps the transport in init, so it is initialised as
+                // the constructor initialises it.
+                ($utility->feature_init)($root, $f);
+            }
+        }
+        return $client;
+    }
+
     public const UNKEYED = 'a client of these options signs, and this SDK declares no scheme '
         . 'placing a credential where its primary does';
 
@@ -331,8 +496,14 @@ class ProjectNameTestRunner
     public static function signs(?array $opts = null): bool
     {
         $scope = array_intersect_key($opts ?? [], array_flip(['auth', 'server', 'base']));
-        return 'hmac' === \Voxgig\Struct\Struct::getpath(
-            ProjectNameSDK::test(null, $scope)->options_map(), '__derived__.scheme.kind');
+        $held = self::atHome(ProjectNameSDK::test(null, self::atPath($scope))->options_map());
+        $name = is_array($held['auth'] ?? null) ? ($held['auth']['scheme'] ?? null) : null;
+        foreach (ProjectNameConfig::shared_config()['schemes'] ?? [] as $scheme) {
+            if ($name === ($scheme['name'] ?? null)) {
+                return 'hmac' === ($scheme['kind'] ?? null);
+            }
+        }
+        return false;
     }
 
     /**
@@ -349,7 +520,7 @@ class ProjectNameTestRunner
         }
         $config = ProjectNameConfig::shared_config();
         $where = fn ($auth) => (is_array($auth) ? ($auth['in'] ?? null) : null) ?? 'header';
-        $primary = $where($config['options']['auth'] ?? null);
+        $primary = $where(self::atHome($config['options'] ?? [])['auth'] ?? null);
         foreach ($config['schemes'] ?? [] as $scheme) {
             if ('hmac' !== ($scheme['kind'] ?? null) && $primary === $where($scheme['auth'] ?? null)) {
                 $opts['auth'] = array_merge(is_array($opts['auth'] ?? null) ? $opts['auth'] : [],
