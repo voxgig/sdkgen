@@ -2153,6 +2153,46 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 | `rb` | `test/primary_utility_test.rb` | The `prepareAuth` test puts its retargeted cases in its own copy of the section. |
 | `ts`, `js` | each entity's test in `test/entity/` | Passes `runLiveEntity` its live model, flow and facts as JSON strings. |
 
+## Upgrade to 4.76.0
+
+4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
+and changes nothing an application calls. Each part below names its target
+and says who needs more than [the safe path](#the-safe-path).
+
+### Expect a large Java, Kotlin, Scala or Clojure config to compile
+
+A Java, Kotlin or Scala SDK now builds its config, and each schema of its
+`Schema` module, from pieces of JSON of up to 20,000 bytes, one append per
+piece, where it made one append per line of formatted JSON. One method holds
+8,000 to 9,000 such appends, so the SDK of a model of 35 entities of ten
+fields did not compile: `javac` reported `code too large`, and the Kotlin
+and Scala compilers `Method too large`. With the `validate` feature on, the
+entity schema passed that limit first, at 16 entities. For a model of 52
+entities of ten fields, the config now takes 6 appends where it took 12,915,
+and the entity schema 8 where it took 29,694.
+
+A Clojure SDK writes its config as a literal up to 256 KB of JSON, unless
+`main.kit.config.repr` says otherwise. A literal too large for one method
+now goes into private functions, `config-part-1` and on, that `make-config`
+calls. From 41 entities of ten fields, and for the model of 52, `sdk.config`
+failed to load with `Method code too large!`, and with it every part of the
+SDK that requires it.
+
+The config and the schemas hold the same values as before. A project that
+keeps an edited copy of `utility_java.ts`, `utility_kotlin.ts`,
+`utility_scala.ts`, `utility_clojure.ts` or `Config_clojure.ts` in its
+`.sdk/src/cmp/` takes this release's change to it, or its SDK keeps the old
+limit.
+
+### Know which generated files change in 4.76.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `java` | `core/Config.java` and `core/Schema.java` | The config and the schemas are appended in pieces of up to 20,000 bytes of JSON, not a line at a time. |
+| `kotlin` | `core/Config.kt` and `core/Schema.kt` | The same. |
+| `scala` | `core/Config.scala` and `core/Schema.scala` | The same. |
+| `clojure` | `src/sdk/config.clj` | A literal config too large for one method is built by private functions that `make-config` calls. |
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
