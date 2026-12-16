@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -14,6 +15,7 @@ type IdempotencyFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._idempotency record).
+	mu     sync.Mutex
 	Issued int
 	Last   string
 }
@@ -61,8 +63,10 @@ func (f *IdempotencyFeature) PreRequest(ctx *core.Context) {
 	key := f.genkey()
 	spec.Headers[header] = key
 
+	f.mu.Lock()
 	f.Issued++
 	f.Last = key
+	f.mu.Unlock()
 }
 
 func (f *IdempotencyFeature) mutating(ctx *core.Context) bool {

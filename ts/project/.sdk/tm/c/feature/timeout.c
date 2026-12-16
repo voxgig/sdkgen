@@ -59,13 +59,14 @@ static voxgig_value* timeout_fetch(Fetcher* self, Context* ctx, const char* url,
   PNError* e = NULL;
   voxgig_value* out = st->inner->fn(st->inner, ctx, url, def, &e);
 
-  if (fopt_now_call(options) - start > ms) {
+  // The default transport reports a lapse of this deadline, which the clock
+  // here may not show yet, as a timeout carrying no transfer limit.
+  bool lapsed = NULL != e && 0 == strcmp(e->code, "timeout") && NULL == e->timeout;
+  if (lapsed || fopt_now_call(options) - start > ms) {
     answer_body_cancel(out);
     st->track->count += 1;
     st->track->ms = ms;
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Request exceeded timeout of %lldms", (long long)ms);
-    *err = context_make_error(ctx, "timeout", msg);
+    *err = lapsed ? e : request_timeout_error(ctx, ms);
     return NULL;
   }
 

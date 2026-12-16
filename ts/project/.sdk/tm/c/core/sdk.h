@@ -1283,6 +1283,8 @@ size_t transfer_cut_utf8(const char* text, size_t max);
 // The binary feature's clock: its `now` option, else the process clock.
 int64_t transfer_now(Context* ctx);
 PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms);
+// The timeout feature's deadline lapsed.
+PNError* request_timeout_error(Context* ctx, int64_t ms);
 // Why a transfer may not take a redirect hop from one URL to another, or
 // NULL. A static string.
 const char* transfer_hop_refusal(Context* ctx, bool upload, const char* from, const char* to);

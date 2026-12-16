@@ -1,6 +1,8 @@
 package feature
 
 import (
+	"sync"
+
 	"GOMODULE/core"
 )
 
@@ -10,6 +12,7 @@ type StreamingFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._streaming record).
+	mu     sync.Mutex
 	Opened int
 }
 
@@ -44,7 +47,9 @@ func (f *StreamingFeature) PreResult(ctx *core.Context) {
 		return f.iterate(result)
 	}
 
+	f.mu.Lock()
 	f.Opened++
+	f.mu.Unlock()
 }
 
 func (f *StreamingFeature) iterate(result *core.Result) <-chan any {

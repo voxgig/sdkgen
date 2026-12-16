@@ -3433,6 +3433,103 @@ The files of each target change as follows.
 | `cpp` | The tests under `test/` | The same as in `rust`. |
 | `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
 
+## Upgrade to 4.78.0
+
+4.78.0 lets each feature of a `go` client count every request the client
+makes at once, from several goroutines. It also corrects two things. A
+feature option that a project's model moves out of its feature takes, at its
+new path, the values its feature declares, and a `c` request that outlives
+the `timeout` feature's deadline fails with that feature's error, whichever
+clock reaches the deadline first. Nothing an application calls changes, but
+a `go` program reads a feature's record once the requests it describes have
+returned: read
+[Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+A test that caught the `c` transport's own failure for such a request
+catches the timeout instead: read
+[Catch a lapsed `c` deadline as the feature's timeout](#catch-a-lapsed-c-deadline-as-the-features-timeout).
+
+### Expect a `go` client's features to count requests made at once
+
+Each feature of a `go` client keeps one record of what it did for the
+client, such as the request count and last request id of `clienttrack` or
+the records of `audit`, and every request the client makes updates it.
+Requests made at once on one client, from several goroutines, updated it
+with no lock between them: counts came out short, records went missing, and
+`go test -race` reported a data race inside the SDK. In one run of the
+generated suite, twenty rounds of eight list requests at once on one client
+left `clienttrack` counting 151 of the 160 requests and `audit` holding 136
+of their records. Fifteen features raced in that way: `audit`, `cache`,
+`clienttrack`, `cost`, `debug`, `idempotency`, `metrics`, `netsim`,
+`paging`, `proxy`, `rbac`, `retry`, `streaming`, `telemetry` and `timeout`.
+
+Each of those features now updates its record under a lock of its own, so
+it counts each request once. A field that holds a last value, such as
+`LastRequestID` or `Last`, holds the value of the request that updated the
+record most recently, which need not be the request that started last. The
+fields stay exported, and a program reads them once the requests they
+describe have returned, since a read takes no lock.
+
+The `test` feature's mock kept the records of a test-mode client in maps
+that every request of the client read and wrote, so requests made at once on
+one test-mode client could stop the program with
+`fatal error: concurrent map read and map write`. The mock now reads and
+writes those records for one request of the client at a time.
+
+Two new tests check this. `TestConcurrentFeatures`, in
+`test/concurrency_test.go`, makes requests at once on a client with each
+feature of the SDK active in turn, and checks the count each one keeps.
+`TestConcurrentTestModeRequests`, in `test/concurrency_testmode_test.go`,
+loads a record from one test-mode client on eight goroutines at once. The
+first defines `concurrentFeature`, `concurrentFeatures`, `concurrentFetch`,
+`concurrentList`, `concurrentLister`, `concurrentCount` and
+`concurrentFeatureClient` in the `test` package, and a test of the project's
+own in that package that defines one of those names renames it. A project
+that keeps an edited copy of one of these feature files in its
+`.sdk/tm/go/` takes this release's change to it, or that feature keeps
+racing.
+
+### Give a moved feature option the values it takes at home
+
+A feature option that a project's model moves out of `feature.<name>` was
+typed by its default at its new path, and was required there. A client
+refused a value its feature takes at home: a fraction at a moved
+`retry.delay.min`, whose default is the whole number `50`, in every target
+that reads options through the table. The option now takes the type its
+feature declares, and a client made without it is built, at any path the
+model gives it. Its default is what it was, since the config holds it at
+that path. The change reaches only a project that moves a feature option,
+and only where a value refused before is now taken.
+
+### Catch a lapsed `c` deadline as the feature's timeout
+
+The `c` transport bounds a record request by the deadline the `timeout`
+feature gives it, and reported a lapse of that deadline as its own failure,
+`fetch_transport`, with `the request failed: timed out`. The feature times
+the call by its own clock, so the error a request met at the deadline
+depended on which clock reached it first, and the feature counted only the
+lapses its own clock measured. Such a request now fails with `timeout`,
+`Request exceeded timeout of <ms>ms`, and the feature counts each lapse. The
+same holds at the feature's default of 30 seconds, which is also the
+transport's own limit. A file transfer's connect and idle limits are
+unchanged, and their errors still carry the limit in `timeout`.
+
+### Know which generated files change in 4.78.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target, in a project that moves a feature option | its generated `Schema` module | The moved option takes its feature's type, and a client made without it is built. |
+| `c` | `utility/http.c` | A lapse of the `timeout` feature's deadline is reported as that feature's `timeout`. |
+| `c` | `feature/timeout.c` | The feature counts the lapse its transport reports. |
+| `c` | `core/sdk.h` | It declares `request_timeout_error`, the error both report. |
+| `c` | `tests/transport_test.c` and `tests/feature_test.c` | Three checks of a lapse, one on a clock that never moves. |
+| `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock reads and writes its records for one request at a time. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
+| `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
+| `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
