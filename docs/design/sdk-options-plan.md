@@ -1921,6 +1921,16 @@ To be confirmed and filed, and fixed in P4 unless noted.
   there is no `extend`, since a feature instance is not a value; and no
   `system.fetch` default is placed, since c has no runtime fetch, and the
   transport is its own where the option is unset.
+- c's `client->options` is a field of the client's struct and still takes
+  an assignment (F16). Since D20 closed F16 in c it holds a copy made at
+  construction, so neither an assignment there nor a write inside it
+  reaches a request, as all three did in 4.75.0, and
+  `sdk_options_map(client)` copies the map the client reads,
+  `client->_options`. A construction test pins all three writes. c has no
+  private member, so `_options` is the client's own by its name and the
+  header's comment alone. The canonical release can drop the public
+  field, so the assignment fails to compile where it now does nothing.
+  *Filed 2026-12-11 from P4.*
 
 ## 13. Risks
 

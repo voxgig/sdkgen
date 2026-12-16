@@ -111,11 +111,12 @@ static voxgig_value* untabled(Context* ctx, const OptionEntry* entry) {
     }
     options = none && NULL != client ? client->_options : ctx->options;
   }
-  if (DERIVED.allowmethod == entry) {
-    return allow_set(option_walk(options, option_path("allow.method")));
-  }
-  if (DERIVED.allowop == entry) {
-    return allow_set(option_walk(options, option_path("allow.op")));
+  if (DERIVED.allowmethod == entry || DERIVED.allowop == entry) {
+    voxgig_value* list = option_walk(options,
+      option_path(DERIVED.allowmethod == entry ? "allow.method" : "allow.op"));
+    voxgig_value* set = allow_set(list);
+    voxgig_release(list);
+    return set;
   }
   if (0 < entry->derived) return voxgig_new_undef();
   if (!entry->active) {

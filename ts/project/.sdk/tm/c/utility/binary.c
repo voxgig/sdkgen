@@ -408,10 +408,13 @@ const BinarySource* binary_lifted_source(Context* ctx, const char* name) {
 }
 
 size_t binary_max_buffer(Context* ctx) {
-  const OptionEntry* entry = option_entry("limit.buffer");
-  int64_t fallback = transfer_numeric_option(
-    option_walk(shared_optspec(), option_path("limit.buffer")), MAX_BUFFER_DEFAULT, 0);
-  return (size_t)transfer_numeric_option(option_value(ctx, entry), fallback, 0);
+  voxgig_value* spec = option_walk(shared_optspec(), option_path("limit.buffer"));
+  voxgig_value* given = option_value(ctx, option_entry("limit.buffer"));
+  int64_t fallback = transfer_numeric_option(spec, MAX_BUFFER_DEFAULT, 0);
+  size_t max = (size_t)transfer_numeric_option(given, fallback, 0);
+  voxgig_release(given);
+  voxgig_release(spec);
+  return max;
 }
 
 // A number as JavaScript writes it: no fraction on an integer, else the
