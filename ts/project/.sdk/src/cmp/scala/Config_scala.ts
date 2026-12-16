@@ -11,9 +11,7 @@ import {
 
 
 import {
-  KIT,
   Model,
-  getModelPath,
 } from '@voxgig/apidef'
 
 
@@ -26,10 +24,9 @@ import {
 import { LANG } from './Language_scala'
 
 
-// Generates core/Config.scala: the static SDK configuration (makeConfig) and
-// the by-name feature factory (makeFeature). The config itself is emitted as
-// JSON chunks parsed at runtime by utility/Json.java, which keeps each string
-// constant and the method appending them below the class-file limits.
+// Generates core/Config.scala: the SDK configuration (makeConfig) and the
+// feature factory (makeFeature), as JSON chunks utility/Json.java parses at
+// runtime, which keeps each string constant below the class-file limits.
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
   const target = props.target
@@ -37,11 +34,8 @@ const Config = cmp(async function Config(props: any) {
   const model: Model = ctx$.model
   const scalapackage = scalaPackage(model)
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const { def: configDef } = configDefinition(model, target.name)
   const feature = targetFeatures(model, target)
-
-  const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const featurePlugins: Record<string, string[]> = {}
   each(feature, (f: any) => {
@@ -71,31 +65,13 @@ const Config = cmp(async function Config(props: any) {
     featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
 
-  const optionsEntity: Record<string, any> = {}
-  each(entity, (ent: any) => {
-    optionsEntity[ent.name] = {}
-  })
-
-  const options: Record<string, any> = {
-    base: configDef.options.base,
-  }
-  // The declared defaults makeOptions fills a templated base URL from.
-  if (null != configDef.options.server) {
-    options.server = configDef.options.server
-  }
-  if (null != configDef.options.auth) {
-    options.auth = configDef.options.auth
-  }
-  options.headers = headers
-  options.entity = optionsEntity
-
   const entityConfig = configDef.entity
 
   // The servers a caller names, the options it needs, and its auth schemes.
   const config = {
     main: { name: model.const.Name },
     feature: featureConfig,
-    options,
+    options: configDef.options,
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),

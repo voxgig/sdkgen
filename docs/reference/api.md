@@ -811,11 +811,11 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin` and `elixir` targets
-read their options through the table, so a template or component written for
-one of them, a package's included, reads an option the same way. It then reads
-the option wherever a project sets it. The names below are those of `ts` and
-`js`.
+`clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin`, `elixir` and `scala`
+targets read their options through the table, so a template or component
+written for one of them, a package's included, reads an option the same way.
+It then reads the option wherever a project sets it. The names below are those
+of `ts` and `js`.
 A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -834,8 +834,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `lua` template](#in-a-lua-template),
 [a `csharp` template](#in-a-csharp-template),
 [an `ocaml` template](#in-an-ocaml-template),
-[a `kotlin` template](#in-a-kotlin-template) and
-[an `elixir` template](#in-an-elixir-template) have names of their own.
+[a `kotlin` template](#in-a-kotlin-template),
+[an `elixir` template](#in-an-elixir-template) and
+[a `scala` template](#in-a-scala-template) have names of their own.
 
 ### `OPTION`
 
@@ -907,6 +908,21 @@ Option.DERIVED.testmode)` says whether the client is in test mode.
 `Option.path(id)` gives the path a caller sets an option at, and
 `Option.featurePath(name, key)` the path of a feature's option, which a
 message that names the option prints.
+
+### In a `scala` template
+
+The generated `core/Schema.scala` holds the entries as `Schema.option`, keyed
+by id, and `utility/Option.scala` holds them as `OptionUtility.OPTION`
+beside the accessors, as methods of the object `OptionUtility`:
+`OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))`,
+`featureOption`, `featureOptions`, `optionAt`, `configOption` and
+`secretsActive`, with the derived entries in `OptionUtility.DERIVED`:
+`OptionUtility.option(ctx, OptionUtility.DERIVED.testmode)` says whether the
+client is in test mode. The object is not named `Option`, since that name
+would hide Scala's own `Option` in the SDK's package. `OptionUtility.path(id)`
+gives the path a caller sets an option at, and
+`OptionUtility.featurePath(name, key)` the same for a feature's option, which
+a message that names the option prints.
 
 ### In a `php` template
 

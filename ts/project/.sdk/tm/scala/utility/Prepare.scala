@@ -128,11 +128,23 @@ object PrepareQuery {
 
 object PrepareHeaders {
   def prepareHeaders(ctx: Context): JMap[String, Object] = {
-    val options = ctx.client.optionsMap()
-    val headers = Struct.getprop(options, "headers")
-    val cloned = if (headers == null) null else Helpers.toMapAny(Struct.clone(headers))
-    val out: JMap[String, Object] = Media.headers(ctx.point,
-      if (cloned != null) cloned else new LinkedHashMap[String, Object]())
+    val own = Helpers.toMapAny(Struct.clone(OptionUtility.option(ctx, OptionUtility.OPTION.get("headers")))) match {
+      case null => new LinkedHashMap[String, Object]()
+      case m => m
+    }
+
+    // A call's own headers replace the client's of the same name, whatever its case.
+    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
+    if (call != null) {
+      Clean.cleanAddSensitive(ctx, java.util.Collections.singletonMap("headers", call))
+      call.forEach((name, value) => {
+        val lower = String.valueOf(name).toLowerCase(java.util.Locale.ROOT)
+        own.keySet().removeIf(k => k != null && k.toLowerCase(java.util.Locale.ROOT) == lower)
+        if (value != null) own.put(name, value)
+      })
+    }
+
+    val out: JMap[String, Object] = Media.headers(ctx.point, own)
 
     // A header argument replaces a default of the same name, whatever its case.
     for ((_, wire, v) <- Param.callArgs(ctx, "header") if v != null) {

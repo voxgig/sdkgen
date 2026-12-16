@@ -2321,6 +2321,49 @@ To be confirmed and filed, and fixed in P4 unless noted.
   writes and fails against 4.77.0's templates. The canonical release can
   drop the key, so a read of it fails where a write now does nothing.
   *Filed 2026-12-16 from P4.*
+- scala's make-options differs from ts's in four places, none of them made
+  by its port, and each is what an SDK that moves nothing does, so each
+  waits for the canonical release (R15). *Filed 2026-12-16 from P4.* An
+  invalid option is refused as `options_invalid`, with struct's error
+  cleaned in its message, as in go, where ts raises struct's own error.
+  `auth_required` ends `pass options.put("<auth path>", null)` where ts ends
+  `pass auth: null`, which is how a scala caller sets the pair in the java
+  map the constructor takes, as perl's `=> undef` is. A server variable it
+  cannot fill is coded `server_var_required`, as in the targets the item on
+  that code above names, and the message writes `- pass` where ts writes
+  `— pass`, as java and perl do, naming the map in the same syntax:
+  `options.put("<server path>", java.util.Map.of("<name>", "..."))`. And a
+  caller's bare stream is read into memory within `limit.buffer` truncated
+  to a whole number (`utility/Media.scala`), where ts, and scala's own raw
+  codec, read a fractional value as unset and allow the default. The port
+  places the chosen scheme's name at `auth.scheme` as ts does, where 4.77.0
+  placed it only where the auth option held a map; a generated config holds
+  that map wherever it declares a scheme, so no generated SDK sees the
+  difference. It merges `clean.keys` by index, as ts does, and validates
+  against the spec less the optional entries the options leave out, as ts
+  does, which an earlier fix to the file had dropped without a word. Two
+  stay, each for a reason of the language. A `utility` key replaces the
+  member of that name, found by reflection, where the value has the
+  member's type, and any other is kept in `custom`, since scala's utility
+  is a class with declared members, as php's is. And no `system.fetch`
+  default is placed, since the JVM has no global `fetch`: the transport is
+  its own where the option is unset.
+- scala's root context still takes a write into its `options`, a public
+  `var` of the `Context` that `getRootCtx()` hands any caller. Since D20
+  closed F16 in scala it holds a copy made at construction, so no write
+  into it reaches a request. In 4.77.0 the root context shared the
+  client's map: a header written inside `headers` was sent and a replaced
+  `base` was called, and `optionsMap()` showed both, while a map assigned
+  in place of the whole reached no request then either. `optionsMap()`
+  copies the map the client reads, and a construction test pins all three
+  writes; the same three, run against an SDK 4.77.0 generated, sent the
+  header and called the new base. The client's own map is a `protected
+  var`, as java's is: the table holds the maps inside it, so a subclass
+  that writes inside one, such as a header added to its `headers`, still
+  reaches a request, as a write inside ts's `_options` does, and one that
+  assigns it a new map changes what `optionsMap()` copies and no request.
+  The canonical release can make the member private, so the assignment
+  fails to compile where it now does nothing. *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

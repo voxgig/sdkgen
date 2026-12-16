@@ -3,6 +3,8 @@ package SCALAPACKAGE.core
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import scala.util.control.NonFatal
+import SCALAPACKAGE.utility.OptionUtility
+import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, featureOption, option}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Shared client runtime for the ProjectName SDK. The generated
@@ -42,27 +44,24 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
     this.options = this.utility.makeOptions(this.rootctx)
 
-    if (java.lang.Boolean.TRUE == Struct.getpath(this.options,
-        java.util.List.of("feature", "test", "active"))) {
+    val rootctx = this.rootctx
+
+    if (java.lang.Boolean.TRUE == featureOption(rootctx, "test", "active")) {
       this.mode = "test"
     }
 
-    this.rootctx.options = this.options
+    // A copy: the pipeline reads the table, so a write through getRootCtx()
+    // reaches no request, and optionsMap() still shows what the client reads.
+    this.rootctx.options = Struct.clone(this.options).asInstanceOf[JMap[String, Object]]
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
     // feature installs the base mock transport and the features whose model
     // declares `transport: 'wrap'` wrap whatever is current, so `test`
     // must be added before them to sit at the base of the chain.
-    var featureOpts = Helpers.toMapAny(Struct.getprop(this.options, "feature"))
-    if (featureOpts == null) featureOpts = new LinkedHashMap[String, Object]()
-    val opts = featureOpts
-    def active(fname: String): Boolean = {
-      val fopts = Helpers.toMapAny(Struct.getprop(opts, fname))
-      fopts != null && (java.lang.Boolean.TRUE == fopts.get("active"))
-    }
+    def active(fname: String): Boolean = java.lang.Boolean.TRUE == featureOption(rootctx, fname, "active")
     val extend = new ArrayList[Feature]()
-    Struct.getprop(this.options, "extend") match {
+    option(rootctx, OPTION.get("extend")) match {
       case ext: JList[_] =>
         val it = ext.asInstanceOf[JList[Object]].iterator()
         while (it.hasNext) {
@@ -71,7 +70,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
       case _ =>
     }
     val placed = new ArrayList[Feature]()
-    Struct.getpath(this.options, java.util.List.of("__derived__", "featureorder")) match {
+    option(rootctx, DERIVED.featureorder) match {
       case order: JList[_] =>
         val it = order.asInstanceOf[JList[Object]].iterator()
         while (it.hasNext) {
@@ -106,8 +105,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
       var seen = false
       val pit = placed.iterator()
       while (pit.hasNext) if (pit.next() eq f) seen = true
-      val fopts = Helpers.toMapAny(Struct.getprop(opts, f.getName()))
-      val on = (if (fopts == null) null else fopts.get("active")) match {
+      val on = featureOption(rootctx, f.getName(), "active") match {
         case b: java.lang.Boolean => b.booleanValue
         case _ => f.getActive()
       }
@@ -153,18 +151,16 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     ctxmap.put("ctrl", ctrl)
     val ctx = utility.makeContext(ctxmap, this.rootctx)
 
-    val opts = this.options
-
     val path = Struct.getprop(fetchargs, "path") match { case s: String => s; case _ => "" }
     var method = Struct.getprop(fetchargs, "method") match { case s: String => s; case _ => "" }
     if ("" == method) method = "GET"
     method = method.toUpperCase(java.util.Locale.ROOT)
 
-    val allowMethod = Struct.getpath(opts, java.util.List.of("allow", "method"))
-    if (!Helpers.allowed(allowMethod, method)) {
+    if (!OptionUtility.allows(option(ctx, DERIVED.allowmethod), method)) {
+      val allowMethod = option(ctx, OPTION.get("allow.method"))
       throw ctx.makeError("spec_method_allow",
-        "Method \"" + method + "\" not allowed by SDK option allow.method value: \"" +
-          (allowMethod match { case s: String => s; case _ => "" }) + "\"")
+        "Method \"" + method + "\" not allowed by SDK option " + OptionUtility.path("allow.method") +
+          " value: \"" + (allowMethod match { case s: String => s; case _ => "" }) + "\"")
     }
 
     val params = SCALAPACKAGE.utility.Param.directParams(ctx, path,
@@ -174,9 +170,9 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
     val headers = utility.prepareHeaders(ctx)
 
-    val base = Struct.getprop(opts, "base")
-    val prefix = Struct.getprop(opts, "prefix")
-    val suffix = Struct.getprop(opts, "suffix")
+    val base = option(ctx, OPTION.get("base"))
+    val prefix = option(ctx, OPTION.get("path.prefix"))
+    val suffix = option(ctx, OPTION.get("path.suffix"))
 
     val specmap = new LinkedHashMap[String, Object]()
     specmap.put("base", base match { case s: String => s; case _ => "" })
@@ -216,10 +212,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
   // Is this raw-access op permitted by the SDK's allow.op option?
   private def opAllowed(op: String): Boolean =
-    Helpers.allowed(Struct.getpath(this.options, java.util.List.of("allow", "op")), op)
+    OptionUtility.allows(option(this.rootctx, DERIVED.allowop), op)
 
   private def opDenied(op: String): JMap[String, Object] = {
-    val allow = Struct.getpath(this.options, java.util.List.of("allow", "op")) match {
+    val allow = option(this.rootctx, OPTION.get("allow.op")) match {
       case s: String => s
       case _ => ""
     }
@@ -227,7 +223,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     out.put("ok", java.lang.Boolean.FALSE)
     out.put("err", new SdkError(op + "_allow",
       "ProjectNameSDK: " + op + ": operation not allowed by" +
-        " SDK option allow.op value: \"" + allow + "\"", null))
+        " SDK option " + OptionUtility.path("allow.op") + " value: \"" + allow + "\"", null))
     out
   }
 
@@ -392,7 +388,8 @@ object SdkClient {
       else Struct.clone(testopts).asInstanceOf[JMap[String, Object]]
     topts.put("active", java.lang.Boolean.TRUE)
 
-    Struct.setpath(sopts, java.util.List.of("feature", "test"), topts)
+    Struct.setpath(sopts, OptionUtility.path("feature") + ".test", new LinkedHashMap[String, Object]())
+    topts.forEach((key, value) => Struct.setpath(sopts, OptionUtility.featurePath("test", key), value))
     sopts
   }
 }

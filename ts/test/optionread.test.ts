@@ -38,6 +38,17 @@ const JAVA_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bSchema\.optspec\(\)\.get\(/],
 ]
 
+// scala reads its spec as a value, where java calls a method.
+const SCALA_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
+  ['the copy optionsMap() hands a caller', /\bclient\.optionsMap\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
+  ['a config default by its id', /\bconfig\.get\("options"\)/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bSchema\.optspec\.get\(/],
+]
+
 // A kotlin assignment builds the context; a nullable read is the same read.
 const KOTLIN_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -309,6 +320,14 @@ const READERS: Record<string, Reader> = {
     forms: JAVA_FORMS,
     boundary: /[\\/]utility[\\/](MakeOptions|Option)\.java$/,
     main: /[\\/]core[\\/]SdkClient\.java$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+  },
+  // A scala template's runtime sits in its package folders, as java's does.
+  scala: {
+    forms: SCALA_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.scala$/,
+    main: /[\\/]core[\\/]SdkClient\.scala$/,
     roots: ['core', 'utility', 'feature'],
     client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
   },
@@ -739,6 +758,32 @@ describe('options are read through the table', () => {
       '    option_walk(shared_optspec(), option_path("limit.buffer")), MAX_BUFFER_DEFAULT, 0);',
     ]) {
       assert.ok(!C_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('scala: each form finds the read it names', () => {
+    const old = [
+      '    Struct.getpath(this.options, java.util.List.of("__derived__", "featureorder")) match {',
+      '    val options = ctx.client.optionsMap()',
+      '    val max = Struct.getprop(ctx.options, "maxBuffer") match {',
+      '    val base = Struct.getprop(options, "base")',
+      '    val configopts = if (ctx.config == null) null else ctx.config.get("options")',
+      '    val apikey = Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)',
+      '      Transfer.numericOption(Schema.optspec.get("maxBuffer"), DefaultMax))',
+      '    this.liveopts = ctx.options',
+    ]
+    for (const line of old) {
+      assert.ok(SCALA_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(READERS.scala.client?.test(
+      '    Helpers.allowed(Struct.getpath(this.options, java.util.List.of("allow", "op")), op)'))
+    for (const line of [
+      '    this.rootctx.options = Struct.clone(this.options).asInstanceOf[JMap[String, Object]]',
+      '    Struct.clone(this.options).asInstanceOf[JMap[String, Object]]',
+      '        OptionUtility.walk(Schema.optspec, OptionUtility.path("limit.buffer")),',
+    ]) {
+      assert.ok(!SCALA_FORMS.some(([, form]) => form.test(line)) && !READERS.scala.client?.test(line), line)
     }
   })
 

@@ -9,7 +9,8 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.Fetcher
+import SCALAPACKAGE.utility.{Fetcher, OptionUtility}
+import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
 import com.voxgig.sekreto.{Provider, ProviderSpec, Refuse, Sekreto, SekretoError}
@@ -28,15 +29,12 @@ import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 //
-// WHY THE CREDENTIAL LIVES IN FEATURE STATE, as in every port. Scala could
-// not keep it in the live options map in any case: prepareAuth calls
-// `ctx.client.optionsMap()` (utility/Prepare.scala), which deep-clones the
-// options map on every request from whatever thread the caller is on, so a
-// feature mutating that map would race every concurrent operation. With the
-// feature as sole holder, the options map is FROZEN after construction and
-// every read stays safe; the header the wire sees is identical, because the
-// transport wrapper below rewrites it from this value exactly the way
-// prepareAuth builds it.
+// WHY THE CREDENTIAL LIVES IN FEATURE STATE, as in every port. The options
+// are fixed at construction, and operations run on whatever thread the
+// caller is on, so a feature that wrote the resolved value into them would
+// race every concurrent operation. The header the wire sees is identical,
+// because the transport wrapper below rewrites it from this value exactly the
+// way prepareAuth builds it.
 //
 // WHY RESOLUTION HAPPENS AT THE TRANSPORT SEAM. `direct()` and `graphql()`
 // run NO feature hooks at all (core/SdkClient.scala) - they go straight from
@@ -75,10 +73,6 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       ctx.utility.cleanAdd(ctx, value)
     }
   }
-
-  // The LIVE options map (root ctx options). READ ONLY: this feature never
-  // writes it - see the class note.
-  private var liveopts: JMap[String, Object] = null
 
   // What prepareAuth was generated from: the config declares auth only
   // where it places a credential, and composes Basic where the primary or a
@@ -151,18 +145,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
     this.client = ctx.client
     this.rootctx = ctx
-    this.liveopts = ctx.options
     this.active = FeatureOptions.foptBool(options, "active", false)
 
-    val configopts = if (ctx.config == null) null else ctx.config.get("options")
-    val authdecl = configopts match {
-      case m: JMap[_, _] => m.get("auth")
-      case _ => null
-    }
-    authdecl match {
-      case m: JMap[_, _] =>
+    OptionUtility.configOption(ctx, OPTION.get("auth")) match {
+      case _: JMap[_, _] =>
         this.declared = true
-        this.basic = java.lang.Boolean.TRUE == m.get("basic")
+        this.basic = java.lang.Boolean.TRUE == OptionUtility.configOption(ctx, OPTION.get("auth.basic"))
       case _ =>
     }
     (if (ctx.config == null) null else ctx.config.get("schemes")) match {
@@ -217,7 +205,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // options, and apikey is left alone to serve as the starting access
     // token (see hold).
     val seats =
-      if (!this.xactive) List(this.secretname -> optstr(this.liveopts, "apikey"))
+      if (!this.xactive) List(this.secretname -> optstr("apikey"))
       else if (this.xclient) List(
         SecretsFeature.CLIENT_ID -> FeatureOptions.foptStr(xopts, "clientid", ""),
         SecretsFeature.CLIENT_SECRET -> FeatureOptions.foptStr(xopts, "clientsecret", ""),
@@ -362,7 +350,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // prepareAuth's decision: auth the config declares, not suppressed by
   // `auth: null`.
   private def authon(): Boolean =
-    this.declared && this.liveopts != null && this.liveopts.get("auth") != null
+    this.declared && OptionUtility.option(this.rootctx, OPTION.get("auth")) != null
 
   // Resolve once, reporting whether a credential came out of it. That
   // boolean is the whole of what resolve() needs to tell a cacheable HIT
@@ -407,7 +395,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   }
 
   private def hold(): Boolean = {
-    if ("" == this.cred) this.cred = optstr(this.liveopts, "apikey")
+    if ("" == this.cred) this.cred = optstr("apikey")
 
     // A starting access token was supplied. Spend it: if it is stale the API
     // answers with an expiry status and the wrapper buys another, which is
@@ -498,32 +486,26 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // Reached defensively on the exchange path - withrefresh does not retry
     // at all when auth is null - but this is the function that writes the
     // credential, so it is where the rule has to hold.
-    val rawauth = if (!authon()) null else this.liveopts.get("auth")
-    rawauth match {
-      case authmap: JMap[_, _] =>
-        // The header prepareAuth wrote: auth.name, lower-cased.
-        val name = authmap.asInstanceOf[JMap[String, Object]].get("name") match {
-          case s: String if s.nonEmpty => s.toLowerCase(java.util.Locale.ROOT)
-          case _ => "authorization"
-        }
-        val value =
-          if (this.basic && java.lang.Boolean.TRUE == authmap.get("basic")) pair(token) else token
-        val prefix = authmap.asInstanceOf[JMap[String, Object]].get("prefix") match {
-          case s: String => s
-          case _ => ""
-        }
-        if ("" == prefix) headers.put(name, value)
-        else headers.put(name, prefix + " " + value)
-      case _ => headers.remove("authorization")
+    if (!authon()) headers.remove("authorization")
+    else {
+      // The header prepareAuth wrote: auth.name, lower-cased.
+      val name = optstr("auth.name") match {
+        case s if s.nonEmpty => s.toLowerCase(java.util.Locale.ROOT)
+        case _ => "authorization"
+      }
+      val value =
+        if (this.basic && java.lang.Boolean.TRUE == OptionUtility.option(this.rootctx, OPTION.get("auth.basic")))
+          pair(token)
+        else token
+      val prefix = optstr("auth.prefix")
+      if ("" == prefix) headers.put(name, value)
+      else headers.put(name, prefix + " " + value)
     }
   }
 
   // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
   private def pair(token: String): String = {
-    val secret = this.liveopts.get("secret") match {
-      case s: String => s
-      case _ => ""
-    }
+    val secret = optstr("password")
     val pair = Base64.getEncoder.encodeToString((token + ":" + secret).getBytes(StandardCharsets.UTF_8))
     register(pair)
     pair
@@ -555,18 +537,18 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       ) if "" == held) {
         throw new SekretoError(
           "secrets: no client credentials: the provider chain has no '" + name +
-            "', and feature.secrets.exchange." + option + " is unset")
+            "', and " + OptionUtility.featurePath("secrets", "exchange") + "." + option + " is unset")
       }
     }
     else if ("" == this.refresh) {
       throw new SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
-          this.secretname + "', and feature.secrets.exchange.refresh is unset")
+          this.secretname + "', and " + OptionUtility.featurePath("secrets", "exchange") + ".refresh is unset")
     }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    val base = optstr(this.liveopts, "base").replaceAll("/+$", "")
+    val base = optstr("base").replaceAll("/+$", "")
     val url = if ("" != this.xurl) this.xurl else base + "/" + this.xpath.replaceAll("^/+", "")
 
     // The body is MARSHALLED, never concatenated: a refresh token (or a
@@ -695,13 +677,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
   // ---- support ------------------------------------------------------------
 
-  private def optstr(map: JMap[String, Object], key: String): String = {
-    if (map == null) return ""
-    map.get(key) match {
+  // An option of the client's, by id, as text.
+  private def optstr(id: String): String =
+    OptionUtility.option(this.rootctx, OPTION.get(id)) match {
       case s: String => s
       case _ => ""
     }
-  }
 
   // A java.util value tree as voxgig/plugin's value model, so `specof` can
   // read a provider spec that arrived as a plain map. The scala sekreto port

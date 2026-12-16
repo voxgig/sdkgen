@@ -21061,6 +21061,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       return null == scalacli || !probeOk(scalacli, ['--version']) ||
         null == toolchain('java') || null == toolchain('javac') ? null : makeTest()
     },
+    ran: /^clean: swept [1-9]\d* surface\(s\), 0 leak\(s\)$/m,
   },
   {
     target: 'swift',
