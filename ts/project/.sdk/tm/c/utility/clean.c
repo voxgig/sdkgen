@@ -143,12 +143,20 @@ voxgig_value* clean_make_config(voxgig_value* cleanopts) {
 }
 
 // A context without a registry (make_error is reached with a bare one) falls
-// back to the schema defaults, so nothing leaves raw for want of a
-// constructor.
+// back to the schema defaults, read where the option records put them, so
+// nothing leaves raw for want of a constructor.
 static voxgig_value* config_block(Context* ctx) {
   voxgig_value* cfg = ctx ? ctx->cleancfg : NULL;
   if (voxgig_is_map(cfg)) return cfg;
-  return clean_make_config(getp(shared_optspec(), "clean"));
+  static const char* const SETTINGS[] = {
+    "clean.active", "clean.keys", "clean.mask", "clean.hint", "clean.min", NULL,
+  };
+  voxgig_value* spec = v_map();
+  for (size_t i = 0; NULL != SETTINGS[i]; i++) {
+    setp(spec, SETTINGS[i] + strlen("clean."),
+      option_walk(shared_optspec(), option_path(SETTINGS[i])));
+  }
+  return clean_make_config(spec);
 }
 
 static void read_cfg(voxgig_value* block, CleanCfg* cfg) {
@@ -611,13 +619,22 @@ static void add_sensitive(const CleanCfg* cfg, voxgig_value* block, voxgig_value
 // Every scalar under a sensitive name, at any depth and of any shape, is
 // registered in `block`: a credential mistyped as a map or a number is
 // still a credential.
-void clean_add_sensitive_cfg(voxgig_value* block, voxgig_value* val) {
+static void register_in(voxgig_value* block, voxgig_value* val, bool under) {
   if (!voxgig_is_map(block)) return;
   CleanCfg cfg;
   read_cfg(block, &cfg);
   Visited seen = { NULL, 0, 0 };
-  add_sensitive(&cfg, block, val, false, 0, &seen);
+  add_sensitive(&cfg, block, val, under, 0, &seen);
   free((void*)seen.ptrs);
+}
+
+void clean_add_sensitive_cfg(voxgig_value* block, voxgig_value* val) {
+  register_in(block, val, false);
+}
+
+// An option whose record marks it secret is registered whole, whatever its name.
+void clean_add_secret_cfg(voxgig_value* block, voxgig_value* val) {
+  register_in(block, val, true);
 }
 
 void clean_add_sensitive_util(Context* ctx, voxgig_value* val) {

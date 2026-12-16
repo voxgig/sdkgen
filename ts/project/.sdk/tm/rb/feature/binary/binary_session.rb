@@ -9,6 +9,7 @@ require 'uri'
 require_relative '../../utility/binary'
 require_relative '../../utility/media'
 require_relative '../../utility/transfer'
+require_relative '../../utility/option'
 
 module ProjectNameBinarySession
   PLUGIN = { "tus" => "session-tus", "ietf" => "session-rufh" }.freeze
@@ -60,7 +61,7 @@ module ProjectNameBinarySession
   end
 
   def self.api_origin(ctx)
-    base = ctx.options.is_a?(Hash) ? ctx.options["base"] : nil
+    base = ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"])
     uri = URI.parse(base.to_s)
     uri.host.nil? ? nil : ProjectNameUtilities.transfer_origin(uri)
   rescue URI::Error

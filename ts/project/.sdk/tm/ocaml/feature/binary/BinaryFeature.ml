@@ -10,9 +10,7 @@ open Sdk_helpers
 
 let digests = ["sha-512"; "sha-256"]
 
-(* The progress clock is the standard library's, which has no wall clock
- * without unix; it paces progress calls, nothing else. *)
-let progress_interval = 0.1
+let progress_interval = 100.
 
 let refuse (code : string) (msg : string) = raise (Sdk_error_exc (mk_error code msg))
 
@@ -341,7 +339,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     fun final ->
       match getp ctrl "progress" with
       | Func _ as progress ->
-        let now = Sys.time () in
+        let now = default_now_ms () in
         if final || now -. !last >= progress_interval then begin
           last := now;
           let attempt = num (getp tmap "attempt") in

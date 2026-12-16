@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: param
 
 require_once __DIR__ . '/../core/Helpers.php';
+require_once __DIR__ . '/Option.php';
 
 /**
  * @phpstan-type ParamDef array{name: string, orig: string, type: string, kind: string, reqd: bool, example?: mixed}
@@ -108,7 +109,7 @@ class ProjectNameParam
      */
     public static function paramDefault(ProjectNameContext $ctx, string $name, ?string $orig = null): mixed
     {
-        $params = \Voxgig\Struct\Struct::getprop($ctx->options, 'params');
+        $params = ProjectNameOption::option($ctx, ProjectNameOption::entry('params'));
 
         $val = \Voxgig\Struct\Struct::getprop($params, $name);
 

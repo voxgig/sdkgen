@@ -460,9 +460,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
         # Path AND query: a path-only read misses a query-addressed record
         # (e.g. GET /result?trace_id=), which has no path param at all.
-        params_path = vs.getpath(point, "args.params")
+        # select marks each child it reads, and the point is the shared config's.
+        params_path = vs.clone(vs.getpath(point, "args.params"))
         reqd_params = vs.select(params_path, {"reqd": True})
-        query_path = vs.getpath(point, "args.query")
+        query_path = vs.clone(vs.getpath(point, "args.query"))
         reqd_query = vs.select(query_path, {"reqd": True})
         reqd = (vs.transform(reqd_params, ["`$EACH`", "", "`$KEY.name`"]) or []) + \
             (vs.transform(reqd_query, ["`$EACH`", "", "`$KEY.name`"]) or [])

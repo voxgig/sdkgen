@@ -525,6 +525,13 @@ of the way of your API's own surface.
 `onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
 instead of polled.
 
+A record belongs to the client rather than to one call, so every request the
+client makes updates the same record. Where requests run at once, each one
+is still counted once, and a field that holds a last value (`last`,
+`lastRequestId`, `ms`) holds the value of the request that updated the
+record most recently, which need not be the request that started last. Read
+a record once the requests it describes have returned.
+
 ### Deterministic tests
 
 Every feature that measures time or invents an identifier takes an
@@ -583,8 +590,7 @@ is read as RFC 9110 defines it: a whole number of seconds (`1*DIGIT`), or an
 HTTP date in the IMF-fixdate form (`Sun, 06 Nov 1994 08:49:37 GMT`), which
 waits until that time, or not at all when it has passed. Any other value,
 such as `""`, `-5`, `0x10`, `1e3`, `1.5` or `nan`, is ignored and the computed
-backoff applies. The `ocaml` target has no wall clock to measure a date
-against, so there a date falls back to the backoff too.
+backoff applies.
 
 **Seam:** transport wrapper. No pipeline hooks.
 

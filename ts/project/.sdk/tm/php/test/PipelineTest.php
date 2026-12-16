@@ -24,7 +24,8 @@ require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\Framework\TestCase;
 
-// Fake client exposing exactly the options map a test wants.
+// Fake client exposing exactly the options map a test wants, set where this
+// SDK's model sets each option.
 class PlClient
 {
     public string $mode = 'test';
@@ -33,7 +34,7 @@ class PlClient
 
     public function __construct(array $options = [])
     {
-        $this->options = $options;
+        $this->options = Runner::atPath($options);
     }
 
     public function options_map(): array
@@ -107,7 +108,7 @@ class PipelineTest extends TestCase
             if ($k === 'utility' || $k === 'client') {
                 continue;
             }
-            $ctx->$k = $v;
+            $ctx->$k = 'options' === $k ? Runner::atPath($v) : $v;
         }
         return $ctx;
     }
@@ -134,8 +135,8 @@ class PipelineTest extends TestCase
 
     // --- feature order ------------------------------------------------------
     // options['feature'] accepts an ordered LIST (developer add-order) or a map
-    // (defaults test-first); make_options records the resolved order in
-    // __derived__.featureorder.
+    // (defaults test-first); make_options records the resolved order in the
+    // featureorder slot of the client's option table.
 
     // The config declares each feature named here: make_options refuses any other.
     private static function resolve_order(mixed $feature): string
@@ -146,11 +147,11 @@ class PipelineTest extends TestCase
             'client' => $client,
             'utility' => $utility,
         ], null);
-        $ctx->options = ['feature' => $feature];
+        $ctx->options = Runner::atPath(['feature' => $feature]);
         $ctx->config = ['options' => [], 'feature' => [
             'cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
-        $opts = ($utility->make_options)($ctx);
-        $order = $opts['__derived__']['featureorder'] ?? [];
+        ($utility->make_options)($ctx);
+        $order = ProjectNameOption::option($ctx, ProjectNameOption::derived('featureorder')) ?? [];
         return implode(',', $order);
     }
 
@@ -676,7 +677,7 @@ class PipelineTest extends TestCase
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $client = new ProjectNameSDK(['base' => $base, 'auth' => null]);
+            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => null]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
                 'utility' => $utility], null);
@@ -765,8 +766,8 @@ class PipelineTest extends TestCase
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
             stream_set_blocking($pipes[1], false);
-            $client = new ProjectNameSDK(['base' => $base, 'apikey' => self::REDIRECT_SECRET, 'auth' => null]
-                + $options);
+            $client = new ProjectNameSDK(Runner::atPath(
+                ['base' => $base, 'apikey' => self::REDIRECT_SECRET, 'auth' => null] + $options));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load'], $client->get_root_ctx());
             $run(function (string $path, array $fetchdef) use ($utility, $ctx, $base, $pipes): array {
@@ -854,7 +855,8 @@ class PipelineTest extends TestCase
         }
         $sdk = realpath(__DIR__ . '/../projectname_sdk.php');
         $code = 'require ' . var_export($sdk, true) . ';'
-            . ' $client = new ProjectNameSDK(["base" => "http://127.0.0.1:9", "auth" => null]);'
+            . ' $client = new ProjectNameSDK('
+            . var_export(Runner::atPath(['base' => 'http://127.0.0.1:9', 'auth' => null]), true) . ');'
             . ' $utility = $client->get_utility();'
             . ' $ctx = ($utility->make_context)(["opname" => "create", "client" => $client,'
             . ' "utility" => $utility], null);'
@@ -886,8 +888,8 @@ class PipelineTest extends TestCase
         $sentinel = \Voxgig\Struct\Struct::undef();
         $sentinel->pipelinetest = true;
         try {
-            $client = new ProjectNameSDK(['base' => 'http://localhost:8080', 'auth' => null]);
-            $this->assertArrayNotHasKey('fetch', $client->options['system'] ?? []);
+            $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://localhost:8080', 'auth' => null]));
+            $this->assertArrayNotHasKey('fetch', Runner::atHome($client->options)['system'] ?? []);
             $this->assertNull(ProjectNameFetcher::systemFetch($client->options_map()));
             $this->assertTrue(ProjectNameFetcher::usesDefault(self::ctx(['client' => $client])));
         } finally {

@@ -23,12 +23,11 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
   }
 
   voxgig_value* point = ctx->point;
-  voxgig_value* options = ctx->options;
 
   voxgig_value* specmap = voxgig_new_map();
-  setp(specmap, "base", getp(options, "base"));
-  setp(specmap, "prefix", getp(options, "prefix"));
-  setp(specmap, "suffix", getp(options, "suffix"));
+  setp(specmap, "base", option_value(ctx, option_entry("base")));
+  setp(specmap, "prefix", option_value(ctx, option_entry("path.prefix")));
+  setp(specmap, "suffix", option_value(ctx, option_entry("path.suffix")));
   setp(specmap, "parts", getp(point, "parts"));
   setp(specmap, "step", v_str("start"));
 
@@ -38,13 +37,13 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
   const char* method = prepare_method_util(ctx);
   spec_set_method(spec, method);
 
-  voxgig_value* allow_method_v = getpath2(options, "allow", "method");
-  const char* allow_method = voxgig_is_string(allow_method_v) ? voxgig_as_string(allow_method_v) : "";
-  if (!allow_list_has(allow_method_v, method)) {
+  if (!allows(option_value(ctx, DERIVED.allowmethod), method)) {
+    voxgig_value* allow_method_v = option_value(ctx, option_entry("allow.method"));
+    const char* allow_method = voxgig_is_string(allow_method_v) ? voxgig_as_string(allow_method_v) : "";
     char buf[512];
     snprintf(buf, sizeof(buf),
-             "Method \"%s\" not allowed by SDK option allow.method value: \"%s\"",
-             method, allow_method);
+             "Method \"%s\" not allowed by SDK option %s value: \"%s\"",
+             method, option_path("allow.method"), allow_method);
     *err = context_make_error(ctx, "spec_method_allow", buf);
     return NULL;
   }

@@ -27,6 +27,7 @@
 #include "make_url.hpp"
 #include "media.hpp"
 #include "op_key.hpp"
+#include "option.hpp"
 #include "param.hpp"
 #include "prepare_auth.hpp"
 #include "prepare_body.hpp"

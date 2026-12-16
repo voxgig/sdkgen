@@ -6,7 +6,7 @@
 
 #include "graphql.hpp"
 #include "media.hpp"
-#include "prepare_method.hpp"
+#include "option.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -25,12 +25,11 @@ SpecPtr makeSpec(CtxPtr ctx) {
   }
 
   Value point = ctx->point;
-  Value options = ctx->options;
   UtilityPtr utility = ctx->utility;
 
-  Value base = getp(options, "base");
-  Value prefix = getp(options, "prefix");
-  Value suffix = getp(options, "suffix");
+  Value base = option(ctx, OPTION("base"));
+  Value prefix = option(ctx, OPTION("path.prefix"));
+  Value suffix = option(ctx, OPTION("path.suffix"));
   Value parts = getp(point, "parts");
 
   Value specmap = vmap();
@@ -43,11 +42,11 @@ SpecPtr makeSpec(CtxPtr ctx) {
 
   ctx->spec->method = utility->prepareMethod(ctx);
 
-  Value allowMethodVal = Struct::getpath(options, {"allow", "method"});
-  std::string allowMethod = as_str(allowMethodVal);
-  if (!allowed(allowMethodVal, ctx->spec->method)) {
+  if (!allows(option(ctx, DERIVED().allowmethod), ctx->spec->method)) {
     throw ctx->makeError("spec_method_allow",
-        "Method \"" + ctx->spec->method + "\" not allowed by SDK option allow.method value: \"" + allowMethod + "\"");
+        "Method \"" + ctx->spec->method + "\" not allowed by SDK option " +
+        optionPath("allow.method") + " value: \"" +
+        as_str(option(ctx, OPTION("allow.method"))) + "\"");
   }
 
   ctx->spec->params = utility->prepareParams(ctx);

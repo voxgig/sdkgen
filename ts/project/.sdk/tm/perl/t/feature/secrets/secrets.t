@@ -163,7 +163,8 @@ sub keyed {
 # the token is the key half of the encoded pair, and a prefix is
 # space-joined.
 my $CREDFORM = do {
-  my $auth = ProjectNameSDK->test(undef, keyed({}))->options_map->{auth};
+  my $auth = ProjectNameTestRunner::at_home(
+    ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({})))->options_map)->{auth};
   $auth = {} unless 'HASH' eq ref $auth;
   my $prefix = $auth->{prefix};
   { 'prefix' => (defined $prefix && !ref $prefix ? "$prefix" : ''),
@@ -207,7 +208,7 @@ sub live_sdk {
   $o{allow} = { 'op' => 'direct,graphql,list,load,create,update,remove' }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
-  return ProjectNameSDK->new(keyed(\%o));
+  return ProjectNameTestRunner::extended_client(keyed(\%o));
 }
 
 
@@ -321,7 +322,7 @@ sub auth_off {
 
 # Read from the config, never from a probe: an SDK whose config declares no
 # auth places no credential, and the tests below assert on the one it places.
-if (!exists ProjectNameConfig::make_config()->{options}{auth}) {
+if (!exists ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{options} // {})->{auth}) {
   auth_off('config');
   SKIP: {
     skip("this SDK's config declares no auth, so it places no credential", 1);
@@ -616,7 +617,7 @@ SKIP: {
 
   # The suppression survives option validation rather than being replaced
   # by the optspec default auth map.
-  ok(!defined $sdk->options_map->{auth}, 'auth null survives validate');
+  ok(!defined ProjectNameTestRunner::at_home($sdk->options_map)->{auth}, 'auth null survives validate');
 }
 
 {
@@ -810,8 +811,8 @@ SKIP: {
   credential_is($stub->{calls}[0]{auth}, 'VOCAB01', 'vocabulary');
 }
 
-# FEATURE ORDER decides wrapper nesting. Main adds features in
-# __derived__.featureorder - test first, then sorted - so `secrets` lands
+# FEATURE ORDER decides wrapper nesting. Main adds features in the
+# table's featureorder - test first, then sorted - so `secrets` lands
 # after retry/cache/ratelimit and sits OUTERMOST: one credential
 # injection, retried underneath. That is correct, but it is an emergent
 # property of alphabetical ordering rather than a declaration, so pin it.
@@ -820,8 +821,8 @@ SKIP: {
 
   my $stub = counting_fetch();
   my $sdk = secrets_sdk($stub, { 'providers' => [$WORKING] });
-  my $order = ProjectNameHelpers::gpath($sdk->options_map,
-    '__derived__.featureorder');
+  my $order = ProjectNameOption::option($sdk->{_rootctx},
+    $ProjectNameOption::DERIVED{featureorder});
   $order = [] unless Voxgig::Struct::islist($order);
 
   my ($si) = grep { 'secrets' eq $order->[$_] } 0 .. $#$order;
@@ -1026,7 +1027,7 @@ for my $auth ({}, { 'basic' => 1 }) {
   my $stub = counting_fetch('apistatus' => [401, 200]);
   exchange_sdk($stub, {}, { %sdkopts })->direct({ 'path' => '/thing' });
 
-  my $fetchdef = ProjectNameSDK->test(undef, keyed({ %sdkopts, 'apikey' => 'ACCESS02' }))
+  my $fetchdef = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({ %sdkopts, 'apikey' => 'ACCESS02' })))
     ->prepare({ 'path' => '/' });
 
   my $what = 'exchange: auth ' . join(',', %$auth);
@@ -1202,7 +1203,7 @@ for my $auth ({}, { 'basic' => 1 }) {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
   my $stub = counting_fetch();
-  my $sdk = ProjectNameSDK->test({}, keyed({
+  my $sdk = ProjectNameSDK->test({}, ProjectNameTestRunner::at_path(keyed({
     'base' => $XBASE,
     'system' => { 'fetch' => $stub->{fetch} },
     'feature' => {
@@ -1213,7 +1214,7 @@ for my $auth ({}, { 'basic' => 1 }) {
         'exchange' => { 'active' => 1 },
       },
     },
-  }));
+  })));
 
   my $f = $sdk->{_secrets};
   ok(defined $f, 'test mode: the feature initialised');
@@ -1281,7 +1282,7 @@ sub redirect_exchange {
   close $_ for $seen_w, $api, $other;
 
   my $base = "http://127.0.0.1:$apiport/api";
-  my $sdk = ProjectNameSDK->new(keyed({
+  my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path(keyed({
     'base' => $base,
     'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
     'feature' => { 'secrets' => {
@@ -1289,7 +1290,7 @@ sub redirect_exchange {
       'name' => 'refresh_token',
       'exchange' => { 'active' => 1, 'refresh' => 'REFRESH01', %{ $exchange // {} } },
     } },
-  }));
+  })));
   my $res = eval { $sdk->direct({ 'path' => '/thing' }) };
   my $message = defined $res ? (defined $res->{err} ? "$res->{err}" : 'ok') : "$@";
 
@@ -1482,7 +1483,7 @@ SKIP: {
   # Nothing listens on port 9, so a purchase the guard let through fails there.
   {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
-    my $guarded = ProjectNameSDK->new(keyed({
+    my $guarded = ProjectNameSDK->new(ProjectNameTestRunner::at_path(keyed({
       'base' => 'http://127.0.0.1:9/api',
       'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
       'feature' => { 'secrets' => {
@@ -1490,7 +1491,7 @@ SKIP: {
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
         'exchange' => { 'active' => 1, 'grant' => 'client_credentials' },
       } },
-    }));
+    })));
     $res = $guarded->direct({ 'path' => '/thing' });
   }
   my $refusal = $res->{err};

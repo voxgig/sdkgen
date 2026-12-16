@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
+import { quickClient } from './utility_php'
 import { LANG, phpEntityAccessor } from './Language_php'
 
 
@@ -32,16 +33,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" => getenv("${envName(model)}_APIKEY"),`] : []),
-    ...(showSecret ? [`"secret" => getenv("${envName(model)}_SECRET"),`] : []),
-    ...(0 === svars.length ? [] : [`"server" => [` +
-      svars.map((v: any) => `\n        "${v.name}" => "<${v.name}>",`).join('') + `\n    ],`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK([${ctorFields.map((f: string) => '\n    ' + f).join('')}\n])`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`\`\`\`php
 <?php

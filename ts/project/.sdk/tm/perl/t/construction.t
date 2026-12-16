@@ -10,32 +10,43 @@ use warnings;
 use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
+use Cwd ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 my $CONFIG = {
   'main' => { 'name' => 'Probe' },
   'feature' => { 'secrets' => {}, 'test' => {} },
-  'options' => {
+  'options' => ProjectNameTestRunner::at_path({
     'base' => 'https://{region}.api.example.test',
     'server' => { 'region' => 'eu' },
-  },
+  }),
   'servers' => [
     { 'name' => 'production', 'url' => 'https://{region}.api.example.test',
       'variables' => { 'region' => 'eu' } },
     { 'name' => 'sandbox', 'url' => 'https://sandbox.example.test' },
   ],
-  'credential' => ['apikey', 'secret'],
+  'credential' => [ProjectNameTestRunner::path_of('apikey'), ProjectNameTestRunner::path_of('secret')],
 };
+
+# The config's options where the generator sets them.
+my $CONFIGURED = do {
+  my $options = ProjectNameConfig::make_config()->{options};
+  ProjectNameTestRunner::at_home(Voxgig::Struct::ismap($options) ? $options : {});
+};
+
+my $AUTHOFF = ProjectNameTestRunner::path_of('auth') . ' => undef';
 
 sub construct {
   my ($options) = @_;
   my $client = ProjectNameSDK->test(undef, undef);
   my $utility = $client->get_utility;
-  my $ctx = $utility->{make_context}->({ 'options' => $options, 'config' => $CONFIG }, undef);
+  my $ctx = $utility->{make_context}->(
+    { 'options' => ProjectNameTestRunner::at_path($options), 'config' => $CONFIG }, undef);
   $ctx->{client} = $client;
   $ctx->{utility} = $utility;
-  return $utility->{make_options}->($ctx);
+  return ProjectNameTestRunner::at_home($utility->{make_options}->($ctx));
 }
 
 sub refused {
@@ -47,9 +58,10 @@ sub refused {
   like("$err", qr/\Q$_\E/, "$label: the error names $_") for @words;
 }
 
-refused({}, 'auth_required', 'no credential', 'apikey and secret options', 'auth => undef');
-refused({ 'apikey' => 'k1' }, 'auth_required', 'a key alone', 'the secret option');
-refused({ 'apikey' => 'k1', 'secret' => '' }, 'auth_required', 'an empty secret', 'the secret option');
+my ($KEYPATH, $SECRETPATH) = @{ $CONFIG->{credential} };
+refused({}, 'auth_required', 'no credential', "$KEYPATH and $SECRETPATH options", $AUTHOFF);
+refused({ 'apikey' => 'k1' }, 'auth_required', 'a key alone', "the $SECRETPATH option");
+refused({ 'apikey' => 'k1', 'secret' => '' }, 'auth_required', 'an empty secret', "the $SECRETPATH option");
 refused({ 'feature' => { 'secrets' => { 'active' => 0 } } }, 'auth_required', 'secrets off');
 
 for my $case (
@@ -98,11 +110,63 @@ refused({ 'auth' => undef, 'clean' => { 'values' => 'nosuch' },
 for my $case (
   [{ 'feature' => { 'nosuch' => { 'active' => 0 } } }, 'an unknown inactive feature'],
   [{ 'feature' => { 'nosuch' => {} } }, 'an unknown feature with no active flag'],
-  [{ 'feature' => { 'nosuch' => { 'active' => 1 } }, 'extend' => [ConstructionCarrier->new] },
-    'a name an extend instance carries'],
 ) {
   my $opts = eval { construct({ %{ $case->[0] }, 'auth' => undef }) };
   ok(defined $opts, $case->[1] . ' constructs') or diag("$@");
+}
+
+{
+  my $carried = { 'auth' => undef, 'feature' => { 'nosuch' => { 'active' => 1 } },
+    'extend' => [ConstructionCarrier->new] };
+  if (defined ProjectNameSchema::option()->{extend}{retired}) {
+    refused($carried, 'option_retired', 'a retired extend', 'the extend option is retired');
+  }
+  else {
+    my $opts = eval { construct($carried) };
+    ok(defined $opts, 'a name an extend instance carries constructs') or diag("$@");
+  }
+}
+
+# A write into the options a client exposes, at any depth, or a new map in
+# their place, reaches neither a request nor options_map.
+{
+  my @sent;
+  my $fetcher = sub {
+    my (undef, $fullurl, $fetchdef) = @_;
+    my $given = (ref $fetchdef eq 'HASH' && ref $fetchdef->{headers} eq 'HASH') ? $fetchdef->{headers} : {};
+    push @sent, { 'url' => "$fullurl", 'headers' => { map { lc($_) => $given->{$_} } keys %$given } };
+    return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' },
+      undef);
+  };
+  my ($before, $after) = ('http://before.example.test', 'http://after.example.test');
+  my $hpath = ProjectNameTestRunner::path_of('headers') . '.x-written';
+  my $bpath = ProjectNameTestRunner::path_of('base');
+  for my $case (
+    ['a header added inside the headers map', $hpath, 'written',
+      sub { Voxgig::Struct::setpath($_[0]{options}, $hpath, 'written') }],
+    ['base replaced', $bpath, $after, sub { Voxgig::Struct::setpath($_[0]{options}, $bpath, $after) }],
+    ['a new map assigned', $bpath, $after, sub {
+      $_[0]{options} = ProjectNameTestRunner::at_path({ 'base' => $after,
+        'headers' => { 'x-written' => 'written' } });
+    }],
+  ) {
+    my ($label, $path, $value, $write) = @$case;
+    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => undef, 'base' => $before,
+      'headers' => { 'x-kept' => 'kept' }, 'utility' => { 'fetcher' => $fetcher } }));
+    $write->($client);
+    is(Voxgig::Struct::getpath($client->{options}, $path), $value, "options written: $label, in place");
+    @sent = ();
+    my $res = $client->direct({ 'path' => '/written', 'method' => 'GET' });
+    ok(ref $res eq 'HASH' && $res->{ok}, "options written: $label, the request succeeds")
+      or diag(ref $res eq 'HASH' ? "$res->{err}" : 'no result');
+    my $req = $sent[0] || { 'url' => '', 'headers' => {} };
+    is($req->{url}, "$before/written", "options written: $label, the request goes to the base built with");
+    is($req->{headers}{'x-kept'}, 'kept', "options written: $label, the header built with is sent");
+    ok(!exists $req->{headers}{'x-written'}, "options written: $label, no header written in is sent");
+    my $read = ProjectNameTestRunner::at_home($client->options_map());
+    is($read->{base}, $before, "options written: $label, options_map reads the base built with");
+    ok(!exists $read->{headers}{'x-written'}, "options written: $label, options_map reads no header written in");
+  }
 }
 
 
@@ -111,7 +175,7 @@ for my $case (
 # project requires the credential, when construction is refused.
 SKIP: {
   my $config = ProjectNameConfig::make_config();
-  my $options = Voxgig::Struct::ismap($config->{options}) ? $config->{options} : {};
+  my $options = $CONFIGURED;
   my $schemes = Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [];
   my $scheme = Voxgig::Struct::ismap($schemes->[0]) ? $schemes->[0] : {};
   my $credential = Voxgig::Struct::islist($scheme->{credential}) ? $scheme->{credential}
@@ -136,18 +200,18 @@ SKIP: {
   my $passed = 1;
 
   if (@$credential) {
-    my $client = eval { ProjectNameSDK->new($opts) };
+    my $client = eval { ProjectNameSDK->new(ProjectNameTestRunner::at_path($opts)) };
     my $err = $@;
     ok(!defined $client, 'keyless: construction without the credential fails') or $passed = 0;
     is(ref $err ? $err->{code} : '', 'auth_required', 'keyless: the error carries auth_required') or $passed = 0;
-    for my $word (@$credential, 'auth => undef') {
+    for my $word (@$credential, $AUTHOFF) {
       like("$err", qr/\Q$word\E/, "keyless: the error names $word") or $passed = 0;
     }
     is(scalar @sent, 0, 'keyless: a refused client sends nothing') or $passed = 0;
     note('keyless: refused without ' . join(', ', @$credential)) if $passed;
   }
   else {
-    my $client = eval { ProjectNameSDK->new($opts) };
+    my $client = eval { ProjectNameSDK->new(ProjectNameTestRunner::at_path($opts)) };
     ok(defined $client, 'keyless: a client without a credential is created') or diag("$@");
     skip 'keyless: the client was refused', 1 unless defined $client;
     my $res = $client->direct({ 'path' => '/keyless', 'method' => 'GET' });
@@ -181,7 +245,7 @@ SKIP: {
 # switched off it says that, and with a credential it reads as it always has.
 SKIP: {
   my $config = ProjectNameConfig::make_config();
-  my $options = Voxgig::Struct::ismap($config->{options}) ? $config->{options} : {};
+  my $options = $CONFIGURED;
   my $schemes = Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [];
   my $scheme = Voxgig::Struct::ismap($schemes->[0]) ? $schemes->[0] : {};
   my $credential = Voxgig::Struct::islist($scheme->{credential}) ? $scheme->{credential}
@@ -206,8 +270,8 @@ SKIP: {
 
   my $answer = sub {
     my ($set) = @_;
-    my $client = ProjectNameSDK->new(
-      { 'base' => 'https://keyless.example.test', 'utility' => { 'fetcher' => $fetcher }, %$set });
+    my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
+      { 'base' => 'https://keyless.example.test', 'utility' => { 'fetcher' => $fetcher }, %$set }));
     my $utility = $client->get_utility;
     my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point }, $client->get_root_ctx);
     for my $step (qw(make_spec make_request make_response)) {
@@ -232,7 +296,7 @@ SKIP: {
       and note('keyless: 401 names ' . (!@$needs ? 'no option' : $named));
     if (1 < @$needs) {
       my @set = @$needs[1 .. $#$needs];
-      is($answer->({ map { $_ => 'k1' } @set }), $bare . $unset->($needs->[0]),
+      is($answer->({ map { ProjectNameTestRunner::home_of($_) => 'k1' } @set }), $bare . $unset->($needs->[0]),
         'keyless 401: the error names only the options not set')
         and note('keyless: 401 with ' . join(' and ', @set) . ' set names ' . $needs->[0]);
     }
@@ -242,7 +306,7 @@ SKIP: {
       'keyless 401: the error says auth is off')
       and note('keyless: 401 with auth off says so');
   }
-  my $keyed = $answer->({ map { $_ => 'k1' } (@$needs ? @$needs : ('apikey')) });
+  my $keyed = $answer->({ map { ProjectNameTestRunner::home_of($_) => 'k1' } (@$needs ? @$needs : ('apikey')) });
   is($keyed, $bare, 'keyless 401: the error with a credential is the bare status')
     and note('keyless: 401 with a credential reads ' . $keyed);
   last SKIP if @$credential;

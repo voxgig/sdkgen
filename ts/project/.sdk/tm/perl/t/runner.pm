@@ -270,15 +270,143 @@ sub live_observe {
   return;
 }
 
+# Each option the model sets elsewhere than the generator: from where, to where.
+# Read on first use, so this file loads where no schema.pm is generated.
+my ($OPTION, @TO_PATH, @TO_HOME);
+
+sub option_table {
+  return $OPTION if defined $OPTION;
+  require(Cwd::abs_path("$DIR/../schema.pm"));
+  $OPTION = ProjectNameSchema::option();
+  my @moved = grep { defined $_->{home} } map { $OPTION->{$_} } sort keys %$OPTION;
+  @TO_PATH = deepest(map { [$_->{home}, $_->{path}] } @moved);
+  @TO_HOME = deepest(map { [$_->{path}, $_->{home}] } @moved);
+  return $OPTION;
+}
+
+sub deepest {
+  my @moves = @_;
+  my @depth = map { $_->[0] =~ tr/.// } @moves;
+  return @moves[ sort { $depth[$b] <=> $depth[$a] || $a <=> $b } 0 .. $#moves ];
+}
+
+# Options a test writes at the generator's paths, at this SDK's model paths.
+sub at_path { option_table(); return moved($_[0], \@TO_PATH) }
+
+# Options this SDK hands back, where the generator sets them.
+sub at_home { option_table(); return moved($_[0], \@TO_HOME) }
+
+# Where this SDK's model sets what the generator sets at a path.
+sub path_of { option_table(); return renamed($_[0], \@TO_PATH) }
+
+sub home_of { option_table(); return renamed($_[0], \@TO_HOME) }
+
+sub renamed {
+  my ($path, $moves) = @_;
+  my ($found) = sort { length($b->[0]) <=> length($a->[0]) }
+    grep { $path eq $_->[0] || 0 == index($path, $_->[0] . '.') } @$moves;
+  return defined $found ? $found->[1] . substr($path, length $found->[0]) : $path;
+}
+
+# Deepest first, each value leaves the maps it emptied and merges into a map
+# already at its new path. A feature list is moved as the map it names.
+sub moved {
+  my ($opts, $moves) = @_;
+  return $opts unless @$moves && 'HASH' eq ref $opts;
+  my $out = copied($opts);
+  my $named = sub { 'HASH' eq ref $_[0] && defined $_[0]{name} && !ref $_[0]{name} };
+  my $flist = 'ARRAY' eq ref $out->{feature} ? $out->{feature} : undef;
+  if (defined $flist) {
+    $out->{feature} = { map {
+      my %item = %{ copied($_) };
+      delete $item{name};
+      ($_->{name} => \%item);
+    } grep { $named->($_) } @$flist };
+  }
+  for my $move (@$moves) {
+    my ($found, $val) = take($out, [split /\./, $move->[0]]);
+    put($out, [split /\./, $move->[1]], $val) if $found;
+  }
+  if (defined $flist) {
+    my $fmap = 'HASH' eq ref $out->{feature} ? $out->{feature} : {};
+    my $held = sub { 'HASH' eq ref $fmap->{$_[0]} ? %{ $fmap->{$_[0]} } : () };
+    my %listed = map { $named->($_) ? ($_->{name} => 1) : () } @$flist;
+    $out->{feature} = [
+      (map { $named->($_) ? +{ 'name' => $_->{name}, $held->($_->{name}) } : $_ } @$flist),
+      (map { +{ 'name' => $_, $held->($_) } } grep { !$listed{$_} } sort keys %$fmap),
+    ];
+  }
+  return $out;
+}
+
+sub copied {
+  my ($val) = @_;
+  return 'HASH' eq ref $val ? { map { ($_ => copied($val->{$_})) } keys %$val } : $val;
+}
+
+# Whether the value was there, even as undef, and the value.
+sub take {
+  my ($node, $keys) = @_;
+  my @chain = ($node);
+  for my $key (@$keys[0 .. $#$keys - 1]) {
+    $node = $node->{$key};
+    return (0) unless 'HASH' eq ref $node;
+    push @chain, $node;
+  }
+  return (0) unless exists $node->{ $keys->[-1] };
+  my $val = delete $node->{ $keys->[-1] };
+  for (my $i = $#chain; 0 < $i && !%{ $chain[$i] }; $i--) {
+    delete $chain[$i - 1]{ $keys->[$i - 1] };
+  }
+  return (1, $val);
+}
+
+sub put {
+  my ($node, $keys, $val) = @_;
+  for my $key (@$keys[0 .. $#$keys - 1]) {
+    $node->{$key} = {} unless 'HASH' eq ref $node->{$key};
+    $node = $node->{$key};
+  }
+  my $last = $keys->[-1];
+  $node->{$last} = 'HASH' eq ref $node->{$last} && 'HASH' eq ref $val
+    ? { %$val, %{ $node->{$last} } } : $val;
+  return;
+}
+
+# A client with features of a test's own, given as `extend`. Where this SDK
+# retires that option, each active one joins the client after construction,
+# at the end of its features, as the constructor would have added it.
+sub extended_client {
+  my ($opts) = @_;
+  my $placed = at_path($opts);
+  my $extend = 'HASH' eq ref $placed ? $placed->{extend} : undef;
+  my $entry = option_table()->{extend};
+  return ProjectNameSDK->new($placed)
+    unless 'HASH' eq ref $entry && defined $entry->{retired} && 'ARRAY' eq ref $extend;
+  my %rest = %$placed;
+  delete $rest{extend};
+  my $client = ProjectNameSDK->new(\%rest);
+  for my $f (@$extend) {
+    my $active = Scalar::Util::blessed($f) && $f->can('get_active') ? $f->get_active
+      : 'HASH' eq ref $f ? $f->{active} : undef;
+    $client->{_utility}{feature_add}->($client->{_rootctx}, $f)
+      if ProjectNameHelpers::is_true($active);
+  }
+  return $client;
+}
+
 # Whether a client of these options would sign: its scheme is one the hmac
 # feature signs with.
 sub signs {
   my ($opts) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
   my %scope = map { exists $opts->{$_} ? ($_ => $opts->{$_}) : () } qw(auth server base);
-  my $kind = ProjectNameHelpers::gpath(
-    ProjectNameSDK->test(undef, \%scope)->options_map(), '__derived__.scheme.kind') // '';
-  return 'hmac' eq $kind;
+  my $held = at_home(ProjectNameSDK->test(undef, at_path(\%scope))->options_map());
+  my $name = 'HASH' eq ref $held->{auth} ? $held->{auth}{scheme} : undef;
+  return 0 unless defined $name;
+  my ($scheme) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq $name }
+    @{ ProjectNameConfig::shared_config()->{schemes} // [] };
+  return 'hmac' eq ((defined $scheme ? $scheme->{kind} : undef) // '');
 }
 
 # A test of where the credential goes needs a scheme that places one. Where a
@@ -294,7 +422,7 @@ sub keyed {
 
   my $config = ProjectNameConfig::make_config();
   my $where = sub { my ($auth) = @_; ('HASH' eq ref $auth ? $auth->{in} : undef) // 'header' };
-  my $primary = $where->(ProjectNameHelpers::gpath($config, 'options.auth'));
+  my $primary = $where->(at_home($config->{options} // {})->{auth});
   for my $scheme (@{ $config->{schemes} // [] }) {
     next if 'hmac' eq ($scheme->{kind} // '') || $primary ne $where->($scheme->{auth});
     my %auth = ('HASH' eq ref $opts->{auth} ? %{ $opts->{auth} } : (), 'scheme' => $scheme->{name});

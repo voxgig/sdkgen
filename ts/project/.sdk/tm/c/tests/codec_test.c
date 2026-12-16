@@ -631,7 +631,7 @@ static voxgig_value* bare_next(void* ud, voxgig_value* arg) {
 // A client the suite cannot build fails it, naming why.
 static ProjectNameSDK* built(voxgig_value* opts) {
   PNError* err = NULL;
-  ProjectNameSDK* sdk = projectname_sdk_new(opts, &err);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(opts), &err);
   if (NULL == sdk) {
     fprintf(stderr, "codec: no client: %s\n", NULL == err ? "" : err->msg);
     abort();
@@ -1174,7 +1174,7 @@ int main(void) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", PORT);
   PNError* cerr = NULL;
-  CLIENT = projectname_sdk_new(cmap(2, "base", v_str(base), "auth", v_null()), &cerr);
+  CLIENT = projectname_sdk_new(at_path(cmap(2, "base", v_str(base), "auth", v_null())), &cerr);
   CHECK(NULL != CLIENT, "a live client");
 
   voxgig_value* entities = getp(shared_config(), "entity");

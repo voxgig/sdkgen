@@ -49,6 +49,63 @@ const PY_FORMS: [string, RegExp][] = [
   ['a spec default by a literal key', /\bOPTSPEC(\.get\(|\[)/],
 ]
 
+const RB_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)&?\.options\b(?!\s*=[^=])/],
+  ['the copy options_map hands a caller', /\bclient&?\.options_map\b/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx&?\.)?options\b/],
+  ['a config default by its id', /\bconfig\[\s*["']options["']\s*\]/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bOPTSPEC\s*\[/],
+]
+
+const PHP_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /(\$|->)_?(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy options_map() hands a caller', /->options_map\(\)/],
+  ['an option by a literal key in a map', /\bget(prop|path)\(\s*\$(ctx->)?options\b/i],
+  ['a config default by its id',
+    /\bconfig(\(\))?\s*\[\s*['"]options['"]\s*\]|\bget(prop|path)\(\s*\$(ctx->)?config\s*,\s*['"]options\b/i],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /::optspec\(\)\s*\[/],
+]
+
+const PERL_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context',
+    /\$_?(ctx|rootctx)->\{options\}(?!\s*=[^=~])|\{_?rootctx\}\s*(->)?\s*\{options\}(?!\s*=[^=~])/],
+  ['the copy options_map() hands a caller', /->options_map\b/],
+  ['an option by a literal key in a map', /\b(gpath|gp|getpath|getprop)\(\s*\$(ctx->\{)?options\b/],
+  ['a config default by its id',
+    /\{config\}\s*(->)?\s*\{options\}|\$config->\{options\}|\b(gpath|gp|getpath|getprop)\(\s*\$(ctx->\{)?config\}?\s*,\s*'options\b/],
+  ['a credential key constant', /\$OPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\boptspec\(\)\s*->\s*\{/],
+]
+
+// A rust context holds its options in a RefCell, and a borrow_mut builds it.
+// A feature reads its own options by key, so only the client's map is a form.
+const RUST_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options\.borrow\(\)/],
+  ['the copy options_map() hands a caller', /\.options_map\(\)/],
+  ['an option by a literal key in a map', /\bvs::get_prop\(\s*&?options\b|\bgetpath\(&\[[^\]]*\],\s*&?options\b/],
+  ['a config default by its id',
+    /\bgetpath\(&\["options"|\bgetp\(\s*&?(ctx\.)?config(\.borrow\(\))?\s*,\s*"options"\s*\)/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\boptspec\(\)\s*,\s*"/],
+]
+
+// An assignment builds the context or the client; the copy clones the client's own map.
+const C_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy sdk_options_map() hands a caller', /\bsdk_options_map\((?!ProjectNameSDK\*)/],
+  ['the client\'s options map', /(?<!voxgig_clone\()\b(sdk|client(\([^)]*\))?)->_?options\b(?!\s*=[^=])/],
+  ['a config default by its id', /\bget\w*\(\s*(ctx->)?config\s*,\s*"options"/],
+  ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
+  ['a spec default by a literal key', /\bget\w*\(\s*shared_optspec\(\)\s*,\s*"/],
+]
+
 // A nil check or an assignment builds the context; it reads no option.
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
@@ -69,12 +126,29 @@ const GO_CONSUMER_FORMS: [string, RegExp][] = [
     /\bf?opts\[\s*"(apikey|secret|server|base|feature)"\s*\]\s*=|map\[string\]any\{\s*"(apikey|secret|server|base)"\s*:/],
 ]
 
+// A cpp feature reads its own options from a map named as the client's is, so
+// a literal key is an option read only where it names a client option.
+const CPP_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
+  ['the copy the client hands a caller', /\bclient->options\b(?!\s*=[^=])|(->|\.)optionsMap\(\)/],
+  ['an option by a literal key in a map',
+    /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*(ctx->|rootctx->)?(options|opts)\s*,\s*(\{\s*)?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
+  ['a config default by its id',
+    /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*(ctx->)?config\s*,\s*(\{\s*)?"options"/],
+  ['a spec default by a literal key',
+    /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*sharedOptspec\(\)\s*,\s*(\{\s*)?"/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
 const GO_CLIENT_MAP = /\bGet(Prop|Path)\(\s*sdk\.options\b|\bsdk\.options\s*\[|:=\s*sdk\.options\b/
+const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
+const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
+const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
 
-// A py target's templates comment with a hash, its components as ts does.
+// py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
 
 // A target's runtime sits under `src` unless its reader names other roots.
@@ -108,6 +182,13 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]Main_py-data\.ts$/,
     roots: ['pkg'], comment: PY_COMMENT, client: PY_CLIENT_MAP,
   },
+  // An rb template's runtime sits in its own folders, beside its tests.
+  rb: {
+    forms: RB_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.rb$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.rb$/,
+    roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: RB_CLIENT_MAP,
+  },
   // A java template's runtime sits in its package folders.
   java: {
     forms: JAVA_FORMS,
@@ -115,6 +196,38 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]core[\\/]SdkClient\.java$/,
     roots: ['core', 'utility', 'feature'],
     client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+  },
+  // php's runtime sits in its class folders; the vendored libraries are not read.
+  php: {
+    forms: PHP_FORMS,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.php$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.php$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\$this->options\s*\[|\bget(prop|path)\(\s*\$this->options\b/i,
+    skip: /^tm[\\/]php[\\/](utility[\\/]struct|feature[\\/]secrets[\\/](plugin|sekreto))[\\/]/,
+  },
+  // A perl template's runtime sits in its package folders, as java's does.
+  perl: {
+    forms: PERL_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.pm$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.pm$/,
+    roots: ['core', 'utility', 'feature'], comment: PY_COMMENT, client: PERL_CLIENT_MAP,
+  },
+  // A rust template's runtime sits in its module folders; the vendored libraries are not read.
+  rust: {
+    forms: RUST_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.rs$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.rs$/,
+    roots: ['core', 'utility', 'feature'],
+    client: /\bget(p|path)\([^;]*\bself\.options\b/,
+    skip: /^tm[\\/]rust[\\/](utility[\\/]voxgigstruct|feature[\\/]secrets[\\/](plugins?|sekreto))[\\/]/,
+  },
+  // A c template's runtime sits in its own folders, beside its tests.
+  c: {
+    forms: C_FORMS,
+    boundary: /[\\/]utility[\\/](make_options|option)\.c$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.c$/,
+    roots: ['core', 'utility', 'feature'],
   },
   // go's sources sit at the top of its tree, beside its tests.
   go: {
@@ -124,6 +237,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.go$/,
     roots: [''],
     skip: /^tm[\\/]go[\\/]test[\\/]|_test\.go$/,
+  },
+  // cpp's client sits in its core header; the vendored libraries are not read.
+  cpp: {
+    forms: CPP_FORMS,
+    client: CPP_CLIENT_MAP,
+    boundary: /[\\/]utility[\\/](make_options|option)\.(cpp|hpp)$/,
+    main: /[\\/]core[\\/]types\.hpp$/,
+    roots: ['core', 'utility', 'feature'],
+    skip: /^tm[\\/]cpp[\\/](utility[\\/]voxgigstruct|feature[\\/](hmac|secrets[\\/](plugin|sekreto)))[\\/]/,
   },
 }
 
@@ -301,6 +423,174 @@ describe('options are read through the table', () => {
     assert.ok(!PY_FORMS.some(([, form]) => form.test('        self._rootctx.options = self.options')))
     assert.ok(!PY_FORMS.some(([, form]) =>
       form.test('                vs.getpath(OPTSPEC, OPTION["limit.buffer"]["path"])):')))
+  })
+
+
+  test('rb: each form finds the read it names', () => {
+    const old = [
+      'featureorder = ProjectNameStruct.getpath(@options, "__derived__.featureorder")',
+      'max = Float(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"].to_s : "", exception: false)',
+      'options = ctx.client.options_map',
+      'base = ProjectNameStruct.getprop(options, "base") || ""',
+      'cfgopts = config["options"].is_a?(Hash) ? config["options"] : {}',
+      'secret = ${spec.Name}Struct.getprop(options, OPTION_SECRET, NOT_FOUND)',
+      'make_config(ProjectNameSchema::OPTSPEC["clean"])',
+      'allow_op = ProjectNameStruct.getpath(@options, "allow.op")',
+    ]
+    for (const line of old) {
+      assert.ok(RB_FORMS.some(([, form]) => form.test(line)) || RB_CLIENT_MAP.test(line), line)
+    }
+    const builds = [
+      '    @_rootctx.options = @options',
+      '    out = ProjectNameStruct.clone(@options)',
+      '      numeric_option(ProjectNameStruct.getpath(ProjectNameSchema::OPTSPEC, entry["path"]), RAW_DEFAULT_MAX))',
+      '    @options = options.is_a?(Hash) ? options : {}',
+    ]
+    for (const line of builds) {
+      assert.ok(!RB_FORMS.some(([, form]) => form.test(line)) && !RB_CLIENT_MAP.test(line), line)
+    }
+  })
+
+
+  test('perl: each form finds the read it names', () => {
+    const old = [
+      "  my $needs = ProjectNameHelpers::gpath($options, '__derived__.scheme.needs');",
+      '  my $options = $ctx->{options} || {};',
+      '  my $options = $ctx->{client}->options_map;',
+      "  my $apikey = Voxgig::Struct::getprop($options, $OPTION_APIKEY, $NOT_FOUND);",
+      "  my $declared = ProjectNameHelpers::gpath($ctx->{config}, 'options.auth');",
+      "  return origin_of(ProjectNameHelpers::gp($ctx->{options}, 'base'));",
+      "  my $limit = ProjectNameSchema::optspec()->{maxBuffer};",
+    ]
+    for (const line of old) {
+      assert.ok(PERL_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      "    ProjectNameHelpers::gpath($self->{options}, 'allow.op'), $op);",
+      "  my $extend = $self->{options}{extend};",
+    ]) {
+      assert.ok(PERL_CLIENT_MAP.test(line), line)
+    }
+    for (const line of [
+      '  $self->{_rootctx}{options} = $self->{options};',
+      '  $ctx->{options} = $utility->{make_options}->($ctx);',
+      '  my $out = Voxgig::Struct::clone($self->{options});',
+      "  ProjectNameOption::walk(ProjectNameSchema::optspec(), $path);",
+    ]) {
+      assert.ok(!PERL_FORMS.some(([, form]) => form.test(line)) && !PERL_CLIENT_MAP.test(line), line)
+    }
+  })
+
+
+  test('rust: each form finds the read it names', () => {
+    const old = [
+      '        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {',
+      '    let base = getp(&ctx.options.borrow(), "base");',
+      '    let options = client.options_map();',
+      '    let apikey = vs::get_prop(&options, &Value::str(OPTION_APIKEY), Value::str(NOT_FOUND));',
+      '        let declared = getpath(&["options", "auth"], &config);',
+      '        &getp(&crate::core::schema::optspec(), "maxBuffer"),',
+    ]
+    for (const line of old) {
+      assert.ok(RUST_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(READERS.rust.client?.test('        allowed(&getpath(&["allow", "op"], &self.options.borrow()), op)'))
+    for (const line of [
+      '        *rootctx.options.borrow_mut() = vs::clone(&opts);',
+      '        vs::clone(&self.options.borrow())',
+      '        &walk(&crate::core::schema::optspec(), &path("limit.buffer")),',
+      '    let cb = getp(options, "onInvalid");',
+    ]) {
+      assert.ok(!RUST_FORMS.some(([, form]) => form.test(line)) && !READERS.rust.client?.test(line), line)
+    }
+  })
+
+
+  test('c: each form finds the read it names', () => {
+    const old = [
+      '  voxgig_value* kind = getpath3(options, "__derived__", "scheme", "kind");',
+      '  voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;',
+      '  return allow_list_has(getpath2(sdk->options, "allow", "op"), op);',
+      '  const char* base = get_str(e->vt->client(e)->options, "base");',
+      '  const char* base = ctx->spec ? ctx->spec->base : get_str(ctx->options, "base");',
+      '  voxgig_value* declared = NULL == ctx->config ? NULL : getpath2(ctx->config, "options", "auth");',
+      '  voxgig_value* akey_key = voxgig_new_string(OPTION_APIKEY);',
+      '  int64_t fallback = transfer_numeric_option(getp(shared_optspec(), "maxBuffer"),',
+      '  voxgig_value* options = v_share(sdk->options);',
+    ]
+    for (const line of old) {
+      assert.ok(C_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    for (const line of [
+      '  sdk->_options = opts;',
+      '  rootctx->options = v_share(opts);',
+      '  ctx->options = cs.options ? cs.options : (basectx ? basectx->options : voxgig_new_undef());',
+      'voxgig_value* sdk_options_map(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }',
+      '  voxgig_value* sink = getp(af->options, "sink");',
+      '    option_walk(shared_optspec(), option_path("limit.buffer")), MAX_BUFFER_DEFAULT, 0);',
+    ]) {
+      assert.ok(!C_FORMS.some(([, form]) => form.test(line)), line)
+    }
+  })
+
+
+  test('php: each form finds the read it names', () => {
+    const old = [
+      "$testmode = true === Struct::getpath($options, ['__derived__', 'testmode']);",
+      "$max = ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null, self::MAX_BUFFER);",
+      '$options = $ctx->client->options_map();',
+      "$base = Struct::getprop($options, 'base');",
+      "$configopts = $ctx->config['options'] ?? [];",
+      "$co = \\Voxgig\\Struct\\Struct::getprop($config, 'options');",
+      '$apikey = Struct::getprop($options, self::OPTION_APIKEY, self::NOT_FOUND);',
+      "$dflt = ProjectNameSchema::optspec()['maxBuffer'] ?? null;",
+      '$opts = $this->_rootctx->options;',
+    ]
+    for (const line of old) {
+      assert.ok(PHP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(READERS.php.client?.test('return ProjectNamePrepareMethod::allowed(Struct::getpath($this->options, "allow.op"), $op);'))
+    assert.ok(!PHP_FORMS.some(([, form]) => form.test('        $this->_rootctx->options = $this->options;')))
+    assert.ok(!PHP_FORMS.some(([, form]) => form.test("        $max = is_numeric($this->options['max'] ?? null) ? (int)$this->options['max'] : 1000;")))
+    assert.ok(!PHP_FORMS.some(([, form]) =>
+      form.test("            ProjectNameOption::walk(ProjectNameSchema::optspec(), ProjectNameOption::path('limit.buffer')),")))
+  })
+
+
+  test('cpp: each form finds the read it names', () => {
+    const old = [
+      'Value featureOrder = Struct::getpath(options, {"__derived__", "featureorder"});',
+      'Value options = ctx->options.is_map() ? ctx->options',
+      'std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));',
+      'Value options = ctx->client->optionsMap();',
+      'liveopts_ = (nullptr != client && client->options.is_map()) ? client->options : ctx->options;',
+      'Value apikey = getp(options, "apikey", Value(NOT_FOUND));',
+      'std::string declared = as_str(Struct::getpath(options, {"auth", "name"}));',
+      'Value sysFetch = Struct::getpath(opts, {"system", "fetch"});',
+      'Value declared = Struct::getpath(ctx->config, {"options", "auth"});',
+      'int64_t fallback = numericOption(getp(sharedOptspec(), "maxBuffer"), 16777216);',
+    ]
+    for (const line of old) {
+      assert.ok(CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(CPP_CLIENT_MAP.test('return util::allowed(Struct::getpath(options, {"allow", "op"}), op);'))
+    const builds = [
+      '  rootctx->options = _options;',
+      '  options = optionsMap();',
+      '  Value out = Struct::clone(_options);',
+      '  if (options.is_undef() && basectx) options = basectx->options;',
+    ]
+    for (const line of builds) {
+      assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)) && !CPP_CLIENT_MAP.test(line), line)
+    }
+    // A feature's own map, outside the client's file, where the client's form is not read.
+    for (const line of [
+      '    Value sink = getp(options, "sink");',
+      '    Value entity = Helpers::toMapAny(getp(options, "entity"));',
+      '  int64_t fallback = numericOption(optionWalk(sharedOptspec(), optionPath("limit.buffer")),',
+    ]) {
+      assert.ok(!CPP_FORMS.some(([, form]) => form.test(line)), line)
+    }
   })
 
 

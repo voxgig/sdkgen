@@ -13,6 +13,7 @@ require_relative 'base_feature'
 require_relative '../utility/binary'
 require_relative '../utility/media'
 require_relative '../utility/transfer'
+require_relative '../utility/option'
 require_relative 'binary/binary_session'
 
 class ProjectNameBinaryFeature < ProjectNameBaseFeature
@@ -638,10 +639,11 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer["total"] = length
 
     memory = mode == "memory"
-    max = ProjectNameUtilities.numeric_option(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"] : nil, MAX_BUFFER)
+    buffer = ProjectNameUtilities::OPTION["limit.buffer"]
+    max = ProjectNameUtilities.numeric_option(ProjectNameUtilities.option(ctx, buffer), MAX_BUFFER)
     if memory && !length.nil? && length > max
       raise ctx.make_error("binary_too_large", "response: body of #{length} bytes exceeds " \
-        "maxBuffer (#{max} bytes)")
+        "#{buffer["path"]} (#{max} bytes)")
     end
 
     offered = status == 206 ? nil : value.call("repr-digest")
@@ -676,7 +678,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     {
       "length" => length,
       "cap" => memory ? max : length.nil? ? ProjectNameUtilities.numeric_option(@options["maxBytes"], MAX_BYTES) : nil,
-      "capName" => memory ? "maxBuffer" : "maxBytes",
+      "capName" => memory ? buffer["path"] : "maxBytes",
       "digest" => @plugins["digest"].nil? ? nil : digest,
       "coded" => encoded,
     }

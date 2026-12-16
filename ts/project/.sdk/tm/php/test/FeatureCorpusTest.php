@@ -33,6 +33,123 @@ class FeatureCorpusTest extends TestCase
 
     private const DIRECT = ['key' => 'direct', 'accessor' => '', 'entity' => '', 'op' => 'direct'];
 
+    // Each option by its id and by each path it was set at, and each
+    // feature's options by the key its source reads.
+    private static ?array $byname = null;
+    private static array $bykey = [];
+
+    private static function byName(): array
+    {
+        if (null === self::$byname) {
+            self::$byname = [];
+            foreach (ProjectNameSchema::option() as $id => $entry) {
+                self::$byname[(string) $id] = $entry;
+                foreach ($entry['was'] ?? [] as $was) {
+                    self::$byname[$was] = $entry;
+                }
+                if (isset($entry['feature'])) {
+                    self::$bykey[$entry['feature'] . '.' . $entry['key']] = $entry;
+                }
+            }
+        }
+        return self::$byname;
+    }
+
+    private static function isMap(mixed $val): bool
+    {
+        return is_array($val) && ([] === $val || !array_is_list($val));
+    }
+
+    // Where this SDK sets an option, by its id; a name no option has, beneath
+    // one that has, follows it.
+    private static function pathOf(string $name): string
+    {
+        $head = null;
+        foreach (array_keys(self::byName()) as $n) {
+            $n = (string) $n;
+            if (($name === $n || str_starts_with($name, $n . '.'))
+                && (null === $head || strlen($n) > strlen($head))) {
+                $head = $n;
+            }
+        }
+        return null === $head ? $name : self::byName()[$head]['path'] . substr($name, strlen($head));
+    }
+
+    // A value at a dotted path, merged with a map already there unless it replaces it.
+    private static function place(array &$node, string $path, mixed $value, bool $replace = false): void
+    {
+        $keys = explode('.', $path);
+        $last = array_pop($keys);
+        foreach ($keys as $key) {
+            if (!self::isMap($node[$key] ?? null)) {
+                $node[$key] = [];
+            }
+            $node = &$node[$key];
+        }
+        $here = $node[$last] ?? null;
+        $node[$last] = !$replace && self::isMap($here) && self::isMap($value)
+            ? array_replace($here, $value) : $value;
+    }
+
+    /**
+     * A case names an option by its id, or a path it was set at (D36): each
+     * is placed where this SDK sets it, before tokens are read, so a token
+     * stays as the case wrote it. A feature's own key is renamed within its
+     * entry while the option stays in the feature's block.
+     */
+    private static function translated(array $kase): array
+    {
+        $names = array_map('strval', array_keys(self::byName()));
+        $options = [];
+        $visit = function (array $node, string $prefix) use (&$visit, &$options, $names): void {
+            foreach ($node as $key => $value) {
+                $name = '' === $prefix ? (string) $key : $prefix . '.' . $key;
+                $deeper = false;
+                if (is_array($value) && [] !== $value && !array_is_list($value)) {
+                    foreach ($names as $n) {
+                        if (str_starts_with($n, $name . '.')) {
+                            $deeper = true;
+                            break;
+                        }
+                    }
+                }
+                if ($deeper) {
+                    $visit($value, $name);
+                } else {
+                    self::place($options, self::pathOf($name), $value);
+                }
+            }
+        };
+        $visit(is_array($kase['options'] ?? null) ? $kase['options'] : [], '');
+
+        $block = self::pathOf('feature') . '.';
+        $entry = function ($item) use (&$options, $block) {
+            if (!is_array($item) || !is_string($item['name'] ?? null)) {
+                return $item;
+            }
+            $own = $block . $item['name'] . '.';
+            $out = [];
+            foreach ($item as $key => $val) {
+                $opt = 'name' === $key ? null
+                    : (self::byName()['feature.' . $item['name'] . '.' . $key]
+                        ?? self::$bykey[$item['name'] . '.' . $key] ?? null);
+                if (null === $opt) {
+                    $out[$key] = $val;
+                } elseif (str_starts_with($opt['path'], $own)) {
+                    self::place($out, substr($opt['path'], strlen($own)), $val);
+                } else {
+                    self::place($options, $opt['path'], $val);
+                }
+            }
+            return $out;
+        };
+        if (is_array($kase['feature'] ?? null) && array_is_list($kase['feature'])) {
+            $kase['feature'] = array_map($entry, $kase['feature']);
+        }
+        $kase['options'] = $options;
+        return $kase;
+    }
+
     private static function corpus(): array
     {
         $path = __DIR__ . '/../SDKREL/.sdk/test/test.json';
@@ -134,13 +251,22 @@ class FeatureCorpusTest extends TestCase
         // scripted fetcher still stands - the FEATURE is transport: 'base'
         // and would shadow it.
         // A case's `options` are client options beside its features: a
-        // credential, a seam, even `test` itself.
-        $opts = array_merge(['test' => ['active' => true]],
-            is_array($kase['options'] ?? null) ? $kase['options'] : []);
-        $opts['utility'] = ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)];
-        if (isset($kase['feature'])) {
-            $opts['feature'] = $kase['feature'];
+        // credential, a seam, even `test` itself. A key a token became is a
+        // dotted path.
+        $opts = [];
+        self::place($opts, self::pathOf('test.active'), true);
+        $given = [];
+        foreach (is_array($kase['options'] ?? null) ? $kase['options'] : [] as $key => $val) {
+            self::place($given, (string) $key, $val);
         }
+        foreach ($given as $key => $val) {
+            $opts[$key] = $val;
+        }
+        if (isset($kase['feature'])) {
+            self::place($opts, self::pathOf('feature'), $kase['feature'], true);
+        }
+        self::place($opts, self::pathOf('utility'),
+            ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)], true);
         return new ProjectNameSDK($opts);
     }
 
@@ -489,6 +615,11 @@ class FeatureCorpusTest extends TestCase
 
     private static function stepCall($client, array $op, array $step, array $ctrl)
     {
+        // A step's headers are its call's own, passed through the control.
+        if (isset($step['headers'])) {
+            $ctrl['headers'] = array_replace(is_array($ctrl['headers'] ?? null) ? $ctrl['headers'] : [],
+                $step['headers']);
+        }
         // A `direct` step is a raw request, which fails unless it answers 2xx.
         if (isset($step['direct'])) {
             $res = $client->direct(array_merge($step['direct'], ['ctrl' => $ctrl]));
@@ -506,16 +637,7 @@ class FeatureCorpusTest extends TestCase
             }
             return $items;
         }
-        if (!isset($step['headers'])) {
-            return self::invoke($client, $op, $ctrl, $args);
-        }
-        $prior = $client->options;
-        $client->options['headers'] = array_merge($prior['headers'] ?? [], $step['headers']);
-        try {
-            return self::invoke($client, $op, $ctrl, $args);
-        } finally {
-            $client->options = $prior;
-        }
+        return self::invoke($client, $op, $ctrl, $args);
     }
 
     /** Replace #OPn throughout a case, keys included. */
@@ -798,13 +920,16 @@ class FeatureCorpusTest extends TestCase
     {
         $label = (string)($kase['name'] ?? '');
         $sent = [];
-        $opts = array_merge($kase['options'] ?? [], [
-            'test' => ['active' => true],
-            'utility' => ['fetcher' => self::bytesFetcher($kase['res'] ?? [['status' => 200, 'body' => '']], $sent)],
-        ]);
-        if (isset($kase['feature'])) {
-            $opts['feature'] = $kase['feature'];
+        $opts = [];
+        foreach (is_array($kase['options'] ?? null) ? $kase['options'] : [] as $key => $val) {
+            self::place($opts, (string) $key, $val);
         }
+        self::place($opts, self::pathOf('test.active'), true);
+        if (isset($kase['feature'])) {
+            self::place($opts, self::pathOf('feature'), $kase['feature'], true);
+        }
+        self::place($opts, self::pathOf('utility'),
+            ['fetcher' => self::bytesFetcher($kase['res'] ?? [['status' => 200, 'body' => '']], $sent)], true);
         $client = new ProjectNameSDK($opts);
         $acc = $ref['accessor'];
         $ent = $client->$acc();
@@ -861,7 +986,7 @@ class FeatureCorpusTest extends TestCase
         }
         $ran = 0;
         foreach ($cases as $raw) {
-            $kase = self::resolve($raw, ['#SLOT1' => $ref['slot'], '#MEDIA' => $ref['media']]);
+            $kase = self::resolve(self::translated($raw), ['#SLOT1' => $ref['slot'], '#MEDIA' => $ref['media']]);
             $label = (string)($kase['name'] ?? '');
             $ran++;
             try {
@@ -876,6 +1001,107 @@ class FeatureCorpusTest extends TestCase
         if (0 === $ran) {
             $failed[] = 'every feature.binary case was skipped';
         }
+    }
+
+    /**
+     * One case: refused at construction, or its steps run against a client of
+     * its options, then what it expects of the requests, the sink and, for a
+     * feature section, the feature's own record.
+     */
+    private function runCase(array $kase, array $byKey, ?string $feature = null): void
+    {
+        $label = (string)($kase['name'] ?? '');
+        if (isset($kase['refused'])) {
+            $this->refusal($kase, $label);
+            return;
+        }
+
+        $sent = [];
+        $at = [];
+        $got = [];
+        $sunk = [];
+        $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
+        $client = self::buildClient($kase, $sent, $at, $got);
+
+        // A case-level ctrl is one control every step shares. PHP passes
+        // arrays by value, so the paging record is carried on by hand, as the
+        // features reference describes.
+        $shared = $kase['ctrl'] ?? null;
+        foreach (($kase['op'] ?? []) as $step) {
+            $op = isset($step['direct']) ? self::DIRECT : ($byKey[$step['op'] ?? ''] ?? null);
+            $this->assertNotNull($op, "$label: no operation " . ($step['op'] ?? ''));
+            if (is_array($shared) && isset($client->_paging['last'])) {
+                $shared['paging'] = $client->_paging['last'];
+            }
+            $ctrl = $step['ctrl'] ?? $shared ?? [];
+            $wanterr = $step['err'] ?? null;
+
+            foreach (self::calls($client, $op, $step, $ctrl) as $err) {
+                if (null === $err) {
+                    $this->assertNull($wanterr,
+                        "$label: {$op['key']} was expected to fail, and did not");
+                    continue;
+                }
+                if ($err instanceof \PHPUnit\Framework\AssertionFailedError) {
+                    throw $err;
+                }
+                $this->assertNotNull($wanterr,
+                    "$label: {$op['key']} failed unexpectedly: " . $err->getMessage());
+                if (is_string($wanterr)) {
+                    // The CODE, not the message: make_error prefixes and
+                    // humanises the text, so matching it would pass on any
+                    // error that mentioned the word.
+                    //
+                    // `sdk_code`, not `code`: Exception::$code is a protected
+                    // int on every PHP throwable, so the SDK carries its own
+                    // string code beside it.
+                    $code = property_exists($err, 'sdk_code') ? $err->sdk_code : null;
+                    $this->assertSame($wanterr, $code,
+                        "$label: wrong error code (" . $err->getMessage() . ')');
+                }
+            }
+        }
+
+        if (isset($kase['pace'])) {
+            $most = self::busiest($at, (float)$kase['pace']['ms']);
+            $this->assertLessThanOrEqual($kase['pace']['max'], $most,
+                "$label: $most requests within {$kase['pace']['ms']} ms, "
+                . "want at most {$kase['pace']['max']}");
+        }
+
+        if (isset($kase['sent'])) {
+            $this->checkSent($sent, $got, $kase['sent'], $label);
+        }
+        if (isset($kase['sink'])) {
+            $this->subset($sunk, $kase['sink'], "$label: sink");
+        }
+        if (null !== $feature) {
+            $this->subset(self::record($client, $feature), $kase['out'] ?? [], "$label: _$feature");
+        }
+    }
+
+    /**
+     * #WAS and #NOW: an option's earlier path and the path it is set at now;
+     * #RETIRED: an option that is retired; #REQUIRED: one that is required.
+     */
+    private static function optionTokens(): array
+    {
+        $entries = ProjectNameSchema::option();
+        ksort($entries, SORT_STRING);
+        $tokens = [];
+        foreach ($entries as $e) {
+            if (!isset($tokens['#WAS']) && true === $e['active'] && [] !== ($e['was'] ?? [])) {
+                $tokens['#WAS'] = $e['was'][0];
+                $tokens['#NOW'] = $e['path'];
+            }
+            if (!isset($tokens['#RETIRED']) && null !== ($e['retired'] ?? null)) {
+                $tokens['#RETIRED'] = $e['path'];
+            }
+            if (!isset($tokens['#REQUIRED']) && true === $e['active'] && true === ($e['required'] ?? null)) {
+                $tokens['#REQUIRED'] = $e['path'];
+            }
+        }
+        return $tokens;
     }
 
     public function testCorpusCarriesAFeatureSection(): void
@@ -1039,78 +1265,13 @@ class FeatureCorpusTest extends TestCase
                 if (null !== $signing) {
                     $tokens['#HMAC'] = $signing['name'];
                 }
-                $kase = self::resolve($raw, $tokens);
+                $kase = self::resolve(self::translated($raw), $tokens);
                 $label = (string)($kase['name'] ?? '');
                 $ran++;
 
                 // Every failing case is reported, not only the first.
                 try {
-                    if (isset($kase['refused'])) {
-                        $this->refusal($kase, $label);
-                        continue;
-                    }
-
-                    $sent = [];
-                    $at = [];
-                    $got = [];
-                    $sunk = [];
-                    $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
-                    $client = self::buildClient($kase, $sent, $at, $got);
-
-                    // A case-level ctrl is one control every step shares. PHP
-                    // passes arrays by value, so the paging record is carried
-                    // on by hand, as the features reference describes.
-                    $shared = $kase['ctrl'] ?? null;
-                    foreach (($kase['op'] ?? []) as $step) {
-                        $op = isset($step['direct']) ? self::DIRECT : ($byKey[$step['op'] ?? ''] ?? null);
-                        $this->assertNotNull($op, "$label: no operation " . ($step['op'] ?? ''));
-                        if (is_array($shared) && isset($client->_paging['last'])) {
-                            $shared['paging'] = $client->_paging['last'];
-                        }
-                        $ctrl = $step['ctrl'] ?? $shared ?? [];
-                        $wanterr = $step['err'] ?? null;
-
-                        foreach (self::calls($client, $op, $step, $ctrl) as $err) {
-                            if (null === $err) {
-                                $this->assertNull($wanterr,
-                                    "$label: {$op['key']} was expected to fail, and did not");
-                                continue;
-                            }
-                            if ($err instanceof \PHPUnit\Framework\AssertionFailedError) {
-                                throw $err;
-                            }
-                            $this->assertNotNull($wanterr,
-                                "$label: {$op['key']} failed unexpectedly: " . $err->getMessage());
-                            if (is_string($wanterr)) {
-                                // The CODE, not the message: make_error prefixes
-                                // and humanises the text, so matching it would
-                                // pass on any error that mentioned the word.
-                                //
-                                // `sdk_code`, not `code`: Exception::$code is a
-                                // protected int on every PHP throwable, so the
-                                // SDK carries its own string code beside it.
-                                $code = property_exists($err, 'sdk_code') ? $err->sdk_code : null;
-                                $this->assertSame($wanterr, $code,
-                                    "$label: wrong error code (" . $err->getMessage() . ')');
-                            }
-                        }
-                    }
-
-                    if (isset($kase['pace'])) {
-                        $most = self::busiest($at, (float)$kase['pace']['ms']);
-                        $this->assertLessThanOrEqual($kase['pace']['max'], $most,
-                            "$label: $most requests within {$kase['pace']['ms']} ms, "
-                            . "want at most {$kase['pace']['max']}");
-                    }
-
-                    if (isset($kase['sent'])) {
-                        $this->checkSent($sent, $got, $kase['sent'], $label);
-                    }
-                    if (isset($kase['sink'])) {
-                        $this->subset($sunk, $kase['sink'], "$label: sink");
-                    }
-                    $this->subset(self::record($client, $name), $kase['out'] ?? [],
-                        "$label: _$name");
+                    $this->runCase($kase, $byKey, $name);
                 } catch (\Throwable $e) {
                     $msg = $e->getMessage();
                     $failed[] = str_starts_with($msg, $label) ? $msg : "$label: $msg";
@@ -1144,5 +1305,100 @@ class FeatureCorpusTest extends TestCase
         }
 
         $this->assertSame([], $failed, count($failed) . ' feature corpus case(s) failed');
+    }
+
+    public function testCorpusCarriesAnOptionSection(): void
+    {
+        if (null === (self::corpus()['option'] ?? null)) {
+            $this->markTestSkipped("this project's test.json has no `option` section - recompile the "
+                . 'corpus to run its cases');
+        }
+        $this->assertNotNull(self::corpus()['option']);
+    }
+
+    // A case needing an option this SDK does not have (#WAS, #RETIRED,
+    // #REQUIRED) skips by name, and a section whose every case does is inert.
+    public function testOptionCorpus(): void
+    {
+        if (null === (self::corpus()['option'] ?? null)) {
+            $this->markTestSkipped("this project's test.json has no `option` section - recompile the "
+                . 'corpus to run its cases');
+        }
+
+        $failed = [];
+        $have = [];
+        $options = self::optionTokens();
+        $ops = self::usableOps(2);
+        $byKey = [];
+        foreach ($ops as $o) {
+            $byKey[$o['key']] = $o;
+        }
+        $names = array_keys(self::corpus()['option']);
+        sort($names);
+        foreach ($names as $name) {
+            $cases = self::corpus()['option'][$name]['basic']['set'] ?? [];
+            $this->assertNotEmpty($cases, "corpus section option.$name ran ZERO cases");
+
+            $ran = 0;
+            $lacking = [];
+            foreach ($cases as $raw) {
+                $text = json_encode($raw);
+                $need = self::tokensUsed($raw);
+                $absent = null;
+                foreach (['#WAS', '#NOW', '#RETIRED', '#REQUIRED'] as $tok) {
+                    if (!isset($options[$tok]) && 1 === preg_match('/' . $tok . '\b/', $text)) {
+                        $absent = $tok;
+                        break;
+                    }
+                }
+                if (null !== $absent) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs %s, which this SDK does not have\n",
+                        $raw['name'] ?? '', $absent));
+                    $lacking[] = $absent;
+                    continue;
+                }
+                if ($need > count($ops)) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs %d operations, this SDK offers %d\n",
+                        $raw['name'] ?? '', $need, count($ops)));
+                    continue;
+                }
+                $missing = self::missingFeature($raw, $have);
+                if (null !== $missing) {
+                    fwrite(STDERR, sprintf(
+                        "skip \"%s\": needs the %s feature, which this SDK does not generate\n",
+                        $raw['name'] ?? '', $missing));
+                    continue;
+                }
+
+                $tokens = $options;
+                for ($i = 0; $i < $need; $i++) {
+                    $tokens['#OP' . ($i + 1)] = $ops[$i]['key'];
+                }
+                $kase = self::resolve(self::translated($raw), $tokens);
+                $label = (string)($kase['name'] ?? '');
+                $ran++;
+                try {
+                    $this->runCase($kase, $byKey);
+                } catch (\Throwable $e) {
+                    $msg = $e->getMessage();
+                    $failed[] = str_starts_with($msg, $label) ? $msg : "$label: $msg";
+                }
+            }
+
+            if (0 === $ran && count($lacking) === count($cases)) {
+                $lacking = array_values(array_unique($lacking));
+                sort($lacking);
+                fwrite(STDERR, sprintf(
+                    "option.%s: inert (every case needs an option this SDK does not have: %s)\n",
+                    $name, implode(', ', $lacking)));
+                continue;
+            }
+            fwrite(STDERR, sprintf("option.%s: ran %d of %d case(s)\n", $name, $ran, count($cases)));
+            if (0 === $ran) {
+                $failed[] = "every option.$name case was skipped";
+            }
+        }
+
+        $this->assertSame([], $failed, count($failed) . ' option corpus case(s) failed');
     }
 }

@@ -26,6 +26,7 @@ use HTTP::Tiny ();
 use Symbol ();
 use Tie::StdHandle ();
 use Time::HiRes ();
+use Cwd ();
 
 # The binary plugins' file calls, faulted where a case arms them and the
 # platform's own until then. A call is bound as its plugin is compiled, so
@@ -46,15 +47,18 @@ BEGIN {
 }
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/../../runner.pm"));
 
 my $JTRUE = Voxgig::Struct::JTRUE();
 my $JFALSE = Voxgig::Struct::JFALSE();
 
-my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef });
+my $PROBE = ProjectNameSDK->new(
+  ProjectNameTestRunner::at_path({ 'base' => 'http://127.0.0.1:1', 'auth' => undef }));
 my $CONFIG = $PROBE->get_root_ctx->{config};
 # The plugins this SDK was generated with, as the active feature holds them.
-my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef,
-  feature => { binary => { active => $JTRUE } } })->{_binary}->plugins };
+my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new(ProjectNameTestRunner::at_path({
+  'base' => 'http://127.0.0.1:1', 'auth' => undef,
+  feature => { binary => { active => $JTRUE } } }))->{_binary}->plugins };
 sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
 
 my $ETAG = '"v1"';
@@ -171,8 +175,8 @@ my $READ = @{ $FOUND->{read} } ? undef : 'this SDK declares no binary slot to re
 
 sub client {
   my ($base, $opts, $sdkopts) = @_;
-  return ProjectNameSDK->new({ base => $base, auth => undef, %{ $sdkopts || {} },
-    feature => { binary => { active => $JTRUE, %{ $opts || {} } } } });
+  return ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => $base, auth => undef,
+    %{ $sdkopts || {} }, feature => { binary => { active => $JTRUE, %{ $opts || {} } } } }));
 }
 
 sub handle {
@@ -1013,7 +1017,7 @@ sub store_cases {
         entity => { $slot->{entity} => { p1 => { id => 'p1', %$id } } },
         binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) => {
           data => $seed, type => $slot->{point}{response}{media}, %{ $extra || {} } } } } },
-      }, { feature => { binary => { active => $JTRUE } } });
+      }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
       return ($sdk, handle($sdk, $slot));
     };
 
@@ -1029,7 +1033,7 @@ sub store_cases {
       my $sdk = ProjectNameSDK->test({
         entity => { $slot->{entity} => { p1 => { id => 'p1', %{ params($slot->{point}) } } } },
         binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) => $seed } } },
-      }, { feature => { binary => { active => $JTRUE } } });
+      }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
       my (undef, $h) = handle($sdk, $slot);
       is($h->bytes, $seed, 'the seed');
       is($h->info->{type}, $slot->{point}{response}{media}, 'the declared type');
@@ -1116,7 +1120,7 @@ sub store_cases {
         entity => { $slot->{entity} => { p1 => { id => 'p1', %{ params($slot->{point}) } } } },
         binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) =>
           { data => 'before', type => $read->{point}{response}{media} } } } },
-      }, { feature => { binary => { active => $JTRUE } } });
+      }, ProjectNameTestRunner::at_path({ feature => { binary => { active => $JTRUE } } }));
       return ($sdk, handle($sdk, $slot));
     };
 
@@ -2379,9 +2383,10 @@ sub hardening_cases {
   if ($read && has('stream') && $featured->('metrics') && $featured->('audit')) {
     $add->('A6: a stream() is recorded as handed over, with no byte count', sub {
       my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-length' => length $FILE), $FILE) });
-      my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => $fetch },
+      my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => 'http://api.test',
+        auth => undef, system => { fetch => $fetch },
         feature => { binary => { active => $JTRUE }, metrics => { active => $JTRUE },
-          audit => { active => $JTRUE } } });
+          audit => { active => $JTRUE } } }));
       my (undef, $h) = handle($sdk, $read);
       my $reader = $h->stream;
       my $size = 0;
@@ -2489,9 +2494,10 @@ sub transport_cases {
         my (undef, $fetch) = scripted(sub { $_[0] =~ m{/plain}
           ? +{ %{ json_reply($json) }, json => sub { JSON::PP->new->decode($json) } }
           : reply(200, $typed->(), $FILE) });
-        my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => $fetch },
+        my $sdk = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ base => 'http://api.test',
+          auth => undef, system => { fetch => $fetch },
           feature => { binary => { active => $JTRUE }, netsim => { active => $JTRUE,
-            body => { cut => { after => 10 }, corrupt => { at => 2 } } } } });
+            body => { cut => { after => 10 }, corrupt => { at => 2 } } } } }));
         my $plain = $sdk->direct({ path => '/plain' });
         ok($plain->{ok}, 'the plain call resolved');
         is_deeply($plain->{data}, { id => 'p1', pad => 'z' x 40 }, 'its data whole');
@@ -2891,7 +2897,8 @@ sub resume_cases {
       binary => { $read->{entity} => { p1 => { ('' eq $read->{slot} ? '$body' : $read->{slot}) => {
         data => $seed, type => $read->{point}{response}{media} } } } },
       net => $net,
-    }, { feature => { binary => { active => $JTRUE, %{ $opts || {} } } } });
+    }, ProjectNameTestRunner::at_path(
+      { feature => { binary => { active => $JTRUE, %{ $opts || {} } } } }));
     return (handle($sdk, $read))[1];
   };
 

@@ -3,6 +3,7 @@ require_relative 'struct/voxgig_struct'
 require_relative 'graphql'
 require_relative 'prepare_method'
 require_relative 'media'
+require_relative 'option'
 require_relative '../core/spec'
 module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
@@ -17,12 +18,11 @@ module ProjectNameUtilities
     end
 
     point = ctx.point
-    options = ctx.options
     utility = ctx.utility
 
-    base = ProjectNameStruct.getprop(options, "base") || ""
-    prefix = ProjectNameStruct.getprop(options, "prefix") || ""
-    suffix = ProjectNameStruct.getprop(options, "suffix") || ""
+    base = ProjectNameUtilities.option(ctx, OPTION["base"]) || ""
+    prefix = ProjectNameUtilities.option(ctx, OPTION["path.prefix"]) || ""
+    suffix = ProjectNameUtilities.option(ctx, OPTION["path.suffix"]) || ""
 
     parts = []
     parts = ProjectNameStruct.getprop(point, "parts") if point
@@ -35,10 +35,10 @@ module ProjectNameUtilities
 
     ctx.spec.method = utility.prepare_method.call(ctx)
 
-    allow_method = ProjectNameStruct.getpath(options, "allow.method")
-    unless ProjectNameUtilities.allowed(allow_method, ctx.spec.method)
+    unless ProjectNameUtilities.allows(ProjectNameUtilities.option(ctx, DERIVED["allowmethod"]), ctx.spec.method)
       return nil, ctx.make_error("spec_method_allow",
-        "Method \"#{ctx.spec.method}\" not allowed by SDK option allow.method value: \"#{allow_method}\"")
+        "Method \"#{ctx.spec.method}\" not allowed by SDK option #{OPTION["allow.method"]["path"]} " \
+        "value: \"#{ProjectNameUtilities.option(ctx, OPTION["allow.method"])}\"")
     end
 
     ctx.spec.params = utility.prepare_params.call(ctx)

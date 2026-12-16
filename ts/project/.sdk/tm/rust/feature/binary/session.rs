@@ -21,6 +21,7 @@ use crate::utility::binary::{
 };
 use crate::utility::clean::{base64_encode, clean_add};
 use crate::utility::media::RAW_BODY;
+use crate::utility::option::{entry, option};
 use crate::utility::transfer::{join_url, numeric_option, transfer_hosts, url_parts, HeaderInt};
 use crate::utility::voxgigstruct::Value;
 
@@ -78,7 +79,7 @@ fn plugin_name(dialect: &str) -> Option<&'static str> {
 }
 
 fn api_origin(ctx: &Rc<Context>) -> Option<String> {
-    let base = getp(&ctx.options.borrow(), "base");
+    let base = option(ctx, entry("base"));
     url_parts(base.as_str()?).map(|u| u.origin())
 }
 

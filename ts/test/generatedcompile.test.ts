@@ -169,7 +169,8 @@ const BACKSTOP_MS = 30 * 1000
 
 
 // Off CI, a tree a test writes where nothing stood goes when the test ends,
-// with its build output; one a suite's before() writes stays for the suite.
+// with its build output; one a suite's before() writes stays for the suite,
+// as does one a test makes before it writes it.
 const testTrees: string[][] = []
 
 function claimTree(root: string): void {
@@ -820,6 +821,15 @@ describe('a lane child off CI', () => {
     })
     strictEqual(Fs.existsSync(made), !LANE_LEAN, made)
     ok(Fs.existsSync(Path.join(kept, 'b.txt')), 'a tree that stood before the test was removed')
+  })
+
+  test('keeps a tree its test made before writing it, once that test ends', async (t) => {
+    const first = Path.join(tmp, 'first')
+    await t.test('makes it, then writes it', () => {
+      Fs.mkdirSync(first)
+      materialise({ 'c.txt': 'c' }, first)
+    })
+    ok(Fs.existsSync(Path.join(first, 'c.txt')), 'a tree its test made before writing it went with that test')
   })
 })
 
@@ -10659,6 +10669,8 @@ type ConcurrencyLane = {
   shares?: string,
   // Model source generated beside the fixture's.
   extra?: string,
+  // Generated with every feature, where the suite races each one's state.
+  every?: boolean,
   prepare?: (sdkroot: string) => string | null,
   command: () => Command | null,
   // Builds and runs the suite with the command's toolchain, naming the build.
@@ -10875,11 +10887,17 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == go ? null : { bin: go, args: GO_CONCURRENCY_ARGS }
     },
     exec: goConcurrency,
+    every: true,
     ran: [
       /^--- PASS: TestConcurrentFirstRequests /m,
       /^--- PASS: TestConcurrentOperationResolution /m,
       /^--- PASS: TestConcurrentCleanRegistry /m,
       /^--- PASS: TestConcurrentRequestsWhileRegistering /m,
+      /^--- PASS: TestConcurrentTestModeClients /m,
+      /^--- PASS: TestConcurrentTestModeRequests /m,
+      /^--- PASS: TestConcurrentStreams /m,
+      /^--- PASS: TestConcurrentFeatures /m,
+      /: features: ran ([1-9]\d*) of \1$/m,
     ],
     race: GO_RACE_REPORT,
   },
@@ -10926,7 +10944,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == scalacli ? null
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
-    ran: [/CONCURRENCY PASS 4 {2}FAIL 0/],
+    // The concurrency checks, and the shared config check that ends every
+    // report.
+    ran: [/CONCURRENCY PASS 5 {2}FAIL 0/],
   },
   {
     target: 'cpp',
@@ -11054,7 +11074,8 @@ describe('concurrent requests on one client share its state', () => {
       (lane.shares ?? 'its operation cache and secret registry'),
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
-        const files = await generateTo(lane.target, sdkroot, lane.extra)
+        const files = await generateTo(lane.target, sdkroot, lane.extra,
+          true === lane.every ? FULLSET_FEATURES : undefined)
 
         ok(null != files[lane.runner],
           'the concurrency test was not generated into the SDK: expected ' + lane.runner)
@@ -16119,6 +16140,8 @@ describe('probes driven through a generated SDK', () => {
       ('' === extra ? '' : '-agent')
     if (!generated.has(key)) {
       const sdkroot = Path.join(tmp, key)
+      // Standing before the test that generates it, the tree outlives that test.
+      Fs.mkdirSync(sdkroot, { recursive: true })
       generated.set(key, generateTo(target, sdkroot, MEDIA_MODEL + extra, features).then(() => sdkroot))
     }
     return generated.get(key)!
@@ -20862,9 +20885,16 @@ function projectReads(files: Record<string, string>): string[] {
   const reads = new Set<string>()
   const quoted = /\.sdk\/test\/((?:entity\/[^/"'\s]+\/[^/"'\s]+TestData\.json)|test\.json)/g
   const joined = /"entity",\s*"([^"]+)",\s*"([^"]+TestData\.json)"/g
+  // go's entity tests name the file in a spec that setup_test.go joins.
+  const spec = /\bname:\s*"([^"]+)",\s*data:\s*"([^"]+TestData\.json)"/g
+  const joinsSpec = Object.values(files)
+    .some((content) => /"entity",\s*spec\.name,\s*spec\.data\)/.test(content))
   for (const content of Object.values(files)) {
     for (const m of content.matchAll(quoted)) reads.add('.sdk/test/' + m[1])
     for (const m of content.matchAll(joined)) reads.add('.sdk/test/entity/' + m[1] + '/' + m[2])
+    if (joinsSpec) {
+      for (const m of content.matchAll(spec)) reads.add('.sdk/test/entity/' + m[1] + '/' + m[2])
+    }
   }
   return [...reads].sort()
 }
@@ -20916,6 +20946,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'php',
     needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     command: () => phpunitViaComposer(['test']),
+    ran: /^OK(?: \([1-9]\d* tests?,|, but [^\n]*\nTests: [1-9]\d*,)/m,
   },
   {
     target: 'rb',
@@ -20925,6 +20956,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
         'Dir.glob("./test/**/*_test.rb").each { |f| require f }'])
       return null == cmd ? null : { ...cmd, env: process.env }
     },
+    ran: /^[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors\b/m,
   },
   {
     target: 'perl',
@@ -20933,6 +20965,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const prove = toolchain('prove')
       return null == prove ? null : { bin: prove, args: ['-r', '-Ilib', 't/'] }
     },
+    ran: /^Files=[1-9]\d*, Tests=[1-9]\d*,/m,
   },
   {
     target: 'lua',
@@ -20980,6 +21013,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'rust',
     needs: 'make and cargo',
     command: () => null == toolchain('cargo') ? null : makeTest(),
+    ran: /^test result: ok\. [1-9]\d* passed;/m,
   },
   {
     target: 'c',
@@ -20988,6 +21022,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cc = cCompiler()
       return null == cc ? null : makeTest(['CC=' + cc])
     },
+    ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },
   {
     target: 'cpp',
@@ -20996,6 +21031,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cxx = cxxCompiler()
       return null == cxx ? null : makeTest(['-j2', 'CXX=' + cxx])
     },
+    ran: /^[\w.-]+: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m,
   },
   {
     target: 'zig',
