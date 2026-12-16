@@ -1,6 +1,8 @@
 package feature
 
 import (
+	"sync"
+
 	"GOMODULE/core"
 	"GOMODULE/utility"
 )
@@ -10,7 +12,8 @@ type MetricsFeature struct {
 	client  *core.ProjectNameSDK
 	options map[string]any
 
-	// Aggregates (mirrors the ts client._metrics record).
+	// Aggregates (mirrors the ts client._metrics record), changed under mu.
+	mu    sync.Mutex
 	Total *MetricsBucket
 	Ops   map[string]*MetricsBucket
 }
@@ -83,7 +86,9 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 	}
 
 	key := utility.OpFileKey(ctx)
+	moved := transferMoved(ctx)
 
+	f.mu.Lock()
 	op := f.Ops[key]
 	if op == nil {
 		op = &MetricsBucket{}
@@ -93,7 +98,7 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 	f.bump(f.Total, ok, dur)
 	f.bump(op, ok, dur)
 
-	if moved := transferMoved(ctx); nil != moved && !moved.streamed {
+	if nil != moved && !moved.streamed {
 		for _, bucket := range []*MetricsBucket{f.Total, op} {
 			if nil == bucket.Bytes {
 				bucket.Bytes = &MetricsBytes{}
@@ -106,19 +111,36 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 		}
 	}
 
+	var total map[string]any
+	var ops map[string]map[string]any
 	if f.options["sink"] != nil {
-		fsink(f.options["sink"], f.counters(ctx))
+		total, ops = f.records()
 	}
+	f.mu.Unlock()
+
+	if nil != total {
+		fsink(f.options["sink"], f.counters(ctx, total, ops))
+	}
+}
+
+// records copies the counters, under mu, for a sink to read.
+func (f *MetricsFeature) records() (map[string]any, map[string]map[string]any) {
+	ops := map[string]map[string]any{}
+	for name, b := range f.Ops {
+		ops[name] = b.record()
+	}
+	return f.Total.record(), ops
 }
 
 // Each bucket is cleaned on its own, so a sensitive word in an operation name
 // cannot mask the counters filed under it.
-func (f *MetricsFeature) counters(ctx *core.Context) map[string]any {
+func (f *MetricsFeature) counters(ctx *core.Context, total map[string]any,
+	records map[string]map[string]any) map[string]any {
 	ops := map[string]any{}
-	for name, b := range f.Ops {
-		ops[name] = fclean(ctx, b.record())
+	for name, record := range records {
+		ops[name] = fclean(ctx, record)
 	}
-	return map[string]any{"total": fclean(ctx, f.Total.record()), "ops": ops}
+	return map[string]any{"total": fclean(ctx, total), "ops": ops}
 }
 
 func (b *MetricsBucket) record() map[string]any {

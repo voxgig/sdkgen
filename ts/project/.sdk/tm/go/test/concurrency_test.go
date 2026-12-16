@@ -3,9 +3,12 @@ package sdktest
 import (
 	"fmt"
 	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "GOMODULE"
 )
@@ -310,4 +313,170 @@ func TestConcurrentStreams(t *testing.T) {
 	if meta := client.GetRootCtx().Meta; shared != len(meta) {
 		t.Fatalf("the streams wrote into the meta every context of the client shares: %v", meta)
 	}
+}
+
+// concurrentFeature brings a feature's requests to what it keeps for the
+// client: options set beside active, the transport's answer ("fail" with a
+// 503, "slow" after the deadline) and the field that counts each request once.
+type concurrentFeature struct {
+	options map[string]any
+	answer  string
+	count   string
+}
+
+var concurrentFeatures = map[string]concurrentFeature{
+	"audit":       {count: "Records"},
+	"clienttrack": {count: "Requests"},
+	"cost":        {count: "Total.Calls"},
+	"idempotency": {options: map[string]any{"methods": []any{"GET"}}, count: "Issued"},
+	"metrics":     {count: "Total.Count"},
+	"netsim":      {count: "Calls"},
+	"proxy": {options: map[string]any{"url": "http://proxy.concurrency.test:3128"},
+		count: "Routed"},
+	"ratelimit": {options: map[string]any{"rate": 1000000}},
+	"rbac": {options: map[string]any{"rules": map[string]any{"*": "read"},
+		"permissions": []any{"read"}}, count: "Allowed"},
+	"retry": {options: map[string]any{"retries": 1, "minDelay": 0, "maxDelay": 0},
+		answer: "fail", count: "Attempts"},
+	"streaming": {count: "Opened"},
+	"telemetry": {count: "Spans"},
+	"timeout":   {options: map[string]any{"ms": 1}, answer: "slow", count: "Count"},
+}
+
+// concurrentFetch answers each request with a list of one record, or as answer
+// says.
+func concurrentFetch(answer string) func(string, map[string]any) (map[string]any, error) {
+	return func(url string, fetchdef map[string]any) (map[string]any, error) {
+		status, text := 200, "OK"
+		if "fail" == answer {
+			status, text = 503, "Service Unavailable"
+		}
+		if "slow" == answer {
+			time.Sleep(50 * time.Millisecond)
+		}
+		return map[string]any{
+			"status":     status,
+			"statusText": text,
+			"headers":    map[string]any{"content-type": "application/json"},
+			"json":       func() any { return []any{map[string]any{"id": "c1"}} },
+		}, nil
+	}
+}
+
+// concurrentList lists the entity the client's named accessor makes.
+func concurrentList(client *sdk.ProjectNameSDK, accessor string) error {
+	ent := reflect.ValueOf(client).MethodByName(accessor).
+		Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
+		Interface().(sdk.ProjectNameEntityBase)
+	_, err := ent.List(nil, nil)
+	return err
+}
+
+// concurrentLister is the first of the client's entity accessors whose list
+// succeeds, or "" where none does.
+func concurrentLister(client *sdk.ProjectNameSDK) string {
+	entityType := reflect.TypeOf((*sdk.ProjectNameEntityBase)(nil)).Elem()
+	cv := reflect.ValueOf(client)
+	for i := 0; i < cv.NumMethod(); i++ {
+		at := cv.Method(i).Type()
+		name := cv.Type().Method(i).Name
+		if 1 == at.NumIn() && 1 == at.NumOut() && entityType == at.Out(0) &&
+			nil == concurrentList(client, name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// concurrentCount is the field of the client's feature that path names: an
+// int, or the length of a list.
+func concurrentCount(client *sdk.ProjectNameSDK, name, path string) int {
+	for _, f := range client.Features {
+		if name == f.GetName() {
+			v := reflect.ValueOf(f)
+			for _, field := range strings.Split(path, ".") {
+				v = reflect.Indirect(v).FieldByName(field)
+			}
+			if reflect.Slice == v.Kind() {
+				return v.Len()
+			}
+			return int(v.Int())
+		}
+	}
+	return -1
+}
+
+// concurrentFeatureClient is a live client with the named feature active, or
+// with none where name is "".
+func concurrentFeatureClient(name string, run concurrentFeature) (*sdk.ProjectNameSDK, error) {
+	opts := map[string]any{
+		"auth":   nil,
+		"base":   "http://concurrency.test/api",
+		"system": map[string]any{"fetch": concurrentFetch(run.answer)},
+	}
+	if "" != name {
+		options := map[string]any{"active": true}
+		for k, v := range run.options {
+			options[k] = v
+		}
+		opts["feature"] = map[string]any{name: options}
+	}
+	return sdk.NewProjectNameSDK(atPath(opts))
+}
+
+// Requests at once on one client with each of the SDK's features active: what
+// a feature keeps for the client is shared by every request, and counts each
+// request once.
+func TestConcurrentFeatures(t *testing.T) {
+	probe, err := concurrentFeatureClient("", concurrentFeature{})
+	if nil != err {
+		t.Fatal(err)
+	}
+	entity := concurrentLister(probe)
+	if "" == entity {
+		t.Skip("no entity of this SDK lists")
+	}
+
+	features, _ := sdk.SharedConfig()["feature"].(map[string]any)
+	names := []string{}
+	for name := range features {
+		// The test feature answers in place of the transport.
+		if "test" != name {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+
+	ran := 0
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			run := concurrentFeatures[name]
+			client, err := concurrentFeatureClient(name, run)
+			if nil != err {
+				t.Skipf("the client refuses %s: %v", name, err)
+			}
+			rounds := concurrencyRounds / 10
+			failed := make([]error, rounds*concurrencyWidth)
+			for round := 0; round < rounds; round++ {
+				atOnce(func(n int) {
+					failed[round*concurrencyWidth+n] = concurrentList(client, entity)
+				})
+			}
+			for i, err := range failed {
+				if "" == run.answer && nil != err {
+					t.Fatalf("request %d failed: %v", i, err)
+				}
+				if "" != run.answer && nil == err {
+					t.Fatalf("request %d succeeded against a %s transport", i, run.answer)
+				}
+			}
+			if "" != run.count {
+				if got := concurrentCount(client, name, run.count); len(failed) != got {
+					t.Fatalf("%s is %d after %d requests", run.count, got, len(failed))
+				}
+			}
+			ran++
+		})
+	}
+	t.Logf("features: ran %d of %d", ran, len(names))
 }

@@ -3435,10 +3435,56 @@ The files of each target change as follows.
 
 ## Upgrade to 4.78.0
 
-4.78.0 lets a target word a surface of its own with `term`. A project on
-[the safe path](#the-safe-path) needs no edit for it. Read
+4.78.0 lets each feature of a `go` client count every request the client
+makes at once, from several goroutines. Nothing an application calls
+changes, but a `go` program reads a feature's record once the requests it
+describes have returned: read
+[Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+
+4.78.0 also lets a target word a surface of its own with `term`. A
+project on [the safe path](#the-safe-path) needs no edit for it. Read
 [Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
 if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
+### Expect a `go` client's features to count requests made at once
+
+Each feature of a `go` client keeps one record of what it did for the
+client, such as the request count and last request id of `clienttrack` or
+the records of `audit`, and every request the client makes updates it.
+Requests made at once on one client, from several goroutines, updated it
+with no lock between them: counts came out short, records went missing, and
+`go test -race` reported a data race inside the SDK. In one run of the
+generated suite, twenty rounds of eight list requests at once on one client
+left `clienttrack` counting 151 of the 160 requests and `audit` holding 136
+of their records. Fifteen features raced in that way: `audit`, `cache`,
+`clienttrack`, `cost`, `debug`, `idempotency`, `metrics`, `netsim`,
+`paging`, `proxy`, `rbac`, `retry`, `streaming`, `telemetry` and `timeout`.
+
+Each of those features now updates its record under a lock of its own, so
+it counts each request once. A field that holds a last value, such as
+`LastRequestID` or `Last`, holds the value of the request that updated the
+record most recently, which need not be the request that started last. The
+fields stay exported, and a program reads them once the requests they
+describe have returned, since a read takes no lock.
+
+The `test` feature's mock kept the records of a test-mode client in maps
+that every request of the client read and wrote, so requests made at once on
+one test-mode client could stop the program with
+`fatal error: concurrent map read and map write`. The mock now reads and
+writes those records for one request of the client at a time.
+
+Two new tests check this. `TestConcurrentFeatures`, in
+`test/concurrency_test.go`, makes requests at once on a client with each
+feature of the SDK active in turn, and checks the count each one keeps.
+`TestConcurrentTestModeRequests`, in `test/concurrency_testmode_test.go`,
+loads a record from one test-mode client on eight goroutines at once. The
+first defines `concurrentFeature`, `concurrentFeatures`, `concurrentFetch`,
+`concurrentList`, `concurrentLister`, `concurrentCount` and
+`concurrentFeatureClient` in the `test` package, and a test of the project's
+own in that package that defines one of those names renames it. A project
+that keeps an edited copy of one of these feature files in its
+`.sdk/tm/go/` takes this release's change to it, or that feature keeps
+racing.
 
 ### Word a surface of the target's own with `term`
 
@@ -3464,6 +3510,18 @@ declares one of them, or any other word, without a `term` is named by its
 title, and `package check` warns about it. A release before 4.78.0 ignores
 `term`, and `package check` notes that when the package's `engines.sdkgen`
 admits one.
+
+### Know which generated files change in 4.78.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock reads and writes its records for one request at a time. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
+| `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
+| `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
