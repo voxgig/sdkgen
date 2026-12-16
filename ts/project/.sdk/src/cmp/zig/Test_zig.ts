@@ -3,13 +3,14 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, Folder, File, Content, entityCollection } from '@voxgig/sdkgen'
+import { cmp, each, Folder, File, Content, entityCollection, routeParams } from '@voxgig/sdkgen'
 
 import { TestEntity } from './TestEntity_zig'
 import { TestDirect } from './TestDirect_zig'
 import { TestClean } from './TestClean_zig'
 import { TestCodec } from './TestCodec_zig'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_zig'
+import { zigVarName } from './utility_zig'
 
 
 const Test = cmp(function Test(props: any) {
@@ -48,6 +49,8 @@ test "sdk_constructs_in_test_mode" {
 
       // Validate the documented zig quick-start examples run.
       ReadmeExamplesTest({ target })
+
+      SharedConfigTest({ entity })
     })
 
     // The canary sweep, its own file: build.zig names every test file, and
@@ -57,6 +60,27 @@ test "sdk_constructs_in_test_mode" {
     TestCodec({ target })
   })
 })
+
+
+// The suites run as several test artifacts, each a process, so no test runs
+// after them all: this one loads through a route whose path parameter the
+// mock selects, then compares.
+function SharedConfigTest({ entity }: { entity: any[] }) {
+  const found = entity.find((e: any) => 0 < routeParams(e.op?.load).length)
+  const load = null == found ? '' : '    _ = testsdk.' + zigVarName(found.name) + '(vnull()).load(h.jo(&.{' +
+    routeParams(found.op.load).map((p) => '.{ ' + JSON.stringify(p.name) + ', ' +
+      ('number' === typeof p.value ? 'h.vnum(' + p.value + ')' : 'h.vstr(' + JSON.stringify(p.value) + ')') +
+      ' }').join(', ') + '}), vnull());\n'
+
+  Content(`
+// Every client reads one config, so an operation that wrote into it changed
+// what each client after it read.
+test "test_mode_operations_leave_the_shared_config_as_built" {
+    const testsdk = sdk.test_sdk(vnull(), vnull());
+${load}    try std.testing.expect(h.veq(testsdk.get_root_ctx().config, sdk.make_config()));
+}
+`)
+}
 
 
 export {

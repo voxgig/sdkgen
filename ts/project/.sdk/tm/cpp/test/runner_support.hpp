@@ -262,7 +262,7 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   Value configMap = Helpers::toMapAny(getp(ctxmap, "config"));
   if (configMap.is_map()) cs.config = configMap;
   Value optionsMap = Helpers::toMapAny(getp(ctxmap, "options"));
-  if (optionsMap.is_map()) cs.options = optionsMap;
+  if (optionsMap.is_map()) cs.options = sdktest::atPath(optionsMap);
   Value entityMap = Helpers::toMapAny(getp(ctxmap, "entity"));
   if (entityMap.is_map()) {
     Value entname = getp(entityMap, "name");
@@ -280,6 +280,8 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
 
   CtxPtr ctx = utility->makeContext(cs, client ? client->getRootCtx() : nullptr);
 
+  // A context built by hand reads its own options, not its client's table.
+  if (optionsMap.is_map()) ctx->optable = Value::undef();
   if (client && !ctx->options.is_map()) ctx->options = client->optionsMap();
 
   Value specMap = Helpers::toMapAny(getp(ctxmap, "spec"));

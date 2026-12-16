@@ -6,6 +6,7 @@ use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::core::types::ParamDef;
 use crate::utility::make_url::placeholders;
+use crate::utility::option::{entry, option};
 use crate::utility::voxgigstruct::value::VMap;
 use crate::utility::voxgigstruct::Value;
 
@@ -89,7 +90,7 @@ pub fn param_value(ctx: &Rc<Context>, point: &Value, key: &str) -> Value {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 pub fn param_default(ctx: &Rc<Context>, name: &str, orig: &str) -> Value {
-    let params = getp(&ctx.options.borrow().clone(), "params");
+    let params = option(ctx, entry("params"));
 
     let mut val = getp(&params, name);
 

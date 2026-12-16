@@ -128,7 +128,8 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
   // (e.g. GET /result?trace_id=), which has no path param at all.
   let reqdArgs = VList()
   for kind in ["params", "query"] {
-    let argsPath = getpath(point, jtp("args", kind))
+    // select marks each child it reads, and the point is the shared config's.
+    let argsPath = clone(getpath(point, jtp("args", kind)))
     reqdArgs.items.append(contentsOf: select(argsPath, .map(vm(("reqd", .bool(true))))).asList?.items ?? [])
   }
   let reqd = transformKept(.list(reqdArgs), jtp("`$EACH`", "", "`$KEY.name`"))

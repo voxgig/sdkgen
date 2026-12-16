@@ -33,6 +33,10 @@ class SdkTestReport {
     catch { case e: Throwable => fail(name, "THREW: " + e) }
 
   def finish(label: String): Unit = {
+    // Every client reads one config, so a test that wrote into it changed
+    // what each client after it read.
+    check("sharedConfig", Config.sharedConfig().equals(Config.makeConfig()),
+      "a test changed the config every client shares")
     val it = failures.iterator()
     while (it.hasNext) println("FAIL " + it.next())
     println("\n" + label + " PASS " + npass + "  FAIL " + failures.size())

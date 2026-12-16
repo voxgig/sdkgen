@@ -8,6 +8,7 @@ use std::rc::Rc;
 use RUSTCRATE::core::helpers::{
     get_bool, get_str, getp, jo, json_thunk, now_ms, setp, to_int, to_map,
 };
+use RUSTCRATE::core::schema::OPTION;
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     json_parse, test_sdk, Context, CtxSpec, FeatureRef, FetcherFn, Operation, OutVal,
@@ -396,7 +397,7 @@ pub fn make_ctx_from_map(
             mtch: Some(getp(&ctxmap, "match")),
             reqmatch: Some(getp(&ctxmap, "reqmatch")),
             options: match getp(&ctxmap, "options") {
-                Value::Map(m) => Some(Value::Map(m)),
+                Value::Map(m) => Some(at_path(&Value::Map(m))),
                 _ => None,
             },
             config: match getp(&ctxmap, "config") {
@@ -481,6 +482,164 @@ pub fn err_from_map(m: &Value) -> Option<ProjectNameError> {
     Some(ProjectNameError::new(&code, &msg))
 }
 
+// ---- options --------------------------------------------------------------
+
+// Each option the model sets elsewhere than the generator: from where, to
+// where, deepest first.
+fn moves(to_path: bool) -> Vec<(String, String)> {
+    let mut moves: Vec<(String, String)> = OPTION
+        .iter()
+        .filter_map(|entry| entry.home.map(|home| (home, entry.path)))
+        .map(|(home, path)| if to_path { (home, path) } else { (path, home) })
+        .map(|(from, to)| (from.to_string(), to.to_string()))
+        .collect();
+    moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.matches('.').count()));
+    moves
+}
+
+/// Options a test writes at the generator's paths, at this SDK's model paths.
+pub fn at_path(opts: &Value) -> Value {
+    moved(opts, &moves(true))
+}
+
+/// Options this SDK hands back, where the generator sets them.
+pub fn at_home(opts: &Value) -> Value {
+    moved(opts, &moves(false))
+}
+
+/// Where this SDK's model sets what the generator sets at a path.
+pub fn path_of(path: &str) -> String {
+    renamed(path, &moves(true))
+}
+
+pub fn home_of(path: &str) -> String {
+    renamed(path, &moves(false))
+}
+
+fn renamed(path: &str, moves: &[(String, String)]) -> String {
+    let mut found: Option<&(String, String)> = None;
+    for pair in moves {
+        let (from, _) = pair;
+        if (path == from || path.starts_with(&format!("{}.", from)))
+            && found.map_or(true, |(longest, _)| from.len() > longest.len())
+        {
+            found = Some(pair);
+        }
+    }
+    match found {
+        Some((from, to)) => format!("{}{}", to, &path[from.len()..]),
+        None => path.to_string(),
+    }
+}
+
+fn named(item: &Value) -> Option<String> {
+    match getp(item, "name") {
+        Value::Str(name) => Some(name),
+        _ => None,
+    }
+}
+
+// Deepest first, each value leaves the maps it emptied and merges into a map
+// already at its new path. A feature list is moved as the map it names.
+fn moved(opts: &Value, moves: &[(String, String)]) -> Value {
+    if moves.is_empty() || !matches!(opts, Value::Map(_)) {
+        return opts.clone();
+    }
+    let out = vs::clone(opts);
+    let flist = match getp(&out, "feature") {
+        Value::List(list) => Some(list.borrow().clone()),
+        _ => None,
+    };
+    if let Some(list) = &flist {
+        let fmap = Value::empty_map();
+        for item in list {
+            if let Some(name) = named(item) {
+                let rest = vs::clone(item);
+                vs::del_prop(rest.clone(), &Value::str("name"));
+                setp(&fmap, &name, rest);
+            }
+        }
+        setp(&out, "feature", fmap);
+    }
+    for (from, to) in moves {
+        if let Some(val) = take(&out, from) {
+            put(&out, to, val);
+        }
+    }
+    if let Some(list) = flist {
+        let fmap = to_map(&getp(&out, "feature"));
+        let held = |name: &str| {
+            let item = jo(vec![("name", Value::str(name))]);
+            if let Value::Map(given) = getp(&fmap, name) {
+                for (key, val) in given.borrow().iter() {
+                    setp(&item, key, val.clone());
+                }
+            }
+            item
+        };
+        let listed: Vec<String> = list.iter().filter_map(named).collect();
+        let mut items: Vec<Value> =
+            list.iter().map(|item| named(item).map_or_else(|| item.clone(), |name| held(&name))).collect();
+        if let Value::Map(rest) = &fmap {
+            let mut rest: Vec<String> = rest.borrow().keys().filter(|name| !listed.contains(name)).cloned().collect();
+            rest.sort();
+            items.extend(rest.iter().map(|name| held(name)));
+        }
+        setp(&out, "feature", Value::list(items));
+    }
+    out
+}
+
+// The value at a path, removed with every map that held only it; null is a value.
+fn take(node: &Value, path: &str) -> Option<Value> {
+    let keys: Vec<&str> = path.split('.').collect();
+    let mut chain = vec![node.clone()];
+    for key in &keys[..keys.len() - 1] {
+        match chain.last().and_then(|at| at.as_map().and_then(|map| map.borrow().get(key).cloned())) {
+            Some(next @ Value::Map(_)) => chain.push(next),
+            _ => return None,
+        }
+    }
+    let last = keys[keys.len() - 1];
+    let val = chain.last()?.as_map()?.borrow_mut().shift_remove(last)?;
+    for i in (1..chain.len()).rev() {
+        if !chain[i].as_map().is_some_and(|map| map.borrow().is_empty()) {
+            break;
+        }
+        if let Some(parent) = chain[i - 1].as_map() {
+            parent.borrow_mut().shift_remove(keys[i - 1]);
+        }
+    }
+    Some(val)
+}
+
+fn put(node: &Value, path: &str, val: Value) {
+    let keys: Vec<&str> = path.split('.').collect();
+    let mut node = node.clone();
+    for key in &keys[..keys.len() - 1] {
+        node = match getp(&node, key) {
+            next @ Value::Map(_) => next,
+            _ => {
+                let next = Value::empty_map();
+                setp(&node, key, next.clone());
+                next
+            }
+        };
+    }
+    let last = keys[keys.len() - 1];
+    let val = match (getp(&node, last), &val) {
+        (Value::Map(here), Value::Map(given)) => {
+            let merged = Value::empty_map();
+            for (key, v) in given.borrow().iter().chain(here.borrow().iter()) {
+                setp(&merged, key, v.clone());
+            }
+            merged
+        }
+        _ => val,
+    };
+    setp(&node, last, val);
+}
+
 // ---- auth -----------------------------------------------------------------
 
 // Whether a client of these options would sign: its scheme is one the hmac
@@ -493,7 +652,8 @@ pub fn signs(opts: &Value) -> bool {
             setp(&scope, key, val);
         }
     }
-    let name = get_str(&getp(&test_sdk(Value::Noval, scope).options_map(), "auth"), "scheme");
+    let held = at_home(&test_sdk(Value::Noval, at_path(&scope)).options_map());
+    let name = get_str(&getp(&held, "auth"), "scheme");
     let schemes = match getp(&RUSTCRATE::make_config(), "schemes") {
         Value::List(l) => l.borrow().clone(),
         _ => Vec::new(),
@@ -525,7 +685,7 @@ pub fn keyed(opts: Value) -> Option<Value> {
     let placement = |auth: &Value| {
         get_str(auth, "in").filter(|s| !s.is_empty()).unwrap_or_else(|| "header".to_string())
     };
-    let primary = placement(&getp(&getp(&config, "options"), "auth"));
+    let primary = placement(&getp(&at_home(&getp(&config, "options")), "auth"));
     let placing = schemes.iter().find(|s| !signing(s) && placement(&getp(s, "auth")) == primary)?;
     let auth = match getp(&given, "auth") {
         Value::Map(_) => getp(&given, "auth"),

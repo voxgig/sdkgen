@@ -131,7 +131,7 @@ static ${entity.Name}Setup ${evar}_basic_setup(const Value& extra) {
   Value entity_data = vs::parse_json(read_file(entity_data_file));
 ${fixtureIdentity(entity)}
   Value options = vmap({{"entity", getp(entity_data, "existing")}});
-  auto client = ${ProjectName}SDK::testSDK(options, extra);
+  auto client = ${ProjectName}SDK::testSDK(options, sdktest::atPath(extra));
 
   // idmap via transform (upper-cased id name synthetics), matching the donors.
   Value idmap = Struct::transform(
@@ -170,7 +170,7 @@ ${fixtureIdentity(entity)}
     // generated fields below overwrite anything they name.
     Value liveopts = live_client_options();
 ${liveFields}    client = std::make_shared<${ProjectName}SDK>(
-        Struct::merge(vlist({liveopts, extra.is_map() ? extra : vmap()})));
+        sdktest::atPath(Struct::merge(vlist({liveopts, extra.is_map() ? extra : vmap()}))));
   }
 
   ${entity.Name}Setup s;
@@ -211,7 +211,7 @@ static void ${evar}_entity_stream() {
     Value sdkopts = vmap({{"feature",
         vmap({{"streaming", vmap({{"active", Value(true)}})}})}});
 
-    auto strsdk = ${ProjectName}SDK::testSDK(seed, sdkopts);
+    auto strsdk = ${ProjectName}SDK::testSDK(seed, sdktest::atPath(sdkopts));
     auto se = strsdk->${method}();
     std::vector<Value> items = se->stream("list", Value::undef(), Value::undef());
     ASSERT_EQ((int)items.size(), 2, "stream yields both seeded items");
@@ -482,8 +482,8 @@ static void ${evar}_entity_stream_error() {
   if (${evar}_has_feature("rbac")) {
     std::string code;
     try {
-      ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"feature", vmap({{"rbac",
-          vmap({{"active", Value(true)}, {"deny", Value(true)}})}})}}))->${method}()
+      ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"feature", vmap({{"rbac",
+          vmap({{"active", Value(true)}, {"deny", Value(true)}})}})}})))->${method}()
           ->stream("list", Value::undef(), Value::undef());
     } catch (const SdkErrorPtr& err) {
       code = err->code;
@@ -532,8 +532,8 @@ static void ${evar}_entity_validate() {
     std::cerr << "skip: feature not present in this SDK: validate\\n";
     return;
   }
-  auto vsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"feature",
-      vmap({{"validate", vmap({{"active", Value(true)}})}})}}));
+  auto vsdk = ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"feature",
+      vmap({{"validate", vmap({{"active", Value(true)}})}})}})));
   std::string code;
   try {
     vsdk->${method}()->${bad.op}(vmap({${args}}), Value::undef());
@@ -571,7 +571,7 @@ static void ${evar}_entity_create_route() {
   auto indata = rsdk->${method}();
   ASSERT_TRUE(indata.get() == indata->create(${given}, vmap({{"explain", explains[1]}})).get(),
       "create takes its route parameters from the data");
-  auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"params", ${given}}}));
+  auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"params", ${given}}})));
   auto byopt = dsdk->${method}();
   ASSERT_TRUE(byopt.get() == byopt->create(vmap(), vmap({{"explain", explains[2]}})).get(),
       "create takes its route parameters from the params option");
@@ -603,7 +603,7 @@ function directRouteTest(ProjectName: string, model: Model, entity: ModelEntity,
     tests: [`${evar}_entity_direct_route`],
     code: `
 static void ${evar}_entity_direct_route() {
-  auto xsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"params", ${given}}}));
+  auto xsdk = ${ProjectName}SDK::testSDK(Value::undef(), sdktest::atPath(vmap({{"params", ${given}}})));
   std::string url;
   try {
     url = getp(xsdk->prepare(vmap({{"path", Value(${JSON.stringify(path)})}, {"method", Value("GET")}})), "url")
