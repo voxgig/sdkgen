@@ -76,6 +76,7 @@ sub with_timeout {
     my $start = $now->();
     my ($res, $err) = $inner->($ctx, $url, $fetchdef);
     if ($now->() - $start > $ms) {
+      ProjectNameUtilities::cancel_body($res);
       $self->_track($ctx, $ms);
       return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));
     }
@@ -97,12 +98,14 @@ sub with_timeout {
   # HTTP::Tiny turns the alarm's die into a 599 answer, so the call returns.
   if (!$ok || $timed_out) {
     if ($timed_out) {
+      ProjectNameUtilities::cancel_body($res);
       $self->_track($ctx, $ms);
       return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));
     }
     die $e;
   }
   if ((Time::HiRes::time() - $start) * 1000 > $ms) {
+    ProjectNameUtilities::cancel_body($res);
     $self->_track($ctx, $ms);
     return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));
   }

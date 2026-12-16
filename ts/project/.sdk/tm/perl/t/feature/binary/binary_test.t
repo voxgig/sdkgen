@@ -1419,6 +1419,32 @@ sub hardening_cases {
       ok(!defined $entity, 'the feature keeps no entity alive');
     });
 
+    $add->('H47: an answer that comes once the transfer timer has lapsed is let go', sub {
+      my %shapes;
+      # The alarm's die lands in the fetch, which answers all the same.
+      my $lapsed = { cancelled => 0 };
+      my ($calls, $late) = scripted(sub {
+        eval { Time::HiRes::sleep(5); 1 };
+        return reply(200, $typed->(), $FILE, $lapsed);
+      });
+      is(code_of(refused(sub { (handle(via($late, { connect => 20 }), $read))[1]->bytes })),
+        'timeout', 'at the lapse: the read timed out');
+      is(scalar @$calls, 1, 'at the lapse: one request');
+      $shapes{'at the lapse'} = $lapsed->{cancelled};
+      # Where no alarm can be armed, the socket's own timeout stands in.
+      my $beside = { cancelled => 0 };
+      my $sdk = via(sub { die "not asked\n" });
+      my $u = $sdk->get_utility;
+      my $ctx = $u->{make_context}->({ opname => 'load', client => $sdk, utility => $u }, undef);
+      my ($res, $err) = ProjectNameUtilities::socket_timed_transfer($ctx,
+        { method => 'GET', headers => {} },
+        sub { (reply(200, $typed->(), $FILE, $beside), 'Timed out while waiting for socket') }, 20, 0);
+      ok(!defined $res && 'timeout' eq code_of($err), 'beside a timeout: the read timed out');
+      $shapes{'beside a timeout'} = $beside->{cancelled};
+      is_deeply(\%shapes, { 'at the lapse' => 1, 'beside a timeout' => 1 }, 'the answers were let go '
+        . join(', ', map { "$_ $shapes{$_}" } sort keys %shapes) . ' time(s)');
+    });
+
     if (has('stream')) {
       $add->('H42: a stream() that was never read is let go by cancel()', sub {
         for my $times (1, 2) {
@@ -2188,6 +2214,36 @@ sub hardening_cases {
         'short: at ask ' . $asked->(@short_seen) . ", released $nine->{cancelled}, $ten->{cancelled}");
       is_deeply(\@problems, [], join('; ', @problems) || 'each answer let go once');
     });
+
+    # A transport of the caller's may return an answer and an error at once.
+    for my $first (0, 1) {
+      $add->($first ? "H46: an answer returned beside an error to a save's first request is let go"
+        : 'H46: an answer returned beside an error is let go', sub {
+        my $beside_error = sub {
+          my ($body, $seen) = @_;
+          my $asked = 0;
+          my $fetch = sub {
+            $asked++;
+            return ($cut->(5000), undef) if !$first && 1 == $asked;
+            my $answer = !defined $body ? undef
+              : $first ? reply(200, $typed->(etag => '"k1"', 'content-length' => $RSIZE), $body, $seen)
+              : { %{ $rest->(5000, {}, $body) }, cancel => sub { $seen->{cancelled}++ } };
+            return ($answer, 'read: connection reset by peer');
+          };
+          my $err = refused(sub {
+            (handle(via($fetch, { attempts => 2 }), $read))[1]->save(tmpdir() . '/e.bin') });
+          return ($asked, $err);
+        };
+        my $failure = sub { join(': ', ref($_[0]) || 'text', code_of($_[0]), "$_[0]") };
+        my (undef, $alone) = $beside_error->(undef);
+        my $seen = { cancelled => 0 };
+        my ($asked, $err) = $beside_error->($first ? $FULL : substr($FULL, 5000), $seen);
+        is($asked, $first ? 1 : 2, "$asked request(s)");
+        is($failure->($err), $failure->($alone), 'the save failed as it fails with the error alone');
+        is($seen->{cancelled}, 1,
+          "the answer returned beside the error was let go $seen->{cancelled} time(s)");
+      });
+    }
   }
 
   if ($read && has('stream')) {

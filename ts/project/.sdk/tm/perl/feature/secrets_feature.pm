@@ -79,6 +79,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 use Voxgig::Sekreto ();
 
@@ -556,6 +557,7 @@ sub _with_refresh {
       $self->{cred} = $token;
     }
 
+    ProjectNameUtilities::cancel_body($res);
     $self->_reauth($fetchdef, $token);
 
     $attempt++;
@@ -717,12 +719,15 @@ sub _buy_once {
       my $next = _moved($url, $at, $res);
       last unless defined $next;
       $at = $next;
+      ProjectNameUtilities::cancel_body($res);
       ($res, $err) = $fetch->($at, $fetchdef);
     }
     1;
   };
 
   return (undef, _trim("$@")) if !$ok;
+
+  ProjectNameUtilities::cancel_body($res) if defined $err;
 
   # The transport's own refusal, the GET-only guard's among them, is the
   # operation's error.
@@ -734,8 +739,10 @@ sub _buy_once {
   my $status = Voxgig::Struct::ismap($res)
     ? ProjectNameHelpers::to_int($res->{status}) : 0;
 
-  return (undef, "secrets: token exchange failed: $status from $url")
-    if 200 > $status || 300 <= $status;
+  if (200 > $status || 300 <= $status) {
+    ProjectNameUtilities::cancel_body($res);
+    return (undef, "secrets: token exchange failed: $status from $url");
+  }
 
   my $data;
   my $jf = $res->{json};

@@ -286,6 +286,15 @@ sub register_location {
   return;
 }
 
+# An answer the SDK does not hand on, its body unread.
+# (HashRef|ProjectNameResponse|undef $res) -> undef
+sub cancel_body {
+  my ($res) = @_;
+  eval { $res->{cancel}->(); 1 }
+    if 'HASH' eq (Scalar::Util::reftype($res) // '') && ref $res->{cancel} eq 'CODE';
+  return;
+}
+
 sub _loopback {
   my ($u) = @_;
   return (grep { $_ eq $u->{hostname} } @LOOPBACK) ? 1 : 0;
@@ -498,7 +507,10 @@ sub timed_transfer {
     my $ok = eval { ($res, $err) = $send->(\%def); 1 };
     my $e = $@;
     Time::HiRes::alarm(0);
-    return (undef, $expired) if $expired;
+    if ($expired) {
+      cancel_body($res);
+      return (undef, $expired);
+    }
     die $e unless $ok;
   }
   return ($res, $err) if defined $err || ref $res ne 'HASH' || ref $res->{stream} ne 'CODE'
@@ -557,7 +569,9 @@ sub socket_timed_transfer {
   my ($res, $err) = $send->(\%def);
   if (defined $err) {
     my $timeout = $expired->($phase, $err);
-    return $timeout ? (undef, $timeout) : ($res, $err);
+    return ($res, $err) unless $timeout;
+    cancel_body($res);
+    return (undef, $timeout);
   }
   return ($res, $err) if ref $res ne 'HASH' || ref $res->{stream} ne 'CODE' || 0 >= $idle;
 
