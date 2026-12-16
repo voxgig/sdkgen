@@ -181,7 +181,8 @@ fn pick_point(points: &Value) -> Value {
 }
 
 fn reqd_names(point: &Value, kind: &str) -> Value {
-    let args_path = crate::core::helpers::getpath(&["args", kind], point);
+    // select marks each child it reads, and the point is the shared config's.
+    let args_path = vs::clone(&crate::core::helpers::getpath(&["args", kind], point));
     let reqd_args = vs::select(&args_path, &jo(vec![("reqd", Value::Bool(true))]));
     vs::transform(
         &reqd_args,
