@@ -24,8 +24,9 @@ Value readWithin(CtxPtr ctx, const Value& stream, std::size_t max) {
     if (max < data.size() + chunk.as_string().size()) {
       callValue(stream, Value("cancel"));
       throw ctx->makeError("binary_too_large", "A stream given as the body is read into memory "
-        "before it is sent, and this one is longer than maxBuffer (" + std::to_string(max) +
-        " bytes): send it as binary::stream(client, ...), which the binary feature streams.");
+        "before it is sent, and this one is longer than " + optionPath("limit.buffer") + " (" +
+        std::to_string(max) + " bytes): send it as binary::stream(client, ...), which the "
+        "binary feature streams.");
     }
     data += chunk.as_string();
   }

@@ -6,9 +6,12 @@
 #ifndef SDK_TEST_TESTLIB_HPP
 #define SDK_TEST_TESTLIB_HPP
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "../core/sdk.hpp"
 
@@ -62,6 +65,155 @@ inline int grouped(int (*suite)()) {
   tests() = 0;
   return suite();
 }
+
+using OptionMoves = std::vector<std::pair<std::string, std::string>>;
+
+// Each option the model sets elsewhere than the generator, deepest first: from
+// the generator's path to the model's, or back.
+inline const OptionMoves& optionMoves(bool topath) {
+  static const std::pair<OptionMoves, OptionMoves> moves = [] {
+    OptionMoves to, back;
+    for (const sdk::OptionEntry* entry : sdk::util::optionEntries()) {
+      if (entry->home.empty()) continue;
+      to.push_back({entry->home, entry->path});
+      back.push_back({entry->path, entry->home});
+    }
+    auto depth = [](const std::string& path) { return std::count(path.begin(), path.end(), '.'); };
+    for (OptionMoves* list : {&to, &back}) {
+      std::stable_sort(list->begin(), list->end(), [&](const auto& a, const auto& b) {
+        return depth(a.first) > depth(b.first);
+      });
+    }
+    return std::make_pair(to, back);
+  }();
+  return topath ? moves.first : moves.second;
+}
+
+inline std::vector<std::string> pathKeys(const std::string& path) {
+  std::vector<std::string> keys;
+  size_t start = 0;
+  for (size_t dot = path.find('.'); std::string::npos != dot; dot = path.find('.', start)) {
+    keys.push_back(path.substr(start, dot - start));
+    start = dot + 1;
+  }
+  keys.push_back(path.substr(start));
+  return keys;
+}
+
+inline sdk::Value copyMaps(const sdk::Value& val) {
+  if (!val.is_map()) return val;
+  sdk::Value out = sdk::vmap();
+  for (const auto& kv : *val.as_map()) out.as_map()->set(kv.first, copyMaps(kv.second));
+  return out;
+}
+
+// The value at keys, removed with each map it leaves empty; undef where none is.
+inline sdk::Value takeAt(const sdk::Value& root, const std::vector<std::string>& keys) {
+  std::vector<sdk::Value> chain{root};
+  sdk::Value node = root;
+  for (size_t i = 0; i + 1 < keys.size(); i++) {
+    node = sdk::mapget(node, keys[i]);
+    if (!node.is_map()) return sdk::Value::undef();
+    chain.push_back(node);
+  }
+  if (!node.as_map()->contains(keys.back())) return sdk::Value::undef();
+  sdk::Value val = sdk::mapget(node, keys.back());
+  node.as_map()->erase(keys.back());
+  for (size_t i = chain.size() - 1; 0 < i && chain[i].as_map()->empty(); i--) {
+    chain[i - 1].as_map()->erase(keys[i - 1]);
+  }
+  return val;
+}
+
+inline void putAt(const sdk::Value& root, const std::vector<std::string>& keys, const sdk::Value& val) {
+  sdk::Value node = root;
+  for (size_t i = 0; i + 1 < keys.size(); i++) {
+    sdk::Value next = sdk::mapget(node, keys[i]);
+    if (!next.is_map()) {
+      next = sdk::vmap();
+      node.as_map()->set(keys[i], next);
+    }
+    node = next;
+  }
+  sdk::Value here = sdk::mapget(node, keys.back());
+  if (!here.is_map() || !val.is_map()) {
+    node.as_map()->set(keys.back(), val);
+    return;
+  }
+  sdk::Value merged = copyMaps(val);
+  for (const auto& kv : *here.as_map()) merged.as_map()->set(kv.first, kv.second);
+  node.as_map()->set(keys.back(), merged);
+}
+
+// Deepest first, each value leaves the maps it emptied and merges into a map
+// already at its new path. A feature list is moved as the map it names.
+inline sdk::Value movedOptions(const sdk::Value& opts, const OptionMoves& moves) {
+  if (moves.empty() || !opts.is_map()) return opts;
+  sdk::Value out = copyMaps(opts);
+  sdk::Value list = sdk::mapget(out, "feature");
+  auto nameOf = [](const sdk::Value& item) {
+    return item.is_map() ? sdk::as_str(sdk::mapget(item, "name")) : std::string();
+  };
+  if (list.is_list()) {
+    sdk::Value fmap = sdk::vmap();
+    for (const auto& item : *list.as_list()) {
+      if (nameOf(item).empty()) continue;
+      sdk::Value rest = copyMaps(item);
+      rest.as_map()->erase("name");
+      fmap.as_map()->set(nameOf(item), rest);
+    }
+    out.as_map()->set("feature", fmap);
+  }
+  for (const auto& move : moves) {
+    sdk::Value val = takeAt(out, pathKeys(move.first));
+    if (!val.is_undef()) putAt(out, pathKeys(move.second), val);
+  }
+  if (list.is_list()) {
+    sdk::Value fmap = sdk::mapget(out, "feature");
+    if (!fmap.is_map()) fmap = sdk::vmap();
+    auto entry = [&](const std::string& name) {
+      sdk::Value item = sdk::vmap({{"name", sdk::Value(name)}});
+      sdk::Value rest = sdk::mapget(fmap, name);
+      if (rest.is_map()) {
+        for (const auto& kv : *rest.as_map()) item.as_map()->set(kv.first, kv.second);
+      }
+      return item;
+    };
+    sdk::Value rebuilt = sdk::vlist();
+    std::vector<std::string> seen;
+    for (const auto& item : *list.as_list()) {
+      std::string name = nameOf(item);
+      if (!name.empty()) seen.push_back(name);
+      rebuilt.as_list()->push_back(name.empty() ? item : entry(name));
+    }
+    for (const auto& kv : *fmap.as_map()) {
+      if (seen.end() == std::find(seen.begin(), seen.end(), kv.first)) {
+        rebuilt.as_list()->push_back(entry(kv.first));
+      }
+    }
+    out.as_map()->set("feature", rebuilt);
+  }
+  return out;
+}
+
+inline std::string renamed(const std::string& path, const OptionMoves& moves) {
+  const std::pair<std::string, std::string>* best = nullptr;
+  for (const auto& move : moves) {
+    bool under = path == move.first || 0 == path.rfind(move.first + ".", 0);
+    if (under && (nullptr == best || move.first.size() > best->first.size())) best = &move;
+  }
+  return nullptr == best ? path : best->second + path.substr(best->first.size());
+}
+
+// Options a test writes at the generator's paths, at this SDK's model paths.
+inline sdk::Value atPath(const sdk::Value& opts) { return movedOptions(opts, optionMoves(true)); }
+
+// Options this SDK hands back, where the generator sets them.
+inline sdk::Value atHome(const sdk::Value& opts) { return movedOptions(opts, optionMoves(false)); }
+
+// Where this SDK's model sets what the generator sets at a path, and back.
+inline std::string pathOf(const std::string& home) { return renamed(home, optionMoves(true)); }
+inline std::string homeOf(const std::string& path) { return renamed(path, optionMoves(false)); }
 
 } // namespace sdktest
 

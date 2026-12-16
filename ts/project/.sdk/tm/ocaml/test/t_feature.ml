@@ -64,6 +64,16 @@ let () =
         check "no track" (is_nullish (track h "netsim")));
     test "netsim.no_latency" (fun () ->
         let h = make_client [("netsim", empty_map ())] in check "ok" (op h ~op:"load" ()).or_ok);
+    test "netsim.latency_waits_without_sleep" (fun () ->
+        List.iter (fun (label, ctrl) ->
+            let sent = ref 0. in
+            let server _ _ _ = sent := Unix.gettimeofday (); (make_response 200 (jo [("ok", Bool true)]), None) in
+            let h = make_client ~server [("netsim", jo [("latency", Num 30.)])] in
+            let start = Unix.gettimeofday () in
+            check "ok" (op h ~op:"load" ~ctrl ()).or_ok;
+            let waited = (!sent -. start) *. 1000. in
+            check (Printf.sprintf "sent %.1fms after the call %s, with 30ms of latency" waited label) (waited >= 30.))
+          [("without a signal", Noval); ("with a signal", jo [("signal", vfunc0 (fun () -> Bool false))])]);
 
     (* Faults inside a body, around a server that answers `abcdefghij` in
        chunks of five, a 404 with a body, or a 200 with none. *)
@@ -117,6 +127,12 @@ let () =
                             ("body", jo [("stall", jo [("after", Num 3.); ("ms", Num 250.)])])])] in
         check_str "whole" (fst (read (fetch h "/f"))) "abcdefghij";
         check "slept" (!slept = [250.]));
+    test "netsim.body_stall_waits_without_sleep" (fun () ->
+        let h = faulty (jo [("stall", jo [("after", Num 3.); ("ms", Num 20.)])]) in
+        let start = Unix.gettimeofday () in
+        check_str "whole" (fst (read (fetch h "/f"))) "abcdefghij";
+        let waited = (Unix.gettimeofday () -. start) *. 1000. in
+        check (Printf.sprintf "read in %.1fms, with a 20ms stall" waited) (waited >= 20.));
     test "netsim.body_untouched" (fun () ->
         let h = faulty (jo [("cut", jo [("after", Num 1.)])]) in
         let res = fetch h "/missing" in
@@ -136,6 +152,13 @@ let () =
         check "times -1 counts as 1"
           (faults (jo [("transfer", jo [("slot", Str ""); ("direction", Str "read")])]) again == again))
   end;
+  test "test.net_latency_waits_without_sleep" (fun () ->
+      let cl = Sdk_client.test_with (jo [("net", jo [("latency", Num 30.)])]) Noval in
+      let start = Unix.gettimeofday () in
+      let res = Sdk_client.direct cl (jo [("path", Str "/ping")]) in
+      let waited = (Unix.gettimeofday () -. start) *. 1000. in
+      check "answered" (not (is_nullish (getp res "status")));
+      check (Printf.sprintf "answered in %.1fms, with 30ms of latency" waited) (waited >= 30.));
 
   (* ---------------- retry ---------------- *)
   if fh_present "retry" then begin
@@ -189,6 +212,20 @@ let () =
                                                    ("jitter", Bool false); ("sleep", clock_sleep_fn c)])] in
         check "ok" (op h ~op:"load" ()).or_ok;
         check (Printf.sprintf "waited %.0fms for %s" (clock_now c) date) (clock_now c > 1000. && clock_now c <= 3500.));
+    test "retry.waits_its_backoff_without_sleep" (fun () ->
+        let sent = ref [] in
+        let server _ _ _ =
+          sent := !sent @ [Unix.gettimeofday ()];
+          if List.length !sent < 3 then (make_response 503 Noval, None)
+          else (make_response 200 (jo [("ok", Bool true)]), None) in
+        let h = make_client ~server [("retry", jo [("retries", Num 2.); ("minDelay", Num 20.); ("jitter", Bool false)])] in
+        check "ok" (op h ~op:"load" ()).or_ok;
+        match !sent with
+        | [a; b; c] ->
+          let gap x y = (y -. x) *. 1000. in
+          check (Printf.sprintf "attempts %.1fms and %.1fms apart, after backoffs of 20ms and 40ms" (gap a b) (gap b c))
+            (gap a b >= 20. && gap b c >= 40.)
+        | l -> failwith (Printf.sprintf "%d attempts" (List.length l)));
     test "retry.non_numeric_status_not_retryable" (fun () ->
         let (srv, calls) = recording_server ~reply:(fun _ _ -> (jo [("status", Str "weird"); ("json", json_thunk (empty_map ())); ("headers", empty_map ())], None)) () in
         let h = make_client ~server:srv [("retry", jo [("retries", Num 3.); ("minDelay", Num 0.)])] in
@@ -201,8 +238,8 @@ let () =
 
   (* ---------------- cancel ---------------- *)
   (* A signal set during a wait ends the call as request_aborted, and no
-     further attempt is made. The SDK has no clock of its own to wait on, so
-     an injected sleep is where the caller cancels. *)
+     further attempt is made. An injected sleep is where these callers
+     cancel; the cases without one cancel during the SDK's own wait. *)
   let cancelling () =
     let flag = ref false in
     (flag, jo [("signal", vfunc0 (fun () -> Bool !flag))]) in
@@ -226,6 +263,35 @@ let () =
         let h = make_client [("ratelimit", jo [("rate", Num 0.05); ("burst", Num 1.); ("sleep", sets flag)])] in
         check "first" (op h ~op:"load" ()).or_ok;
         check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted");
+  (* Cancelled 40ms after its second read. The first is the pipeline's check
+     before the transport, so the cancel falls in the wait that follows. *)
+  let cancels_soon () =
+    let reads = ref 0 and at = ref infinity in
+    jo [("signal", vfunc0 (fun () ->
+        let now = Unix.gettimeofday () in
+        incr reads;
+        if !reads = 2 then at := now +. 0.04;
+        Bool (now >= !at)))] in
+  let ends_early h =
+    let start = Unix.gettimeofday () in
+    let code = err_code (op h ~op:"load" ~ctrl:(cancels_soon ()) ()) in
+    let took = (Unix.gettimeofday () -. start) *. 1000. in
+    check_str "code" code "request_aborted";
+    check (Printf.sprintf "ended %.0fms into a wait of 20000ms" took) (took < 5000.) in
+  if has_feature "retry" then
+    test "cancel.retry_backoff_without_sleep" (fun () ->
+        let (srv, calls) = recording_server ~reply:(fun _ _ -> (make_response 503 Noval, None)) () in
+        ends_early (make_client ~server:srv [("retry", jo [("retries", Num 3.); ("minDelay", Num 20000.);
+                                                           ("maxDelay", Num 20000.); ("jitter", Bool false)])]);
+        check_int "calls" (List.length !calls) 1);
+  if has_feature "netsim" then
+    test "cancel.netsim_latency_without_sleep" (fun () ->
+        ends_early (make_client [("netsim", jo [("latency", Num 20000.)])]));
+  if has_feature "ratelimit" then
+    test "cancel.ratelimit_wait_without_sleep" (fun () ->
+        let h = make_client [("ratelimit", jo [("rate", Num 0.05); ("burst", Num 1.)])] in
+        check "first" (op h ~op:"load" ()).or_ok;
+        ends_early h);
 
   (* ---------------- timeout ---------------- *)
   if fh_present "timeout" then begin
@@ -273,6 +339,17 @@ let () =
         ignore (op h ~op:"load" ()); ignore (op h ~op:"load" ()); clock_advance c 1000.; ignore (op h ~op:"load" ());
         let t = track h "ratelimit" in
         check "no throttle" (match getp t "throttled" with Num n -> n = 0. | _ -> true));
+    (* One token each 25ms: call n, counted from 0, is sent at least n tokens
+       after the first call starts. *)
+    test "ratelimit.spaces_calls_without_sleep" (fun () ->
+        let sent = ref [] in
+        let server _ _ _ = sent := !sent @ [Unix.gettimeofday ()]; (make_response 200 (jo [("ok", Bool true)]), None) in
+        let h = make_client ~server [("ratelimit", jo [("rate", Num 40.); ("burst", Num 1.)])] in
+        let start = Unix.gettimeofday () in
+        for _ = 1 to 3 do check "ok" (op h ~op:"load" ()).or_ok done;
+        let after = List.map (fun t -> (t -. start) *. 1000.) !sent in
+        check (Printf.sprintf "sent at %s" (String.concat ", " (List.map (Printf.sprintf "%.1fms") after)))
+          (List.length after = 3 && List.for_all2 (fun k ms -> ms >= 25. *. k) [0.; 1.; 2.] after));
     test "ratelimit.inactive_no_wrap" (fun () ->
         let h = make_client [("ratelimit", jo [("active", Bool false)])] in
         check "ok" (op h ~op:"load" ()).or_ok; check "no track" (is_nullish (track h "ratelimit")))
@@ -935,6 +1012,15 @@ let () =
         let seen = match result.rt_stream with Some f -> f () | None -> [] in
         check "items" (List.length seen = 3 && veq (List.nth seen 0) (Str "a") && veq (List.nth seen 2) (Str "c"));
         check "clock" (clock_now c = 15.));
+    test "streaming.chunk_delay_waits_without_sleep" (fun () ->
+        let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 200 (ja [Str "a"; Str "b"; Str "c"]), None)) () in
+        let h = make_client ~server:srv [("streaming", jo [("chunkDelay", Num 10.)])] in
+        let r = op h ~op:"list" ~path:"/w" () in
+        let start = Unix.gettimeofday () in
+        let seen = match r.or_result with Some { rt_stream = Some f; _ } -> f () | _ -> [] in
+        let waited = (Unix.gettimeofday () -. start) *. 1000. in
+        check_int "items" (List.length seen) 3;
+        check (Printf.sprintf "streamed in %.1fms, with 10ms before each item" waited) (waited >= 30.));
     test "streaming.batches_chunk_size" (fun () ->
         let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 200 (ja [Num 1.; Num 2.; Num 3.; Num 4.; Num 5.]), None)) () in
         let h = make_client ~server:srv [("streaming", jo [("chunkSize", Num 2.)])] in

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems, optionPath, serverVariableOption } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -87,8 +87,9 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
       'The keys `options` takes are listed under [Client options](#client-options).\n'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
-    const refusal = 0 === required.length ? '' : `
-Construction refuses \`options\` without a \`server\` value for ${required.join(' or ')}:
+    const server = optionPath(model, serverVariableOption(model))
+    const refusal = 0 === required.length || null == server ? '' : `
+Construction refuses \`options\` without a \`${server}\` value for ${required.join(' or ')}:
 \`${ident}_sdk_new\` returns \`NULL\` and sets \`*err\` to a \`PNError\` whose
 \`code\` is \`server_var_required\` and whose message names the variable.
 `

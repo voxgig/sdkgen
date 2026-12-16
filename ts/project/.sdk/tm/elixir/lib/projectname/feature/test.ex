@@ -616,8 +616,9 @@ defmodule ProjectName.Feature.Test do
     end
   end
 
+  # select marks each child it reads, and the point is the shared config's.
   defp reqd_names(point, kind) do
-    reqd_args = S.select(S.getpath(point, "args." <> kind), S.jm(["reqd", true]))
+    reqd_args = S.select(S.clone(S.getpath(point, "args." <> kind)), S.jm(["reqd", true]))
     S.transform(reqd_args, S.jt(["`$EACH`", "", "`$KEY.name`"]))
   end
 

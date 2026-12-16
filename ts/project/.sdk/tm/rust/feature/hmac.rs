@@ -7,6 +7,7 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::clean;
 use crate::utility::make_options::{digest_refusal, uncarried_digest};
+use crate::utility::option::{entry, held, option, path, DERIVED};
 use crate::utility::voxgigstruct::Value;
 
 pub mod crypto;
@@ -64,7 +65,7 @@ impl Feature for HmacFeature {
         }
         let record = getp(&shared, "hmac");
 
-        let format = match signing_format(&ctx.options.borrow()) {
+        let format = match signing_format(ctx) {
             Some(format) => format,
             None => return,
         };
@@ -94,10 +95,11 @@ impl Feature for HmacFeature {
     }
 }
 
-// The chosen scheme's format; none where the client authenticates some other way.
-fn signing_format(options: &Value) -> Option<Value> {
-    let scheme = getpath(&["__derived__", "scheme"], options);
-    if !matches!(getp(options, "auth"), Value::Map(_)) || Some("hmac".to_string()) != get_str(&scheme, "kind") {
+/// The chosen scheme's format, as the signer holds it; none where the client
+/// authenticates some other way.
+pub fn signing_format(ctx: &Context) -> Option<Value> {
+    let scheme = held(ctx, &DERIVED.scheme);
+    if !matches!(option(ctx, entry("auth")), Value::Map(_)) || Some("hmac".to_string()) != get_str(&scheme, "kind") {
         return None;
     }
     Some(getp(&scheme, "hmac"))
@@ -110,25 +112,24 @@ fn sign(
     url: &str,
     fetchdef: &Value,
 ) -> Result<Value, ProjectNameError> {
-    let options = ctx.options.borrow().clone();
-    let testmode = matches!(getpath(&["__derived__", "testmode"], &options), Value::Bool(true));
+    let testmode = Value::Bool(true) == option(ctx, &DERIVED.testmode);
 
     let held = match getp(&ctx.shared.borrow(), "secrets") {
         f @ Value::Func(_) => call_vfn(&f, &ja(vec![Value::str("credential")])),
         _ => Value::Noval,
     };
-    let id = if filled(&held) { held } else { getp(&options, "apikey") };
-    let secret = getp(&options, "secret");
+    let id = if filled(&held) { held } else { option(ctx, entry("apikey")) };
+    let secret = option(ctx, entry("password"));
     if !filled(&id) || !filled(&secret) {
         if testmode {
             return Ok(fetchdef.clone());
         }
         return Err(refuse(record, ctx, "hmac_credential", &format!(
-            "the hmac scheme signs with the apikey and secret options, and {} is not set",
-            if filled(&id) { "secret" } else { "apikey" })));
+            "the hmac scheme signs with the {} and {} options, and {} is not set",
+            path("apikey"), path("password"), path(if filled(&id) { "password" } else { "apikey" }))));
     }
 
-    let scheme = getpath(&["__derived__", "scheme"], &options);
+    let scheme = option(ctx, &DERIVED.scheme);
     if let Some(digest) = uncarried_digest(&scheme) {
         let sdkname = get_str(&getp(&ctx.config.borrow(), "main"), "name").unwrap_or_else(|| "SDK".to_string());
         return Err(refuse(record, ctx, "hmac_digest", &digest_refusal(&sdkname, &text(&scheme, "name"), &digest)));
@@ -137,7 +138,9 @@ fn sign(
     let decode = text(format, "decode");
     let key = match key_bytes(&secret, &decode) {
         Some(key) => key,
-        None => return Err(refuse(record, ctx, "hmac_secret", &format!("the secret option is not {}", decode))),
+        None => {
+            return Err(refuse(record, ctx, "hmac_secret", &format!("the {} option is not {}", path("password"), decode)))
+        }
     };
 
     let sign_parts = parts(format, "sign");
@@ -153,9 +156,14 @@ fn sign(
         }
     };
 
-    let seam = if testmode { getp(&options, "system") } else { Value::Noval };
+    // The seams pin a signature in test mode alone.
+    let (now, nonce) = if testmode {
+        (option(ctx, entry("system.now")), option(ctx, entry("system.nonce")))
+    } else {
+        (Value::Noval, Value::Noval)
+    };
     let (host, path, search) = split_url(url);
-    let nonce = match getp(&seam, "nonce") {
+    let nonce = match nonce {
         Value::Str(s) => s,
         _ => {
             let mut bytes = vec![0u8; nonce_size(&getpath(&["nonce", "bytes"], format))];
@@ -163,7 +171,7 @@ fn sign(
             encode(&bytes, &text(&getp(format, "nonce"), "output"))
         }
     };
-    let ms = match getp(&seam, "now") {
+    let ms = match now {
         Value::Num(n) => (n * 1000.0) as i64,
         _ => now_ms(),
     };

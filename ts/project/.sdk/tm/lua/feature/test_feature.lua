@@ -826,10 +826,11 @@ function TestFeature:build_args(ctx, op, args)
 
   -- Path AND query: a path-only read misses a query-addressed record
   -- (e.g. GET /result?trace_id=), which has no path param at all.
-  local params_path = vs.getpath(point, "args.params")
+  -- select marks each child it reads, and the point is the shared config's.
+  local params_path = vs.clone(vs.getpath(point, "args.params"))
   local reqd_params = vs.select(params_path, { reqd = true })
   local reqd_from_params = vs.transform(reqd_params, { "`$EACH`", "", "`$KEY.name`" })
-  local query_path = vs.getpath(point, "args.query")
+  local query_path = vs.clone(vs.getpath(point, "args.query"))
   local reqd_query = vs.select(query_path, { reqd = true })
   local reqd_from_query = vs.transform(reqd_query, { "`$EACH`", "", "`$KEY.name`" })
 

@@ -33,14 +33,29 @@ let now_of opts =
 
 let sleep_of opts (ms : float) =
   if ms > 0.0 then
-    (match getp opts "sleep" with Func _ as f -> ignore (call_vfn f (Num ms)) | _ -> ())
+    (match getp opts "sleep" with
+     | Func _ as f -> ignore (call_vfn f (Num ms))
+     | _ -> Unix.sleepf (ms /. 1000.))
 
-(* Sleeps as sleep_of does; true once fetchdef's signal is cancelled. The
-   SDK waits only through the caller's sleep, so the signal is read either
-   side. *)
+let wait_slice_ms = 10.
+
+(* Sleeps as sleep_of does; true once fetchdef's signal is cancelled. A
+   caller's sleep cannot be interrupted, so the signal is read either side of
+   it; the default sleep reads it between slices. *)
 let wait_of opts fetchdef (ms : float) =
   let signal = getp fetchdef "signal" in
-  signal_cancelled signal || (sleep_of opts ms; signal_cancelled signal)
+  (* A clock set back during a slice counts as no time passed. *)
+  let rec sliced left last =
+    if left > 0. && not (signal_cancelled signal) then begin
+      Unix.sleepf (Float.min left wait_slice_ms /. 1000.);
+      let now = default_now_ms () in
+      sliced (left -. Float.max 0. (now -. last)) now
+    end in
+  signal_cancelled signal
+  || ((if is_callable signal && not (is_callable (getp opts "sleep"))
+       then sliced ms (default_now_ms ())
+       else sleep_of opts ms);
+      signal_cancelled signal)
 
 let track_bucket (client : sdk_client) (name : string) (mk : unit -> value) : value =
   match track_get client name with

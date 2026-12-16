@@ -8,6 +8,8 @@
 
 #[path = "../../codec_entities/mod.rs"]
 mod codec_entities;
+#[path = "../../common/mod.rs"]
+mod common;
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1253,7 +1255,7 @@ fn offline_seeded(s: &Slot, digest: Option<&str>, typed: bool) -> codec_entities
         ("entity", jo(vec![(s.entity.as_str(), jo(vec![("p1", params(&s.point))]))])),
         ("binary", jo(vec![(s.entity.as_str(), jo(vec![("p1", jo(vec![(key, seed)]))]))])),
     ]);
-    RUSTCRATE::test_sdk(testopts, jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))]))
+    RUSTCRATE::test_sdk(testopts, common::at_path(&jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))])))
 }
 
 type StoreCase = (String, Box<dyn Fn() -> R>);
@@ -2953,7 +2955,7 @@ fn resume_cases(read: &Slot) -> Vec<ResumeCase> {
                 ("binary", jo(vec![(rd.entity.as_str(), jo(vec![("p1", jo(vec![(key, seed)]))]))])),
                 ("net", net),
             ]);
-            RUSTCRATE::test_sdk(testopts, jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))]))
+            RUSTCRATE::test_sdk(testopts, common::at_path(&jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))])))
         };
         let offline = Rc::new(offline);
 

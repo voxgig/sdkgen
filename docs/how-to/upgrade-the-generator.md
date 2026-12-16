@@ -3161,6 +3161,278 @@ says. The files of each target change as follows.
 | `ocaml` | `feature/binary/BinaryFeature.ml` and `feature/binary/BinarySession.ml`, where the project has the `binary` feature | The progress interval reads the clock. |
 | `ocaml` | `test/feature/binary/binary_test.ml`, where the project has the `binary` feature | Case `H47`. |
 
+## Upgrade to 4.77.0
+
+4.77.0 makes an `ocaml` SDK wait when its `retry`, `ratelimit` or `netsim`
+feature asks it to and no `sleep` option is given, as every other target
+waits, lets a `go` client stream from several goroutines at once, and keeps a
+test-mode client from writing into the config that the clients of a process
+share, in each target named for it below. None of the three changes anything
+an application calls, but a test that counted on no wait now takes as long as
+each delay: read
+[Expect the `ocaml` SDK to wait without a `sleep` option](#expect-the-ocaml-sdk-to-wait-without-a-sleep-option).
+A `go` hook finds a stream's options only on that stream's own context: read
+[Expect a `go` client to stream from several goroutines at once](#expect-a-go-client-to-stream-from-several-goroutines-at-once).
+A `go` project with a `TestMain` of its own in `test/` moves its setup into
+the new one: read
+[Expect a test-mode client to leave the shared config as built](#expect-a-test-mode-client-to-leave-the-shared-config-as-built).
+
+The options table of 4.67.0 reaches the `rust`, `c` and `cpp` targets in
+4.77.0, as it reached `rb`, `php` and `perl` in 4.76.0. Construction builds
+a table of the options, and the client reads each option once, from the
+table, at the path the project's model gives it. The parts from
+[Catch a refused `rust`, `c` or `cpp` option by its new code](#catch-a-refused-rust-c-or-cpp-option-by-its-new-code)
+to [Move an option for `rust`, `c` and `cpp` as well](#move-an-option-for-rust-c-and-cpp-as-well)
+say which words a test of a `rust`, `c` or `cpp` SDK must change. Code of a
+project's own changes where it builds a `rust` `Control` that names each of
+its fields, or calls a `cpp` helper whose arguments changed.
+
+### Expect the `ocaml` SDK to wait without a `sleep` option
+
+Until 4.77.0 an `ocaml` SDK waited only through a feature's `sleep` option.
+Without one, `retry` sent each retry at once, `ratelimit` let every call
+through with no wait for a token, and the latency that `netsim` and the
+`test` feature's `net` block simulate took no time, nor did a body's `stall`
+or the `streaming` feature's `chunkDelay`. Each of those waits now sleeps,
+with `Unix.sleepf`, as the other targets sleep by default. A `sleep` option
+still replaces the default wherever the SDK read it before.
+
+A cancelled signal ends the default wait of `retry`, `ratelimit` or a
+simulated latency within about 10 milliseconds, and the call fails with
+`request_aborted`. The SDK sleeps in slices of at most that length and
+reads the signal between them, as the `rust`, `c`, `cpp` and `zig` SDKs
+do. A wait through a caller's `sleep` reads the signal before and after
+it, as before. A body's `stall` and the delay between streamed items read
+no signal, as in `ts`.
+
+A test that counted on those waits taking no time now takes as long as each
+delay. By default `retry` waits 50 to 100 milliseconds before its first
+retry and 100 to 150 before its second, and `ratelimit` spaces calls 200
+milliseconds apart once its burst of five is spent. Such a test passes its
+own `sleep` option to the feature, or to the `test` feature's `net` block:
+a function of the delay in milliseconds that records it or returns at once,
+such as `Sdk_helpers.vfunc1 (fun _ -> Noval)`.
+
+Nine cases of the feature suite pin the default, each named for its wait
+and ending in `_without_sleep`, among them
+`cancel.retry_backoff_without_sleep`, and `ts/test/generatedcompile.test.ts`
+runs them in an SDK generated with every feature.
+
+### Expect a `go` client to stream from several goroutines at once
+
+An entity's `Stream` in a `go` SDK wrote the call's options into its
+context's `Meta` map, under `stream`. A context takes the meta map of the
+context it is made from, so a stream's context held the map of the client's
+root context, which every context of the client holds. Each `Stream` call,
+on any entity of the client, wrote into that one map. Two goroutines that
+streamed on one client at once could stop the program with
+`fatal error: concurrent map writes`, which `recover` cannot catch, and
+`go test -race` reported a data race inside the SDK. The options of the last
+stream also stayed in the client's meta for as long as the client lived.
+
+A stream's context now holds a meta map of its own: a copy of the one it
+takes, with the call's options under `stream`. Nothing writes into the map
+the client's contexts share. In the generated suite, twenty rounds of eight
+goroutines that each stream a `list` once on one client ended with
+`fatal error: concurrent map writes`, with and without the race detector,
+and now pass under it. The new `TestConcurrentStreams`, in
+`test/concurrency_test.go`, checks that, and that each stream's context
+carries its own call's options.
+
+A hook that reads `ctx.Meta["stream"]` on a stream's context finds the
+call's options there, as before. A hook that read them on another context of
+the client, such as that of an operation made after a stream, finds nothing
+there now. A value a hook writes into `ctx.Meta` on a stream's context stays
+on that context, where it went into the map every context of the client
+holds, and a value written into that map after the stream began does not
+reach the stream's context. A `meta` map passed in `Stream`'s `args` is
+copied, and gains no `stream` entry.
+
+The test defines `streamOptionsHook`, `listStream` and `listStreamer` in the
+`test` package. A test of the project's own in that package that defines
+one of those names renames it, or the package does not compile. A project
+that keeps an edited copy of `Entity.fragment.go` in its
+`.sdk/src/cmp/go/fragment/` takes this release's change to it, or its
+streams keep writing into the shared map.
+
+### Expect a test-mode client to leave the shared config as built
+
+The `test` feature's mock found the required parameters of an operation
+with the struct library's `select`, which marks each child it reads with a
+`$KEY` property. Those children were the arguments of a point in the config
+that every client of the process shares. So a load, list, create, update,
+patch or remove in test mode left `$KEY` entries under the point's
+`args.params` and `args.query`, and where test-mode clients ran on parallel
+threads, as a project's own tests can, each wrote into maps that the others
+were reading. In `go` one client then read a map while another wrote it,
+which the runtime ends with a fatal error.
+
+The mock now selects over a copy of the point's arguments, a short list of
+small maps. After a test-mode operation the config no longer holds `$KEY`
+entries under `point.args`, and nothing else a program reads or calls
+changes. Each SDK the change reaches also compares the shared config with a
+newly built one after its tests have run test-mode operations, so a write
+into it fails the suite. The table below names the files, and where a check
+adds a name to the test tree, a test of the project's own that defines the
+same name renames it. In `go` a test package can hold one `TestMain`, so a
+project with its own in `test/` moves its setup into the new one, in an edited
+copy of `test/shared_config_test.go` in its `.sdk/tm/go/`, or its tests do not
+compile.
+
+### Catch a refused `rust`, `c` or `cpp` option by its new code
+
+A `rust`, `c` or `cpp` client given an option at a path the model has moved
+it from is refused with `option_moved`, naming the path the option is set at
+now. One given a retired option is refused with `option_retired`, giving the
+reason the model records. 4.76.0 refused both with `options_invalid`, as
+keys the spec does not hold. The refusal takes the form it took before: an
+`Err` from the `rust` constructor, a `NULL` client with the error set in
+`c`, and an `sdk::SdkErrorPtr` thrown in `cpp`. So a test that expects
+`options_invalid` for them expects the new code instead. Any other invalid
+option is refused with `options_invalid`, as in 4.76.0.
+
+### Expect a refusal where a `rust`, `c` or `cpp` option is required
+
+Where the project's model marks an option `required`, a `rust`, `c` or `cpp`
+client made without it is refused with `option_required`, naming its path,
+unless the client is in test mode. 4.76.0 did not read the mark in these
+three. As in the targets that read the table before them, the mark is not
+read on an option a declared security scheme authenticates with.
+
+### Read `rust`, `c` and `cpp` options without `__derived__`
+
+`options_map()` on a `rust` client, `sdk_options_map(client)` in `c` and
+`optionsMap()` on a `cpp` client no longer carry `__derived__`, which held
+the values construction derives. Nor do the options each client holds: the
+root context's `options` in `rust`, and `client->options` in `c` and `cpp`.
+A hook or component reads those values through the accessor, by the entries
+of `DERIVED`, as [the API reference](../reference/api.md#options-in-a-template)
+describes. Where the API declares a scheme and auth is on, the options hold
+the name of the scheme the client uses at `auth.scheme`, as in `ts`; 4.76.0
+recorded it only where the options already held an `auth` map.
+
+### Build another `rust`, `c` or `cpp` client for other options
+
+A `rust`, `c` or `cpp` client now reads each option once. The options it
+holds are a copy made when it is built, so a change written into them at
+any depth, or a new map assigned in their place, reaches no request.
+`options_map()`, `sdk_options_map(client)` and `optionsMap()` each return a
+copy of the map the client reads. In 4.76.0 a `rust` root context shared the
+client's map, so a header written inside its `headers` was sent and a
+`base` written there was called; a new map assigned in their place reached
+no request then either. A `c` client's options, written into or replaced,
+reached every later request. A `cpp` client's did too: a header added to
+their `headers`, and a new `base`, went out on the next request, the
+`secrets` feature read its credential's header, prefix, and secret from them
+on each call, and a new map assigned without `allow` made `direct()` refuse
+each call. A feature's `init` now receives a map of its own options in all
+three, so a key it writes there leaves the client's options as they were.
+Build another client for other options, or give one call its own headers,
+as the next section describes.
+
+### Give one `rust`, `c` or `cpp` call its own headers
+
+An entity operation of a `rust`, `c` or `cpp` client takes `headers` in its
+control, for that call alone, as
+[the API reference](../reference/api.md#a-calls-headers) describes. A header
+given as `Value::Null` in `rust`, `v_null()` in `c` or `Value(nullptr)` in
+`cpp` is removed from that call. 4.76.0 ignored a `headers` key in a `c` or
+`cpp` control, so a call that passed one now sends those headers.
+
+The `rust` control is a struct, and `Control` gains a public field,
+`headers`, beside `accept` and `signal`. A `Control` built with
+`..Default::default()` or `..Control::new()`, as the generated code builds
+one, takes the field's empty default. One that names every field stops
+compiling until it names `headers: Value::Noval` too.
+
+### Call the `cpp` helpers by their new arguments
+
+A `cpp` SDK still declares `sdk::util::allowed`, which matches a name
+against a comma-separated `allow` option, but marks it deprecated, so the
+compiler warns of each call. `util::allowSet(list)`, declared in
+`utility/option.hpp`, builds the set of names such an option lists, and
+`util::allows(set, name)`, declared in `core/types.hpp`, asks it. A hook of
+the project's own that calls `util::allowed(list, name)` calls
+`util::allows(util::allowSet(list), name)` instead, with the same result.
+The `hmac` feature's `HmacFeature::signingFormat` takes the call's context
+in place of an options map. It is private to the feature, so only a
+project's own copy of `feature/hmac.hpp` calls it, and the compiler names
+each such call written for the old argument.
+
+### Move an option for `rust`, `c` and `cpp` as well
+
+A project's model can move an option to another `path`, and a `rust`, `c` or
+`cpp` client reads it there. Generation warns of a move, as `option-unread`,
+only for the targets that still read each option at the generator's path. A
+feature, hook or component of the project's own reads a moved option at its
+new path where it reads the option through the accessor
+[the API reference](../reference/api.md#options-in-a-template) describes.
+
+### Know which generated files change in 4.77.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ocaml` | `sdk_features.ml` | A wait without a `sleep` option sleeps with `Unix.sleepf`, in slices of at most 10 milliseconds where the call has a signal. |
+| `ocaml` | `test/t_feature.ml` | Nine cases of waits without a `sleep` option. |
+| `go` | `entity/<entity>_entity.go` | `Stream` gives its context a meta map of its own, with the call's options under `stream`. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentStreams`, streams on one client from several goroutines at once. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `go` | `test/shared_config_test.go` | New: a `TestMain` that fails the run where the package's tests changed the shared config, and its helper `configDiff`. |
+| `go` | `test/concurrency_testmode_test.go` | New, where an entity's load takes a path parameter: `TestConcurrentTestModeClients` loads it from eight test-mode clients at once. |
+| `java` | `feature/TestFeature.java` | The `test` feature's mock selects a point's required parameters from a copy. |
+| `java` | `pom.xml` | Surefire runs the test classes in the order their `@Order` annotations give. |
+| `java` | `test/SharedConfigTest.java` | New: runs after every other test class, and fails where they changed the shared config. |
+| `kotlin` | `feature/TestFeature.kt` | As in `java`. |
+| `kotlin` | `build.gradle.kts` | The test task runs the test classes in the order their `@Order` annotations give. |
+| `kotlin` | `test/SharedConfigTest.kt` | New: as in `java`. |
+| `scala` | `feature/TestFeature.scala` | As in `java`. |
+| `scala` | `sdktest/SdkTestSupport.scala` and `sdktest/SdkTestMain.scala` | Each test program fails where its tests changed the shared config. |
+| `csharp` | `feature/TestFeature.cs` | As in `java`. |
+| `csharp` | `test/SharedConfigTest.cs` | New: `SharedConfigTest`, which fails where the suite changed the shared config, and the assembly's test collection orderer, `SharedConfigLast`, which runs it after every other test collection. An assembly takes one orderer, so a project that sets its own keeps one of the two. |
+| `swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | As in `java`. |
+| `swift` | `Tests/<Name>SdkTests/SharedConfigTest.swift` | New: calls each operation in test mode at each of its endpoints, then compares the shared config with a newly built one. |
+| `c` | `feature/test.c` | As in `java`; the copy, and what `select` chose from it, are released in `reqd_names`. |
+| `c` | `tests/shared_config_test.c` | New: as in `swift`. |
+| `cpp` | `feature/test.hpp` | As in `java`. |
+| `cpp` | `test/shared_config_test.cpp` | New: as in `swift`. |
+| `zig` | `feature/test.zig` | As in `java`. |
+| `zig` | `test/generated_test.zig` | A last test loads through a route with a path parameter in test mode, then compares the shared config with a newly built one. |
+| `rb` | `feature/test_feature.rb` | As in `java`. |
+| `rb` | `test/shared_config_test.rb` | New: fails the run, once every test has finished, where they changed the shared config. |
+| `perl` | `feature/test_feature.pm` | As in `java`. |
+| `perl` | `t/shared_config.t` | New: as in `swift`. |
+| `lua` | `feature/test_feature.lua` | As in `java`. |
+| `lua` | `test/shared_config_test.lua` | New: as in `swift`. |
+| `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
+| `elixir` | `test/shared_config_test.exs` | New: as in `swift`. |
+| `py` | `<name>_sdk/feature/test_feature.py` | As in `java`. |
+| `py` | `test/test_shared_config.py` | New: as in `swift`. |
+| `ts` | `src/feature/test/TestFeature.ts` | As in `java`. |
+| `ts` | `test/sharedconfig.test.ts` | New: as in `swift`. |
+| `js` | `src/feature/test/TestFeature.js` | As in `java`. |
+| `js` | `test/sharedconfig.test.js` | New: as in `swift`. |
+| `rust` | `feature/test.rs` | As in `java`. |
+| `rust` | `tests/shared_config_test.rs` | New: as in `swift`. |
+| `rust` | `utility/option.rs` | New: the accessor every read of an option goes through, over the table construction builds. |
+| `rust` | `core/sdk.rs`, `core/schema.rs`, `utility/make_options.rs` and `utility/feature_init.rs` | Construction builds the table from the option records `core/schema.rs` now carries as `OPTION`, refuses a moved, retired or missing required option, and keeps the map it reads; the root context's `options` are a copy, and a feature's `init` receives a map of its own. |
+| `rust` | `core/context.rs`, `core/control.rs` and `utility/prepare_headers.rs` | A context holds the client's table, and an operation's `Control` takes `headers` for that call alone. |
+| `rust` | `utility/prepare_auth.rs` and the other files under `utility/` and `feature/` that read an option | Each reads it through the accessor, at the option's path. |
+| `rust` | The tests under `tests/` | Test the refusals, a call's headers, and that a write into the options reaches no request, and set each option at its path. |
+| `c` | `utility/option.c` | New: the accessor, as in `rust`. |
+| `c` | `core/client.c`, `core/schema.c`, `core/sdk.h`, `utility/make_options.c` and `utility/feature_init.c` | The same as in `rust`, with `client->options` the copy. |
+| `c` | `core/context.c`, `core/control.c` and `utility/prepare_headers.c` | The same as in `rust`, with the control's `headers` read from the control map. |
+| `c` | `core/config.c` | Written as data, not a literal, where the project's model moves a default the config holds or switches one off. |
+| `c` | `utility/prepare_auth.c` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
+| `c` | The tests under `tests/` | The same as in `rust`. |
+| `cpp` | `utility/option.cpp` and `utility/option.hpp` | New: the accessor, as in `rust`. |
+| `cpp` | `core/schema.hpp`, `core/types.hpp`, `utility/make_options.cpp` and `utility/feature_init.cpp` | The same as in `rust`, with `client->options` the copy and the control's `headers` read from the control map. |
+| `cpp` | `utility/prepare_headers.cpp` | A call's own headers replace the client's of the same name. |
+| `cpp` | `utility/prepare_auth.cpp`, `utility/prepare_method.hpp` and the other files under `utility/` and `feature/` that read an option | The same as in `rust`. |
+| `cpp` | The tests under `test/` | The same as in `rust`. |
+| `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

@@ -169,7 +169,8 @@ const BACKSTOP_MS = 30 * 1000
 
 
 // Off CI, a tree a test writes where nothing stood goes when the test ends,
-// with its build output; one a suite's before() writes stays for the suite.
+// with its build output; one a suite's before() writes stays for the suite,
+// as does one a test makes before it writes it.
 const testTrees: string[][] = []
 
 function claimTree(root: string): void {
@@ -820,6 +821,15 @@ describe('a lane child off CI', () => {
     })
     strictEqual(Fs.existsSync(made), !LANE_LEAN, made)
     ok(Fs.existsSync(Path.join(kept, 'b.txt')), 'a tree that stood before the test was removed')
+  })
+
+  test('keeps a tree its test made before writing it, once that test ends', async (t) => {
+    const first = Path.join(tmp, 'first')
+    await t.test('makes it, then writes it', () => {
+      Fs.mkdirSync(first)
+      materialise({ 'c.txt': 'c' }, first)
+    })
+    ok(Fs.existsSync(Path.join(first, 'c.txt')), 'a tree its test made before writing it went with that test')
   })
 })
 
@@ -10880,6 +10890,8 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentOperationResolution /m,
       /^--- PASS: TestConcurrentCleanRegistry /m,
       /^--- PASS: TestConcurrentRequestsWhileRegistering /m,
+      /^--- PASS: TestConcurrentTestModeClients /m,
+      /^--- PASS: TestConcurrentStreams /m,
     ],
     race: GO_RACE_REPORT,
   },
@@ -10926,7 +10938,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == scalacli ? null
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
-    ran: [/CONCURRENCY PASS 4 {2}FAIL 0/],
+    // The concurrency checks, and the shared config check that ends every
+    // report.
+    ran: [/CONCURRENCY PASS 5 {2}FAIL 0/],
   },
   {
     target: 'cpp',
@@ -20992,6 +21006,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'rust',
     needs: 'make and cargo',
     command: () => null == toolchain('cargo') ? null : makeTest(),
+    ran: /^test result: ok\. [1-9]\d* passed;/m,
   },
   {
     target: 'c',
@@ -21000,6 +21015,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cc = cCompiler()
       return null == cc ? null : makeTest(['CC=' + cc])
     },
+    ran: /^ALL [1-9]\d* TEST BINARIES PASSED$/m,
   },
   {
     target: 'cpp',
@@ -21008,6 +21024,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const cxx = cxxCompiler()
       return null == cxx ? null : makeTest(['-j2', 'CXX=' + cxx])
     },
+    ran: /^[\w.-]+: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m,
   },
   {
     target: 'zig',

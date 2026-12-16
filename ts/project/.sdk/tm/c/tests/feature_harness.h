@@ -81,7 +81,8 @@ FH bool fh_signs(voxgig_value* opts) {
   }
   voxgig_value* schemes = getp(make_config(), "schemes");
   voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
-  const char* name = get_str(getp(sdk_options_map(test_sdk(NULL, scope)), "auth"), "scheme");
+  voxgig_value* held = at_home(sdk_options_map(test_sdk(NULL, at_path(scope))));
+  const char* name = get_str(getp(held, "auth"), "scheme");
   for (size_t i = 0; NULL != sl && NULL != name && i < sl->len; i++) {
     if (v_str_eq(getp(sl->items[i], "name"), name)) return v_str_eq(getp(sl->items[i], "kind"), "hmac");
   }
@@ -104,7 +105,7 @@ FH voxgig_value* fh_keyed(voxgig_value* opts) {
   if (!fh_signs(given)) return given;
   voxgig_value* config = make_config();
   voxgig_list* sl = voxgig_as_list(getp(config, "schemes"));
-  const char* primary = fh_placement(getpath2(config, "options", "auth"));
+  const char* primary = fh_placement(getp(at_home(getp(config, "options")), "auth"));
   for (size_t i = 0; i < sl->len; i++) {
     voxgig_value* s = sl->items[i];
     if (!v_str_eq(getp(s, "kind"), "hmac") && 0 == strcmp(primary, fh_placement(getp(s, "auth")))) {
@@ -261,7 +262,7 @@ typedef struct {
 // reach what make_options does with them, such as registering a secret.
 FH FhHarness fh_make_opts(voxgig_value* sdkopts, Fetcher* server, FhFeat* feats,
                           size_t nfeats) {
-  ProjectNameSDK* client = test_sdk(NULL, sdkopts);
+  ProjectNameSDK* client = test_sdk(NULL, at_path(sdkopts));
   client->features_len = 0; // clear the config-driven features
 
   Utility* utility = sdk_get_utility(client);

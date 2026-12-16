@@ -25,6 +25,8 @@ pub struct Control {
     pub signal: Value,
     // One of the point's declared response types, sent as Accept.
     pub accept: Option<String>,
+    // Over the client's headers for this call alone; a null removes one.
+    pub headers: Value,
 }
 
 // The record of one move of an entity's bytes, made by its binary handle and
@@ -371,6 +373,7 @@ impl Control {
             transfer: None,
             signal: Value::Noval,
             accept: None,
+            headers: Value::Noval,
         }
     }
 
