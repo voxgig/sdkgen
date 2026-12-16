@@ -228,6 +228,38 @@ describe('feature', () => {
       strictEqual(res.error, ac.signal.reason)
       deepStrictEqual(releases(answers), [1], 'the answer was let go ' + releases(answers) + ' time(s)')
     })
+
+    // A teed body's cancel settles only once its twin is cancelled or read to the end.
+    test('an answer whose clone is kept unread does not hold up the next attempt', async () => {
+      const clock = makeClock()
+      const kept: any[] = []
+      let released = 0
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+        server: () => {
+          if (0 < kept.length) {
+            return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          const res: any = new Response('busy', { status: 503 })
+          kept.push(res.clone())
+          const cancel = res.body.cancel.bind(res.body)
+          res.body.cancel = (reason: any) => { released++; return cancel(reason) }
+          return res
+        },
+      })
+      let timer: any
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 2000) })
+      try {
+        const res: any = await Promise.race([h.op({ op: 'load' }), late])
+        ok('late' !== res, 'the call did not reach its second attempt within 2 s')
+        strictEqual(res.ok, true)
+        strictEqual(released, 1, 'the first answer was let go ' + released + ' time(s)')
+      }
+      finally {
+        clearTimeout(timer)
+        await kept[0]?.body?.cancel()
+      }
+    })
   })
 
 
