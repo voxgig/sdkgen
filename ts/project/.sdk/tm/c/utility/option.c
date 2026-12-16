@@ -163,7 +163,12 @@ static const OptionEntry* feature_entry(const char* name, const char* key) {
 voxgig_value* feature_option(Context* ctx, const char* name, const char* key) {
   const OptionEntry* entry = feature_entry(name, key);
   if (NULL != entry) return option_value(ctx, entry);
-  return getp(getp(option_value(ctx, option_entry("feature")), name), key);
+  voxgig_value* features = option_value(ctx, option_entry("feature"));
+  voxgig_value* feature = getp(features, name);
+  voxgig_value* val = getp(feature, key);
+  voxgig_release(feature);
+  voxgig_release(features);
+  return val;
 }
 
 char* feature_path(const char* name, const char* key) {
@@ -179,14 +184,18 @@ char* feature_path(const char* name, const char* key) {
 // One predicate for the constructor's credential check and the mark a call carries.
 bool secrets_active(Context* ctx) {
   voxgig_value* active = feature_option(ctx, "secrets", "active");
-  return voxgig_is_bool(active) && voxgig_as_bool(active);
+  bool on = voxgig_is_bool(active) && voxgig_as_bool(active);
+  voxgig_release(active);
+  return on;
 }
 
 // A feature's options in the shape its own model declares, wherever a
 // project sets them.
 voxgig_value* feature_options(Context* ctx, const char* name) {
   voxgig_value* out = voxgig_new_map();
-  voxgig_value* given = getp(option_value(ctx, option_entry("feature")), name);
+  voxgig_value* features = option_value(ctx, option_entry("feature"));
+  voxgig_value* given = getp(features, name);
+  voxgig_release(features);
   if (v_is_map(given)) {
     voxgig_map* gm = voxgig_as_map(given);
     for (size_t i = 0; i < gm->len; i++) setp(out, gm->entries[i].key, gm->entries[i].value);
@@ -219,6 +228,7 @@ voxgig_value* feature_options(Context* ctx, const char* name) {
     voxgig_release(val);
   }
   free(prefix);
+  voxgig_release(given);
   return out;
 }
 

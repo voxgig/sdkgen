@@ -1,5 +1,8 @@
 
-import { cmp, each, Content, isAuthActive, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import {
+  cmp, each, Content, isAuthActive, fact, optionDocs, entityOps, entityPath, introOps, optionPath,
+  serverVariableOption,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,

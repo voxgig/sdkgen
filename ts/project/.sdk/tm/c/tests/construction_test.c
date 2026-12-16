@@ -390,9 +390,26 @@ static void keyless_401(void) {
   }
 }
 
+// A path inside another option's earlier or retired path is refused as that one.
+static bool covered(const char* path) {
+  size_t len = strlen(path);
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    for (size_t w = 0; NULL != e->was && NULL != e->was[w]; w++) {
+      size_t n = strlen(e->was[w]);
+      if (n < len && 0 == strncmp(path, e->was[w], n) && '.' == path[n]) return true;
+    }
+    size_t n = strlen(e->path);
+    if (NULL != e->retired && n < len && 0 == strncmp(path, e->path, n) && '.' == path[n]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Where the model moves an option, its earlier path is refused, naming where
-// it is set now; a retired option is refused; a required one, unset, is
-// refused outside test mode.
+// it is set now; a retired option is refused; the first required one, unset,
+// is refused outside test mode.
 static void option_refusals(void) {
   int fails = CT_FAILS;
   int moved = 0, retired = 0, required = 0;
@@ -400,6 +417,7 @@ static void option_refusals(void) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
     for (size_t w = 0; NULL != e->was && NULL != e->was[w]; w++) {
+      if (covered(e->was[w])) continue;
       voxgig_value* opts = v_map();
       option_place(opts, e->was[w], v_str("x"));
       PNError* err = NULL;
@@ -408,7 +426,7 @@ static void option_refusals(void) {
       CHECK(NULL != err && 0 == strcmp(err->code, "option_moved") && NULL != strstr(err->msg, want), want);
       moved++;
     }
-    if (NULL != e->retired) {
+    if (NULL != e->retired && !covered(e->path)) {
       voxgig_value* opts = v_map();
       option_place(opts, e->path, v_list());
       PNError* err = NULL;
@@ -418,7 +436,7 @@ static void option_refusals(void) {
       CHECK(NULL != err && 0 == strcmp(err->code, "option_retired") && NULL != strstr(err->msg, want), want);
       retired++;
     }
-    if (e->required) {
+    if (e->required && 0 == required) {
       PNError* err = NULL;
       CHECK(NULL == projectname_sdk_new(v_map(), &err), "refusals: a required option unset constructs");
       snprintf(want, sizeof(want), "the %s option is required", e->path);
@@ -484,6 +502,7 @@ static void written(void) {
     if (0 == c) option_place(client->options, hpath, v_str("written"));
     if (1 == c) option_place(client->options, bpath, v_str(after));
     if (2 == c) {
+      voxgig_release(client->options);
       client->options = at_path(cmap(2, "base", v_str(after),
         "headers", cmap(1, "x-written", v_str("written"))));
     }

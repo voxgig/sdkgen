@@ -76,7 +76,7 @@ int main(void) {
     "system", cmap(1, "fetch", vfn(mock_retry, NULL)),
     "feature", cmap(1, "retry", cmap(3,
       "active", v_bool(true),
-      "minDelay", v_num(0),
+      "minDelay", v_int(0),
       "sleep", vfn(nosleep, NULL))));
   ProjectNameSDK* rsdk = projectname_sdk_new(at_path(ropts), NULL);
   PNError* rerr = NULL;
