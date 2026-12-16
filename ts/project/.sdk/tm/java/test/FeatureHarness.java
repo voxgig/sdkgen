@@ -35,7 +35,7 @@ public final class FeatureHarness {
 
   // fhHasFeature is true when this SDK was generated with the named feature.
   public static boolean fhHasFeature(String name) {
-    Map<String, Object> config = Config.makeConfig();
+    Map<String, Object> config = Config.sharedConfig();
     Map<String, Object> fm = Helpers.toMapAny(config.get("feature"));
     return fm != null && fm.get(name) != null;
   }

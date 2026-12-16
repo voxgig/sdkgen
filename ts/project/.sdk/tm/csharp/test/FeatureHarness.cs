@@ -326,7 +326,7 @@ internal static class Fh
     // HasFeature is true when this SDK was generated with the named feature.
     public static bool HasFeature(string name)
     {
-        var config = SdkConfig.MakeConfig();
+        var config = SdkConfig.SharedConfig();
         return config.TryGetValue("feature", out var fraw) &&
             fraw is Dictionary<string, object?> fm &&
             fm.TryGetValue(name, out var f) && f != null;

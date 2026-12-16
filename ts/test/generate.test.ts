@@ -997,6 +997,29 @@ describe('generate', () => {
   })
 
 
+  // A test that only reads the config reads the one every client shares, as
+  // the construction test alone changes what it reads.
+  const FRESH_CONFIG: Record<string, string[]> = {
+    java: ['java/test/ConstructionTest.java'],
+    kotlin: ['kotlin/test/ConstructionTest.kt'],
+    scala: ['scala/sdktest/ConstructionTest.scala'],
+    csharp: ['csharp/test/ConstructionTest.cs'],
+  }
+  const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))
+    .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+    .map((f: string) => f.replace(/\.aontu$/, ''))
+  for (const [target, fresh] of Object.entries(FRESH_CONFIG)) {
+    test(target + ': only the construction test builds a config of its own', async () => {
+      const files = await generate([target], undefined, undefined, undefined, everyFeature)
+      const builders = Object.keys(files)
+        .filter((path) => path.startsWith(target + '/') && /\b(makeConfig|MakeConfig)\(\)/.test(files[path]))
+        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$/.test(path))
+        .sort()
+      deepStrictEqual(builders, fresh)
+    })
+  }
+
+
   // A bundled target leaves some optional components to a shared default, and
   // that is no news to a consumer: a warning there is noise in every run.
   test('a bundled target generates with no optional component warning', async () => {

@@ -29,7 +29,7 @@ object FeatureHarness {
 
   // fhHasFeature is true when this SDK was generated with the named feature.
   fun fhHasFeature(name: String): Boolean {
-    val config = Config.makeConfig()
+    val config = Config.sharedConfig()
     val fm = Helpers.toMapAny(config["feature"])
     return fm != null && fm[name] != null
   }

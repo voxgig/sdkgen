@@ -508,7 +508,7 @@ tm/csharp/test/ConcurrencyTest.cs b5682eff8d7f
 tm/csharp/test/ConstructionTest.cs 968fea25ee46
 tm/csharp/test/CustomUtilityTest.cs a909ed678d84
 tm/csharp/test/ExistsTest.cs 3d458c790b7c
-tm/csharp/test/FeatureHarness.cs 4df42ed058ab
+tm/csharp/test/FeatureHarness.cs 2c751eceb8b1
 tm/csharp/test/FileContentTest.cs 42ac51579409
 tm/csharp/test/NetsimTest.cs 20e493241623
 tm/csharp/test/OmniResolver.cs 32da6eedece4
@@ -862,9 +862,9 @@ src/cmp/java/ReadmeTopQuick_java.ts 5fdf9a534aea
 src/cmp/java/ReadmeTopTest_java.ts 145149d54b4b
 src/cmp/java/Schema_java.ts 076538f63a37
 src/cmp/java/SdkError_java.ts 2957202451b0
-src/cmp/java/TestClean_java.ts dc0640bfb62e
+src/cmp/java/TestClean_java.ts ccee2337a91e
 src/cmp/java/TestDirect_java.ts 8008090c1bdb
-src/cmp/java/TestEntity_java.ts 2cd7f3bf6508
+src/cmp/java/TestEntity_java.ts bc92f83bf8fc
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/fileexample_java.ts f579853df5fb
 src/cmp/java/fragment/Entity.fragment.java fa23f61ec015
@@ -911,8 +911,8 @@ tm/java/test/ConcurrencyTest.java f0d0726ad652
 tm/java/test/ConstructionTest.java dedef68c226b
 tm/java/test/CustomUtilityTest.java 4af0f0e48906
 tm/java/test/ExistsTest.java 6b1f749bac90
-tm/java/test/FeatureCorpusTest.java 353f28e8735d
-tm/java/test/FeatureHarness.java d93685a5ebc9
+tm/java/test/FeatureCorpusTest.java 2cb48dfd03b7
+tm/java/test/FeatureHarness.java a96d7af51dce
 tm/java/test/FileContentTest.java 8b170dea9b17
 tm/java/test/NetsimTest.java 5338ed89dc20
 tm/java/test/OmniResolver.java 660be3130881
@@ -1183,7 +1183,7 @@ tm/kotlin/test/ConcurrencyTest.kt 0c06c3ffeeea
 tm/kotlin/test/ConstructionTest.kt 6a80f0eaec87
 tm/kotlin/test/CustomUtilityTest.kt 38682251b430
 tm/kotlin/test/ExistsTest.kt 8305e0fa71e5
-tm/kotlin/test/FeatureHarness.kt 4c534fe6029a
+tm/kotlin/test/FeatureHarness.kt e7d25a145e95
 tm/kotlin/test/FileContentTest.kt d57473d7c237
 tm/kotlin/test/NetsimTest.kt 47295b1b8788
 tm/kotlin/test/OmniResolver.kt a2211c7bcc54

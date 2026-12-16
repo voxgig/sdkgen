@@ -2366,6 +2366,23 @@ the SDK does not load. One that keeps an edited copy of `client.clj` in its
 `.sdk/tm/clojure/` takes the change to it, or its clients keep a config
 each.
 
+### Expect the Java, Kotlin and C# tests to read the shared config
+
+A Java, Kotlin or C# SDK's generated tests asked whether the SDK carries a
+feature by building a fresh copy of its whole config each time they asked:
+`hasFeature` in each Java entity test and in the clean test,
+`FeatureHarness.fhHasFeature` in Java and Kotlin, and `Fh.HasFeature` in C#.
+Java's feature corpus test built one to find a binary slot. Each now reads
+the config every client shares, from `Config.sharedConfig()` or
+`SdkConfig.SharedConfig()`, and only the construction tests, which change
+what they read, build their own. The tests check what they checked. For a
+Java SDK of 40 entities with every feature on, its entity tests with the
+clean and feature tests take 26 seconds where they took 28, at a peak of
+397 MB where it was 404 MB. A project that keeps an edited copy of `TestEntity_java.ts` or
+`TestClean_java.ts` in its `.sdk/src/cmp/`, or of a feature harness or
+`FeatureCorpusTest.java` in its `.sdk/tm/`, takes this release's change to
+it, or those tests keep building the config.
+
 ### Know which generated files change in 4.76.0
 
 | Target | File | What changes |
@@ -2391,6 +2408,9 @@ each.
 | `clojure` | `src/sdk/config.clj` and `src/sdk/client.clj` | `shared-config` returns the one config that `make-sdk` gives every client. |
 | `clojure` | `src/sdk/features.clj` | The `test` feature reads a point's required parameters from a copy. |
 | `clojure` | `test/sdk/test/construction.clj` and `test/sdk/test_runner.clj` | The tests check that clients share the config, and that no test changes it. |
+| `java` | `test/<Entity>EntityTest.java`, `test/CleanTest.java`, `test/FeatureHarness.java` and `test/FeatureCorpusTest.java` | The tests read the shared config, where they built a fresh one. |
+| `kotlin` | `test/FeatureHarness.kt` | The same. |
+| `csharp` | `test/FeatureHarness.cs` | The same. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
