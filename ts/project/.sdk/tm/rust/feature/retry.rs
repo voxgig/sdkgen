@@ -98,12 +98,16 @@ fn with_retry(
                 return out;
             }
             if !plan.replayable() {
+                *ctx.stream_in.borrow_mut() = None;
                 return Err(spent(ctx, &out));
             }
         }
 
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
         track_attempt(track, attempt + 1, &out, wait);
+        // The body of an answer not handed on goes now, not when the next
+        // answer replaces it.
+        *ctx.stream_in.borrow_mut() = None;
         if fwait(options, fetchdef, wait) {
             return Err(ctx.make_error("request_aborted", "request aborted"));
         }

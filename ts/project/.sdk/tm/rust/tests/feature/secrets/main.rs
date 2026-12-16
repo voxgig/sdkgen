@@ -1805,6 +1805,104 @@ fn a_failing_token_endpoint_surfaces_the_api_refusal_not_a_spin() {
     assert_eq!(wire.api().len(), 1, "no retry after a failed purchase");
 }
 
+// A body the transport leaves on the call's context, counting the times it
+// is let go.
+struct LetGo(Rc<RefCell<Vec<usize>>>, usize);
+
+impl std::io::Read for LetGo {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.borrow_mut()[self.1] += 1;
+    }
+}
+
+// Each API answer leaves a body on the call's context, as the transport does
+// for a file it reads. Each answer is named with the times its body was let
+// go by the next request, or by the end of the call for the last.
+fn let_go_by_the_retry(wire: &Wire) -> String {
+    let held: Rc<RefCell<Option<Rc<RUSTCRATE::Context>>>> = Rc::new(RefCell::new(None));
+    let released = Rc::new(RefCell::new(Vec::new()));
+    let asked = Rc::new(RefCell::new(Vec::<(String, Vec<usize>)>::new()));
+    let fetch = {
+        let (w, held, released, asked) = (wire.clone(), held.clone(), released.clone(), asked.clone());
+        let inner = wire.fetch();
+        vfn(move |arg| {
+            let url = get_str(arg, "0").unwrap_or_default();
+            if w.istoken(&url) {
+                return call_vfn(&inner, arg);
+            }
+            asked.borrow_mut().push((url.trim_start_matches(BASE).to_string(), released.borrow().clone()));
+            let out = call_vfn(&inner, arg);
+            let n = released.borrow().len();
+            released.borrow_mut().push(0);
+            let ctx = held.borrow().clone().expect("the call's context");
+            *ctx.stream_in.borrow_mut() = Some(Box::new(LetGo(released.clone(), n)));
+            out
+        })
+    };
+    let client = sdk_with(
+        wire,
+        vec![
+            ("name", Value::str("refresh_token")),
+            providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
+            exchange(vec![]),
+        ],
+        vec![("system", jo(vec![("fetch", fetch)]))],
+    );
+    let rootctx = client.get_root_ctx();
+    let utility = rootctx.util();
+    let ctx = utility.make_context(
+        CtxSpec {
+            opname: Some("load".to_string()),
+            ..Default::default()
+        },
+        Some(&rootctx),
+    );
+    *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(Spec::new(&jo(vec![
+        ("base", Value::str(BASE)),
+        ("path", Value::str("/thing")),
+        ("method", Value::str("GET")),
+        ("headers", Value::empty_map()),
+        ("step", Value::str("start")),
+    ])))));
+    *held.borrow_mut() = Some(ctx.clone());
+    utility.feature_hook(&ctx, "PreSpec");
+    utility.prepare_auth(&ctx).expect("prepare_auth");
+    let response = utility.make_request(&ctx).expect("make_request");
+    *held.borrow_mut() = None;
+
+    let statuses = wire.api().len();
+    let asked = asked.borrow();
+    let line = (0..statuses)
+        .map(|i| {
+            let by = asked.get(i + 1).map(|a| a.1[i]).unwrap_or_else(|| released.borrow()[i]);
+            format!("{} {}: {}", pick(&wire.apistatus, i), asked[i].0, by)
+        })
+        .collect::<Vec<String>>()
+        .join(", ");
+    drop(response);
+    line
+}
+
+#[test]
+fn the_401_a_token_is_bought_for_is_let_go_before_the_retry() {
+    if skipped_without_auth() {
+        return;
+    }
+    let retried = let_go_by_the_retry(&Wire::new().apistatus(&[401, 200]));
+    let refused = let_go_by_the_retry(&Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]));
+    assert_eq!(
+        format!("retried: {}\nrefused: {}", retried, refused),
+        "retried: 401 /thing: 1, 200 /thing: 0\nrefused: 401 /thing: 0",
+        "the body of the 401 a token is bought for goes before the request is sent again"
+    );
+}
+
 #[test]
 fn exchange_auth_null_suppresses_and_is_never_retried() {
     if skipped_without_auth() {

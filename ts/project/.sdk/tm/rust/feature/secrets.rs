@@ -685,6 +685,7 @@ fn with_refresh(
             }
         };
 
+        *ctx.stream_in.borrow_mut() = None;
         reauth(state, fetchdef, &token);
 
         attempt += 1;
