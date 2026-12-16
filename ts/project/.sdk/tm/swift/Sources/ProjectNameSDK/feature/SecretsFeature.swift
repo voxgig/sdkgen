@@ -14,7 +14,7 @@
 // a configuration change.
 //
 // WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.swift's
-// prepareAuth calls `ctx.client!.optionsMap()`, which is `clone(options)`,
+// prepareAuth calls `ctx.client?.optionsMap()`, which is `clone(options)`,
 // on EVERY request, and VMap is a reference type over an ordered dictionary
 // - so a feature that wrote the resolved value into the live options map
 // would have one thread walking the map while another
