@@ -100,7 +100,7 @@ var credname: ?[]const u8 = null;
 
 fn cred_in() []const u8 {
     if (credin) |in| return in;
-    const in = placement(h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth"));
+    const in = fh.placement(h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth"));
     credin = in;
     return in;
 }

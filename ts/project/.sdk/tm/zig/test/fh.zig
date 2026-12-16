@@ -240,7 +240,7 @@ pub fn signs(opts: Value) bool {
 pub const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
     "placing a credential where its primary does";
 
-fn placement(auth: Value) []const u8 {
+pub fn placement(auth: Value) []const u8 {
     const in = h.get_str(auth, "in") orelse "";
     return if (0 == in.len) "header" else in;
 }

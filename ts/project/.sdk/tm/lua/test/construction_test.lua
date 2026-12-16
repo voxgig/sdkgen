@@ -226,6 +226,19 @@ describe("construction", function()
   end)
 
 
+  -- A required option is unset when it is nil or empty, as in ts: false is
+  -- a value.
+  it("a required option given false is set", function()
+    local entry = require("utility.option").OPTION["clean.active"]
+    local was = entry.required
+    entry.required = true
+    local ok, err = pcall(sdk.new, runner.at_path({ base = KEYLESS_BASE,
+      clean = { active = false } }))
+    entry.required = was
+    assert.is_true(ok, "construction refused: " ..
+      tostring(type(err) == "table" and (err.code or err.message) or err))
+  end)
+
   -- The client reads its options once, from a map of its own that
   -- options_map copies: a write into its options, at any depth, or a new map
   -- assigned there, changes no request.

@@ -492,8 +492,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // credential, so it is where the rule has to hold.
     val on = authon() && OptionUtility.option(this.rootctx, OPTION.get("auth")).isInstanceOf[JMap[_, _]]
     val placed = if (on) token else null
-    val given = optstr("auth.name")
-    val name = if (given.nonEmpty) given else this.credname
+    val named = optstr("auth.name")
+    val name = if (named.nonEmpty) named else this.credname
 
     if ("query" == this.where) return SecretsFeature.requery(url, name, placed)
 
@@ -512,7 +512,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     if (!on) headers.remove("authorization")
     else {
       // The header prepareAuth wrote: auth.name, lower-cased.
-      val header = if (given.nonEmpty) given.toLowerCase(java.util.Locale.ROOT) else "authorization"
+      val header = if (named.nonEmpty) named.toLowerCase(java.util.Locale.ROOT) else "authorization"
       val value =
         if (this.basic && java.lang.Boolean.TRUE == OptionUtility.option(this.rootctx, OPTION.get("auth.basic")))
           pair(token)

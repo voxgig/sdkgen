@@ -639,9 +639,11 @@ local function make_options_util(ctx)
 
   if not testmode then
     for _, entry in ipairs(option.ENTRIES) do
-      local val = entry.required == true and walk(opts, entry.path) or nil
-      if entry.required == true and (val == nil or val == "") then
-        refuse("option_required", "the " .. entry.path .. " option is required")
+      if entry.required == true then
+        local val = walk(opts, entry.path)
+        if val == nil or val == "" then
+          refuse("option_required", "the " .. entry.path .. " option is required")
+        end
       end
     end
   end
