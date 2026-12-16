@@ -2168,18 +2168,14 @@ tests read the shared config, has a Java, Kotlin or Scala config hold each key
 once, has the SDKs of seventeen targets send a JSON request body without
 indentation, frees a `rust` or `swift` client once the caller lets it go, has
 a `rust` SDK's README say what each thread's copy of the config costs, has a
-`rust` SDK refuse a raw body that is a list holding a value other than a
-byte, which it sent as no body, has a
 `list` in a `ts`, `js`, `py`, `rb`, `php`, `lua` or `perl` SDK make less for
 each record, has a `py-data` frame hold one page of entities at a time, has
 the `log` feature of a `ts`, `js` or `go` SDK build no record for a line its
 level leaves out, and has a `list` in a `go`, `csharp`, `swift`, `java`,
 `kotlin`, `scala` or `clojure` SDK make less for each record. It changes
 nothing an application calls, but for a `rust` context's `client` field, a
-`swift` error's `ctx`, and what `py-data`'s `drain` returns. A `rust` call
-given such a list as its raw body fails, where it answered as if the body had
-gone. A `ts` or `js` logger that reports a level as off is no longer handed
-that level's records.
+`swift` error's `ctx`, and what `py-data`'s `drain` returns. A `ts` or `js`
+logger that reports a level as off is no longer handed that level's records.
 Each part below names its target and says who needs more than
 [the safe path](#the-safe-path).
 
@@ -2595,25 +2591,6 @@ A `rust` SDK's README, under "Clients and threads", and its REFERENCE, under
 the model's config, how large that copy was for a model of 20 entities, and
 that a program with many threads makes its clients on a few of them. The
 SDK's code does not change.
-
-### Expect a `rust` raw body that is not bytes to be refused
-
-A `rust` SDK carries bytes as a list of byte values, the whole numbers from
-0 to 255 that `bytes_value` makes, since its `Value` has no type of its own
-for bytes. Before 4.76.0, a raw body given as a list that held any other
-value, such as `256`, `-1` or `1.5`, went out as a request with no body,
-and the call answered as if the body had gone. From 4.76.0 the call fails
-before anything is sent, with the code `binary_source_refused` and a
-message that names the first such item and its index: `The raw body is a
-list, which is sent as bytes, but it holds 256 at index 1, which is not a
-byte (a whole number from 0 to 255).`
-
-The `hmac` feature hashes a body as the transport reads it. Before 4.76.0 a
-`rust` client hashed such a list, or a number or boolean its transport sends
-as nothing, as JSON text. From 4.76.0 it hashes the body the transport sends.
-
-A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
-raw body in every other target, which sends a list as its JSON text.
 
 ### Expect a listed record to hold the client's own utility
 
@@ -3094,8 +3071,8 @@ says. The files of each target change as follows.
 | `elixir` | `lib/<name>/make_fetch_def.ex`, `test/pipeline_test.exs`, `test/support/feature_harness.ex` | The same. |
 | `ocaml` | `sdk_make_fetch_def.ml`, `test/t_pipeline.ml`, `test/harness.ml` | The same. |
 | `cpp` | `test/primary_utility_test.cpp` | Tests that a JSON request body is written without indentation, as it already was. |
-| `rust` | `feature/hmac.rs` | The `hmac` feature hashes a body as the transport reads it, where it hashed a body that was not yet text as JSON. |
-| `ocaml` | `feature/hmac_feature.ml` | The `hmac` feature signs a body that is not yet text as JSON without indentation. |
+| `rust` | `feature/hmac.rs` | The `hmac` feature signs a body that is not yet text as JSON without indentation. |
+| `ocaml` | `feature/hmac_feature.ml` | The same. |
 | `c` | `feature/hmac.c`, `utility/http.c` | The `hmac` feature and the transport write a body that is not yet text as JSON without indentation. |
 | `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature's token exchange writes its JSON body without indentation. |
 | `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The same. |
@@ -3114,9 +3091,6 @@ says. The files of each target change as follows.
 | `swift` | `Tests/<Name>SdkTests/<Entity>EntityTest.swift` | The freed case as in `rust`. |
 | `rust` | `README.md` | A section, Clients and threads, says what each thread that makes a client holds. |
 | `rust` | `REFERENCE.md` | The same, under Threads. |
-| `rust` | `utility/prepare_body.rs` and `utility/media.rs` | A raw body that is a list holding a value other than a byte is refused with `binary_source_refused`. |
-| `rust` | `tests/codec_test.rs` | Tests that each raw write point refuses such a list and sends nothing. |
-| `rust` | `tests/feature/hmac/main.rs` | Tests that a list in the fetch definition is hashed as the transport reads it. |
 | `ts` | `src/Context.ts` | `out`, `data`, `reqdata`, `match`, `reqmatch` and `current` are made when first read. |
 | `ts` | `src/<Name>EntityBase.ts` | An entity holds the client's utility, and `_absorb()` takes a listed record without the copy that `data()` returns. |
 | `ts` | `src/utility/MakeResultUtility.ts` | A listed record goes to its entity through `_absorb()`. |
@@ -3462,10 +3436,14 @@ The files of each target change as follows.
 ## Upgrade to 4.78.0
 
 4.78.0 lets each feature of a `go` client count every request the client
-makes at once, from several goroutines. Nothing an application calls
-changes, but a `go` program reads a feature's record once the requests it
-describes have returned: read
+makes at once, from several goroutines, and has a `rust` SDK refuse a raw
+body that is a list holding a value other than a byte, which it sent as no
+body. Nothing a `go` application calls changes, but a `go` program reads a
+feature's record once the requests it describes have returned: read
 [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+A `rust` call given such a list as its raw body fails, where it answered as
+if the body had gone: read
+[Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused).
 
 ### Expect a `go` client's features to count requests made at once
 
@@ -3507,6 +3485,25 @@ that keeps an edited copy of one of these feature files in its
 `.sdk/tm/go/` takes this release's change to it, or that feature keeps
 racing.
 
+### Expect a `rust` raw body that is not bytes to be refused
+
+A `rust` SDK carries bytes as a list of byte values, the whole numbers from
+0 to 255 that `bytes_value` makes, since its `Value` has no type of its own
+for bytes. Before 4.78.0, a raw body given as a list that held any other
+value, such as `256`, `-1` or `1.5`, went out as a request with no body,
+and the call answered as if the body had gone. From 4.78.0 the call fails
+before anything is sent, with the code `binary_source_refused` and a
+message that names the first such item and its index: `The raw body is a
+list, which is sent as bytes, but it holds 256 at index 1, which is not a
+byte (a whole number from 0 to 255).`
+
+The `hmac` feature hashes a body as the transport reads it. Before 4.78.0 a
+`rust` client hashed such a list, or a number or boolean its transport sends
+as nothing, as JSON text. From 4.78.0 it hashes the body the transport sends.
+
+A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
+raw body in every other target, which sends a list as its JSON text.
+
 ### Know which generated files change in 4.78.0
 
 The files of each target change as follows.
@@ -3518,6 +3515,10 @@ The files of each target change as follows.
 | `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
 | `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
 | `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+| `rust` | `utility/prepare_body.rs` and `utility/media.rs` | A raw body that is a list holding a value other than a byte is refused with `binary_source_refused`. |
+| `rust` | `feature/hmac.rs` | The `hmac` feature hashes a body as the transport reads it, where it hashed a body that was not yet text as JSON. |
+| `rust` | `tests/codec_test.rs` | Tests that each raw write point refuses such a list and sends nothing. |
+| `rust` | `tests/feature/hmac/main.rs` | Tests that a list in the fetch definition is hashed as the transport reads it. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
