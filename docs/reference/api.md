@@ -351,6 +351,18 @@ through it, so the template pass reads no model path in that text, and a lone
 `$`, such as a type sentinel, is unchanged. Each `$$` in the source must lie
 inside a string literal.
 
+### `jvmStringChunks(text, maxBytes?) → string[]`
+
+`text` cut into pieces of at most about `maxBytes` bytes each, 20,000 by
+default. The bytes are counted as a JVM class file stores a string constant,
+and a piece never ends between the two halves of a surrogate pair. A class
+file holds a string constant of at most 65,535 bytes, and a method of at most
+64 KB of bytecode. So the Java, Kotlin, and Scala components write the
+generated config and schemas as one append per piece, and the Clojure
+component writes its embedded data the same way: a megabyte of JSON takes
+about fifty appends, where one append per line of formatted JSON passed the
+method limit at 8,000 to 9,000 lines.
+
 ### `envLocalAt(ctx$, target) → string`
 
 Where `.env.local` goes, as a target's own README states it: every generated

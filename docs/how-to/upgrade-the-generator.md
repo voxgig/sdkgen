@@ -2155,7 +2155,47 @@ A project that keeps an edited copy of `TestEntity_ts.ts` or
 
 ## Upgrade to 4.76.0
 
-4.76.0 takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
+4.76.0 lets a Java, Kotlin, Scala or Clojure SDK of a large model compile,
+and changes nothing an application calls. Each part below names its target
+and says who needs more than [the safe path](#the-safe-path).
+
+### Expect a large Java, Kotlin, Scala or Clojure config to compile
+
+A Java, Kotlin or Scala SDK now builds its config, and each schema of its
+`Schema` module, from pieces of JSON of up to 20,000 bytes, one append per
+piece, where it made one append per line of formatted JSON. One method holds
+8,000 to 9,000 such appends, so the SDK of a model of 35 entities of ten
+fields did not compile: `javac` reported `code too large`, and the Kotlin
+and Scala compilers `Method too large`. With the `validate` feature on, the
+entity schema passed that limit first, at 16 entities. For a model of 52
+entities of ten fields, the config now takes 6 appends where it took 12,915,
+and the entity schema 8 where it took 29,694.
+
+A Clojure SDK writes its config as a literal up to 256 KB of JSON, unless
+`main.kit.config.repr` says otherwise. A literal too large for one method
+now goes into private functions, `config-part-1` and on, that `make-config`
+calls. From 41 entities of ten fields, and for the model of 52, `sdk.config`
+failed to load with `Method code too large!`, and with it every part of the
+SDK that requires it.
+
+The config and the schemas hold the same values as before. A project that
+keeps an edited copy of `utility_java.ts`, `utility_kotlin.ts`,
+`utility_scala.ts`, `utility_clojure.ts` or `Config_clojure.ts` in its
+`.sdk/src/cmp/` takes this release's change to it, or its SDK keeps the old
+limit.
+
+### Know which generated files change in 4.76.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `java` | `core/Config.java` and `core/Schema.java` | The config and the schemas are appended in pieces of up to 20,000 bytes of JSON, not a line at a time. |
+| `kotlin` | `core/Config.kt` and `core/Schema.kt` | The same. |
+| `scala` | `core/Config.scala` and `core/Schema.scala` | The same. |
+| `clojure` | `src/sdk/config.clj` | A literal config too large for one method is built by private functions that `make-config` calls. |
+
+## Upgrade to 4.77.0
+
+4.77.0 takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
 libraries from a newer checkpoint, and two of the changes reach an
 application. In `ts`, `js`, `py`, `rb` and `php` a request body's keys now
 go out in the order the caller gave them, and in `py`, `rb` and `php` an
@@ -2179,7 +2219,7 @@ with `transform`, and in `py`, `rb` and `php` it builds an entity's data
 from the response the same way. So the keys now come out in the order the
 caller or the server gave them:
 
-| Where | Targets | 4.75.0 | 4.76.0 |
+| Where | Targets | 4.76.0 | 4.77.0 |
 | --- | --- | --- | --- |
 | The request body of a create called with `{"zeta":1,"alpha":2}` | `ts`, `js`, `py`, `rb`, `php` | `{"alpha":2,"zeta":1}` | `{"zeta":1,"alpha":2}` |
 | An entity's data from the response `{"z":1,"a":2}` | `py`, `rb`, `php` | `{"a":2,"z":1}` | `{"z":1,"a":2}` |
@@ -2221,7 +2261,7 @@ that node after the call returns. Code that reads what it is handed and
 returns, as a transport does, needs no change.
 
 Struct nodes are rows in an ETS table, and nothing collects them. Until
-4.76.0 every call left the rows it made there for as long as the program
+4.77.0 every call left the rows it made there for as long as the program
 ran. Each entity operation, `direct/2`, `graphql/4`, `prepare/2` and an
 entity's `stream` now runs in a struct scope, `Voxgig.Struct.scope/1`. When
 the call returns, the scope frees the rows the call made. Two kinds of row
@@ -2244,7 +2284,7 @@ list` from `Voxgig.Struct.getprop/2`. Pass the node through
 `Voxgig.Struct.keep/1` where you store it, or store plain data taken from
 it:
 
-| 4.75.0 | 4.76.0 |
+| 4.76.0 | 4.77.0 |
 | --- | --- |
 | `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.keep(fetchdef) end)` |
 | `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.jsonify(fetchdef) end)` |
@@ -2305,7 +2345,7 @@ between operations, and may not keep a node it was handed. The generated
 README states the rules under "Memory", among them one struct context for
 each thread.
 
-### Know which generated files change in 4.76.0
+### Know which generated files change in 4.77.0
 
 | Target | File | What changes |
 | --- | --- | --- |

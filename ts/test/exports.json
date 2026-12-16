@@ -203,6 +203,7 @@
     "jsOptProp",
     "jsProp",
     "jsQuote",
+    "jvmStringChunks",
     "kebabify",
     "keywords",
     "langLabel",
