@@ -880,11 +880,12 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         transfer["total"] = length;
 
         var memory = "memory" == mode;
-        var max = Util.SdkUtility.NumericOption(StructUtils.GetProp(ctx.Options, "maxBuffer"), MaxBuffer);
+        var max = Util.SdkUtility.NumericOption(
+            Util.SdkOption.Option(ctx, Util.SdkOption.OPTION["limit.buffer"]), MaxBuffer);
         if (memory && length != null && length > max)
         {
             throw ctx.MakeError("binary_too_large", "response: body of " + length +
-                " bytes exceeds maxBuffer (" + max + " bytes)");
+                " bytes exceeds " + Util.SdkOption.Path("limit.buffer") + " (" + max + " bytes)");
         }
 
         var named = OfferedDigest(Response.HeaderValue(headers, "content-digest")) ??
@@ -932,7 +933,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
         return new BinaryExpect(length,
             memory ? max : length == null ? Util.SdkUtility.NumericOption(Opt(_options, "maxBytes"), MaxBytes) : null,
-            memory ? "maxBuffer" : "maxBytes",
+            memory ? Util.SdkOption.Path("limit.buffer") : "maxBytes",
             _digest == null ? null : digest?.Algorithm,
             _digest == null ? null : digest?.Value,
             encoded);

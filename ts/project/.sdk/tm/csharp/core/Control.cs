@@ -22,4 +22,6 @@ public class Control
     public bool Cancelled => Signal?.IsCancellationRequested == true;
     // One of the point's declared response types, sent as Accept.
     public string? Accept;
+    // Headers for this call alone, over the client's headers option.
+    public Dictionary<string, object?>? Headers;
 }

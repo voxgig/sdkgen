@@ -14,17 +14,15 @@
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
 //
-// WHY THE CREDENTIAL LIVES IN FEATURE STATE, not in the options map.
-// `_rootctx.Options = _options` (Main.fragment.cs) is ONE shared
-// Dictionary, and PrepareAuth reads it on every operation
-// (`ctx.Client.OptionsMap()`). A Dictionary<K,V> is no more thread-safe
-// than a Go map, so a feature that wrote the resolved value there would
-// race every concurrent operation - and readers would see a torn map, not
-// a stale value. So the resolved credential is held HERE and injected into
-// each request at the transport seam; the options map stays frozen after
-// construction and every raw read on it is safe. The header the wire sees
-// is identical, because the wrapper rebuilds it exactly the way PrepareAuth
-// does, from the same options.auth.prefix.
+// WHY THE CREDENTIAL LIVES IN FEATURE STATE, not in the options.
+// PrepareAuth reads the apikey option on every operation, from the table
+// MakeOptions builds (SdkOption). Nothing writes that table after
+// construction, which is what makes every concurrent read of it safe; a
+// feature that wrote the resolved value there would race every operation.
+// So the resolved credential is held HERE and injected into each request
+// at the transport seam. The header the wire sees is identical, because the
+// wrapper rebuilds it exactly the way PrepareAuth does, from the same
+// auth.prefix option.
 //
 // WHY RESOLUTION HAPPENS AT THE TRANSPORT, not in the PreSpec hook.
 // `Direct()` and `Graphql()` both funnel through RawRequest, and the
@@ -89,10 +87,6 @@ public class SecretsFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Context? _rootctx;
 
-    // The LIVE options map (root ctx options). READ ONLY: this feature
-    // never writes it (see the header).
-    private Dictionary<string, object?>? _liveopts;
-
     // What PrepareAuth was generated from: the config declares auth only
     // where it places a credential, and composes Basic where the primary or a
     // scheme the caller may choose is Basic.
@@ -148,13 +142,10 @@ public class SecretsFeature : BaseFeature
     {
         _client = ctx.Client;
         _rootctx = ctx;
-        _liveopts = ctx.Options;
         Active = FoptBool(options, "active", false);
 
-        var declared = StructUtils.GetPath(ctx.Config, StructUtils.Jt("options", "auth"));
-        _declared = declared is Dictionary<string, object?>;
-        _basic = declared is Dictionary<string, object?> authdecl &&
-            authdecl.TryGetValue("basic", out var basic) && true.Equals(basic);
+        _declared = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth"]) is Dictionary<string, object?>;
+        _basic = true.Equals(SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth.basic"]));
         if (StructUtils.GetProp(ctx.Config, "schemes") is System.Collections.IList schemes)
         {
             foreach (var scheme in schemes)
@@ -225,7 +216,7 @@ public class SecretsFeature : BaseFeature
         var seats = new List<(string Name, string Value)>();
         if (null == _exchange)
         {
-            seats.Add((_secretname, StructUtils.GetProp(_liveopts, "apikey") as string ?? ""));
+            seats.Add((_secretname, SdkOption.Option(ctx, SdkOption.OPTION["apikey"]) as string ?? ""));
         }
         else if (_exchange.Client)
         {
@@ -538,8 +529,8 @@ public class SecretsFeature : BaseFeature
         if ("" == apikey)
         {
             // A starting access token supplied as the OPTION: read from
-            // the frozen options map (no feature ever writes it).
-            apikey = StructUtils.GetProp(_liveopts, "apikey") as string ?? "";
+            // the option table (nothing writes it).
+            apikey = SdkOption.Option(_rootctx, SdkOption.OPTION["apikey"]) as string ?? "";
             lock (_mu)
             {
                 _cred = apikey;
@@ -707,16 +698,10 @@ public class SecretsFeature : BaseFeature
     }
 
     // PrepareAuth's decision: suppressed where the config declares no auth,
-    // and where `auth` is absent or a present null. MakeOptions.cs restores
-    // a supplied `auth: null` after validate, so absence alone misses it.
+    // and where the auth option is null.
     private bool AuthSuppressed()
     {
-        var opts = _liveopts;
-        if (!_declared || null == opts)
-        {
-            return true;
-        }
-        return !opts.TryGetValue("auth", out var auth) || null == auth;
+        return !_declared || null == SdkOption.Option(_rootctx, SdkOption.OPTION["auth"]);
     }
 
     private void Reauth(Dictionary<string, object?>? fetchdef, string token)
@@ -729,7 +714,7 @@ public class SecretsFeature : BaseFeature
         }
 
         // The header PrepareAuth writes: auth.name, lower-cased.
-        var name = StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "name"))
+        var name = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"])
             is string n && "" != n ? n.ToLowerInvariant() : "authorization";
 
         // Suppressed auth means NO header, the same answer PrepareAuth
@@ -742,11 +727,10 @@ public class SecretsFeature : BaseFeature
             return;
         }
 
-        var value = _basic && true.Equals(StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "basic")))
+        var value = _basic && true.Equals(SdkOption.Option(_rootctx, SdkOption.OPTION["auth.basic"]))
             ? Pair(token) : token;
 
-        var prefix = StructUtils.GetPath(_liveopts, StructUtils.Jt("auth", "prefix"))
-            as string ?? "";
+        var prefix = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"]) as string ?? "";
 
         headers[name] = "" == prefix ? value : prefix + " " + value;
     }
@@ -754,7 +738,7 @@ public class SecretsFeature : BaseFeature
     // Under Basic the token is the key half, as apikey is: PrepareAuth's pair.
     private string Pair(string token)
     {
-        var secret = StructUtils.GetProp(_liveopts, "secret") as string ?? "";
+        var secret = SdkOption.Option(_rootctx, SdkOption.OPTION["password"]) as string ?? "";
         var pair = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(token + ":" + secret));
         Register(pair);
         return pair;
@@ -870,7 +854,7 @@ public class SecretsFeature : BaseFeature
                 {
                     throw new SekretoError(
                         "secrets: no client credentials: the provider chain has no '" + name +
-                        "', and feature.secrets.exchange." + option + " is unset");
+                        "', and " + SdkOption.FeaturePath("secrets", "exchange") + "." + option + " is unset");
                 }
             }
         }
@@ -878,14 +862,12 @@ public class SecretsFeature : BaseFeature
         {
             throw new SekretoError(
                 "secrets: no refresh token: the provider chain has no '" +
-                _secretname + "', and feature.secrets.exchange.refresh is unset");
+                _secretname + "', and " + SdkOption.FeaturePath("secrets", "exchange") + ".refresh is unset");
         }
-
-        var options = _client!.OptionsMap();
 
         // Without exchange.url the token endpoint is RELATIVE to the base, which
         // already carries whatever account or tenant segment the server URL declares.
-        var basev = (StructUtils.GetProp(options, "base") as string ?? "").TrimEnd('/');
+        var basev = (SdkOption.Option(_rootctx, SdkOption.OPTION["base"]) as string ?? "").TrimEnd('/');
         var url = "" != x.Url ? x.Url : basev + "/" + x.Path.TrimStart('/');
 
         // The body is SERIALISED, never concatenated: a refresh token (or a

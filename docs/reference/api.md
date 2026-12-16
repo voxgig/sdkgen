@@ -811,10 +811,10 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure`, `swift` and `lua` targets read their options through the table, so
-a template or component written for one of them, a package's included, reads
-an option the same way. It then reads the option wherever a project sets it.
-The names below are those of `ts` and `js`.
+`clojure`, `swift`, `lua` and `csharp` targets read their options through the
+table, so a template or component written for one of them, a package's
+included, reads an option the same way. It then reads the option wherever a
+project sets it. The names below are those of `ts` and `js`.
 A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -829,8 +829,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `c` template](#in-a-c-template),
 [a `cpp` template](#in-a-cpp-template),
 [a `clojure` template](#in-a-clojure-template),
-[a `swift` template](#in-a-swift-template) and
-[a `lua` template](#in-a-lua-template) have names of their own.
+[a `swift` template](#in-a-swift-template),
+[a `lua` template](#in-a-lua-template) and
+[a `csharp` template](#in-a-csharp-template) have names of their own.
 
 ### `OPTION`
 
@@ -874,6 +875,21 @@ Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
 the derived entries in `Option.DERIVED`.
 `Option.path(id)` gives the path a caller sets an option at, which a message
 that names the option prints.
+
+### In a `csharp` template
+
+The generated `core/Schema.cs` holds the entries in `SdkSchema.Option`,
+keyed by id. `utility/Option.cs` holds them as `SdkOption.OPTION`, beside the
+accessors as static methods of `SdkOption`, declared in
+`ProjectNameSdk.Util`, where `ProjectName` is the SDK's name:
+`SdkOption.Option(ctx, SdkOption.OPTION["base"])`, `FeatureOption`,
+`FeatureOptions`, `OptionAt`, `ConfigOption` and `SecretsActive`, with the
+derived entries in `SdkOption.DERIVED`:
+`SdkOption.Option(ctx, SdkOption.DERIVED.TestMode)` says whether the client
+is in test mode. `SdkOption.OPTION[id]` is `null` where the target carries
+no record of that id. `SdkOption.Path(id)` gives the path a caller sets an
+option at, and `SdkOption.FeaturePath(name, key)` the same for a feature's
+option, which a message that names the option prints.
 
 ### In a `php` template
 

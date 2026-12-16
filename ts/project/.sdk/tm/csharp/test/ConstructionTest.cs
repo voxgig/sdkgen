@@ -1,13 +1,18 @@
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
-// project requires the credential, when construction is refused.
+// project requires the credential, when construction is refused. An option set
+// where it was is refused, a built client's options are fixed, and a call's
+// own headers reach that call alone.
 
 using System.Collections;
 using System.Text.RegularExpressions;
 
+using Voxgig.Struct;
+
 using Xunit;
 
 using ProjectNameSdk;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -16,13 +21,53 @@ public class ConstructionTest
     // A base of its own, so the client takes the first scheme, not a server's.
     private const string KeylessBase = "https://keyless.example.test";
 
+    // The config's options where the generator sets them.
+    private static Dictionary<string, object?> Configured(Dictionary<string, object?> config)
+    {
+        return TestRunner.AtHome(config.GetValueOrDefault("options") as Dictionary<string, object?>)
+            ?? new Dictionary<string, object?>();
+    }
+
+    // How a refusal spells passing null at an option's path.
+    private static string NullAt(string path)
+    {
+        var keys = path.Split('.');
+        var inner = "null";
+        for (var i = keys.Length - 1; 0 < i; i--)
+        {
+            inner = "new Dictionary<string, object?> { [\"" + keys[i] + "\"] = " + inner + " }";
+        }
+        return "[\"" + keys[0] + "\"] = " + inner;
+    }
+
+    private static Dictionary<string, object?> Answered()
+    {
+        return new Dictionary<string, object?>
+        {
+            ["status"] = 200,
+            ["ok"] = true,
+            ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+            ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
+            ["body"] = "{}",
+        };
+    }
+
+    // An operation's point with no path parameters, for driving its steps by hand.
+    private static Dictionary<string, object?> Point() => new()
+    {
+        ["parts"] = new List<object?>(),
+        ["args"] = new Dictionary<string, object?> { ["params"] = new List<object?>() },
+        ["params"] = new List<object?>(),
+        ["alias"] = new Dictionary<string, object?>(),
+        ["transform"] = new Dictionary<string, object?>(),
+    };
+
     // xunit 2 has no runtime skip, so a skip is a printed reason.
     [Fact]
     public void Keyless()
     {
         var config = SdkConfig.MakeConfig();
-        var options = config.TryGetValue("options", out var oraw) && oraw is Dictionary<string, object?> o
-            ? o : new Dictionary<string, object?>();
+        var options = Configured(config);
         var scheme = config.TryGetValue("schemes", out var sraw) && sraw is IList schemes && 0 < schemes.Count
             ? schemes[0] as Dictionary<string, object?> : null;
         var list = (scheme != null && scheme.TryGetValue("credential", out var craw) && craw is IList c ? c : null)
@@ -81,19 +126,19 @@ public class ConstructionTest
 
         if (0 < credential.Count)
         {
-            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Opts()));
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(Opts())));
             Assert.True("auth_required" == err.Code, err.Message);
             foreach (var name in credential)
             {
                 Assert.True(err.Message.Contains(name), name + ": " + err.Message);
             }
-            Assert.True(err.Message.Contains("[\"auth\"] = null"), err.Message);
+            Assert.True(err.Message.Contains(NullAt(TestRunner.PathOf("auth"))), err.Message);
             Assert.True(0 == sent.Count, "a refused client sent a request");
             Console.WriteLine("keyless: refused without " + string.Join(", ", credential));
             return;
         }
 
-        var res = new ProjectNameSDK(Opts()).Direct(new Dictionary<string, object?>
+        var res = new ProjectNameSDK(TestRunner.AtPath(Opts())).Direct(new Dictionary<string, object?>
         {
             ["path"] = "/keyless",
             ["method"] = "GET",
@@ -139,8 +184,7 @@ public class ConstructionTest
     public void Keyless401()
     {
         var config = SdkConfig.MakeConfig();
-        var options = config.TryGetValue("options", out var oraw) && oraw is Dictionary<string, object?> o
-            ? o : new Dictionary<string, object?>();
+        var options = Configured(config);
         var scheme = config.TryGetValue("schemes", out var sraw) && sraw is IList schemes && 0 < schemes.Count
             ? schemes[0] as Dictionary<string, object?> : null;
         List<string> Names(string key) =>
@@ -183,15 +227,6 @@ public class ConstructionTest
                 ["body"] = "{}",
             };
         };
-        Dictionary<string, object?> Point() => new()
-        {
-            ["parts"] = new List<object?>(),
-            ["args"] = new Dictionary<string, object?> { ["params"] = new List<object?>() },
-            ["params"] = new List<object?>(),
-            ["alias"] = new Dictionary<string, object?>(),
-            ["transform"] = new Dictionary<string, object?>(),
-        };
-
         string Answer(Dictionary<string, object?> set)
         {
             var opts = new Dictionary<string, object?>
@@ -203,7 +238,7 @@ public class ConstructionTest
             {
                 opts[entry.Key] = entry.Value;
             }
-            var client = new ProjectNameSDK(opts);
+            var client = new ProjectNameSDK(TestRunner.AtPath(opts));
             var utility = client.GetUtility();
             var ctx = utility.MakeContext(new Dictionary<string, object?>
             {
@@ -231,7 +266,7 @@ public class ConstructionTest
             {
                 var others = needs.Skip(1).ToList();
                 Assert.Equal(bare + Unset(needs.Take(1).ToList()),
-                    Answer(others.ToDictionary(name => name, name => (object?)"k1")));
+                    Answer(others.ToDictionary(name => TestRunner.HomeOf(name), name => (object?)"k1")));
                 Console.WriteLine("keyless: 401 with " + string.Join(" and ", others) + " set names " + needs[0]);
             }
         }
@@ -242,7 +277,7 @@ public class ConstructionTest
             Console.WriteLine("keyless: 401 with auth off says so");
         }
         var keyed = Answer((0 < needs.Count ? needs : new List<string> { "apikey" })
-            .ToDictionary(name => name, name => (object?)"k1"));
+            .ToDictionary(name => TestRunner.HomeOf(name), name => (object?)"k1"));
         Assert.Equal(bare, keyed);
         Console.WriteLine("keyless: 401 with a credential reads " + keyed);
         if (0 < credential.Count)
@@ -291,5 +326,216 @@ public class ConstructionTest
         }
         Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
             + (0 < removed ? ", removed " + removed : ""));
+    }
+
+    // A path inside another option's earlier or retired path is refused as that one.
+    private static bool Covered(string path)
+    {
+        return SdkOption.ENTRIES.Any(entry =>
+            entry.Was.Any(was => path.StartsWith(was + ".", StringComparison.Ordinal))
+            || (null != entry.Retired && path.StartsWith(entry.Path + ".", StringComparison.Ordinal)));
+    }
+
+    private static void RefusedWith(Dictionary<string, object?> options, string code, string words)
+    {
+        var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(options));
+        Assert.True(code == err.Code, err.Message);
+        Assert.True(err.Message.Contains(words), words + ": " + err.Message);
+    }
+
+    // Where the model moves an option, its earlier path is refused, naming where
+    // it is set now; a retired option is refused; the first required one, unset,
+    // is refused outside test mode.
+    [Fact]
+    public void RefusesAnOptionWhereItWas()
+    {
+        int moved = 0, retired = 0, required = 0;
+        Dictionary<string, object?> Off() =>
+            TestRunner.AtPath(new Dictionary<string, object?> { ["auth"] = null });
+        const string given = "probe-was-q9";
+        foreach (var entry in SdkOption.ENTRIES)
+        {
+            foreach (var was in entry.Was)
+            {
+                if (Covered(was))
+                {
+                    continue;
+                }
+                var opts = Off();
+                StructUtils.SetPath(opts, was, given);
+                RefusedWith(opts, "option_moved", "the " + was + " option has moved: set " + entry.Path + " instead");
+                moved++;
+            }
+            if (null != entry.Retired && !Covered(entry.Path))
+            {
+                var opts = Off();
+                StructUtils.SetPath(opts, entry.Path, given);
+                RefusedWith(opts, "option_retired", "the " + entry.Path + " option is retired" +
+                    ("" == entry.Retired ? "" : ": " + entry.Retired));
+                retired++;
+            }
+            if (entry.Required && 0 == required)
+            {
+                RefusedWith(Off(), "option_required", "the " + entry.Path + " option is required");
+                // A required option unset refuses no test client.
+                ProjectNameSDK.TestSDK(null, null);
+                required++;
+            }
+        }
+        Console.WriteLine("refusals: " + moved + " moved, " + retired + " retired, " + required + " required");
+    }
+
+    // A built client's options are fixed: a header written into its options, a
+    // base replaced there and a new map in their place each reach no request,
+    // whether sent directly or by an operation's steps.
+    [Fact]
+    public void AWriteIntoTheOptionsChangesNoRequest()
+    {
+        var sent = new List<string>();
+        var fetcher = (Context _, string fullurl, Dictionary<string, object?> fetchdef) =>
+        {
+            var line = new List<string> { fullurl.StartsWith(KeylessBase, StringComparison.Ordinal) ? "base" : fullurl };
+            if (fetchdef.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
+            {
+                line.AddRange(headers.Keys.Select(name => name.ToLowerInvariant())
+                    .Where(name => name.StartsWith("x-probe-", StringComparison.Ordinal))
+                    .OrderBy(name => name, StringComparer.Ordinal));
+            }
+            sent.Add(string.Join(" ", line));
+            return (object?)Answered();
+        };
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = KeylessBase,
+            ["auth"] = null,
+            ["headers"] = new Dictionary<string, object?> { ["x-probe-a"] = "1" },
+            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+        }));
+        void Call()
+        {
+            var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/probe", ["method"] = "GET" });
+            Assert.True(Equals(res.GetValueOrDefault("ok"), true), "the probe request failed: " + res.GetValueOrDefault("err"));
+            var utility = client.GetUtility();
+            var ctx = utility.MakeContext(new Dictionary<string, object?>
+            {
+                ["opname"] = "list",
+                ["point"] = Point(),
+            }, client.GetRootCtx());
+            utility.MakeSpec(ctx);
+            utility.MakeRequest(ctx);
+            utility.MakeResponse(ctx);
+            Assert.True(null == ctx.Result?.Err, ctx.Result?.Err?.Message);
+        }
+
+        Call();
+        var root = client.GetRootCtx();
+        var headers = Assert.IsType<Dictionary<string, object?>>(SdkOption.Walk(root.Options, TestRunner.PathOf("headers")));
+        headers["x-probe-b"] = "2";
+        Call();
+        const string written = "https://written.example.test";
+        StructUtils.SetPath(root.Options, TestRunner.PathOf("base"), written);
+        Call();
+        root.Options = TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = written,
+            ["headers"] = new Dictionary<string, object?> { ["x-probe-c"] = "3" },
+        });
+        Call();
+
+        Assert.Equal(Enumerable.Repeat("base x-probe-a", 8).ToList(), sent);
+        var held = TestRunner.AtHome(client.OptionsMap());
+        var heldHeaders = Assert.IsType<Dictionary<string, object?>>(held.GetValueOrDefault("headers"));
+        Assert.Equal(new List<string> { "x-probe-a" },
+            heldHeaders.Keys.Where(name => name.StartsWith("x-probe-", StringComparison.Ordinal)).ToList());
+        Assert.Equal(KeylessBase, held.GetValueOrDefault("base"));
+    }
+
+    // A call's own headers, in its control, reach that call alone: a name in any
+    // case replaces the client's, null removes one, and a credential is masked.
+    [Fact]
+    public void HeadersInACallsControlReachThatCallAlone()
+    {
+        var sent = new List<string>();
+        var fetcher = (Context _, string _, Dictionary<string, object?> fetchdef) =>
+        {
+            var probes = new List<string>();
+            if (fetchdef.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
+            {
+                foreach (var header in headers)
+                {
+                    var name = header.Key.ToLowerInvariant();
+                    if (name.StartsWith("x-probe-", StringComparison.Ordinal))
+                    {
+                        probes.Add(name + "=" + Convert.ToString(header.Value));
+                    }
+                }
+            }
+            sent.Add(string.Join(" ", probes.OrderBy(probe => probe, StringComparer.Ordinal)));
+            return (object?)Answered();
+        };
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = KeylessBase,
+            ["auth"] = null,
+            ["headers"] = new Dictionary<string, object?> { ["x-probe-a"] = "1", ["x-probe-b"] = "2" },
+            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+        }));
+        void Call(Dictionary<string, object?>? headers)
+        {
+            var args = new Dictionary<string, object?> { ["path"] = "/probe", ["method"] = "GET" };
+            if (null != headers)
+            {
+                args["ctrl"] = new Dictionary<string, object?> { ["headers"] = headers };
+            }
+            var res = client.Direct(args);
+            Assert.True(Equals(res.GetValueOrDefault("ok"), true), "the probe request failed: " + res.GetValueOrDefault("err"));
+        }
+
+        const string token = "call-token-k3v8";
+        Call(new Dictionary<string, object?> { ["X-Probe-A"] = "9", ["x-probe-b"] = null, ["x-probe-c"] = "3" });
+        Call(null);
+        Call(new Dictionary<string, object?> { ["Authorization"] = "Bearer " + token });
+
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("x-probe-a=9 x-probe-c=3", sent[0]);
+        Assert.Equal("x-probe-a=1 x-probe-b=2", sent[1]);
+        var seen = Convert.ToString(client.GetUtility().Clean(client.GetRootCtx(), "sent Bearer " + token)) ?? "";
+        Assert.True(!seen.Contains(token), "a call's credential header is masked: " + seen);
+
+        // Where the scheme places its credential in a header, a call's own goes in its place.
+        var config = SdkConfig.MakeConfig();
+        var scheme = config.GetValueOrDefault("schemes") is IList schemes && 0 < schemes.Count
+            ? schemes[0] as Dictionary<string, object?> : null;
+        var auth = scheme?.GetValueOrDefault("auth") as Dictionary<string, object?>
+            ?? Configured(config).GetValueOrDefault("auth") as Dictionary<string, object?>;
+        var where = auth?.GetValueOrDefault("in") as string ?? "";
+        var key = SdkOption.OPTION["apikey"];
+        if (null == auth || Equals("hmac", scheme?.GetValueOrDefault("kind")) ||
+            !("" == where || "header" == where) || null == key || !key.Active)
+        {
+            Console.WriteLine("construction: no scheme sends a credential header, so a call's own goes unpinned");
+            return;
+        }
+        var keyed = TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["base"] = KeylessBase,
+            ["apikey"] = "client-key-q7",
+            ["auth"] = new Dictionary<string, object?> { ["name"] = "x-probe-key" },
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
+            },
+            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+        });
+        var credential = (scheme?.GetValueOrDefault("credential") as IList)
+            ?? (config.GetValueOrDefault("credential") as IList) ?? new List<object?>();
+        foreach (var name in credential)
+        {
+            StructUtils.SetPath(keyed, Convert.ToString(name), "client-key-q7");
+        }
+        sent.Clear();
+        client = new ProjectNameSDK(keyed);
+        Call(new Dictionary<string, object?> { ["X-Probe-Key"] = "call-key-w2" });
+        Assert.Equal(new List<string> { "x-probe-key=call-key-w2" }, sent);
     }
 }

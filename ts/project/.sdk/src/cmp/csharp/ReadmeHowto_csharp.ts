@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { csVarName, csStringLiteral } from './utility_csharp'
+import { csVarName, csStringLiteral, csOptionMap } from './utility_csharp'
 
 import { LANG } from './Language_csharp'
 
@@ -32,10 +32,16 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // A required credential, read as the quick start reads it.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const fetchOptions = optionPairs(model, [
+    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+      .filter(([id]) => required.includes(optionPath(model, id) as string))
+      .map(([id, env]) => [id, `Environment.GetEnvironmentVariable("${env}")`] as [string, any]),
+    ['base', '"http://localhost:8080"'],
+    ['system.fetch', 'mockFetch'],
+  ])
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
@@ -172,14 +178,7 @@ Func<string, Dictionary<string, object?>, Dictionary<string, object?>> mockFetch
         ["json"] = (Func<object?>)(() => new Dictionary<string, object?> { ["id"] = "mock01" }),
     };
 
-var client = new ${model.const.Name}SDK(new Dictionary<string, object?>
-{${credential.map(([name, env]) => `\n    ["${name}"] = Environment.GetEnvironmentVariable("${env}"),`).join('')}
-    ["base"] = "http://localhost:8080",
-    ["system"] = new Dictionary<string, object?>
-    {
-        ["fetch"] = mockFetch,
-    },
-});
+var client = new ${model.const.Name}SDK(${csOptionMap(fetchOptions)});
 \`\`\`
 
 ### Run live tests

@@ -25,3 +25,27 @@ public interface IEntity
 // Throws (typically ProjectNameError) on transport-level failure - the C#
 // twin of go's (any, error) return.
 public delegate object? FetcherFunc(Context ctx, string fullurl, Dictionary<string, object?> fetchdef);
+
+// A slot of the table make-options builds. A value make-options derives has
+// a slot after the options, and how to derive it from a hand-built options map.
+public class OptionSlot
+{
+    public int Slot { get; init; }
+    public Func<object?, object?>? Derive { get; init; }
+}
+
+// One option of the table: the path a caller sets it at, the earlier paths a
+// caller is refused at, and its flags.
+public sealed class OptionEntry : OptionSlot
+{
+    public string Path { get; init; } = "";
+    public string? Home { get; init; }
+    public IReadOnlyList<string> Was { get; init; } = Array.Empty<string>();
+    public bool Active { get; init; }
+    public bool Required { get; init; }
+    public bool Secret { get; init; }
+    public string? Retired { get; init; }
+    public object? Default { get; init; }
+    public string? Feature { get; init; }
+    public string? Key { get; init; }
+}

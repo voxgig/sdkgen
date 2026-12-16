@@ -458,7 +458,7 @@ public partial class BinaryTest
                 ("entity", Map((read.Entity, Map(("p1", Params(read.Point)))))),
                 ("binary", Map((read.Entity, Map(("p1", Map(("" == read.Name ? "$body" : read.Name,
                     Map(("data", new ReadOnlyMemory<byte>(seed)), ("type", media))))))))),
-                ("net", net)), Map(("feature", Map(("binary", Map(("active", true)))))));
+                ("net", net)), TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
 
             Add("offline: a cut in the store's answer is resumed to the whole file", _ =>
             {

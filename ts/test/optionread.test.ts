@@ -184,6 +184,21 @@ const LUA_FORMS: [string, RegExp][] = [
     /\bOPTSPEC\s*(\.\w|\[)|\bget(prop|path)\(\s*(schema\.)?OPTSPEC\s*(or\s*\{\}\s*)?,\s*"/],
 ]
 
+// A csharp feature reads its own options from a map named as the client's is,
+// so a literal key is an option read only where it names a client option.
+const CSHARP_FORMS: [string, RegExp][] = [
+  ['a derived value in the options map', /__derived__/],
+  ['the options map on a context', /\b_?(ctx|rootctx)\??\.Options\b(?!\s*=[^=])/],
+  ['the copy OptionsMap() hands a caller', /\.OptionsMap\(\)/],
+  ['an option by a literal key in a map',
+    /(\bStructUtils\.Get(Prop|Path)\(\s*(ctx\.)?_?options\s*,\s*(StructUtils\.Jt\(\s*)?|\b_?options\??\.(GetValueOrDefault|TryGetValue|ContainsKey)\(\s*|\b_?options\s*\[\s*)"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
+  ['a config default by its id',
+    /\bStructUtils\.Get(Prop|Path)\(\s*(ctx\.)?[cC]onfig\s*,\s*(StructUtils\.Jt\(\s*)?"options"|\b[cC]onfig\??\s*\[\s*"options"\s*\]|\b[cC]onfig\??\.(GetValueOrDefault|TryGetValue)\(\s*"options"/],
+  ['a credential key constant', /\bOption(Apikey|Secret)\b/],
+  ['a spec default by a literal key',
+    /\bStructUtils\.Get(Prop|Path)\(\s*SdkSchema\.Optspec\b|\bSdkSchema\.Optspec\s*(\.GetValueOrDefault\(|\[)/],
+]
+
 // The client's own map, where the client reads it rather than builds it.
 const CLIENT_MAP = /\bthis\._options\??\.\w/
 const PY_CLIENT_MAP = /\bself\._?options\b\s*(\.get\(|\[)|\bget(prop|path)\(\s*self\._?options\b/
@@ -194,6 +209,8 @@ const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?op
 const CLJ_CLIENT_MAP = /@\(:_?options\s+client\)/
 const SWIFT_CLIENT_MAP = /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?(self\.)?options\b|=\s*self\.options\b/
 const LUA_CLIENT_MAP = /\bself\._?options\b\s*(\.\w|\[)|\bget(prop|path)\(\s*self\._?options\b/
+const CSHARP_CLIENT_MAP =
+  /\bStructUtils\.Get(Prop|Path)\(\s*_options\b|\b_options\s*\[|\b_options\??\.(GetValueOrDefault|TryGetValue|ContainsKey)\(/
 
 // py's, rb's and perl's templates comment with a hash, their components as ts does.
 const PY_COMMENT = /^\s*(#|\/\/|\*|\/\*)/
@@ -320,6 +337,15 @@ const READERS: Record<string, Reader> = {
     main: /[\\/]fragment[\\/]Main\.fragment\.lua$/,
     roots: ['core', 'utility', 'feature'], comment: LUA_COMMENT, client: LUA_CLIENT_MAP,
     skip: /^tm[\\/]lua[\\/](utility[\\/]struct|feature[\\/](hmac[\\/]crypto|secrets[\\/](plugin|sekreto|native)))[\\/.]/,
+  },
+  // csharp's runtime sits in its namespace folders; the vendored libraries are not read.
+  csharp: {
+    forms: CSHARP_FORMS,
+    client: CSHARP_CLIENT_MAP,
+    boundary: /[\\/]utility[\\/](MakeOptions|Option)\.cs$/,
+    main: /[\\/]fragment[\\/]Main\.fragment\.cs$/,
+    roots: ['core', 'utility', 'feature'],
+    skip: /^tm[\\/]csharp[\\/](utility[\\/]struct|feature[\\/]secrets[\\/](plugins?|sekreto))[\\/]/,
   },
 }
 
@@ -776,6 +802,45 @@ describe('options are read through the table', () => {
     }
     // A feature's own map, outside the client's file, where the client's form is not read.
     assert.ok(!LUA_FORMS.some(([, form]) => form.test('  local sink = self.options["sink"]')))
+  })
+
+
+  test('csharp: each form finds the read it names', () => {
+    const old = [
+      'var featureOrder = global::Voxgig.Struct.StructUtils.GetPath(_options, Jt("__derived__", "featureorder"));',
+      'var max = Util.SdkUtility.NumericOption(StructUtils.GetProp(ctx.Options, "maxBuffer"), MaxBuffer);',
+      'var options = ctx.Client!.OptionsMap();',
+      'var id = Filled(held) ? held! : StructUtils.GetProp(options, "apikey") as string ?? "";',
+      'var name = StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) as string;',
+      'var basev = options.GetValueOrDefault("base") as string ?? "";',
+      'var declared = StructUtils.GetPath(ctx.Config, StructUtils.Jt("options", "auth"));',
+      'var cfgopts = config.TryGetValue("options", out var co) ? co : null;',
+      'var apikey = StructUtils.GetProp(options, OptionApikey);',
+      'var fallback = NumericOption(SdkSchema.Optspec.GetValueOrDefault("maxBuffer"), RawMaxBuffer);',
+      'return MakeCleanConfig(StructUtils.GetProp(SdkSchema.Optspec, "clean"));',
+    ]
+    for (const line of old) {
+      assert.ok(CSHARP_FORMS.some(([, form]) => form.test(line)), line)
+    }
+    assert.ok(CSHARP_CLIENT_MAP.test(
+      'global::Voxgig.Struct.StructUtils.GetPath(_options, global::Voxgig.Struct.StructUtils.Jt("allow", "op")), op);'))
+    const builds = [
+      '        _rootctx.Options = global::Voxgig.Struct.StructUtils.Clone(_options) as Dictionary<string, object?>;',
+      '        _options = _utility.MakeOptions(_rootctx);',
+      '            Options = basectx.Options;',
+      '        return global::Voxgig.Struct.StructUtils.Clone(_options) as Dictionary<string, object?>',
+    ]
+    for (const line of builds) {
+      assert.ok(!CSHARP_FORMS.some(([, form]) => form.test(line)) && !CSHARP_CLIENT_MAP.test(line), line)
+    }
+    // A feature's own map, where no client option is named.
+    for (const line of [
+      '        var entity = Helpers.ToMapAny(StructUtils.GetProp(options, "entity"))',
+      '        var attempts = SdkUtility.NumericOption(options?.GetValueOrDefault("attempts"), Attempts, 1);',
+      '        var fallback = NumericOption(SdkOption.Walk(SdkSchema.Optspec, SdkOption.Path("limit.buffer")), RawMaxBuffer);',
+    ]) {
+      assert.ok(!CSHARP_FORMS.some(([, form]) => form.test(line)), line)
+    }
   })
 
 

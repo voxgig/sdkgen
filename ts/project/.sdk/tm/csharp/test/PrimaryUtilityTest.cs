@@ -308,10 +308,15 @@ public class PrimaryUtilityTest
         var initClient = ProjectNameSDK.TestSDK(null, null);
         var initUtility = initClient.GetUtility();
         var ctx = MakeTestCtx(initClient, initUtility, null);
-        ctx.Options!["feature"] = new Dictionary<string, object?>
+        // Options of its own, read as given: a context with no table.
+        ctx.Optable = null;
+        ctx.Options = TestRunner.AtPath(new Dictionary<string, object?>
         {
-            ["initfeat"] = new Dictionary<string, object?> { ["active"] = true },
-        };
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["initfeat"] = new Dictionary<string, object?> { ["active"] = true },
+            },
+        });
 
         var initCalled = false;
         var feature = new TestInitFeature
@@ -331,10 +336,15 @@ public class PrimaryUtilityTest
         var initClient = ProjectNameSDK.TestSDK(null, null);
         var initUtility = initClient.GetUtility();
         var ctx = MakeTestCtx(initClient, initUtility, null);
-        ctx.Options!["feature"] = new Dictionary<string, object?>
+        // Options of its own, read as given: a context with no table.
+        ctx.Optable = null;
+        ctx.Options = TestRunner.AtPath(new Dictionary<string, object?>
         {
-            ["nofeat"] = new Dictionary<string, object?> { ["active"] = false },
-        };
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["nofeat"] = new Dictionary<string, object?> { ["active"] = false },
+            },
+        });
 
         var initCalled = false;
         var feature = new TestInitFeature
@@ -355,7 +365,7 @@ public class PrimaryUtilityTest
         // Concrete base: a live construction must satisfy any server
         // variables a templated base URL declares; a literal base
         // sidesteps the requirement.
-        var liveClient = new ProjectNameSDK(new Dictionary<string, object?>
+        var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["auth"] = null,
             ["base"] = "http://localhost:8080",
@@ -376,7 +386,7 @@ public class PrimaryUtilityTest
                         };
                     }),
             },
-        });
+        }));
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
         {
@@ -400,7 +410,7 @@ public class PrimaryUtilityTest
     {
         // Create a live SDK then set mode to test (not using TestSDK, which
         // installs the test feature). Concrete base: see FetcherLive.
-        var blockedClient = new ProjectNameSDK(new Dictionary<string, object?>
+        var blockedClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["auth"] = null,
             ["base"] = "http://localhost:8080",
@@ -409,7 +419,7 @@ public class PrimaryUtilityTest
                 ["fetch"] = (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)
                     ((url, fetchdef) => new Dictionary<string, object?>()),
             },
-        });
+        }));
         blockedClient.Mode = "test";
 
         var blockedUtility = blockedClient.GetUtility();
@@ -466,7 +476,7 @@ public class PrimaryUtilityTest
         var bse = "http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         try
         {
-            var liveClient = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = bse, ["auth"] = null });
+            var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = bse, ["auth"] = null }));
             var liveUtility = liveClient.GetUtility();
             var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
             {
@@ -614,13 +624,13 @@ public class PrimaryUtilityTest
             _ => null,
         });
 
-        var liveClient = new ProjectNameSDK(
+        var liveClient = new ProjectNameSDK(TestRunner.AtPath(
             new Dictionary<string, object?>(options ?? new Dictionary<string, object?>())
             {
                 ["base"] = api.Base,
                 ["apikey"] = RedirectSecret,
                 ["auth"] = null,
-            });
+            }));
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(
             new Dictionary<string, object?> { ["opname"] = "load" }, liveClient.GetRootCtx());
@@ -735,11 +745,11 @@ public class PrimaryUtilityTest
     [Fact]
     public void FetcherGetOnlyGuard()
     {
-        var liveClient = new ProjectNameSDK(new Dictionary<string, object?>
+        var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = "http://127.0.0.1:9",
             ["auth"] = null,
-        });
+        }));
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
         {
@@ -884,6 +894,11 @@ public class PrimaryUtilityTest
         }
     }
 
+    private static object? Placed(object? options)
+    {
+        return options is Dictionary<string, object?> map ? TestRunner.AtPath(map) : options;
+    }
+
     [Fact]
     public void MakeOptionsBasic()
     {
@@ -893,13 +908,22 @@ public class PrimaryUtilityTest
             var ctxmap = new Dictionary<string, object?>();
             if (inMap != null)
             {
-                ctxmap["options"] = inMap.TryGetValue("options", out var o) ? o : null;
-                ctxmap["config"] = inMap.TryGetValue("config", out var c) ? c : null;
+                ctxmap["options"] = Placed(inMap.GetValueOrDefault("options"));
+                var config = inMap.GetValueOrDefault("config");
+                if (config is Dictionary<string, object?> configMap
+                    && configMap.GetValueOrDefault("options") is Dictionary<string, object?> configOptions)
+                {
+                    config = new Dictionary<string, object?>(configMap)
+                    {
+                        ["options"] = TestRunner.AtPath(configOptions),
+                    };
+                }
+                ctxmap["config"] = config;
             }
             var ctx = GetUtil().MakeContext(ctxmap, null);
             ctx.Client = GetClient();
             ctx.Utility = GetUtil();
-            return GetUtil().MakeOptions(ctx);
+            return TestRunner.AtHome(GetUtil().MakeOptions(ctx));
         });
     }
 
@@ -998,7 +1022,7 @@ public class PrimaryUtilityTest
     public void MakeSpecBasic()
     {
         var setupOpts = TestRunner.GetSpec(Run().Spec, "makeSpec", "DEF", "setup", "a");
-        var specClient = ProjectNameSDK.TestSDK(null, setupOpts);
+        var specClient = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(setupOpts));
         var specUtility = specClient.GetUtility();
 
         runsection("makeSpec", args =>
@@ -1065,6 +1089,7 @@ public class PrimaryUtilityTest
             }
 
             var ctx = OmniResolver.OmniCtx(ctxmap, GetClient(), GetUtil());
+            ctx.Options = TestRunner.AtPath(ctx.Options);
             try
             {
                 return GetUtil().MakePoint(ctx);
@@ -1134,7 +1159,7 @@ public class PrimaryUtilityTest
     public void PrepareAuthBasic()
     {
         if (SdkConfig.SharedConfig()["options"] is not Dictionary<string, object?> options ||
-            !options.ContainsKey("auth"))
+            !TestRunner.AtHome(options).ContainsKey("auth"))
         {
             Console.WriteLine("SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential");
             return;
@@ -1146,7 +1171,7 @@ public class PrimaryUtilityTest
             Console.WriteLine("SKIP PrepareAuthBasic: " + TestRunner.Unkeyed);
             return;
         }
-        var authClient = ProjectNameSDK.TestSDK(null, setupOpts);
+        var authClient = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(setupOpts));
         var authUtility = authClient.GetUtility();
 
         // The probe asks prepareAuth under the scheme this client was pinned to.

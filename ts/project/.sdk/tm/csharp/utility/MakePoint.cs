@@ -136,16 +136,15 @@ public static partial class SdkUtility
         }
 
         var op = ctx.Op!;
-        var options = ctx.Options;
 
-        var allowOpVal = StructUtils.GetPath(options, StructUtils.Jt("allow", "op"));
-        var allowOp = allowOpVal as string ?? "";
-        if (!OpKeys(ctx).Any(key => global::ProjectNameSdk.Helpers.Allowed(allowOpVal, key)))
+        var allowOps = SdkOption.Option(ctx, SdkOption.DERIVED.AllowOp);
+        if (!OpKeys(ctx).Any(key => SdkOption.Allows(allowOps, key)))
         {
             var action = OpAction(ctx);
+            var allowOp = SdkOption.Option(ctx, SdkOption.OPTION["allow.op"]) as string ?? "";
             throw ctx.MakeError("point_op_allow",
                 "Operation \"" + op.Name + (action == null ? "" : ":" + action) +
-                "\" not allowed by SDK option allow.op value: \"" + allowOp + "\"");
+                "\" not allowed by SDK option " + SdkOption.Path("allow.op") + " value: \"" + allowOp + "\"");
         }
 
         if (op.Points.Count == 0)
