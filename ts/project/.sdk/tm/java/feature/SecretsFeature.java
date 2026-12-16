@@ -581,6 +581,7 @@ public class SecretsFeature extends BaseFeature {
         }
       }
 
+      Fetcher.release(res);
       reauth(fetchdef, token);
 
       attempt++;
@@ -801,11 +802,13 @@ public class SecretsFeature extends BaseFeature {
         break;
       }
       at = next;
+      Fetcher.release(res);
       res = exchangeFetch(at, fetchdef);
     }
 
     int status = FeatureOptions.fresStatus(res);
     if (200 > status || 300 <= status) {
+      Fetcher.release(res);
       throw new Sekreto.SekretoError(
           "secrets: token exchange failed: " + status + " from " + url);
     }

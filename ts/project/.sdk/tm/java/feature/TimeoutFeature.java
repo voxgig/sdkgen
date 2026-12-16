@@ -11,12 +11,13 @@ import java.util.function.LongSupplier;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Fetcher;
 
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // `timeout` error instead of hanging. The inner transport is left to finish
-// on its own thread (its result is discarded), matching how the ts feature
-// lets the losing racer resolve unobserved.
+// on its own thread and its answer is let go, as the ts feature lets go of
+// the losing racer's.
 public class TimeoutFeature extends BaseFeature {
 
   private SdkClient client;
@@ -93,17 +94,25 @@ public class TimeoutFeature extends BaseFeature {
         throw unwrap(e);
       }
       if (deadline < arrived.get() - start) {
+        abandon(fut);
         throw timeout(ctx, deadline);
       }
       return out;
     }
     catch (TimeoutException e) {
+      abandon(fut);
       throw timeout(ctx, deadline);
     }
     catch (InterruptedException e) {
+      abandon(fut);
       Thread.currentThread().interrupt();
       throw new RuntimeException(e);
     }
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands.
+  private static void abandon(CompletableFuture<Object> fut) {
+    fut.thenAccept(Fetcher::release);
   }
 
   // The response, or the caller's cancel, whichever comes first.
@@ -116,7 +125,7 @@ public class TimeoutFeature extends BaseFeature {
     long end = System.nanoTime() + ms * 1_000_000L;
     while (true) {
       if (signal.isDone()) {
-        fut.cancel(true);
+        abandon(fut);
         throw ctx.makeError("request_aborted", "request aborted");
       }
       long left = (end - System.nanoTime()) / 1_000_000L;

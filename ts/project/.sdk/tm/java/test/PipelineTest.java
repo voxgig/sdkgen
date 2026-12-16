@@ -14,7 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import static JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhHeld;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
@@ -29,6 +31,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 
@@ -556,6 +559,34 @@ public class PipelineTest {
     ctx.spec = reqSpec();
     utility.makeRequest.apply(ctx);
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
+  }
+
+  // A body direct() does not read is let go once, whether or not it is
+  // held as both the answer's stream and its body.
+  @Test
+  public void direct_anAnswerItDoesNotReadIsLetGoOnce() {
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("no content", "a stream", "held as both")) {
+      FhLetGo body = new FhLetGo();
+      BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
+        Map<String, Object> res = fhHeld("no content".equals(shape) ? 204 : 200, body);
+        if (!"no content".equals(shape)) {
+          res.remove("json");
+          res.put("headers", fhMap("content-type", "application/octet-stream"));
+        }
+        if ("held as both".equals(shape)) {
+          res.put("stream", body);
+        }
+        return res;
+      };
+      Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(fhMap("auth", null,
+          "base", "http://direct.test/api", "allow", fhMap("op", "direct"),
+          "system", fhMap("fetch", fetch)))).direct(fhMap("path", "/thing"));
+      assertEquals(true, res.get("ok"), shape + ": " + res);
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("no content", 1, "a stream", 1, "held as both", 1), shapes,
+        "the answers were let go " + shapes + " time(s)");
   }
 
   @Test

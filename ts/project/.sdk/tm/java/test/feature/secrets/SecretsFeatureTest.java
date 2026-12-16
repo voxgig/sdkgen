@@ -65,6 +65,7 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.feature.SecretsFeature;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import JAVAPACKAGE.sdktest.RunnerSupport;
 
 @SuppressWarnings({"unchecked"})
@@ -1444,6 +1445,62 @@ public class SecretsFeatureTest {
       // A redirect to itself stops at the hop limit.
       assertEquals(6, looped);
     });
+  }
+
+  // An answer the exchange or its retry does not hand on is let go once: a
+  // refusal retried, a purchase refused, a hop followed. One read for its
+  // token is not. direct() hands on no reader, so it lets go of the answer
+  // the call ends with.
+  @Test
+  public void exchange_anAnswerTheExchangeOrItsRetryDoesNotHandOnIsLetGoOnce() {
+    Wire retried = new Wire();
+    retried.apistatus = new ArrayList<>(List.of(401, 200));
+    Wire refused = new Wire();
+    refused.apistatus = new ArrayList<>(List.of(401));
+    refused.tokenok = 1;
+    Wire moved = new Wire();
+    BiFunction<String, Map<String, Object>, Object> movedfetch = (url, fetchdef) ->
+        url.endsWith("/auth/token")
+            ? map("status", 307, "statusText", "Temporary Redirect",
+                "headers", map("location", "/api/moved/token"))
+            : moved.apply(url.replace("/moved/token", "/auth/token"), fetchdef);
+
+    Map<String, Object> got = map(
+        "retried", heldBy(retried, exchangeOpts()),
+        "refused", heldBy(refused, exchangeOpts()),
+        "moved", heldBy(movedfetch, exchangeOpts("redirect", "same-origin")));
+    assertEquals(map(
+        "retried", List.of("200 /auth/token: 0", "401 /thing: 1", "200 /auth/token: 0",
+            "200 /thing: 1"),
+        "refused", List.of("200 /auth/token: 0", "401 /thing: 1", "500 /auth/token: 1"),
+        "moved", List.of("307 /auth/token: 1", "200 /moved/token: 0", "200 /thing: 1")),
+        got, "the answers were let go " + got + " time(s)");
+  }
+
+  // Each answer a direct call came by, with the times it was let go.
+  static List<String> heldBy(BiFunction<String, Map<String, Object>, Object> fetch,
+      Map<String, Object> secrets) {
+    List<String> names = new ArrayList<>();
+    List<FhLetGo> bodies = new ArrayList<>();
+    BiFunction<String, Map<String, Object>, Object> counting = (url, fetchdef) -> {
+      Object res = fetch.apply(url, fetchdef);
+      if (res instanceof Map) {
+        FhLetGo body = new FhLetGo();
+        ((Map<String, Object>) res).put("body", body);
+        names.add(((Map<String, Object>) res).get("status") + " " + url.substring(BASE.length()));
+        bodies.add(body);
+      }
+      return res;
+    };
+    Map<String, Object> opts = map("base", BASE, "allow", map("op", "direct"),
+        "system", map("fetch", counting));
+    opts.putAll(secrets);
+    withSecrets(opts, ProjectNameSDK::new).direct(map("path", "/thing"));
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < names.size(); i++) {
+      out.add(names.get(i) + ": " + bodies.get(i).count());
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------

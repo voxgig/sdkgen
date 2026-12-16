@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -438,6 +439,8 @@ public abstract class SdkClient {
       if (bodyErr != null) {
         out.put("err", utility.clean.apply(ctx, bodyErr));
       }
+      // No reader is handed on: a body direct() did not read is let go.
+      Fetcher.release(fm);
       return out;
     }
 

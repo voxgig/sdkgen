@@ -213,12 +213,13 @@ final class BinaryHardening {
     return via(s, Map.of());
   }
 
-  // A body that counts what its reader pulls, and whether it was closed.
+  // A body that counts what its reader pulls, and the times it was closed.
   static final class Counted extends InputStream {
     final int chunks;
     final int size;
     final AtomicInteger pulls = new AtomicInteger();
     final AtomicBoolean closed = new AtomicBoolean();
+    final AtomicInteger closes = new AtomicInteger();
 
     Counted(int chunks, int size) {
       this.chunks = chunks;
@@ -252,6 +253,23 @@ final class BinaryHardening {
     @Override
     public void close() {
       this.closed.set(true);
+      this.closes.incrementAndGet();
+    }
+  }
+
+  // A supplied fetch that answers when the transfer timer interrupts it, or
+  // 150 ms on, deaf to the interrupt.
+  private static void hold(boolean woken) {
+    long end = System.nanoTime() + (woken ? 5000 : 150) * 1_000_000L;
+    while (System.nanoTime() < end) {
+      try {
+        Thread.sleep(Math.max(1, (end - System.nanoTime()) / 1_000_000L));
+      }
+      catch (InterruptedException e) {
+        if (woken) {
+          return;
+        }
+      }
     }
   }
 
@@ -524,6 +542,23 @@ final class BinaryHardening {
           Thread.sleep(20);
         }
         assertNull(gone.get(), "the feature kept an entity alive");
+      });
+
+      add.apply("H47: an answer that comes once the transfer timer has lapsed is let go", () -> {
+        Map<String, Integer> shapes = new LinkedHashMap<>();
+        for (String shape : List.of("after the lapse", "at the lapse")) {
+          Counted body = new Counted(10, 100);
+          Scripted s = new Scripted((u, d, n) -> {
+            hold("at the lapse".equals(shape));
+            return answer(200, typed(read), body);
+          });
+          assertEquals("timeout", BinaryTest.refused(() -> new BinaryTest.H(via(s,
+              map("connect", 20)), read).bytes(null, null)).code);
+          settle(() -> 0 < body.closes.get());
+          shapes.put(shape, body.closes.get());
+        }
+        assertEquals(map("after the lapse", 1, "at the lapse", 1), shapes,
+            "the answers were let go " + shapes + " time(s)");
       });
 
       if (BinaryTest.has("stream")) {

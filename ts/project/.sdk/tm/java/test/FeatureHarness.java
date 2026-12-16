@@ -78,6 +78,33 @@ public final class FeatureHarness {
     return out;
   }
 
+  // FhLetGo is a body that counts the times it is let go.
+  public static final class FhLetGo extends java.io.InputStream {
+    private final java.util.concurrent.atomic.AtomicInteger released =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override
+    public int read() {
+      return -1;
+    }
+
+    @Override
+    public void close() {
+      released.incrementAndGet();
+    }
+
+    public int count() {
+      return released.get();
+    }
+  }
+
+  // fhHeld is fhResponse with a body that counts the times it is let go.
+  public static Map<String, Object> fhHeld(int status, FhLetGo body) {
+    Map<String, Object> res = fhResponse(status, fhMap("ok", status < 400), null);
+    res.put("body", body);
+    return res;
+  }
+
   // FhRecorder is a mock transport recording every call, replying via an
   // optional reply function (default: 200 with a call counter).
   public static class FhRecorder {

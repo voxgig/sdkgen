@@ -630,6 +630,7 @@ public final class Transfer {
     }
     SdkError expired = clock.sent();
     if (expired != null) {
+      Fetcher.release(res);
       return expired;
     }
     if (!(res instanceof Map)) {

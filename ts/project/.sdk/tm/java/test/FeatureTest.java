@@ -18,12 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhClock;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhFeature;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhHarness;
+import static JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhOpResult;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhOpSpec;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhRecorder;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhF;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhHasFeature;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhHeld;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMake;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMakeWith;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
@@ -38,6 +40,9 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -370,6 +375,54 @@ public class FeatureTest {
     FhOpResult res = h.op(fhOp("load"));
     assertEquals("timeout", fhErrCode(res.err), "expected timeout error, got " + res.err);
     assertEquals(1, f.count, "expected 1 timeout");
+  }
+
+  // An answer no one waits for any more is let go, now or when it lands: one
+  // late by the clock, one after the deadline, one after the caller's cancel,
+  // each from a transport that does not heed the cancel.
+  @Test
+  public void timeout_anAnswerThatComesTooLateIsLetGoOnce() throws InterruptedException {
+    assumeFeatures("timeout");
+    Map<String, Integer> shapes = new LinkedHashMap<>();
+    for (String shape : List.of("late by the clock", "after the deadline", "after the cancel")) {
+      FhLetGo body = new FhLetGo();
+      CompletableFuture<Object> caller = new CompletableFuture<>();
+      CountDownLatch returned = new CountDownLatch(1);
+      Map<String, Object> opts = "late by the clock".equals(shape)
+          ? fhMap("ms", 20, "now", workerClock(300L))
+          : fhMap("ms", "after the deadline".equals(shape) ? 10 : 2000);
+      FhHarness h = fhMake((ctx, url, fetchdef) -> {
+        if ("after the cancel".equals(shape)) {
+          caller.complete(null);
+        }
+        if (!"late by the clock".equals(shape)) {
+          try {
+            returned.await(5, TimeUnit.SECONDS);
+          }
+          catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }
+        return fhHeld(200, body);
+      }, fhF(new TimeoutFeature(), opts));
+      RuntimeException err = null;
+      try {
+        h.utility.fetcher.fetch(h.rootctx, "http://api.test/widget",
+            fhMap("method", "GET", "signal", caller));
+      }
+      catch (RuntimeException e) {
+        err = e;
+      }
+      returned.countDown();
+      assertEquals("after the cancel".equals(shape) ? "request_aborted" : "timeout",
+          fhErrCode(err), shape + ": " + err);
+      for (int i = 0; i < 200 && 0 == body.count(); i++) {
+        Thread.sleep(5);
+      }
+      shapes.put(shape, body.count());
+    }
+    assertEquals(Map.of("late by the clock", 1, "after the deadline", 1, "after the cancel", 1),
+        shapes, "the answers were let go " + shapes + " time(s)");
   }
 
   // A clock standing at 0 for the calling thread and at `later` for any other.
@@ -1627,6 +1680,60 @@ public class FeatureTest {
     assertTrue(err.getMessage().contains("cannot be sent again"), err.getMessage());
     assertEquals(503, ((JAVAPACKAGE.core.SdkError) err.getCause()).status);
     assertEquals(1, rec.calls.size());
+  }
+
+  @Test
+  public void retry_anAnswerRetryTriesAgainAfterIsLetGoOnce() {
+    assumeFeatures("retry");
+    List<FhLetGo> bodies = new ArrayList<>();
+    FhClock clock = new FhClock();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> {
+          bodies.add(new FhLetGo());
+          return fhHeld(bodies.size() < 3 ? 503 : 200, bodies.get(bodies.size() - 1));
+        },
+        fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) clock::sleep)));
+    FhOpResult res = h.op(fhOp("load"));
+    assertTrue(res.ok, "expected success after retries: " + res.err);
+    List<Integer> released = new ArrayList<>();
+    bodies.forEach((body) -> released.add(body.count()));
+    assertEquals(List.of(1, 1, 0), released, "the answers were let go " + released + " time(s)");
+  }
+
+  @Test
+  public void retry_anAnswerASpentStreamIsNotSentAgainForIsLetGoOnce() {
+    assumeFeatures("retry");
+    FhLetGo body = new FhLetGo();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> fhHeld(503, body),
+        fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 0)));
+    RuntimeException err = null;
+    try {
+      send(h, transferDef("PUT", new ByteArrayInputStream(new byte[] {1}), "write"));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertEquals("binary_source_spent", fhErrCode(err), String.valueOf(err));
+    assertEquals(1, body.count(), "the answer was let go " + body.count() + " time(s)");
+  }
+
+  @Test
+  public void retry_anAnswerInHandWhenTheWaitIsAbortedIsLetGoOnce() {
+    assumeFeatures("retry");
+    FhLetGo body = new FhLetGo();
+    CompletableFuture<Object> signal = new CompletableFuture<>();
+    FhHarness h = fhMake((ctx, url, fetchdef) -> fhHeld(503, body),
+        fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 1, "jitter", false,
+            "sleep", (IntConsumer) (ms) -> signal.complete(null))));
+    RuntimeException err = null;
+    try {
+      send(h, fhMap("method", "GET", "signal", signal));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertEquals("request_aborted", fhErrCode(err), String.valueOf(err));
+    assertEquals(1, body.count(), "the answer was let go " + body.count() + " time(s)");
   }
 
   @Test
