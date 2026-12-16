@@ -1,12 +1,16 @@
 ;; ProjectName SDK concurrency tests - requests in flight at once on one
 ;; client. Each resolves its operation through the cache the client's root
-;; context shares with every request, and registers and cleans secrets
-;; through the one registry the client holds.
+;; context shares with every request, registers and cleans secrets through
+;; the one registry the client holds, and updates the one record each of the
+;; client's features keeps.
 (ns sdk.test.concurrency
   (:require [sdk.core :as core]
             [sdk.client :as client]
+            [sdk.config :as config]
             [sdk.testutil :as t]
-            [voxgig.struct :as vs])
+            [voxgig.struct :as vs]
+            [clojure.java.io :as io]
+            [clojure.string :as str])
   (:import [java.util.concurrent ConcurrentLinkedQueue CountDownLatch CyclicBarrier]))
 
 (def ^:private rounds 200)
@@ -122,6 +126,117 @@
       (t/is-true (.isEmpty failed) (str "round " round ", a request failed: " (pr-str (vec failed))))
       (every-secret-masked clean round))))
 
+;; What a feature's requests need beside active: its options, the transport's
+;; answer (:fail with a 503, :slow after the deadline), the figure in its
+;; record that counts each request once, and the option a record is sunk to.
+(def ^:private feature-runs
+  {"audit" {:count ["_audit" "records"] :sink "sink"}
+   "clienttrack" {:count ["_clienttrack" "requests"]}
+   "cost" {:count ["_cost" "total" "calls"] :sink "sink"}
+   "idempotency" {:options ["methods" (vs/jt "GET")] :count ["_idempotency" "issued"]}
+   "log" {:options ["logger" (fn [_record] nil)]}
+   "metrics" {:count ["_metrics" "total" "count"]}
+   "netsim" {:count ["_netsim" "calls"]}
+   "proxy" {:options ["url" "http://proxy.concurrency.test:3128"] :count ["_proxy" "routed"]}
+   "ratelimit" {:options ["rate" 1000000]}
+   "rbac" {:options ["rules" (vs/jm "*" "read") "permissions" (vs/jt "read")]
+           :count ["_rbac" "allowed"]}
+   "retry" {:options ["retries" 1 "minDelay" 0 "maxDelay" 0] :answer :fail
+            :count ["_retry" "attempts"]}
+   "streaming" {:count ["_streaming" "opened"]}
+   "telemetry" {:count ["_telemetry" "spans"]}
+   "timeout" {:options ["ms" 1] :answer :slow :count ["_timeout" "count"]}})
+
+;; A list of one record, or as answer says.
+(defn- feature-fetch [answer]
+  (fn [_url _fetchdef]
+    (when (= :slow answer) (Thread/sleep 50))
+    [(vs/jm "status" (if (= :fail answer) 503 200)
+            "statusText" (if (= :fail answer) "Service Unavailable" "OK")
+            "headers" (vs/jm "content-type" "application/json")
+            "json" (fn [] (vs/jt (vs/jm "id" "c1"))))
+     nil]))
+
+;; A live client with the named feature active under options, or with none.
+(defn- feature-client [name options answer]
+  (client/make-sdk
+   (vs/jm "auth" nil
+          "base" "http://concurrency.test/api"
+          "system" (vs/jm "fetch" (feature-fetch answer))
+          "feature" (if (nil? name) (vs/jm) (vs/jm name options)))))
+
+;; A list of the named entity on a client, and what it raised.
+(defn- entity-lister [entname]
+  (let [accessor (requiring-resolve (symbol "sdk.api" entname))
+        list-op (requiring-resolve (symbol (str "sdk.entity." entname) "list"))]
+    (fn [sdk]
+      (try (list-op (accessor sdk nil) nil nil) nil
+           (catch Throwable e e)))))
+
+;; The first of the SDK's entities whose list succeeds, or nil.
+(defn- first-lister []
+  (let [probe (feature-client nil nil nil)
+        names (sort (vs/keysof (vs/getprop (config/shared-config) "entity")))]
+    (some (fn [entname]
+            (let [lister (entity-lister entname)]
+              (when (nil? (lister probe)) lister)))
+          names)))
+
+;; The figure at path in the client's record of a feature: a count, or the
+;; length of a list.
+(defn- recorded [sdk [k & path]]
+  (let [v (reduce vs/getprop (core/client-track sdk k) path)]
+    (if (vs/islist v) (vs/size v) (long (or v -1)))))
+
+;; Rounds of lists at once on one client with the feature active; nil where the
+;; client refuses the feature's options.
+(defn- feature-requests [name run lister]
+  (let [sunk (ConcurrentLinkedQueue.)
+        options (vs/jm "active" true)
+        _ (doseq [[k v] (partition 2 (:options run))] (.put ^java.util.Map options k v))
+        _ (when-let [k (:sink run)] (.put ^java.util.Map options k (fn [record] (.add sunk record))))
+        sdk (try (feature-client name options (:answer run))
+                 (catch Throwable e
+                   (println (str "features: the client refuses " name ": " (.getMessage e)))
+                   nil))]
+    (when (some? sdk)
+      (let [rounds (quot rounds 10)
+            total (* rounds width)
+            raised (object-array total)]
+        (dotimes [round rounds]
+          (let [thrown (at-once (fn [n] (aset raised (+ (* round width) n) (lister sdk))))]
+            (t/is-true (empty? thrown) (str "round " round " threw: " (pr-str thrown)))))
+        (dotimes [i total]
+          (if (nil? (:answer run))
+            (t/is-nil (aget raised i) (str "request " i " raised"))
+            (t/is-some (aget raised i) (str "request " i " succeeded against a "
+                                            (clojure.core/name (:answer run)) " transport"))))
+        (when-let [path (:count run)]
+          (let [got (recorded sdk path)]
+            (t/is-eq got total (str (str/join "." (rest path)) " is " got " after " total " requests"))))
+        (when (:sink run)
+          (let [seqs (mapv #(vs/getprop % "seq") (vec sunk))]
+            (t/is-eq (count (distinct seqs)) total
+                     (str (count seqs) " records carry " (count (distinct seqs)) " distinct sequence numbers"))))
+        true))))
+
+;; Requests at once on one client with each of the SDK's features active: what
+;; a feature keeps for the client is shared by every request, and counts each
+;; request once.
+(defn- features-count-every-request []
+  (if-let [lister (first-lister)]
+    (let [names (sort (remove #{"test"} (vs/keysof (vs/getprop (config/shared-config) "feature"))))
+          failed (atom [])
+          ran (atom 0)]
+      (doseq [name names]
+        (try
+          (when (feature-requests name (get feature-runs name {}) lister)
+            (swap! ran inc))
+          (catch Throwable e (swap! failed conj (str name ": " (.getMessage e))))))
+      (println (str "features: ran " @ran " of " (count names)))
+      (t/is-true (empty? @failed) (str/join "; " @failed)))
+    (println "features: skipped, no entity of this SDK lists")))
+
 (defn run [rec]
   (let [ran (atom 0)
         failed (atom 0)
@@ -135,4 +250,10 @@
                  registration-keeps-every-secret-masked)
     (t/run-check counting "concurrency-requests-survive-registration"
                  requests-survive-registration)
+    (t/run-check counting "concurrency-features-count-every-request"
+                 features-count-every-request)
+    ;; Generated where an entity's load route has a parameter the mock selects.
+    (when (io/resource "sdk/test/concurrency_testmode.clj")
+      (t/run-check counting "concurrency-test-mode-requests"
+                   #((requiring-resolve 'sdk.test.concurrency-testmode/test-mode-requests))))
     (println (str "concurrency: " @ran " check(s), " @failed " failed"))))

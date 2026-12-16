@@ -11142,7 +11142,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       const clj = toolchain('clojure')
       return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
     },
-    ran: [/^concurrency: 3 check\(s\), 0 failed$/m],
+    every: true,
+    ran: [
+      /^concurrency: 5 check\(s\), 0 failed$/m,
+      /^features: ran ([1-9]\d*) of \1$/m,
+    ],
   },
   {
     target: 'elixir',
