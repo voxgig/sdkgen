@@ -346,6 +346,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
         return nil, got
       end
       if ferr ~= nil then
+        xfer.cancel_body(got)
         return nil, ferr
       end
       if type(got) ~= "table" then

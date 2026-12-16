@@ -53,6 +53,8 @@ local function result_body_util(ctx)
     if response ~= nil and response.json_func ~= nil and response.body ~= nil then
       local json_data = response.json_func()
       result.body = json_data
+    elseif response ~= nil and result.err ~= nil then
+      require("utility.transfer").cancel_body(response)
     end
     if response ~= nil and type(response.body) == "string" then
       result.text = response.body

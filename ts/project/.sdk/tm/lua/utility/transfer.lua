@@ -401,6 +401,15 @@ function M.register_location(ctx, requested, response)
 end
 
 
+-- An answer the SDK does not hand on, its body unread.
+---@param res table?
+function M.cancel_body(res)
+  if type(res) == "table" and type(res.cancel) == "function" then
+    pcall(res.cancel)
+  end
+end
+
+
 -- Why a file transfer may not take a redirect hop, or nil.
 ---@param ctx ProjectNameContext
 ---@param transfer table?
@@ -626,9 +635,7 @@ function M.timed_transfer(ctx, fetchdef, send)
 
   local res, err = send(def)
   if limits.expired ~= nil then
-    if type(res) == "table" and type(res.cancel) == "function" then
-      res.cancel()
-    end
+    M.cancel_body(res)
     return nil, M.timeout_error(ctx, limits.expired, limits.expired == "connect" and connect or idle)
   end
   if err ~= nil or type(res) ~= "table" or type(res.stream) ~= "function" then

@@ -65,6 +65,7 @@ local BaseFeature = require("feature.base_feature")
 local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
 local fetcher_util = require("utility.fetcher")
+local transfer = require("utility.transfer")
 local getonly_refusal = require("utility.getonly")
 
 
@@ -620,6 +621,7 @@ function SecretsFeature:_with_refresh(ctx, fullurl, fetchdef, inner)
       token = bought
     end
 
+    transfer.cancel_body(res)
     self:_reauth(fetchdef, token)
 
     attempt = attempt + 1
@@ -788,9 +790,13 @@ function SecretsFeature:_buy_once()
       break
     end
     at = next
+    transfer.cancel_body(res)
     res, err = fetch(at, fetchdef)
   end
 
+  if err ~= nil then
+    transfer.cancel_body(res)
+  end
   if type(err) == "table" and err.is_sdk_error then
     return nil, err
   end
@@ -801,6 +807,7 @@ function SecretsFeature:_buy_once()
 
   local status = type(res) == "table" and helpers.to_int(vs.getprop(res, "status")) or -1
   if status < 200 or status >= 300 then
+    transfer.cancel_body(res)
     return nil, sekreto.SekretoError(
       "secrets: token exchange failed: " .. tostring(status) .. " from " .. url)
   end

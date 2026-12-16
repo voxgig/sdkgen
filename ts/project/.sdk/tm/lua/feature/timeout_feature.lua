@@ -68,6 +68,7 @@ function TimeoutFeature:_with_timeout(ctx, fullurl, fetchdef, inner)
   local elapsed = self:_now() - start
 
   if elapsed > ms then
+    transfer.cancel_body(res)
     self:_track(ctx, ms)
     return nil, ctx:make_error("timeout",
       "Request exceeded timeout of " .. ms .. "ms")
