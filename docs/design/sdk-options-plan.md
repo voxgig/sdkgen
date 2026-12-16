@@ -1791,6 +1791,11 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Amended 2026-12-16 from P4.* Fixed: `op-allowed?` reads the `allowop`
   set the table derives, as ts does, and copies nothing.
 - ocaml parses a dotted path on every `getpath_s` call.
+  *Amended 2026-12-16 from P4.* No option read does now: `Sdk_option`
+  reads each option through its entry, which the generated table holds
+  with its path already split (`oe_keys`). The calls left read the config,
+  a point, a body or a scheme, which this design does not cover, so they
+  stay as they are.
 - F4's three options, in every target, retired in P6.
 - go's make-options differs from ts's in four places, each of which
   changes what an SDK that moves nothing does, so each waits for the
@@ -2185,6 +2190,56 @@ To be confirmed and filed, and fixed in P4 unless noted.
   request there. The canonical release can close the field to callers, so
   the assignment fails to compile where it now does nothing. *Filed
   2026-12-16 from P4.*
+- ocaml's make-options differs from ts's in five places, none of them made
+  by its port. *Filed 2026-12-16 from P4.* Two change what an SDK that
+  moves nothing does, so they wait for the canonical release (R15). A
+  caller's `clean.keys` list replaces the config's, as in go and php,
+  where ts merges the two by index. And a server variable it cannot fill
+  is coded `server_var_required`, as in go (the item above on ts, js and
+  java), with a message that writes `- pass ~server:[("<name>", "...")]`
+  where ts writes `— pass { server: { <name>: '...' } }`. That is a
+  labelled argument no constructor of the SDK takes, since
+  `Sdk_client.make` takes one options value, so a caller who copies it
+  gets a type error; the port puts the option's path in it and changes
+  nothing else. Three stay, each for a reason of the language.
+  `auth_required` ends `pass ("<auth path>", Null)`, nested at the
+  option's path, which is how an ocaml caller writes the pair, as perl's
+  `=> undef` is. The options are a closed value union whose one function
+  shape is struct's injector, so a `utility` entry is kept in `u_custom`
+  and replaces no member, no `system.fetch` default is placed, since
+  there is no platform fetch and the transport is its own where the
+  option is unset, and there is no `extend`, so `feature_unknown` names
+  only the features the SDK generates. And a scheme that signs with a
+  digest other than SHA-256 is refused as `hmac_digest`, as in rust, c
+  and cpp, since the vendored crypto carries SHA-256 alone. As ts does, it
+  refuses an invalid option with struct's own error, cleaned, falls back
+  to the default on a fractional `limit.buffer`, and places the chosen
+  scheme's name at `auth.scheme`, where 4.77.0 placed it only where the
+  auth option held a map; a generated config holds that map wherever it
+  declares a scheme, so no generated SDK sees the difference.
+- ocaml's `client.cl_options` and the root context's `c_options` are
+  mutable fields of their records, and both still take an assignment
+  (F16). Since D20 closed F16 in ocaml each holds a copy made at
+  construction, so neither an assignment there nor a write inside either
+  reaches a request. In 4.77.0 a header added inside `headers` and a
+  replaced `base` went out on the next request through either; a map
+  without `allow` assigned to `cl_options` in place of the whole refused
+  every `direct()` call, whose `allow.op` check read it, as cpp's did,
+  while one assigned to the root context's reached no request.
+  `Sdk_helpers.client_options_map` copies the map the client reads,
+  `cl_held`, which the record's comment names as the client's own: a
+  record field cannot be private short of making the type abstract. A
+  construction test pins the three writes on each and fails on the first
+  against 4.77.0's templates. The canonical release can make the fields
+  immutable, or the record abstract, so the assignment fails to compile
+  where it now does nothing. *Filed 2026-12-16 from P4.*
+- ocaml reads an empty `feature.idempotency.header` as a header named
+  `''` in its idempotency feature and in the retry feature's test of
+  whether a streamed write may be sent again alike, as perl does, where
+  ts reads it as the default `Idempotency-Key` in both; ts's test sits in
+  its transfer utility. Reading it as the default changes what an SDK
+  that moves nothing does, so it waits for the canonical release with
+  php's item above (R15). *Filed 2026-12-16 from P4.*
 
 ## 13. Risks
 

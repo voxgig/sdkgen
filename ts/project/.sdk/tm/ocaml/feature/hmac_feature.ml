@@ -10,10 +10,15 @@ open Sdk_features
 
 let text v key = match getp v key with Str s -> s | _ -> ""
 
+let option ctx id = Sdk_option.option ctx (Sdk_option.entry id)
+
+let option_text ctx id = match option ctx id with Str s -> s | _ -> ""
+
 (* The chosen scheme's format; none where the client authenticates some other way. *)
-let signing_format (options : value) : value =
-  match getp options "auth", getpath_s options "__derived__.scheme.kind" with
-  | Map _, Str "hmac" -> getpath_s options "__derived__.scheme.hmac"
+let signing_format (ctx : ctx) : value =
+  let scheme = Sdk_option.option ctx Sdk_option.derived_scheme in
+  match option ctx "auth", getp scheme "kind" with
+  | Map _, Str "hmac" -> getp scheme "hmac"
   | _ -> Noval
 
 let parts (format : value) (key : string) : string list =
@@ -162,18 +167,18 @@ let make () : feature =
     let why = match clean_util ctx (Str why) with Str s -> s | _ -> why in
     Error (ctx_make_error ctx code why) in
   let sign format ctx url fetchdef =
-    let options = ctx.c_options in
-    let testmode = getpath_s options "__derived__.testmode" = Bool true in
+    let testmode = Sdk_option.option ctx Sdk_option.derived_testmode = Bool true in
     let held = match call_vfn (getp ctx.c_shared "secrets") Noval with Str s -> s | _ -> "" in
-    let id = if held <> "" then held else text options "apikey" in
-    let secret = text options "secret" in
+    let id = if held <> "" then held else option_text ctx "apikey" in
+    let secret = option_text ctx "password" in
+    let apikey_at = Sdk_option.path "apikey" and secret_at = Sdk_option.path "password" in
     if id = "" || secret = "" then
       (if testmode then Ok fetchdef
        else refuse ctx "hmac_credential"
-           ("the hmac scheme signs with the apikey and secret options, and "
-            ^ (if id = "" then "apikey" else "secret") ^ " is not set"))
+           ("the hmac scheme signs with the " ^ apikey_at ^ " and " ^ secret_at ^ " options, and "
+            ^ (if id = "" then apikey_at else secret_at) ^ " is not set"))
     else
-      let scheme = getpath_s options "__derived__.scheme" in
+      let scheme = Sdk_option.option ctx Sdk_option.derived_scheme in
       match uncarried_digest scheme with
       | Some digest ->
         let sdkname = match getpath_s ctx.c_config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
@@ -181,7 +186,7 @@ let make () : feature =
       | None ->
         let decode = text format "decode" in
         match key_bytes secret decode with
-        | None -> refuse ctx "hmac_secret" ("the secret option is not " ^ decode)
+        | None -> refuse ctx "hmac_secret" ("the " ^ secret_at ^ " option is not " ^ decode)
         | Some key ->
           let sign_parts = parts format "sign" and value_parts = parts format "value" in
           let hashed = List.mem "bodyhash" sign_parts || List.mem "bodyhash" value_parts in
@@ -190,15 +195,15 @@ let make () : feature =
             refuse ctx "hmac_body" ("the hmac scheme hashes the body it signs, and a " ^ kind
                                     ^ " body cannot be hashed without buffering it")
           | Ok body ->
-            let seam = if testmode then getp options "system" else Noval in
+            let seam id = if testmode then option ctx id else Noval in
             let host, path, search = split_url url in
-            let nonce = match getp seam "nonce" with
+            let nonce = match seam "system.nonce" with
               | Str s -> s
               | _ ->
                 let bytes = match getpath_s format "nonce.bytes" with
                   | Num n when n >= 1. -> int_of_float n | _ -> 16 in
                 encode (random_bytes bytes) (text (getp format "nonce") "output") in
-            let ms = match getp seam "now" with Num n -> n *. 1000. | _ -> Unix.gettimeofday () *. 1000. in
+            let ms = match seam "system.now" with Num n -> n *. 1000. | _ -> Unix.gettimeofday () *. 1000. in
             let values = [
               ("method", String.uppercase_ascii (match getp fetchdef "method" with Str m -> m | _ -> "GET"));
               ("path", if text format "path" = "path+query" then path ^ search else path);
@@ -219,7 +224,7 @@ let make () : feature =
       f.f_active <- opt_active opts;
       if f.f_active then begin
         ignore (record ctx);
-        match signing_format ctx.c_options with
+        match signing_format ctx with
         | Map _ as format ->
           (* The signature's header is masked by its name, as a credential header is. *)
           let header = text format "header" in

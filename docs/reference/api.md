@@ -811,10 +811,10 @@ The typed-model subsystem (full picture:
 ## Options in a template
 
 The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
-`clojure`, `swift`, `lua` and `csharp` targets read their options through the
-table, so a template or component written for one of them, a package's
-included, reads an option the same way. It then reads the option wherever a
-project sets it. The names below are those of `ts` and `js`.
+`clojure`, `swift`, `lua`, `csharp` and `ocaml` targets read their options
+through the table, so a template or component written for one of them, a
+package's included, reads an option the same way. It then reads the option
+wherever a project sets it. The names below are those of `ts` and `js`.
 A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
@@ -830,8 +830,9 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `cpp` template](#in-a-cpp-template),
 [a `clojure` template](#in-a-clojure-template),
 [a `swift` template](#in-a-swift-template),
-[a `lua` template](#in-a-lua-template) and
-[a `csharp` template](#in-a-csharp-template) have names of their own.
+[a `lua` template](#in-a-lua-template),
+[a `csharp` template](#in-a-csharp-template) and
+[an `ocaml` template](#in-an-ocaml-template) have names of their own.
 
 ### `OPTION`
 
@@ -998,6 +999,22 @@ case: `option(ctx, OPTION.base)` or `option(ctx, OPTION["auth.prefix"])`,
 template takes them with `require("utility.option")`. An entry's `path` is
 where a caller sets the option, and `feature_path(name, key)` gives the same
 for a feature's option, which a message that names the option prints.
+
+### In an `ocaml` template
+
+The generated `sdk_schema.ml` holds the entries in `Sdk_schema.option_table`,
+an array of `option_entry` records, and `sdk_option.ml` holds the accessors
+as functions of the `Sdk_option` module, in snake case:
+`Sdk_option.option ctx (Sdk_option.entry "base")`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`. The
+derived entries are `derived_featureorder`, `derived_testmode`,
+`derived_scheme`, `derived_allowmethod` and `derived_allowop`:
+`Sdk_option.option ctx Sdk_option.derived_testmode` says whether the client
+is in test mode. `entry id` gives an option's entry, and an id the target
+carries no record of reads as unset. An entry's `oe_keys` holds its path
+split at each dot, so a read splits no string. `Sdk_option.path id` gives
+the path a caller sets an option at, and `feature_path name key` the path
+of a feature's option, which a message that names the option prints.
 
 ### A call's `headers`
 

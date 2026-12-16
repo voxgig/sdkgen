@@ -54,7 +54,7 @@ let carries_file (ctx : ctx) : bool =
 let governed (ctx : ctx) (fetchdef : value) : bool =
   (match getp fetchdef "transfer" with Map _ -> true | _ -> false) || carries_file ctx
 
-let follow_redirects (ctx : ctx) (options : value)
+let follow_redirects (ctx : ctx)
     (send : string -> value -> value * sdk_error option) (fullurl : string) (fetchdef : value)
   : value * sdk_error option =
   let copy m = let o = empty_map () in List.iter (fun k -> setp o k (getp m k)) (keysof m); o in
@@ -100,7 +100,7 @@ let follow_redirects (ctx : ctx) (options : value)
                 let upload = getp transfer "direction" = Str "write" || not (is_nullish body) in
                 let why =
                   if cross then register_capability ctx next target;
-                  match hop_refusal options upload h target with
+                  match hop_refusal ctx upload h target with
                   | Some w -> Some w
                   | None ->
                     (match body with
@@ -151,12 +151,11 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
     (Noval, Some (ctx_make_error ctx "fetch_mode_block"
       ("Request blocked by mode: \"" ^ client.cl_mode ^ "\" (URL was: \"" ^ fullurl ^ "\")")))
   else begin
-    let options = client_options_map client in
-    if getpath_s options "feature.test.active" = Bool true then
+    if Sdk_option.feature_option ctx "test" "active" = Bool true then
       (Noval, Some (ctx_make_error ctx "fetch_test_block"
         ("Request blocked as test feature is active (URL was: \"" ^ fullurl ^ "\")")))
     else
-      let sys_fetch = getpath_s options "system.fetch" in
+      let sys_fetch = Sdk_option.option ctx (Sdk_option.entry "system.fetch") in
       match sys_fetch with
       | Func _ ->
         let send_to url fd =
@@ -166,9 +165,9 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
            | None -> (out, None)) in
         let follows = governed ctx fetchdef
                       && (match getp fetchdef "redirect" with Str "follow" | Noval | Null -> true | _ -> false) in
-        let send fd = if follows then follow_redirects ctx options send_to fullurl fd else send_to fullurl fd in
+        let send fd = if follows then follow_redirects ctx send_to fullurl fd else send_to fullurl fd in
         (match getp fetchdef "transfer" with
-         | Map _ -> timed_transfer options fetchdef send
+         | Map _ -> timed_transfer ctx fetchdef send
          | _ -> send fetchdef)
       | Noval | Null ->
         (* No live HTTP transport is bundled (dependency-free build); tests
@@ -179,6 +178,8 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
          | Some refused -> (Noval, Some refused)
          | None ->
            (Noval, Some (ctx_make_error ctx "fetch_no_transport"
-             "No live HTTP transport in this build; provide options.system.fetch.")))
-      | _ -> (Noval, Some (ctx_make_error ctx "fetch_invalid" "system.fetch is not a valid function"))
+             ("No live HTTP transport in this build; provide options." ^
+              Sdk_option.path "system.fetch" ^ "."))))
+      | _ -> (Noval, Some (ctx_make_error ctx "fetch_invalid"
+                             (Sdk_option.path "system.fetch" ^ " is not a valid function")))
   end

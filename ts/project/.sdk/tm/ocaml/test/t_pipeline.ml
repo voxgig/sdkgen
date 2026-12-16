@@ -17,6 +17,11 @@ let mk_ctx ?(ctrl = Noval) (cl : sdk_client) (opname : string) : ctx =
       cs_ctrl = (match ctrl with Noval -> None | c -> Some c) }
     cl.cl_rootctx
 
+(* A context built by hand reads its own options, not its client's table. *)
+let own_options (ctx : ctx) (opts : value) : unit =
+  ctx.c_options <- at_path opts;
+  ctx.c_optable <- None
+
 let full_spec () : spec =
   new_spec (jo [("base", Str "http://h"); ("prefix", Str ""); ("suffix", Str "");
                 ("path", Str "a"); ("method", Str "GET"); ("params", empty_map ());
@@ -49,47 +54,46 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
   } in
   child ()
 
-(* make_options resolves the feature add-order into __derived__.featureorder:
-   a map defaults test-first (so the test mock is the base transport), an
-   explicit array preserves the developer order, and a map without test is
+(* make_options resolves the feature add-order into the option table: a map
+   defaults test-first (so the test mock is the base transport), an explicit
+   array preserves the developer order, and a map without test is
    deterministic (names sorted). The config declares each feature named here:
-   make_options refuses any other. *)
-let resolve_order (feature : value) : value =
+   make_options refuses any other. Answers the order and the options. *)
+let resolve_order (feature : value) : string * value =
   let cl = client () in
   let ctx = mk_ctx cl "load" in
-  ctx.c_options <- jo [("feature", feature)];
+  ctx.c_options <- at_path (jo [("feature", feature)]);
   ctx.c_config <- jo [("options", empty_map ());
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
-  cl.cl_utility.u_make_options ctx
-
-let order_str (opts : value) : string =
-  match getpath_s opts "__derived__.featureorder" with
-  | List r -> String.concat "," (List.map (function Str s -> s | _ -> "") !r)
-  | _ -> ""
+  let opts = cl.cl_utility.u_make_options ctx in
+  let order = match Sdk_option.option ctx Sdk_option.derived_featureorder with
+    | List r -> String.concat "," (List.map (function Str s -> s | _ -> "") !r)
+    | _ -> "" in
+  (order, at_home opts)
 
 let () =
   test "feature_order.map_test_first" (fun () ->
-      let o = resolve_order (jo [("metrics", jo [("active", Bool true)]);
-                                 ("test", jo [("active", Bool true)])]) in
-      check_str "order" (order_str o) "test,metrics");
+      let (order, _) = resolve_order (jo [("metrics", jo [("active", Bool true)]);
+                                          ("test", jo [("active", Bool true)])]) in
+      check_str "order" order "test,metrics");
 
   test "feature_order.array_preserves_order" (fun () ->
-      let o = resolve_order (ja [jo [("name", Str "metrics"); ("active", Bool true)];
-                                 jo [("name", Str "test"); ("active", Bool true)]]) in
-      check_str "order" (order_str o) "metrics,test";
+      let (order, o) = resolve_order (ja [jo [("name", Str "metrics"); ("active", Bool true)];
+                                          jo [("name", Str "test"); ("active", Bool true)]]) in
+      check_str "order" order "metrics,test";
       check_vbool "metrics active" (getpath_s o "feature.metrics.active") true;
       check_vbool "test active" (getpath_s o "feature.test.active") true);
 
   test "feature_order.map_no_test_deterministic" (fun () ->
-      let o = resolve_order (jo [("retry", jo [("active", Bool true)]);
-                                 ("cache", jo [("active", Bool true)])]) in
-      check_str "order" (order_str o) "cache,retry");
+      let (order, _) = resolve_order (jo [("retry", jo [("active", Bool true)]);
+                                          ("cache", jo [("active", Bool true)])]) in
+      check_str "order" order "cache,retry");
 
   test "make_point.rejects_disallowed_op" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "nope" in
-      ctx.c_options <- jo [("allow", jo [("op", Str "load")])];
+      own_options ctx (jo [("allow", jo [("op", Str "load")])]);
       match cl.cl_utility.u_make_point ctx with
       | (_, Some e) -> check_str "code" e.err_code "point_op_allow"
       | _ -> failwith "expected error");
@@ -104,7 +108,7 @@ let () =
         let ctx = mk_ctx cl "load" in
         ctx.c_op <- new_operation (jo [("name", Str "load"); ("entity", Str "episode");
                                        ("input", Str "match"); ("points", ja [plain; audio])]);
-        ctx.c_options <- jo [("allow", jo [("op", Str allow)])];
+        own_options ctx (jo [("allow", jo [("op", Str allow)])]);
         ctx.c_reqmatch <- reqmatch;
         ctx.c_match <- empty_map ();
         match cl.cl_utility.u_make_point ctx with
@@ -296,7 +300,7 @@ let () =
   (* Nothing listens on port 9; this target has no transport of its own, so
    * a request the guard let through fails as fetch_no_transport. *)
   test "fetcher.getonly_guard" (fun () ->
-      let cl = Sdk_client.make (jo [("base", Str "http://127.0.0.1:9"); ("auth", Null)]) in
+      let cl = Sdk_client.make (at_path (jo [("base", Str "http://127.0.0.1:9"); ("auth", Null)])) in
       let ctx = mk_ctx cl "create" in
       let url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" in
       let def m = jo [("method", Str m); ("headers", empty_map ())] in
@@ -427,7 +431,7 @@ let () =
   let auth_run (opts : value) (sp : spec) =
     let cl = client () in
     let ctx = mk_ctx cl "load" in
-    cl.cl_options <- opts;
+    own_options ctx opts;
     ctx.c_spec <- Some sp;
     ignore (cl.cl_utility.u_prepare_auth ctx) in
   let cookie_pair (v : value) =

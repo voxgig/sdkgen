@@ -21112,6 +21112,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'ocaml',
     needs: 'ocamlc, make and a C compiler',
     command: () => ocamlMake('test'),
+    ran: /^SDK PASS [1-9]\d* {2}FAIL 0$/m,
   },
 ]
 

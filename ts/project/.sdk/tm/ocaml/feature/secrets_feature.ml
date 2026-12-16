@@ -26,9 +26,9 @@
  * built by prepare_auth from options.apikey; the wrapper rewrites it from the
  * chain-resolved value, with the same construction and the same
  * suppression rule, on the live fetchdef (whose `headers` map IS the spec's).
- * The shared options map is never written: prepare_auth reads a CLONE of it
- * (client_options_map), so writing the resolved value there would be both a
- * race in a threaded host and invisible to the reader.
+ * The options are never written: prepare_auth reads the option table, so
+ * writing the resolved value into an options map would be both a race in a
+ * threaded host and invisible to the reader.
  *
  * MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
  * op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -288,17 +288,19 @@ let make ?(plugins : Defs.definition list = [])
     | Some { cl_rootctx = Some ctx; _ } -> (try (cu ctx).u_clean_add ctx v with _ -> ())
     | _ -> () in
 
-  let live_options () : value =
-    match !client with Some c -> c.cl_options | None -> empty_map () in
+  let live (id : string) : value =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } -> Sdk_option.option rctx (Sdk_option.entry id)
+    | _ -> Noval in
 
   (* prepare_auth's decision: auth the config declares, not suppressed by
    * `auth: null`. *)
   let authon () : bool =
-    !declared && (match getp (live_options ()) "auth" with Map _ -> true | _ -> false) in
+    !declared && (match live "auth" with Map _ -> true | _ -> false) in
 
   (* Under Basic the token is the key half, as apikey is: prepare_auth's pair. *)
   let pair (token : string) : string =
-    let secret = match getp (live_options ()) "secret" with Str s -> s | _ -> "" in
+    let secret = match live "password" with Str s -> s | _ -> "" in
     let joined = base64_encode (token ^ ":" ^ secret) in
     register joined;
     joined in
@@ -316,16 +318,13 @@ let make ?(plugins : Defs.definition list = [])
   let reauth (fetchdef : value) (token : string) : unit =
     match getp fetchdef "headers" with
     | Map _ as headers ->
-      let opts = live_options () in
       (* The header prepare_auth writes: auth.name, lower-cased. *)
-      let name = match getpath_s opts "auth.name" with
+      let name = match live "auth.name" with
         | Str s when s <> "" -> String.lowercase_ascii s
         | _ -> "authorization" in
       if authon () then begin
-        let value =
-          if !basic && (match getpath_s opts "auth.basic" with Bool b -> b | _ -> false)
-          then pair token else token in
-        let prefix = match getpath_s opts "auth.prefix" with Str s -> s | _ -> "" in
+        let value = if !basic && live "auth.basic" = Bool true then pair token else token in
+        let prefix = match live "auth.prefix" with Str s -> s | _ -> "" in
         setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
       end
       else ignore (delprop headers (Str name))
@@ -351,18 +350,18 @@ let make ?(plugins : Defs.definition list = [])
         List.find_map (fun (held, name, option) ->
             if "" = held then
               Some ("secrets: no client credentials: the provider chain has no '" ^ name
-                    ^ "', and feature.secrets.exchange." ^ option ^ " is unset")
+                    ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange" ^ "." ^ option
+                    ^ " is unset")
             else None)
           [ (!clientid, client_id, "clientid"); (!clientsecret, client_secret, "clientsecret") ]
       else if "" = !refresh then
         Some ("secrets: no refresh token: the provider chain has no '" ^ !secretname
-              ^ "', and feature.secrets.exchange.refresh is unset")
+              ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange" ^ ".refresh is unset")
       else None in
     match missing with
     | Some m -> Error m
     | None -> begin
-      let opts = live_options () in
-      let base = trim_slashes_right (match getp opts "base" with Str s -> s | _ -> "") in
+      let base = trim_slashes_right (match live "base" with Str s -> s | _ -> "") in
       let url = if "" <> x.xurl then x.xurl else base ^ "/" ^ trim_slashes_left x.xpath in
       let (headers, body) =
         if x.xclient then begin
@@ -382,7 +381,7 @@ let make ?(plugins : Defs.definition list = [])
         ("body", Str body);
         (* Never followed by the client: a redirect would carry the refresh token on. *)
         ("redirect", Str "manual")] in
-      let sysfetch = getpath_s opts "system.fetch" in
+      let sysfetch = live "system.fetch" in
       let fetch =
         match sysfetch with
         | Func _ as sf -> Some (fun url fd -> call_vfn sf (ja [Str url; fd]))
@@ -398,8 +397,8 @@ let make ?(plugins : Defs.definition list = [])
       | None, None ->
         Error ("secrets: the token exchange has no HTTP transport: this SDK's core bundles "
                ^ "none and no secrets plugin group needing one is active, so the vendored "
-               ^ "HTTP client is not compiled; supply options.system.fetch or activate a "
-               ^ "plugin group")
+               ^ "HTTP client is not compiled; supply options." ^ Sdk_option.path "system.fetch"
+               ^ " or activate a plugin group")
       | None, Some fetch ->
         (* By option alone, and only while the exchange stays on its own origin. *)
         let rec ask at hops =
@@ -458,7 +457,7 @@ let make ?(plugins : Defs.definition list = [])
    * through. *)
   let hold (x : xchg) : (unit, string) Stdlib.result =
     if "" = !cred then
-      cred := (match getp (live_options ()) "apikey" with Str s -> s | _ -> "");
+      cred := (match live "apikey" with Str s -> s | _ -> "");
     if "" <> !cred then Ok ()
     else (match buy x with Ok _ -> Ok () | Error m -> Error m) in
 
@@ -581,9 +580,9 @@ let make ?(plugins : Defs.definition list = [])
         client := Some c;
         (* The hmac feature signs with what this feature holds, without naming it. *)
         setp ctx.c_shared "secrets" (vfunc0 (fun () -> Str !cred));
-        let declared_auth = getpath_s ctx.c_config "options.auth" in
+        let declared_auth = Sdk_option.config_option ctx (Sdk_option.entry "auth") in
         declared := (match declared_auth with Map _ -> true | _ -> false);
-        basic := (match getp declared_auth "basic" with Bool b -> b | _ -> false)
+        basic := Sdk_option.config_option ctx (Sdk_option.entry "auth.basic") = Bool true
                  || (match getp ctx.c_config "schemes" with
                      | List r -> List.exists (fun s -> getp s "kind" = Str "basic") !r
                      | _ -> false);
@@ -633,7 +632,7 @@ let make ?(plugins : Defs.definition list = [])
          * and apikey is left alone to serve as the starting access token. *)
         let text v = match v with Str s -> s | _ -> "" in
         let seated = match !exchange with
-          | None -> [ (!secretname, text (getp c.cl_options "apikey")) ]
+          | None -> [ (!secretname, text (Sdk_option.option ctx (Sdk_option.entry "apikey"))) ]
           | Some x when x.xclient ->
             [ (client_id, text (getp xopts "clientid"));
               (client_secret, text (getp xopts "clientsecret")) ]

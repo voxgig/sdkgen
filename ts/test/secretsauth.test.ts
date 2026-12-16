@@ -160,7 +160,7 @@ const SUITES: Record<string, Suite> = {
   },
   ocaml: {
     file: 'ocaml/test/feature/secrets/t_secrets.ml',
-    gate: /let places_credential =\s*match getp \(getp \(Sdk_config\.make_config \(\)\) "options"\) "auth" with Map _ -> true \| _ -> false[\s\S]*?let test \(name : string\) \(f : unit -> unit\) : unit =\s*if places_credential then begin/,
+    gate: /let places_credential =\s*match getp \(at_home \(getp \(Sdk_config\.make_config \(\)\) "options"\)\) "auth" with Map _ -> true \| _ -> false[\s\S]*?let test \(name : string\) \(f : unit -> unit\) : unit =\s*if places_credential then begin/,
     whole: (src) => 2 === count(src, /Testutil\.test /g) &&
       1 === count(src, /Testutil\.test "secrets\.auth_off\./g)
       ? null : 'a case other than the auth-off one bypasses the gated test wrapper',
