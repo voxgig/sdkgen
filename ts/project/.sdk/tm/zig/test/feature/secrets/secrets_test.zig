@@ -140,20 +140,79 @@ fn keyed_or(opts: Value) Value {
     return keyed(opts) orelse opts;
 }
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepare_auth sends it. Read from a default client because a
-// test's `auth: null` leaves no name to read. Computed once.
-var credheader: ?[]const u8 = null;
+// Where the credential travels, as the config says prepare_auth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: null` leaves no name to read.
+// Computed once.
+var credin: ?[]const u8 = null;
+var credname: ?[]const u8 = null;
 
-fn cred_header() []const u8 {
-    if (credheader) |name| return name;
+fn cred_in() []const u8 {
+    if (credin) |in| return in;
+    const in = placement(h.getpath(&.{ "options", "auth" }, sdk.make_config()));
+    credin = in;
+    return in;
+}
+
+fn cred_name() []const u8 {
+    if (credname) |name| return name;
     const client = sdk.test_sdk(vnull(), keyed_or(vnull()));
+    const header = std.mem.eql(u8, cred_in(), "header");
     const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, client.options_map())) {
-        .string => |s| if (s.len == 0) "authorization" else std.ascii.allocLowerString(h.A(), s) catch "authorization",
+        .string => |s| if (s.len == 0) "authorization" else if (!header) s else std.ascii.allocLowerString(h.A(), s) catch "authorization",
         else => "authorization",
     };
-    credheader = name;
+    credname = name;
     return name;
+}
+
+fn pct_decode(text: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if ('%' == text[i] and i + 2 < text.len and std.ascii.isHex(text[i + 1]) and std.ascii.isHex(text[i + 2])) {
+            out.append(h.A(), std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16) catch 0) catch {};
+            i += 2;
+        } else {
+            out.append(h.A(), text[i]) catch {};
+        }
+    }
+    return out.items;
+}
+
+// The credential a request carries where the scheme places it. A request
+// carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+fn placed(url: []const u8, headers: Value) ?[]const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    if (std.mem.eql(u8, cred_in(), "query")) {
+        if (std.mem.indexOfScalar(u8, url, '?')) |at| {
+            var pairs = std.mem.splitScalar(u8, url[at + 1 ..], '&');
+            while (pairs.next()) |pair| {
+                const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+                if (!std.mem.eql(u8, pct_decode(pair[0..eq]), cred_name())) continue;
+                found.append(h.A(), pct_decode(pair[@min(eq + 1, pair.len)..])) catch {};
+            }
+        }
+    } else if (std.mem.eql(u8, cred_in(), "cookie")) {
+        var pieces = std.mem.splitScalar(u8, h.get_str(headers, "cookie") orelse "", ';');
+        while (pieces.next()) |piece| {
+            const cookie = std.mem.trim(u8, piece, " \t");
+            const eq = std.mem.indexOfScalar(u8, cookie, '=') orelse cookie.len;
+            if (!std.mem.eql(u8, cookie[0..eq], cred_name())) continue;
+            found.append(h.A(), cookie[@min(eq + 1, cookie.len)..]) catch {};
+        }
+    } else if (h.get_str(headers, cred_name())) |value| {
+        found.append(h.A(), value) catch {};
+    }
+    if (0 == found.items.len) return null;
+    return std.mem.join(h.A(), ", ", found.items) catch null;
+}
+
+// A URL as sent, but for the query where the credential rides in it.
+fn sans_query(url: []const u8) []const u8 {
+    if (!std.mem.eql(u8, cred_in(), "query")) return url;
+    return url[0 .. std.mem.indexOfScalar(u8, url, '?') orelse url.len];
 }
 
 // ---- the counted transport ---------------------------------------------
@@ -204,7 +263,7 @@ const Wire = struct {
             "";
         const fetchdef: Value = if (arg == .array and 2 <= arg.array.data.items.len) arg.array.data.items[1] else vnull();
         const headers = h.getp(fetchdef, "headers");
-        const auth: ?[]const u8 = if (h.get_str(headers, cred_header())) |a| (h.A().dupe(u8, a) catch a) else null;
+        const auth = placed(url, headers);
         const body: ?[]const u8 = if (h.get_str(fetchdef, "body")) |b| (h.A().dupe(u8, b) catch b) else null;
         const redirect = h.get_str(fetchdef, "redirect");
         var values: std.ArrayList(u8) = .empty;
@@ -349,10 +408,12 @@ fn count_named(client: *sdk.SDK, name: []const u8) usize {
     return n;
 }
 
-// The header value prepare_auth writes for a token, in the form the DEFAULT
+// The value prepare_auth writes for a token, in the form the DEFAULT
 // client's auth gives: under Basic the token is the key half of the encoded
-// pair, and a prefix is space-joined.
+// pair, and a prefix is space-joined. The query and the cookie take the key
+// as it is.
 fn credential(token: []const u8, secret: []const u8) []const u8 {
+    if (!std.mem.eql(u8, cred_in(), "header")) return token;
     const auth = h.getp(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map(), "auth");
     const prefix: []const u8 = switch (h.getp(auth, "prefix")) {
         .string => |p| p,
@@ -377,7 +438,7 @@ fn paired_is(auth: ?[]const u8, token: []const u8, secret: []const u8) !void {
     const got = auth orelse "";
     const want = credential(token, secret);
     if (!std.mem.eql(u8, got, want)) {
-        std.debug.print("expected the {s} header to carry {s} as {s}, got: {s}\n", .{ cred_header(), token, want, got });
+        std.debug.print("expected the {s} {s} to carry {s} as {s}, got: {s}\n", .{ cred_in(), cred_name(), token, want, got });
         return error.TestUnexpectedResult;
     }
 }
@@ -910,7 +971,7 @@ test "secrets exchange: a 401 buys another token and retries the SAME request" {
     try testing.expect(w.api().len == 2);
     try credential_is(w.api()[0].auth, "ACCESS01");
     try credential_is(w.api()[1].auth, "ACCESS02");
-    try testing.expectEqualStrings(w.api()[0].url, w.api()[1].url);
+    try testing.expectEqualStrings(sans_query(w.api()[0].url), sans_query(w.api()[1].url));
 }
 
 test "secrets exchange: a token bought on a refusal is placed as prepare_auth places it" {
@@ -928,7 +989,8 @@ test "secrets exchange: a token bought on a refusal is placed as prepare_auth pl
 // re-placed token is what prepare_auth places with it as the credential.
 test "secrets exchange: a token bought on a refusal is re-placed as prepare_auth places it for the same options" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
-    for ([_]bool{ false, true }) |basic| {
+    const basics = [_]bool{ false, true };
+    for (basics) |basic| {
         const auth = if (basic) h.jo(&.{.{ "basic", h.vbool(true) }}) else h.omap();
         const w = Wire.new();
         w.apistatus = &.{ 401, 200 };
@@ -942,14 +1004,15 @@ test "secrets exchange: a token bought on a refusal is re-placed as prepare_auth
             .{ "auth", h.clone(auth) },
         })));
         const fetchdef = try prepared.prepare(h.jo(&.{.{ "path", h.vstr("/") }}));
-        const placed = h.get_str(h.getp(fetchdef, "headers"), cred_header()) orelse "";
-        if (!std.mem.eql(u8, w.api()[1].auth orelse "", placed)) {
+        const expected = placed(h.get_str(fetchdef, "url") orelse "", h.getp(fetchdef, "headers")) orelse "";
+        if (!std.mem.eql(u8, w.api()[1].auth orelse "", expected)) {
             std.debug.print("auth {s}: the re-placed token differs from prepare_auth's: {s} against {s}\n", .{
-                h.jsonify_compact(auth), w.api()[1].auth orelse "", placed,
+                h.jsonify_compact(auth), w.api()[1].auth orelse "", expected,
             });
             return error.TestUnexpectedResult;
         }
     }
+    std.debug.print("\nsecrets: re-placed {d} bought token(s) in the {s} as prepareAuth places one\n", .{ basics.len, cred_in() });
 }
 
 // The refresh grant renews a token past its expires_in before it is sent, as
@@ -1316,7 +1379,7 @@ const Mover = struct {
         const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
         const fetchdef = arg.array.data.items[1];
         if (!std.mem.startsWith(u8, url, "http://api.test/")) self.elsewhere += 1;
-        if (std.mem.endsWith(u8, url, "/api/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
+        if (std.mem.endsWith(u8, sans_query(url), "/api/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
         try self.calls.append(h.A(), try std.fmt.allocPrint(h.A(), "{s} {s} {s} {s}", .{
             url,
             h.get_str(fetchdef, "method") orelse "",
@@ -1599,7 +1662,7 @@ fn carries(c: Call) bool {
     if (c.auth != null) return true;
     const secrets = [_][]const u8{ "OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01" };
     for (secrets) |secret| {
-        if (contains(c.values, secret)) return true;
+        if (contains(c.values, secret) or contains(c.url, secret)) return true;
     }
     return false;
 }
