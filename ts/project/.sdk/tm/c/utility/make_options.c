@@ -37,7 +37,7 @@ static voxgig_value* mo_plain(voxgig_value* val, const char* name) {
 static voxgig_value* mo_less(voxgig_value* map, const char* path) {
   size_t len = strcspn(path, ".");
   voxgig_value* at = v_is_map(map) ? voxgig_map_get_n(voxgig_as_map(map), path, len) : NULL;
-  if (NULL == at) return map;
+  if (NULL == at) return voxgig_retain(map);
   voxgig_value* out = v_map();
   voxgig_map* m = voxgig_as_map(map);
   for (size_t i = 0; i < m->len; i++) {
@@ -45,7 +45,9 @@ static voxgig_value* mo_less(voxgig_value* map, const char* path) {
     if (strlen(k) != len || 0 != strncmp(k, path, len)) {
       setp(out, k, m->entries[i].value);
     } else if ('\0' != path[len]) {
-      setp(out, k, mo_less(at, path + len + 1));
+      voxgig_value* less = mo_less(at, path + len + 1);
+      setp(out, k, less);
+      voxgig_release(less);
     }
   }
   return out;
@@ -59,11 +61,14 @@ static voxgig_value* mo_less(voxgig_value* map, const char* path) {
 // settings, wherever the model places them.
 static voxgig_value* mo_settings(voxgig_value* opts) {
   voxgig_value* val = mo_less(opts, "clean");
-  for (size_t i = 0; NULL != CLEAN[i]; i++) val = mo_less(val, option_path(CLEAN[i]));
+  for (size_t i = 0; NULL != CLEAN[i]; i++) {
+    voxgig_value* less = mo_less(val, option_path(CLEAN[i]));
+    voxgig_release(val);
+    val = less;
+  }
   voxgig_value* out = v_map();
-  if (!voxgig_is_map(val)) return out;
-  voxgig_map* m = voxgig_as_map(val);
-  for (size_t i = 0; i < m->len; i++) {
+  voxgig_map* m = voxgig_is_map(val) ? voxgig_as_map(val) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) {
     const char* k = m->entries[i].key;
     voxgig_value* v = m->entries[i].value;
     if (0 == strcmp(k, "entity")) continue;
@@ -87,8 +92,22 @@ static voxgig_value* mo_settings(voxgig_value* opts) {
       voxgig_retain(v);
     }
     setp(out, k, v);
+    voxgig_release(v);
   }
+  voxgig_release(val);
   return out;
+}
+
+// The value at a path in a map: borrowed, NULL where unset.
+static voxgig_value* mo_at(voxgig_value* map, const char* path) {
+  voxgig_value* found = NULL;
+  option_lookup(map, path, &found);
+  return found;
+}
+
+// An option's value at its path in a map, by its id.
+static voxgig_value* mo_read(voxgig_value* map, const char* id) {
+  return mo_at(map, option_path(id));
 }
 
 // The clean settings a map holds, by key, each read at its option's path.
@@ -96,7 +115,8 @@ static voxgig_value* mo_settings(voxgig_value* opts) {
 static voxgig_value* mo_clean_layer(voxgig_value* map) {
   voxgig_value* out = v_map();
   for (size_t i = 0; NULL != CLEAN[i]; i++) {
-    setp(out, CLEAN[i] + strlen("clean."), option_walk(map, option_path(CLEAN[i])));
+    voxgig_value* val = mo_read(map, CLEAN[i]);
+    if (NULL != val) setp(out, CLEAN[i] + strlen("clean."), val);
   }
   return out;
 }
@@ -104,9 +124,9 @@ static voxgig_value* mo_clean_layer(voxgig_value* map) {
 // A credential is one by its record, wherever the model moves it.
 static void mo_add_secrets(voxgig_value* cleancfg, voxgig_value* opts) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
-    if (OPTION_ENTRIES[i].active && OPTION_ENTRIES[i].secret) {
-      clean_add_secret_cfg(cleancfg, option_walk(opts, OPTION_ENTRIES[i].path));
-    }
+    if (!OPTION_ENTRIES[i].active || !OPTION_ENTRIES[i].secret) continue;
+    voxgig_value* val = mo_at(opts, OPTION_ENTRIES[i].path);
+    if (NULL != val) clean_add_secret_cfg(cleancfg, val);
   }
 }
 
@@ -116,11 +136,6 @@ static bool mo_true(voxgig_value* v) {
 
 static bool mo_filled(voxgig_value* v) {
   return voxgig_is_string(v) && '\0' != voxgig_as_string(v)[0];
-}
-
-// An option's value at its path in a map, by its id.
-static voxgig_value* mo_read(voxgig_value* map, const char* id) {
-  return option_walk(map, option_path(id));
 }
 
 // A value as a caller passes it at a path: cmap(1, "a", cmap(1, "b", value)).
@@ -312,7 +327,7 @@ static bool mo_require_credential(voxgig_value* opts, voxgig_value* credential,
   for (size_t i = 0; i < cl->len; i++) {
     if (!voxgig_is_string(cl->items[i])) continue;
     const char* path = voxgig_as_string(cl->items[i]);
-    if (!mo_filled(option_walk(opts, path))) {
+    if (!mo_filled(mo_at(opts, path))) {
       ml += strlen(path) + 5;
       count++;
     }
@@ -324,7 +339,7 @@ static bool mo_require_credential(voxgig_value* opts, voxgig_value* credential,
   for (size_t i = 0; i < cl->len; i++) {
     if (!voxgig_is_string(cl->items[i])) continue;
     const char* path = voxgig_as_string(cl->items[i]);
-    if (!mo_filled(option_walk(opts, path))) {
+    if (!mo_filled(mo_at(opts, path))) {
       if ('\0' != missing[0]) strcat(missing, " and ");
       strcat(missing, path);
     }
@@ -723,11 +738,15 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
    * rejecting a mistyped credential is clean too. Its block is shared by
    * pointer: what is registered here is what the context's `cleancfg`
    * carries out below. */
+  voxgig_value* cfglayer = mo_clean_layer(cfgopts);
   voxgig_value* cleancfg = clean_make_config(voxgig_merge(
     clist(4, v_map(), mo_clean_layer(shared_optspec()),
-          voxgig_clone(mo_clean_layer(cfgopts)), mo_clean_layer(opts)),
+          voxgig_clone(cfglayer), mo_clean_layer(opts)),
     VOXGIG_MAXDEPTH));
-  clean_add_sensitive_cfg(cleancfg, mo_settings(opts));
+  voxgig_release(cfglayer);
+  voxgig_value* settings = mo_settings(opts);
+  clean_add_sensitive_cfg(cleancfg, settings);
+  voxgig_release(settings);
   voxgig_value* valueblocks[2] = { cfgopts, opts };
   for (int b = 0; b < 2; b++) {
     voxgig_list* rawvals =
@@ -743,7 +762,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   // a map (so merge/validate are unchanged) and its order remembered.
   const char* fpath = option_path("feature");
   voxgig_value* feature_order = v_list();
-  voxgig_value* raw_feature = option_walk(opts, fpath);
+  voxgig_value* raw_feature = mo_at(opts, fpath);
   if (v_is_list(raw_feature)) {
     voxgig_value* fmap = v_map();
     voxgig_list* fl = voxgig_as_list(raw_feature);
@@ -789,7 +808,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
 
   // C's utility is a struct of functions with no member a value can
   // replace, so each entry is kept in `custom`, as before.
-  voxgig_value* custom_utils = to_map(mo_read(opts, "utility"));
+  voxgig_value* custom_utils = mo_read(opts, "utility");
   if (voxgig_is_map(custom_utils) && ctx->utility) {
     voxgig_value* custom = ctx->utility->custom;
     voxgig_map* cm = voxgig_as_map(custom_utils);
@@ -812,7 +831,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   voxgig_value* optspec = shared_optspec();
 
   // Validation strips a function, so a fetch the caller gives is put back after.
-  voxgig_value* sys_fetch = mo_read(opts, "system.fetch");
+  voxgig_value* sys_fetch = voxgig_retain(mo_read(opts, "system.fetch"));
 
   /* CLONE the config side, do not v_share it: `config` is a process-wide
    * singleton (shared_config) and merge uses its nested maps as merge TARGETS,
@@ -856,6 +875,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   // C has no runtime fetch to place as a default: the transport is its own
   // where the option is unset.
   if (!v_is_noval(sys_fetch)) option_place(opts, option_path("system.fetch"), sys_fetch);
+  voxgig_release(sys_fetch);
 
   /* Restore the suppression the optspec default would otherwise erase. */
   if (auth_suppressed) option_place(opts, option_path("auth"), voxgig_new_null());
@@ -919,7 +939,9 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   ctx->cleancfg = v_share(cleancfg);
 
   // Again over the merged result: the config's own defaults can carry one.
-  clean_add_sensitive_cfg(cleancfg, mo_settings(opts));
+  settings = mo_settings(opts);
+  clean_add_sensitive_cfg(cleancfg, settings);
+  voxgig_release(settings);
 
   // Last, once the options are final: each is read here, once, by its path.
   ctx->optable = make_option_table(opts, (OptionDerived){

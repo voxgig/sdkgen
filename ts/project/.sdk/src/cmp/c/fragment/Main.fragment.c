@@ -45,6 +45,7 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
     free(sdk->mode);
     sdk->mode = strdup("test");
   }
+  voxgig_release(testactive);
 
   rootctx->options = v_share(opts);
   sdk->rootctx = rootctx;
@@ -65,8 +66,10 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
       if (voxgig_is_bool(active) && voxgig_as_bool(active)) {
         feature_add_util(rootctx, make_feature(fname));
       }
+      voxgig_release(active);
     }
   }
+  voxgig_release(feature_order);
 
   // A signer wraps the base transport wherever it sits in the order: it
   // inits after the last base feature and before every wrapping one.
