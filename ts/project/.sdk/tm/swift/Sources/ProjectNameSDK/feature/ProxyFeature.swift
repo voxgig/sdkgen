@@ -18,6 +18,7 @@ public final class ProxyFeature: BaseFeature {
   private var target = ""
 
   // Activity tracking (mirrors the ts client._proxy record).
+  private let lock = NSLock()
   public var routed = 0
   public var url = ""
 
@@ -93,7 +94,9 @@ public final class ProxyFeature: BaseFeature {
     }
     routedDef.entries["proxy"] = .string(target)
 
+    lock.lock()
     routed += 1
+    lock.unlock()
     return routedDef
   }
 

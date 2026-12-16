@@ -11169,7 +11169,13 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == swift ? null
         : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'ConcurrencyTest'] }
     },
-    ran: [/Executed 3 tests, with 0 failures/],
+    every: true,
+    ran: [
+      /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
+      /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
+      /^features: ran ([1-9]\d*) of \1$/m,
+      /Executed 5 tests, with 0 failures/,
+    ],
   },
   {
     target: 'ocaml',
