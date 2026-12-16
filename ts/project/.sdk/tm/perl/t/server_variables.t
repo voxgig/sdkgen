@@ -9,14 +9,20 @@ use warnings;
 use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
+use Cwd ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
+
+# A client of options written where the generator sets them, and the base it holds.
+sub client { return ProjectNameSDK->new(ProjectNameTestRunner::at_path($_[0])) }
+sub base_of { return ProjectNameTestRunner::at_home($_[0]->options_map())->{base} }
 
 # A variable no API declares, so the API's own server defaults cannot fill it.
 my $base = 'https://api.example.test/bot{zzvar}';
 
 for my $server ({}, { 'zzvar' => '' }) {
-  my $client = eval { ProjectNameSDK->new({ 'base' => $base, 'server' => $server, 'auth' => undef }) };
+  my $client = eval { client({ 'base' => $base, 'server' => $server, 'auth' => undef }) };
   my $err = $@;
   ok(!defined $client, 'construction fails without a value for zzvar');
   is(ref $err ? $err->{code} : '', 'server_var_required', 'the error carries its code');
@@ -24,16 +30,16 @@ for my $server ({}, { 'zzvar' => '' }) {
   like("$err", qr/\Q$base\E/, 'the error quotes the base URL');
 }
 
-my $filled = ProjectNameSDK->new({ 'base' => $base, 'server' => { 'zzvar' => 'T1' }, 'auth' => undef });
-is($filled->options_map()->{base}, 'https://api.example.test/botT1',
+my $filled = client({ 'base' => $base, 'server' => { 'zzvar' => 'T1' }, 'auth' => undef });
+is(base_of($filled), 'https://api.example.test/botT1',
   'a server value fills the base');
 
-my $testmode = ProjectNameSDK->new({ 'base' => $base, 'test' => { 'active' => 1 } });
-is($testmode->options_map()->{base}, 'https://api.example.test/bottest-zzvar',
+my $testmode = client({ 'base' => $base, 'test' => { 'active' => 1 } });
+is(base_of($testmode), 'https://api.example.test/bottest-zzvar',
   'the test option fills test-<name>');
 
-my $mock = ProjectNameSDK->test(undef, { 'base' => $base });
-is($mock->options_map()->{base}, 'https://api.example.test/bottest-zzvar',
+my $mock = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path({ 'base' => $base }));
+is(base_of($mock), 'https://api.example.test/bottest-zzvar',
   'the test feature fills test-<name>');
 
 done_testing();

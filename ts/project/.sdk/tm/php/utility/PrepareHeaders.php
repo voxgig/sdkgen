@@ -5,6 +5,8 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Param.php';
 require_once __DIR__ . '/Media.php';
+require_once __DIR__ . '/Option.php';
+require_once __DIR__ . '/Clean.php';
 
 class ProjectNamePrepareHeaders
 {
@@ -14,11 +16,23 @@ class ProjectNamePrepareHeaders
      */
     public static function call(ProjectNameContext $ctx): array
     {
-        $options = $ctx->client->options_map();
-        $headers = \Voxgig\Struct\Struct::getprop($options, 'headers');
-        $out = $headers ? \Voxgig\Struct\Struct::clone($headers) : [];
-        if (!is_array($out)) {
-            $out = [];
+        $out = ProjectNameOption::option($ctx, ProjectNameOption::entry('headers'));
+        $out = is_array($out) ? $out : [];
+        // A call's own headers replace the client's of the same name, whatever its case.
+        $call = $ctx->ctrl->headers ?? null;
+        if (is_array($call)) {
+            ProjectNameClean::add_sensitive($ctx, ['headers' => $call]);
+            foreach ($call as $name => $val) {
+                $lower = strtolower((string)$name);
+                foreach (array_keys($out) as $key) {
+                    if (strtolower((string)$key) === $lower) {
+                        unset($out[$key]);
+                    }
+                }
+                if (null !== $val) {
+                    $out[$name] = $val;
+                }
+            }
         }
         $out = ProjectNameMedia::headers($ctx->point, $out);
         // A header argument replaces a default of the same name, whatever its

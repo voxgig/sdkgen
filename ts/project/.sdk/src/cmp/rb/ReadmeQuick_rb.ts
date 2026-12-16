@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { rbListArgs } from './utility_rb'
+import { quickClient, rbListArgs } from './utility_rb'
 
 import { LANG } from './Language_rb'
 
@@ -35,16 +35,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" => ENV["${envName(model)}_APIKEY"],`] : []),
-    ...(showSecret ? [`"secret" => ENV["${envName(model)}_SECRET"],`] : []),
-    ...(0 === svars.length ? [] : [`"server" => {` +
-      svars.map((v: any) => `\n    "${v.name}" => "<${v.name}>",`).join('') + `\n  },`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${model.const.Name}SDK.new`
-    : `${model.const.Name}SDK.new({${ctorFields.map((f: string) => '\n  ' + f).join('')}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

@@ -13,6 +13,7 @@ require(Cwd::abs_path("$__dir/../binary.pm"));
 require(Cwd::abs_path("$__dir/../media.pm"));
 require(Cwd::abs_path("$__dir/../transfer.pm"));
 require(Cwd::abs_path("$__dir/../../schema.pm"));
+require(Cwd::abs_path("$__dir/../option.pm"));
 
 package ProjectNameUtilities;
 
@@ -21,14 +22,16 @@ my $CHUNK = 65536;
 # (ProjectNameContext $ctx) -> Int
 sub max_buffer {
   my ($ctx) = @_;
-  return numeric_option(ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer'),
-    numeric_option(ProjectNameSchema::optspec()->{maxBuffer}, 16777216));
+  my $entry = $ProjectNameOption::OPTION{'limit.buffer'};
+  return numeric_option(ProjectNameOption::option($ctx, $entry),
+    numeric_option(ProjectNameOption::walk(ProjectNameSchema::optspec(), $entry->{path}), 16777216));
 }
 
 sub _too_large {
   my ($ctx, $code, $max, $declared) = @_;
   return $ctx->make_error($code, 'response: body ' . (defined $declared
-    ? "of $declared bytes exceeds" : 'is longer than') . " maxBuffer ($max bytes)");
+    ? "of $declared bytes exceeds" : 'is longer than') . ' '
+    . $ProjectNameOption::OPTION{'limit.buffer'}{path} . " ($max bytes)");
 }
 
 sub _close_body {
