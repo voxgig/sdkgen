@@ -9,6 +9,8 @@ import {
 import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
 import { fileLang } from './fileexample_ocaml'
 
+import { LANG } from './Language_ocaml'
+
 
 // A type-correct OCaml `value` literal for a field's canonical type. Strings
 // render the quoted placeholder.
@@ -156,8 +158,8 @@ let ${fn}_data = ${fn}.e_data_get ()
 
 \`\`\`ocaml
 (* One ENTITY per record. *)
-let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(entity)} Noval
-let ${fn}_records = List.map (fun e -> e.e_data_get ()) ${entityListVar(fn, 'ocaml')}
+let ${entityListVar(fn, LANG)} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(entity)} Noval
+let ${fn}_records = List.map (fun e -> e.e_data_get ()) ${entityListVar(fn, LANG)}
 \`\`\`
 
 `)

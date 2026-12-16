@@ -46,13 +46,13 @@ import { Test } from './cmp/Test'
 import { TestControl, TEST_CONTROL_EXCLUDE } from './cmp/TestControl'
 import { ReadmeInstall } from './cmp/ReadmeInstall'
 import { ReadmeQuick } from './cmp/ReadmeQuick'
-import { ReadmeErrors } from './cmp/ReadmeErrors'
+import { ReadmeErrors, errorsDirectLead } from './cmp/ReadmeErrors'
 import { ReadmeIntro } from './cmp/ReadmeIntro'
 import { ReadmeModel } from './cmp/ReadmeModel'
 import { ReadmeOptions } from './cmp/ReadmeOptions'
 import { ReadmeEntity } from './cmp/ReadmeEntity'
 import { ReadmeHowto } from './cmp/ReadmeHowto'
-import { ReadmeExplanation } from './cmp/ReadmeExplanation'
+import { ReadmeExplanation, explainDirect, explainFeatureClass, explainState } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
@@ -78,7 +78,6 @@ import { guardModelNames } from './helpers/modelNames'
 import { deriveSecurity, infoSecurity } from './helpers/security'
 import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
-import { jvmStringChunks, sourceString, stringLiteral, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
   applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames,
@@ -90,26 +89,38 @@ import { generateByTarget } from './helpers/targetrun'
 import { claimedFiles, pruneGenerated } from './helpers/generated'
 import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
-import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
+import { canonKey, canonScalarKey } from './helpers/canonType'
+import { JSON_LANG } from './helpers/language'
+import { bindTargets, targetLanguage, targetWording } from './helpers/targetLanguage'
+import type {
+  Language, LanguageCall, LanguageCommands, LanguageExample, LanguagePackage, LanguageSdk,
+  LanguageStrings, LanguageTypes, PackageInput,
+} from './helpers/language'
+import type {
+  EntityExample, ErrorsWording, ExplanationWording, IntroExample, IntroWording, StateExample,
+  StationWording, Wording,
+} from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
-import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, tsMatchTypeName, goMatchTypeName, pyMatchTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
+import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
+import { constructorNames, entityItemsPhrase, entityCacheField, entityNames, matchTypeNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
+import type { MatchTypeRule } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
-import { jsObject, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import { optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
 import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
-  primaryOpCall, idLiteral, requiredItems, requestExampleItems, sendsId, matchExampleItems, matchArg, listMatchArg, seededList, dataArg, javaMap, javaMapOf, javaMapItems, litFor,
-  litPair, litString,
+  idLiteral, introCall, requiredItems, requestExampleItems, sendsId, matchExampleItems,
 } from './helpers/opExample'
-import type { ExampleLang, LiteralLang } from './helpers/opExample'
+import type { PrimaryCall, ArgItem } from './helpers/opExample'
+import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
+import { entityName, exampleValue } from './helpers/exampleCall'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
@@ -155,7 +166,6 @@ import {
 } from './helpers/manifest'
 import type { Manifest, ManifestRead } from './helpers/manifest'
 import {
-  packageName,
   hasPackageName,
   sdkName,
   installCommand,
@@ -175,13 +185,9 @@ import {
   contributorList,
   envName,
   envToken,
-  goModule,
-  goVersion,
-  goPackageIdent,
   packageVersion,
   repoInfo,
   apiName,
-  langLabel,
   originName,
   PUBLISHER,
   PUBLISHER_URL,
@@ -351,6 +357,17 @@ function SdkGen(opts: SdkGenOptions) {
 
     guardModel(model, log)
 
+    // Reloaded before the targets are bound, so the binding holds the language
+    // modules the reloaded components import.
+    let Root = spec.root
+
+    if (null == Root && null != config?.root) {
+      clear(config.root)
+      const rootModule: any = require(config.root)
+      Root = rootModule.Root
+    }
+
+    bindTargets(model, folder)
     applyFacts(model)
 
     // A target that would generate an SDK broken at build or run time is a
@@ -363,14 +380,6 @@ function SdkGen(opts: SdkGenOptions) {
     warnAdoptedOptions(model, log)
     warnUnreadRenames(model, log)
     warnRequiredCredentials(model, log)
-
-    let Root = spec.root
-
-    if (null == Root && null != config?.root) {
-      clear(config.root)
-      const rootModule: any = require(config.root)
-      Root = rootModule.Root
-    }
 
     const jopts = {
       fs: () => fs,
@@ -1053,9 +1062,30 @@ function clear(path: string) {
 
 
 export type {
+  ArgItem,
+  ExampleInput,
+  ExampleParts,
+  Grammar,
+  PrimaryCall,
+  Language,
+  LanguageCall,
+  LanguageCommands,
+  LanguageExample,
+  LanguagePackage,
+  LanguageSdk,
+  LanguageStrings,
+  LanguageTypes,
+  PackageInput,
+  EntityExample,
+  ErrorsWording,
+  ExplanationWording,
+  IntroExample,
+  IntroWording,
+  StateExample,
+  StationWording,
+  Wording,
+  MatchTypeRule,
   SdkGenOptions,
-  ExampleLang,
-  LiteralLang,
   McpTool,
   Consumed,
   DepEntry,
@@ -1078,6 +1108,8 @@ export type {
   OptionDoc,
   OptionPairs,
 }
+
+export * from './legacy'
 
 export type {
   SdkModel,
@@ -1154,12 +1186,16 @@ export {
   ReadmeInstall,
   ReadmeQuick,
   ReadmeErrors,
+  errorsDirectLead,
   ReadmeIntro,
   ReadmeModel,
   ReadmeOptions,
   ReadmeEntity,
   ReadmeHowto,
   ReadmeExplanation,
+  explainDirect,
+  explainFeatureClass,
+  explainState,
   ReadmeRef,
   ReadmeRefFeatures,
   ReadmeRefServers,
@@ -1211,7 +1247,7 @@ export {
   rawStringLiteral,
 
   // Scaffold components need this to fail a generation with an actionable
-  // message rather than a bare Error (py-data guards on its sibling `py`).
+  // message rather than a bare Error (a consumer guards on the target it wraps).
   SdkGenError,
 
   buildIdNames,
@@ -1234,7 +1270,6 @@ export {
   primaryPoint,
   graphqlDirectSkip,
   liveDirectDiscovery,
-  canonToType,
   canonToSpec,
   entityDataSpec,
   entityOpSpec,
@@ -1244,8 +1279,10 @@ export {
   optionTable,
   featureOptionSpec,
   entitySpecMap,
-  canonToDtype,
   canonKey,
+  JSON_LANG,
+  targetLanguage,
+  targetWording,
   canonScalarKey,
 
   OP_SUFFIX,
@@ -1281,9 +1318,7 @@ export {
   pickExampleEntity,
   entityClassName,
   entityMatchItems,
-  entityConstructorName,
   entityTypeCollisions,
-  warnEntityTypeCollisions,
   ungeneratedOps,
   warnUngeneratedOps,
   unsignedDigests,
@@ -1293,10 +1328,6 @@ export {
   guardModelNames,
   guardFlowSteps,
   guardModel,
-  jvmStringChunks,
-  sourceString,
-  stringLiteral,
-  templateSafe,
   envLocalAt,
   readerDir,
   cdTarget,
@@ -1305,38 +1336,13 @@ export {
   infoSecurity,
   fact,
   projectConst,
-  isReservedName,
-  safeVarName,
-  exampleVarName,
-  fileExampleVarName,
   entityItemsPhrase,
-  entityListVar,
-  phpEntityAccessor,
+  entityNames,
+  constructorNames,
+  matchTypeNames,
+  safeNames,
+  typeNames,
   entityCacheField,
-  isRbCoreConstant,
-  isRbSdkConstant,
-  rbSafeTypeName,
-  isSwiftSdkType,
-  swiftSafeTypeName,
-  isPhpReservedType,
-  isPhpSdkClass,
-  phpSafeTypeName,
-  isTsReservedType,
-  isTsSdkType,
-  tsSafeTypeName,
-  isElixirReservedType,
-  elixirSafeTypeName,
-  elixirTypeNames,
-  elixirTypeName,
-  elixirAccessorNames,
-  elixirAccessor,
-  tsTypeName,
-  tsMatchTypeName,
-  goMatchTypeName,
-  pyMatchTypeName,
-  rbTypeName,
-  phpTypeName,
-  swiftTypeName,
   mcpTools,
   MCP_READ_OPS,
   MCP_WRITE_OPS,
@@ -1373,22 +1379,14 @@ export {
   liveDirectGetOnly,
   liveExcludedLines,
   liveExcludedSummary,
-  primaryOpCall,
   idLiteral,
+  introCall,
+  entityName,
+  exampleValue,
   requiredItems,
   requestExampleItems,
   sendsId,
   matchExampleItems,
-  matchArg,
-  listMatchArg,
-  seededList,
-  javaMap,
-  javaMapOf,
-  javaMapItems,
-  dataArg,
-  litFor,
-  litPair,
-  litString,
   featureOf,
   availableFeatures,
   findFeatureSources,
@@ -1406,8 +1404,8 @@ export {
   optionDocs,
   optionPath,
   optionPairs,
+  optionMap,
   serverVariableOption,
-  jsObject,
   featureTags,
   unknownTags,
   TAGS,
@@ -1421,15 +1419,8 @@ export {
   readManifest,
   validateManifest,
 
-  jsProp,
-  jsOptProp,
-  jsKey,
-  jsQuote,
-  luaKey,
-  luaString,
   prefixLeadingDigit,
 
-  packageName,
   hasPackageName,
   sdkName,
   installCommand,
@@ -1449,13 +1440,9 @@ export {
   contributorList,
   envName,
   envToken,
-  goModule,
-  goVersion,
-  goPackageIdent,
   packageVersion,
   repoInfo,
   apiName,
-  langLabel,
   originName,
   PUBLISHER,
   PUBLISHER_URL,

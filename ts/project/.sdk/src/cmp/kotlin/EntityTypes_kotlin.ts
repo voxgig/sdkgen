@@ -14,6 +14,8 @@ import {
 
 import { kotlinPackage } from './utility_kotlin'
 
+import { LANG } from './Language_kotlin'
+
 
 // Kotlin hard keywords, which a property takes backquoted.
 const KOTLIN_KEYWORDS = new Set<string>([
@@ -32,9 +34,6 @@ function kotlinIdent(name: string): boolean {
 function kotlinProp(name: string): string {
   return KOTLIN_KEYWORDS.has(name) ? '`' + name + '`' : name
 }
-
-
-const LANG = 'kotlin'
 
 
 // A data class's copy$default takes the instance, each field, an int mask for

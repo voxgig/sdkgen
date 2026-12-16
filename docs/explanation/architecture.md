@@ -131,6 +131,12 @@ is produced from **two layers**:
   constructor with all operations, the README, the test suite. These are
   the parts that depend on the specific API.
 
+A target's two layers, with its definition file, hold everything the
+generator knows of its language. The generator's own source names no target:
+its shared helpers and components ask each target's language module for the
+type names, the string form, the phrasing of a call and the package's name.
+That is what lets a package supply a language with no change here.
+
 This split is explained in depth in
 [Components vs templates](./components-and-templates.md).
 

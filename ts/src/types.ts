@@ -56,7 +56,7 @@ type ModelTarget = NameCases & {
   active?: boolean
   title?: string
   base?: string
-  module?: { name?: string, path?: string, package?: string, goversion?: string }
+  module?: { name?: string, [key: string]: any }
   srcfeature?: boolean
 
   output?: {
@@ -68,10 +68,9 @@ type ModelTarget = NameCases & {
     root?: boolean
   }
 
-  // Per-generation-phase activation. A consumer target (go-cli, go-mcp,
-  // py-data, seneca-provider) switches every phase off and emits its whole
-  // package from Main. Absent — or present with no `active` — means the phase
-  // runs: the defaults are inclusive.
+  // Per-generation-phase activation. A consumer target switches every phase
+  // off and emits its whole package from Main. Absent — or present with no
+  // `active` — means the phase runs: the defaults are inclusive.
   phase?: Record<string, { active?: boolean }>
 
   [extra: string]: any

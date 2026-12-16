@@ -18,9 +18,7 @@ import {
   cmp,
   snakify,
   isAuthActive,
-  jsProp,
-  jsOptProp, liveStrict, liveStrictNote,
-  jsKey,
+  liveStrict, liveStrictNote,
   pointParts,
   pointSlash,
   pointPlaceholders,
@@ -43,8 +41,10 @@ import {
   projectPath
 } from './utility_ts'
 
+import { LANG, jsKey, jsOptProp, jsProp } from './Language_ts'
 
-const lit = (text: any): string => stringLiteral('ts', String(text))
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -95,7 +95,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const exampleIdLine = 0 === exampleIds.length ? '' :
     `    // A path parameter's example stands in for an id *_ENTID does not give.
     idmap = Object.assign({ ${exampleIds.map(([key, ex]) =>
-      `${jsKey(key)}: ${'string' === typeof ex ? litString('ts', ex) : String(ex)}`).join(', ')} },
+      `${jsKey(key)}: ${'string' === typeof ex ? litString(LANG, ex) : String(ex)}`).join(', ')} },
       'object' === typeof idmap ? idmap : {})
 `
 

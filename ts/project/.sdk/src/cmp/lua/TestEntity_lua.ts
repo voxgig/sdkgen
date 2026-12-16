@@ -26,7 +26,7 @@ import {
   buildIdNames,
   getMatchEntries,
   isAuthActive,
-  entityDataIdField, entityRecordIdField, luaKey,
+  entityDataIdField, entityRecordIdField,
   invalidRequest,
   liveFlowNeeds, liveStrict, liveStrictNote,
   liveRouteExamples, liveStepExamples, flowLoadRoute, flowLoadReadsRecord,
@@ -35,6 +35,8 @@ import {
 } from '@voxgig/sdkgen'
 
 import { formatLuaValue } from './utility_lua'
+
+import { luaKey } from './Language_lua'
 
 
 // See TestEntity_ts.ts for the GenCtx/OpGen contract.

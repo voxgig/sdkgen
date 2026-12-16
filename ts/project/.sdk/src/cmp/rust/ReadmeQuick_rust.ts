@@ -9,6 +9,8 @@ import {
 
 import { crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
 
+import { LANG } from './Language_rust'
+
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
@@ -86,8 +88,8 @@ the \`Result\`. \`data(None)\` reads an entity's record.
 
 \`\`\`rust
 match client.${method}(Value::Noval).list(${rustListMatch(exampleEntity)}, Value::Noval) {
-    Ok(${entityListVar(eVar, 'rust')}) => {
-        for ${eVar} in &${entityListVar(eVar, 'rust')} {
+    Ok(${entityListVar(eVar, LANG)}) => {
+        for ${eVar} in &${entityListVar(eVar, LANG)} {
             println!("{:?}", ${eVar}.data(None));
         }
     }

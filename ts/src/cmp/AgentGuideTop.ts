@@ -143,8 +143,8 @@ const AgentGuideTopFeatureGuide = cmp(function AgentGuideTopFeatureGuide() {
 })
 
 
-const AgentGuideTopCustomise = cmp(function AgentGuideTopCustomise() {
-  Content(customiseSection())
+const AgentGuideTopCustomise = cmp(function AgentGuideTopCustomise(props: any) {
+  Content(customiseSection(props.s.model))
 })
 
 

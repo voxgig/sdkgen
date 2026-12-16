@@ -4,7 +4,6 @@ import {
   File,
   Folder,
   cmp,
-  goModule,
   fact,
 } from '@voxgig/sdkgen'
 
@@ -12,6 +11,8 @@ import {
 import {
   KIT,
 } from '@voxgig/apidef'
+
+import { goModule } from './Language_go'
 
 
 const PrepareAuth = cmp(async function PrepareAuth(props: any) {

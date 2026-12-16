@@ -9,8 +9,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
 
   var id: String = "C" + (ThreadLocalRandom.current().nextInt(90000000) + 10000000)
   var out: JMap[String, Object] = new LinkedHashMap[String, Object]()
-  var ctrl: Control = new Control()
-  var meta: JMap[String, Object] = new LinkedHashMap[String, Object]()
+  var ctrl: Control = null
+  var meta: JMap[String, Object] = null
   var client: SdkClient = null
   var utility: Utility = null
   var op: Operation = null
@@ -44,11 +44,13 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     Helpers.getCtxProp(ctxmap, "utility") match { case u: Utility => utility = u; case _ => }
     if (utility == null && basectx != null) utility = basectx.utility
 
-    // Ctrl
+    // A control or meta is made only where the base's is not taken: an
+    // entity's context, made for every listed record, takes both.
     val cv = Helpers.getCtxProp(ctxmap, "ctrl")
     if (cv != null) {
       cv match {
         case cm: JMap[_, _] =>
+          ctrl = new Control()
           val m = cm.asInstanceOf[JMap[String, Object]]
           m.get("throw") match { case t: java.lang.Boolean => ctrl.throwing = t; case _ => }
           m.get("explain") match { case e: JMap[_, _] => ctrl.explain = e.asInstanceOf[JMap[String, Object]]; case _ => }
@@ -59,17 +61,20 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
           ctrl.progress = m.get("progress")
           m.get("signal") match { case s: java.util.concurrent.Future[_] => ctrl.signal = s; case _ => }
         case c: Control => ctrl = c
-        case _ =>
+        case _ => ctrl = new Control()
       }
     } else if (basectx != null && basectx.ctrl != null
         && Helpers.getCtxProp(ctxmap, "opname") == null) {
       ctrl = basectx.ctrl
+    } else {
+      ctrl = new Control()
     }
 
     // Meta
     Helpers.getCtxProp(ctxmap, "meta") match {
       case m: JMap[_, _] => meta = m.asInstanceOf[JMap[String, Object]]
-      case _ => if (basectx != null && basectx.meta != null) meta = basectx.meta
+      case _ =>
+        meta = if (basectx != null && basectx.meta != null) basectx.meta else new LinkedHashMap[String, Object]()
     }
 
     // Config

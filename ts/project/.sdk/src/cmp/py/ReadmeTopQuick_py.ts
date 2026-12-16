@@ -9,6 +9,8 @@ import {
 
 import { quickClient } from './utility_py'
 
+import { LANG } from './Language_py'
+
 
 // A type-correct, executable Python literal for a param: numeric/boolean/
 // array/object params render a typed literal; strings render the quoted
@@ -21,7 +23,7 @@ function pyLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'True'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('py', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -49,7 +51,7 @@ client = ${ctor}
     const eName = nom(exampleEntity, 'Name')
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'py')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
@@ -57,8 +59,8 @@ client = ${ctor}
 
     if (opnames.includes('list')) {
       Content(`# List all ${entityItemsPhrase(eName)} (a list of entities, one per record; raises on error)
-${entityListVar(eVar, 'py')} = client.${eName}().list(${listMatchArg('py', exampleEntity)})
-for ${eVar} in ${entityListVar(eVar, 'py')}:
+${entityListVar(eVar, LANG)} = client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
+for ${eVar} in ${entityListVar(eVar, LANG)}:
     print(${eVar}.data_get())
 `)
       hasCall = true
@@ -70,7 +72,7 @@ for ${eVar} in ${entityListVar(eVar, 'py')}:
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `${litString('py', it.name)}: ${pyLit(it.type,
+          `${litString(LANG, it.name)}: ${pyLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : ''
       Content(`

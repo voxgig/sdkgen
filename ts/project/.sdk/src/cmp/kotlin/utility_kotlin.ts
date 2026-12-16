@@ -6,17 +6,15 @@ import {
   camelify,
   canonScalarKey,
   requiredItems,
-  fact,
-  jvmStringChunks,
   stringLiteral,
 } from '@voxgig/sdkgen'
-
-import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG, jvmStringChunks } from './Language_kotlin'
 
 
 function projectPath(suffix?: string): string {
@@ -24,11 +22,12 @@ function projectPath(suffix?: string): string {
 }
 
 
-// The Kotlin package root, the project's JVM package fact. Each runtime piece
+// The Kotlin package root, from the project's origin and name. Each runtime piece
 // lives under it: <pkg>.core, <pkg>.utility, <pkg>.utility.struct,
 // <pkg>.feature, <pkg>.entity, <pkg>.sdktest.
 function kotlinPackage(model: any): string {
-  return fact(model.main[KIT], 'package').jvm
+  const word = (s: any) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  return word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk'
 }
 
 
@@ -85,7 +84,7 @@ function cleanModel(o: any, dropDefaults?: boolean): any {
 // `bufname`, one append per chunk, for utility/Json.kt to parse.
 function jsonAppendLines(value: any, bufname: string): string {
   return jvmStringChunks(JSON.stringify(value))
-    .map((chunk) => `    ${bufname}.append(${stringLiteral('kotlin', chunk)})\n`)
+    .map((chunk) => `    ${bufname}.append(${stringLiteral(LANG, chunk)})\n`)
     .join('')
 }
 

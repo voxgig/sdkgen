@@ -37,7 +37,8 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
     else eo.put("active", java.lang.Boolean.TRUE)
 
     this.entopts = eo
-    this.utility = client0.getUtility()
+    // The client's own utility, as every context of the client holds it.
+    this.utility = client0.getRootCtx().utility
 
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("entity", this)

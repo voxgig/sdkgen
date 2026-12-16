@@ -11,7 +11,7 @@ import {
 import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
-import { makeModel } from './generateharness'
+import { bundledLanguage, makeModel } from './generateharness'
 import { CODEC_MODEL, SESSION_MODEL } from './codeccases'
 
 
@@ -279,10 +279,11 @@ describe('readme files', () => {
   // declared again by the example that shows it.
   test('a file example names its entity apart from its own variables', () => {
     const locals = ['client', 'client_', 'handle', 'content']
-    strictEqual(fileExampleVarName('artwork', 'ts', locals), 'artwork')
-    strictEqual(fileExampleVarName('content', 'ts', locals), 'content_')
-    strictEqual(fileExampleVarName('handle', 'go', locals), 'handle_')
-    strictEqual(fileExampleVarName('client', 'ts', locals), 'client__')
-    strictEqual(fileExampleVarName('content', 'ts', []), 'content')
+    const ts = bundledLanguage('ts')
+    strictEqual(fileExampleVarName('artwork', ts, locals), 'artwork')
+    strictEqual(fileExampleVarName('content', ts, locals), 'content_')
+    strictEqual(fileExampleVarName('handle', bundledLanguage('go'), locals), 'handle_')
+    strictEqual(fileExampleVarName('client', ts, locals), 'client__')
+    strictEqual(fileExampleVarName('content', ts, []), 'content')
   })
 })

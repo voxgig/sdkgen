@@ -1,12 +1,14 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, javaMapItems,
-  javaMapOf, entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
+  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
   optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { javaLit, javaOptionMap, javaPackage, javaVarName } from './utility_java'
+
+import { LANG, javaMapItems, javaMapOf } from './Language_java'
 
 
 // The names the file examples declare beside the entity's own variable.
@@ -42,7 +44,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
   const accessor = javaVarName(ent.name)
-  const eVar = fileExampleVarName(accessor, target.name, LOCALS)
+  const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = javaPackage(model)
   const SDK = model.const.Name + 'SDK'

@@ -1,7 +1,6 @@
 import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
-import { jsKey } from './naming'
 import { pathKeys } from './option'
 import type { OptionRecord } from './option'
 
@@ -61,16 +60,19 @@ function optionPairs(model: any, values: [string, any, string?][]): OptionPairs 
 }
 
 
-// With an indent, one key per line, each note a comment on the line before it.
-function jsObject(pairs: OptionPairs, indent?: string, step: string = '  '): string {
-  if (null == indent) {
-    return 0 === pairs.length ? '{}' : '{ ' + pairs.map(([k, v]) =>
-      jsKey(k) + ': ' + (Array.isArray(v) ? jsObject(v) : v)).join(', ') + ' }'
+// A map literal of option pairs, nested as the pairs are and spelled as the
+// language says; '' for none.
+function optionMap(pairs: OptionPairs, spell: {
+  open: string, close: string, sep: string,
+  key: (name: string) => string, str: (value: string) => string,
+}): string {
+  if (0 === pairs.length) {
+    return ''
   }
-  const inner = indent + step
-  return '{' + pairs.map(([k, v, note]) => (null == note ? '' : '\n' + inner + '// ' + note) +
-    '\n' + inner + jsKey(k) + ': ' + (Array.isArray(v) ? jsObject(v, inner, step) : v) + ',')
-    .join('') + '\n' + indent + '}'
+  const map = (items: OptionPairs): string =>
+    spell.open + items.map(([k, v]) => spell.key(k) + spell.sep +
+      ('string' === typeof v ? spell.str(v) : map(v))).join(', ') + spell.close
+  return map(pairs)
 }
 
 
@@ -79,8 +81,8 @@ export type {
 }
 
 export {
-  jsObject,
   optionPairs,
+  optionMap,
   optionPath,
   serverVariableOption,
 }

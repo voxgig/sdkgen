@@ -2,7 +2,7 @@
 import {
   cmp, each,
   File, Content, Copy, Folder,
-  entityCollection, entityOps, entityIdField, canonToDtype, matchArg, dataArg, idLiteral,
+  entityCollection, entityOps, entityIdField, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
   packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
   packageVersion, optionPath,
@@ -15,6 +15,8 @@ import type { Consumed } from '@voxgig/sdkgen'
 import {
   KIT,
 } from '@voxgig/apidef'
+
+import { LANG, canonToDtype } from './Language_py-data'
 
 
 
@@ -33,7 +35,7 @@ const Main = cmp(function Main(props: any) {
   const name = model.const.Name
   const lower = String(name).toLowerCase()
   const ENV = fact(kit, 'env').prefix
-  const sdkModule = fact(kit, 'package').py
+  const sdkModule = `${lower}_sdk`
   const sdkClass = `${name}SDK`
   const dataModule = `${lower}_data`
 
@@ -146,7 +148,7 @@ function writeCall(ents: any[]): string | null {
     if (null != op) {
       const idF = entityIdField(ent)
       return `ad.sdk.${ent.Name}().${op}(${'remove' === op ?
-        matchArg('py', ent, op, idF, idLiteral(ent, op, idF)) : dataArg('py', ent, op, idF)})`
+        matchArg(LANG, ent, op, idF, idLiteral(ent, op, idF)) : dataArg(LANG, ent, op, idF)})`
     }
   }
   return null

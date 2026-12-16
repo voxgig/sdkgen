@@ -9,7 +9,9 @@ import {
 
 import { perlStringLiteral } from './utility_perl'
 
-const lit = (text: any): string => stringLiteral('perl', String(text))
+import { LANG } from './Language_perl'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

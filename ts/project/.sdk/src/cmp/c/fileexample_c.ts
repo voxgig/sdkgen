@@ -7,6 +7,8 @@ import type { FileLang } from '@voxgig/sdkgen'
 
 import { cIdent, cVarName, cString, cLit } from './utility_c'
 
+import { LANG } from './Language_c'
+
 
 // The names the file examples declare or call beside the entity's own variable.
 const LOCALS = [
@@ -47,7 +49,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const ident = cIdent(model)
   const slots = entitySlots(ent)
   const fn = cVarName(ent.name)
-  const evar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const evar = fileExampleVarName(ent.name, LANG, LOCALS)
   const handle = (slot: string) => fn + '_binary(' + evar + ', ' +
     ('' === slot ? 'NULL' : cString(slot)) + ')'
   const opened = feature ?

@@ -50,8 +50,7 @@ const ExternalTarget = cmp(function ExternalTarget(props: any) {
   const entity = model.main[KIT].entity || {}
   const feature = model.main[KIT].feature || {}
 
-  // Consumer targets (go-cli, go-mcp, py-data, seneca-provider) switch every
-  // phase off and emit everything from Main.
+  // A consumer target switches every phase off and emits everything from Main.
   const phase = fact(target, 'phase')
   const phaseActive = (name: string): boolean => true === phase[name]
 

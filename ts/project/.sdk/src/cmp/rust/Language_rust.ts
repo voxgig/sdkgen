@@ -1,0 +1,112 @@
+
+import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
+
+
+const hex = (c: string, width: number) => c.codePointAt(0)!.toString(16).padStart(width, '0')
+
+
+function literal(s: string): string {
+  return '"' + String(s).replace(/[\\"\x00-\x1f\x7f]/g, (c: string) =>
+    '\\' === c || '"' === c ? '\\' + c
+      : '\n' === c ? '\\n' : '\r' === c ? '\\r' : '\t' === c ? '\\t'
+        : '\\u{' + hex(c, 1) + '}') + '"'
+}
+
+
+const RESERVED = new Set([
+  'as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn',
+  'else', 'enum', 'extern', 'false', 'fn', 'for', 'if', 'impl', 'in',
+  'let', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'return',
+  'self', 'Self', 'static', 'struct', 'super', 'trait', 'true', 'type',
+  'unsafe', 'use', 'where', 'while',
+  'abstract', 'become', 'box', 'do', 'final', 'macro', 'override', 'priv',
+  'try', 'typeof', 'unsized', 'virtual', 'yield',
+])
+
+
+// Methods every rust entity already has, which an accessor must not shadow.
+const METHOD_RESERVED = new Set([
+  'clone', 'new', 'default', 'drop', 'from', 'into', 'to_string',
+  'as_ref', 'as_mut', 'borrow', 'borrow_mut', 'deref', 'deref_mut',
+  'eq', 'ne', 'cmp', 'partial_cmp', 'hash', 'fmt', 'next', 'iter',
+])
+
+
+function snake(name: string): string {
+  return String(name).replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase()
+}
+
+
+function suffixed(name: string, reserved: Set<string>): string {
+  return reserved.has(name) ? name + '_' : name
+}
+
+
+function rustVarName(name: string): string {
+  const s = snake(name)
+  return suffixed(/^[0-9]/.test(s) ? '_' + s : s, RESERVED)
+}
+
+
+const jsonString = (s: string) => JSON.stringify(s)
+
+
+const varName: LanguageCall['varName'] = rustVarName
+
+
+const factory: LanguageCall['factory'] = (x) => {
+  const ident = rustVarName(x.ent.name)
+  return `client.${suffixed(ident, METHOD_RESERVED)}(Value::Noval)`
+}
+
+
+const grammar: Grammar = {
+  str: (s) => `Value::str(${jsonString(s)})`, int: 'Value::Num(1.0)', float: 'Value::Num(1.0)',
+  bool: 'Value::Bool(true)', nul: 'Value::Null', arr: 'Value::empty_list()', obj: 'Value::empty_map()',
+  map: (pairs) => `jo(vec![${pairs.map(([k, v]) => `(${jsonString(k)}, ${v})`).join(', ')}])`,
+  none: () => 'Value::Noval',
+}
+
+
+const LANG: Language = {
+  name: 'rust',
+
+  type: {
+    canon: {
+      STRING: 'String',
+      INTEGER: 'i64',
+      NUMBER: 'f64',
+      BOOLEAN: 'bool',
+      NULL: 'Value',
+      ARRAY: 'Vec<Value>',
+      OBJECT: 'std::collections::HashMap<String, Value>',
+      ANY: 'Value',
+    },
+    any: 'Value',
+  },
+
+  string: {
+    dollar: '\\u{24}',
+    literal,
+  },
+
+  words: 'snake',
+
+  call: { varName, factory, grammar },
+
+  fence: 'rust',
+
+  package: {
+    name: (x) => `${x.origin.replace(/-sdk$/, '')}-${x.base}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+    install: (name) => `cargo add ${name}`,
+  },
+
+  sdk: {
+    testClient: () => 'test_sdk(Value::Noval, Value::Noval)',
+  },
+}
+
+
+export {
+  LANG,
+}

@@ -11,8 +11,8 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
 
   var id: String
   var out: MutableMap<String, Any?> = linkedMapOf()
-  var ctrl: Control = Control()
-  var meta: MutableMap<String, Any?> = linkedMapOf()
+  var ctrl: Control
+  var meta: MutableMap<String, Any?>
   var client: SdkClient? = null
   var utility: Utility? = null
   lateinit var op: Operation
@@ -26,10 +26,10 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
   var response: Response? = null
   var result: Result? = null
   var spec: Spec? = null
-  var data: MutableMap<String, Any?> = linkedMapOf()
-  var reqdata: MutableMap<String, Any?> = linkedMapOf()
-  var match: MutableMap<String, Any?> = linkedMapOf()
-  var reqmatch: MutableMap<String, Any?> = linkedMapOf()
+  var data: MutableMap<String, Any?>
+  var reqdata: MutableMap<String, Any?>
+  var match: MutableMap<String, Any?>
+  var reqmatch: MutableMap<String, Any?>
   // The values of the point's binary fields, lifted out of reqdata.
   var sources: MutableMap<String, Any?>? = null
   // A binary handle's transfer: the control's own record, counted in place.
@@ -58,11 +58,12 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
       this.utility = basectx.utility
     }
 
-    // Ctrl
-    this.ctrl = Control()
+    // A control or meta is made only where the base's is not taken: an
+    // entity's context, made for every listed record, takes both.
     val cv = Helpers.getCtxProp(ctxmap, "ctrl")
     if (cv != null) {
       if (cv is MutableMap<*, *>) {
+        this.ctrl = Control()
         val cm = cv as MutableMap<String, Any?>
         val t = cm["throw"]
         if (t is Boolean) {
@@ -95,20 +96,25 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
         }
       } else if (cv is Control) {
         this.ctrl = cv
+      } else {
+        this.ctrl = Control()
       }
     } else if (basectx != null && Helpers.getCtxProp(ctxmap, "opname") == null) {
       this.ctrl = basectx.ctrl
+    } else {
+      this.ctrl = Control()
     }
 
     this.transfer = this.ctrl.transfer
 
     // Meta
-    this.meta = linkedMapOf()
     val m = Helpers.getCtxProp(ctxmap, "meta")
     if (m is MutableMap<*, *>) {
       this.meta = m as MutableMap<String, Any?>
     } else if (basectx != null) {
       this.meta = basectx.meta
+    } else {
+      this.meta = linkedMapOf()
     }
 
     // Config

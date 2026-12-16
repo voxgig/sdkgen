@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +8,9 @@ import {
 
 import { scalaVarName, scalaLit } from './utility_scala'
 
-const lit = (text: any): string => stringLiteral('scala', String(text))
+import { LANG, javaMapItems, javaMapOf } from './Language_scala'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 

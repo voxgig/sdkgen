@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, entityIdField, opRequestShape, javaMapOf, matchExampleItems, javaMapItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { scalaVarName, scalaPackage, scalaListMatch, scalaLit } from './utility_scala'
+
+import { javaMapItems, javaMapOf } from './Language_scala'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {

@@ -10,12 +10,12 @@ exports.warnServerSets = warnServerSets;
 exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
 const aontu_1 = require("aontu");
-const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const doctext_1 = require("./doctext");
 const shipped_1 = require("./shipped");
 const opShape_1 = require("./opShape");
 const packageMeta_1 = require("./packageMeta");
+const targetLanguage_1 = require("./targetLanguage");
 const utility_1 = require("../utility");
 const resolve_1 = require("../action/resolve");
 const applicability_1 = require("./applicability");
@@ -108,7 +108,7 @@ function applyFacts(model) {
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
     kit.fact.diagram = (0, diagram_1.entityDiagram)(kit.entity, false !== kit.diagram?.active, (0, packageMeta_1.diagramHref)(model));
-    kit.fact.package = projectPackages(model);
+    kit.fact.package = (0, targetLanguage_1.legacyProjectPackages)(model);
     kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
     kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined), undefined, (0, option_1.legacyRoot)(kit));
     (0, option_1.placeClientOptspec)(kit, kit.fact.optspec);
@@ -422,20 +422,8 @@ function sharedOps(entity, ops) {
     const active = Object.keys(ops).filter((name) => false !== entity[name].active);
     return 0 < active.length && active.every((name) => ops[name].join() === ops[active[0]].join());
 }
-// The JVM package of java, kotlin and scala, and the Python package py and
-// py-data import. py's is jostraca's Name for the project, lower-cased, as the
-// Root names it; aontu's nom splits words differently.
-function projectPackages(model) {
-    const word = (s) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-    const project = {};
-    (0, jostraca_1.names)(project, String(model.name ?? ''));
-    return {
-        jvm: word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk',
-        py: String(project.Name ?? '').toLowerCase() + '_sdk',
-    };
-}
 // The tag before a version: `<prefix>/v`, else `v` for the tree's one npm
-// package or the ts SDK's, else `<target>/v`, and empty when switched off.
+// package or its main one, else `<target>/v`, and empty when switched off.
 // Only code compares package names, so this is the pass's, not a rule's.
 function releaseTags(model) {
     const kit = model.main[apidef_1.KIT];
@@ -446,7 +434,7 @@ function releaseTags(model) {
         'inactive' !== (0, packageMeta_1.registryState)(model, name));
     // A model with no name, built by hand, has no package names to compare.
     const primary = (name) => npm.includes(name) && (1 === npm.length ||
-        (null != model.name && (0, packageMeta_1.packageName)(model, name) === (0, packageMeta_1.packageName)(model, 'npm')));
+        (null != model.name && (0, packageMeta_1.packageName)(model, name) === (0, packageMeta_1.mainPackage)(model)));
     for (const name of Object.keys(target)) {
         if (isMap(target[name]?.fact)) {
             const tag = mapOr(target[name].publish?.tag);
@@ -461,18 +449,20 @@ function activeNames(target) {
     return !isMap(target) ? [] : Object.keys(target).sort()
         .filter((name) => isMap(target[name]) && false !== target[name].active);
 }
-// A hand-built model may lack the slots the rules read, and only code can say
-// whether a target's provenance leads to the bundled scaffold.
+// A hand-built model may lack the slots the rules read. `legacy` is what a
+// bundled target's origin was before its definition declared `surface` and
+// `consumes`; only code can say whether its provenance leads to the scaffold.
 function ruleTargets(target) {
     const out = {};
     for (const [name, decl] of Object.entries(withoutFacts(target))) {
+        const origin = null == decl?.origname || '' === decl.origname ? name : String(decl.origname);
         out[name] = !isMap(decl) ? decl : {
             ...decl,
             name: null == decl.name ? name : decl.name,
             origname: null == decl.origname ? '' : decl.origname,
             surface: null == decl.surface ? '' : decl.surface,
             consumes: null == decl.consumes ? '' : decl.consumes,
-            scaffold: (0, resolve_1.resolvesBundled)(decl, name),
+            legacy: (0, targetLanguage_1.legacyConsumer)((0, resolve_1.resolvesBundled)(decl, name) ? origin : ''),
         };
     }
     return out;

@@ -36,9 +36,7 @@ type ModelTarget = NameCases & {
     base?: string;
     module?: {
         name?: string;
-        path?: string;
-        package?: string;
-        goversion?: string;
+        [key: string]: any;
     };
     srcfeature?: boolean;
     output?: {

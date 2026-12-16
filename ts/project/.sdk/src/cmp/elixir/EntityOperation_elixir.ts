@@ -2,8 +2,10 @@
 import {
   cmp, camelify,
   Fragment,
-  elixirTypeName, entityCollection,
+  entityCollection,
 } from '@voxgig/sdkgen'
+
+import { elixirTypeName } from './Language_elixir'
 
 
 const EntityOperation = cmp(function Operation(props: any) {

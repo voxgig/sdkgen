@@ -13,7 +13,6 @@ import { cmp, each, names, Project, Folder } from 'jostraca'
 import * as sucrase from 'sucrase'
 
 import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
-import { aliasCmpText } from '../dist/action/target.js'
 
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
@@ -24,6 +23,7 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
+  bundledLanguage,
 } from './generateharness'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
@@ -530,8 +530,9 @@ describe('generate', () => {
       }
       const direct = tests.filter(([n]) => /direct/i.test(n))
       if (routed.includes(target) &&
-        !direct.some(([, src]) => src.includes(stringLiteral(target, QUOTED_LIST_PATH)))) {
-        gaps.push(`${target}: no direct test writes the route as ${stringLiteral(target, QUOTED_LIST_PATH)}`)
+        !direct.some(([, src]) => src.includes(stringLiteral(bundledLanguage(target), QUOTED_LIST_PATH)))) {
+        gaps.push(`${target}: no direct test writes the route as ` +
+          stringLiteral(bundledLanguage(target), QUOTED_LIST_PATH))
       }
       if ('ts' === target || 'js' === target) {
         for (const [name, src] of direct) {
@@ -8307,16 +8308,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   // Staged as `target add go-mcp~mcpalias` copies it: the model keyed by the
   // alias, and the component renamed to match.
   test('go-mcp: an aliased server names its own target in the write toggle', async () => {
-    const sdk = Path.join(STAGE, '.sdk')
-    const cmpDir = Path.join(sdk, 'dist', 'cmp', 'mcpalias')
-    const srcDir = Path.join(sdk, 'src', 'cmp', 'mcpalias')
+    const staged = stageAlias('go-mcp', 'mcpalias')
     try {
-      Fs.mkdirSync(cmpDir, { recursive: true })
-      writeFileSync(Path.join(cmpDir, 'Main_mcpalias.js'), aliasCmpText(
-        readFileSync(Path.join(sdk, 'dist', 'cmp', 'go-mcp', 'Main_go-mcp.js'), 'utf8'),
-        'go-mcp', 'mcpalias'))
-      Fs.cpSync(Path.join(sdk, 'src', 'cmp', 'go-mcp', 'fragment'),
-        Path.join(srcDir, 'fragment'), { recursive: true })
       const aliased = readFileSync(Path.join(SCAFFOLD, 'model', 'target', 'go-mcp.aontu'), 'utf8')
         .split("target: 'go-mcp':").join('target: mcpalias:')
       const out = await generate(['go'], undefined, ROUTING_MODEL + aliased)
@@ -8326,8 +8319,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ok(!readme.includes("target: 'go-mcp'"), 'go-mcp: the aliased README names go-mcp')
     }
     finally {
-      Fs.rmSync(cmpDir, { recursive: true, force: true })
-      Fs.rmSync(srcDir, { recursive: true, force: true })
+      staged.remove()
     }
   })
 
@@ -8492,7 +8484,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       const dir = Path.join(SCAFFOLD, 'src', 'cmp', lang)
       const tables = readdirSync(dir).filter((file: string) => file.endsWith('.ts') &&
         /'(?:java\.util\.)?List\.of\(\)'/.test(readFileSync(Path.join(dir, file), 'utf8')))
-      deepStrictEqual(tables, ['utility_' + lang + '.ts'], lang + ': an example literal table outside the utility module')
+      deepStrictEqual(tables, ['Language_' + lang + '.ts'], lang + ': an example literal table outside the language module')
 
       const src = readFileSync(Path.join(dir, 'utility_' + lang + '.ts'), 'utf8')
       const at = src.indexOf('function ' + lang + 'Lit(')

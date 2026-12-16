@@ -2,7 +2,9 @@
 import { test, describe } from 'node:test'
 import { ok, deepStrictEqual } from 'node:assert'
 
-const { CANON_TYPE, CANON_ANY } = require('../dist/helpers/canonType.js')
+import { bundledLanguage, bundledTargets } from './generateharness'
+
+const { CANON_TYPE, CANON_ANY } = require('../dist/legacy/canon.js')
 const { canonKey, canonToType } = require('../dist/sdkgen.js')
 
 
@@ -69,6 +71,31 @@ describe('CANON_TYPE is internally complete', () => {
         if ('string' !== typeof t || 0 === t.length) {
           bad.push(`${key}.${lang}`)
         }
+      }
+    }
+    deepStrictEqual(bad, [])
+  })
+})
+
+
+describe('a bundled target that types its models covers every sentinel', () => {
+
+  const typed = bundledTargets().map((t) => ({ t, type: bundledLanguage(t).type }))
+    .filter((x) => null != x.type?.canon)
+
+  test('some targets type their models', () => {
+    ok(10 < typed.length, 'typed targets: ' + typed.map((x) => x.t).join(', '))
+  })
+
+  test('each has exactly the expected sentinels, and its any', () => {
+    const bad: string[] = []
+    for (const { t, type } of typed) {
+      const keys = Object.keys(type.canon).sort()
+      if (keys.join() !== [...EXPECTED_SENTINELS].sort().join()) {
+        bad.push(t + ': ' + keys.join(','))
+      }
+      if ('string' !== typeof type.any || '' === type.any) {
+        bad.push(t + ': no any')
       }
     }
     deepStrictEqual(bad, [])

@@ -4,8 +4,7 @@ exports.MIN_REPORTED_BRANCHES = exports.ReadmeUnions = void 0;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
-const canonType_1 = require("../helpers/canonType");
-const packageMeta_1 = require("../helpers/packageMeta");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const MIN_REPORTED_BRANCHES = 3;
 exports.MIN_REPORTED_BRANCHES = MIN_REPORTED_BRANCHES;
 const ReadmeUnions = (0, component_1.cmp)(function ReadmeUnions(props) {
@@ -13,7 +12,7 @@ const ReadmeUnions = (0, component_1.cmp)(function ReadmeUnions(props) {
     const { model } = ctx$;
     // Where a language cannot join a union's branches, a two-variant field is
     // an open value too, though it is below the table's threshold.
-    const joins = null != canonType_1.CANON_UNION_JOIN[(0, packageMeta_1.originName)(model, target?.name)];
+    const joins = null != (0, targetLanguage_1.targetLanguage)(ctx$, target).type?.union;
     const entity = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.entity`);
     const rows = [];
     (0, jostraca_1.each)(entity, (ent) => {

@@ -7,8 +7,8 @@ import { definitionName, seriesList } from '../helpers/text'
 import { KIT, getModelPath } from '../types'
 
 
-// "TypeScript and Python, plus CLI and MCP surfaces": the SDK languages, then
-// every other surface the project generates.
+// The SDK languages by title, then every other surface the project
+// generates: "<title> and <title>, plus CLI and MCP surfaces".
 function releaseScope(targets: any[]): string {
   const langs = targets.filter((t: any) => 'sdk' === surfaceOf(t))
     .map((t: any) => fact(t, 'title'))

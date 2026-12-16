@@ -4,8 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityConstructorName, entityCollection, entitySlots, entitySession, goModule,
-  goMatchTypeName,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -14,6 +13,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_go'
+
+import { goConstructorName, goMatchTypeName, goModule } from './Language_go'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -27,7 +28,7 @@ const Entity = cmp(function Entity(props: any) {
   // clash with another entity's data-type name. The DATA type stays `<Name>`.
   const entityColl = entityCollection(model)
   const cls = entityClassName(entity, entityColl)
-  const ctor = entityConstructorName(entity, entityColl)
+  const ctor = goConstructorName(entity, entityColl)
 
   const entrep = {
     ...stdrep,

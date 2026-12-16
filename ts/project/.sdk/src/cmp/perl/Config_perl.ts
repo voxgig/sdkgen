@@ -7,6 +7,7 @@ import {
   each,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -63,7 +64,7 @@ const Config = cmp(async function Config(props: any) {
 
   const { def: configDef } = configDefinition(model, target.name)
 
-  const configJson = templateSafe('json', JSON.stringify(configDef, null, 2))
+  const configJson = templateSafe(JSON_LANG, JSON.stringify(configDef, null, 2))
 
   const bypath = pluginsByPath(targetFeatures(model, target))
   const features = Object.keys(bypath).sort()

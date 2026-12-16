@@ -8,7 +8,7 @@ import {
 
 import { elixirApp } from './app_elixir'
 
-import { opTypeShape, OP_SUFFIX, warnEntityTypeCollisions, deriveEntityNames, elixirTypeName, entityCollection } from '@voxgig/sdkgen'
+import { opTypeShape, OP_SUFFIX, warnEntityTypeCollisions, deriveEntityNames, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -16,6 +16,8 @@ import {
 } from '@voxgig/apidef'
 
 import { elixirType } from './utility_elixir'
+
+import { LANG, elixirTypeName } from './Language_elixir'
 
 
 function elixirOpTypeName(ename: string, opname: string): string {
@@ -43,9 +45,6 @@ function emitType(
 
   Content(block)
 }
-
-
-const LANG = 'elixir'
 
 
 const EntityTypes = cmp(function EntityTypes(props: any) {

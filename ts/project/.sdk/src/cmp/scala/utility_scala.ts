@@ -4,21 +4,17 @@ import * as Path from 'node:path'
 
 import {
   camelify,
-  canonScalarKey,
+  exampleValue,
   requiredItems,
-  javaMapOf,
-  javaMapItems,
-  jvmStringChunks,
-  fact,
   stringLiteral,
 } from '@voxgig/sdkgen'
-
-import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG, javaMapItems, javaMapOf, jvmStringChunks } from './Language_scala'
 
 
 function projectPath(suffix?: string): string {
@@ -27,7 +23,8 @@ function projectPath(suffix?: string): string {
 
 
 function scalaPackage(model: any): string {
-  return fact(model.main[KIT], 'package').jvm
+  const word = (s: any) => String(s ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  return word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk'
 }
 
 
@@ -91,20 +88,13 @@ function cleanModel(o: any, dropDefaults?: boolean): any {
 // `bufname`, one append per chunk, for utility/Json.java to parse.
 function jsonAppendLines(value: any, bufname: string): string {
   return jvmStringChunks(JSON.stringify(value))
-    .map((chunk) => `    ${bufname}.append(${stringLiteral('scala', chunk)})\n`)
+    .map((chunk) => `    ${bufname}.append(${stringLiteral(LANG, chunk)})\n`)
     .join('')
 }
 
 // javaMapItems leaves a null-only member out of Map.of, which rejects a null.
 function scalaLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'null'
-  if ('INTEGER' === k) return '1L'
-  if ('NUMBER' === k) return '1.0'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k) return 'java.util.List.of()'
-  if ('OBJECT' === k) return 'java.util.Map.of()'
-  return JSON.stringify(placeholder)
+  return exampleValue(LANG.call!.grammar, type, placeholder)
 }
 
 
