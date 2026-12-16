@@ -1,5 +1,7 @@
 
-import { cmp, each, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
+import {
+  cmp, each, File, Content, fact, featureDocs, entitySession, optionPairs, optionPath,
+} from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,7 +10,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_perl'
-import { perlStringLiteral } from './utility_perl'
+import { perlObject, perlStringLiteral } from './utility_perl'
 
 
 function perlData(v: any): string {
@@ -52,7 +54,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const sessions = entities.filter((e: any) => null != entitySession(e))
     .map((e: any) => nom(e, 'Name')).sort()
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    ", { 'feature' => { 'binary' => { 'active' => 1 } } }" : ''
+    ', ' + perlObject(optionPairs(model, [['feature.binary.active', '1']])) : ''
+  const auth = optionPath(model, 'auth')
+  const credhint = 'Pass the credential it names' +
+    (null == auth ? '.' : ', or ' + auth + ' => undef for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -429,7 +434,7 @@ sub as_written_failures {
       $tally->{built}++;
       my $said = JSON::PP->new->allow_nonref->decode(substr($line, length $REFUSED));
       my $fix = 0 == index($said, 'auth_required: ')
-        ? 'Pass the credential it names, or auth => undef for a client that calls only operations needing none.'
+        ? ${perlStringLiteral(credhint)}
         : 'Change the options as the error says.';
       push @failures, "$blk->{doc} #$blk->{n} builds a client the SDK refuses outside test mode, "
         . "as a reader running it would see:\\n    $said\\n  $fix\\n\\n$blk->{code}";

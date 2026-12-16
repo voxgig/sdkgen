@@ -9,7 +9,7 @@ open Sdk_helpers
 
 let chunk_default = 8388608
 let attempts_default = 5
-let progress_interval = 0.1
+let progress_interval = 100.
 
 (* The least a server may hold an append to while more than that is left. *)
 let append_floor = 1024
@@ -330,7 +330,7 @@ let loop (env : env) (ent : entity_obj) (def : session_def) (dialect : session_p
   let report offset size final =
     match getp ctrl "progress" with
     | Func _ as progress ->
-      let now = Sys.time () in
+      let now = default_now_ms () in
       if final || now -. !last >= progress_interval then begin
         last := now;
         try

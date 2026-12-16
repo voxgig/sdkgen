@@ -12,6 +12,8 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
+require(Cwd::abs_path("$__dir/clean.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -20,10 +22,22 @@ our %REGISTRY;
 # (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{prepare_headers} = sub {
   my ($ctx) = @_;
-  my $options = $ctx->{client}->options_map;
-  my $headers = ProjectNameHelpers::gp($options, 'headers');
+  my $headers = ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{headers});
   my $out = ProjectNameHelpers::rb_truthy($headers) ? Voxgig::Struct::clone($headers) : {};
   $out = {} unless Voxgig::Struct::ismap($out);
+
+  # A call's own headers replace the client's of the same name, whatever its case.
+  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
+  if (Voxgig::Struct::ismap($call)) {
+    ProjectNameCleanSupport::add_sensitive($ctx, { 'headers' => $call });
+    for my $name (sort keys %$call) {
+      my $lower = lc $name;
+      delete $out->{$_} for grep { lc $_ eq $lower } keys %$out;
+      my $val = $call->{$name};
+      $out->{$name} = $val if defined $val && !Voxgig::Struct::is_jnull($val);
+    }
+  }
+
   $out = ProjectNameUtilities::media_headers($ctx->{point}, $out);
   # A header argument replaces a default of the same name, whatever its case.
   for my $arg (ProjectNameUtilities::call_args($ctx, 'header')) {

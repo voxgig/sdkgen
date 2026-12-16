@@ -90,7 +90,7 @@ _QUERY_DELIMITER = {
 
 
 def _esc(val: Any) -> str:
-    return vs.escurl(val if isinstance(val, str) else str(val))
+    return str(vs.escurl(val if isinstance(val, str) else str(val)))
 
 
 # A query value as its parameter's style and explode send it, where OpenAPI's
@@ -102,7 +102,8 @@ def _query_pairs(ctx: ProjectNameContext, key: str, val: Any) -> list[str]:
     args = args if isinstance(args, list) else []
     arg = next((a for a in args if isinstance(a, dict) and key == a.get("orig")), None) or \
         next((a for a in args if isinstance(a, dict) and key == a.get("name")), None) or {}
-    style = arg.get("style") if isinstance(arg.get("style"), str) else "form"
+    style_val = arg.get("style")
+    style = style_val if isinstance(style_val, str) else "form"
     explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style
     entries = vs.items(val) or []
     if vs.ismap(val) and "deepObject" == style:

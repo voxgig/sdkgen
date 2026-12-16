@@ -14,6 +14,7 @@ require "stringio"
 require "tmpdir"
 require "fileutils"
 require_relative "../../../ProjectName_sdk"
+require_relative "../../runner"
 
 class ProjectNameBinaryTest < Minitest::Test
   ETAG = '"v1"'
@@ -58,11 +59,11 @@ class ProjectNameBinaryTest < Minitest::Test
   READ = "this SDK declares no binary slot to read"
   ANY = "this SDK declares no binary slot, only upload sessions"
 
-  PROBE = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "auth" => nil })
+  PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil }))
   CONFIG = ProjectNameConfig.shared_config
   # The plugins this SDK was generated with, as the active feature holds them.
-  PLUGINS = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "auth" => nil,
-    "feature" => { "binary" => { "active" => true } } })._binary.plugins.keys.sort
+  PLUGINS = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil,
+    "feature" => { "binary" => { "active" => true } } }))._binary.plugins.keys.sort
 
   def self.has?(plugin)
     PLUGINS.include?(plugin)
@@ -316,8 +317,8 @@ class ProjectNameBinaryTest < Minitest::Test
   end
 
   def self.client(opts = {}, sdkopts = {})
-    ProjectNameSDK.new({ "base" => NET.base, "auth" => nil }.merge(sdkopts)
-      .merge("feature" => { "binary" => { "active" => true }.merge(opts) }))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => NET.base, "auth" => nil }.merge(sdkopts)
+      .merge("feature" => { "binary" => { "active" => true }.merge(opts) })))
   end
 
   def self.handle(sdk, slot)
@@ -885,7 +886,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
       "entity" => { slot["entity"] => { "p1" => T.params(slot["point"]) } },
       "binary" => { slot["entity"] => { "p1" => { (slot["slot"].empty? ? "$body" : slot["slot"]) =>
         { "data" => seeded(slot).bytes, "type" => media }.merge(extra) } } },
-    }, { "feature" => { "binary" => { "active" => true } } })
+    }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true } } }))
   end
 
   def self.cases
@@ -1116,7 +1117,7 @@ class ProjectNameBinaryResumeTest < Minitest::Test
   end
 
   def self.client(opts = {})
-    ProjectNameSDK.new({ "base" => BASE, "auth" => nil, "feature" => { "binary" => { "active" => true }.merge(opts) } })
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => BASE, "auth" => nil, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
   end
 
   def self.handle(sdk)
@@ -1312,7 +1313,7 @@ class ProjectNameBinaryResumeTest < Minitest::Test
         "binary" => { READ["entity"] => { "p1" => { (READ["slot"].empty? ? "$body" : READ["slot"]) =>
           { "data" => SEED.bytes, "type" => MEDIA } } } },
         "net" => net,
-      }, { "feature" => { "binary" => { "active" => true }.merge(opts) } })
+      }, ProjectNameTestRunner.at_path({ "feature" => { "binary" => { "active" => true }.merge(opts) } }))
     end
 
     add("offline: a cut in the store's answer is resumed to the whole file") do |t|
@@ -1474,8 +1475,8 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   end
 
   def self.via(fetch, opts = {}, sdkopts = {})
-    ProjectNameSDK.new({ "base" => "http://api.test", "auth" => nil }.merge(sdkopts)
-      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) }))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil }.merge(sdkopts)
+      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) })))
   end
 
   def self.partials(dir)
@@ -2051,8 +2052,8 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   if !READ.nil? && T.has?("stream") && defined?(ProjectNameMetricsFeature) && defined?(ProjectNameAuditFeature)
     add("A6: a stream() is recorded as handed over, with no byte count") do |t|
       _, fetch = scripted { answer(200, typed("content-length" => FILE.bytesize.to_s), FILE) }
-      sdk = ProjectNameSDK.new({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch },
-        "feature" => { "binary" => { "active" => true }, "metrics" => { "active" => true }, "audit" => { "active" => true } } })
+      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch },
+        "feature" => { "binary" => { "active" => true }, "metrics" => { "active" => true }, "audit" => { "active" => true } } }))
       h = handle(sdk, READ)
       size = 0
       h.stream.each { |chunk| size += chunk.bytesize }
@@ -2696,7 +2697,7 @@ class ProjectNameBinaryTransportTest < Minitest::Test
   end
 
   def self.client(base, opts = {})
-    ProjectNameSDK.new({ "base" => base, "auth" => nil, "feature" => { "binary" => { "active" => true }.merge(opts) } })
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => nil, "feature" => { "binary" => { "active" => true }.merge(opts) } }))
   end
 
   READ = H::READ
@@ -2812,9 +2813,9 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       _, fetch = H.scripted do |url|
         url.include?("/plain") ? H.json('{"id":"p1","pad":"' + "z" * 40 + '"}') : H.answer(200, H.typed, FILE)
       end
-      sdk = ProjectNameSDK.new({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch },
+      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch },
         "feature" => { "binary" => { "active" => true },
-          "netsim" => { "active" => true, "body" => { "cut" => { "after" => 10 }, "corrupt" => { "at" => 2 } } } } })
+          "netsim" => { "active" => true, "body" => { "cut" => { "after" => 10 }, "corrupt" => { "at" => 2 } } } } }))
       plain = sdk.direct({ "path" => "/plain" })
       t.assert_equal true, plain["ok"]
       t.assert_equal({ "id" => "p1", "pad" => "z" * 40 }, plain["data"])
@@ -2907,8 +2908,8 @@ class ProjectNameBinarySessionTest < Minitest::Test
   end
 
   def self.client(base, opts = {}, sdkopts = {})
-    ProjectNameSDK.new({ "base" => base, "auth" => nil }.merge(sdkopts)
-      .merge("feature" => { "binary" => { "active" => true }.merge(opts) }))
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => nil }.merge(sdkopts)
+      .merge("feature" => { "binary" => { "active" => true }.merge(opts) })))
   end
 
   def self.sessions

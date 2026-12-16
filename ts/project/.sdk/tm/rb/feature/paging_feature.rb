@@ -11,6 +11,7 @@
 
 require 'uri'
 require_relative 'base_feature'
+require_relative '../utility/option'
 
 class ProjectNamePagingFeature < ProjectNameBaseFeature
   def initialize
@@ -191,7 +192,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
 
     # A link to another origin is recorded, never followed, and ends the walk.
-    base = ctx.spec ? ctx.spec.base : (ctx.options || {})["base"]
+    base = ctx.spec ? ctx.spec.base : ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION["base"])
     paging["next"] = _resolve(paging["next"], ctx.spec.url) if paging["next"].is_a?(String) && ctx.spec
     if !paging["next"].nil? && _foreign?(paging["next"], base)
       paging["foreign"] = paging["next"]

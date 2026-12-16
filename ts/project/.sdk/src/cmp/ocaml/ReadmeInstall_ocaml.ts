@@ -2,6 +2,12 @@
 import { cmp, Content, installCommand, isPublished, repoInfo, cdTarget, collectDeps, registryNote, fact } from '@voxgig/sdkgen'
 
 
+// The runtime's default clock is Unix.gettimeofday.
+const UNIX_LINK = `A program that uses the SDK also links OCaml's own \`unix\` library:
+\`-I +unix unix.cma\` on its \`ocamlc\` line, before the SDK's modules.
+`
+
+
 const ReadmeInstall = cmp(function ReadmeInstall(props: any) {
   const { target, ctx$ } = props
   const { model } = ctx$
@@ -19,6 +25,7 @@ with the stock \`ocamlc\` (no opam packages, no dune)` : ''}:
 ${cdTarget(target)}make build
 \`\`\`
 
+${UNIX_LINK}
 `)
     return
   }
@@ -36,6 +43,7 @@ stock \`ocamlc\` — no opam packages, no dune` : ''}:
 ${cdTarget(target)}make build
 \`\`\`
 
+${UNIX_LINK}
 `)
 })
 

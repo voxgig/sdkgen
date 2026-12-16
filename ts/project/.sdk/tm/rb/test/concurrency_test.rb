@@ -9,6 +9,7 @@
 
 require "minitest/autorun"
 require_relative "../ProjectName_sdk"
+require_relative "runner"
 
 class ConcurrencyTest < Minitest::Test
   ROUNDS = 3
@@ -69,7 +70,7 @@ class ConcurrencyTest < Minitest::Test
 
   # A live client whose transport answers at once.
   def live_client
-    ProjectNameSDK.new({
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({
       "auth" => nil,
       "base" => "http://concurrency.test/api",
       "allow" => { "op" => "direct" },
@@ -79,7 +80,7 @@ class ConcurrencyTest < Minitest::Test
              "json" => lambda { { "ok" => true } } }, nil]
         },
       },
-    })
+    }))
   end
 
   # Half the threads register their secrets; the rest run body until those

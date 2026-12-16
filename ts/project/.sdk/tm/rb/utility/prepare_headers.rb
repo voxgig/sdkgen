@@ -2,6 +2,8 @@
 require_relative 'struct/voxgig_struct'
 require_relative 'param'
 require_relative 'media'
+require_relative 'clean'
+require_relative 'option'
 module ProjectNameUtilities
   # The form style of a cookie parameter: a list repeats the name, a map sends
   # its own keys, and every value is percent-encoded.
@@ -22,10 +24,19 @@ module ProjectNameUtilities
   # @param ctx [ProjectNameContext]
   # @return [Hash]
   PrepareHeaders = ->(ctx) {
-    options = ctx.client.options_map
-    headers = ProjectNameStruct.getprop(options, "headers")
+    headers = ProjectNameUtilities.option(ctx, OPTION["headers"])
     out = headers ? ProjectNameStruct.clone(headers) : {}
     out = {} unless out.is_a?(Hash)
+    # A call's own headers replace the client's of the same name, whatever its case.
+    call = ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil
+    if call.is_a?(Hash)
+      CleanSupport.add_sensitive(ctx, { "headers" => call })
+      call.each do |name, val|
+        lower = name.to_s.downcase
+        out.delete_if { |k, _| k.is_a?(String) && k.downcase == lower }
+        out[name] = val unless val.nil?
+      end
+    end
     out = ProjectNameUtilities.media_headers(ctx.point, out)
     # A header argument replaces a default of the same name, whatever its case.
     ProjectNameUtilities.call_args(ctx, "header").each do |_name, orig, val|

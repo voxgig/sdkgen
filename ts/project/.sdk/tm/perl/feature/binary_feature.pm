@@ -26,6 +26,7 @@ require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/binary.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
+require(Cwd::abs_path("$__dir/../utility/option.pm"));
 require(Cwd::abs_path("$__dir/binary/binary_session.pm"));
 
 package ProjectNameBinaryFeature;
@@ -533,10 +534,11 @@ sub _expect {
   $transfer->{total} = $length;
 
   my $memory = 'memory' eq $mode;
+  my $bufferpath = $ProjectNameOption::OPTION{'limit.buffer'}{path};
   my $max = ProjectNameUtilities->can('max_buffer') ? ProjectNameUtilities::max_buffer($ctx)
-    : ProjectNameUtilities::numeric_option(ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer'),
-      $MAX_BUFFER);
-  die $ctx->make_error('binary_too_large', "response: body of $length bytes exceeds maxBuffer "
+    : ProjectNameUtilities::numeric_option(
+      ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{'limit.buffer'}), $MAX_BUFFER);
+  die $ctx->make_error('binary_too_large', "response: body of $length bytes exceeds $bufferpath "
     . "($max bytes)") if $memory && defined $length && $length > $max;
 
   my $offered = 206 == $status ? undef : $hv->('repr-digest');
@@ -567,7 +569,7 @@ sub _expect {
     length => $length,
     cap => ($memory ? $max : !defined $length
       ? ProjectNameUtilities::numeric_option($self->{options}{maxBytes}, $MAX_BYTES) : undef),
-    capname => ($memory ? 'maxBuffer' : 'maxBytes'),
+    capname => ($memory ? $bufferpath : 'maxBytes'),
     digest => ($self->{plugins}{digest} ? $digest : undef),
     coded => ($encoded ? 1 : 0),
   };
