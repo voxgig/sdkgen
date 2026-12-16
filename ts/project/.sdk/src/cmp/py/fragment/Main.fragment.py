@@ -20,10 +20,11 @@ from projectname_sdk.features import _has_feature, _make_feature
 
 
 class ProjectNameSDK:
-    # The options hold the credential. A slot keeps them reachable as
-    # `client.options` and out of `vars(client)` and every attribute dump;
-    # the dict entry keeps the instance open for everything else.
-    __slots__ = ("_options", "__dict__")
+    # The options hold the credential. Slots keep the map the client reads
+    # and the copy `client.options` returns out of `vars(client)` and every
+    # attribute dump; the dict entry keeps the instance open for everything
+    # else.
+    __slots__ = ("_options", "_options_copy", "__dict__")
 
     def __init__(self, options=None):
         self.mode = "live"
@@ -32,6 +33,7 @@ class ProjectNameSDK:
         self.binary = ClientBinary(self)
         self.features = []
         self._options = None
+        self._options_copy = None
 
         utility = ProjectNameUtility()
         self._utility = utility
@@ -47,14 +49,16 @@ class ProjectNameSDK:
             "shared": {},
         }, None)
 
-        self.options = utility.make_options(self._rootctx)
+        opts = utility.make_options(self._rootctx)
+        self._options = opts
 
         rootctx = self._rootctx
 
         if feature_option(rootctx, "test", "active") is True:
             self.mode = "test"
 
-        self._rootctx.options = self.options
+        self._rootctx.options = opts
+        self.options = vs.clone(opts)
 
         # Add features in the resolved order (make_options puts an explicit
         # list order first, else defaults to test-first). Ordering matters: the
@@ -117,21 +121,22 @@ class ProjectNameSDK:
 
     @property
     def options(self):
-        """The options as construction validated them. The client reads each
-        one once, at construction: a change written into this map, or a new map
-        assigned here, changes no request, so build another client for other
-        options."""
-        return self._options
+        """A copy of the options as construction validated them. The client
+        reads each one once, at construction, from a map of its own: a change
+        written into this one, or a new map assigned here, changes no request,
+        so build another client for other options."""
+        return self._options_copy
 
     @options.setter
     def options(self, value):
-        self._options = value
+        self._options_copy = value
 
     def __repr__(self):
         return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
+    # What the client reads, not the copy a caller may have written into.
     def options_map(self):
-        out = vs.clone(self.options)
+        out = vs.clone(self._options)
         if isinstance(out, dict):
             return out
         return {}

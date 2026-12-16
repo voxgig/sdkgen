@@ -6,6 +6,7 @@ require_relative 'param'
 require_relative 'prepare_method'
 require_relative 'op_key'
 require_relative 'binary'
+require_relative 'option'
 module ProjectNameUtilities
   # The path parameters of a point that neither the call nor the entity gives
   # a value for, looked up as prepare_params looks them up.
@@ -75,13 +76,13 @@ module ProjectNameUtilities
     end
 
     op = ctx.op
-    options = ctx.options
 
-    allow_op = ProjectNameStruct.getpath(options, "allow.op")
-    unless ProjectNameUtilities.op_keys(ctx).any? { |key| ProjectNameUtilities.allowed(allow_op, key) }
+    allow_op = ProjectNameUtilities.option(ctx, DERIVED["allowop"])
+    unless ProjectNameUtilities.op_keys(ctx).any? { |key| ProjectNameUtilities.allows(allow_op, key) }
       action = ProjectNameUtilities.op_action(ctx)
       return nil, ctx.make_error("point_op_allow",
-        "Operation \"#{op.name}#{action.nil? ? '' : ':' + action}\" not allowed by SDK option allow.op value: \"#{allow_op}\"")
+        "Operation \"#{op.name}#{action.nil? ? '' : ':' + action}\" not allowed by SDK option " \
+        "#{OPTION["allow.op"]["path"]} value: \"#{ProjectNameUtilities.option(ctx, OPTION["allow.op"])}\"")
     end
 
     if op.points.empty?

@@ -14,6 +14,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
+require(Cwd::abs_path("$__dir/option.pm"));
 
 package ProjectNameUtilities;
 
@@ -49,9 +50,7 @@ sub transfer_of {
 
 sub _binary_options {
   my ($ctx) = @_;
-  my $options = ref $ctx ? $ctx->{options} : undef;
-  my $b = ProjectNameHelpers::gpath($options, 'feature.binary');
-  return Voxgig::Struct::ismap($b) ? $b : {};
+  return ProjectNameOption::feature_options(ref $ctx ? $ctx : undef, 'binary');
 }
 
 # A numeric option: a whole number within 2^53 - 1, at least `$min`;
@@ -326,7 +325,7 @@ sub idempotent {
   my ($ctx, $fetchdef) = @_;
   my $method = uc($fetchdef->{method} // 'GET');
   return 1 if grep { $_ eq $method } @IDEMPOTENT;
-  my $name = lc(ProjectNameHelpers::gpath($ctx->{options}, 'feature.idempotency.header')
+  my $name = lc(ProjectNameOption::feature_option($ctx, 'idempotency', 'header')
     // 'idempotency-key');
   return (grep { $name eq lc $_ } keys %{ $fetchdef->{headers} || {} }) ? 1 : 0;
 }

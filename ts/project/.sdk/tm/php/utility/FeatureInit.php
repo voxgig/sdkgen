@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: feature_init
 
+require_once __DIR__ . '/Option.php';
+
 class ProjectNameFeatureInit
 {
     /**
@@ -12,17 +14,7 @@ class ProjectNameFeatureInit
      */
     public static function call(ProjectNameContext $ctx, mixed $f): void
     {
-        $fname = $f->get_name();
-        $fopts = [];
-        if ($ctx->options) {
-            $feature_opts = \Voxgig\Struct\Struct::getprop($ctx->options, 'feature');
-            if (is_array($feature_opts)) {
-                $fo = \Voxgig\Struct\Struct::getprop($feature_opts, $fname);
-                if (is_array($fo)) {
-                    $fopts = $fo;
-                }
-            }
-        }
+        $fopts = ProjectNameOption::featureOptions($ctx, $f->get_name());
         if (($fopts['active'] ?? null) === true) {
             $f->init($ctx, $fopts);
         }

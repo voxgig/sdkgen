@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/Error.php';
 require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Transfer.php';
+require_once __DIR__ . '/Option.php';
 
 
 // A response body as it arrives: each chunk taken from the connection when
@@ -534,9 +535,8 @@ class ProjectNameFetcher
      */
     public static function tlsTrust(?ProjectNameContext $ctx): array
     {
-        $options = null === $ctx ? [] : $ctx->client->options_map();
-        $fingerprint = \Voxgig\Struct\Struct::getpath($options, 'tls.fingerprint');
-        $ca = \Voxgig\Struct\Struct::getpath($options, 'tls.ca');
+        $fingerprint = ProjectNameOption::option($ctx, ProjectNameOption::entry('tls.fingerprint'));
+        $ca = ProjectNameOption::option($ctx, ProjectNameOption::entry('tls.ca'));
         $fingerprint = is_string($fingerprint) ? trim($fingerprint) : '';
         $ca = is_string($ca) ? trim($ca) : '';
         if ('' === $fingerprint && '' === $ca) {
@@ -544,7 +544,8 @@ class ProjectNameFetcher
         }
         $pin = str_replace(':', '', preg_replace('/^sha256:/', '', strtolower($fingerprint)));
         if ('' !== $fingerprint && !preg_match('/^[0-9a-f]{64}$/', $pin)) {
-            return [null, 'tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits'];
+            return [null, ProjectNameOption::path('tls.fingerprint') .
+                ' is not a SHA-256 fingerprint of 64 hex digits'];
         }
         return [['pin' => '' === $fingerprint ? null : $pin, 'ca' => $ca], null];
     }
@@ -579,7 +580,8 @@ class ProjectNameFetcher
         $cert = stream_context_get_params($socket)['options']['ssl']['peer_certificate'] ?? null;
         fclose($socket);
         if (null === $cert || openssl_x509_fingerprint($cert, 'sha256') !== $trust['pin']) {
-            return [null, "the server's certificate is not the one tls.fingerprint names"];
+            return [null, "the server's certificate is not the one " .
+                ProjectNameOption::path('tls.fingerprint') . ' names'];
         }
         openssl_x509_export($cert, $pem);
         return [$pem, null];
@@ -1011,13 +1013,12 @@ class ProjectNameFetcher
                 "Request blocked by mode: \"{$ctx->client->mode}\" (URL was: \"{$fullurl}\")")];
         }
 
-        $options = $ctx->client->options_map();
-        if (\Voxgig\Struct\Struct::getpath($options, 'feature.test.active') === true) {
+        if (true === ProjectNameOption::featureOption($ctx, 'test', 'active')) {
             return [null, $ctx->make_error('fetch_test_block',
                 "Request blocked as test feature is active (URL was: \"{$fullurl}\")")];
         }
 
-        $sys_fetch = self::systemFetch($options);
+        $sys_fetch = self::fetchOption($ctx);
 
         if (self::usesDefault($ctx)) {
             if (null !== $ctx->spec) {
@@ -1038,7 +1039,8 @@ class ProjectNameFetcher
                 $fullurl, $fetchdef);
         }
 
-        return [null, $ctx->make_error('fetch_invalid', 'system.fetch is not a valid function')];
+        return [null, $ctx->make_error('fetch_invalid',
+            ProjectNameOption::path('system.fetch') . ' is not a valid function')];
     }
 
     // getpath answers a missing path with the struct port's UNDEF sentinel:
@@ -1050,7 +1052,13 @@ class ProjectNameFetcher
      */
     public static function systemFetch(mixed $options): mixed
     {
-        $fetch = \Voxgig\Struct\Struct::getpath($options, 'system.fetch');
+        $fetch = ProjectNameOption::walk($options, ProjectNameOption::path('system.fetch'));
+        return $fetch === \Voxgig\Struct\Struct::undef() ? null : $fetch;
+    }
+
+    private static function fetchOption(ProjectNameContext $ctx): mixed
+    {
+        $fetch = ProjectNameOption::option($ctx, ProjectNameOption::entry('system.fetch'));
         return $fetch === \Voxgig\Struct\Struct::undef() ? null : $fetch;
     }
 
@@ -1061,7 +1069,7 @@ class ProjectNameFetcher
      */
     public static function usesDefault(ProjectNameContext $ctx): bool
     {
-        $sys_fetch = self::systemFetch($ctx->client->options_map());
+        $sys_fetch = self::fetchOption($ctx);
         $is_empty_obj = ($sys_fetch instanceof \stdClass) && empty(get_object_vars($sys_fetch));
         $is_empty_arr = is_array($sys_fetch) && empty($sys_fetch);
         return $sys_fetch === null || $is_empty_obj || $is_empty_arr;

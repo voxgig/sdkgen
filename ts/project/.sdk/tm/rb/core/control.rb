@@ -1,7 +1,8 @@
 # ProjectName SDK control
 
 class ProjectNameControl
-  attr_accessor :throw_err, :err, :explain, :actor, :paging, :transfer, :progress, :signal, :accept
+  attr_accessor :throw_err, :err, :explain, :actor, :paging, :transfer, :progress, :signal, :accept,
+                :headers
 
   def initialize(opts = {})
     @throw_err = opts[:throw_err]
@@ -17,6 +18,8 @@ class ProjectNameControl
     @progress = opts[:progress]
     # One of the point's declared response types, sent as Accept.
     @accept = opts[:accept]
+    # Headers for this call alone, over the client's headers option.
+    @headers = opts[:headers]
     # Cancels the request: a callable of no arguments, true once cancelled,
     # or an object answering aborted? or aborted.
     @signal = opts[:signal]

@@ -11,6 +11,7 @@ require "stringio"
 require "uri"
 
 require_relative "../../../ProjectName_sdk"
+require_relative "../../runner"
 
 class HmacFeatureTest < Minitest::Test
   # The vendor's published example request, and the same request as a POST.
@@ -109,7 +110,7 @@ class HmacFeatureTest < Minitest::Test
 
     system = { "fetch" => fetch }.merge(
       seam.nil? ? { "now" => VENDOR["now"], "nonce" => VENDOR["nonce"] } : seam)
-    sdk = ProjectNameSDK.new({
+    sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
       "test" => { "active" => test },
       "apikey" => apikey.nil? ? VENDOR["apikey"] : apikey,
       "secret" => secret.nil? ? VENDOR["secret"] : secret,
@@ -117,7 +118,7 @@ class HmacFeatureTest < Minitest::Test
       "auth" => { "scheme" => SCHEME.nil? ? nil : SCHEME["name"] },
       "system" => system,
       "feature" => feature.nil? ? { "hmac" => { "active" => true } } : feature,
-    })
+    }))
     [sdk, sent]
   end
 
@@ -178,13 +179,13 @@ class HmacFeatureTest < Minitest::Test
   end
 
   def live_client(base)
-    ProjectNameSDK.new({
+    ProjectNameSDK.new(ProjectNameTestRunner.at_path({
       "test" => { "active" => false },
       "apikey" => VENDOR["apikey"], "secret" => VENDOR["secret"],
       "base" => base, "prefix" => "", "suffix" => "",
       "auth" => { "scheme" => SCHEME["name"] },
       "feature" => { "hmac" => { "active" => true } },
-    })
+    }))
   end
 
   # The first operation, of those named, that completes against a plain 200:

@@ -1,12 +1,14 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
+import { rbObject } from './utility_rb'
 import { LANG } from './Language_rb'
 
 
@@ -56,8 +58,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary' + ('' === slot ? '' : '(' + litString(LANG, slot) + ')')
-  const opened = feature ?
-    'client = ' + model.const.Name + 'SDK.new({ "feature" => { "binary" => { "active" => true } } })\n' : ''
+  const opened = feature ? 'client = ' + model.const.Name + 'SDK.new(' +
+    rbObject(optionPairs(model, [['feature.binary.active', 'true']])) + ')\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
@@ -112,8 +116,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns: 'String',
         desc: feature ?
           'The content as a binary `String`, whole or one `"range"` (`{ "start", "length" }` or ' +
-          '`{ "last" }`), within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content as a binary `String`, within `maxBuffer`.',
+          '`{ "last" }`)' + within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content as a binary `String`' + within + '.',
       },
       put: {
         name: '`put`',

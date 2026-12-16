@@ -7,6 +7,7 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Binary.php';
 require_once __DIR__ . '/../utility/Transfer.php';
+require_once __DIR__ . '/../utility/Option.php';
 
 // Each attempt that reaches the base transport is signed afresh, with a new
 // nonce and timestamp, so a retry is never a replay; a response that never
@@ -39,7 +40,7 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
             $this->client->_hmac = ['signed' => 0, 'refused' => 0];
         }
 
-        $this->format = self::signingFormat($ctx->options);
+        $this->format = self::signingFormat($ctx);
         if (null === $this->format) {
             return;
         }
@@ -69,24 +70,27 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
     private function sign(ProjectNameContext $ctx, string $url, array $fetchdef): array
     {
         $fmt = $this->format;
-        $options = $ctx->options ?? [];
-        $testmode = true === \Voxgig\Struct\Struct::getpath($options, '__derived__.testmode');
+        $testmode = true === ProjectNameOption::option($ctx, ProjectNameOption::derived('testmode'));
+        $secret = ProjectNameOption::option($ctx, ProjectNameOption::entry('password'));
+        $idpath = ProjectNameOption::path('apikey');
+        $secretpath = ProjectNameOption::path('password');
 
         $secrets = $this->client->_secrets ?? null;
         $held = is_object($secrets) && method_exists($secrets, 'credential') ? $secrets->credential() : null;
-        $ident = self::filled($held) ? $held : ($options['apikey'] ?? null);
-        if (!self::filled($ident) || !self::filled($options['secret'] ?? null)) {
+        $ident = self::filled($held) ? $held : ProjectNameOption::option($ctx, ProjectNameOption::entry('apikey'));
+        if (!self::filled($ident) || !self::filled($secret)) {
             if ($testmode) {
                 return [$fetchdef, null];
             }
             return [null, $this->refuse($ctx, 'hmac_credential',
-                'the hmac scheme signs with the apikey and secret options, and ' .
-                (self::filled($ident) ? 'secret' : 'apikey') . ' is not set')];
+                'the hmac scheme signs with the ' . $idpath . ' and ' . $secretpath . ' options, and ' .
+                (self::filled($ident) ? $secretpath : $idpath) . ' is not set')];
         }
 
-        $key = self::keyBytes($options['secret'], $fmt['decode']);
+        $key = self::keyBytes($secret, $fmt['decode']);
         if (null === $key) {
-            return [null, $this->refuse($ctx, 'hmac_secret', 'the secret option is not ' . $fmt['decode'])];
+            return [null, $this->refuse($ctx, 'hmac_secret',
+                'the ' . $secretpath . ' option is not ' . $fmt['decode'])];
         }
 
         $hashed = in_array('bodyhash', $fmt['sign'], true) || in_array('bodyhash', $fmt['value'], true);
@@ -101,7 +105,10 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
             $fetchdef = self::withBodyType($fetchdef);
         }
 
-        $seam = $testmode && is_array($options['system'] ?? null) ? $options['system'] : [];
+        $seam = $testmode ? [
+            'now' => ProjectNameOption::option($ctx, ProjectNameOption::entry('system.now')),
+            'nonce' => ProjectNameOption::option($ctx, ProjectNameOption::entry('system.nonce')),
+        ] : [];
         // Without a base, as in a test, the URL is a path alone.
         $at = parse_url($url);
         $at = is_array($at) ? $at : [];
@@ -140,10 +147,10 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
     }
 
     // The chosen scheme's format; null where the client authenticates some other way.
-    private static function signingFormat(mixed $options): ?array
+    private static function signingFormat(ProjectNameContext $ctx): ?array
     {
-        $scheme = \Voxgig\Struct\Struct::getpath($options, '__derived__.scheme');
-        if (!is_array($options) || null === ($options['auth'] ?? null)
+        $scheme = ProjectNameOption::option($ctx, ProjectNameOption::derived('scheme'));
+        if (null === ProjectNameOption::option($ctx, ProjectNameOption::entry('auth'))
             || !is_array($scheme) || 'hmac' !== ($scheme['kind'] ?? null)) {
             return null;
         }
