@@ -1820,9 +1820,11 @@
                 (let [ctrl (core/oget ctx :ctrl)]
                   (if (and ctrl (some? (core/oget ctrl :actor))) (core/oget ctrl :actor)
                       (opt fa "actor" "anonymous"))))
+        ;; One record per call, as a failed call reaches PreDone and then
+        ;; PreUnexpected. The mark ends with the call's own context.
         emit (fn [ctx outcome]
-               (when-not (contains? (:seen @fa) ctx)
-                 (swap! fa update :seen conj ctx)
+               (when-not (true? (core/out-get ctx "audit_seen"))
+                 (core/out-set! ctx "audit_seen" true)
                  (let [op (core/oget ctx :op)
                        result (core/oget ctx :result)
                        entry (vs/jm "seq" nil "ts" (now-ms fa) "actor" (actor ctx)
@@ -1846,11 +1848,11 @@
                                   (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
                                   record))]
                    (let [sink (opt fa "sink")] (when (fn? sink) (try (sink record) (catch Throwable _ nil)))))))]
-    (swap! fa assoc :seq 0 :seen #{})
+    (swap! fa assoc :seq 0)
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :seq 0 :seen #{})
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :seq 0)
                     (when (active? fa)
                       (when (nil? (track-get fa "_audit")) (track-set! fa "_audit" (vs/jm "records" (vs/jt))))))
            "PreDone" (fn [ctx]
