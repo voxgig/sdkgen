@@ -122,16 +122,14 @@ func ReadRaw(ctx *core.Context) error {
 		if nil != transfer && "read" == transfer.Direction {
 			// A file is a 200's body; any other answer is its status's error.
 			if 200 != response.Status {
-				cancel(response.Body)
-				cancel(response.Stream)
+				core.LetGo(response.Stream, response.Body)
 				failed := ctx.MakeError("request_status", "request: "+strconv.Itoa(response.Status)+
 					": "+response.StatusText)
 				failed.Status = response.Status
 				return failed
 			}
 			if _, err := core.AnsweredFile(ctx, response.Headers, true); nil != err {
-				cancel(response.Body)
-				cancel(response.Stream)
+				core.LetGo(response.Stream, response.Body)
 				return err
 			}
 			data, err := readBounded(ctx, response, max, "binary_too_large", true)

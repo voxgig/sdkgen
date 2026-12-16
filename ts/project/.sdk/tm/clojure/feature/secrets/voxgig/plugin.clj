@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/plugin sdk-20261209-1102-0 (clojure/src/voxgig/plugin.clj)
-;; Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261209-1102-0]
+;; VENDORED: @voxgig/plugin sdk-20261216-1154-0 (clojure/src/voxgig/plugin.clj)
+;; Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 (ns voxgig.plugin
   "The canonical surface `make parity` checks (AGENTS.md section 4). Small

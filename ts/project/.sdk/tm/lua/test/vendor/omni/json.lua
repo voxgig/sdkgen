@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/omni sdk-20261209-1102-0 (lua/src/json.lua)
--- Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+-- VENDORED: @voxgig/omni sdk-20261216-1154-0 (lua/src/json.lua)
+-- Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The omni JSON value model and parser.
 --

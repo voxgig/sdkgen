@@ -8,8 +8,8 @@ import {
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
 import { OPTION, option } from '../../utility/OptionUtility'
 import {
-  answeredFile, bodyFailure, contentCoding, contentRange, lengthFailure, numericOption,
-  rangeAnswered,
+  answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
+  numericOption, rangeAnswered,
 } from '../../utility/TransferUtility'
 import { BinarySessions, sessionAnswer } from './BinarySession'
 
@@ -199,21 +199,6 @@ async function* bodyChunks(response: any): AsyncGenerator<Uint8Array> {
       yield toBytes(text)
     }
   }
-}
-
-
-// A body that is not read is let go: a stream cancelled, an iterator returned.
-async function cancelBody(response: any): Promise<void> {
-  const body = response?.stream ?? response?.body
-  try {
-    if ('function' === typeof body?.cancel) {
-      await body.cancel()
-    }
-    else {
-      await body?.return?.()
-    }
-  }
-  catch (_e) { }
 }
 
 

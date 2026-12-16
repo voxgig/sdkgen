@@ -235,6 +235,7 @@
       "no credential leaves the SDK (hmac auth, a server for each scheme)": 29,
       "no credential leaves the SDK (hmac auth, a server for each scheme, the signer on by default)": 42,
       "no credential leaves the SDK (query auth, server variable with an empty default)": 30,
+      "operations leave only what their results and the client hold": 150,
       "the binary suite passes for an API with a credential every call needs": 32,
       "the binary suite passes for an API with only a slot that is written": 13,
       "the binary suite passes for an API with upload sessions and no slot": 16,

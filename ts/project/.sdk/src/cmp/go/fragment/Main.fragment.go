@@ -327,6 +327,10 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 	fetched, fetchErr := utility.Fetcher(ctx, url, fetchdef)
 
 	if fetchErr != nil {
+		// A transport may return an answer beside its error.
+		if fm, ok := fetched.(map[string]any); ok {
+			LetGo(fm["stream"], fm["body"])
+		}
 		return map[string]any{"ok": false, "err": sdk.cleanErr(ctx, fetchErr)}, nil
 	}
 

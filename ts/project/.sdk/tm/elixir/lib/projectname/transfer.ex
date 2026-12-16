@@ -483,10 +483,13 @@ defmodule ProjectName.Transfer do
     if of(ctx, fetchdef) == nil or (limits.connect <= 0 and limits.idle <= 0) do
       sys_fetch.(fullurl, fetchdef)
     else
+      # Joins the call's struct scope, as the timeout feature's exchange does.
+      token = S.scope_token()
+
       task =
         Task.async(fn ->
           try do
-            {:ok, sys_fetch.(fullurl, fetchdef)}
+            {:ok, S.scope_join(token, fn -> sys_fetch.(fullurl, fetchdef) end)}
           rescue
             e -> {:raised, e, __STACKTRACE__}
           end

@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/plugin sdk-20261209-1102-0 (clojure/src/voxgig/plugin/config.clj)
-;; Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261209-1102-0]
+;; VENDORED: @voxgig/plugin sdk-20261216-1154-0 (clojure/src/voxgig/plugin/config.clj)
+;; Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 (ns voxgig.plugin.config
   "The declarative document (section 9): normalization, and the ten-level
@@ -172,10 +172,12 @@
 
 (declare merge-one)
 
+(defn- plain-map? [v] (and (map? v) (not (record? v))))
+
 (defn- deep-to
   "Merge N levels below this key, replace below that."
   [base over n]
-  (if (or (<= n 0) (not (and (map? base) (map? over))))
+  (if (or (<= n 0) (not (and (plain-map? base) (plain-map? over))))
     over
     (reduce (fn [acc k] (assoc acc k (deep-to (t/get acc k) (t/get over k) (dec n))))
             base
@@ -189,7 +191,7 @@
   [base over shape]
   (cond
     (nil? over) base
-    (not (and (map? base) (map? over))) over
+    (not (and (plain-map? base) (plain-map? over))) over
     :else
     (reduce
      (fn [acc k]
@@ -208,7 +210,7 @@
            ;; is nearly always wrong - ["a"] over ["x","y","z"] yielding
            ;; ["a","y","z"] is the defect station hit on
            ;; secrets.providers.
-           :else (assoc acc k (if (and (map? b) (map? o)) (merge-one b o nil) o)))))
+           :else (assoc acc k (if (and (plain-map? b) (plain-map? o)) (merge-one b o nil) o)))))
      base
      (t/sorted-keys over))))
 

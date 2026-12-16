@@ -3,6 +3,7 @@ package sdktest
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"regexp"
 	"strings"
@@ -449,6 +450,73 @@ func TestPipelineMakeRequest(t *testing.T) {
 			t.Errorf("expected bodySize %d and POST, got %v", len(sent), fetchdef)
 		}
 	})
+
+	t.Run("an-answer-beside-an-error-held-as-stream-and-body-is-let-go-once", func(t *testing.T) {
+		body := &fhLetGo{}
+		utility := utilWith(func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+			res := fhHeld(200, body)
+			res["stream"] = body
+			return res, ctx.MakeError("boom", "boom")
+		})
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = reqSpec()
+		resp, err := utility.MakeRequest(ctx)
+		if err != nil || fhErrCode(resp.Err) != "boom" {
+			t.Fatalf("expected the transport error carried, got %v", err)
+		}
+		if released := body.count(); 1 != released {
+			t.Errorf("the answer was let go %d time(s)", released)
+		}
+	})
+
+	// A failed call's answer that offers no json(): no step reads its body.
+	t.Run("an-unread-answer-to-a-failed-call-is-let-go-once", func(t *testing.T) {
+		shapes := map[string]int{}
+		for shape, status := range map[string]int{"its own error": 200, "a failed status": 503} {
+			body := &fhLetGo{}
+			utility := utilWith(func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+				res := fhHeld(status, body)
+				delete(res, "json")
+				if 200 == status {
+					res["err"] = ctx.MakeError("own", "own")
+				}
+				return res, nil
+			})
+			ctx := plCtx(client, utility, nil)
+			ctx.Spec = reqSpec()
+			if _, err := utility.MakeRequest(ctx); err != nil {
+				t.Fatalf("%s: %v", shape, err)
+			}
+			if _, err := utility.MakeResponse(ctx); err != nil || nil == ctx.Result.Err {
+				t.Fatalf("%s: expected the call to fail, got %v", shape, err)
+			}
+			shapes[shape] = body.count()
+		}
+		if want := map[string]int{"its own error": 1, "a failed status": 1}; !reflect.DeepEqual(want, shapes) {
+			t.Errorf("the answers were let go %v time(s)", shapes)
+		}
+	})
+}
+
+func TestPipelineDirectLetsGo(t *testing.T) {
+	body := &fhLetGo{}
+	client := newClient(atPath(map[string]any{
+		"auth":  nil,
+		"base":  "http://direct.test/api",
+		"allow": map[string]any{"op": "direct"},
+		"system": map[string]any{
+			"fetch": func(string, map[string]any) (map[string]any, error) {
+				return fhHeld(200, body), errors.New("read: connection reset by peer")
+			},
+		},
+	}))
+	res, err := client.Direct(map[string]any{"path": "/thing"})
+	if nil != err || true == res["ok"] {
+		t.Fatalf("expected the direct call to fail in-band, got %v (%v)", res, err)
+	}
+	if released := body.count(); 1 != released {
+		t.Errorf("the answer returned beside the error was let go %d time(s)", released)
+	}
 }
 
 func TestPipelineDoneMakeError(t *testing.T) {

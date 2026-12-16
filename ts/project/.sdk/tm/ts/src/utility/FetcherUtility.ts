@@ -3,7 +3,7 @@ import { Context, Response } from '../types'
 
 import { headerValue, isStream, defineHeader } from './MediaUtility'
 import {
-  hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
+  cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
 import { OPTION, featureOption, option } from './OptionUtility'
 
@@ -64,15 +64,6 @@ function governed(ctx: Context, fetchdef: any): boolean {
 
 function carriesFile(ctx: Context): boolean {
   return 0 < Object.keys((ctx as any).sources || {}).length
-}
-
-
-async function cancelBody(res: any): Promise<void> {
-  const body = res?.stream ?? res?.body
-  try {
-    await ('function' === typeof body?.cancel ? body.cancel() : body?.return?.())
-  }
-  catch (_e) { }
 }
 
 
