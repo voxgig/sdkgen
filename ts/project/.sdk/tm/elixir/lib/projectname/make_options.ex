@@ -4,13 +4,22 @@ defmodule ProjectName.MakeOptions do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Clean, Utility}
+  alias ProjectName.Option, as: O
+
+  @clean ["active", "keys", "values", "mask", "hint", "min"]
+
+  # The auth options a scheme sets, by the key after `auth.` in each option's id.
+  @scheme_auth ["prefix", "basic", "in", "name"]
+
+  # A credential is one by its record, wherever the model moves it.
+  @secrets Enum.filter(O.entries(), &(&1["active"] == true and &1["secret"] == true))
 
   # The secrets feature supplies the credential at the transport, after the
   # construction check and the auth step.
-  def secrets_active(options), do: true == S.getpath(options, "feature.secrets.active")
+  def secrets_active(options), do: O.secrets_active?(S.jm(["options", options]))
 
   # Public camelCase option key -> snake_case utility member name, or nil
-  # when the key is not a public name (see make_options_impl).
+  # when the key is not a public name (see map_utility).
   defp util_member(key) when is_binary(key) do
     if String.contains?(key, "_") do
       nil
@@ -25,66 +34,53 @@ defmodule ProjectName.MakeOptions do
   def make_options_impl(ctx) do
     options = H.or_(S.getprop(ctx, "options"), S.jm([]))
 
-    custom_utils = S.getprop(options, "utility")
+    # `auth` nil is the documented way to disable auth outright. A stored null
+    # reads as "no value" to validate, so the optspec's `auth` default would
+    # fire and send the credential the caller withheld: the key is withheld
+    # from validate and the nil put back after it. keysof, since haskey
+    # cannot tell an absent key from a stored null.
+    auth_path = O.path("auth")
+    auth_suppressed = O.present?(options, auth_path) and O.walk(options, auth_path) == nil
 
-    # Utility overrides from options.
-    #
-    # A key naming a real utility member REPLACES it; anything else is
-    # attached as a custom extra. Shelving everything in `custom` - a map
-    # nothing reads - made `utility: %{"fetcher" => ...}`, the documented
-    # transport seam, a silent no-op here while ts honoured it.
-    #
-    # Only a PUBLIC name may replace. Option keys are camelCase, as ts spells
-    # them, and members here are snake_case; public names carry no underscore,
-    # so an underscore means the caller named something of their own -
-    # possibly the internal spelling of a real member. `make_error` must stay
-    # an extension, or a non-callable would break the error path on the next
-    # request.
-    if S.ismap(custom_utils) do
-      utility = S.getprop(ctx, "utility")
+    opts = S.clone(options)
+    opts = if S.ismap(opts), do: opts, else: S.jm([])
+    if auth_suppressed, do: drop(opts, auth_path)
 
-      if utility != nil do
-        custom = S.getprop(utility, "custom")
+    config = H.or_(S.getprop(ctx, "config"), S.jm([]))
+    co = S.getprop(config, "options")
+    cfgopts = if S.ismap(co), do: co, else: S.jm([])
 
-        Enum.each(S.keysof(custom_utils), fn k ->
-          val = S.getprop(custom_utils, k)
-          member = util_member(k)
+    mn = S.getpath(config, "main.name")
+    sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
 
-          if member != nil and member != "custom" and
-               S.getprop(utility, member) != nil do
-            S.setprop(utility, member, val)
-          else
-            S.setprop(custom, k, val)
-          end
-        end)
-      end
-    end
+    # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE: `ProjectName.Schema.optspec/0`
+    # comes from the option records and each feature's own options. Add an
+    # option to the model, never to this file.
+    optspec = ProjectName.Schema.optspec()
 
-    # `auth` nil is the documented way to disable auth outright, and
-    # prepare_auth honours it before it ever reads the apikey. It cannot
-    # survive validate: a stored null reads as "no value", so the optspec's
-    # `auth` default fires and the suppression silently becomes "use default
-    # auth" - transmitting the credential the caller withheld. Withhold the
-    # key for validate, then put the nil back. Same fix as ts/js/go
-    # makeOptions.
-    #
-    # keysof rather than S.haskey: haskey is `getprop(...) != nil`, which
-    # collapses a stored null and so cannot tell an ABSENT auth from a
-    # suppressed one. keysof lists the key either way.
-    auth_suppressed =
-      S.ismap(options) and "auth" in S.keysof(options) and
-        S.getprop(options, "auth") == nil
+    # The registry exists BEFORE validation, so rejecting a mistyped credential
+    # is clean too. An absent setting is left out, or it would erase the defaults.
+    cleanraw = S.jm([])
 
-    opts0 = S.clone(options)
-    opts0 = if S.ismap(opts0), do: opts0, else: S.jm([])
-    if auth_suppressed, do: S.delprop(opts0, "auth")
+    Enum.each([optspec, cfgopts, opts], fn src ->
+      Enum.each(@clean, fn key ->
+        val = read(src, "clean." <> key)
+        if val != nil, do: S.setprop(cleanraw, key, val)
+      end)
+    end)
+
+    cleancfg = Clean.make_clean_config(cleanraw)
+    cleanctx = S.jm(["cleancfg", cleancfg])
+    Clean.clean_add_sensitive(cleanctx, settings(opts))
+
+    Enum.each([cfgopts, opts], fn src ->
+      Enum.each(Clean.splitvalues(read(src, "clean.values")), &Clean.clean_add_impl(cleanctx, &1))
+    end)
 
     # Feature add-order. options.feature may be given as an ordered LIST of
     # {name, active, ...opts} entries (list position = add order) or a
-    # {name => {opts}} map. Normalize a list to a map (so merge/validate/init
-    # are unchanged) and remember the explicit order; a map defaults to
-    # test-first so the `test` mock transport is the base of the wrapper chain.
-    feature_raw = S.getprop(opts0, "feature")
+    # {name => {opts}} map. A list becomes a map, and its order is kept.
+    feature_raw = S.getprop(opts, "feature")
 
     explicit_order =
       if S.islist(feature_raw) and S.size(feature_raw) > 0 do
@@ -105,72 +101,46 @@ defmodule ProjectName.MakeOptions do
             end
           end)
 
-        S.setprop(opts0, "feature", fmap)
+        S.setprop(opts, "feature", fmap)
         order
       else
         nil
       end
 
-    config = H.or_(S.getprop(ctx, "config"), S.jm([]))
-    co = S.getprop(config, "options")
-    cfgopts = if S.ismap(co), do: co, else: S.jm([])
+    add_secrets(cleanctx, opts)
 
-    feature_defaults(opts0, S.getprop(config, "feature"))
+    # Refused before validation: a moved or retired option, naming where it is set now.
+    case O.refused_option(opts) do
+      nil ->
+        nil
 
-    mn = S.getpath(config, "main.name")
-    sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
+      {entry, at, true} ->
+        refuse(cleanctx, "option_moved",
+          "#{sdkname}: the #{at} option has moved: set #{entry["path"]} instead")
 
-    # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-    #
-    # `ProjectName.Schema.optspec/0` is built from the model:
-    # `main.kit.optspec` for the standard options, plus one entry per
-    # feature this target carries, taken from that feature's own
-    # `config.options` / `config.optspec`. Editing this file to add an
-    # option would put it back where it was — one of twenty hand-maintained
-    # copies of a schema nothing cross-checked — so add it to the model
-    # instead and every ported target validates it.
-    optspec = ProjectName.Schema.optspec()
+      {entry, at, false} ->
+        retired = to_string(entry["retired"])
 
-    # The secret registry exists BEFORE validation, fed from the raw input,
-    # so the constructor's own rejection of a mistyped credential is clean
-    # too. A shallow merge over the schema defaults: the clean block is flat.
-    cleanraw = S.jm([])
-    blocks = [S.getprop(optspec, "clean"), S.getprop(cfgopts, "clean"), S.getprop(opts0, "clean")]
+        refuse(cleanctx, "option_retired",
+          "#{sdkname}: the #{at} option is retired" <> if(retired == "", do: "", else: ": " <> retired))
+    end
 
-    Enum.each(blocks, fn src ->
-      if S.ismap(src), do: Enum.each(H.entries(src), fn {k, v} -> S.setprop(cleanraw, k, v) end)
-    end)
-
-    cleancfg = Clean.make_clean_config(cleanraw)
-    cleanctx = S.jm(["cleancfg", cleancfg])
-
-    Clean.clean_add_sensitive(cleanctx, secret_scan(opts0, ["clean"]))
-
-    Enum.each([cfgopts, opts0], fn src ->
-      Enum.each(Clean.splitvalues(S.getpath(src, "clean.values")), fn raw -> Clean.clean_add_impl(cleanctx, raw) end)
-    end)
+    feature_defaults(opts, S.getprop(config, "feature"))
 
     # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
     scheme = auth_scheme(cleanctx, config, options, sdkname)
     scheme_auth = if scheme != nil, do: S.getprop(scheme, "auth"), else: nil
+    cfgopts = if S.ismap(scheme_auth), do: scheme_auth(cfgopts, scheme_auth), else: cfgopts
 
-    cfgopts =
-      if S.ismap(scheme_auth) do
-        c = S.clone(cfgopts)
-        S.setprop(c, "auth", scheme_auth)
-        c
-      else
-        cfgopts
-      end
+    map_utility(ctx, read(opts, "utility"))
 
-    sys_fetch = S.getpath(opts0, "system.fetch")
+    sys_fetch = read(opts, "system.fetch")
 
     # CLONE the config side: `config` is a process-wide singleton
     # (ProjectName.Config.shared_config) and merge uses its nested nodes as
-    # merge TARGETS, so without this one client's options (headers, server,
-    # ...) are written into the shared config and inherited by every client
-    # constructed afterwards.
-    merged = S.merge(S.jt([S.jm([]), S.clone(cfgopts), opts0]))
+    # merge TARGETS, so one client's options would reach every later client.
+    merged = S.merge(S.jt([S.jm([]), S.clone(cfgopts), opts]))
+    add_secrets(cleanctx, merged)
 
     validated =
       try do
@@ -183,70 +153,62 @@ defmodule ProjectName.MakeOptions do
 
     opts = if S.ismap(validated), do: validated, else: S.jm([])
 
-    # Restore the suppression the optspec default would otherwise erase.
-    if auth_suppressed, do: S.setprop(opts, "auth", nil)
+    # The caller's own transport, put back as given, at its path.
+    if sys_fetch != nil, do: place(opts, O.path("system.fetch"), sys_fetch)
 
-    testmode =
-      true == S.getpath(opts, "test.active") or
-        true == S.getpath(opts, "feature.test.active")
+    # Restore the suppression the optspec default would otherwise erase.
+    if auth_suppressed, do: place(opts, auth_path, nil)
+
+    testmode = true == read(opts, "test.active") or true == read(opts, "feature.test.active")
+
+    unset =
+      if not testmode do
+        Enum.find(O.entries(), &(&1["required"] == true and O.walk(opts, &1["path"]) in [nil, ""]))
+      end
+
+    if unset != nil do
+      refuse(cleanctx, "option_required", "#{sdkname}: the #{unset["path"]} option is required")
+    end
 
     # A server named by the caller gives the base URL, unless the caller gave
     # one, and its own variables' defaults.
-    wanted = S.getprop(options, "server")
+    named = read(options, "server.name")
 
     server =
-      if is_binary(wanted) do
-        servers = S.getprop(config, "servers")
+      if is_binary(named) do
+        declared = Enum.filter(elems(S.getprop(config, "servers")), &(S.ismap(&1) and is_binary(S.getprop(&1, "name"))))
+        found = Enum.find(declared, &(S.getprop(&1, "name") == named))
 
-        declared =
-          if S.islist(servers) and S.size(servers) > 0 do
-            0..(S.size(servers) - 1)
-            |> Enum.map(fn i -> S.getelem(servers, i) end)
-            |> Enum.filter(fn sv -> S.ismap(sv) and is_binary(S.getprop(sv, "name")) end)
-          else
-            []
-          end
+        if found == nil do
+          names = Enum.map(declared, &S.getprop(&1, "name"))
 
-        named = Enum.find(declared, fn sv -> S.getprop(sv, "name") == wanted end)
-
-        if named == nil do
-          names = Enum.map(declared, fn sv -> S.getprop(sv, "name") end)
-
-          raise ProjectName.Error,
-            code: "server_unknown",
-            sdk: "ProjectName",
-            msg:
-              Clean.clean_impl(
-                cleanctx,
-                "#{sdkname}: no server is named '#{wanted}': the API declares " <>
-                  if(names == [], do: "none", else: Enum.join(names, ", "))
-              )
+          refuse(cleanctx, "server_unknown",
+            "#{sdkname}: no server is named '#{named}': the API declares " <>
+              if(names == [], do: "none", else: Enum.join(names, ", ")))
         end
 
-        givenbase = S.getprop(options, "base")
+        givenbase = read(options, "base")
 
         if not (is_binary(givenbase) and givenbase != "") do
-          S.setprop(opts, "base", S.getprop(named, "url"))
+          place(opts, O.path("base"), S.getprop(found, "url"))
         end
 
-        H.or_(S.getprop(named, "variables"), S.jm([]))
+        S.getprop(found, "variables")
       else
-        H.or_(S.getprop(opts, "server"), S.jm([]))
+        read(opts, "server.name")
       end
 
-    # Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    # Every placeholder must resolve to a non-empty value: from the server
-    # variables. A placeholder that resolves to "" is a construction ERROR in
-    # live mode - the URL cannot work - but in test mode substitutes the
-    # deterministic value "test-<name>" so offline tests need no configuration.
-    # The SDK constructor has no error return, so a missing required variable
-    # RAISES: construction-time misconfiguration.
-    base = S.getprop(opts, "base")
+    # Resolve a templated base URL (https://{tenant}.example.com). An empty
+    # variable cannot work: in test mode it reads "test-<name>", so offline
+    # tests need no configuration, and otherwise construction raises.
+    base = read(opts, "base")
 
     if is_binary(base) and String.contains?(base, "{") do
+      vars = if S.ismap(server), do: server, else: S.jm([])
+
       resolved =
         Regex.replace(~r/\{([A-Za-z0-9_]+)\}/, base, fn _match, name ->
-          val = S.getprop(server, name)
+          val = S.getprop(vars, name)
           val = if is_binary(val), do: val, else: ""
 
           cond do
@@ -262,28 +224,24 @@ defmodule ProjectName.MakeOptions do
                 sdk: "ProjectName",
                 msg:
                   "#{sdkname}: the server variable '#{name}' is required: the API " <>
-                    "base URL is '#{base}' - pass %{\"server\" => %{\"#{name}\" => " <>
-                    "\"...\"}} in the SDK options"
+                    "base URL is '#{base}' - pass " <>
+                    passed(O.path("server.name"), "%{\"#{name}\" => \"...\"}") <>
+                    " in the SDK options"
           end
         end)
 
-      S.setprop(opts, "base", resolved)
+      place(opts, O.path("base"), resolved)
     end
 
     # An active feature is one this SDK generates, or one an extend instance
     # carries (station's adopt path): the constructor can add no other.
     cfgf = S.getprop(config, "feature")
     generated = if S.ismap(cfgf), do: Enum.sort(S.keysof(cfgf)), else: []
-    ext = S.getprop(opts, "extend")
 
     extended =
-      if S.islist(ext) and S.size(ext) > 0 do
-        Enum.map(0..(S.size(ext) - 1), &S.getelem(ext, &1))
-        |> Enum.filter(&S.ismap/1)
-        |> Enum.map(&S.getprop(&1, "name"))
-      else
-        []
-      end
+      elems(read(opts, "extend"))
+      |> Enum.filter(&S.ismap/1)
+      |> Enum.map(&S.getprop(&1, "name"))
 
     fopts = S.getprop(opts, "feature")
     fnames = if S.ismap(fopts), do: Enum.sort(S.keysof(fopts)), else: []
@@ -297,15 +255,9 @@ defmodule ProjectName.MakeOptions do
       end)
 
     if unknown != nil do
-      raise ProjectName.Error,
-        code: "feature_unknown",
-        sdk: "ProjectName",
-        msg:
-          Clean.clean_impl(
-            cleanctx,
-            "#{sdkname}: no feature is named '#{unknown}': the SDK generates " <>
-              if(generated == [], do: "none", else: Enum.join(generated, ", "))
-          )
+      refuse(cleanctx, "feature_unknown",
+        "#{sdkname}: no feature is named '#{unknown}': the SDK generates " <>
+          if(generated == [], do: "none", else: Enum.join(generated, ", ")))
     end
 
     # Refused without the credential the scheme needs, unless auth is off,
@@ -315,69 +267,44 @@ defmodule ProjectName.MakeOptions do
         S.getprop(config, "credential"))
 
     missing =
-      if S.islist(credential) and S.size(credential) > 0 do
-        0..(S.size(credential) - 1)
-        |> Enum.map(fn i -> S.getelem(credential, i) end)
-        |> Enum.filter(fn name ->
-          val = if is_binary(name), do: S.getprop(opts, name), else: nil
-          is_binary(name) and not (is_binary(val) and val != "")
-        end)
-      else
-        []
-      end
+      Enum.filter(elems(credential), fn path ->
+        val = if is_binary(path), do: O.walk(opts, path), else: nil
+        is_binary(path) and not (is_binary(val) and val != "")
+      end)
 
     if missing != [] and not auth_suppressed and not testmode and not secrets_active(opts) do
-      raise ProjectName.Error,
-        code: "auth_required",
-        sdk: "ProjectName",
-        msg:
-          Clean.clean_impl(
-            cleanctx,
-            "#{sdkname}: the API requires a credential: set the #{Enum.join(missing, " and ")} " <>
-              "option#{if length(missing) > 1, do: "s", else: ""}, or, for a client that calls " <>
-              "only endpoints needing no credential, pass %{\"auth\" => nil}"
-          )
+      refuse(cleanctx, "auth_required",
+        "#{sdkname}: the API requires a credential: set the #{Enum.join(missing, " and ")} " <>
+          "option#{if length(missing) > 1, do: "s", else: ""}, or, for a client that calls " <>
+          "only endpoints needing no credential, pass " <> passed(auth_path, "nil"))
     end
 
     if scheme != nil and not auth_suppressed do
-      optauth = S.getprop(opts, "auth")
-      if S.ismap(optauth), do: S.setprop(optauth, "scheme", S.getprop(scheme, "name"))
+      place(opts, O.path("auth.scheme"), S.getprop(scheme, "name"))
 
       if "hmac" == S.getprop(scheme, "kind") and not testmode and
-           true != S.getpath(opts, "feature.hmac.active") do
-        raise ProjectName.Error,
-          code: "hmac_inactive",
-          sdk: "ProjectName",
-          msg:
-            Clean.clean_impl(
-              cleanctx,
-              "#{sdkname}: the auth scheme '#{S.getprop(scheme, "name")}' signs every request, " <>
-                "and the hmac feature that signs " <>
-                if("hmac" in generated,
-                  do: "is not active: set feature.hmac.active, or",
-                  else: "is not in this SDK:"
-                ) <> " choose another scheme with auth.scheme"
-            )
+           true != read(opts, "feature.hmac.active") do
+        refuse(cleanctx, "hmac_inactive",
+          "#{sdkname}: the auth scheme '#{S.getprop(scheme, "name")}' signs every request, " <>
+            "and the hmac feature that signs " <>
+            if("hmac" in generated,
+              do: "is not active: set #{O.feature_path("hmac", "active")}, or",
+              else: "is not in this SDK:"
+            ) <> " choose another scheme with #{O.path("auth.scheme")}")
       end
     end
 
-    if sys_fetch != nil do
-      sysnode = S.getprop(opts, "system")
-
-      if S.ismap(sysnode) do
-        S.setprop(sysnode, "fetch", sys_fetch)
-      else
-        S.setprop(opts, "system", S.jm(["fetch", sys_fetch]))
-      end
-    end
-
-    # Resolve the feature add-order: an explicit list order (above) wins, and
-    # the names it leaves out follow it test-first, then sorted, so the outcome
-    # is deterministic and `test` is the base transport of a map.
+    # Names an explicit list order leaves out follow it test-first, then sorted,
+    # so the outcome is deterministic and `test` is the base transport of a map.
     given = explicit_order || []
-    fmap = S.getprop(opts, "feature")
-    fmap = if S.ismap(fmap), do: fmap, else: S.jm([])
-    names = Enum.reject(S.keysof(fmap), &(&1 in given))
+    fmap = if S.ismap(fopts), do: fopts, else: S.jm([])
+    listed = S.keysof(fmap)
+
+    # A feature this SDK generates is placed too where its switch sits outside the map.
+    outside =
+      Enum.filter(generated, &(&1 not in listed and true == read(opts, "feature." <> &1 <> ".active")))
+
+    names = Enum.sort(Enum.reject(listed ++ outside, &(&1 in given)))
 
     names =
       if Enum.member?(names, "test") do
@@ -386,9 +313,8 @@ defmodule ProjectName.MakeOptions do
         names
       end
 
-    # Station special case, mirroring test's: its transport wrap must sit
-    # immediately outside the base transport, inside every other transport
-    # wrap, so map-form activation hoists it to just after test.
+    # Station's transport wrap sits just outside the base transport, inside
+    # every other wrap, so map-form activation hoists it to just after test.
     rest =
       if Enum.member?(names, "station") do
         others = Enum.reject(names, &(&1 == "station"))
@@ -406,37 +332,124 @@ defmodule ProjectName.MakeOptions do
 
     feature_order = given ++ rest
 
-    derived = S.jm(["featureorder", S.jt(feature_order), "testmode", testmode])
-
-    if scheme != nil and not auth_suppressed,
-      do: S.setprop(derived, "scheme", S.clone(scheme))
-    S.setprop(opts, "__derived__", derived)
-
     # Beside the options, not in them: options_map hands them to callers.
     S.setprop(ctx, "cleancfg", cleancfg)
 
     # Again over the merged result: the config's own defaults can carry one.
-    Clean.clean_add_sensitive(cleanctx, secret_scan(opts, ["clean", "__derived__"]))
+    Clean.clean_add_sensitive(cleanctx, settings(opts))
+
+    # Last, once the options are final: each is read here, once, by its path.
+    S.setprop(
+      ctx,
+      "optable",
+      O.make_option_table(opts, %{
+        "featureorder" => feature_order,
+        "testmode" => testmode,
+        "scheme" => if(scheme == nil or auth_suppressed, do: nil, else: S.clone(scheme)),
+        "allowmethod" => O.allow_set(read(opts, "allow.method")),
+        "allowop" => O.allow_set(read(opts, "allow.op"))
+      })
+    )
 
     opts
+  end
+
+  # A key naming a real utility member REPLACES it; anything else is attached
+  # as a custom extra, so `utility: %{"fetcher" => ...}` is the transport seam
+  # it is in ts. Only a PUBLIC name may replace: option keys are camelCase,
+  # members snake_case, so an underscore names something of the caller's own,
+  # and `make_error` stays an extension, or a non-callable would break the
+  # error path on the next request.
+  defp map_utility(ctx, custom_utils) do
+    utility = S.getprop(ctx, "utility")
+
+    if S.ismap(custom_utils) and utility != nil do
+      custom = S.getprop(utility, "custom")
+
+      Enum.each(S.keysof(custom_utils), fn k ->
+        val = S.getprop(custom_utils, k)
+        member = util_member(k)
+
+        if member != nil and member != "custom" and S.getprop(utility, member) != nil do
+          S.setprop(utility, member, val)
+        else
+          S.setprop(custom, k, val)
+        end
+      end)
+    end
+  end
+
+  defp refuse(cleanctx, code, msg) do
+    raise ProjectName.Error, code: code, sdk: "ProjectName", msg: Clean.clean_impl(cleanctx, msg)
+  end
+
+  # An option's value at its path in a map, by its id.
+  defp read(map, id), do: O.walk(map, O.path(id))
+
+  defp add_secrets(cleanctx, opts) do
+    Enum.each(@secrets, &Clean.clean_add_sensitive(cleanctx, O.walk(opts, &1["path"]), true))
+  end
+
+  # A value as a caller passes it at a path: `%{"a" => %{"b" => value}}`.
+  defp passed(path, value) do
+    path |> String.split(".") |> Enum.reverse() |> Enum.reduce(value, &"%{\"#{&1}\" => #{&2}}")
+  end
+
+  # Sets a value at a path, making the maps on the way; nil is stored as a null.
+  defp place(map, path, value) do
+    {parents, [last]} = Enum.split(String.split(path, "."), -1)
+
+    node =
+      Enum.reduce(parents, map, fn key, node ->
+        child = S.getprop(node, key)
+
+        if S.ismap(child) do
+          child
+        else
+          fresh = S.jm([])
+          S.setprop(node, key, fresh)
+          fresh
+        end
+      end)
+
+    S.setprop(node, last, value)
+  end
+
+  defp drop(map, path) do
+    {parents, [last]} = Enum.split(String.split(path, "."), -1)
+    node = Enum.reduce(parents, map, &O.walk(&2, &1))
+    if S.ismap(node), do: S.delprop(node, last)
+  end
+
+  # A copy of the config's options with the primary's auth options replaced by
+  # the scheme's, each at its option's path.
+  defp scheme_auth(cfgopts, auth) do
+    out = S.clone(cfgopts)
+    place(out, O.path("auth"), S.jm([]))
+
+    Enum.each(@scheme_auth, fn key ->
+      case S.getprop(auth, key) do
+        nil -> drop(out, O.path("auth." <> key))
+        val -> place(out, O.path("auth." <> key), val)
+      end
+    end)
+
+    out
   end
 
   # The caller's scheme, else the named server's, else the default server's
   # where the caller gave no base, else the primary.
   defp auth_scheme(cleanctx, config, given, sdkname) do
     schemes = Enum.filter(elems(S.getprop(config, "schemes")), &S.ismap/1)
-    suppressed = S.ismap(given) and "auth" in S.keysof(given) and S.getprop(given, "auth") == nil
+    auth_path = O.path("auth")
+    suppressed = O.present?(given, auth_path) and O.walk(given, auth_path) == nil
 
     if suppressed or schemes == [] do
       nil
     else
-      refuse = fn code, msg ->
-        raise ProjectName.Error, code: code, sdk: "ProjectName", msg: Clean.clean_impl(cleanctx, "#{sdkname}: " <> msg)
-      end
-
       servers = Enum.filter(elems(S.getprop(config, "servers")), &S.ismap/1)
-      gs = S.getprop(given, "server")
-      gb = S.getprop(given, "base")
+      gs = read(given, "server.name")
+      gb = read(given, "base")
 
       server =
         cond do
@@ -445,8 +458,7 @@ defmodule ProjectName.MakeOptions do
           true -> nil
         end
 
-      ga = S.getprop(given, "auth")
-      asked = if S.ismap(ga), do: S.getprop(ga, "scheme"), else: nil
+      asked = read(given, "auth.scheme")
 
       name =
         if is_binary(asked) and asked != "",
@@ -466,29 +478,26 @@ defmodule ProjectName.MakeOptions do
         names = schemes |> Enum.map(&S.getprop(&1, "name")) |> Enum.filter(&(is_binary(&1) and &1 != ""))
 
         if found == nil and length(kinded) > 1 do
-          refuse.("scheme_ambiguous",
-            "the API declares #{length(kinded)} '#{name}' schemes: name one of " <>
+          refuse(cleanctx, "scheme_ambiguous",
+            "#{sdkname}: the API declares #{length(kinded)} '#{name}' schemes: name one of " <>
               Enum.map_join(kinded, ", ", &to_string(S.getprop(&1, "name"))))
         end
 
         if found == nil do
-          refuse.("scheme_unknown",
-            "no auth scheme is named '#{name}': the API declares " <>
+          refuse(cleanctx, "scheme_unknown",
+            "#{sdkname}: no auth scheme is named '#{name}': the API declares " <>
               if(names == [], do: "none", else: Enum.join(names, ", ")))
         end
 
         # PrepareAuth places a credential where the primary scheme does, and nowhere else.
-        where = fn auth ->
-          w = if S.ismap(auth), do: S.getprop(auth, "in"), else: nil
-          if is_binary(w) and w != "", do: w, else: "header"
-        end
+        where = fn w -> if is_binary(w) and w != "", do: w, else: "header" end
+        placed = where.(O.walk(found, "auth.in"))
+        primary = where.(read(S.getprop(config, "options"), "auth.in"))
 
-        primary = where.(S.getpath(config, "options.auth"))
-
-        if "hmac" != S.getprop(found, "kind") and where.(S.getprop(found, "auth")) != primary do
-          refuse.("scheme_placement",
-            "the auth scheme '#{name}' sends its credential in the " <>
-              "#{where.(S.getprop(found, "auth"))}, and this client places one in the #{primary}")
+        if "hmac" != S.getprop(found, "kind") and placed != primary do
+          refuse(cleanctx, "scheme_placement",
+            "#{sdkname}: the auth scheme '#{name}' sends its credential in the " <>
+              "#{placed}, and this client places one in the #{primary}")
         end
 
         found
@@ -555,11 +564,6 @@ defmodule ProjectName.MakeOptions do
       S.ismap(count) and length(S.keysof(count)) == 1 and S.getprop(count, "min") == 1
   end
 
-  # The options to scan for secrets. The feature map is keyed by feature
-  # names, not field names, so it is scanned as a list: `secrets` must not
-  # make every setting of that feature a secret. Entity blocks hold entity
-  # settings and seeded records, never a credential, so they are skipped, and
-  # so are rbac's rules, keyed by entity and operation names.
   # The model's options for a feature sit beneath the caller's, key by key: a
   # key the caller sets replaces the default whole, so a list is never merged.
   defp feature_defaults(opts, cfgfeature) do
@@ -588,12 +592,16 @@ defmodule ProjectName.MakeOptions do
     end
   end
 
-  defp secret_scan(opts, names) do
+  # Registration skips entity blocks, rbac's rules, keyed by entity and op
+  # names, and the clean settings wherever the model places them. The feature
+  # map is keyed by feature names, not field names, so it is scanned as a
+  # list: `secrets` must not make every setting of that feature a secret.
+  defp settings(opts) do
     out = S.jm([])
 
     Enum.each(H.entries(opts), fn {k, v} ->
       cond do
-        k in names or k == "entity" ->
+        k == "entity" ->
           nil
 
         k == "feature" and (S.ismap(v) or S.islist(v)) ->
@@ -612,7 +620,23 @@ defmodule ProjectName.MakeOptions do
       end
     end)
 
-    out
+    Enum.reduce(["clean" | Enum.map(@clean, &O.path("clean." <> &1))], out, &without_path(&2, &1))
+  end
+
+  defp without_path(map, path) do
+    case String.split(path, ".", parts: 2) do
+      [key] ->
+        H.without(map, key)
+
+      [key, rest] ->
+        if S.ismap(map) and S.ismap(S.getprop(map, key)) do
+          out = H.without(map, key)
+          S.setprop(out, key, without_path(S.getprop(map, key), rest))
+          out
+        else
+          map
+        end
+    end
   end
 
   defp plain(node, name) do

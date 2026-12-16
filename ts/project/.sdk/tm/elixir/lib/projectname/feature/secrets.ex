@@ -15,14 +15,11 @@
 # are asked in order, and moving a credential from code to a vault becomes
 # a configuration change.
 #
-# WHERE THE CREDENTIAL LIVES: in FEATURE STATE, never in the shared options
-# map, as in every port, and elixir needs it for two reasons of its own. The
-# options node is the client's single live struct node, read raw by every
-# concurrent operation, so a feature that mutated it would race them; and
-# `prepare_auth` reads a CLONE of it (`opts_map/1`), so the write would in
-# any case have to land before the clone was taken, which the async chain
-# cannot promise. The header the wire sees is identical, because the
-# transport wrapper below rebuilds it exactly as prepare_auth does.
+# WHERE THE CREDENTIAL LIVES: in FEATURE STATE, never in the options, as in
+# every port. A request reads the options from the table make_options built
+# when the client was made, so a write there would reach no request. The
+# header the wire sees is identical, because the transport wrapper below
+# rebuilds it exactly as prepare_auth does.
 #
 # WHERE RESOLUTION HAPPENS: at the TRANSPORT SEAM, for the same reason go
 # resolves there. `direct/2` and `graphql/4` run NO feature hooks at all -
@@ -78,6 +75,7 @@ defmodule ProjectName.Feature.Secrets do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.Feature, as: F
+  alias ProjectName.Option, as: O
 
   # The elixir sekreto port has no `SpecOf` (go and py both do), so a spec
   # given as SDK option data is built here. The field lists come from the
@@ -106,22 +104,19 @@ defmodule ProjectName.Feature.Secrets do
     active = F.init_common(f, ctx, options)
 
     if active do
-      client = S.getprop(ctx, "client")
-
-      # The LIVE options node, not a clone: `auth` suppression and the
-      # starting `apikey` are read from it on every request, and this
-      # feature never writes to it.
-      S.setprop(f, "_liveopts", S.getprop(client, "options"))
+      # The client's root context: `auth` suppression and the starting
+      # `apikey` are read through it on every request.
+      S.setprop(f, "_rootctx", ctx)
 
       # What prepare_auth was generated from: the config declares auth only
       # where it places a credential, and composes Basic where the primary or
       # a scheme the caller may choose is Basic.
-      declared = S.getpath(S.getprop(ctx, "config"), "options.auth")
+      declared = O.config_option(ctx, O.entry("auth"))
       schemes = S.getprop(S.getprop(ctx, "config"), "schemes")
       S.setprop(f, "_declared", S.ismap(declared))
 
       S.setprop(f, "_basic",
-        (S.ismap(declared) and S.getprop(declared, "basic") == true) or
+        (S.ismap(declared) and O.config_option(ctx, O.entry("auth.basic")) == true) or
           (S.islist(schemes) and
              Enum.any?(0..(S.size(schemes) - 1)//1, &("basic" == S.getprop(S.getelem(schemes, &1), "kind")))))
 
@@ -239,8 +234,6 @@ defmodule ProjectName.Feature.Secrets do
   # ---- the chain -----------------------------------------------------------
 
   defp chain(f, options, xopts, exchange, name) do
-    liveopts = S.getprop(f, "_liveopts")
-
     # The explicit credential, when set, is the first store in the chain.
     #
     # WHICH option that is depends on the exchange. Without one, the secret
@@ -253,7 +246,7 @@ defmodule ProjectName.Feature.Secrets do
     given =
       cond do
         exchange == nil ->
-          [{name, S.getprop(liveopts, "apikey")}]
+          [{name, opt(f, "apikey")}]
 
         exchange.grant == @grant_client ->
           [{@client_id, S.getprop(xopts, "clientid")},
@@ -556,15 +549,14 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # The access token this client already holds: the resolved one, else the
-  # starting `apikey` OPTION (read from the frozen options node - no feature
-  # ever writes it).
+  # starting `apikey` option.
   defp held(f) do
     cred = getcred(f)
 
     if cred != "" do
       cred
     else
-      k = tostr(S.getprop(S.getprop(f, "_liveopts"), "apikey"))
+      k = tostr(opt(f, "apikey"))
       S.setprop(f, "_cred", k)
       k
     end
@@ -634,7 +626,7 @@ defmodule ProjectName.Feature.Secrets do
   # prepare_auth's decision: suppressed where the config declares no auth,
   # and where `auth` is nil.
   defp suppressed?(f),
-    do: S.getprop(f, "_declared") != true or S.getprop(S.getprop(f, "_liveopts"), "auth") == nil
+    do: S.getprop(f, "_declared") != true or opt(f, "auth") == nil
 
   # Buy a token and try the request again when the API says the current one
   # is spent.
@@ -701,7 +693,7 @@ defmodule ProjectName.Feature.Secrets do
       # auth is suppressed - but this is the function that writes the
       # credential, so it is where the rule has to hold.
       # The header prepare_auth writes: auth.name, lower-cased.
-      name = S.getpath(S.getprop(f, "_liveopts"), "auth.name")
+      name = opt(f, "auth.name")
       name = if is_binary(name) and name != "", do: String.downcase(name), else: "authorization"
 
       if suppressed?(f) or token == "" do
@@ -709,11 +701,11 @@ defmodule ProjectName.Feature.Secrets do
       else
         value =
           if S.getprop(f, "_basic") == true and
-               S.getpath(S.getprop(f, "_liveopts"), "auth.basic") == true,
+               opt(f, "auth.basic") == true,
              do: pair(f, token),
              else: token
 
-        prefix = S.getpath(S.getprop(f, "_liveopts"), "auth.prefix")
+        prefix = opt(f, "auth.prefix")
         prefix = if is_binary(prefix), do: prefix, else: ""
         S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
       end
@@ -724,7 +716,7 @@ defmodule ProjectName.Feature.Secrets do
 
   # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
   defp pair(f, token) do
-    joined = Base.encode64(token <> ":" <> tostr(S.getprop(S.getprop(f, "_liveopts"), "secret")))
+    joined = Base.encode64(token <> ":" <> tostr(opt(f, "password")))
     register(f, joined)
     joined
   end
@@ -767,11 +759,9 @@ defmodule ProjectName.Feature.Secrets do
     if lacking != nil do
       {:error, lacking}
     else
-      options = ProjectName.options_map(S.getprop(f, "client"))
-
       # Without exchange.url the token endpoint is RELATIVE to the base, which
       # already carries whatever account or tenant segment the server URL declares.
-      base = String.replace(tostr(S.getprop(options, "base")), ~r{/+$}, "")
+      base = String.replace(tostr(opt(f, "base")), ~r{/+$}, "")
       url = if x.url == "", do: base <> "/" <> String.replace(x.path, ~r{^/+}, ""), else: x.url
 
       # The body is MARSHALLED, never concatenated: a refresh token (or a
@@ -855,7 +845,7 @@ defmodule ProjectName.Feature.Secrets do
         if tostr(S.getprop(f, key)) == "",
           do: err("secrets_no_client",
                 "secrets: no client credentials: the provider chain has no '" <> name <>
-                  "', and feature.secrets.exchange." <> option <> " is unset")
+                  "', and " <> O.feature_path("secrets", "exchange") <> "." <> option <> " is unset")
       end
     )
   end
@@ -864,7 +854,7 @@ defmodule ProjectName.Feature.Secrets do
     err("secrets_no_refresh",
       "secrets: no refresh token: the provider chain has no '" <>
         tostr(S.getprop(f, "_secretname")) <>
-        "', and feature.secrets.exchange.refresh is unset")
+        "', and " <> O.feature_path("secrets", "exchange") <> ".refresh is unset")
   end
 
   defp lacking(_f, false, _refresh), do: nil
@@ -978,6 +968,9 @@ defmodule ProjectName.Feature.Secrets do
   defp intor(v, d), do: if(is_number(v) and not is_boolean(v), do: trunc(v), else: d)
 
   defp tostr(v), do: if(is_binary(v), do: v, else: "")
+
+  # The client's options as make_options left them; this feature never writes them.
+  defp opt(f, id), do: O.option(S.getprop(f, "_rootctx"), O.entry(id))
 
   defp err(code, msg), do: ProjectName.Error.new(code, msg, nil)
 

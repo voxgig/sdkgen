@@ -264,7 +264,7 @@ defmodule ProjectName.Feature.Paging do
 
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = S.getprop(ctx, "spec")
-        base = if spec != nil, do: S.getprop(spec, "base"), else: S.getprop(S.getprop(ctx, "options"), "base")
+        base = if spec != nil, do: S.getprop(spec, "base"), else: ProjectName.Option.option(ctx, ProjectName.Option.entry("base"))
 
         next_val =
           if is_binary(next_val) and spec != nil,

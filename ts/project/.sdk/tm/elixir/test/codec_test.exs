@@ -11,7 +11,7 @@ defmodule ProjectName.CodecSlots do
   def entries(node), do: if(S.isnode(node), do: H.entries(node), else: [])
 
   def module(ename) do
-    probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1", "auth", nil]))
+    probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", nil])))
     mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
@@ -175,7 +175,7 @@ defmodule ProjectName.CodecTest do
   end
 
   defp entity(base, ename) do
-    client = ProjectName.new(S.jm(["base", base, "auth", nil]))
+    client = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", nil])))
     Code.ensure_loaded(ProjectName)
     accessor = String.to_atom(ename)
     assert function_exported?(ProjectName, accessor, 2), "no accessor for " <> ename
@@ -304,7 +304,7 @@ defmodule ProjectName.CodecTest do
 
   defp run(:bare, ename, opname, action, _label, net, base) do
     point = point_of(ename, opname, action)
-    small = ProjectName.new(S.jm(["base", base, "auth", nil, "maxBuffer", 1024]))
+    small = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", nil, "maxBuffer", 1024])))
     {ent, mod} = entity_of(small, ename)
     mod.data_set(ent, jmap(params(point)))
     mod.match_set(ent, jmap(params(point)))
@@ -775,11 +775,11 @@ defmodule ProjectName.CodecOriginsTest do
 
   defp headers, do: S.jm(["authorization", "Bearer " <> @secret])
 
-  defp client(api, extra \\ [], hosts \\ nil), do: ProjectName.new(client_opts(api, extra, hosts))
+  defp client(api, extra \\ [], hosts \\ nil), do: ProjectName.new(ProjectName.Omni.at_path(client_opts(api, extra, hosts)))
 
   defp streamer(api) do
     opts = client_opts(api, [], nil)
-    ProjectName.new(ProjectName.Omni.keyed(opts) || opts)
+    ProjectName.new(ProjectName.Omni.at_path(ProjectName.Omni.keyed(opts) || opts))
   end
 
   defp client_opts(api, extra, hosts) do
@@ -1016,7 +1016,8 @@ defmodule ProjectName.TransferLimitsTest do
   # ---- helpers ----------------------------------------------------------------
 
   defp client(base, limits) do
-    ProjectName.new(S.jm(["base", base, "auth", nil, "feature", S.jm(["binary", S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))])]))
+    ProjectName.new(ProjectName.Omni.at_path(
+      S.jm(["base", base, "auth", nil, "feature", S.jm(["binary", S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))])])))
   end
 
   defp call(base, limits, method, direction) do
@@ -1189,7 +1190,7 @@ defmodule ProjectName.CodecCoreReadTest do
       {S.jm(["status", 200, "statusText", "OK", "headers", jmap(headers), "json", fn -> nil end, "stream", body]), nil}
     end
 
-    sdk = ProjectName.new(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", fetch}])}]))
+    sdk = ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", fetch}])}])))
     ent = apply(ProjectName, String.to_atom(@slot.entity), [sdk, nil])
     mod = S.getprop(ent, "_module")
     ids = jmap(Enum.map(@slot.params, &{&1, "p1"}))

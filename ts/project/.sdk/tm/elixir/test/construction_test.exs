@@ -8,13 +8,14 @@ defmodule ProjectName.ConstructionTest do
   use ExUnit.Case
 
   alias Voxgig.Struct, as: S
+  alias ProjectName.Omni
 
   # A base of its own, so the client takes the first scheme, not a server's.
   @keyless_base "https://keyless.example.test"
 
   test "keyless" do
     config = ProjectName.Config.shared_config()
-    options = map_or(S.getprop(config, "options"), S.jm([]))
+    options = Omni.at_home(map_or(S.getprop(config, "options"), S.jm([])))
     schemes = S.getprop(config, "schemes")
 
     scheme =
@@ -51,7 +52,7 @@ defmodule ProjectName.ConstructionTest do
   # switched off it says that, and with a credential it reads as it always has.
   test "keyless 401" do
     config = ProjectName.Config.shared_config()
-    options = map_or(S.getprop(config, "options"), S.jm([]))
+    options = Omni.at_home(map_or(S.getprop(config, "options"), S.jm([])))
     schemes = S.getprop(config, "schemes")
 
     scheme =
@@ -89,7 +90,7 @@ defmodule ProjectName.ConstructionTest do
             "alias", S.jm([]), "transform", S.jm([])])
 
     answer = fn extra ->
-      client = ProjectName.new(S.jm(["base", @keyless_base, "utility", S.jm(["fetcher", fetcher])] ++ extra))
+      client = ProjectName.new(Omni.at_path(S.jm(["base", @keyless_base, "utility", S.jm(["fetcher", fetcher])] ++ extra)))
       utility = ProjectName.get_utility(client)
       ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(client))
 
@@ -128,7 +129,7 @@ defmodule ProjectName.ConstructionTest do
 
           if length(needs) > 1 do
             others = tl(needs)
-            assert bare <> unset.([hd(needs)]) == answer.(Enum.flat_map(others, &[&1, "k1"]))
+            assert bare <> unset.([hd(needs)]) == answer.(Enum.flat_map(others, &[Omni.home_of(&1), "k1"]))
             IO.puts("keyless: 401 with " <> Enum.join(others, " and ") <> " set names " <> hd(needs))
           end
         end
@@ -138,7 +139,7 @@ defmodule ProjectName.ConstructionTest do
           IO.puts("keyless: 401 with auth off says so")
         end
 
-        keyed = answer.(Enum.flat_map(if([] == needs, do: ["apikey"], else: needs), &[&1, "k1"]))
+        keyed = answer.(Enum.flat_map(if([] == needs, do: ["apikey"], else: needs), &[Omni.home_of(&1), "k1"]))
         assert bare == keyed
         IO.puts("keyless: 401 with a credential reads " <> keyed)
 
@@ -185,12 +186,113 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
+  # The client reads its options once, from a map of its own that options_map
+  # copies. Its maps are mutable nodes, so each write below has an elixir form:
+  # a header added inside the options' headers, a replaced base, and a new map
+  # assigned to the options field. None changes a request.
+  test "a write into the options changes no request" do
+    {:ok, sent} = Agent.start_link(fn -> [] end)
+
+    fetcher = fn _ctx, url, fetchdef ->
+      given = S.getprop(fetchdef, "headers")
+
+      probes =
+        if S.ismap(given),
+          do: given |> S.keysof() |> Enum.map(&String.downcase/1) |> Enum.filter(&String.starts_with?(&1, "x-probe-")),
+          else: []
+
+      Agent.update(sent, &(&1 ++ [{URI.parse(to_string(url)).host, Enum.sort(probes)}]))
+
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "body", "{}",
+             "json", fn -> S.jm([]) end]), nil}
+    end
+
+    client =
+      ProjectName.new(
+        Omni.at_path(
+          S.jm(["base", @keyless_base, "auth", nil, "headers", S.jm(["x-probe-a", "1"]),
+                "utility", S.jm(["fetcher", fetcher])])
+        )
+      )
+
+    call = fn ->
+      res = ProjectName.direct(client, S.jm(["path", "/probe", "method", "GET"]))
+      assert true == S.getprop(res, "ok"), inspect(S.getprop(res, "err"))
+    end
+
+    call.()
+    S.setprop(S.getpath(S.getprop(client, "options"), Omni.path_of("headers")), "x-probe-b", "2")
+    call.()
+    S.setpath(S.getprop(client, "options"), Omni.path_of("base"), "https://elsewhere.example.test")
+    call.()
+
+    S.setprop(client, "options",
+      Omni.at_path(S.jm(["base", "https://other.example.test", "headers", S.jm(["x-probe-c", "3"])])))
+
+    call.()
+
+    assert List.duplicate({URI.parse(@keyless_base).host, ["x-probe-a"]}, 4) == Agent.get(sent, & &1)
+    held = S.getpath(ProjectName.options_map(client), Omni.path_of("headers"))
+    assert ["x-probe-a"] == Enum.filter(S.keysof(held), &String.starts_with?(&1, "x-probe-"))
+  end
+
+  # A call's own headers replace the client's of the same name in any case,
+  # nil removes one, and neither outlives the call. A value under a
+  # sensitive name is masked from then on.
+  test "a call's headers apply to that call alone" do
+    {:ok, sent} = Agent.start_link(fn -> [] end)
+
+    fetcher = fn _ctx, _url, fetchdef ->
+      given = S.getprop(fetchdef, "headers")
+
+      probes =
+        if S.ismap(given),
+          do: for(k <- S.keysof(given), String.starts_with?(String.downcase(k), "x-probe-"),
+                  into: %{}, do: {String.downcase(k), S.getprop(given, k)}),
+          else: %{}
+
+      Agent.update(sent, &(&1 ++ [probes]))
+
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "body", "{}",
+             "json", fn -> S.jm([]) end]), nil}
+    end
+
+    client =
+      ProjectName.new(
+        Omni.at_path(
+          S.jm(["base", @keyless_base, "auth", nil,
+                "headers", S.jm(["x-probe-a", "1", "x-probe-b", "1"]),
+                "utility", S.jm(["fetcher", fetcher])])
+        )
+      )
+
+    call = fn ctrl ->
+      res = ProjectName.direct(client, S.jm(["path", "/probe", "method", "GET", "ctrl", ctrl]))
+      assert true == S.getprop(res, "ok"), inspect(S.getprop(res, "err"))
+    end
+
+    call.(S.jm(["headers", S.jm(["X-Probe-A", nil, "X-PROBE-B", "2", "x-probe-token", "CALLTOKEN01"])]))
+    call.(S.jm([]))
+
+    assert [%{"x-probe-b" => "2", "x-probe-token" => "CALLTOKEN01"}, %{"x-probe-a" => "1", "x-probe-b" => "1"}] ==
+             Agent.get(sent, & &1)
+
+    refute String.contains?(ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "CALLTOKEN01"), "CALLTOKEN01")
+  end
+
   defp refused(credential) do
     {:ok, sent} = Agent.start_link(fn -> [] end)
-    err = assert_raise ProjectName.Error, fn -> ProjectName.new(keyless_opts(sent)) end
+    err = assert_raise ProjectName.Error, fn -> ProjectName.new(Omni.at_path(keyless_opts(sent))) end
     assert "auth_required" == err.code, err.msg
 
-    for name <- credential ++ ["%{\"auth\" => nil}"] do
+    # The map that switches auth off, at the path this SDK's model gives it.
+    off =
+      Omni.path_of("auth")
+      |> String.split(".")
+      |> Enum.reverse()
+      |> Enum.reduce("nil", &"%{\"#{&1}\" => #{&2}}")
+
+    for name <- credential ++ [off] do
       assert String.contains?(err.msg, name), err.msg
     end
 
@@ -200,7 +302,7 @@ defmodule ProjectName.ConstructionTest do
 
   defp sends(auth) do
     {:ok, sent} = Agent.start_link(fn -> [] end)
-    client = ProjectName.new(keyless_opts(sent))
+    client = ProjectName.new(Omni.at_path(keyless_opts(sent)))
     res = ProjectName.direct(client, S.jm(["path", "/keyless", "method", "GET"]))
     assert true == S.getprop(res, "ok"), "the request failed: " <> inspect(S.getprop(res, "err"))
 

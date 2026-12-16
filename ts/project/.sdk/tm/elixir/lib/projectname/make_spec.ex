@@ -4,6 +4,7 @@ defmodule ProjectName.MakeSpec do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Context, Media, Spec, Utility}
+  alias ProjectName.Option, as: O
 
   # Content type every GraphQL-over-HTTP request uses.
   @graphql_content_type "application/json"
@@ -22,10 +23,9 @@ defmodule ProjectName.MakeSpec do
       end
     else
       point = S.getprop(ctx, "point")
-      options = S.getprop(ctx, "options")
-      base = H.strv(S.getprop(options, "base"))
-      prefix = H.strv(S.getprop(options, "prefix"))
-      suffix = H.strv(S.getprop(options, "suffix"))
+      base = H.strv(O.option(ctx, O.entry("base")))
+      prefix = H.strv(O.option(ctx, O.entry("path.prefix")))
+      suffix = H.strv(O.option(ctx, O.entry("path.suffix")))
 
       parts =
         if point != nil do
@@ -41,14 +41,14 @@ defmodule ProjectName.MakeSpec do
       S.setprop(ctx, "spec", spec)
       S.setprop(spec, "method", Utility.prepare_method(ctx))
 
-      allow_method = S.getpath(options, "allow.method")
+      allow_method = O.entry("allow.method")
       method = S.getprop(spec, "method")
 
-      if not H.allowed?(allow_method, method) do
+      if not O.allows?(O.option(ctx, O.derived("allowmethod")), method) do
         {nil,
          Context.make_error(ctx, "spec_method_allow",
-           "Method \"" <> H.str_or(method, "") <> "\" not allowed by SDK option allow.method value: \"" <>
-             H.str_or(allow_method, "") <> "\"")}
+           "Method \"" <> H.str_or(method, "") <> "\" not allowed by SDK option " <>
+             allow_method["path"] <> " value: \"" <> H.str_or(O.option(ctx, allow_method), "") <> "\"")}
       else
         S.setprop(spec, "params", Utility.prepare_params(ctx))
         S.setprop(spec, "query", Utility.prepare_query(ctx))

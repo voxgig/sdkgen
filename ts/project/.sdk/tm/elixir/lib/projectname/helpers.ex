@@ -64,10 +64,7 @@ defmodule ProjectName.Helpers do
   def str_or(v, d) when is_binary(v), do: if(v == "", do: d, else: v)
   def str_or(_, d), do: d
 
-  def opts_map(client) do
-    o = S.clone(S.getprop(client, "options"))
-    if S.ismap(o), do: o, else: S.jm([])
-  end
+  defdelegate opts_map(client), to: ProjectName, as: :options_map
 
   def strv(v), do: if(is_binary(v), do: v, else: "")
 

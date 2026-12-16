@@ -70,12 +70,14 @@ defmodule ProjectName.ConcurrencyTest do
     end
 
     ProjectName.new(
-      S.jm([
-        "auth", nil,
-        "base", "http://concurrency.test/api",
-        "allow", S.jm(["op", "direct"]),
-        "system", S.jm(["fetch", fetch])
-      ])
+      ProjectName.Omni.at_path(
+        S.jm([
+          "auth", nil,
+          "base", "http://concurrency.test/api",
+          "allow", S.jm(["op", "direct"]),
+          "system", S.jm(["fetch", fetch])
+        ])
+      )
     )
   end
 
@@ -152,8 +154,8 @@ defmodule ProjectName.ConcurrencyTest do
     end
   end
 
-  # Requests on one client while secrets register on it: each request copies
-  # the client's options, the registry among them.
+  # Requests on one client while secrets register on it: each request reads
+  # the registry its client's context holds.
   test "concurrent requests survive registration" do
     for round <- 1..@rounds do
       client = live_client()
