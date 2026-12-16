@@ -86,15 +86,15 @@ internal fun tlsTrust(ctx: Context?): Pair<String, String>? {
   if (null == ctx) {
     return null
   }
-  val options = ctx.client?.optionsMap() ?: return null
-  val fingerprint = (Struct.getpath(options, listOf("tls", "fingerprint")) as? String)?.trim() ?: ""
-  val ca = (Struct.getpath(options, listOf("tls", "ca")) as? String)?.trim() ?: ""
+  val fingerprint = (Option.option(ctx, Option.OPTION["tls.fingerprint"]) as? String)?.trim() ?: ""
+  val ca = (Option.option(ctx, Option.OPTION["tls.ca"]) as? String)?.trim() ?: ""
   if (fingerprint.isEmpty() && ca.isEmpty()) {
     return null
   }
   val pin = fingerprint.lowercase().removePrefix("sha256:").replace(":", "")
   if (fingerprint.isNotEmpty() && !Regex("[0-9a-f]{64}").matches(pin)) {
-    throw ctx.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+    throw ctx.makeError("fetch_tls",
+      Option.path("tls.fingerprint") + " is not a SHA-256 fingerprint of 64 hex digits")
   }
   return Pair(if (fingerprint.isEmpty()) "" else pin, ca)
 }
@@ -130,7 +130,8 @@ internal fun tlsContext(pin: String, ca: String): SSLContext {
         val seen = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
           .joinToString("") { "%02x".format(it) }
         if (pin != seen) {
-          throw CertificateException("the server's certificate is not the one tls.fingerprint names")
+          throw CertificateException("the server's certificate is not the one " +
+            Option.path("tls.fingerprint") + " names")
         }
         chain[0].checkValidity()
       }
@@ -606,21 +607,17 @@ fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): 
     )
   }
 
-  val options = ctx.client!!.optionsMap()
-  if (Struct.getpath(options, listOf("feature", "test", "active")) == true) {
+  if (true == Option.featureOption(ctx, "test", "active")) {
     throw ctx.makeError(
       "fetch_test_block",
       "Request blocked as test feature is active (URL was: \"" + fullurl + "\")",
     )
   }
 
-  var sysFetch = Struct.getpath(options, listOf("system", "fetch"))
-  if (sysFetch === Struct.UNDEF) {
-    sysFetch = null
-  }
+  val sysFetch = Option.option(ctx, Option.OPTION["system.fetch"])
 
   if (sysFetch != null && sysFetch !is BiFunction<*, *, *>) {
-    throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
+    throw ctx.makeError("fetch_invalid", Option.path("system.fetch") + " is not a valid function")
   }
   val system = sysFetch as BiFunction<String, MutableMap<String, Any?>, Any?>?
 

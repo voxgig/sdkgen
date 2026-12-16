@@ -110,7 +110,7 @@ object Media {
         if (max < out.size().toLong() + n) {
           body.close()
           val msg = "A stream given as the body is read into memory before it is sent, and " +
-            "this one is longer than maxBuffer ($max bytes): send it as " +
+            "this one is longer than " + Option.path("limit.buffer") + " ($max bytes): send it as " +
             "client.binary.stream(...), which the binary feature streams."
           throw ctx?.makeError("binary_too_large", msg)
             ?: KOTLINPACKAGE.core.SdkError("binary_too_large", msg, null)
@@ -125,7 +125,8 @@ object Media {
   }
 
   internal fun maxBuffer(ctx: KOTLINPACKAGE.core.Context?): Long {
-    val fallback = Transfer.numericOption(KOTLINPACKAGE.core.Schema.optspec["maxBuffer"], 16777216L)
-    return Transfer.numericOption(ctx?.options?.get("maxBuffer"), fallback)
+    val fallback = Transfer.numericOption(
+      Option.walk(KOTLINPACKAGE.core.Schema.optspec, Option.path("limit.buffer")), 16777216L)
+    return Transfer.numericOption(Option.option(ctx, Option.OPTION["limit.buffer"]), fallback)
   }
 }

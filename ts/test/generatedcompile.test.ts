@@ -20987,6 +20987,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const gradle = 'win32' === process.platform ? null : toolchain('gradle')
       return null == gradle ? null : makeTest(['GRADLE=' + gradle])
     },
+    ran: /^\s*clean: swept [1-9]\d* surface\(s\), 0 leak\(s\)$/m,
   },
   {
     target: 'scala',
