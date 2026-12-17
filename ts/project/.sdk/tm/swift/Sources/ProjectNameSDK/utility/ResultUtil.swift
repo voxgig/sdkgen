@@ -390,12 +390,16 @@ func makeCleanConfig(_ cleanopts: Value) -> Utility.CleanConfig {
 }
 
 // A context without a registry (makeError accepts a bare one) still masks by
-// the schema defaults.
+// the schema defaults, read where the option records put them.
 func cleanConfigOf(_ ctx: Context) -> Utility.CleanConfig {
   if let cfg = ctx.cleancfg {
     return cfg
   }
-  return makeCleanConfig(gp(SdkSchema.optspec, "clean"))
+  let dflts = VMap()
+  for key in ["active", "keys", "mask", "hint", "min"] {
+    dflts.entries[key] = optionWalk(SdkSchema.optspec, optionPath("clean." + key))
+  }
+  return makeCleanConfig(.map(dflts))
 }
 
 // The encoded forms a value travels in.
@@ -421,6 +425,12 @@ func cleanAddUtil(_ ctx: Context, _ value: Value) {
 func cleanAddSensitiveUtil(_ ctx: Context, _ val: Value) {
   var seen: [ObjectIdentifier] = []
   cleanAddSensitiveAt(ctx, val, false, 0, &seen)
+}
+
+// Every scalar of a value an option record marks secret, whatever its name.
+func cleanAddSecretUtil(_ ctx: Context, _ val: Value) {
+  var seen: [ObjectIdentifier] = []
+  cleanAddSensitiveAt(ctx, val, true, 0, &seen)
 }
 
 private func cleanAddSensitiveAt(

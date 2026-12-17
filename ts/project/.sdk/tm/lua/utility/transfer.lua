@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
+local optionmod = require("utility.option")
 
 local M = {}
 
@@ -39,9 +40,7 @@ end
 
 
 local function binary_options(ctx)
-  local opts = type(ctx) == "table" and ctx.options or nil
-  local b = type(opts) == "table" and vs.getpath(opts, "feature.binary") or nil
-  return type(b) == "table" and b or {}
+  return optionmod.feature_options(type(ctx) == "table" and ctx or {}, "binary")
 end
 
 
@@ -459,7 +458,7 @@ function M.idempotent(ctx, fetchdef)
   if IDEMPOTENT[method] then
     return true
   end
-  local name = type(ctx.options) == "table" and vs.getpath(ctx.options, "feature.idempotency.header")
+  local name = optionmod.feature_option(ctx, "idempotency", "header")
   name = string.lower(type(name) == "string" and name or "idempotency-key")
   for k in pairs(fetchdef["headers"] or {}) do
     if type(k) == "string" and string.lower(k) == name then

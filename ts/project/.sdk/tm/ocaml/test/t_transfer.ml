@@ -167,9 +167,9 @@ let () =
               ("json", json_thunk Noval)]) in
       (calls, fetch) in
     let client fetch =
-      Sdk_client.make (jo [("base", Str "http://retry.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
-                           ("feature", jo [("retry", jo [("active", Bool true); ("retries", Num 3.);
-                                                         ("minDelay", Num 0.); ("jitter", Bool false)])])]) in
+      Sdk_client.make (at_path (jo [("base", Str "http://retry.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
+                                    ("feature", jo [("retry", jo [("active", Bool true); ("retries", Num 3.);
+                                                                  ("minDelay", Num 0.); ("jitter", Bool false)])])])) in
     let stream () = let q = ref ["ab"; "c"] in Func (fun _ _ _ _ -> match !q with [] -> Noval | c :: t -> q := t; Str c) in
     let send cl meth ?(headers = []) ?reopen body =
       let ctx = cl.cl_utility.u_make_context (Sdk_runtime.default_ctxspec ()) cl.cl_rootctx in
@@ -227,7 +227,7 @@ let () =
   if has_feature_named "metrics" && has_feature_named "audit" then
     test "metrics_audit.bytes_moved" (fun () ->
         let cl = Sdk_client.test_with Noval
-            (jo [("feature", jo [("metrics", jo [("active", Bool true)]); ("audit", jo [("active", Bool true)])])]) in
+            (at_path (jo [("feature", jo [("metrics", jo [("active", Bool true)]); ("audit", jo [("active", Bool true)])])])) in
         let u = cl.cl_utility in
         let run opname transfer body =
           let ctx = u.u_make_context

@@ -1,11 +1,12 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { kotlinPackage, kotlinString, kotlinVarName } from './utility_kotlin'
+import { kotlinOptions, kotlinPackage, kotlinString, kotlinVarName } from './utility_kotlin'
 
 import { LANG } from './Language_kotlin'
 
@@ -67,9 +68,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.core.' + SDK + '\n' +
     (error ? 'import ' + pkg + '.core.SdkError\n' : '') +
     'import ' + pkg + '.entity.' + cls + '\n\n'
-  const opened = 'val client = ' + SDK + '(' + (feature ?
-    'mutableMapOf<String, Any?>("feature" to mapOf("binary" to mapOf("active" to true)))' :
-    'null') + ')\n'
+  const switched = feature ? optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const opened = 'val client = ' + SDK + '(' +
+    (0 === switched.length ? 'null' : kotlinOptions(switched, 'mapOf(')) + ')\n'
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'val ' + eVar + ' = client.' + accessor + '(null) as ' + cls + '\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -128,9 +131,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts, ctrl)',
         returns: 'ByteArray',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), ' +
-          'within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' +
+          within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

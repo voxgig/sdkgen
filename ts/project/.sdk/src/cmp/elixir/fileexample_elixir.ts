@@ -1,11 +1,11 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileExampleVarName,
-  entityCollection, fileMethods, entitySession,
+  entityCollection, fileMethods, entitySession, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { elixirLit, elixirString } from './utility_elixir'
+import { elixirLit, elixirOptions, elixirString } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -48,8 +48,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const accessor = Name + '.' + elixirAccessor(ent, entityCollection(model)) + '(sdk)'
   const handle = (slot: string) =>
     mod + '.binary(' + eVar + ('' === slot ? '' : ', ' + elixirString(slot)) + ')'
-  const opened = feature ? 'sdk = ' + Name + '.new(' + Name +
-    '.Helpers.deep(%{"feature" => %{"binary" => %{"active" => true}}}))\n' : ''
+  const opened = feature ? 'sdk = ' + Name + '.new(' + Name + '.Helpers.deep(' +
+    elixirOptions(optionPairs(model, [['feature.binary.active', 'true']])) + '))\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const H = Name + '.BinaryHandle'
 
@@ -113,8 +115,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns: 'binary()',
         desc: feature ?
           'The content as a binary, whole or one `range` (`[start: 0, length: 4]` or ' +
-          '`[last: 4]`), within `maxBuffer`. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content as a binary, within `maxBuffer`.',
+          '`[last: 4]`)' + within + '. Options: `range`, `acceptWhole`, `ifMatch`.' :
+          'The whole content as a binary' + within + '.',
       },
       put: {
         name: '`put/4`',

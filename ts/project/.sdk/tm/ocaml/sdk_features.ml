@@ -221,7 +221,9 @@ let retry_feature () : feature =
     let meth = String.uppercase_ascii (opt_str fetchdef "method" ~default:"GET") in
     List.mem meth ["GET"; "HEAD"; "OPTIONS"; "PUT"; "DELETE"; "TRACE"]
     || (let name = String.lowercase_ascii
-            (opt_str (getpath_s ctx.c_options "feature.idempotency") "header" ~default:"idempotency-key") in
+            (match Sdk_option.feature_option ctx "idempotency" "header" with
+             | Str s -> s
+             | _ -> "idempotency-key") in
         List.exists (fun k -> String.lowercase_ascii k = name) (keysof (getp fetchdef "headers"))) in
   let spent res err raised =
     let failed = match raised, err with
@@ -1730,7 +1732,9 @@ let paging_feature () : feature =
               * ends the walk. *)
              let base = match ctx.c_spec with
                | Some sp -> sp.sp_base
-               | None -> get_str_d ctx.c_options "base" "" in
+               | None -> (match Sdk_option.option ctx (Sdk_option.entry "base") with
+                   | Str s -> s
+                   | _ -> "") in
              (match ctx.c_spec, getp paging "next" with
               | Some sp, Str l -> setp paging "next" (Str (paging_resolve l sp.sp_url))
               | _ -> ());
@@ -2584,7 +2588,7 @@ let test_feature () : feature =
 let make_client_base ~(config : value) ~(make_feature : string -> feature) (options : value) : sdk_client =
   let utility = new_utility () in
   register utility;
-  let client = { cl_mode = "live"; cl_features = []; cl_options = Noval;
+  let client = { cl_mode = "live"; cl_features = []; cl_options = Noval; cl_held = Noval;
                  cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
                  cl_signer = None } in
   let rootopts = if is_noval options then empty_map () else options in
@@ -2594,22 +2598,22 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
                                   cs_shared = Some (empty_map ()) } None in
   client.cl_rootctx <- Some rootctx;
   let opts = utility.u_make_options rootctx in
-  client.cl_options <- opts;
-  if getpath_s opts "feature.test.active" = Bool true then client.cl_mode <- "test";
-  rootctx.c_options <- opts;
+  client.cl_held <- opts;
+  (* Copies: the pipeline reads the table, so a write into either changes no request. *)
+  client.cl_options <- clone opts;
+  rootctx.c_options <- clone opts;
+  if is_true (Sdk_option.feature_option rootctx "test" "active") then client.cl_mode <- "test";
   (* Add features in the resolved order (make_options records an explicit
      array order, else defaults to test-first). Ordering matters: the `test`
      feature installs the base mock transport and the features whose model
      declares `transport: 'wrap'` wrap whatever is current, so `test` must be
      added before them to sit at the base of the wrapper chain. *)
-  let feature_opts = match to_map (getp opts "feature") with Map _ as m -> m | _ -> empty_map () in
-  let feature_order = match getpath_s opts "__derived__.featureorder" with List r -> !r | _ -> [] in
+  let feature_order =
+    match Sdk_option.option rootctx Sdk_option.derived_featureorder with List r -> !r | _ -> [] in
   List.iter (fun fname_v ->
       match fname_v with
-      | Str fname ->
-        (match to_map (getp feature_opts fname) with
-         | Map _ as fopts -> if getp fopts "active" = Bool true then utility.u_feature_add rootctx (make_feature fname)
-         | _ -> ())
+      | Str fname when is_true (Sdk_option.feature_option rootctx fname "active") ->
+        utility.u_feature_add rootctx (make_feature fname)
       | _ -> ())
     feature_order;
   (* A signer wraps the base transport wherever it sits in the order: it
@@ -2630,21 +2634,20 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
   let fetchargs = if is_noval fetchargs then empty_map () else fetchargs in
   let ctrl = match to_map (getp fetchargs "ctrl") with Map _ as m -> m | _ -> empty_map () in
   let ctx = u.u_make_context { (default_ctxspec ()) with cs_opname = Some "prepare"; cs_ctrl = Some ctrl } client.cl_rootctx in
-  let options = client.cl_options in
+  let text id = match Sdk_option.option ctx (Sdk_option.entry id) with Str s -> s | _ -> "" in
   let path = match getp fetchargs "path" with Str s -> s | _ -> "" in
   let method_ = String.uppercase_ascii
       (match getp fetchargs "method" with Str s when s <> "" -> s | _ -> "GET") in
-  let allow_method = getpath_s options "allow.method" in
-  if not (allow_list_has allow_method method_) then
+  if not (Sdk_option.allows (Sdk_option.option ctx Sdk_option.derived_allowmethod) method_) then
     raise (Sdk_error_exc (ctx_make_error ctx "spec_method_allow"
-      ("Method \"" ^ method_ ^ "\" not allowed by SDK option allow.method value: \"" ^
-       (match allow_method with Str s -> s | _ -> "") ^ "\"")));
+      ("Method \"" ^ method_ ^ "\" not allowed by SDK option " ^ Sdk_option.path "allow.method"
+       ^ " value: \"" ^ text "allow.method" ^ "\"")));
   let params = direct_params ctx path (to_map (getp fetchargs "params")) in
   let query = match to_map (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
   let headers = u.u_prepare_headers ctx in
-  let base = match getp options "base" with Str s -> s | _ -> "" in
-  let prefix = match getp options "prefix" with Str s -> s | _ -> "" in
-  let suffix = match getp options "suffix" with Str s -> s | _ -> "" in
+  let base = text "base" in
+  let prefix = text "path.prefix" in
+  let suffix = text "path.suffix" in
   let sp = new_spec (jo [("base", Str base); ("prefix", Str prefix); ("suffix", Str suffix);
                          ("path", Str path); ("method", Str method_); ("params", params);
                          ("query", query); ("headers", headers); ("body", getp fetchargs "body");
@@ -2664,14 +2667,17 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
 
 (* Is this raw-access op permitted by the SDK's allow.op option? *)
 let op_allowed (client : sdk_client) (op : string) : bool =
-  allow_list_has (getpath_s client.cl_options "allow.op") op
+  match client.cl_rootctx with
+  | Some root -> Sdk_option.allows (Sdk_option.option root Sdk_option.derived_allowop) op
+  | None -> false
 
 let op_denied (client : sdk_client) (op : string) : value =
-  let allow = match getpath_s client.cl_options "allow.op" with
-    | Str s -> s | _ -> "" in
+  let allow = match client.cl_rootctx with
+    | Some root -> (match Sdk_option.option root (Sdk_option.entry "allow.op") with Str s -> s | _ -> "")
+    | None -> "" in
   jo [("ok", Bool false);
       ("err", Str ("ProjectNameSDK: " ^ op ^ ": operation not allowed by" ^
-                   " SDK option allow.op value: \"" ^ allow ^ "\""))]
+                   " SDK option " ^ Sdk_option.path "allow.op" ^ " value: \"" ^ allow ^ "\""))]
 
 (* Ungated request path shared by direct and graphql, each of which checks its
  * own allow.op token first. Separate, rather than a flag on fetchargs: a
@@ -2775,7 +2781,11 @@ let sdk_test ~(config : value) ~(make_feature : string -> feature) (testopts : v
   let sdkopts = match clone (if is_noval sdkopts then empty_map () else sdkopts) with Map _ as m -> m | _ -> empty_map () in
   let testopts = match clone (if is_noval testopts then empty_map () else testopts) with Map _ as m -> m | _ -> empty_map () in
   setp testopts "active" (Bool true);
-  ignore (setpath sdkopts (Str "feature.test") testopts);
+  (* Each test option at its own path, wherever the model places it. *)
+  ignore (setpath sdkopts (Str (Sdk_option.path "feature" ^ ".test")) (empty_map ()));
+  List.iter (fun key ->
+      ignore (setpath sdkopts (Str (Sdk_option.feature_path "test" key)) (getprop_raw testopts key)))
+    (keysof testopts);
   let sdk = make_client_base ~config ~make_feature sdkopts in
   sdk.cl_mode <- "test";
   sdk

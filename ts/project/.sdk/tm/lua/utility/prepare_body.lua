@@ -3,6 +3,7 @@
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
+local optionmod = require("utility.option")
 
 -- A list, load or remove routed to a method with a body sends the match
 -- fields that body declares, never a path parameter, and never a header,
@@ -85,12 +86,13 @@ local function prepare_body_util(ctx)
       -- A caller's bare stream can be read once; it is read now, within
       -- maxBuffer, so that a retry sends the same bytes. A source's stream is
       -- never buffered.
-      local max = vs.getprop(ctx.options or {}, "maxBuffer")
+      local buffer = optionmod.OPTION["limit.buffer"]
+      local max = optionmod.option(ctx, buffer)
       max = type(max) == "number" and max or 16777216
       local raw = media.raw_body(ctx.sources, max)
       if raw == nil and type(ctx.sources) == "table" and ctx.sources[media.RAW_BODY] ~= nil then
         return nil, ctx:make_error("binary_too_large", "A stream given as the body is read into " ..
-          "memory before it is sent, and this one is longer than maxBuffer (" ..
+          "memory before it is sent, and this one is longer than " .. buffer.path .. " (" ..
           string.format("%d", max) .. " bytes): send it as client.binary.stream(...), which " ..
           "the binary feature streams.")
       end

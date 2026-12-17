@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { LANG, luaKey } from './Language_lua'
+import { luaObject } from './utility_lua'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -27,10 +28,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `os.getenv("${env}")`])
+  const fetchClient = `sdk.new(${luaObject(optionPairs(model, [...credential,
+    ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op) — never fabricate a
@@ -150,12 +155,7 @@ local function mock_fetch(url, init)
   }, nil
 end
 
-local client = sdk.new({${credential.map(([name, env]) => `\n  ${name} = os.getenv("${env}"),`).join('')}
-  base = "http://localhost:8080",
-  system = {
-    fetch = mock_fetch,
-  },
-})
+local client = ${fetchClient}
 \`\`\`
 
 ### Run live tests

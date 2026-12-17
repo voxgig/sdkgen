@@ -5,6 +5,7 @@ import {
   fact,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -28,6 +29,8 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = Object.fromEntries(optionTable(model, target.name)
+    .map(({ id, ...entry }: any) => [id, entry]))
 
   // Beside Config.kt, and for the same reason: core owns the generated data,
   // so nothing in utility or feature has to reach up for it.
@@ -41,8 +44,8 @@ import ${kotlinpackage}.utility.Json
  * ${model.const.Name} ${fact(target, 'title')} SDK: generated schemas. Do not edit.
  *
  * Generated from the model: \`main.kit.optspec\` and each feature's
- * \`config.options\` for the option spec; entity \`fields{}.type\` for the
- * entity specs.
+ * \`config.options\` for the option spec; the option records for the option
+ * table; entity \`fields{}.type\` for the entity specs.
  */
 @Suppress("UNCHECKED_CAST")
 object Schema {
@@ -65,6 +68,15 @@ object Schema {
     Json.parse(entityspecJson()) as MutableMap<String, Any?>
   }
 
+  /**
+   * Each option by id: its slot in the table make-options builds, the path a
+   * caller sets it at, the earlier paths a caller is refused at, and its flags.
+   */
+  val option: Map<String, OptionEntry> by lazy {
+    (Json.parse(optionJson()) as Map<String, Any?>)
+      .mapValues { (_, entry) -> OptionEntry.of(entry)!! }
+  }
+
   private fun optspecJson(): String {
     val b = StringBuilder()
 `)
@@ -79,6 +91,15 @@ object Schema {
 `)
 
     Content(jsonAppendLines(entityspec, 'b'))
+
+    Content(`    return b.toString()
+  }
+
+  private fun optionJson(): String {
+    val b = StringBuilder()
+`)
+
+    Content(jsonAppendLines(option, 'b'))
 
     Content(`    return b.toString()
   }

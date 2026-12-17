@@ -4,6 +4,7 @@ defmodule ProjectName.MakePoint do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Context, Param, Utility}
+  alias ProjectName.Option, as: O
 
   # A terminal parameter marks a record route (/boards/{id}); a
   # cross-reference ends in the relationship's name (/posts/{id}/author), and
@@ -134,21 +135,21 @@ defmodule ProjectName.MakePoint do
       end
     else
       op = S.getprop(ctx, "op")
-      options = S.getprop(ctx, "options")
       opname = S.getprop(op, "name")
-      allow_op = S.getpath(options, "allow.op")
+      allow_op = O.entry("allow.op")
+      allowop = O.option(ctx, O.derived("allowop"))
       points = S.getprop(op, "points")
       npoints = S.size(points)
 
       cond do
-        not Enum.any?(H.op_keys(ctx), &H.allowed?(allow_op, &1)) ->
+        not Enum.any?(H.op_keys(ctx), &O.allows?(allowop, &1)) ->
           action = H.op_action(ctx)
 
           {nil,
            Context.make_error(ctx, "point_op_allow",
              "Operation \"" <> opname <> if(action == nil, do: "", else: ":" <> action) <>
-               "\" not allowed by SDK option allow.op value: \"" <>
-               H.str_or(allow_op, "") <> "\"")}
+               "\" not allowed by SDK option " <> allow_op["path"] <> " value: \"" <>
+               H.str_or(O.option(ctx, allow_op), "") <> "\"")}
 
         npoints == 0 ->
           {nil,

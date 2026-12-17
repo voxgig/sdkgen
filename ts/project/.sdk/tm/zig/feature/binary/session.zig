@@ -11,6 +11,7 @@ const control = @import("../../core/control.zig");
 const transfer = @import("../../core/transfer.zig");
 const types = @import("../../core/types.zig");
 const feature = @import("../binary.zig");
+const option = @import("../../utility/option.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -264,8 +265,8 @@ fn originText(url: []const u8) ?[]const u8 {
 }
 
 fn apiOrigin(ctx: *Context) ?[]const u8 {
-    const client = ctx.client orelse return null;
-    return originText(h.get_str(client.options_map(), "base") orelse return null);
+    const base = option.option(ctx, option.entry("base"));
+    return originText(if (base == .string) base.string else return null);
 }
 
 // The API's own origin, or a host the hosts option names.

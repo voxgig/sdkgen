@@ -85,7 +85,7 @@ class PrimaryUtilityTest {
     }
 
     fun getOnlyProbe(): String {
-      val liveClient = ProjectNameSDK(fhMap("base", "http://127.0.0.1:9", "auth", null))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://127.0.0.1:9", "auth", null)))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "create", "client", liveClient, "utility", liveUtility), null)
@@ -320,7 +320,9 @@ class PrimaryUtilityTest {
     val initClient = ProjectNameSDK.testSDK()
     val initUtility = initClient.getUtility()
     val ctx = makeTestCtx(initClient, initUtility, null)
-    ctx.options!!["feature"] = fhMap("initfeat", fhMap("active", true))
+    // Options of its own, read as given: a context with no table.
+    ctx.optable = null
+    ctx.options = RunnerSupport.atPath(fhMap("feature", fhMap("initfeat", fhMap("active", true))))
 
     val initCalled = booleanArrayOf(false)
     val feature = TestInitFeature()
@@ -337,7 +339,8 @@ class PrimaryUtilityTest {
     val initClient = ProjectNameSDK.testSDK()
     val initUtility = initClient.getUtility()
     val ctx = makeTestCtx(initClient, initUtility, null)
-    ctx.options!!["feature"] = fhMap("nofeat", fhMap("active", false))
+    ctx.optable = null
+    ctx.options = RunnerSupport.atPath(fhMap("feature", fhMap("nofeat", fhMap("active", false))))
 
     val initCalled = booleanArrayOf(false)
     val feature = TestInitFeature()
@@ -355,7 +358,7 @@ class PrimaryUtilityTest {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     val liveClient = ProjectNameSDK(
-      fhMap(
+      RunnerSupport.atPath(fhMap(
         "auth", null,
         "base", "http://localhost:8080",
         "system",
@@ -366,7 +369,7 @@ class PrimaryUtilityTest {
             fhMap("status", 200, "statusText", "OK")
           },
         ),
-      ),
+      )),
     )
     val liveUtility = liveClient.getUtility()
     val ctxmap = linkedMapOf<String, Any?>()
@@ -388,12 +391,12 @@ class PrimaryUtilityTest {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     val blockedClient = ProjectNameSDK(
-      fhMap(
+      RunnerSupport.atPath(fhMap(
         "auth", null,
         "base", "http://localhost:8080",
         "system",
         fhMap("fetch", BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ -> linkedMapOf() }),
-      ),
+      )),
     )
     blockedClient.mode = "test"
 
@@ -435,7 +438,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(fhMap("base", base, "auth", null))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -476,7 +479,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(fhMap("base", base, "auth", null))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -538,8 +541,8 @@ class PrimaryUtilityTest {
     // Sent by a live client that holds the secret as its apikey, which is
     // how a caller's reaches the registry.
     fun send(cleanactive: Boolean, method: String, path: String, body: String?): Map<*, *> {
-      val liveClient = ProjectNameSDK(fhMap(
-        "base", apibase, "apikey", SECRET, "auth", null, "clean", fhMap("active", cleanactive)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap(
+        "base", apibase, "apikey", SECRET, "auth", null, "clean", fhMap("active", cleanactive))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(fhMap("opname", "load"), liveClient.getRootCtx())
       val headers = fhMap(
@@ -786,6 +789,9 @@ class PrimaryUtilityTest {
     }
   }
 
+  private fun placed(options: Any?): Any? =
+    if (options is Map<*, *>) RunnerSupport.atPath(options as Map<String, Any?>) else options
+
   @Test
   fun makeFetchDefNumberDigits() {
     val client = client()
@@ -811,13 +817,18 @@ class PrimaryUtilityTest {
       val inm = Helpers.toMapAny(args.getOrNull(0))
       val ctxmap = linkedMapOf<String, Any?>()
       if (inm != null) {
-        ctxmap["options"] = inm["options"]
-        ctxmap["config"] = inm["config"]
+        ctxmap["options"] = placed(inm["options"])
+        var config = Helpers.toMapAny(inm["config"])
+        if (config != null && config["options"] is Map<*, *>) {
+          config = LinkedHashMap(config)
+          config["options"] = placed(config["options"])
+        }
+        ctxmap["config"] = config ?: inm["config"]
       }
       val ctx = utility().makeContext(ctxmap, null)
       ctx.client = client()
       ctx.utility = utility()
-      utility().makeOptions(ctx)
+      RunnerSupport.atHome(utility().makeOptions(ctx))
     }
   }
 
@@ -916,7 +927,7 @@ class PrimaryUtilityTest {
   @Test
   fun makeSpecBasic() {
     val setupOpts = RunnerSupport.getSpec(run().spec, "makeSpec", "DEF", "setup", "a")
-    val specClient = ProjectNameSDK.testSDK(null, setupOpts)
+    val specClient = ProjectNameSDK.testSDK(null, setupOpts?.let { RunnerSupport.atPath(it) })
     val specUtility = specClient.getUtility()
 
     runsection("makeSpec") { args ->
@@ -965,6 +976,7 @@ class PrimaryUtilityTest {
       }
 
       val ctx = OmniResolver.omniCtx(ctxmap, client(), utility())
+      ctx.options = ctx.options?.let { RunnerSupport.atPath(it) }
       try {
         utility().makePoint(ctx)
       } catch (e: SdkError) {
@@ -1018,14 +1030,15 @@ class PrimaryUtilityTest {
   @Test
   fun prepareAuthBasic() {
     Assumptions.assumeTrue(
-      true == Helpers.toMapAny(Config.sharedConfig()["options"])?.containsKey("auth"),
+      RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig()["options"]) ?: linkedMapOf())
+        .containsKey("auth"),
       "this SDK's config declares no auth, so it places no credential",
     )
 
     val setupOpts = RunnerSupport.keyed(
       RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"))
     Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED)
-    val authClient = ProjectNameSDK.testSDK(null, setupOpts)
+    val authClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts!!))
     val authUtility = authClient.getUtility()
 
     // The probe asks prepareAuth under the scheme this client was pinned to.
@@ -1188,6 +1201,7 @@ class PrimaryUtilityTest {
   fun resbodyRaw() {
     runcodec("resultBody", "raw", "raw") { args ->
       val ctx = OmniResolver.omniCtx(args[0], client(), utility())
+      ctx.options = ctx.options?.let { RunnerSupport.atPath(it) }
       ctx.response!!.body = sourced(ctx.response!!.body)
       utility().resultBody(ctx)
       val transfer = ctx.ctrl.transfer

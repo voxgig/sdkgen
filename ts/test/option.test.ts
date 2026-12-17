@@ -15,7 +15,7 @@ import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
 import {
-  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule,
+  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule, OWNED_TARGET,
 } from './generateharness'
 import { PAYCONEX_MODEL } from './hmacvectors'
 import { sandboxLoad } from './featureharness'
@@ -620,7 +620,7 @@ main: kit: option: {
   test('a move warns, and generates, while an active target does not read options through the table', () => {
     const warned = (extra: string) => {
       const out: any[] = []
-      warnUnreadRenames(model(extra, ['ts', 'go', 'lua']), { warn: (w: any) => out.push(w) })
+      warnUnreadRenames(model(OWNED_TARGET + extra, ['ts', 'go', 'lua']), { warn: (w: any) => out.push(w) })
       return out
     }
     const move = `main: kit: option: {
@@ -628,14 +628,14 @@ main: kit: option: {
   'feature.retry.count': path: 'feature.retry.attempts'
 }\n`
     const [w] = warned(move)
-    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['lua'], [
+    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['bash'], [
       { option: 'base', from: 'base', to: 'endpoint.base' },
       { option: 'feature.retry.count', from: 'feature.retry.retries', to: 'feature.retry.attempts' },
     ]])
-    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `lua` does not read options through the table/)
+    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `bash` does not read options through the table/)
     match(w.note, /the next major release refuses it/)
     deepStrictEqual([
-      warned(move + `main: kit: target: lua: active: false\n`),
+      warned(move + `main: kit: target: bash: active: false\n`),
       warned(`main: kit: option: 'path.suffix': active: false\n`),
       warned(`main: kit: option: base: path: 'base'\n`),
     ], [[], [], []])

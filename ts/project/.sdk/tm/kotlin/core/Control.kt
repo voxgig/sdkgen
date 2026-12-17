@@ -28,4 +28,7 @@ class Control {
   val cancelled: Boolean get() = signal?.isDone == true
   // One of the point's declared response types, sent as Accept.
   var accept: String? = null
+
+  // Headers for this call alone, over the client's headers option.
+  var headers: MutableMap<String, Any?>? = null
 }

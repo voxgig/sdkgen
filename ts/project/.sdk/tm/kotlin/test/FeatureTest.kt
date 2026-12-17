@@ -104,9 +104,9 @@ class FeatureTest {
       fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
         "body", java.io.ByteArrayInputStream("abcdefghij".toByteArray()))
     }
-    val client = KOTLINPACKAGE.core.ProjectNameSDK(fhMap("base", "http://api.test", "auth", null,
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://api.test", "auth", null,
       "system", fhMap("fetch", fetch),
-      "feature", fhMap("netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4))))))
+      "feature", fhMap("netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4)))))))
     val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
     val read = { url: String, def: MutableMap<String, Any?> ->
       val body = (ctx.utility!!.fetcher(ctx, url, def) as Map<String, Any?>)["body"] as java.io.InputStream

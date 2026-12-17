@@ -173,7 +173,8 @@
         memory (= "memory" mode)
         mx (core/buffer-max ctx)
         _ (when (and memory (some? length) (> length mx))
-            (fail ctx "binary_too_large" (str "response: body of " length " bytes exceeds maxBuffer (" (long mx) " bytes)")))
+            (fail ctx "binary_too_large" (str "response: body of " length " bytes exceeds "
+                                              (:path (core/OPTION "limit.buffer")) " (" (long mx) " bytes)")))
         offered (if (= 206 status) "" (header headers "repr-digest"))
         digest (or (offered-digest (header headers "content-digest")) (offered-digest offered))
         require (true? (vs/getprop opts "requireDigest"))
@@ -198,7 +199,7 @@
                             :else (assoc info "digest" {"algorithm" (get digest "algorithm") "verified" false})))
     {:length length
      :cap (cond memory mx (nil? length) (core/numeric-option (vs/getprop opts "maxBytes") 1073741824) :else nil)
-     :cap-name (if memory "maxBuffer" "maxBytes")
+     :cap-name (if memory (:path (core/OPTION "limit.buffer")) "maxBytes")
      :coded encoded
      :digest (when (and (some? (get plugins "digest")) (not encoded) (not (get digest "invalid"))) digest)}))
 

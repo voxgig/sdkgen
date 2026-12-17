@@ -1,11 +1,12 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { zigVarName } from './utility_zig'
+import { zigOptions, zigVarName } from './utility_zig'
 
 import { LANG } from './Language_zig'
 
@@ -70,12 +71,13 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const err = '*' + Name + 'Error'
   const handle = (slot: string) => eVar + '.binary(' + JSON.stringify(slot) + ')'
   const opened = feature ?
-    'const client = switch (sdk.' + Name + 'SDK.new(h.jo(&.{\n' +
-    '    .{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) },\n' +
-    '}))) {\n' +
+    'const client = switch (sdk.' + Name + 'SDK.new(' +
+    zigOptions(optionPairs(model, [['feature.binary.active', 'h.vbool(true)']]), '', true) + ')) {\n' +
     '    .ok => |c| c,\n' +
     '    ' + PANIC +
     '};\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = 'const ' + eVar + ' = client.' + acc + '(h.vnull());\n'
   const digest = plugins.includes('digest')
 
@@ -158,9 +160,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(' + opts + ')',
         returns: 'union { ok: []const u8, err: ' + err + ' }',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), within ' +
-          '`maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' + within +
+          '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

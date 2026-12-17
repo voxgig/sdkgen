@@ -122,7 +122,7 @@ defmodule ${Name}.HeapTest do
     testopts = S.jm(["entity", S.jm([@entity, held])])
     if net != nil, do: S.setprop(testopts, "net", net)
     feature = S.jm(Enum.flat_map(features, fn {name, opts} -> [name, S.jm(["active", true | opts])] end))
-    ${Name}.test(testopts, S.jm(["feature", feature]))
+    ${Name}.test(testopts, ${Name}.Omni.at_path(S.jm(["feature", feature])))
   end
 
   defp args(i) do
@@ -340,7 +340,7 @@ defmodule ${Name}.HeapTest do
     end
 
     later = fn hold ->
-      c = ${Name}.new(S.jm(["auth", nil, "base", "http://heap.test", "system", S.jm(["fetch", fetch.(hold)])]))
+      c = ${Name}.new(${Name}.Omni.at_path(S.jm(["auth", nil, "base", "http://heap.test", "system", S.jm(["fetch", fetch.(hold)])])))
       load(ent(c), args(1))
       {fd, method} = Agent.get(stored, & &1)
 

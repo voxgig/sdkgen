@@ -10,6 +10,7 @@
 -- fixtures.
 
 local vs = require("utility.struct.struct")
+local runner = require("test.runner")
 
 
 -- The module, or nil when it is absent; one that fails to load is raised.
@@ -144,7 +145,7 @@ local function make_client(spec)
   local client = {
     mode = "test",
     features = {},
-    _options = { base = base, headers = spec.headers or {}, feature = {} },
+    _options = runner.at_path({ base = base, headers = spec.headers or {}, feature = {} }),
   }
   function client:options_map()
     local out = vs.clone(self._options)
@@ -1609,7 +1610,7 @@ describe("feature", function()
       require("utility.register")
       local ctx = require("core.context").new({ opname = "" }, nil)
       ctx.utility = require("core.utility_type").new()
-      ctx.options = { apikey = SECRET, clean = { active = active ~= false, keys = keys } }
+      ctx.options = runner.at_path({ apikey = SECRET, clean = { active = active ~= false, keys = keys } })
       ctx.config = { options = {} }
       ctx.utility.make_options(ctx)
       return ctx.cleancfg

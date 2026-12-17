@@ -31,6 +31,9 @@ class Control {
   def cancelled: Boolean = signal != null && signal.isDone
   // One of the point's declared response types, sent as Accept.
   var accept: String = null
+
+  // Headers for this call alone, over the client's headers option.
+  var headers: JMap[String, Object] = null
 }
 
 object Control {

@@ -8,6 +8,7 @@ const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
 const root = @import("../root.zig");
+const option = @import("../utility/option.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -58,7 +59,7 @@ pub const HmacFeature = struct {
         self.active = sup.fopt_bool(options, "active", false);
         if (!self.active) return;
 
-        const format = signing_format(ctx.options) orelse return;
+        const format = signing_format(ctx) orelse return;
 
         // The signature's header is masked by its name, as a credential header is.
         const header = h.scalar_str(h.getp(format, "header"));
@@ -110,27 +111,21 @@ fn signCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.
 
 fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const format = w.format;
-    const options: Value = if (ctx.options == .object)
-        ctx.options
-    else if (ctx.client) |client| client.options_map() else h.omap();
-    const testmode = switch (h.getpath(&.{ "__derived__", "testmode" }, options)) {
-        .bool => |b| b,
-        else => false,
-    };
+    const testmode = h.veq(option.held(ctx, &option.DERIVED.testmode), h.vbool(true));
 
     const held = held_credential(ctx);
-    const id: []const u8 = if (0 < held.len) held else h.get_str(options, "apikey") orelse "";
-    const secret: []const u8 = h.get_str(options, "secret") orelse "";
+    const id: []const u8 = if (0 < held.len) held else str_of(option.held(ctx, option.entry("apikey")));
+    const secret: []const u8 = str_of(option.held(ctx, option.entry("password")));
     if (0 == id.len or 0 == secret.len) {
         if (testmode) return fetchdef;
-        const unset: []const u8 = if (0 < id.len) "secret" else "apikey";
-        return refuse(w, ctx, "hmac_credential", fmt("the hmac scheme signs with the apikey and secret " ++
-            "options, and {s} is not set", .{unset}));
+        const unset = option.path(if (0 < id.len) "password" else "apikey");
+        return refuse(w, ctx, "hmac_credential", fmt("the hmac scheme signs with the {s} and {s} " ++
+            "options, and {s} is not set", .{ option.path("apikey"), option.path("password"), unset }));
     }
 
     const decode = h.scalar_str(h.getp(format, "decode"));
     const key = key_bytes(secret, decode) orelse
-        return refuse(w, ctx, "hmac_secret", fmt("the secret option is not {s}", .{decode}));
+        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ option.path("password"), decode }));
 
     const sign_parts = h.getp(format, "sign");
     const value_parts = h.getp(format, "value");
@@ -141,19 +136,19 @@ fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Valu
             "signs, and a {s} body cannot be hashed without buffering it", .{kind})),
     } else "";
 
-    const seam: Value = if (testmode) h.getp(options, "system") else h.vnull();
+    // The seams pin a signature in test mode alone.
+    const seam_now: Value = if (testmode) option.held(ctx, option.entry("system.now")) else h.vnull();
+    const seam_nonce: Value = if (testmode) option.held(ctx, option.entry("system.nonce")) else h.vnull();
     const nonce = h.getp(format, "nonce");
     const body_format = h.getp(format, "body");
     const at = parse_url(url);
     const query_path = std.mem.eql(u8, h.scalar_str(h.getp(format, "path")), "path+query");
 
-    const seam_now = h.getp(seam, "now");
     const ms: i64 = switch (seam_now) {
         .integer => |n| n * 1000,
         .float => |f| @intFromFloat(f * 1000),
         else => h.now_ms(),
     };
-    const seam_nonce = h.getp(seam, "nonce");
 
     var values = std.StringHashMap([]const u8).init(h.A());
     values.put("method", std.ascii.allocUpperString(h.A(), h.get_str(fetchdef, "method") orelse "GET") catch "GET") catch {};
@@ -211,13 +206,17 @@ fn held_credential(ctx: *Context) []const u8 {
 }
 
 /// The chosen scheme's format; none where the client authenticates some other way.
-pub fn signing_format(options: Value) ?Value {
-    if (h.is_noval(h.getp(options, "auth"))) return null;
-    const scheme = h.getpath(&.{ "__derived__", "scheme" }, options);
+pub fn signing_format(ctx: *Context) ?Value {
+    if (h.is_noval(option.held(ctx, option.entry("auth")))) return null;
+    const scheme = option.held(ctx, &option.DERIVED.scheme);
     const kind = h.getp(scheme, "kind");
     if (kind != .string or !std.mem.eql(u8, kind.string, "hmac")) return null;
     const format = h.getp(scheme, "hmac");
     return if (format == .object) format else null;
+}
+
+fn str_of(v: Value) []const u8 {
+    return if (v == .string) v.string else "";
 }
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {

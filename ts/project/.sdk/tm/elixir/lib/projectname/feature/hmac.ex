@@ -7,6 +7,7 @@
 defmodule ProjectName.Feature.Hmac do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
+  alias ProjectName.Option, as: O
 
   def new do
     f = F.base("hmac")
@@ -19,7 +20,7 @@ defmodule ProjectName.Feature.Hmac do
 
   def init(f, ctx, options) do
     active = F.init_common(f, ctx, options)
-    format = if active, do: signing_format(S.getprop(ctx, "options")), else: nil
+    format = if active, do: signing_format(ctx), else: nil
 
     if format != nil do
       S.setprop(f, "format", format)
@@ -50,21 +51,20 @@ defmodule ProjectName.Feature.Hmac do
   end
 
   # The chosen scheme's format; none where the client authenticates some other way.
-  def signing_format(options) do
-    scheme = S.getpath(options, "__derived__.scheme")
+  def signing_format(ctx) do
+    scheme = O.option(ctx, O.derived("scheme"))
 
-    if S.getprop(options, "auth") != nil and S.ismap(scheme) and S.getprop(scheme, "kind") == "hmac",
+    if O.option(ctx, O.entry("auth")) != nil and S.ismap(scheme) and S.getprop(scheme, "kind") == "hmac",
       do: S.getprop(scheme, "hmac"),
       else: nil
   end
 
   defp sign(f, ctx, url, fetchdef) do
     format = S.getprop(f, "format")
-    options = S.getprop(ctx, "options")
-    testmode = S.getpath(options, "__derived__.testmode") == true
+    testmode = O.option(ctx, O.derived("testmode")) == true
     held = held(f)
-    id = if filled?(held), do: held, else: str(S.getprop(options, "apikey"))
-    secret = str(S.getprop(options, "secret"))
+    id = if filled?(held), do: held, else: str(O.option(ctx, O.entry("apikey")))
+    secret = str(O.option(ctx, O.entry("password")))
     sign_parts = list(S.getprop(format, "sign"))
     value_parts = list(S.getprop(format, "value"))
     hashed = "bodyhash" in sign_parts or "bodyhash" in value_parts
@@ -75,11 +75,11 @@ defmodule ProjectName.Feature.Hmac do
 
       "" == id or "" == secret ->
         refuse(f, ctx, "hmac_credential",
-          "the hmac scheme signs with the apikey and secret options, and " <>
-            if("" != id, do: "secret", else: "apikey") <> " is not set")
+          "the hmac scheme signs with the #{O.path("apikey")} and #{O.path("password")} options, and " <>
+            if("" != id, do: O.path("password"), else: O.path("apikey")) <> " is not set")
 
       nil == key_bytes(secret, S.getprop(format, "decode")) ->
-        refuse(f, ctx, "hmac_secret", "the secret option is not #{S.getprop(format, "decode")}")
+        refuse(f, ctx, "hmac_secret", "the #{O.path("password")} option is not #{S.getprop(format, "decode")}")
 
       hashed and is_atom(body_bytes(ctx, fetchdef)) ->
         refuse(f, ctx, "hmac_body",
@@ -94,13 +94,12 @@ defmodule ProjectName.Feature.Hmac do
 
         key = key_bytes(secret, S.getprop(format, "decode"))
         body = if hashed, do: body_bytes(ctx, fetchdef), else: ""
-        seam = if testmode, do: S.getprop(options, "system"), else: nil
         nonce = S.getprop(format, "nonce")
         bodyformat = S.getprop(format, "body")
         at = URI.parse(url)
         query = at.query || ""
-        seam_nonce = S.getprop(seam, "nonce")
-        seam_now = S.getprop(seam, "now")
+        seam_nonce = if testmode, do: O.option(ctx, O.entry("system.nonce"))
+        seam_now = if testmode, do: O.option(ctx, O.entry("system.now"))
 
         values = %{
           "method" => String.upcase(str(S.getprop(fetchdef, "method")) |> default("GET")),

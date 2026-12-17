@@ -19,6 +19,7 @@ import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.binary.BinarySessions
 import KOTLINPACKAGE.feature.binary.sessionAnswer
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.Transfer
 
@@ -672,11 +673,11 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     transfer["total"] = length
 
     val memory = "memory" == mode
-    val max = Transfer.numericOption(ctx.options?.get("maxBuffer"),
-      Transfer.numericOption(Schema.optspec["maxBuffer"], 16777216L))
+    val max = Transfer.numericOption(Option.option(ctx, Option.OPTION["limit.buffer"]),
+      Transfer.numericOption(Option.walk(Schema.optspec, Option.path("limit.buffer")), 16777216L))
     if (memory && length != null && length > max) {
       throw ctx.makeError("binary_too_large", "response: body of $length bytes exceeds " +
-        "maxBuffer ($max bytes)")
+        Option.path("limit.buffer") + " ($max bytes)")
     }
 
     val named = offeredDigest(Response.headerValue(headers, "content-digest"))
@@ -711,7 +712,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
     val cap = if (memory) max else if (length == null)
       Transfer.numericOption(this.options["maxBytes"], 1073741824L) else null
-    return Expect(length, cap, if (memory) "maxBuffer" else "maxBytes",
+    return Expect(length, cap, if (memory) Option.path("limit.buffer") else "maxBytes",
       if (this.plugins["digest"] == null) null else digest?.let { it.first to it.second!! }, encoded)
   }
 

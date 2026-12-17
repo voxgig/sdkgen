@@ -117,7 +117,7 @@ final class PrimaryUtilityTest: XCTestCase {
   private func authCredential() -> (query: Bool, name: String, pair: String)? {
     let probeopts = vm(("apikey", .string("PROBE")),
       ("auth", .map(vm(("prefix", .string("")), ("basic", .bool(false))))))
-    let probe = ProjectNameSDK.testSDK(nil, SdkRunner.keyed(probeopts) ?? probeopts)
+    let probe = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(SdkRunner.keyed(probeopts) ?? probeopts))
     let utility = probe.getUtility()
     let ctx = utility.makeContext(["opname": "load", "client": probe, "utility": utility],
       probe.getRootCtx())
@@ -178,6 +178,12 @@ final class PrimaryUtilityTest: XCTestCase {
       for (k, v) in overrides { ctxmap[k] = v }
     }
     return utility.makeContext(ctxmap, client.getRootCtx())
+  }
+
+  // Options of its own, read as given: a context with no table.
+  private func ownOptionsCtx(_ client: ProjectNameSDK, _ utility: Utility, _ feature: VMap) -> Context {
+    utility.makeContext(["opname": "load", "client": client, "utility": utility,
+      "options": SdkRunner.atPath(vm(("feature", .map(feature))))], nil)
   }
 
   // Helper: create full test context with point and match.
@@ -303,8 +309,7 @@ final class PrimaryUtilityTest: XCTestCase {
   func testFeatureInitBasic() {
     let initClient = ProjectNameSDK.testSDK(nil, nil)
     let initUtility = initClient.getUtility()
-    let ctx = makeTestCtx(initClient, initUtility, nil)
-    ctx.options!.entries["feature"] = .map(vm(
+    let ctx = ownOptionsCtx(initClient, initUtility, vm(
       ("initfeat", .map(vm(("active", .bool(true)))))
     ))
 
@@ -327,7 +332,10 @@ final class PrimaryUtilityTest: XCTestCase {
   // never held it. Pinned here, in the ungated suite, so the seam is proven
   // whatever features a project selects. Delete `extend` from
   // `main.kit.optspec` and this goes red.
-  func testExtendOptionInstallsAndInitialisesTheFeature() {
+  func testExtendOptionInstallsAndInitialisesTheFeature() throws {
+    if let reason = OPTION["extend"]?.retired {
+      throw XCTSkip("extend: skipped, this SDK retires the option" + (reason.isEmpty ? "" : ": " + reason))
+    }
     var initCalled = false
     let feature = TestInitFeature()
     feature.name = "extra"
@@ -337,22 +345,21 @@ final class PrimaryUtilityTest: XCTestCase {
     opts.entries["feature"] = .map(vm(("extra", .map(vm(("active", .bool(true)))))))
     opts.entries["extend"] = .list([.nat(feature)])
 
-    let client = ProjectNameSDK.testSDK(nil, opts)
+    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))
 
     XCTAssertTrue(client.features.contains { $0 === feature },
       "options.extend did not install the feature; installed: "
         + client.features.map { $0.getName() }.joined(separator: ","))
     XCTAssertTrue(initCalled,
       "the extended feature was installed but never initialised")
-    XCTAssertFalse(isNil(gp(client.optionsMap(), "extend")),
+    XCTAssertFalse(isNil(gp(SdkRunner.atHome(client.optionsMap()), "extend")),
       "options.extend was validated away by makeOptions")
   }
 
   func testFeatureInitInactive() {
     let initClient = ProjectNameSDK.testSDK(nil, nil)
     let initUtility = initClient.getUtility()
-    let ctx = makeTestCtx(initClient, initUtility, nil)
-    ctx.options!.entries["feature"] = .map(vm(
+    let ctx = ownOptionsCtx(initClient, initUtility, vm(
       ("nofeat", .map(vm(("active", .bool(false)))))
     ))
 
@@ -385,7 +392,7 @@ final class PrimaryUtilityTest: XCTestCase {
     opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
-    let liveClient = ProjectNameSDK(opts)
+    let liveClient = ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(
       ["opname": "load", "client": liveClient, "utility": liveUtility], nil)
@@ -409,7 +416,7 @@ final class PrimaryUtilityTest: XCTestCase {
     opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
-    let blockedClient = ProjectNameSDK(opts)
+    let blockedClient = ProjectNameSDK(SdkRunner.atPath(opts))
     blockedClient.mode = "test"
 
     let blockedUtility = blockedClient.getUtility()
@@ -488,7 +495,7 @@ final class PrimaryUtilityTest: XCTestCase {
     let opts = VMap()
     opts.entries["auth"] = .null
     opts.entries["base"] = .string(base)
-    let liveClient = ProjectNameSDK(opts)
+    let liveClient = ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(
       ["opname": "load", "client": liveClient, "utility": liveUtility], nil)
@@ -634,7 +641,7 @@ final class PrimaryUtilityTest: XCTestCase {
     opts.entries["base"] = .string(apibase)
     opts.entries["apikey"] = .string(PrimaryUtilityTest.redirectSecret)
     opts.entries["auth"] = .null
-    let liveClient = ProjectNameSDK(opts)
+    let liveClient = ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(["opname": "load"], liveClient.getRootCtx())
     let fetchdef = vm(("method", .string("GET")), ("headers", .map(redirectHeaders())))
@@ -702,7 +709,7 @@ final class PrimaryUtilityTest: XCTestCase {
     let opts = VMap()
     opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://127.0.0.1:9")
-    let liveClient = ProjectNameSDK(opts)
+    let liveClient = ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(
       ["opname": "create", "client": liveClient, "utility": liveUtility], nil)
@@ -827,12 +834,16 @@ final class PrimaryUtilityTest: XCTestCase {
     runsection("makeOptions") { args in
       let inMap = args.first?.asMap ?? VMap()
       var nctx: [String: Any?] = [:]
-      if let o = inMap.entries["options"]?.asMap { nctx["options"] = o }
-      if let c = inMap.entries["config"]?.asMap { nctx["config"] = c }
+      if let o = inMap.entries["options"]?.asMap { nctx["options"] = SdkRunner.atPath(o) }
+      if let c = inMap.entries["config"]?.asMap {
+        let config = VMap(c.entries)
+        if let o = c.entries["options"]?.asMap { config.entries["options"] = .map(SdkRunner.atPath(o)) }
+        nctx["config"] = config
+      }
       let ctx = self.utility.makeContext(nctx, nil)
       ctx.client = self.client
       ctx.utility = self.utility
-      return .map(self.utility.makeOptions(ctx))
+      return .map(SdkRunner.atHome(self.utility.makeOptions(ctx)))
     }
   }
 
@@ -907,7 +918,7 @@ final class PrimaryUtilityTest: XCTestCase {
 
   func testMakeSpecBasic() throws {
     let setupOpts = try setupOptions("makeSpec", "a")
-    let specClient = ProjectNameSDK.testSDK(nil, setupOpts)
+    let specClient = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(setupOpts))
     let specUtility = specClient.getUtility()
 
     runsection("makeSpec") { args in
@@ -1001,7 +1012,7 @@ final class PrimaryUtilityTest: XCTestCase {
   // Read from the config, never from a probe: a probe that finds no
   // credential is the regression this section exists to catch.
   func testPrepareAuthBasic() throws {
-    guard nil != gp(SdkConfig.sharedConfig(), "options").asMap?.entries["auth"] else {
+    guard nil != SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap).entries["auth"] else {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
 
@@ -1009,7 +1020,7 @@ final class PrimaryUtilityTest: XCTestCase {
     guard let setupOpts = SdkRunner.keyed(setup) else {
       throw XCTSkip(SdkRunner.UNKEYED)
     }
-    let authClient = ProjectNameSDK.testSDK(nil, setupOpts)
+    let authClient = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(setupOpts))
     let authUtility = authClient.getUtility()
 
     runsection("prepareAuth") { args in

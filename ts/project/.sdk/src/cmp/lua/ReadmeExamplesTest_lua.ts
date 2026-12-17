@@ -1,4 +1,4 @@
-import { cmp, Content, File, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
+import { cmp, Content, File, fact, featureDocs, entitySession, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -6,6 +6,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed, luaLiteral } from './fileexample_lua'
+import { luaObject } from './utility_lua'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -42,8 +43,12 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   }
   const seedLiteral = luaLiteral(seed)
   // The examples of an SDK with the binary feature turn it on.
-  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
-    '{ feature = { binary = { active = true } } }' : '{}'
+  const binary = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    optionPairs(model, [['feature.binary.active', 'true']]) : []
+  const sdkopts = 0 === binary.length ? '{}' : luaObject(binary)
+  const auth = optionPath(model, 'auth')
+  const credhint = 'Pass the credential it names' + (null == auth ? '.' :
+    ', or ' + auth + ' = false for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -289,7 +294,7 @@ local function refusal(err)
   local said = err.code .. ": " .. tostring(err.msg)
   return "builds a client the SDK refuses outside test mode, as a reader running it would see:\\n    " ..
     said .. "\\n  " .. (said:find("^auth_required: ") and
-      "Pass the credential it names, or auth = false for a client that calls only operations needing none." or
+      "${credhint}" or
       "Change the options as the error says.")
 end
 

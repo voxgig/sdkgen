@@ -296,7 +296,7 @@ public class PagingFeature : BaseFeature
         }
 
         // A link to another origin is recorded, never followed, and ends the walk.
-        var baseUrl = ctx.Spec?.Base ?? (ctx.Options != null && ctx.Options.TryGetValue("base", out var ob) ? ob as string : null);
+        var baseUrl = ctx.Spec?.Base ?? Util.SdkOption.Option(ctx, Util.SdkOption.OPTION["base"]) as string;
         if (paging.TryGetValue("next", out var rl) && rl is string rawNext && ctx.Spec != null)
         {
             paging["next"] = Resolve(rawNext, ctx.Spec.Url);

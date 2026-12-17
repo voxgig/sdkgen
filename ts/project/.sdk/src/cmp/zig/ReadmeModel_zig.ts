@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps, optionPath, serverVariableOption } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -37,8 +37,9 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')
-  const refusal = 0 === required.length ? '' : `
-Construction refuses \`options\` without a \`server\` value for ${required.join(' or ')}:
+  const server = optionPath(model, serverVariableOption(model))
+  const refusal = 0 === required.length || null == server ? '' : `
+Construction refuses \`options\` without a \`${server}\` value for ${required.join(' or ')}:
 \`new\` returns \`.err\`, a \`*${model.const.Name}Error\` whose \`code\` is
 \`server_var_required\` and whose message names the variable.
 `

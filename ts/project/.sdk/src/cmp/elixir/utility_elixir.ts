@@ -10,8 +10,16 @@ import {
   canonKey,
   canonScalarKey,
   canonToType,
+  envName,
+  fact,
+  optionPairs,
   requiredItems,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import { LANG } from './Language_elixir'
 
@@ -144,12 +152,39 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// Option pairs as an elixir map literal: inline, or with an indent one key
+// per line, a nested map inline.
+function elixirOptions(pairs: OptionPairs, indent?: string): string {
+  const inline = (items: OptionPairs): string => '%{' + items.map(([k, v]) =>
+    elixirString(k) + ' => ' + (Array.isArray(v) ? inline(v) : v)).join(', ') + '}'
+  return null == indent ? inline(pairs) : '%{' + pairs.map(([k, v]) => '\n' + indent + '  ' +
+    elixirString(k) + ' => ' + (Array.isArray(v) ? inline(v) : v)).join(',') + '\n' + indent + '}'
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', `System.get_env("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ? [['password', `System.get_env("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return `${model.const.Name}.new(${0 === pairs.length ? '' : 'H.deep(' + elixirOptions(pairs) + ')'})`
+}
+
+
 export {
   clean,
   formatElixir,
+  elixirOptions,
   elixirString,
   elixirType,
   elixirLit,
   elixirListArgs,
   projectPath,
+  quickClient,
 }

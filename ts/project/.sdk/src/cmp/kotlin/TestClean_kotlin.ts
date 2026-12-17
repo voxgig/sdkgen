@@ -376,7 +376,7 @@ class CleanTest {
   // a leak.
   private fun construct(opts: Map<String, Any?>): ${SDK} =
     try {
-      ${SDK}(offline(opts))
+      RunnerSupport.extendedClient(offline(opts))
     } catch (e: RuntimeException) {
       throw IllegalStateException(
         "clean harness: the client could not be constructed, so nothing was swept: " + e.message, e)
@@ -384,12 +384,7 @@ class CleanTest {
 
   // A signing scheme places no credential in the request: its signature is
   // written on the transport's own copy, which no diagnostic reads.
-  private val signs: Boolean by lazy {
-    val sdk = construct(mapOf("apikey" to canaryApikey, "secret" to canarySecret))
-    val name = Struct.getpath(sdk.optionsMap(), listOf("auth", "scheme"))
-    val schemes = sdk.getRootCtx().config?.get("schemes") as? List<*> ?: listOf<Any?>()
-    "hmac" == schemes.mapNotNull { it as? Map<*, *> }.firstOrNull { name == it["name"] }?.get("kind")
-  }
+  private val signs: Boolean by lazy { RunnerSupport.signs(linkedMapOf()) }
 
   // Every diagnostic feature this SDK ships, each with a capturing sink.
   private fun diagnostics(sinks: MutableList<Sink>): MutableMap<String, Any?> {
@@ -835,7 +830,7 @@ class CleanTest {
     }
     val clean = linkedMapOf<String, Any?>("values" to canaryValue)
     cleanopts?.forEach { (k, v) -> clean[k] = v }
-    return ${SDK}(linkedMapOf<String, Any?>(
+    return RunnerSupport.extendedClient(linkedMapOf<String, Any?>(
       "base" to "https://api.example.test",
       "apikey" to canaryApikey,
       "secret" to canarySecret,
@@ -949,9 +944,9 @@ class CleanTest {
     // no rejection to sweep: sweep the client, and what clean makes of the
     // value should anything quote it.
     try {
-      val mistyped = ${SDK}(offline(linkedMapOf<String, Any?>(
+      val mistyped = ${SDK}(RunnerSupport.atPath(offline(linkedMapOf<String, Any?>(
         "apikey" to linkedMapOf<String, Any?>("value" to canaryApikey),
-        "clean" to linkedMapOf<String, Any?>("values" to canaryValue))))
+        "clean" to linkedMapOf<String, Any?>("values" to canaryValue)))))
       sinks.addAll(surfaces("mistyped", mistyped))
       sinks.addAll(surfaces("mistyped:quoted",
         mistyped.getUtility().clean(mistyped.getRootCtx(), "found map: " + canaryApikey)))
@@ -961,7 +956,7 @@ class CleanTest {
 
     // A number is registered as the text the refusal quotes it in.
     val numbered = try {
-      ${SDK}(offline(linkedMapOf<String, Any?>("apikey" to 918273645)))
+      ${SDK}(RunnerSupport.atPath(offline(linkedMapOf<String, Any?>("apikey" to 918273645))))
       null
     } catch (e: RuntimeException) {
       e.message
@@ -1011,7 +1006,7 @@ class CleanTest {
     sinks.addAll(surfaces("named", named))
 
     // The clean registry holds every credential in plain form, and is no option.
-    val held = construct(linkedMapOf<String, Any?>("apikey" to canaryApikey)).optionsMap()
+    val held = RunnerSupport.atHome(construct(linkedMapOf<String, Any?>("apikey" to canaryApikey)).optionsMap())
     val helddump = dump(held)
     assertEquals(canaryApikey, held["apikey"])
     assertEquals(listOf<String>(), leaks(helddump.replaceFirst(canaryApikey, "")),
@@ -1284,9 +1279,10 @@ class CleanTest {
     val utility = Utility()
     val ctx = utility.makeContext(linkedMapOf<String, Any?>(
       "utility" to utility,
-      "config" to linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>("clean" to cfgclean)),
-      "options" to linkedMapOf<String, Any?>(
-        "clean" to linkedMapOf<String, Any?>("values" to "CALLER-SEEDED-2"))), null)
+      "config" to linkedMapOf<String, Any?>(
+        "options" to RunnerSupport.atPath(linkedMapOf<String, Any?>("clean" to cfgclean))),
+      "options" to RunnerSupport.atPath(linkedMapOf<String, Any?>(
+        "clean" to linkedMapOf<String, Any?>("values" to "CALLER-SEEDED-2")))), null)
     ctx.options = utility.makeOptions(ctx)
 
     assertEquals("a " + mask + " b " + mask,
@@ -1294,6 +1290,21 @@ class CleanTest {
     assertEquals(linkedMapOf<String, Any?>("my_zzsens" to mask, "other" to "y"),
       utility.clean(ctx, linkedMapOf<String, Any?>("my_zzsens" to "x", "other" to "y")))
     assertEquals("CONFIG-SEEDED-1", cfgclean["values"])
+  }
+
+  @Test
+  fun aCleanSettingRegistersNothingWhereTheModelPlacesIt() {
+    val utility = Utility()
+    val ctx = utility.makeContext(linkedMapOf<String, Any?>(
+      "utility" to utility,
+      "config" to linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>()),
+      "options" to RunnerSupport.atPath(linkedMapOf<String, Any?>(
+        "clean" to linkedMapOf<String, Any?>("keys" to "key,pass")))), null)
+    ctx.options = utility.makeOptions(ctx)
+
+    assertEquals("a key,pass b", utility.clean(ctx, "a key,pass b"))
+    assertEquals(linkedMapOf<String, Any?>("pass" to mask),
+      utility.clean(ctx, linkedMapOf<String, Any?>("pass" to "v")))
   }
 
   @Test

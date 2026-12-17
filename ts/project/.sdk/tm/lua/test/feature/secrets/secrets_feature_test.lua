@@ -31,9 +31,8 @@
 -- an environment variable, so the chain's stores are `memory`, `file` and
 -- custom providers rather than `env`; and it cannot spell `auth = nil` in
 -- an options table (a table stores no nil, and validate then fills the
--- default), so the suppression is exercised in the one form that IS
--- expressible - clearing `client.options.auth` after construction - and
--- pinned there.
+-- default), so the suppression is `auth = false`, the form make_options
+-- reads as the other ports read a null.
 
 local sdk = require("project-name-_sdk")
 local SecretsFeature = require("feature.secrets_feature")
@@ -52,13 +51,13 @@ end
 -- and under the DEFAULT client's auth.name, a header's lower-cased. Read from
 -- a default client because a test that clears `auth` leaves no name to read.
 local CREDIN = (function()
-  local auth = (require("config_shared")().options or {}).auth
+  local auth = runner.at_home(require("config_shared")().options or {}).auth
   local where = type(auth) == "table" and auth["in"] or nil
   return type(where) == "string" and where ~= "" and where or "header"
 end)()
 
 local CREDNAME = (function()
-  local auth = sdk.test(nil, keyed()):options_map().auth
+  local auth = runner.at_home(sdk.test(nil, runner.at_path(keyed())):options_map()).auth
   local name = type(auth) == "table" and auth.name or nil
   if type(name) ~= "string" or name == "" then
     return "authorization"
@@ -104,7 +103,8 @@ end
 -- the token is the key half of the encoded pair, and a prefix is
 -- space-joined. The query and the cookie take the key as it is.
 local CREDFORM = (function()
-  local auth = CREDIN == "header" and sdk.test(nil, keyed()):options_map().auth or nil
+  local auth = CREDIN == "header"
+    and runner.at_home(sdk.test(nil, runner.at_path(keyed())):options_map()).auth or nil
   auth = type(auth) == "table" and auth or {}
   local prefix = type(auth.prefix) == "string" and auth.prefix or ""
   return { prefix = prefix, basic = auth.basic == true }
@@ -256,7 +256,7 @@ local function secrets_client(w, sdkopts)
     if extend then
       opts.extend = { SecretsFeature.new() }
     end
-    return sdk.new(keyed(opts))
+    return runner.extended_client(keyed(opts))
   end
 
   local client = build(false)
@@ -339,7 +339,7 @@ describe("secrets", function()
 
   -- Read from the config, never from a probe: an SDK whose config declares no
   -- auth places no credential, and these tests assert on the one it places.
-  if nil == (require("config_shared")().options or {}).auth then
+  if nil == runner.at_home(require("config_shared")().options or {}).auth then
     pending("this SDK's config declares no auth, so it places no credential")
     return
   end
@@ -352,7 +352,7 @@ describe("secrets", function()
   describe("inactive", function()
 
     it("apikey option behaves exactly as before", function()
-      local client = sdk.test(nil, keyed({ apikey = "OPTKEY01" }))
+      local client = sdk.test(nil, runner.at_path(keyed({ apikey = "OPTKEY01" })))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert_credential(credential_of(fetchdef), "OPTKEY01")
@@ -361,7 +361,7 @@ describe("secrets", function()
     end)
 
     it("no apikey means no credential header", function()
-      local client = sdk.test(nil, keyed())
+      local client = sdk.test(nil, runner.at_path(keyed()))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert.is_nil(credential_of(fetchdef))
@@ -369,7 +369,7 @@ describe("secrets", function()
 
     it("an inactive feature wraps nothing and resolves nothing", function()
       local w = make_wire()
-      local client = sdk.new({
+      local client = runner.extended_client({
         auth = false,
         base = "http://secrets.test/api",
         system = { fetch = w.fetch },
@@ -417,7 +417,7 @@ describe("secrets", function()
       -- resolved. The feature holds it; the options map is never written.
       assert_credential(w.api()[1].auth, "CHAIN02")
       assert.are.equal("CHAIN02", secrets_feature_of(client):credential())
-      assert.are.equal("", client:options_map().apikey,
+      assert.are.equal("", runner.at_home(client:options_map()).apikey,
         "the options map must stay unwritten")
     end)
 
@@ -767,23 +767,21 @@ describe("secrets", function()
   end)
 
 
-  -- The one auth suppression lua can express.
+  -- Lua spells the null that switches auth off `auth = false`.
   describe("auth suppression", function()
 
-    it("clearing options.auth suppresses the chain credential on the entity path", function()
+    it("auth = false suppresses the chain credential on the entity path", function()
       local w = make_wire()
-      local client = secrets_client(w, { feature = chain({ memory("LEAK01") }) })
-      client.options.auth = nil
+      local client = secrets_client(w, { auth = false, feature = chain({ memory("LEAK01") }) })
 
       drive_entity_op(client, w)
       assert.is_false(w.api()[1].has,
         "suppressed auth must send no credential, got " .. tostring(w.api()[1].auth))
     end)
 
-    it("clearing options.auth suppresses the chain credential on direct()", function()
+    it("auth = false suppresses the chain credential on direct()", function()
       local w = make_wire()
-      local client = secrets_client(w, { feature = chain({ memory("LEAK02") }) })
-      client.options.auth = nil
+      local client = secrets_client(w, { auth = false, feature = chain({ memory("LEAK02") }) })
 
       local res = client:direct({ path = "/probe" })
       assert.is_true(res.ok)
@@ -793,10 +791,10 @@ describe("secrets", function()
     it("an options-level auth = nil is NOT expressible: validate fills the default", function()
       -- Pinned so the limitation is a recorded fact rather than a surprise:
       -- `{ auth = nil }` is the same table as `{}`, and make_options then
-      -- supplies the optspec default. The post-construction clear above is
-      -- the suppression this target has.
-      local client = sdk.test(nil, { apikey = "OPTKEY01", auth = nil })
-      assert.is_table(client:options_map().auth)
+      -- supplies the optspec default. `auth = false` above is the
+      -- suppression this target has.
+      local client = sdk.test(nil, runner.at_path({ apikey = "OPTKEY01", auth = nil }))
+      assert.is_table(runner.at_home(client:options_map()).auth)
     end)
   end)
 
@@ -934,7 +932,8 @@ describe("secrets", function()
         local res = exchange_client(w, nil, { secret = "PASS01", auth = auth() }):direct({ path = "/probe" })
         assert.is_true(res.ok, tostring(res.err))
 
-        local probe = sdk.test(nil, keyed({ secret = "PASS01", auth = auth(), apikey = "ACCESS02" }))
+        local probe = sdk.test(nil,
+          runner.at_path(keyed({ secret = "PASS01", auth = auth(), apikey = "ACCESS02" })))
         local fetchdef, err = probe:prepare({ path = "/" })
         assert.is_nil(err)
         assert.are.equal(2, #w.api(), "expected the refused request and one retry")
@@ -1429,14 +1428,13 @@ describe("secrets", function()
 end)
 
 
--- Off by the config where it declares no auth, else by clearing
--- `options.auth` after construction, the suppression Lua can express:
--- either way the feature places no credential, buys no token and retries
--- nothing.
+-- Off by the config where it declares no auth, else by `auth = false`, the
+-- null Lua can spell: either way the feature places no credential, buys no
+-- token and retries nothing.
 describe("secrets with auth off", function()
 
   it("places no credential and buys no token", function()
-    local declared = nil ~= (require("config_shared")().options or {}).auth
+    local declared = nil ~= runner.at_home(require("config_shared")().options or {}).auth
     local by = declared and "option" or "config"
     local secrets = { "OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01" }
     local function carries(call)
@@ -1461,10 +1459,10 @@ describe("secrets with auth off", function()
       local w = make_wire({ apistatus = statuses })
       local opts = { feature = feature }
       for k, v in pairs(sdkopts) do opts[k] = v end
-      local client = secrets_client(w, opts)
       if declared then
-        client.options.auth = nil
+        opts.auth = false
       end
+      local client = secrets_client(w, opts)
 
       client:direct({ path = "/probe" })
 

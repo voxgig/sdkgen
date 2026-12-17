@@ -1,6 +1,7 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
   canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -8,6 +9,7 @@ import type { FileLang } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { LANG, luaKey } from './Language_lua'
+import { luaObject } from './utility_lua'
 
 
 // The names the file examples declare or call beside the entity's own variable.
@@ -56,8 +58,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString(LANG, slot)) + ')'
-  const opened = feature ?
-    'local client = sdk.new({ feature = { binary = { active = true } } })\n' : ''
+  const opened = feature ? 'local client = sdk.new(' +
+    luaObject(optionPairs(model, [['feature.binary.active', 'true']])) + ')\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = 'local ' + eVar + ' = client:' + ent.Name + '()\n'
   const digest = plugins.includes('digest')
 
@@ -115,8 +119,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns: 'string, err',
         desc: feature ?
           'The content as a string of bytes, whole or one `range` (`{ start, length }` or ' +
-          '`{ last }`), within `maxBuffer`. Options: `range`, `acceptWhole`, `ifMatch`.' :
-          'The whole content as a string of bytes, within `maxBuffer`.',
+          '`{ last }`)' + within + '. Options: `range`, `acceptWhole`, `ifMatch`.' :
+          'The whole content as a string of bytes' + within + '.',
       },
       put: {
         name: '`put()`',

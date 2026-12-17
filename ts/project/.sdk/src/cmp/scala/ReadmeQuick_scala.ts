@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { scalaVarName, scalaPackage, scalaListMatch, scalaLit } from './utility_scala'
+import { scalaVarName, scalaPackage, scalaListMatch, scalaLit, quickClient, quickOptions } from './utility_scala'
 
 import { javaMapItems, javaMapOf } from './Language_scala'
 
@@ -38,17 +38,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorLines = [
-    ...(showKey ? [`options.put("apikey", System.getenv("${envName(model)}_APIKEY"))`] : []),
-    ...(showSecret ? [`options.put("secret", System.getenv("${envName(model)}_SECRET"))`] : []),
-    ...(0 === svars.length ? [] : ['val server = new java.util.LinkedHashMap[String, Object]()',
-      ...svars.map((v: any) => `server.put("${v.name}", "<${v.name}>")`), 'options.put("server", server)']),
-  ]
-  const ctor = 0 === ctorLines.length
-    ? `val client = new ${SDK}()`
-    : ['val options = new java.util.LinkedHashMap[String, Object]()', ...ctorLines,
-      `val client = new ${SDK}(options)`].join('\n')
+  const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
 
   Content(`### ${++step}. Create a client
 

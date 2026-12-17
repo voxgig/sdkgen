@@ -810,12 +810,13 @@ The typed-model subsystem (full picture:
 
 ## Options in a template
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c` and
-`cpp` targets read their options through the table, so a template or
-component written for one of them, a package's included, reads an option
-the same way. It then reads the option wherever a project sets it. The
-names below are those of `ts` and
-`js`. A `go` template takes each from the generated `core` package, in Go's
+The `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `rust`, `c`, `cpp`,
+`clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin`, `elixir`, `scala` and
+`zig` targets read their options through the table, so a template or component
+written for one of them, a package's included, reads an option the same way.
+It then reads the option wherever a project sets it. The names below are those
+of `ts` and `js`.
+A `go` template takes each from the generated `core` package, in Go's
 casing: `core.OPTION`, `core.Option(ctx, entry)` and so on. In `py` they are
 in snake case, the `Schema` module is `schema.py` and the helpers are in
 `utility/option.py`. An `rb` template calls them in snake case on the
@@ -826,8 +827,17 @@ in snake case, the `Schema` module is `schema.py` and the helpers are in
 [a `php` template](#in-a-php-template),
 [a `perl` template](#in-a-perl-template),
 [a `rust` template](#in-a-rust-template),
-[a `c` template](#in-a-c-template) and
-[a `cpp` template](#in-a-cpp-template) have names of their own.
+[a `c` template](#in-a-c-template),
+[a `cpp` template](#in-a-cpp-template),
+[a `clojure` template](#in-a-clojure-template),
+[a `swift` template](#in-a-swift-template),
+[a `lua` template](#in-a-lua-template),
+[a `csharp` template](#in-a-csharp-template),
+[an `ocaml` template](#in-an-ocaml-template),
+[a `kotlin` template](#in-a-kotlin-template),
+[an `elixir` template](#in-an-elixir-template),
+[a `scala` template](#in-a-scala-template) and
+[a `zig` template](#in-a-zig-template) have names of their own.
 
 ### `OPTION`
 
@@ -871,6 +881,49 @@ Option.OPTION.get("base"))`, `Option.featureOption`, `Option.featureOptions`,
 the derived entries in `Option.DERIVED`.
 `Option.path(id)` gives the path a caller sets an option at, which a message
 that names the option prints.
+
+### In a `csharp` template
+
+The generated `core/Schema.cs` holds the entries in `SdkSchema.Option`,
+keyed by id. `utility/Option.cs` holds them as `SdkOption.OPTION`, beside the
+accessors as static methods of `SdkOption`, declared in
+`ProjectNameSdk.Util`, where `ProjectName` is the SDK's name:
+`SdkOption.Option(ctx, SdkOption.OPTION["base"])`, `FeatureOption`,
+`FeatureOptions`, `OptionAt`, `ConfigOption` and `SecretsActive`, with the
+derived entries in `SdkOption.DERIVED`:
+`SdkOption.Option(ctx, SdkOption.DERIVED.TestMode)` says whether the client
+is in test mode. `SdkOption.OPTION[id]` is `null` where the target carries
+no record of that id. `SdkOption.Path(id)` gives the path a caller sets an
+option at, and `SdkOption.FeaturePath(name, key)` the same for a feature's
+option, which a message that names the option prints.
+
+### In a `kotlin` template
+
+The generated `core/Schema.kt` holds the entries as `Schema.option`, and
+`utility/Option.kt` holds them as `Option.OPTION`, keyed by id, beside the
+accessors as functions of the `Option` object: `Option.option(ctx,
+Option.OPTION["base"])`, `Option.featureOption`, `Option.featureOptions`,
+`Option.optionAt`, `Option.configOption` and `Option.secretsActive`, with
+the derived entries in `Option.DERIVED`: `Option.option(ctx,
+Option.DERIVED.testmode)` says whether the client is in test mode.
+`Option.path(id)` gives the path a caller sets an option at, and
+`Option.featurePath(name, key)` the path of a feature's option, which a
+message that names the option prints.
+
+### In a `scala` template
+
+The generated `core/Schema.scala` holds the entries as `Schema.option`, keyed
+by id, and `utility/Option.scala` holds them as `OptionUtility.OPTION`
+beside the accessors, as methods of the object `OptionUtility`:
+`OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))`,
+`featureOption`, `featureOptions`, `optionAt`, `configOption` and
+`secretsActive`, with the derived entries in `OptionUtility.DERIVED`:
+`OptionUtility.option(ctx, OptionUtility.DERIVED.testmode)` says whether the
+client is in test mode. The object is not named `Option`, since that name
+would hide Scala's own `Option` in the SDK's package. `OptionUtility.path(id)`
+gives the path a caller sets an option at, and
+`OptionUtility.featurePath(name, key)` the same for a feature's option, which
+a message that names the option prints.
 
 ### In a `php` template
 
@@ -940,6 +993,92 @@ derived entries: `util::option(ctx, util::DERIVED().testmode)` says whether
 the client is in test mode. `util::optionPath(id)` gives the path a caller
 sets an option at, and `util::featurePath(name, key)` the same for a
 feature's option, which a message that names the option prints.
+
+### In a `clojure` template
+
+The generated `src/sdk/schema.clj` holds the entries as JSON, and
+`src/sdk/option.clj`, which `sdk.core` loads, parses them into `OPTION`,
+a map keyed by id. The accessors are functions of `sdk.core`,
+in kebab case, and each takes the context atom:
+`(core/option ctx (core/OPTION "base"))`, `feature-option`,
+`feature-options`, `option-at`, `config-option` and `secrets-active?`, with
+the derived entries in `DERIVED`: `(core/option ctx (core/DERIVED
+"testmode"))` says whether the client is in test mode. An entry's `:path`
+is where a caller sets the option, and `(core/feature-path name key)` gives
+the same for a feature's option, which a message that names the option
+prints.
+
+### In a `swift` template
+
+The generated `core/Schema.swift` holds the entries as `SdkSchema.option`,
+and `utility/Option.swift` holds them as `OPTION`, keyed by id, beside the
+accessors as functions of the SDK's module: `option(ctx, OPTION["base"])`,
+`featureOption`, `featureOptions`, `optionAt`, `configOption` and
+`secretsActive`, with the derived entries in `DERIVED`:
+`option(ctx, DERIVED.testmode)` says whether the client is in test mode. An
+id the target carries no record of gives `nil`, which the accessor reads as
+no value. `optionPath(id)` gives the path a caller sets an option at, and
+`featurePath(name, key)` the path of a feature's option, which a message
+that names the option prints.
+
+### In a `lua` template
+
+The generated `schema.lua` holds the entries as `OPTION`, keyed by id, and
+the module `utility/option.lua` returns them beside the accessors, in snake
+case: `option(ctx, OPTION.base)` or `option(ctx, OPTION["auth.prefix"])`,
+`feature_option`, `feature_options`, `option_at`, `config_option` and
+`secrets_active`, with the derived entries in `DERIVED`:
+`option(ctx, DERIVED.testmode)` says whether the client is in test mode. A
+template takes them with `require("utility.option")`. An entry's `path` is
+where a caller sets the option, and `feature_path(name, key)` gives the same
+for a feature's option, which a message that names the option prints.
+
+### In an `ocaml` template
+
+The generated `sdk_schema.ml` holds the entries in `Sdk_schema.option_table`,
+an array of `option_entry` records, and `sdk_option.ml` holds the accessors
+as functions of the `Sdk_option` module, in snake case:
+`Sdk_option.option ctx (Sdk_option.entry "base")`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`. The
+derived entries are `derived_featureorder`, `derived_testmode`,
+`derived_scheme`, `derived_allowmethod` and `derived_allowop`:
+`Sdk_option.option ctx Sdk_option.derived_testmode` says whether the client
+is in test mode. `entry id` gives an option's entry, and an id the target
+carries no record of reads as unset. An entry's `oe_keys` holds its path
+split at each dot, so a read splits no string. `Sdk_option.path id` gives
+the path a caller sets an option at, and `feature_path name key` the path
+of a feature's option, which a message that names the option prints.
+
+### In an `elixir` template
+
+Every module of an `elixir` SDK takes the SDK's name as a prefix, written
+`<Name>` here. The generated `lib/schema.ex` returns the entries from
+`<Name>.Schema.option()`, keyed by id, and the module `<Name>.Option` holds
+the accessors as functions, in snake case:
+`<Name>.Option.option(ctx, <Name>.Option.entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active?`.
+`entry(id)` gives an option's entry, and `derived(name)` a derived one:
+`<Name>.Option.option(ctx, <Name>.Option.derived("testmode"))` says whether
+the client is in test mode. `path(id)` gives the path a caller sets an
+option at, and `feature_path(name, key)` the path of a feature's option,
+which a message that names the option prints.
+
+### In a `zig` template
+
+The generated `core/schema.zig` holds the entries as `OPTION`, an array in
+slot order, and `utility/option.zig` holds the accessors as functions, in
+snake case: `option.option(ctx, option.entry("base"))`, `feature_option`,
+`feature_options`, `option_at`, `config_option` and `secrets_active`, with
+the derived entries in `DERIVED`: `option.option(ctx,
+&option.DERIVED.testmode)` says whether the client is in test mode.
+`entry(id)` gives an option's entry, or `null` where the target carries no
+record of that id. A read returns a copy of the value the table holds, since
+generated code changes the maps it reads, and `held` returns the table's own
+value, for a read that only inspects it. `path(id)` gives the path a caller
+sets an option at, and `feature_path(name, key)` the path of a feature's
+option, which a message that names the option prints. The SDK's root module
+exports the accessors as `option`, so code that imports the SDK reads
+`sdk.option.path("base")`.
 
 ### A call's `headers`
 
