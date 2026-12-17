@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 
+import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +32,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.ProjectNameSDK;
+import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.BaseFeature;
@@ -139,6 +141,37 @@ public class ConstructionTest {
       construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", true)),
           "extend", List.of(new BaseFeature("nosuch", "0.0.1", false))));
     }
+  }
+
+  // The struct port's message, cleaned: the credential it quotes is masked.
+  @Test
+  public void refusesAnInvalidOption() {
+    String secret = "INVALID-k1j2h3";
+    SdkError err = assertThrows(SdkError.class,
+        () -> construct(fhMap("apikey", secret, "headers", secret)));
+    assertEquals("options_invalid", err.code, err.getMessage());
+    assertTrue(err.getMessage().contains(RunnerSupport.pathOf("headers")), err.getMessage());
+    assertFalse(err.getMessage().contains(secret), err.getMessage());
+  }
+
+  @Test
+  public void refusesAServerVariableItCannotFill() {
+    String base = "https://api.example.test/bot{zzvar}";
+    for (Map<String, Object> server : List.of(fhMap(), fhMap("zzvar", ""))) {
+      SdkError err = assertThrows(SdkError.class, () -> new ProjectNameSDK(
+          RunnerSupport.atPath(fhMap("base", base, "auth", null, "server", server))));
+      assertEquals("server_var_required", err.code, err.getMessage());
+      assertTrue(err.getMessage().contains("the server variable 'zzvar' is required"),
+          err.getMessage());
+      assertTrue(err.getMessage().contains(base), err.getMessage());
+    }
+  }
+
+  // No caller, a subclass included, can assign the client's options.
+  @Test
+  public void theClientsOptionsArePrivate() throws Exception {
+    int mods = SdkClient.class.getDeclaredField("options").getModifiers();
+    assertTrue(Modifier.isPrivate(mods) && Modifier.isFinal(mods), Modifier.toString(mods));
   }
 
   // A base of its own, so the client takes the first scheme, not a server's.

@@ -1333,6 +1333,22 @@ public class PrimaryUtilityTest {
     });
   }
 
+  // A maxBuffer that is not a whole number of bytes is no limit: the body is
+  // read within the default.
+  @Test
+  public void resbodyRawFractionalMaxBuffer() {
+    Assumptions.assumeTrue(utility().codec.get("raw") != null,
+        "this SDK was generated without a raw codec");
+    Context ctx = OmniResolver.omniCtx(fhMap(
+        "options", RunnerSupport.atPath(fhMap("maxBuffer", 2.5)),
+        "point", fhMap("response", fhMap("kind", "raw", "media", "text/plain")),
+        "response", fhMap("status", 200, "body", "01234567",
+            "headers", fhMap("content-length", "8", "content-type", "text/plain")),
+        "result", fhMap("status", 200, "headers", fhMap())), client(), utility());
+    utility().resultBody.apply(ctx);
+    assertEquals(fhMap("$body", "01234567"), ctx.result.body, String.valueOf(ctx.result.err));
+  }
+
   @Test
   public void fetchdefEncoded() {
     runcodec("makeFetchDef", "encoded", null, (args) -> {

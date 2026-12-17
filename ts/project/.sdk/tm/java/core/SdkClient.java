@@ -47,7 +47,7 @@ public abstract class SdkClient {
 
   public Signer signer;
 
-  protected Map<String, Object> options;
+  private final Map<String, Object> options;
   protected Utility utility;
   protected Context rootctx;
 
