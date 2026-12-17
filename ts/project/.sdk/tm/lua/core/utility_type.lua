@@ -53,40 +53,9 @@ end
 
 function Utility.copy(src)
   local u = Utility.new()
-  u.clean = src.clean
-  u.clean_add = src.clean_add
-  u.clean_secret = src.clean_secret
-  u.clean_explain = src.clean_explain
-  u.done = src.done
-  u.make_error = src.make_error
-  u.feature_add = src.feature_add
-  u.feature_hook = src.feature_hook
-  u.feature_init = src.feature_init
-  u.fetcher = src.fetcher
-  u.make_fetch_def = src.make_fetch_def
-  u.make_context = src.make_context
-  u.make_options = src.make_options
-  u.make_request = src.make_request
-  u.make_response = src.make_response
-  u.make_result = src.make_result
-  u.make_point = src.make_point
-  u.make_spec = src.make_spec
-  u.make_url = src.make_url
-  u.param = src.param
-  u.prepare_auth = src.prepare_auth
-  u.prepare_body = src.prepare_body
-  u.prepare_headers = src.prepare_headers
-  u.prepare_method = src.prepare_method
-  u.prepare_params = src.prepare_params
-  u.prepare_path = src.prepare_path
-  u.prepare_query = src.prepare_query
-  u.result_basic = src.result_basic
-  u.result_body = src.result_body
-  u.result_headers = src.result_headers
-  u.transform_request = src.transform_request
-  u.transform_response = src.transform_response
-  u.codec = src.codec
-  u.multipart_boundary = src.multipart_boundary
+  for name, member in pairs(src) do
+    u[name] = member
+  end
   u.custom = {}
   for k, v in pairs(src.custom) do
     u.custom[k] = v

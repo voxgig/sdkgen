@@ -8,6 +8,7 @@ const types_1 = require("../types");
 const packageMeta_1 = require("../helpers/packageMeta");
 const npm_trust_1 = require("../admin/npm-trust");
 const facts_1 = require("../helpers/facts");
+const targetLanguage_1 = require("../helpers/targetLanguage");
 const PublishWorkflow = (0, component_1.cmp)(function PublishWorkflow(props) {
     const { ctx$ } = props;
     const { model } = ctx$;
@@ -61,6 +62,7 @@ function publishWorkflow(model, target, npmTargets, repository) {
     const tagged = '' !== (0, facts_1.fact)(target, 'tag');
     const branch = (0, packageMeta_1.releaseBranch)(model);
     const pkg = (0, packageMeta_1.packageName)(model, name);
+    const buildFirst = false !== (0, targetLanguage_1.languageFor)(model, name).commands?.buildFirst;
     const setup = null == repository ? '' : `
 # .sdk/admin/setup-npm-trust.sh registers exactly this, and with --check
 # reports any drift from it.
@@ -172,10 +174,10 @@ jobs:
 
       - run: npm install
         working-directory: ${dir}
-
+${buildFirst ? `
       - run: npm run build
         working-directory: ${dir}
-
+` : ''}
       - run: npm test
         working-directory: ${dir}
 

@@ -60,12 +60,12 @@ object Schema {
 
   /** The option spec makeOptions validates client options against. */
   val optspec: MutableMap<String, Any?> by lazy {
-    Json.parse(optspecJson()) as MutableMap<String, Any?>
+    Json.parseModel(optspecJson()) as MutableMap<String, Any?>
   }
 
   /** Per-entity data and request specs, keyed by entity name. */
   val entityspec: MutableMap<String, Any?> by lazy {
-    Json.parse(entityspecJson()) as MutableMap<String, Any?>
+    Json.parseModel(entityspecJson()) as MutableMap<String, Any?>
   }
 
   /**
@@ -73,7 +73,7 @@ object Schema {
    * caller sets it at, the earlier paths a caller is refused at, and its flags.
    */
   val option: Map<String, OptionEntry> by lazy {
-    (Json.parse(optionJson()) as Map<String, Any?>)
+    (Json.parseModel(optionJson()) as Map<String, Any?>)
       .mapValues { (_, entry) -> OptionEntry.of(entry)!! }
   }
 

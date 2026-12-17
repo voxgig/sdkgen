@@ -32,7 +32,7 @@
 ;; Each case: {:label :kind :entity :op :point}. A raw body of bytes that is
 ;; no slot's write is the operation's own, :rawbody.
 (defn- cases []
-  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
              point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
              [kind side] [[:encoded "body"] [:rawsend "body"] [:bare "body"] [:rawread "response"]]
@@ -56,7 +56,7 @@
   (let [pts (fn [ent opname] (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) [])))
         bin? (fn [node] (and (= "raw" (vs/getprop node "kind")) (true? (vs/getprop node "binary"))))
         slot (fn [point] (or (vs/getprop (vs/getprop point "select") "$action") ""))]
-    (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+    (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
                :let [reads (distinct (for [p (pts ent "load") :when (bin? (vs/getprop p "response"))] (slot p)))]
                c (concat
                   (when (seq reads) [{:label (str ename ": data-set refuses a binary source") :kind :refuse :entity ename}])
@@ -388,7 +388,7 @@
 (def ^:private CAPABILITY "CAPSIG-q1w2e3r4t5")
 
 (defn- origin-slots []
-  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              opname ["load" "update" "patch" "create"]
              point (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) []))
              :let [rs (vs/getprop point "response") rb (vs/getprop point "body")
@@ -718,7 +718,7 @@
 ;; type, identity and length rules by the functions the feature uses.
 
 (defn- core-slot []
-  (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/make-config) "entity")))
+  (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/shared-config) "entity")))
                p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
                :let [rs (vs/getprop p "response")]
                :let [action (vs/getprop (vs/getprop p "select") "$action")]
