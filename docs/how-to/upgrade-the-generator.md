@@ -4047,6 +4047,11 @@ member, as
 [Expect a copy of the utility to keep every member in `py`, `php` and `lua`](#expect-a-copy-of-the-utility-to-keep-every-member-in-py-php-and-lua)
 describes.
 
+Each SDK target's struct corpus runner runs six more `validate` groups, and
+skips them by name on a project corpus that predates them, as
+[Expect the struct runner to run the newer validate groups](#expect-the-struct-runner-to-run-the-newer-validate-groups)
+describes.
+
 ### Expect a `ts` or `js` publish workflow to run no build step
 
 The `verify` job of the publish workflow generated for a `ts` or `js` target
@@ -4075,6 +4080,22 @@ a replacement. It now takes every member the client's utility holds, as in
 copy of the `custom` map. Requests are unchanged: the SDK reads the client's
 utility through the context, not through a copy.
 
+### Expect the struct runner to run the newer validate groups
+
+`struct`'s `validate` gained the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
+`$IF` and `$DEFS` commands in 4.78.0, and the `struct` corpus pins them in the
+groups `keys`, `match`, `contains`, `unique`, `if` and `defs`. Each SDK
+target's struct corpus runner now names the six groups and runs each with
+`null: false`, as `struct`'s own runners do. The `lua` runner leaves out the 12
+cases that turn on a stored JSON null, which a Lua table cannot hold, as
+`struct`'s own `lua` runner does.
+
+A project corpus from before these groups does not hold them. The runner
+skips each such group by name, with
+`corpus predates struct.validate.<group>`, so the suite passes until a
+re-scaffold refreshes `.sdk/test/struct` from create-sdkgen. A group that a
+corpus holds and the runner does not name still fails the runner, as before.
+
 ### Know which generated files change in 4.79.1
 
 The files of each target change as follows.
@@ -4097,6 +4118,8 @@ The files of each target change as follows.
 | `scala` | `core/Schema.scala` | The same as in `java`. |
 | `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
 | `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
+| Each SDK target | its struct corpus runner | Runs the `validate` groups `keys`, `match`, `contains`, `unique`, `if` and `defs`, and skips each one a project's corpus does not hold, by name. |
+| `rust` | `tests/omni_resolver/mod.rs` | Gains `predates`, which records such a group, and `report` names the groups it recorded. |
 | `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
