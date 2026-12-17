@@ -1,6 +1,7 @@
 # ProjectName SDK rbac feature
 
 from __future__ import annotations
+import threading
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.op_key import op_action, op_keys
@@ -23,6 +24,7 @@ class ProjectNameRbacFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
         self.granted = {}
 
     def init(self, ctx, options):
@@ -74,12 +76,6 @@ class ProjectNameRbacFeature(ProjectNameBaseFeature):
         return err
 
     def _track(self, ctx, required, allowed):
-        client = self.client
-        track = getattr(client, "_rbac", None)
-        if track is None:
-            track = {"allowed": 0, "denied": 0, "last": None}
-            client._rbac = track
-        track["allowed" if allowed else "denied"] += 1
         last = {
             "required": required,
             "allowed": allowed,
@@ -88,7 +84,16 @@ class ProjectNameRbacFeature(ProjectNameBaseFeature):
         action = op_action(ctx)
         if action is not None:
             last["action"] = action
-        track["last"] = ctx.utility.clean(ctx, last)
+        cleaned = ctx.utility.clean(ctx, last)
+
+        client = self.client
+        with self._lock:
+            track = getattr(client, "_rbac", None)
+            if track is None:
+                track = {"allowed": 0, "denied": 0, "last": None}
+                client._rbac = track
+            track["allowed" if allowed else "denied"] += 1
+            track["last"] = cleaned
 
     def _opname(self, ctx):
         name = "?"

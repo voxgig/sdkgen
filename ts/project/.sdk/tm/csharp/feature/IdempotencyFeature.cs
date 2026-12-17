@@ -13,6 +13,7 @@ public class IdempotencyFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._idempotency record).
     public int Issued;
@@ -63,8 +64,11 @@ public class IdempotencyFeature : BaseFeature
         var key = Genkey();
         spec.Headers[header] = key;
 
-        Issued++;
-        Last = key;
+        lock (_lock)
+        {
+            Issued++;
+            Last = key;
+        }
     }
 
     private bool Mutating(Context ctx)

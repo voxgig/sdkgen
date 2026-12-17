@@ -27,14 +27,16 @@ public class CacheFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
-  private Map<String, CacheEntry> store;
   private SecretKeySpec secret;
 
   private static final List<String> SAFE_METHODS = List.of("GET", "HEAD");
   private static final List<String> UNSTORED = List.of("no-store", "private", "no-cache");
   private static final Pattern MAX_AGE = Pattern.compile("^max-age\\s*=\\s*\"?(\\d+)\"?$");
 
-  // Activity tracking (mirrors the ts client._cache record).
+  // The store and the activity tracking (mirrors the ts client._cache
+  // record) change under the lock.
+  private final Object lock = new Object();
+  private Map<String, CacheEntry> store;
   public int hit = 0;
   public int miss = 0;
   public int bypass = 0;
@@ -113,10 +115,12 @@ public class CacheFeature extends BaseFeature {
     String key = method + " " + url + " " + digest(fetchdef.get("headers"));
     long now = FeatureOptions.foptNow(this.options).getAsLong();
 
-    CacheEntry hitEntry = this.store.get(key);
-    if (hitEntry != null && hitEntry.expiry > now) {
-      this.hit++;
-      return replay(hitEntry.snapshot);
+    synchronized (this.lock) {
+      CacheEntry hitEntry = this.store.get(key);
+      if (hitEntry != null && hitEntry.expiry > now) {
+        this.hit++;
+        return replay(hitEntry.snapshot);
+      }
     }
 
     Object res;
@@ -124,36 +128,45 @@ public class CacheFeature extends BaseFeature {
       res = inner.fetch(ctx, url, fetchdef);
     }
     catch (RuntimeException err) {
-      this.bypass++;
+      bypassed();
       throw err;
     }
 
     // A body that declares another type than JSON passes by, unread.
     if (storable(res) && !json(res)) {
-      this.bypass++;
+      bypassed();
       return res;
     }
 
     if (storable(res)) {
       CacheSnapshot snapshot = snapshot(res);
       long ttl = lifetime(snapshot.headers, FeatureOptions.foptInt(this.options, "ttl", 5000));
-      if (ttl <= 0) {
-        this.bypass++;
-        return replay(snapshot);
+      synchronized (this.lock) {
+        if (ttl <= 0) {
+          this.bypass++;
+        }
+        else {
+          this.store.remove(key);
+          evict();
+          CacheEntry entry = new CacheEntry();
+          entry.expiry = now + ttl;
+          entry.scope = scope(url);
+          entry.snapshot = snapshot;
+          this.store.put(key, entry);
+          this.miss++;
+        }
       }
-      this.store.remove(key);
-      evict();
-      CacheEntry entry = new CacheEntry();
-      entry.expiry = now + ttl;
-      entry.scope = scope(url);
-      entry.snapshot = snapshot;
-      this.store.put(key, entry);
-      this.miss++;
       return replay(snapshot);
     }
 
-    this.bypass++;
+    bypassed();
     return res;
+  }
+
+  private void bypassed() {
+    synchronized (this.lock) {
+      this.bypass++;
+    }
   }
 
   private String digest(Object headers) {
@@ -186,7 +199,9 @@ public class CacheFeature extends BaseFeature {
   private void invalidate(String url) {
     String path = scope(url);
     String collection = parent(path);
-    this.store.values().removeIf((e) -> under(e.scope, path) || e.scope.equals(collection));
+    synchronized (this.lock) {
+      this.store.values().removeIf((e) -> under(e.scope, path) || e.scope.equals(collection));
+    }
   }
 
   // The configured ttl capped by the response's Cache-Control; zero when the
@@ -297,7 +312,8 @@ public class CacheFeature extends BaseFeature {
     return out;
   }
 
-  // evict drops oldest entries (FIFO) until the store is under `max`.
+  // evict drops oldest entries (FIFO) until the store is under `max`; it runs
+  // under the lock.
   private void evict() {
     int max = FeatureOptions.foptInt(this.options, "max", 256);
     Iterator<String> oldest = this.store.keySet().iterator();

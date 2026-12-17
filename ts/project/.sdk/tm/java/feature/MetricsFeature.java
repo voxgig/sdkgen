@@ -22,7 +22,8 @@ public class MetricsFeature extends BaseFeature {
   private SdkClient client;
   private Map<String, Object> options;
 
-  // Aggregates (mirrors the ts client._metrics record).
+  // Aggregates (mirrors the ts client._metrics record), changed under the lock.
+  private final Object lock = new Object();
   public MetricsBucket total = new MetricsBucket();
   public Map<String, MetricsBucket> ops = new LinkedHashMap<>();
 
@@ -101,24 +102,34 @@ public class MetricsFeature extends BaseFeature {
     }
 
     String key = OpKey.opFileKey(ctx);
-
-    MetricsBucket op = this.ops.get(key);
-    if (op == null) {
-      op = new MetricsBucket();
-      this.ops.put(key, op);
-    }
-
-    bump(this.total, ok, dur);
-    bump(op, ok, dur);
-
     Map<String, Object> moved = JAVAPACKAGE.utility.Transfer.moved(ctx);
-    if (moved != null && moved.get("bytes") instanceof Number) {
-      count(this.total, moved);
-      count(op, moved);
+    boolean sink = this.options.get("sink") instanceof Consumer;
+
+    Map<String, Object> total = null;
+    Map<String, Map<String, Object>> ops = null;
+    synchronized (this.lock) {
+      MetricsBucket op = this.ops.get(key);
+      if (op == null) {
+        op = new MetricsBucket();
+        this.ops.put(key, op);
+      }
+
+      bump(this.total, ok, dur);
+      bump(op, ok, dur);
+
+      if (moved != null && moved.get("bytes") instanceof Number) {
+        count(this.total, moved);
+        count(op, moved);
+      }
+
+      if (sink) {
+        total = this.total.record();
+        ops = records();
+      }
     }
 
-    if (this.options.get("sink") instanceof Consumer) {
-      Map<String, Object> counters = counters(ctx);
+    if (total != null) {
+      Map<String, Object> counters = counters(ctx, total, ops);
       // A failing sink never changes the operation's outcome.
       try {
         ((Consumer<Map<String, Object>>) this.options.get("sink")).accept(counters);
@@ -138,15 +149,25 @@ public class MetricsFeature extends BaseFeature {
         + ((Number) moved.get("bytes")).longValue());
   }
 
+  // records copies the counters, under the lock, for a sink to read.
+  private Map<String, Map<String, Object>> records() {
+    Map<String, Map<String, Object>> ops = new LinkedHashMap<>();
+    for (Map.Entry<String, MetricsBucket> e : this.ops.entrySet()) {
+      ops.put(e.getKey(), e.getValue().record());
+    }
+    return ops;
+  }
+
   // Each bucket is cleaned on its own, so a sensitive word in an operation
   // name cannot mask the counters filed under it.
-  private Map<String, Object> counters(Context ctx) {
+  private Map<String, Object> counters(Context ctx, Map<String, Object> total,
+      Map<String, Map<String, Object>> records) {
     Map<String, Object> ops = new LinkedHashMap<>();
-    for (Map.Entry<String, MetricsBucket> e : this.ops.entrySet()) {
-      ops.put(e.getKey(), cleaned(ctx, e.getValue().record()));
+    for (Map.Entry<String, Map<String, Object>> e : records.entrySet()) {
+      ops.put(e.getKey(), cleaned(ctx, e.getValue()));
     }
     Map<String, Object> counters = new LinkedHashMap<>();
-    counters.put("total", cleaned(ctx, this.total.record()));
+    counters.put("total", cleaned(ctx, total));
     counters.put("ops", ops);
     return counters;
   }

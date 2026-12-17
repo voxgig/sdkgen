@@ -84,9 +84,10 @@ public class CostFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
-    private int _seq;
 
-    // Aggregates (mirrors the ts client._cost record).
+    // Aggregates (mirrors the ts client._cost record), changed under _lock.
+    private readonly object _lock = new();
+    private int _seq;
     public string Currency = "USD";
     public CostTotal Total = new();
     public Dictionary<string, CostBucket> Ops = new();
@@ -148,12 +149,19 @@ public class CostFeature : BaseFeature
             return;
         }
 
-        if (Total.Amount < limit)
+        double spent;
+        lock (_lock)
+        {
+            spent = Total.Amount;
+            if (spent >= limit)
+            {
+                Budget.Exceeded = true;
+            }
+        }
+        if (spent < limit)
         {
             return;
         }
-
-        Budget.Exceeded = true;
 
         if (FoptStr(_options, "onBudget", "warn") != "deny")
         {
@@ -162,7 +170,7 @@ public class CostFeature : BaseFeature
 
         var err = ctx.MakeError("cost_budget",
             "Cost budget of " + limit + " " + Currency + " is spent (" +
-            Total.Amount + " " + Currency + " used)");
+            spent + " " + Currency + " used)");
 
         // Short-circuit endpoint resolution; MakePoint surfaces this error
         // before any network activity.
@@ -214,7 +222,10 @@ public class CostFeature : BaseFeature
         }
         pending.Source = source;
 
-        Total.Attempts++;
+        lock (_lock)
+        {
+            Total.Attempts++;
+        }
 
         // Direct() and Graphql() reach the transport without dispatching
         // any pipeline hooks - no PrePoint to gate on, and no PreDone to
@@ -328,8 +339,6 @@ public class CostFeature : BaseFeature
             source = "body";
         }
 
-        Spend(amount, reported, estimated);
-
         var actor = FoptStr(_options, "actor", "");
         if (ctx.Ctrl != null && ctx.Ctrl.Actor != "")
         {
@@ -340,16 +349,10 @@ public class CostFeature : BaseFeature
             actor = "anonymous";
         }
 
-        Total.Calls++;
-        Bump(Ops, key, amount);
-        Bump(Actors, actor, amount);
-
-        _seq++;
         // A typed record, so its strings are cleaned one by one rather than
         // the record as a whole.
-        Last = new CostRecord
+        var record = new CostRecord
         {
-            Seq = _seq,
             Entity = FcleanStr(ctx, entity),
             Op = FcleanStr(ctx, opname),
             Actor = FcleanStr(ctx, actor),
@@ -360,11 +363,23 @@ public class CostFeature : BaseFeature
             Action = action == null ? null : FcleanStr(ctx, action),
         };
 
+        // The spend, its sequence number and the last record change together.
+        lock (_lock)
+        {
+            Spend(amount, reported, estimated);
+            Total.Calls++;
+            Bump(Ops, key, amount);
+            Bump(Actors, actor, amount);
+            _seq++;
+            record.Seq = _seq;
+            Last = record;
+        }
+
         if (Opt(_options, "sink") is Action<CostRecord> sink)
         {
             try
             {
-                sink(Last);
+                sink(record);
             }
             catch (Exception)
             {
@@ -447,6 +462,7 @@ public class CostFeature : BaseFeature
         return (n * PerUnit(), true);
     }
 
+    // Spend and Bump run under _lock.
     private void Spend(double amount, double reported, double estimated)
     {
         Total.Amount += amount;

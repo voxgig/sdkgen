@@ -4047,6 +4047,16 @@ member, as
 [Expect a copy of the utility to keep every member in `py`, `php` and `lua`](#expect-a-copy-of-the-utility-to-keep-every-member-in-py-php-and-lua)
 describes.
 
+Each feature also counts every request that one client makes at once, in
+each target whose client can make them: `java`, `kotlin`, `scala`,
+`csharp`, `cpp`, `swift`, `py`, `rb`, `clojure`, `elixir` and `ocaml`, as
+4.78.0 did in `go`. A program reads a feature's record once the requests it
+describes have returned: read
+[Expect each feature to count requests made at once on one client](#expect-each-feature-to-count-requests-made-at-once-on-one-client).
+A `clojure` client's `audit` feature also stops keeping each call it
+records: read
+[Expect a `clojure` client's `audit` feature to keep no finished call](#expect-a-clojure-clients-audit-feature-to-keep-no-finished-call).
+
 Each SDK target's struct corpus runner runs six more `validate` groups, and
 skips them by name on a project corpus that predates them, as
 [Expect the struct runner to run the newer validate groups](#expect-the-struct-runner-to-run-the-newer-validate-groups)
@@ -4079,6 +4089,80 @@ a replacement. It now takes every member the client's utility holds, as in
 `rb` and `perl`, any member that a project's own code added as well, and a
 copy of the `custom` map. Requests are unchanged: the SDK reads the client's
 utility through the context, not through a copy.
+
+### Expect each feature to count requests made at once on one client
+
+4.78.0 gave each feature of a `go` client a lock of its own, as
+[Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once)
+describes. The same features raced in the same way in each other target whose
+client can make requests at once: `java`, `kotlin`, `scala`, `csharp`,
+`cpp`, `swift`, `py`, `rb`, `clojure`, `elixir` and `ocaml`. Each feature
+keeps one record of what it did for the client, and requests made at once
+updated it with no lock between them. In one run of each generated suite,
+twenty rounds of eight list requests at once on one client left `metrics`
+counting 143 of the 160 requests in `java` and `proxy` routing 156 of them in
+`kotlin`, and the 160 records of `audit` in `rb` carried 107 distinct
+sequence numbers. In `ocaml`, 1,600 requests left 1,599 `audit` records. In
+`csharp` a `cost` request could throw, since another request changed the
+table it read, and in `cpp` and `swift` such requests could stop the program.
+
+The features that raced are the ones that raced in `go`: `audit`, `cache`,
+`clienttrack`, `cost`, `debug`, `idempotency`, `metrics`, `netsim`,
+`paging`, `proxy`, `rbac`, `retry`, `streaming`, `telemetry` and `timeout`,
+and `hmac` as well in `kotlin`, `scala`, `csharp`, `elixir` and `ocaml`, with
+`ratelimit` and `secrets` in `elixir` and `ocaml`. A `py` or `rb` client
+keeps no record for `paging`. Each of them now updates its record under a
+lock of its own, and takes a sequence number together with the record it
+numbers, so the records stay in the order of their numbers. A feature calls
+its `sink` outside the lock, and hands it a copy of anything that another
+request can still change. A field that holds a last value holds the value of
+the request that updated the record most recently, which need not be the
+request that started last, and a program reads a record once the requests it
+describes have returned.
+
+In `elixir` and `ocaml` the `secrets` feature now buys one token at a time, as
+in `go`: requests at once that find no token, or find it expired or spent,
+wait for one purchase and send the token it bought, where each of them bought
+a token of its own before. When that purchase fails, each of them fails with
+its error, and no lock is held while the token is bought. An `elixir` SDK
+grants each feature's lock to one process at a time, in the order the
+processes asked, through a process of its own, `<Name>.Feature.Lock`, which it
+starts when a feature first takes a lock. A process that dies holding a lock,
+as the `timeout` feature's worker can, passes it on, and the lock process
+takes `init` as its group leader, so an application that stops does not stop
+it too.
+
+The `test` feature's mock kept the records of a test-mode client where each
+request of the client read and wrote them, so requests made at once on one
+test-mode client could fail with a `404` for a record the mock held. In
+`kotlin`, `scala`, `csharp` and `swift` each request also copies the
+client's options, which held the records of the mock, while another
+request changed them. The mock now answers one request of the client at a
+time, and in those four targets it answers from a copy of the records that it
+keeps itself.
+
+Each of these targets gains at least two tests, as `go` did: one makes
+requests at once on a client with each feature active in turn and checks the
+count each one keeps, and one loads a record from one test-mode client on
+eight threads at once. The table in [Know which generated files change in
+4.79.1](#know-which-generated-files-change-in-4791) names them. A project
+that keeps an edited copy of one of these feature files in its `.sdk/tm/`
+takes this release's change to it, or that feature keeps racing.
+
+The other targets need no change, since in them no two requests run a
+feature's code at the same moment. A `rust` client cannot be sent to another
+thread, and a `zig`, `lua`, `perl` or `php` client runs on one thread, as a
+`ts` or `js` client runs on its event loop. A `c` client is built for one
+thread, and its `timeout` feature waits on the request's own thread.
+
+### Expect a `clojure` client's `audit` feature to keep no finished call
+
+The `audit` feature of a `clojure` client kept the context of each call it
+recorded in a set, so that it records a failed call once, although such a
+call reaches `PreDone` and then `PreUnexpected`. Nothing took a context out
+of the set, so it grew with every call for as long as the client lived. The
+feature now marks the call on the call's own context, as the other targets
+do, and keeps nothing of a call once it has finished.
 
 ### Expect the struct runner to run the newer validate groups
 
@@ -4121,6 +4205,49 @@ The files of each target change as follows.
 | Each SDK target | its struct corpus runner | Runs the `validate` groups `keys`, `match`, `contains`, `unique`, `if` and `defs`, and skips each one a project's corpus does not hold, by name. |
 | `rust` | `tests/omni_resolver/mod.rs` | Gains `predates`, which records such a group, and `report` names the groups it recorded. |
 | `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
+| `java` | `feature/<Name>Feature.java` for each feature that [Expect each feature to count requests made at once on one client](#expect-each-feature-to-count-requests-made-at-once-on-one-client) names | The feature updates its record under a lock of its own. |
+| `java` | `feature/TestFeature.java` | The mock answers one request of the client at a time. |
+| `java` | `test/ConcurrencyTest.java` | Two new tests: `concurrentFeaturesCountEachRequestOnce` makes requests at once with each feature active, and `concurrentTestModeRequestsSucceed` loads from one test-mode client on eight threads at once. |
+| `java` | `test/FeatureTest.java` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+| `kotlin` | `feature/<Name>Feature.kt` for each feature named there, and `HmacFeature.kt` | As in `java`. |
+| `kotlin` | `feature/TestFeature.kt` | The mock answers one request of the client at a time, from a copy of the records that it keeps itself. |
+| `kotlin` | `test/ConcurrencyTest.kt` | The two tests of `java`, under the same names. |
+| `kotlin` | `test/FeatureTest.kt` | A case checks that a sensitive key named `seq` masks the sequence number of an `audit` record. |
+| `scala` | `feature/<Name>Feature.scala` for each feature named there, and `HmacFeature.scala` | As in `java`. |
+| `scala` | `feature/TestFeature.scala` | As in `kotlin`. |
+| `scala` | `sdktest/ConcurrencyTest.scala` | Two new checks, `concurrency.features` and `concurrency.testmode`, which test what the two tests of `java` test. |
+| `csharp` | `feature/<Name>Feature.cs` for each feature named there, and `HmacFeature.cs` | The feature updates its record under a lock of its own, or with `Interlocked` where the record is one counter. |
+| `csharp` | `feature/TestFeature.cs` | As in `kotlin`. |
+| `csharp` | `test/ConcurrencyTest.cs` | A new test, `ConcurrentFeatures`, makes requests at once with each feature active. |
+| `csharp` | `test/ConcurrencyTestModeTest.cs` | New, where an entity's load takes a path parameter: `ConcurrentTestModeRequests` loads it from one test-mode client on eight threads at once. |
+| `csharp` | `test/FeatureTest.cs` | As in `kotlin`. |
+| `cpp` | `feature/<name>.hpp` for each feature named there | As in `java`. |
+| `cpp` | `feature/test.hpp` | As in `java`. |
+| `cpp` | `test/concurrency_test.cpp` | Two new tests, `concurrent_features` and `concurrent_test_mode_requests`, which test what the two tests of `java` test. |
+| `swift` | `Sources/<Name>Sdk/feature/<Name>Feature.swift` for each feature named there | As in `java`. |
+| `swift` | `Sources/<Name>Sdk/feature/TestFeature.swift` | As in `kotlin`. |
+| `swift` | `Tests/<Name>SdkTests/ConcurrencyTest.swift` | Two new tests, `testConcurrentFeaturesCountEachRequestOnce` and `testConcurrentTestModeRequestsSucceed`, which test what the two tests of `java` test. |
+| `py` | `<name>_sdk/feature/<name>_feature.py` for each feature named there but `paging` | As in `java`. |
+| `py` | `<name>_sdk/feature/test_feature.py` | As in `java`. |
+| `py` | `test/test_concurrency.py` | Two new tests, `test_concurrent_features_count_each_request_once` and `test_concurrent_test_mode_requests_succeed`, which test what the two tests of `java` test. |
+| `rb` | `feature/<name>_feature.rb` for each feature named there but `paging` | As in `java`. |
+| `rb` | `feature/test_feature.rb` | As in `java`. |
+| `rb` | `test/concurrency_test.rb` | The two tests of `py`, under the same names. |
+| `clojure` | `src/sdk/features.clj` | Each feature named there updates its record under a lock of its own, and the mock answers as in `kotlin`. The `audit` feature marks a call it records on the call's own context. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
+| `clojure` | `test/sdk/test/concurrency.clj` | Two new checks: one makes requests at once with each feature active, and one runs the check of `test/sdk/test/concurrency_testmode.clj` where the SDK has that file. |
+| `clojure` | `test/sdk/test/concurrency_testmode.clj` | New, where an entity's load takes a path parameter: a check loads it from one test-mode client on eight threads at once. |
+| `clojure` | `test/sdk/test/feature.clj` | A check that twenty calls, half of them failing, leave the `audit` feature holding none of them. |
+| `elixir` | `lib/<name>/feature.ex` | `locked/2` takes a feature's lock from `<Name>.Feature.Lock`, which grants it to one process at a time in the order they asked, and `flight/2` runs a function once for every process that asks while it runs. |
+| `elixir` | `lib/<name>/feature/<feature>.ex` for each feature named there, and `hmac.ex`, `ratelimit.ex` and `secrets.ex` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
+| `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
+| `elixir` | `test/concurrency_test.exs` | Four new tests: "concurrent requests count once in each feature's record" makes requests at once with each feature active, "concurrent first requests buy one token and are each signed once" makes first requests at once on new clients with `hmac` and `secrets` active, "concurrent first requests share one failed purchase" makes them on one client while the token endpoint fails, and "the lock server outlives the application of the process that started it" stops every process of a stand-in group leader. |
+| `elixir` | `test/concurrency_testmode_test.exs` | New, where an entity's load takes a path parameter: "concurrent requests on one test-mode client keep every record" loads it from one test-mode client at once. |
+| `ocaml` | `sdk_helpers.ml` | Gains `locked`, which runs a section holding a lock; a thread that waits for the lock sleeps between tries, so the holder can run. |
+| `ocaml` | `sdk_features.ml` | Each feature named there, and `ratelimit`, updates its record under a lock of its own, and the mock answers as in `java`, reading the body of a write only once it has found the record, outside its lock. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
+| `ocaml` | `feature/hmac_feature.ml` and `feature/secrets_feature.ml` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
+| `ocaml` | `sdk_clean.ml` | The registry takes its lock through `locked`. |
+| `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
+| `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
 
 ## Upgrade to 4.80.0
 

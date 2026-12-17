@@ -47,9 +47,12 @@ defmodule ProjectName.Feature.Idempotency do
           S.setprop(headers, header, key)
 
           client = S.getprop(f, "client")
-          track = F.track_node(client, "_idempotency", S.jm(["issued", 0, "last", nil]))
-          S.setprop(track, "issued", S.getprop(track, "issued") + 1)
-          S.setprop(track, "last", key)
+
+          F.locked(f, fn ->
+            track = F.track_node(client, "_idempotency", S.jm(["issued", 0, "last", nil]))
+            S.setprop(track, "issued", S.getprop(track, "issued") + 1)
+            S.setprop(track, "last", key)
+          end)
         end
       end
     end

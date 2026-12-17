@@ -77,9 +77,10 @@ public final class CostPending {
 public final class CostFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
-  private var seq = 0
 
-  // Aggregates (mirrors the ts client._cost record).
+  // Aggregates (mirrors the ts client._cost record), changed under the lock.
+  private let lock = NSLock()
+  private var seq = 0
   public var currency = "USD"
   public var total = CostTotal()
   public var ops: [String: CostBucket] = [:]
@@ -138,18 +139,22 @@ public final class CostFeature: BaseFeature {
     if lim <= 0 {
       return
     }
-    if total.amount < lim {
+    lock.lock()
+    let spent = total.amount
+    if spent >= lim {
+      budget.exceeded = true
+    }
+    lock.unlock()
+    if spent < lim {
       return
     }
-
-    budget.exceeded = true
 
     if foptStr(options, "onBudget", "warn") != "deny" {
       return
     }
 
     let err = ctx.makeError("cost_budget",
-      "Cost budget of \(lim) \(currency) is spent (\(total.amount) \(currency) used)")
+      "Cost budget of \(lim) \(currency) is spent (\(spent) \(currency) used)")
 
     // Short-circuit endpoint resolution; makePoint surfaces this error
     // before any network activity.
@@ -193,7 +198,9 @@ public final class CostFeature: BaseFeature {
     }
     pending.source = source
 
+    lock.lock()
     total.attempts += 1
+    lock.unlock()
 
     // direct() and graphql() reach the transport without dispatching any
     // pipeline hooks - no prePoint to gate on, and no preDone to commit.
@@ -289,8 +296,6 @@ public final class CostFeature: BaseFeature {
       source = "body"
     }
 
-    spend(amount, reported, estimated)
-
     var actor = "anonymous"
     let optActor = foptStr(options, "actor", "")
     if optActor != "" {
@@ -300,15 +305,9 @@ public final class CostFeature: BaseFeature {
       actor = ctx.ctrl.actor
     }
 
-    total.calls += 1
-    bump(&ops, key, amount)
-    bump(&actors, actor, amount)
-
-    seq += 1
     // A typed record, so its strings are cleaned one by one rather than the
     // record as a whole.
     let record = CostRecord()
-    record.seq = seq
     record.entity = fcleanStr(ctx, entity)
     record.op = fcleanStr(ctx, opname)
     record.actor = fcleanStr(ctx, actor)
@@ -317,7 +316,17 @@ public final class CostFeature: BaseFeature {
     record.source = fcleanStr(ctx, source)
     record.attempts = pending.attempts
     record.action = action.map { fcleanStr(ctx, $0) }
+
+    // The spend, its sequence number and the last record change together.
+    lock.lock()
+    spend(amount, reported, estimated)
+    total.calls += 1
+    bump(&ops, key, amount)
+    bump(&actors, actor, amount)
+    seq += 1
+    record.seq = seq
     last = record
+    lock.unlock()
 
     // A sink must never break the call it is reporting on, so it is a
     // non-throwing closure rather than a `throws` one.
@@ -377,6 +386,7 @@ public final class CostFeature: BaseFeature {
     return n * perUnit()
   }
 
+  // spend and bump run under the lock.
   private func spend(_ amount: Double, _ reported: Double, _ estimated: Double) {
     total.amount += amount
     total.reported += reported
