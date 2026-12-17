@@ -158,7 +158,7 @@ defmodule ProjectName do
 
       raise Context.make_error(ctx, "spec_method_allow",
               "Method \"" <> method <> "\" not allowed by SDK option " <> allow_method["path"] <>
-                " value: \"" <> H.str_or(O.option(ctx, allow_method), "") <> "\"")
+                " value: \"" <> O.listed(O.option(ctx, allow_method)) <> "\"")
     end
 
     params = Utility.direct_params(ctx, path, H.to_map(S.getprop(fetchargs, "params")))
@@ -231,8 +231,7 @@ defmodule ProjectName do
 
   defp op_denied(client, op) do
     allow_op = O.entry("allow.op")
-    allow = O.option(get_root_ctx(client), allow_op)
-    allow = if is_binary(allow), do: allow, else: ""
+    allow = O.listed(O.option(get_root_ctx(client), allow_op))
 
     S.jm([
       "ok",

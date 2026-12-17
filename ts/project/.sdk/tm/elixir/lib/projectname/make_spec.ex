@@ -48,7 +48,7 @@ defmodule ProjectName.MakeSpec do
         {nil,
          Context.make_error(ctx, "spec_method_allow",
            "Method \"" <> H.str_or(method, "") <> "\" not allowed by SDK option " <>
-             allow_method["path"] <> " value: \"" <> H.str_or(O.option(ctx, allow_method), "") <> "\"")}
+             allow_method["path"] <> " value: \"" <> O.listed(O.option(ctx, allow_method)) <> "\"")}
       else
         S.setprop(spec, "params", Utility.prepare_params(ctx))
         S.setprop(spec, "query", Utility.prepare_query(ctx))

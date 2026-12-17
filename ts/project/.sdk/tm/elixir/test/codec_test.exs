@@ -11,7 +11,7 @@ defmodule ProjectName.CodecSlots do
   def entries(node), do: if(S.isnode(node), do: H.entries(node), else: [])
 
   def module(ename) do
-    probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", nil])))
+    probe = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", "http://127.0.0.1:1", "auth", ProjectName.Omni.auth_off()])))
     mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
@@ -175,7 +175,7 @@ defmodule ProjectName.CodecTest do
   end
 
   defp entity(base, ename) do
-    client = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", nil])))
+    client = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", ProjectName.Omni.auth_off()])))
     Code.ensure_loaded(ProjectName)
     accessor = String.to_atom(ename)
     assert function_exported?(ProjectName, accessor, 2), "no accessor for " <> ename
@@ -304,7 +304,7 @@ defmodule ProjectName.CodecTest do
 
   defp run(:bare, ename, opname, action, _label, net, base) do
     point = point_of(ename, opname, action)
-    small = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", nil, "maxBuffer", 1024])))
+    small = ProjectName.new(ProjectName.Omni.at_path(S.jm(["base", base, "auth", ProjectName.Omni.auth_off(), "limit", S.jm(["buffer", 1024])])))
     {ent, mod} = entity_of(small, ename)
     mod.data_set(ent, jmap(params(point)))
     mod.match_set(ent, jmap(params(point)))
@@ -785,9 +785,12 @@ defmodule ProjectName.CodecOriginsTest do
   defp client_opts(api, extra, hosts) do
     feature = if hosts, do: [{"feature", S.jm(["binary", S.jm(["hosts", S.jt(hosts)])])}], else: []
 
-    ProjectName.Omni.signed(S.jm(Enum.flat_map([{"base", api}, {"apikey", @secret}, {"secret", @secret}, {"clean", S.jm(["values", @secret])},
-      {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
-      | feature], fn {k, v} -> [k, v] end)))
+    opts =
+      S.jm(Enum.flat_map([{"base", api}, {"clean", S.jm(["values", S.jt([@secret])])},
+        {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
+        | feature], fn {k, v} -> [k, v] end))
+
+    ProjectName.Omni.signed(ProjectName.Omni.bound(opts, key: @secret, pass: @secret))
   end
 
   # The client's own fetcher, and a context under it.
@@ -1017,7 +1020,7 @@ defmodule ProjectName.TransferLimitsTest do
 
   defp client(base, limits) do
     ProjectName.new(ProjectName.Omni.at_path(
-      S.jm(["base", base, "auth", nil, "feature", S.jm(["binary", S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))])])))
+      S.jm(["base", base, "auth", ProjectName.Omni.auth_off(), "feature", S.jm(["binary", S.jm(Enum.flat_map(limits, fn {k, v} -> [k, v] end))])])))
   end
 
   defp call(base, limits, method, direction) do
@@ -1190,7 +1193,7 @@ defmodule ProjectName.CodecCoreReadTest do
       {S.jm(["status", 200, "statusText", "OK", "headers", jmap(headers), "json", fn -> nil end, "stream", body]), nil}
     end
 
-    sdk = ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", fetch}])}])))
+    sdk = ProjectName.new(ProjectName.Omni.at_path(jmap([{"base", "http://api.test"}, {"auth", ProjectName.Omni.auth_off()}, {"system", jmap([{"fetch", fetch}])}])))
     ent = apply(ProjectName, String.to_atom(@slot.entity), [sdk, nil])
     mod = S.getprop(ent, "_module")
     ids = jmap(Enum.map(@slot.params, &{&1, "p1"}))

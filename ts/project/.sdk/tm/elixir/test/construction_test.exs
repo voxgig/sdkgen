@@ -9,6 +9,7 @@ defmodule ProjectName.ConstructionTest do
 
   alias Voxgig.Struct, as: S
   alias ProjectName.Omni
+  alias ProjectName.Option, as: O
 
   # A base of its own, so the client takes the first scheme, not a server's.
   @keyless_base "https://keyless.example.test"
@@ -25,11 +26,7 @@ defmodule ProjectName.ConstructionTest do
 
     credential = listed(S.getprop(scheme, "credential")) || listed(S.getprop(config, "credential")) || []
     auth = map_or(S.getprop(scheme, "auth"), map_or(S.getprop(options, "auth"), S.jm([])))
-    configured =
-      Enum.any?(["apikey", "secret"], fn name ->
-        value = S.getprop(options, name)
-        is_binary(value) and value != ""
-      end)
+    configured = Omni.credentialed?(options)
 
     cond do
       "hmac" == S.getprop(scheme, "kind") ->
@@ -62,11 +59,7 @@ defmodule ProjectName.ConstructionTest do
 
     credential = listed(S.getprop(scheme, "credential")) || listed(S.getprop(config, "credential")) || []
     needs = listed(S.getprop(scheme, "needs")) || listed(S.getprop(config, "needs")) || []
-    configured =
-      Enum.any?(["apikey", "secret"], fn name ->
-        value = S.getprop(options, name)
-        is_binary(value) and value != ""
-      end)
+    configured = Omni.credentialed?(options)
 
     # What the transport was given last, by lower-cased name.
     {:ok, given} = Agent.start_link(fn -> %{} end)
@@ -135,11 +128,17 @@ defmodule ProjectName.ConstructionTest do
         end
 
         if [] != needs do
-          assert bare <> ": auth is switched off for this client" == answer.(["auth", nil])
+          assert bare <> ": auth is switched off for this client" == answer.(["auth", Omni.auth_off()])
           IO.puts("keyless: 401 with auth off says so")
         end
 
-        keyed = answer.(Enum.flat_map(if([] == needs, do: ["apikey"], else: needs), &[Omni.home_of(&1), "k1"]))
+        keyed =
+          answer.(
+            if [] != needs,
+              do: Enum.flat_map(needs, &[Omni.home_of(&1), "k1"]),
+              else: Enum.flat_map(List.wrap(O.slot_id(scheme)), &[Omni.id_home(&1), "k1"])
+          )
+
         assert bare == keyed
         IO.puts("keyless: 401 with a credential reads " <> keyed)
 
@@ -168,7 +167,7 @@ defmodule ProjectName.ConstructionTest do
             own = String.upcase(first) <> rest
 
             tally =
-              Enum.reduce([[], ["auth", nil]], %{sent: 0, read: 0, removed: 0}, fn off, tally ->
+              Enum.reduce([[], ["auth", Omni.auth_off()]], %{sent: 0, read: 0, removed: 0}, fn off, tally ->
                 said = answer.(["headers", S.jm([own, "OWN01"])] ++ off)
 
                 if "OWN01" == Agent.get(given, &Map.get(&1, lower)) do
@@ -211,7 +210,7 @@ defmodule ProjectName.ConstructionTest do
     client =
       ProjectName.new(
         Omni.at_path(
-          S.jm(["base", @keyless_base, "auth", nil, "headers", S.jm(["x-probe-a", "1"]),
+          S.jm(["base", @keyless_base, "auth", Omni.auth_off(), "headers", S.jm(["x-probe-a", "1"]),
                 "utility", S.jm(["fetcher", fetcher])])
         )
       )
@@ -246,7 +245,7 @@ defmodule ProjectName.ConstructionTest do
   test "an invalid option is refused as options_invalid" do
     err =
       assert_raise ProjectName.Error, fn ->
-        ProjectName.new(Omni.at_path(S.jm(["auth", nil, "headers", "none"])))
+        ProjectName.new(Omni.at_path(S.jm(["auth", Omni.auth_off(), "headers", "none"])))
       end
 
     assert "options_invalid" == err.code
@@ -278,7 +277,7 @@ defmodule ProjectName.ConstructionTest do
     client =
       ProjectName.new(
         Omni.at_path(
-          S.jm(["base", @keyless_base, "auth", nil,
+          S.jm(["base", @keyless_base, "auth", Omni.auth_off(),
                 "headers", S.jm(["x-probe-a", "1", "x-probe-b", "1"]),
                 "utility", S.jm(["fetcher", fetcher])])
         )
@@ -303,14 +302,7 @@ defmodule ProjectName.ConstructionTest do
     err = assert_raise ProjectName.Error, fn -> ProjectName.new(Omni.at_path(keyless_opts(sent))) end
     assert "auth_required" == err.code, err.msg
 
-    # The map that switches auth off, at the path this SDK's model gives it.
-    off =
-      Omni.path_of("auth")
-      |> String.split(".")
-      |> Enum.reverse()
-      |> Enum.reduce("nil", &"%{\"#{&1}\" => #{&2}}")
-
-    for name <- credential ++ [off] do
+    for name <- credential ++ ["set " <> Omni.path_of("auth.active") <> " to false"] do
       assert String.contains?(err.msg, name), err.msg
     end
 

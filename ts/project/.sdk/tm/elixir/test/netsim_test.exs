@@ -17,14 +17,14 @@ defmodule ProjectName.NetsimTest do
   end
 
   test "fail status simulation surfaces the error status" do
-    sdk = ProjectName.test(H.deep(%{"net" => %{"failTimes" => 1, "failStatus" => 503}}))
+    sdk = ProjectName.test(H.deep(%{"net" => %{"fail" => %{"times" => 1, "status" => 503}}}))
     res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
     assert S.getprop(res, "ok") == false
     assert S.getprop(res, "status") == 503
   end
 
   test "error times simulation yields a connection error" do
-    sdk = ProjectName.test(H.deep(%{"net" => %{"errorTimes" => 1}}))
+    sdk = ProjectName.test(H.deep(%{"net" => %{"error" => %{"times" => 1}}}))
     res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
     assert S.getprop(res, "ok") == false
     err = S.getprop(res, "err")
@@ -34,7 +34,7 @@ defmodule ProjectName.NetsimTest do
 
   test "latency simulation delays the request" do
     delay = 60
-    sdk = ProjectName.test(H.deep(%{"net" => %{"latency" => delay}}))
+    sdk = ProjectName.test(H.deep(%{"net" => %{"latency" => %{"min" => delay, "max" => delay}}}))
     start = System.monotonic_time(:millisecond)
     ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
     elapsed = System.monotonic_time(:millisecond) - start
@@ -45,7 +45,7 @@ defmodule ProjectName.NetsimTest do
     parent = self()
 
     sdk =
-      ProjectName.test(H.deep(%{"net" => %{"latency" => 250, "sleep" => fn ms -> send(parent, {:slept, ms}) end}}))
+      ProjectName.test(H.deep(%{"net" => %{"latency" => %{"min" => 250, "max" => 250}, "sleep" => fn ms -> send(parent, {:slept, ms}) end}}))
 
     ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
     assert_receive {:slept, 250}
@@ -59,7 +59,7 @@ defmodule ProjectName.NetsimTest do
   test "the mock offers no text" do
     for sdk <- [
           ProjectName.test(),
-          ProjectName.test(H.deep(%{"net" => %{"failTimes" => 1, "failStatus" => 503}}))
+          ProjectName.test(H.deep(%{"net" => %{"fail" => %{"times" => 1, "status" => 503}}}))
         ] do
       res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
       assert S.getprop(res, "text") == nil
