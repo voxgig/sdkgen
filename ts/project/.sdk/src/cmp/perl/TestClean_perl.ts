@@ -514,22 +514,25 @@ my $SIGNS = do {
   'hmac' eq ((defined $scheme ? $scheme->{kind} : undef) // '');
 };
 
+# A sink that keeps, in the sinks given, what the named feature hands it.
+sub capture {
+  my ($sinks, $name) = @_;
+  return sub { push @$sinks, forms($name, $_[0]); return };
+}
+
 # Every diagnostic feature this SDK ships, each with a capturing sink.
 sub diagnostics {
   my ($sinks) = @_;
-  my $capture = sub {
-    my ($name) = @_;
-    return sub { push @$sinks, forms($name, $_[0]); return };
-  };
   my %feature;
   $feature{log} = { 'active' => 1,
     'logger' => sub { push @$sinks, { 'name' => 'log', 'text' => "$_[0]" }; return } }
     if has_feature('log');
-  $feature{debug} = { 'active' => 1, 'trace' => 1, 'sink' => $capture->('debug') } if has_feature('debug');
-  $feature{audit} = { 'active' => 1, 'sink' => $capture->('audit') } if has_feature('audit');
-  $feature{telemetry} = { 'active' => 1, 'exporter' => $capture->('telemetry') }
+  $feature{debug} = { 'active' => 1, 'trace' => 1, 'sink' => capture($sinks, 'debug') }
+    if has_feature('debug');
+  $feature{audit} = { 'active' => 1, 'sink' => capture($sinks, 'audit') } if has_feature('audit');
+  $feature{telemetry} = { 'active' => 1, 'exporter' => capture($sinks, 'telemetry') }
     if has_feature('telemetry');
-  $feature{cost} = { 'active' => 1, 'sink' => $capture->('cost') } if has_feature('cost');
+  $feature{cost} = { 'active' => 1, 'sink' => capture($sinks, 'cost') } if has_feature('cost');
   $feature{metrics} = { 'active' => 1 } if has_feature('metrics');
   $feature{clienttrack} = { 'active' => 1 } if has_feature('clienttrack');
   return \\%feature;

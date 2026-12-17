@@ -93,9 +93,18 @@ sub client {
     base => $VENDOR{base}, path => { prefix => '', suffix => '' },
     auth => { scheme => $SCHEME ? $SCHEME->{name} : undef },
     system => { fetch => $fetch, %$seam },
-    feature => $o{feature} // { hmac => { active => 1 } },
+    feature => unmocked($o{feature} // { hmac => { active => 1 } }),
   }));
   return ($sdk, \@sent);
+}
+
+# Test mode answers from the mock unless the test feature is switched off,
+# as these clients' own transport must answer.
+sub unmocked {
+  my ($feature) = @_;
+  return $feature unless exists(($CONFIG->{feature} || {})->{test});
+  return 'ARRAY' eq ref $feature ? [ @$feature, { name => 'test', active => 0 } ]
+    : { test => { active => 0 }, %$feature };
 }
 
 # The client signing with the format given in place of its API's.

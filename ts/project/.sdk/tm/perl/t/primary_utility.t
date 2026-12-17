@@ -957,8 +957,10 @@ SKIP: {
     unless exists ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{options} // {})->{auth};
 
   # The case sends its key as given: a scheme that encodes or signs it cannot.
-  my $setup = ProjectNameTestRunner::keyed(_def_setup('prepareAuth') // {}, ProjectNameTestRunner::RAW());
-  skip(ProjectNameTestRunner::UNKEYED(), 2) unless defined $setup;
+  my $given = _def_setup('prepareAuth') // {};
+  my $setup = ProjectNameTestRunner::keyed($given, ProjectNameTestRunner::RAW());
+  skip(defined ProjectNameTestRunner::keyed($given) ? ProjectNameTestRunner::UNRAW()
+    : ProjectNameTestRunner::UNKEYED(), 2) unless defined $setup;
   my $auth_client = ProjectNameSDK->test(undef, $setup);
 
   # The corpus writes the credential as `headers.authorization`: a

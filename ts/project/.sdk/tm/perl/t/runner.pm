@@ -148,7 +148,7 @@ sub is_control_skipped {
 # "base" in this block would face no competing value and would silently
 # redirect the whole suite - credential included - to another host.
 my %LIVE_RESERVED = map { $_ => 1 }
-  qw(base prefix suffix server apikey secret);
+  qw(base path server apikey token username password key prefix suffix secret);
 
 sub live_client_options {
   my $ctrl = load_test_control();
@@ -655,8 +655,13 @@ sub keyed {
   return $out;
 }
 
-use constant UNKEYED => 'this SDK declares no scheme placing a credential of the kind this test '
-  . 'reads where its primary places one';
+# Why a test of where the credential goes skips: no scheme places one where
+# the client signs, or each that does encodes the key a raw case sends as given.
+use constant UNKEYED => 'a client of these options signs, and this SDK declares no scheme '
+  . 'placing a credential where its primary does';
+
+use constant UNRAW => 'this SDK declares no scheme sending a key as given where its primary '
+  . 'places one';
 
 
 # A client that would sign is refused while the signer is off, so where this
