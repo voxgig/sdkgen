@@ -755,8 +755,10 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val resuming = 206 == status && transfer.get("resumeFrom") != null
     if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded file, " +
-        "whose digest cannot be verified, and this SDK requires one (option requireDigest)."
-        else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
+        "whose digest cannot be verified, and this SDK requires one (option " +
+        OptionUtility.featurePath("binary", "requireDigest") + ")."
+        else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option " +
+          OptionUtility.featurePath("binary", "requireDigest") + ").")
     }
     if (encoded && named != null && named._2 != null) {
       val d = new LinkedHashMap[String, Object]()
@@ -780,7 +782,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val verify = digest != null && plugins.containsKey("digest")
     new BinaryExpect(length,
       if (memory) max else if (length < 0) maxBytes else -1L,
-      if (memory) OptionUtility.path("limit.buffer") else "maxBytes",
+      if (memory) OptionUtility.path("limit.buffer") else OptionUtility.featurePath("binary", "maxBytes"),
       if (verify) digest._1 else null, if (verify) digest._2 else null, encoded)
   }
 

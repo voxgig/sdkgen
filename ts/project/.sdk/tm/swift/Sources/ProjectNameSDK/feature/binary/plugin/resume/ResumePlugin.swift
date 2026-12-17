@@ -342,7 +342,8 @@ extension BinaryPlugin {
             res.cancel?()
             out.keep()
             throw ctx.makeError("binary_digest_required", "The server offered no digest of the whole " +
-              "file with the rest of it, and this SDK requires one (option requireDigest).")
+              "file with the rest of it, and this SDK requires one (option " +
+              featurePath("binary", "requireDigest") + ").")
           }
           try partOf(res)
           transfer.entries["restarted"] = .bool(false)
