@@ -327,6 +327,16 @@ let () = test "requests pass a cache that keeps nothing" (fun () ->
 let signing_clients = 20
 let signing_each = 10
 
+(* Has the runtime switch threads every half millisecond, where its tick
+ * switches every 50, so an update no lock guards is cut in two within a run. *)
+let preempting (body : unit -> 'a) : 'a =
+  match Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> Thread.yield ())) with
+  | exception Invalid_argument _ -> body ()
+  | previous ->
+    let every slice = Unix.setitimer Unix.ITIMER_REAL { Unix.it_interval = slice; it_value = slice } in
+    Fun.protect (fun () -> ignore (every 0.0005); body ())
+      ~finally:(fun () -> ignore (every 0.); Sys.set_signal Sys.sigalrm previous)
+
 (* The name of the SDK's hmac scheme, if it declares one. *)
 let hmac_scheme () : string option =
   match Sdk_helpers.getp (Sdk_config.shared_config ()) "schemes" with
@@ -388,12 +398,13 @@ let () = test "concurrent first requests buy one token and are each signed once"
       let total = signing_clients * width * signing_each in
       let paths = ["hmac.signed"; "secrets.resolves"; "secrets.buys"] in
       let sums = Array.make (List.length paths) 0 and raised = ref [] in
-      for _ = 1 to signing_clients do
-        let cl = signing_client scheme (signing_fetch bought) in
-        raised := !raised @ at_once (fun _ ->
-            for _ = 1 to signing_each do ignore (list_on cl entname) done);
-        List.iteri (fun i path -> sums.(i) <- sums.(i) + max 0 (recorded cl path)) paths
-      done;
+      preempting (fun () ->
+          for _ = 1 to signing_clients do
+            let cl = signing_client scheme (signing_fetch bought) in
+            raised := !raised @ at_once (fun _ ->
+                for _ = 1 to signing_each do ignore (list_on cl entname) done);
+            List.iteri (fun i path -> sums.(i) <- sums.(i) + max 0 (recorded cl path)) paths
+          done);
       Printf.printf "signing: signed %d and resolved %d of %d requests, bought %d token(s) for %d clients\n%!"
         sums.(0) sums.(1) total (Atomic.get bought) signing_clients;
       check (Printf.sprintf "%d requests failed: %s" (List.length !raised)
