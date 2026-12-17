@@ -3,6 +3,7 @@ import type { Context } from '../../../../types'
 import {
   answeredFile, bodyFailure, contentCoding, contentRange, numericOption,
 } from '../../../../utility/TransferUtility'
+import { featurePath } from '../../../../utility/OptionUtility'
 
 
 const ATTEMPTS = 5
@@ -173,7 +174,8 @@ async function receive(feature: any, env: any, ctx: any, response: any,
         await env.cancelBody(res)
         await out.keep()
         throw ctx.error('binary_digest_required', 'The server offered no digest of the whole ' +
-          'file with the rest of it, and this SDK requires one (option requireDigest).')
+          'file with the rest of it, and this SDK requires one (option ' +
+          featurePath('binary', 'requireDigest') + ').')
       }
       await partOf(res)
       transfer.restarted = false

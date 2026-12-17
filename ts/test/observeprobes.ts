@@ -164,7 +164,7 @@ const accessor = { kitten: 'Kitten', rate: 'Rate' }
     metrics: { active: true, sink: boom },
     audit: { active: true, sink: boom },
     cost: { active: true, sink: boom },
-    debug: { active: true, onEntry: boom },
+    debug: { active: true, sink: boom },
     telemetry: { active: true, exporter: boom },
   } })
   const outcomes = []

@@ -34,11 +34,12 @@ const { SDK } = require('SDK_MODULE')
 ;(async () => {
   const client = new SDK({
     base: process.env.GETONLY_BASE,
+    ...(process.env.GETONLY_VAULT ? {} : { refresh: 'REFRESH01' }),
     feature: {
       secrets: process.env.GETONLY_VAULT
         ? { active: true, providers: [{ kind: 'hashicorp', addr: process.env.GETONLY_BASE,
           auth: { method: 'approle', roleid: 'ROLE01', secretid: 'SECRET01' } }] }
-        : { active: true, exchange: { active: true, refresh: 'REFRESH01' } },
+        : { active: true, exchange: { active: true } },
       ...(process.env.GETONLY_TEST ? { test: { active: true } } : {}),
     },
   })

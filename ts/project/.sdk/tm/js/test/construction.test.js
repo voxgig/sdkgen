@@ -6,7 +6,7 @@ const { test } = require('node:test')
 const { ok, strictEqual, throws } = require('node:assert')
 
 const { ProjectNameSDK, config } = require('..')
-const { atHome, atPath, homeOf, pathOf } = require('./utility/index')
+const { atHome, atPath, credential, pathOf, place } = require('./utility/index')
 
 
 // A base of its own, so the client takes the first scheme, not a server's.
@@ -15,15 +15,28 @@ const BASE = 'https://keyless.example.test'
 // The config's options where the generator sets them.
 const CONFIGURED = atHome(config.options) ?? {}
 
+// Whether the config itself sets a credential the first scheme reads.
+const KEYED = Object.keys(credential('')).some((id) => {
+  const val = id.split('.').reduce((node, key) => node?.[key], CONFIGURED)
+  return 'string' === typeof val && '' !== val
+})
+
+// Options holding a value at each of these paths.
+function holding(paths, value) {
+  const opts = {}
+  for (const path of paths) { place(opts, path, value) }
+  return opts
+}
+
 
 test('construction: keyless', async (t) => {
   const scheme = (config.schemes ?? [])[0]
-  const credential = scheme?.credential ?? config.credential ?? []
+  const required = scheme?.credential ?? config.credential ?? []
   const auth = scheme?.auth ?? CONFIGURED.auth ?? {}
   if ('hmac' === scheme?.kind) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
-  if (['apikey', 'secret'].some((name) => 'string' === typeof CONFIGURED[name] && '' !== CONFIGURED[name])) {
+  if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
@@ -38,17 +51,17 @@ test('construction: keyless', async (t) => {
   }
   const options = { base: BASE, system: { fetch } }
 
-  if (0 < credential.length) {
+  if (0 < required.length) {
     throws(() => new ProjectNameSDK(atPath(options)), (err) => {
       strictEqual(err.code, 'auth_required', err.message)
-      for (const name of credential) {
+      for (const name of required) {
         ok(err.message.includes(name), name + ': ' + err.message)
       }
-      ok(err.message.includes(pathOf('auth') + ': null'), err.message)
+      ok(err.message.includes('set ' + pathOf('auth.active') + ' to false'), err.message)
       return true
     })
     strictEqual(sent.length, 0)
-    console.log('keyless: refused without ' + credential.join(', '))
+    console.log('keyless: refused without ' + required.join(', '))
     return
   }
 
@@ -77,12 +90,12 @@ test('construction: keyless', async (t) => {
 // switched off it says that, and with a credential it reads as it always has.
 test('construction: keyless 401', async (t) => {
   const scheme = (config.schemes ?? [])[0]
-  const credential = scheme?.credential ?? config.credential ?? []
+  const required = scheme?.credential ?? config.credential ?? []
   const needs = scheme?.needs ?? config.needs ?? []
   if ('hmac' === scheme?.kind) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
-  if (['apikey', 'secret'].some((name) => 'string' === typeof CONFIGURED[name] && '' !== CONFIGURED[name])) {
+  if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
@@ -117,25 +130,23 @@ test('construction: keyless 401', async (t) => {
   const named = needs.join(' and ')
   const unset = (names) =>
     ': the ' + names.join(' and ') + (1 < names.length ? ' options are' : ' option is') + ' not set'
-  if (0 === credential.length) {
+  if (0 === required.length) {
     strictEqual(await answer({}), 0 === needs.length ? bare : bare + unset(needs))
     console.log('keyless: 401 names ' + (0 === needs.length ? 'no option' : named))
     if (1 < needs.length) {
       const set = needs.slice(1)
-      strictEqual(await answer(Object.fromEntries(set.map((name) => [homeOf(name), 'k1']))),
-        bare + unset(needs.slice(0, 1)))
+      strictEqual(await answer(holding(set, 'k1')), bare + unset(needs.slice(0, 1)))
       console.log('keyless: 401 with ' + set.join(' and ') + ' set names ' + needs[0])
     }
   }
   if (0 < needs.length) {
-    strictEqual(await answer({ auth: null }), bare + ': auth is switched off for this client')
+    strictEqual(await answer({ auth: { active: false } }), bare + ': auth is switched off for this client')
     console.log('keyless: 401 with auth off says so')
   }
-  const keyed = await answer(Object.fromEntries((0 < needs.length ? needs : ['apikey'])
-    .map((name) => [homeOf(name), 'k1'])))
+  const keyed = await answer(0 < needs.length ? holding(needs, 'k1') : credential('k1'))
   strictEqual(keyed, bare)
   console.log('keyless: 401 with a credential reads ' + keyed)
-  if (0 < credential.length) {
+  if (0 < required.length) {
     return
   }
 
@@ -152,7 +163,7 @@ test('construction: keyless 401', async (t) => {
   let sent = 0
   let read = 0
   let removed = 0
-  for (const off of [{}, { auth: null }]) {
+  for (const off of [{}, { auth: { active: false } }]) {
     const said = await answer({ headers: { [own]: 'OWN01' }, ...off })
     if ('OWN01' === given[lower]) {
       sent++

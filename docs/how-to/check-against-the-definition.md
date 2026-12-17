@@ -10,9 +10,9 @@ definition suite reads the API definition instead.
 `test/definition.test.ts` (`test/definition.test.js` in the js target) holds
 one test per HTTP operation that the SDK has a method for: a `load`, `list`,
 `create`, `update`, `patch` or `remove`. An operation under any other name
-has no method, so it has no test. Each test builds the client with an
-`apikey` alone, answers the one request it sends from a mock transport, and
-checks these against the definition:
+has no method, so it has no test. Each test builds the client with the
+credential its scheme reads alone, answers the one request it sends from a
+mock transport, and checks these against the definition:
 
 | Check | Fails when |
 | --- | --- |

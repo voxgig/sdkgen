@@ -30,8 +30,9 @@ type AuthModel = {
 }
 
 
-const auth = { prefix: 'Bearer', basic: false }
+const auth = { prefix: 'Bearer' }
 const renamed = (name: string) => ({ ...auth, name })
+const off = { active: false }
 
 
 // COOKIE: the credential is the `session` pair inside the shared cookie header.
@@ -50,12 +51,12 @@ const COOKIE_CASES: AuthCase[] = [
     cookieStep({ auth, apikey: 'FIRST' }, 'theme=dark; session=FIRST'),
     cookieStep({ auth, apikey: 'FIRST' }, 'theme=dark; session=FIRST'),
     cookieStep({ auth, apikey: 'SECOND' }, 'theme=dark; session=SECOND'),
-    cookieStep({ auth: null, apikey: 'SECOND' }, 'theme=dark'),
+    cookieStep({ auth: off, apikey: 'SECOND' }, 'theme=dark'),
     cookieStep({ auth, apikey: 'THIRD' }, 'theme=dark; session=THIRD'),
     cookieStep({ auth, apikey: '' }, 'theme=dark'),
   ]),
   ...[
-    { auth: null, apikey: 'K' },
+    { auth: off, apikey: 'K' },
     { auth },
     { auth, apikey: '' },
     { auth, apikey: null },
@@ -66,7 +67,7 @@ const COOKIE_CASES: AuthCase[] = [
     cookieStep({ auth }, null),
     cookieStep({ auth }, null),
     cookieStep({ auth, apikey: 'K' }, 'session=K'),
-    cookieStep({ auth: null }, null),
+    cookieStep({ auth: off }, null),
   ]),
   cookieCase('exact case-sensitive names and semicolon whitespace',
     ' session=OLD;theme=dark;\tsession=OTHER ; session_extra=keep; Session=keep; other=a=b;; session ', [
@@ -85,11 +86,11 @@ const COOKIE_CASES: AuthCase[] = [
   // A cookie is one ;-delimited piece: nothing inside its value is read.
   cookieCase('keep an opaque cookie whose value holds pairs', 'other=a=b&session=OLD; session=OLD2', [
     cookieStep({ auth, apikey: 'K' }, 'other=a=b&session=OLD; session=K'),
-    cookieStep({ auth: null }, 'other=a=b&session=OLD'),
+    cookieStep({ auth: off }, 'other=a=b&session=OLD'),
   ]),
   cookieCase('keep an opaque cookie value with ampersands', 'other=a&&b; session=OLD', [
     cookieStep({ auth, apikey: 'K' }, 'other=a&&b; session=K'),
-    cookieStep({ auth: null }, 'other=a&&b'),
+    cookieStep({ auth: off }, 'other=a&&b'),
   ]),
   cookieCase('a run-time name replaces the declared cookie', 'theme=dark; session=OLD', [
     cookieStep({ auth: renamed('token'), apikey: 'K' }, 'theme=dark; token=K'),
@@ -122,10 +123,10 @@ const HEADER_CASES: AuthCase[] = [
       headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
       headerStep({ auth: renamed('X-API-KEY'), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
       headerStep({ auth: renamed(''), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: { prefix: '', basic: false, name: 'Authorization' }, apikey: 'K' },
+      headerStep({ auth: { prefix: '', name: 'Authorization' }, apikey: 'K' },
         { authorization: 'K' }),
       headerStep({ auth: renamed('Authorization'), apikey: null }, {}),
-      headerStep({ auth: null, apikey: 'K' }, {}),
+      headerStep({ auth: off, apikey: 'K' }, {}),
     ],
   },
   {
@@ -138,7 +139,7 @@ const HEADER_CASES: AuthCase[] = [
         reqmatch: { x_api_key: 'Basic OWN' } },
       { ...headerStep({ auth, apikey: '' }, { 'x-api-key': 'Basic OWN' }),
         reqdata: { x_api_key: 'Basic OWN' } },
-      { ...headerStep({ auth: null, apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
+      { ...headerStep({ auth: off, apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
         reqmatch: { x_api_key: 'Basic OWN' } },
       { ...headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
         reqmatch: { x_api_key: 'Basic OWN' } },
@@ -176,10 +177,10 @@ const SESSION_CASES: AuthCase[] = [
     query: { ...headerQuery },
     point: { args: { header: [{ name: 'x_session_id', orig: 'X-Session-ID' }] } },
     steps: [
-      { ...headerStep({ auth: { prefix: '', basic: false }, apikey: 'CLIENT-CREDENTIAL' },
+      { ...headerStep({ auth: { prefix: '' }, apikey: 'CLIENT-CREDENTIAL' },
         { 'x-session-id': 'CALL-CREDENTIAL' }),
       reqmatch: { x_session_id: 'CALL-CREDENTIAL' }, secret: ['x-session-id', 'CALL-CREDENTIAL'] },
-      { ...headerStep({ auth: null }, { 'x-session-id': 'CALL-CREDENTIAL' }),
+      { ...headerStep({ auth: off }, { 'x-session-id': 'CALL-CREDENTIAL' }),
         reqdata: { x_session_id: 'CALL-CREDENTIAL' }, secret: ['x-session-id', 'CALL-CREDENTIAL'] },
     ],
   },
@@ -204,7 +205,7 @@ const QUERY_CASES: AuthCase[] = [
       queryStep({ auth: renamed('API_KEY'), apikey: 'K' }, { API_KEY: 'K' }),
       queryStep({ auth: renamed('API_KEY'), apikey: null }, {}),
       queryStep({ auth: renamed(''), apikey: 'K' }, { api_key: 'K' }),
-      queryStep({ auth: null, apikey: 'K' }, {}),
+      queryStep({ auth: off, apikey: 'K' }, {}),
     ],
   },
 ]
@@ -241,6 +242,7 @@ const Http = require('node:http')
 const cases = require('./auth-cases.json')
 const prepare = './PREPARE_AUTH'
 const { prepareAuth } = require(prepare)
+const { config } = require(prepare + '/../../Config')
 const clean = require(prepare + '/../CleanUtility')
 const { fetcher } = require(prepare + '/../FetcherUtility')
 const struct = require('@voxgig/struct')
@@ -262,7 +264,7 @@ const listen = (handler) => new Promise((resolve) => {
   for (const c of cases) {
     const spec = { headers: c.headers, query: c.query }
     for (const s of c.steps) {
-      const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata,
+      const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata, config,
         cleancfg: clean.makeCleanConfig({}),
         utility: { struct, cleanAdd: clean.cleanAdd, cleanSecret: clean.cleanSecret },
         client: { options: () => s.options } }

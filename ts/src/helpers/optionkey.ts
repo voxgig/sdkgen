@@ -18,8 +18,7 @@ function activeRecord(model: any, id: string): OptionRecord | undefined {
 // Scaffolding for components not yet ported to the option table of sdkgen 5,
 // which name the primary scheme's credentials `apikey` and `password`: where
 // that id names no active record, it reads as the record the scheme binds to
-// the slot it stood for. It goes when the last bundled target is ported, as
-// test/earlierids.test.ts says.
+// the slot it stood for, until test/earlierids.test.ts has no pin left.
 const EARLIER_SLOT: Record<string, number> = { apikey: 0, password: 1 }
 
 let earlierWatch: ((id: string) => void) | undefined
@@ -39,6 +38,13 @@ function credentialId(model: any, id: string): string {
 
 function watchEarlierIds(watch?: (id: string) => void): void {
   earlierWatch = watch
+}
+
+
+// The options the primary scheme binds, by slot: its credential first.
+function credentialIds(model: any): string[] {
+  return Object.values(fact(model.main[KIT], 'auth').slot ?? {})
+    .filter((id): id is string => 'string' === typeof id && null != activeRecord(model, id))
 }
 
 
@@ -108,6 +114,7 @@ export type {
 }
 
 export {
+  credentialIds,
   optionPairs,
   optionMap,
   optionPath,
