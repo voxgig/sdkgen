@@ -368,7 +368,7 @@ bool secretsActive(const Value& options) {
 }
 
 Value makeOptions(CtxPtr ctx) {
-  Value options = ctx->options;
+  Value options = ctx->options();
   if (!options.is_map()) options = vmap();
 
   Value opts = Struct::clone(options);
@@ -496,7 +496,7 @@ Value makeOptions(CtxPtr ctx) {
       vmsg += Struct::stringify(e);
     }
     throw std::make_shared<SdkError>("options_invalid",
-        cleanString(derivedClean, "ProjectNameSDK: invalid options: " + vmsg), ctx.get());
+        cleanString(derivedClean, vmsg), ctx.get());
   }
   opts = validated;
 

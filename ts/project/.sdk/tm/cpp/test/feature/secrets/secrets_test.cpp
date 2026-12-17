@@ -96,7 +96,7 @@ static const std::string& credIn() {
 static const std::string& credName() {
   static const std::string name = [] {
     std::string n = as_str(Struct::getpath(sdktest::atHome(ProjectNameSDK::testSDK(
-        Value::undef(), sdktest::atPath(keyedOr(Value::undef())))->options), {"auth", "name"}));
+        Value::undef(), sdktest::atPath(keyedOr(Value::undef())))->options()), {"auth", "name"}));
     if (n.empty()) return std::string("authorization");
     if ("header" == credIn()) {
       for (auto& c : n) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -273,7 +273,7 @@ static Value secretsOpts(const Value& providers, const Value& more = Value::unde
 static std::string expectAuth(SdkClient* client, const std::string& token,
                               const std::string& secret = "") {
   if ("header" != credIn()) return token;
-  Value options = sdktest::atHome(client->options);
+  Value options = sdktest::atHome(client->options());
   std::string prefix = as_str(Struct::getpath(options, {"auth", "prefix"}));
   std::string value = is_true(Struct::getpath(options, {"auth", "basic"}))
     ? util::cleanBase64(token + ":" + secret) : token;
@@ -1439,7 +1439,7 @@ static void t_exchange_client_credentials() {
 
   const std::string basic = util::cleanBase64(pair);
   std::vector<std::string> surfaces = {
-    Struct::stringify(client->options),
+    Struct::stringify(client->options()),
     Struct::stringify(failed),
     Struct::stringify(broken),
     errOf(broken),

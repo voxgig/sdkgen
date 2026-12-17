@@ -110,11 +110,12 @@ Value slotValue(const Value& table, size_t slot) {
 // make-options would read it, else its client's table, else its client's options.
 Value untabled(const CtxPtr& ctx, const OptionEntry* entry) {
   SdkClient* client = ctx->client;
-  if (is_nullish(ctx->options) && nullptr != client && client->getRootCtx() &&
+  Value own = ctx->options();
+  if (is_nullish(own) && nullptr != client && client->getRootCtx() &&
       client->getRootCtx()->optable.is_list()) {
     return slotValue(client->getRootCtx()->optable, entry->slot);
   }
-  Value options = !is_nullish(ctx->options) ? ctx->options :
+  Value options = !is_nullish(own) ? own :
       nullptr != client ? client->optionsMap() : Value::undef();
   return optionRead(options, entry);
 }

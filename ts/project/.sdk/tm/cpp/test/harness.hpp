@@ -377,7 +377,7 @@ inline bool fhSigns(const Value& opts) {
     if (!val.is_undef()) map_put(scope, key, val);
   }
   std::string name = as_str(Struct::getpath(sdktest::atHome(
-      ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(scope))->options), {"auth", "scheme"}));
+      ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(scope))->options()), {"auth", "scheme"}));
   Value schemes = getp(makeConfig(), "schemes");
   if (name.empty() || !schemes.is_list()) return false;
   for (const auto& s : *schemes.as_list()) {

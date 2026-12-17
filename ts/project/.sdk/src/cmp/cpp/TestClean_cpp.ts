@@ -904,7 +904,7 @@ static void the_generated_configs_own_clean_block_is_honoured() {
   cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", Value("CALLER-SEEDED-2")}})}}));
   cs.config = config;
   CtxPtr ctx = utility->makeContext(cs, nullptr);
-  ctx->options = utility->makeOptions(ctx);
+  utility->makeOptions(ctx);
   ASSERT_EQ_VAL(util::clean(ctx, Value("a CONFIG-SEEDED-1 b CALLER-SEEDED-2")),
                 Value("a " + MASK + " b " + MASK), "both seeded values are masked");
   Value out = util::clean(ctx, vmap({{"my_zzsens", Value("x")}, {"other", Value("y")}}));
@@ -927,7 +927,7 @@ static void a_clean_setting_registers_nothing_where_the_model_places_it() {
   cs.options = sdktest::atPath(vmap({{"clean", vmap({{"keys", Value("key,pass")}})}}));
   cs.config = vmap({{"options", vmap()}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
-  ctx->options = utility->makeOptions(ctx);
+  utility->makeOptions(ctx);
   ASSERT_EQ_VAL(util::clean(ctx, Value("a key,pass b")), Value("a key,pass b"),
                 "the key list is not masked");
   ASSERT_EQ_VAL(getp(util::clean(ctx, vmap({{"pass", Value("v")}})), "pass"), Value(MASK),

@@ -295,12 +295,22 @@ struct TestInitFeature : public BaseFeature {
   }
 };
 
+// A context with options of its own and no table, from which a feature's
+// options are read.
+static CtxPtr featureCtx(std::shared_ptr<ProjectNameSDK> client_, UtilityPtr utility,
+                         const std::string& name, bool active) {
+  CtxSpec cs;
+  cs.setOpname("load");
+  cs.client = client_.get();
+  cs.utility = utility;
+  cs.options = sdktest::atPath(fhMap({{"feature", fhMap({{name, fhMap({{"active", Value(active)}})}})}}));
+  return utility->makeContext(cs, nullptr);
+}
+
 static void featureInitBasic() {
   auto initClient = client();
   UtilityPtr initUtility = initClient->getUtility();
-  CtxPtr ctx = makeTestCtx(initClient, initUtility);
-  map_put(util::optionWalk(ctx->options, util::optionPath("feature")), "initfeat",
-          fhMap({{"active", Value(true)}}));
+  CtxPtr ctx = featureCtx(initClient, initUtility, "initfeat", true);
 
   bool initCalled = false;
   auto feature = std::make_shared<TestInitFeature>("initfeat", true, &initCalled);
@@ -311,9 +321,7 @@ static void featureInitBasic() {
 static void featureInitInactive() {
   auto initClient = client();
   UtilityPtr initUtility = initClient->getUtility();
-  CtxPtr ctx = makeTestCtx(initClient, initUtility);
-  map_put(util::optionWalk(ctx->options, util::optionPath("feature")), "nofeat",
-          fhMap({{"active", Value(false)}}));
+  CtxPtr ctx = featureCtx(initClient, initUtility, "nofeat", false);
 
   bool initCalled = false;
   auto feature = std::make_shared<TestInitFeature>("nofeat", false, &initCalled);
@@ -620,8 +628,7 @@ static void makeRequestBasic() {
   auto c = client();
   UtilityPtr utility = c->getUtility();
   runsection("makeRequest", [&](std::vector<Value>& args) -> Value {
-    CtxPtr ctx = res::omni_ctx(arg0(args), c, utility);
-    ctx->options = c->optionsMap();
+    CtxPtr ctx = res::omni_ctx(arg0(args), c, utility, c->optionsMap());
 
     utility->makeRequest(ctx);
 
@@ -716,8 +723,7 @@ static void makeSpecBasic() {
   UtilityPtr specUtility = specClient->getUtility();
 
   runsection("makeSpec", [&](std::vector<Value>& args) -> Value {
-    CtxPtr ctx = res::omni_ctx(arg0(args), specClient, specUtility);
-    ctx->options = specClient->optionsMap();
+    CtxPtr ctx = res::omni_ctx(arg0(args), specClient, specUtility, specClient->optionsMap());
 
     specUtility->makeSpec(ctx);
 
