@@ -75,6 +75,17 @@ let without (name : string) : string option =
 
 let either a b = match a with Some _ -> a | None -> b
 
+(* Test mode answers from the mock unless the test feature is switched off,
+   as these clients' own transport must answer. *)
+let unmocked (feature : value) : value =
+  match getpath_s config "feature.test", feature with
+  | Map _, List r -> List (ref (List.map clone !r @ [jo [("name", Str "test"); ("active", Bool false)]]))
+  | Map _, Map _ when getp feature "test" = Noval ->
+    let out = clone feature in
+    setp out "test" (jo [("active", Bool false)]);
+    out
+  | _ -> feature
+
 (* ---- the recording transport ---- *)
 
 type wire = { sent : value list ref; mutable statuses : int list }
@@ -125,7 +136,7 @@ let client (o : over) : sdk_client * wire =
       ("allow", jo [("op", lst [Str "direct"; Str "graphql"])]);
       ("auth", jo [("scheme", getp scheme "name")]);
       ("system", jo (o.seam @ [("fetch", wire_fetch w)]));
-      ("feature", o.feature)]))) in
+      ("feature", unmocked o.feature)]))) in
   (c, w)
 
 let direct ?body ?headers (c : sdk_client) (meth : string) : value =
