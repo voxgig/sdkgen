@@ -1061,7 +1061,7 @@ tm/js/jsconfig.json 2a568c53a9fc
 tm/js/src/Context.js 480f0a9db26f
 tm/js/src/Control.js 3f879ee15c25
 tm/js/src/Operation.js 6bfeaa721d05
-tm/js/src/Point.js b1fd0ebbb3f3
+tm/js/src/Point.js fe975e25159b
 tm/js/src/README.md 595588a11ce3
 tm/js/src/Response.js 1cf0e9aae9f7
 tm/js/src/Result.js 0cd509cec67d
@@ -1076,7 +1076,7 @@ tm/js/src/utility/DoneUtility.js de0123754d74
 tm/js/src/utility/FeatureAddUtility.js b55ddd4b1dbd
 tm/js/src/utility/FeatureHookUtility.js 7244239757cd
 tm/js/src/utility/FeatureInitUtility.js 410995651a29
-tm/js/src/utility/FetcherUtility.js d8db213b3b50
+tm/js/src/utility/FetcherUtility.js 7404831e8ec4
 tm/js/src/utility/GraphqlUtility.js b09988a208ce
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
@@ -1091,6 +1091,7 @@ tm/js/src/utility/MakeUrlUtility.js e4741698b4a9
 tm/js/src/utility/MediaUtility.js bb72366c3cbc
 tm/js/src/utility/OpKeyUtility.js 675160be785a
 tm/js/src/utility/OptionUtility.js 06b8987fa718
+tm/js/src/utility/OriginUtility.js ce09c142b670
 tm/js/src/utility/ParamUtility.js cf25fdddc2e5
 tm/js/src/utility/PrepareBodyUtility.js a6e54e26b64f
 tm/js/src/utility/PrepareHeadersUtility.js 73a173036d2e
@@ -2545,7 +2546,7 @@ tm/ts/Makefile 24256506e3b7
 tm/ts/src/Context.ts 025c550206a3
 tm/ts/src/Control.ts 2109de89d1e9
 tm/ts/src/Operation.ts ca7fe2dc17d6
-tm/ts/src/Point.ts 46fa62e63b95
+tm/ts/src/Point.ts 7ad011012483
 tm/ts/src/README.md 595588a11ce3
 tm/ts/src/Response.ts e29ca32157f6
 tm/ts/src/Result.ts 4f983fb0bf12
@@ -2561,7 +2562,7 @@ tm/ts/src/utility/DoneUtility.ts 40cf25c4ca9d
 tm/ts/src/utility/FeatureAddUtility.ts 24de716a8fcf
 tm/ts/src/utility/FeatureHookUtility.ts b344060023d3
 tm/ts/src/utility/FeatureInitUtility.ts 16fb4a0f427e
-tm/ts/src/utility/FetcherUtility.ts 1b92292c6c85
+tm/ts/src/utility/FetcherUtility.ts d0d7dc28dfb7
 tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
@@ -2576,6 +2577,7 @@ tm/ts/src/utility/MakeUrlUtility.ts 43c68a8c2224
 tm/ts/src/utility/MediaUtility.ts 161c5bc23d16
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
 tm/ts/src/utility/OptionUtility.ts c07752381a49
+tm/ts/src/utility/OriginUtility.ts fd12d33c3a0f
 tm/ts/src/utility/ParamUtility.ts 06cf5bac06a6
 tm/ts/src/utility/PrepareBodyUtility.ts 321788aea3cb
 tm/ts/src/utility/PrepareHeadersUtility.ts 0a490200cbbd
