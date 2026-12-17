@@ -37,8 +37,9 @@ main: kit: info: scheme: hmac: {
 main: kit: info: requirement: [ [ 'hmac' ] ]
 `
 
-// A component's compiled file, as the staged scaffold holds it.
-const COMPONENT = /[\\/]\.sdk[\\/]dist[\\/]cmp[\\/]([^\\/]+)[\\/]([^\\/.]+)\.js:/
+// A component's compiled file, as the staged scaffold holds it, or its source
+// where the stack is source-mapped.
+const COMPONENT = /[\\/]\.sdk[\\/](?:dist|src)[\\/]cmp[\\/]([^\\/]+)[\\/]([^\\/.]+)\.[jt]s:/
 
 
 describe('the sdkgen 4 credential ids', () => {

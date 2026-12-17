@@ -2973,10 +2973,12 @@ main: kit: feature: station: {
   // An empty password is valid Basic auth (RFC 7617), and Lob documents its
   // key as the user with a blank password (`curl -u key:`). Dropping the header whenever the
   // password was blank sent no credential at all to an API used as documented.
-  test('ts/js: HTTP Basic sends the key with a blank password', async () => {
+  test('ts/js: HTTP Basic sends the user with a blank password', async () => {
     const out = await generate(['ts', 'js'], undefined, `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 `)
+    const config = JSON.parse(JSON.parse(/const CONFIG_DATA = (".*")/.exec(out['ts/src/Config.ts'])![1]))
+    deepStrictEqual(config.schemes[0].slot, { user: 'username', pass: 'password' })
 
     const struct = {
       getprop: (o: any, k: string, alt?: any) => (null != o && undefined !== o[k] ? o[k] : alt),
@@ -3002,22 +3004,22 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       const header = (options: any) => {
         const spec: any = { headers: {} }
         mod.exports.prepareAuth({
-          utility: { struct, cleanAdd() { } }, client: { options: () => options }, spec })
+          utility: { struct, cleanAdd() { } }, client: { options: () => options }, config, spec })
         return spec.headers.authorization
       }
 
-      const basic = { prefix: 'Basic', basic: true }
-      strictEqual(header({ apikey: 'K', auth: basic }), 'Basic ' + b64('K:'), lang + ': no secret')
-      strictEqual(header({ apikey: 'K', secret: '', auth: basic }), 'Basic ' + b64('K:'), lang + ': blank')
-      strictEqual(header({ apikey: 'K', secret: 'S', auth: basic }), 'Basic ' + b64('K:S'), lang + ': both')
-      strictEqual(header({ apikey: '', secret: 'S', auth: basic }), undefined, lang + ': no key')
+      const basic = { prefix: 'Basic' }
+      strictEqual(header({ username: 'K', auth: basic }), 'Basic ' + b64('K:'), lang + ': no password')
+      strictEqual(header({ username: 'K', password: '', auth: basic }), 'Basic ' + b64('K:'), lang + ': blank')
+      strictEqual(header({ username: 'K', password: 'S', auth: basic }), 'Basic ' + b64('K:S'), lang + ': both')
+      strictEqual(header({ username: '', password: 'S', auth: basic }), undefined, lang + ': no user')
       strictEqual(header({ auth: basic }), undefined, lang + ': nothing')
 
       // The Basic pair travels under a run-time name, and the declared header goes.
       const spec: any = { headers: { authorization: 'Basic OLD', accept: 'application/json' } }
-      const renamed = { apikey: 'K', secret: 'S', auth: { ...basic, name: 'X-Basic' } }
+      const renamed = { username: 'K', password: 'S', auth: { ...basic, name: 'X-Basic' } }
       mod.exports.prepareAuth({
-        utility: { struct, cleanAdd() { } }, client: { options: () => renamed }, spec })
+        utility: { struct, cleanAdd() { } }, client: { options: () => renamed }, config, spec })
       deepStrictEqual(spec.headers,
         { accept: 'application/json', 'x-basic': 'Basic ' + b64('K:S') }, lang + ': renamed')
     }
