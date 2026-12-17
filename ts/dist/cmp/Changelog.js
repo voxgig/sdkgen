@@ -13,9 +13,9 @@ const types_1 = require("../types");
 function releaseScope(targets) {
     const langs = targets.filter((t) => 'sdk' === (0, surface_1.surfaceOf)(t))
         .map((t) => (0, facts_1.fact)(t, 'title'));
-    const others = [...new Set(targets.map((t) => (0, surface_1.surfaceOf)(t))
-            .filter((surface) => '' !== surface && 'sdk' !== surface))]
-        .map((surface) => surface_1.SURFACE_WORD[surface]);
+    const others = [...new Set(targets
+            .filter((t) => !['', 'sdk'].includes((0, surface_1.surfaceOf)(t)))
+            .map((t) => (0, facts_1.fact)(t, 'term').word))];
     const surfaces = 0 === others.length ? '' : 1 === others.length ?
         'the ' + others[0] + ' surface' : (0, text_1.seriesList)(others) + ' surfaces';
     return 0 === langs.length ? surfaces :

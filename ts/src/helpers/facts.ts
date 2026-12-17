@@ -12,6 +12,7 @@ import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
 import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
+import { termFacts } from './term'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
 import {
@@ -111,6 +112,7 @@ function applyFacts(model: any): any {
 
   copyFacts(out.main[KIT], kit)
   linkConsumers(kit.target, out.main[KIT].target)
+  termFacts(kit.target)
   kit.fact = isMap(kit.fact) ? kit.fact : {}
   kit.fact.active = activeNames(kit.target)
   serverFacts(kit.fact, server, out.server.variables)
@@ -226,8 +228,8 @@ function quickFacts(quick: ReturnType<typeof quickCalls>, out: any): Record<stri
 
 // The active targets placed in another repository, read here because the model
 // the project's Root receives, which its documents read, leaves them out.
-function externalTargets(model: any):
-  { name: string, title: string, surface: string, dir: string, url: string }[] {
+function externalTargets(model: any): { name: string, title: string, surface: string,
+  term: { word: string, noun: string }, dir: string, url: string }[] {
   const target = mapOr(model.main[KIT].target)
   return model.main[KIT].fact.active
     .filter((name: string) => 'external' === target[name].fact?.place)
@@ -235,6 +237,7 @@ function externalTargets(model: any):
       name,
       title: target[name].fact.title,
       surface: target[name].fact.surface,
+      term: target[name].fact.term,
       dir: target[name].fact.dir,
       url: '' === String(target[name].output?.repo ?? '') ? '' : repoInfo(model, name).repoUrl,
     }))
