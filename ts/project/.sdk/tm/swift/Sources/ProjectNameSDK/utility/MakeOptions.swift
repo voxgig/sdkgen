@@ -20,17 +20,7 @@ func secretsActive(_ options: VMap) -> Bool {
 }
 
 
-// The initializer cannot throw, so a refusal traps, with the error's message.
-func makeOptionsUtil(_ ctx: Context) -> VMap {
-  do {
-    return try makeOptionsThrowing(ctx)
-  } catch {
-    fatalError(errMessage(error))
-  }
-}
-
-
-func makeOptionsThrowing(_ ctx: Context) throws -> VMap {
+func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   let options = ctx.options ?? VMap()
 
   // `auth: .null` disables auth outright, and it cannot survive validate:
@@ -140,8 +130,7 @@ func makeOptionsThrowing(_ ctx: Context) throws -> VMap {
   vinj.errs = VList()
   let validated = (try? validate(merged, givenOptspec(optspec, merged), vinj)) ?? .noval
   if !vinj.errs.items.isEmpty {
-    let text = vinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
-    let err = ProjectNameError("options_invalid", "invalid options: " + text, nil)
+    let err = ProjectNameError("options_invalid", join(.list(vinj.errs), " | "), nil)
     _ = cleanUtil(cleanctx, .nat(err))
     throw err
   }

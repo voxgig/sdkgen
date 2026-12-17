@@ -39,7 +39,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   Content(`### ${SDK}
 
 \`\`\`swift
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 Creates a new SDK client. \`options\` is a \`VMap\` of \`Value\`.
@@ -50,7 +50,7 @@ ${optionRows}
 ### testSDK
 
 \`\`\`swift
-let client = ${SDK}.testSDK(testopts, sdkopts)
+let client = try ${SDK}.testSDK(testopts, sdkopts)
 \`\`\`
 
 Creates a test-mode client with mock transport. Both arguments may be \`nil\`.

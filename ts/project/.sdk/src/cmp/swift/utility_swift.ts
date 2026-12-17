@@ -192,7 +192,7 @@ function swiftClient(Name: string, pairs: OptionPairs, taken: string[]): string 
     blocks.push('let ' + name + ' = ' + swiftOptionMap(value) + '\n')
     return '(' + swiftString(key) + ', .map(' + name + '))'
   })
-  return blocks.join('') + 'let client = ' + Name + 'SDK(' +
+  return blocks.join('') + 'let client = try ' + Name + 'SDK(' +
     (0 === items.length ? 'nil' : 'VMap([' + items.join(', ') + '])') + ')\n'
 }
 
@@ -218,9 +218,9 @@ function quickOptions(model: any, showKey: boolean, showSecret: boolean): Option
 
 function quickClient(model: any, options: OptionPairs): string {
   const SDK = model.const.Name + 'SDK'
-  return 0 === options.length ? `let client = ${SDK}()` :
+  return 0 === options.length ? `let client = try ${SDK}()` :
     ['let options = VMap()', ...swiftOptionLines(options, 'options', ['options', 'client']),
-      `let client = ${SDK}(options)`].join('\n')
+      `let client = try ${SDK}(options)`].join('\n')
 }
 
 

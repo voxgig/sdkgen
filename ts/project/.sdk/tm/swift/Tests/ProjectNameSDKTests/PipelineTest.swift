@@ -11,7 +11,7 @@ final class PipelineTest: XCTestCase {
   // --- helpers ------------------------------------------------------------
 
   private func plClient(_ sdkopts: VMap?) -> (ProjectNameSDK, Utility) {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
+    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     return (client, client.getUtility())
   }
 
@@ -93,7 +93,7 @@ final class PipelineTest: XCTestCase {
   // returning the options and the context whose table holds the order it
   // derives. The config declares each feature named here: makeOptions
   // refuses any other.
-  private func resolveOpts(_ feature: Value) -> (opts: VMap, ctx: Context) {
+  private func resolveOpts(_ feature: Value) throws -> (opts: VMap, ctx: Context) {
     let (client, utility) = plClient(nil)
     let options = VMap()
     options.entries["feature"] = feature
@@ -106,7 +106,8 @@ final class PipelineTest: XCTestCase {
       "client": client, "utility": utility, "options": SdkRunner.atPath(options), "config": cfg,
     ]
     let ctx = utility.makeContext(ctxmap, client.getRootCtx())
-    return (SdkRunner.atHome(utility.makeOptions(ctx)), ctx)
+    let made = try utility.makeOptions(ctx)
+    return (SdkRunner.atHome(made), ctx)
   }
 
   private func featureOrder(_ resolved: (opts: VMap, ctx: Context)) -> String {
@@ -118,13 +119,13 @@ final class PipelineTest: XCTestCase {
     let feature = vm(
       ("metrics", .map(vm(("active", .bool(true))))),
       ("test", .map(vm(("active", .bool(true))))))
-    XCTAssertEqual(featureOrder(resolveOpts(.map(feature))), "test,metrics")
+    XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "test,metrics")
   }
 
-  func testFeatureOrderArrayPreservesExplicitOrder() {
+  func testFeatureOrderArrayPreservesExplicitOrder() throws {
     let e1 = vm(("name", .string("metrics")), ("active", .bool(true)))
     let e2 = vm(("name", .string("test")), ("active", .bool(true)))
-    let o = resolveOpts(.list(VList([.map(e1), .map(e2)])))
+    let o = try resolveOpts(.list(VList([.map(e1), .map(e2)])))
     XCTAssertEqual(featureOrder(o), "metrics,test")
     // The list is normalized to a map for merge/init; opts are preserved.
     XCTAssertEqual(gpath(o.opts, "feature", "metrics", "active"), .bool(true))
@@ -135,7 +136,7 @@ final class PipelineTest: XCTestCase {
     let feature = vm(
       ("retry", .map(vm(("active", .bool(true))))),
       ("cache", .map(vm(("active", .bool(true))))))
-    XCTAssertEqual(featureOrder(resolveOpts(.map(feature))), "cache,retry")
+    XCTAssertEqual(try featureOrder(resolveOpts(.map(feature))), "cache,retry")
   }
 
   // PlEntity is a minimal fake entity for the list-wrap test.
@@ -295,7 +296,7 @@ final class PipelineTest: XCTestCase {
   }
 
   func testListedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce() throws {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+    let client = try ProjectNameSDK.testSDK(nil, nil)
     let ent = try plAnEntity(client)
     let utility = client.getRootCtx().utility!
     let fired = plRecording(utility)
@@ -313,7 +314,7 @@ final class PipelineTest: XCTestCase {
   }
 
   func testEntitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade() throws {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+    let client = try ProjectNameSDK.testSDK(nil, nil)
     let ent = try plAnEntity(client)
     let fired = plRecording(client.getRootCtx().utility!)
     ent.data(.map(vm(("id", .string("item0")))))

@@ -531,7 +531,7 @@ final class ExtendProbeTest: XCTestCase {
         .nat(Probe("station", false)), .nat(Probe("own", true)), .nat(Probe("mine", true)),
         .nat(Probe("idle", false, counter)),
       ]))))
-    let client = DemoSDK(opts)
+    let client = try DemoSDK(opts)
     print("extend-probe: " + client.features.map { $0.getName() }.joined(separator: " ") +
       " | idle \(counter.idle)")
   }

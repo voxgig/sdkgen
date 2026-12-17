@@ -37,7 +37,7 @@ import XCTest
 @testable import ${Name}Sdk
 
 final class ${entity.Name}DirectTest: XCTestCase {
-  func testDirectMock() {
+  func testDirectMock() throws {
     final class CallBox: @unchecked Sendable { var count = 0; var lastUrl = "" }
     let box = CallBox()
     let body = #"{"id":"direct01"}"#
@@ -59,7 +59,7 @@ final class ${entity.Name}DirectTest: XCTestCase {
     opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(system)
-    let sdk = ${Name}SDK(SdkRunner.atPath(opts))
+    let sdk = try ${Name}SDK(SdkRunner.atPath(opts))
 
     let args = VMap()
     args.entries["path"] = .string("/${entity.name}")

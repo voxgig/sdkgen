@@ -32,7 +32,9 @@ public final class Context {
   public var point: VMap?
   public var config: VMap?
   public var entopts: VMap?
-  public var options: VMap?
+  // Set only inside this SDK. The root context's is a copy, so a write into
+  // the map reaches no request.
+  public internal(set) var options: VMap?
   // The table make-options builds: each option by its slot.
   public var optable: [Value]?
   // The clean registry, beside the options rather than in them.

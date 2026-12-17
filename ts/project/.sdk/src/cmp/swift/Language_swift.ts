@@ -136,7 +136,7 @@ const LANG: Language = {
   },
 
   sdk: {
-    testClient: (Name) => Name + 'SDK.testSDK(nil, nil)',
+    testClient: (Name) => 'try ' + Name + 'SDK.testSDK(nil, nil)',
   },
 }
 

@@ -1,8 +1,6 @@
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
-// project requires the credential, when construction is refused. Construction
-// traps on that refusal, which XCTest cannot observe, so the refusal case
-// calls the check construction makes.
+// project requires the credential, when construction is refused.
 
 import Foundation
 import XCTest
@@ -50,8 +48,7 @@ final class ConstructionTest: XCTestCase {
     if !credential.isEmpty {
       var refusal: ProjectNameError? = nil
       do {
-        try requireCredential(SdkRunner.atPath(opts), config, gpath(config, "main", "name").asString ?? "SDK",
-                              false, nil, list)
+        _ = try ProjectNameSDK(SdkRunner.atPath(opts))
       } catch {
         refusal = error as? ProjectNameError
       }
@@ -65,7 +62,7 @@ final class ConstructionTest: XCTestCase {
       return
     }
 
-    let client = ProjectNameSDK(SdkRunner.atPath(opts))
+    let client = try ProjectNameSDK(SdkRunner.atPath(opts))
     let res = client.direct(vm(("path", .string("/keyless")), ("method", .string("GET"))))
     guard .bool(true) == res.entries["ok"] else {
       return XCTFail("the request failed: \(res.entries["err"] ?? .null)")
@@ -139,7 +136,7 @@ final class ConstructionTest: XCTestCase {
     func answer(_ extra: [(String, Value)]) throws -> String {
       let opts = vm(("base", .string(base)), ("utility", .map(vm(("fetcher", .nat(fetcher))))))
       for (key, value) in extra { try setpath(.map(opts), .string(key), value) }
-      let client = ProjectNameSDK(SdkRunner.atPath(opts))
+      let client = try ProjectNameSDK(SdkRunner.atPath(opts))
       let utility = client.getUtility()
       let ctx = utility.makeContext(["opname": "list", "point": point], client.getRootCtx())
       _ = try utility.makeSpec(ctx)
@@ -253,6 +250,28 @@ final class ConstructionTest: XCTestCase {
     print("options: refused \(moved) moved, \(retired) retired, \(required) required")
   }
 
+  // An option of the wrong type is the SDK's own error, its message the struct
+  // port's: as it is, or cleaned of the credential it quotes.
+  func testRefusesAnInvalidOption() {
+    let plain = "INVALID-p4q5r6"
+    let secret = "INVALID-k1j2h3"
+    let cases: [(String, String?)] = [(plain, nil), (secret, secret)]
+    for (given, apikey) in cases {
+      let opts = vm(("base", .string(base)), ("headers", .string(given)))
+      if let key = apikey {
+        opts.entries["apikey"] = .string(key)
+      }
+      XCTAssertThrowsError(try ProjectNameSDK(SdkRunner.atPath(opts))) { error in
+        guard let err = error as? ProjectNameError else {
+          return XCTFail("not the SDK's own error: \(error)")
+        }
+        XCTAssertEqual("options_invalid", err.code, err.message)
+        XCTAssertTrue(err.message.contains(SdkRunner.pathOf("headers")), err.message)
+        XCTAssertEqual(nil == apikey, err.message.contains(given), err.message)
+      }
+    }
+  }
+
   // The client reads its options once, from a map of its own that it keeps
   // private and optionsMap() copies, so a caller can write only into the root
   // context's: a write there at any depth, a replaced entry, or a new map
@@ -266,7 +285,7 @@ final class ConstructionTest: XCTestCase {
       sent.append(([fullurl.hasPrefix(base) ? "base" : fullurl] + probes).joined(separator: " "))
       return answered()
     }
-    let client = ProjectNameSDK(SdkRunner.atPath(vm(
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
       ("base", .string(base)), ("auth", .null),
       ("headers", .map(vm(("x-probe-a", .string("1"))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
@@ -311,7 +330,7 @@ final class ConstructionTest: XCTestCase {
       sent.append(probes.sorted().joined(separator: " "))
       return answered()
     }
-    var client = ProjectNameSDK(SdkRunner.atPath(vm(
+    var client = try ProjectNameSDK(SdkRunner.atPath(vm(
       ("base", .string(base)), ("auth", .null),
       ("headers", .map(vm(("x-probe-a", .string("1")), ("x-probe-b", .string("2"))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
@@ -354,19 +373,16 @@ final class ConstructionTest: XCTestCase {
       try setpath(.map(keyed), .string(path), .string("client-key-q7"))
     }
     sent.removeAll()
-    client = ProjectNameSDK(keyed)
+    client = try ProjectNameSDK(keyed)
     call(vm(("X-Probe-Key", .string("call-key-w2"))))
     XCTAssertEqual(["x-probe-key=call-key-w2"], sent, "a call's credential header goes in place of the client's")
     print("construction: a call's headers reach that call alone, its credential header in place of the client's")
   }
 
-  // As construction makes the options, whose refusal it traps on.
+  // What construction throws for these options, if anything.
   private func refusal(_ given: VMap) -> Error? {
-    let utility = Utility()
-    let ctx = utility.makeContext(
-      ["utility": utility, "config": SdkConfig.sharedConfig(), "options": given], nil)
     do {
-      _ = try makeOptionsThrowing(ctx)
+      _ = try ProjectNameSDK(given)
     } catch {
       return error
     }
