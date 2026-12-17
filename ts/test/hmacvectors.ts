@@ -70,7 +70,8 @@ const PAYCONEX_FORMAT = {
 const PAYCONEX_SCHEME = {
   name: 'hmac',
   kind: 'hmac',
-  credential: ['apikey', 'secret'],
+  slot: { id: 'key.id', secret: 'key.secret' },
+  credential: ['key.id', 'key.secret'],
   hmac: PAYCONEX_FORMAT,
 }
 

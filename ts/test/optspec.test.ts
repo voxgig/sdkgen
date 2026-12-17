@@ -9,10 +9,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { Aontu } from 'aontu'
 
 import {
-  optionSpec, featureOptionSpec, entitySpecMap,
+  optionSpec, optionTable, featureOptionSpec, entitySpecMap,
 } from '../dist/helpers/optspec'
 import { sentinel } from '../dist/helpers/canonSpec'
-import { applyFacts } from '../dist/helpers/facts'
+import { applyFacts, fact } from '../dist/helpers/facts'
 
 import { CLEAN_DEFAULTS, sandboxLoad, struct, schema } from './featureharness'
 
@@ -33,10 +33,41 @@ function baseModel(): any {
 }
 
 
+function isMap(v: any): boolean {
+  return null != v && 'object' === typeof v && !Array.isArray(v)
+}
+
+
+// makeOptions sets, where the caller leaves it out, the default of each
+// option typed apart from its default, before it validates.
+let _typed: any[] | null = null
+function typedDefaults(): any[] {
+  if (null == _typed) {
+    _typed = optionTable(modelWith({}), 'ts').filter((e: any) => e.active && undefined !== e.default)
+  }
+  return _typed
+}
+
+function fillAt(data: any, path: string[], value: any): any {
+  const at = isMap(data) ? data : {}
+  const [key, ...rest] = path
+  if (0 < rest.length) {
+    return { ...at, [key]: fillAt(at[key], rest, value) }
+  }
+  return undefined === at[key] ? { ...at, [key]: JSON.parse(JSON.stringify(value)) } : at
+}
+
+// A client spec is checked as makeOptions checks it.
+function filled(data: any, spec: any): any {
+  return isMap(spec) && isMap(spec.clean) ? typedDefaults().reduce((d: any, e: any) =>
+    fillAt(d, e.path.split('.'), e.default), data ?? {}) : data
+}
+
+
 function check(data: any, spec: any): string[] {
   const errs: string[] = []
   try {
-    struct.validate(data, spec, { errs })
+    struct.validate(filled(data, spec), spec, { errs })
   }
   catch (e: any) {
     errs.push(e && e.message ? e.message : String(e))
@@ -70,12 +101,28 @@ describe('optionSpec: the standard options', () => {
   test('the shipped schema round-trips the options it documents', () => {
     const spec = optionSpec(modelWith({}))
 
-    ok(accepts({ apikey: 'k', base: 'https://api.example.com' }, spec))
+    ok(accepts({ base: 'https://api.example.com' }, spec))
     ok(accepts({ headers: { 'X-Trace': 'abc' } }, spec))
-    ok(accepts({ allow: { method: 'GET' } }, spec))
+    ok(accepts({ allow: { method: ['GET'], op: ['load', 'list'] } }, spec))
+    ok(accepts({ auth: { active: false } }, spec))
+    ok(accepts({ path: { prefix: '/v2' }, limit: { buffer: 1024 } }, spec))
 
-    ok(accepts({ server: { tenant_id: 'acme' } }, spec))
-    ok(accepts({ clean: { keys: 'token' } }, spec))
+    ok(accepts({ server: { name: 'eu', variable: { tenant_id: 'acme' } } }, spec))
+    ok(accepts({ clean: { keys: ['token'], values: ['s3cr3t'], hint: 2, min: 6 } }, spec))
+  })
+
+  // The earlier forms are refused before validation, by name; the spec
+  // refuses them too.
+  test('an earlier type, or a credential no scheme reads, fails the spec', () => {
+    const spec = optionSpec(modelWith({}))
+    ok(!accepts({ allow: { method: 'GET' } }, spec))
+    ok(!accepts({ clean: { keys: 'token' } }, spec))
+    ok(!accepts({ clean: { hint: '2' } }, spec))
+    ok(!accepts({ clean: { hint: 2.5 } }, spec))
+    ok(!accepts({ server: { tenant_id: 'acme' } }, spec))
+    ok(!accepts({ server: 'eu' }, spec))
+    ok(!accepts({ apikey: 'k' }, spec))
+    ok(!accepts({ prefix: '/v2' }, spec))
   })
 
   test('`test` survives the model read', () => {
@@ -84,13 +131,14 @@ describe('optionSpec: the standard options', () => {
     // Filtered out, validate rejected `{ test: { active: true } }` outright.
     const spec = optionSpec(modelWith({}))
     ok(accepts({ test: { active: true } }, spec))
-    ok(accepts({ test: { active: true, entity: { widget: { x: 1 } } } }, spec))
+    ok(!accepts({ test: { active: true, entity: { widget: { x: 1 } } } }, spec),
+      'test.entity is retired')
   })
 
   test('a wrong type is rejected', () => {
     const spec = optionSpec(modelWith({}))
     ok(!accepts({ base: 42 }, spec))
-    ok(!accepts({ allow: { method: [] } }, spec))
+    ok(!accepts({ allow: { method: [1] } }, spec))
   })
 
   test('`extend` passes class instances through', () => {
@@ -98,14 +146,14 @@ describe('optionSpec: the standard options', () => {
     // validate dropped the key and the constructor silently adopted nothing.
     class AFeature { name = 'a' }
     const spec = optionSpec(modelWith({}))
-    const out: any = struct.validate({ extend: [new AFeature()] }, spec, { errs: [] })
+    const out: any = struct.validate(filled({ extend: [new AFeature()] }, spec), spec, { errs: [] })
     ok(Array.isArray(out.extend) && out.extend[0] instanceof AFeature)
   })
 
   test('an unknown feature block gains no `active` default', () => {
     const spec = optionSpec(modelWith({}))
     const out: any = struct.validate(
-      { feature: { mine: { endpoint: '/events' } } }, spec, { errs: [] })
+      filled({ feature: { mine: { endpoint: '/events' } } }, spec), spec, { errs: [] })
     deepStrictEqual(out.feature.mine, { endpoint: '/events' })
     ok(accepts({ feature: { mine: { active: true } } }, spec))
     ok(!accepts({ feature: { mine: { active: 'yes' } } }, spec))
@@ -114,7 +162,7 @@ describe('optionSpec: the standard options', () => {
   test('a caller-supplied fetch survives validation', () => {
     const fetch = async () => ({ status: 200 })
     const spec = optionSpec(modelWith({}))
-    const out: any = struct.validate({ system: { fetch } }, spec, { errs: [] })
+    const out: any = struct.validate(filled({ system: { fetch } }, spec), spec, { errs: [] })
     strictEqual(out.system.fetch, fetch)
   })
 })
@@ -174,7 +222,7 @@ describe('optionSpec: the feature half', () => {
 
   test('a feature is optional, and an absent one stays absent', () => {
     const spec = optionSpec(modelWith(FEATURES))
-    const out: any = struct.validate({}, spec, { errs: [] })
+    const out: any = struct.validate(filled({}, spec), spec, { errs: [] })
     deepStrictEqual(out.feature, {}, 'no sentinel key leaks into the options')
   })
 
@@ -357,13 +405,19 @@ describe('optionSpec: the shipped feature set', () => {
   }
 
 
+  // A caller sets each at its option's path, which is not always the key the
+  // feature's own source reads.
   test('every shipped feature accepts its own declared defaults', () => {
     const fmodel = shippedFeatures()
-    const spec = optionSpec(modelWith(fmodel))
+    const model = modelWith(fmodel)
+    const spec = optionSpec(model)
+    const records = Object.values<any>(fact(model.main.kit, 'option'))
 
-    for (const [name, f] of Object.entries<any>(fmodel)) {
-      const opts = { ...((f.config && f.config.options) || {}), active: true }
-      const data = { feature: { [name]: opts } }
+    for (const name of Object.keys(fmodel)) {
+      const opts = records
+        .filter((rec: any) => name === rec.feature && rec.active && undefined !== rec.default)
+        .reduce((at: any, rec: any) => fillAt(at, rec.path.split('.').slice(2), rec.default), {})
+      const data = { feature: { [name]: { ...opts, active: true } } }
       ok(accepts(data, spec), name + ': ' + check(data, spec).join('; '))
     }
   })

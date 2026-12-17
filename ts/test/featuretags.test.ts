@@ -37,10 +37,10 @@ describe('feature tags', () => {
   })
 
 
-  // A project's ts copy from before `provides` existed drops an active feature
-  // that needs a tag; the shipped ts provides it, so the remedy is a refresh.
+  // A project's ts copy that lacks a tag drops an active feature that needs it;
+  // the shipped ts provides it, so the remedy is a refresh.
   test('an active feature an old copy cannot take warns, with the refresh', async () => {
-    const found = await warningsFor((model: any) => { delete model.main.kit.target.ts.provides })
+    const found = await warningsFor((model: any) => { model.main.kit.target.ts.provides = { option: 5 } })
     strictEqual(found.length, 1, JSON.stringify(found))
     deepStrictEqual(found[0].unmet, ['sekreto'])
     ok(/secrets is active but not generated for ts, which does not provide sekreto/.test(found[0].note),
@@ -51,7 +51,7 @@ describe('feature tags', () => {
 
   test('a target from another package is not told to refresh from this one', async () => {
     const found = await warningsFor((model: any) => {
-      delete model.main.kit.target.ts.provides
+      model.main.kit.target.ts.provides = { option: 5 }
       model.main.kit.target.ts.base = '/elsewhere/pack/.sdk'
     })
     strictEqual(found.length, 1, JSON.stringify(found))

@@ -33,9 +33,10 @@ function clientNeeds(model) {
     const auth = (0, facts_1.fact)(model.main[types_1.KIT], 'auth');
     const key = (0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.key;
     const svars = (0, facts_1.fact)(model.main[types_1.KIT], 'server').filter((v) => v.required);
+    const [first, second] = Object.values(auth.slot ?? {});
     return (0, optionkey_1.optionPairs)(model, [
-        ...(key ? [['apikey', '...']] : []),
-        ...(key && auth.secret ? [['password', '...']] : []),
+        ...(key && null != first ? [[first, '...']] : []),
+        ...(key && auth.secret && null != second ? [[second, '...']] : []),
         ...(0 === svars.length ? [] :
             [[(0, optionkey_1.serverVariableOption)(model), svars.map((v) => [v.name, '...'])]]),
     ]);
