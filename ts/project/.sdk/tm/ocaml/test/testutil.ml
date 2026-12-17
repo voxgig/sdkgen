@@ -183,7 +183,7 @@ let keyed (opts : value) : value option =
   let placement (auth : value) : string =
     match Sdk_helpers.getp auth "in" with Str s when s <> "" -> s | _ -> "header" in
   let signing (s : value) : bool = Sdk_helpers.getp s "kind" = Str "hmac" in
-  let primary = placement (Sdk_helpers.getp (at_home (Sdk_helpers.getp config "options")) "auth") in
+  let primary = match schemes with s :: _ -> placement (Sdk_helpers.getp s "auth") | [] -> "header" in
   match List.find_opt (fun s ->
       not (signing s) && placement (Sdk_helpers.getp s "auth") = primary) schemes with
   | None -> None
@@ -208,6 +208,66 @@ let signed (opts : value) : value =
     Sdk_helpers.setp given "feature" feature;
     given
   end
+
+(* The auth option of a client that sends no credential. *)
+let auth_off () : value = Sdk_helpers.jo [("active", Bool false)]
+
+(* Where a test sets the option of an id: the generator's path for it. *)
+let id_home (id : string) : string = home_of (Sdk_option.path id)
+
+(* The scheme a client of these options sends its credential by, were its
+ * auth on: the one they choose, else the API's primary; Noval where the API
+ * declares none. *)
+let scheme_of (opts : value) : value =
+  let scope = empty_map () in
+  (match opts with
+   | Map _ -> List.iter (fun key -> match getprop_raw opts key with
+       | Noval -> ()
+       | v -> Sdk_helpers.setp scope key (clone v)) ["auth"; "server"; "base"]
+   | _ -> ());
+  (match Sdk_helpers.getp scope "auth" with
+   | Map _ as auth -> ignore (delprop auth (Str "active"))
+   | _ -> ());
+  match (Sdk_client.test_with Noval (at_path scope)).cl_rootctx with
+  | Some root -> Sdk_option.scheme root
+  | None -> Noval
+
+(* These options with `key` at the option the first slot of their scheme
+ * binds, and `pass` at a Basic password's or a signing secret's. *)
+let bound ?key ?pass (opts : value) : value =
+  let out = match opts with Map _ -> clone opts | _ -> empty_map () in
+  let scheme = scheme_of out in
+  let set id v = Sdk_option.place out (String.split_on_char '.' (id_home id)) (Str v) in
+  (match key, Sdk_option.slot_id scheme with Some k, Some id -> set id k | _ -> ());
+  (match pass, Sdk_option.slot_id ~name:"pass" scheme, Sdk_option.slot_id ~name:"secret" scheme with
+   | Some p, Some id, _ | Some p, None, Some id -> set id p
+   | _ -> ());
+  out
+
+(* The option the primary scheme binds its credential to; None where none. *)
+let credential_id () : string option = Sdk_option.slot_id (scheme_of (empty_map ()))
+
+(* The options a scheme's slots bind, a key or user slot before a secret. *)
+let slot_ids (scheme : value) : string list =
+  let order = ["key"; "token"; "user"; "id"; "pass"; "secret"] in
+  let rank slot = let rec at i = function
+      | [] -> i | s :: rest -> if s = slot then i else at (i + 1) rest in at 0 order in
+  match Sdk_helpers.getp scheme "slot" with
+  | Map m ->
+    List.filter_map (fun (slot, id) -> match id with Str id -> Some (slot, id) | _ -> None) m.entries
+    |> List.stable_sort (fun (a, _) (b, _) -> compare (rank a) (rank b))
+    |> List.map snd
+  | _ -> []
+
+(* Whether options where the generator sets them give the API's first scheme
+ * a credential. *)
+let credentialed (opts : value) : bool =
+  let first = match Sdk_helpers.getp (Sdk_config.make_config ()) "schemes" with
+    | List { contents = s :: _ } -> s | _ -> Noval in
+  List.exists (fun id ->
+      match Sdk_option.walk opts (String.split_on_char '.' (id_home id)) with
+      | Str v -> v <> ""
+      | _ -> false) (slot_ids first)
 
 let check_vnum (name : string) (v : value) (n : float) : unit =
   match v with Num x when x = n -> () | _ -> failwith (name ^ ": expected Num " ^ string_of_float n ^ ", got " ^ stringify v)

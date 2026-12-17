@@ -25,7 +25,7 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
     if not (Sdk_option.allows (Sdk_option.option ctx Sdk_option.derived_allowmethod) sp.sp_method) then
       (None, Some (ctx_make_error ctx "spec_method_allow"
         ("Method \"" ^ sp.sp_method ^ "\" not allowed by SDK option " ^ Sdk_option.path "allow.method" ^
-         " value: \"" ^ text "allow.method" ^ "\"")))
+         " value: \"" ^ Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.method")) ^ "\"")))
     else begin
       sp.sp_params <- u.u_prepare_params ctx;
       sp.sp_query <- u.u_prepare_query ctx;

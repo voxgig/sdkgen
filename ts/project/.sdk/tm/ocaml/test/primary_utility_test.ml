@@ -151,9 +151,10 @@ let publish (ctxmap : value) (c : ctx) =
 type auth_cred = { ac_query : bool; ac_name : string; ac_pair : string }
 
 let auth_credential (scheme : value) : auth_cred option =
-  let auth = jo [("prefix", Str ""); ("basic", Bool false)] in
+  let auth = jo [("prefix", Str "")] in
   if not (is_noval scheme) then setp auth "scheme" scheme;
-  let cl = Sdk_client.test_with Noval (Testutil.at_path (jo [("apikey", Str "PROBE"); ("auth", auth)])) in
+  let cl = Sdk_client.test_with Noval
+      (Testutil.at_path (Testutil.bound ~key:"PROBE" (jo [("auth", auth)]))) in
   let c = ctx_from cl (jo []) in
   let sp = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   c.c_spec <- Some sp;

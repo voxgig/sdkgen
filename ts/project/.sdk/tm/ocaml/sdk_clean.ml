@@ -21,33 +21,27 @@ let normkey (k : string) : string =
       | c -> Buffer.add_char b (Char.lowercase_ascii c)) k;
   Buffer.contents b
 
-let split_commas (s : string) : string list =
-  List.filter (fun x -> x <> "") (List.map String.trim (String.split_on_char ',' s))
-
-let splitkeys (v : value) : string list =
-  match v with
-  | Str s -> List.filter (fun x -> x <> "") (List.map normkey (split_commas s))
-  | _ -> []
-
+(* The strings a list option holds. *)
 let splitvalues (v : value) : string list =
   match v with
   | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
-  | Str s -> split_commas s
   | _ -> []
 
+let splitkeys (v : value) : string list =
+  List.filter (fun x -> x <> "") (List.map normkey (splitvalues v))
+
 let count_opt (v : value) (dflt : int) : int =
-  let n = match v with
-    | Num n -> Some n
-    | Str s -> float_of_string_opt (String.trim s)
-    | _ -> None in
-  match n with Some n when n >= 0. -> int_of_float (Float.floor n) | _ -> dflt
+  match v with Num n when n >= 0. -> int_of_float (Float.floor n) | _ -> dflt
 
 (* The clean registry: a struct map held on the context as c_cleancfg, whose
  * `values` list stays MUTABLE after make_options - features register what
  * they resolve later. *)
 let make_clean_config (cleanopts : value) : value =
+  let keys = match getp cleanopts "keys" with
+    | List _ as given -> given
+    | _ -> Sdk_option.initial "clean.keys" in
   jo [("active", Bool (getp cleanopts "active" <> Bool false));
-      ("keys", ja (List.map (fun s -> Str s) (splitkeys (getp cleanopts "keys"))));
+      ("keys", ja (List.map (fun s -> Str s) (splitkeys keys)));
       ("values", empty_list ());
       ("mask", (match getp cleanopts "mask" with Str s -> Str s | _ -> Str "[redacted]"));
       ("hint", vint_of (count_opt (getp cleanopts "hint") 0));
@@ -59,9 +53,7 @@ let clean_config (ctx : ctx) : value =
   match ctx.c_cleancfg with
   | Map _ as m -> m
   | _ ->
-    let spec = Sdk_schema.opt_spec_value () in
-    make_clean_config (jo (List.map (fun key ->
-        (key, Sdk_option.walk spec (Sdk_option.entry ("clean." ^ key)).oe_keys))
+    make_clean_config (jo (List.map (fun key -> (key, Sdk_option.initial ("clean." ^ key)))
         ["active"; "keys"; "mask"; "hint"; "min"]))
 
 let str_values (v : value) : string list =

@@ -17,8 +17,9 @@ let option_text ctx id = match option ctx id with Str s -> s | _ -> ""
 (* The chosen scheme's format; none where the client authenticates some other way. *)
 let signing_format (ctx : ctx) : value =
   let scheme = Sdk_option.option ctx Sdk_option.derived_scheme in
-  match option ctx "auth", getp scheme "kind" with
-  | Map _, Str "hmac" -> getp scheme "hmac"
+  match option ctx "auth.active", getp scheme "kind" with
+  | Bool false, _ -> Noval
+  | _, Str "hmac" -> getp scheme "hmac"
   | _ -> Noval
 
 let parts (format : value) (key : string) : string list =
@@ -170,15 +171,18 @@ let make () : feature =
     Error (ctx_make_error ctx code why) in
   let sign format ctx url fetchdef =
     let testmode = Sdk_option.option ctx Sdk_option.derived_testmode = Bool true in
+    let bound = Sdk_option.scheme ctx in
+    let id_option = Option.value (Sdk_option.slot_id ~name:"id" bound) ~default:"key.id" in
+    let secret_option = Option.value (Sdk_option.slot_id ~name:"secret" bound) ~default:"key.secret" in
     let held = match call_vfn (getp ctx.c_shared "secrets") Noval with Str s -> s | _ -> "" in
-    let id = if held <> "" then held else option_text ctx "apikey" in
-    let secret = option_text ctx "password" in
-    let apikey_at = Sdk_option.path "apikey" and secret_at = Sdk_option.path "password" in
+    let id = if held <> "" then held else option_text ctx id_option in
+    let secret = option_text ctx secret_option in
+    let id_at = Sdk_option.path id_option and secret_at = Sdk_option.path secret_option in
     if id = "" || secret = "" then
       (if testmode then Ok fetchdef
        else refuse ctx "hmac_credential"
-           ("the hmac scheme signs with the " ^ apikey_at ^ " and " ^ secret_at ^ " options, and "
-            ^ (if id = "" then apikey_at else secret_at) ^ " is not set"))
+           ("the hmac scheme signs with the " ^ id_at ^ " and " ^ secret_at ^ " options, and "
+            ^ (if id = "" then id_at else secret_at) ^ " is not set"))
     else
       let scheme = Sdk_option.option ctx Sdk_option.derived_scheme in
       match uncarried_digest scheme with
