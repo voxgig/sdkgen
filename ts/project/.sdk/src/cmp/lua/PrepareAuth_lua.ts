@@ -93,7 +93,6 @@ local optionmod = require("utility.option")
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
-local DERIVED = optionmod.DERIVED
 
 ` + consts + `
 
@@ -147,15 +146,16 @@ ${bag(where)}${'header' !== where ? '' : `
     return spec, nil
   end
 `}
-  -- Public APIs that need no auth omit the options.auth block entirely.
-  if option(ctx, OPTION.auth) == nil then
+  -- A client with auth switched off sends no credential.
+  if option(ctx, OPTION["auth.active"]) == false then
 ${clear(where, CRED, 4)}
     credential_mark(ctx, false)
     return spec, nil
   end
+
+  local scheme = optionmod.auth_scheme(ctx)
 ${!spec.signed ? '' : `
   -- A signing scheme places no credential: the hmac feature signs each attempt.
-  local scheme = option(ctx, DERIVED.scheme)
   if type(scheme) == "table" and scheme.kind == "hmac" then
 ${clear(where, CRED, 4)}
     return spec, nil
@@ -168,9 +168,9 @@ ${clear(where, CRED, 4)}
 ${clear(where, CRED, 4)}
   end
 
-  local apikey = option(ctx, OPTION.apikey)
+  local cred = optionmod.slot_option(ctx, scheme)
 ` + (basic ? BASIC : '') + `
-  local sent = not (apikey == nil or (type(apikey) == "string" and apikey == ""))
+  local sent = not (cred == nil or (type(cred) == "string" and cred == ""))
   if sent then
 ${place(where)}
   else
@@ -226,21 +226,21 @@ function place(where: string): string {
     return `    -- NO PREFIX IN A QUERY STRING: "?token=Bearer%20abc" is not a thing
     -- any API reads, so the auth.prefix a header placement space-joins is
     -- dropped here deliberately rather than concatenated.
-    local apikey_val = ""
-    if type(apikey) == "string" then
-      apikey_val = apikey
+    local cred_val = ""
+    if type(cred) == "string" then
+      cred_val = cred
     end
-    query[name] = apikey_val`
+    query[name] = cred_val`
   }
 
   if ('cookie' === where) {
-    return `    local apikey_val = ""
-    if type(apikey) == "string" then
-      apikey_val = apikey
+    return `    local cred_val = ""
+    if type(cred) == "string" then
+      cred_val = cred
     end
     -- The prefix is a header-value convention and has no meaning in a
     -- cookie pair, so it is dropped the way a query placement drops it.
-    cookie_set(headers, name, apikey_val)`
+    cookie_set(headers, name, cred_val)`
   }
 
   return `    local auth_prefix = ""
@@ -248,32 +248,30 @@ function place(where: string): string {
     if type(ap) == "string" then
       auth_prefix = ap
     end
-    local apikey_val = ""
-    if type(apikey) == "string" then
-      apikey_val = apikey
+    local cred_val = ""
+    if type(cred) == "string" then
+      cred_val = cred
     end
     -- Empty prefix (raw apiKey credential) must not add a leading space.
     if auth_prefix == "" then
-      headers[name] = apikey_val
+      headers[name] = cred_val
     else
-      headers[name] = auth_prefix .. " " .. apikey_val
+      headers[name] = auth_prefix .. " " .. cred_val
     end`
 }
 
 
 const BASIC = `
-  -- True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  -- token in the header (the branch below) can never authenticate against
-  -- an API that actually checks "Authorization: Basic base64(user:pass)".
-  -- The password may be empty (RFC 7617): Lob, for one, documents the key as
-  -- the user with a blank password ("curl -u key:").
-  if option(ctx, OPTION["auth.basic"]) == true then
-    local secret = option(ctx, OPTION.password)
-    if secret == nil then
-      secret = ""
+  -- HTTP Basic joins the user and the password, base64-encoded. The password
+  -- may be empty (RFC 7617): Lob, for one, documents the key as the user
+  -- with a blank password ("curl -u key:").
+  if type(scheme) == "table" and scheme.kind == "basic" then
+    local pass = optionmod.slot_option(ctx, scheme, "pass")
+    if pass == nil then
+      pass = ""
     end
 
-    local sent = not (apikey == nil or (type(apikey) == "string" and apikey == ""))
+    local sent = not (cred == nil or (type(cred) == "string" and cred == ""))
     if not sent then
       headers[name] = nil
     else
@@ -282,7 +280,7 @@ const BASIC = `
       if type(ap) == "string" then
         auth_prefix = ap
       end
-      local joined = base64(tostring(apikey) .. ":" .. tostring(secret))
+      local joined = base64(tostring(cred) .. ":" .. tostring(pass))
       -- The joined, encoded pair is a wire form neither credential's own
       -- registration covers.
       ctx.utility.clean_add(ctx, joined)
@@ -330,7 +328,7 @@ local function credential_mark(ctx, sent)
     ctx.out.credential = { sent = true }
     return
   end
-  local scheme = option(ctx, DERIVED.scheme)
+  local scheme = optionmod.auth_scheme(ctx)
   local needs = type(scheme) == "table" and scheme.needs or nil
   if not vs.islist(needs) then
     needs = vs.getprop(ctx.config, "needs")
@@ -346,7 +344,7 @@ local function credential_mark(ctx, sent)
       end
     end
   end
-  ctx.out.credential = { sent = false, off = option(ctx, OPTION.auth) == nil, needs = copy, unset = unset }
+  ctx.out.credential = { sent = false, off = option(ctx, OPTION["auth.active"]) == false, needs = copy, unset = unset }
 end
 
 `

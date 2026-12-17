@@ -155,7 +155,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ? `\n    ["${ENVVAR.apikey}"] = "",${authSecret ? `\n    ["${ENVVAR.secret}"] = "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n        apikey = env["${ENVVAR.apikey}"],${authSecret ? `\n        secret = env["${ENVVAR.secret}"],` : ''}`
+    ? `\n      runner.credential(env["${ENVVAR.apikey}"]${authSecret ? `, env["${ENVVAR.secret}"]` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -166,10 +166,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n    ["${ENVVAR.server[v.name]}"] = ${formatLuaValue(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        server = {${svars
+        server = { variable = {${svars
       .map((v: any) => `
           ["${v.name}"] = env["${ENVVAR.server[v.name]}"],`).join('')}
-        },`
+        } },`
 
   const idnames = [...new Set([...buildIdNames(entity, setupflow),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -410,8 +410,8 @@ ${fixtureIdentity(entity)}
     local merged_opts = vs.merge({
       -- FIRST, so the generated fields below win: sdk-test-control.json's
       -- test.client.options adds to the live client, it does not redirect it.
-      runner.live_client_options(),
-      {${apikeyLiveField}${serverLiveField}
+      runner.live_client_options(),${apikeyLiveField}
+      {${serverLiveField}
       },
       extra or {},
     })

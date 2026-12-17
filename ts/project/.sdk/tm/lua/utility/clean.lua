@@ -16,7 +16,10 @@ local BINARY = "binary$"
 
 -- The schema's own default, for a context that reaches clean before any
 -- options exist (the raw template tree has no generated schema to read).
-local DEFAULT_KEYS = "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature"
+local DEFAULT_KEYS = {
+  "key", "secret", "token", "refresh", "password", "passwd", "authorization", "cookie",
+  "credential", "signature",
+}
 
 local B64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -72,23 +75,29 @@ local function json_escape(text)
 end
 
 
-local function trim(s)
-  return (string.match(s, "^%s*(.-)%s*$"))
-end
-
-
 local function normkey(key)
   return (string.gsub(string.lower(tostring(key)), "[-_]", ""))
 end
 
 
-local function splitkeys(keys)
+local function clean_values(values)
   local out = {}
-  if keys == nil then
-    return out
+  if type(values) == "table" then
+    for _, v in ipairs(values) do
+      if type(v) == "string" then
+        out[#out + 1] = v
+      end
+    end
   end
-  for part in string.gmatch(tostring(keys), "[^,]+") do
-    local k = normkey(trim(part))
+  return out
+end
+
+
+-- The names a list of keys gives, each as a key is compared.
+local function clean_keys(keys)
+  local out = {}
+  for _, key in ipairs(clean_values(keys)) do
+    local k = normkey(key)
     if k ~= "" then
       out[#out + 1] = k
     end
@@ -97,35 +106,34 @@ local function splitkeys(keys)
 end
 
 
-local function splitvalues(values)
-  local out = {}
-  if type(values) == "table" then
-    for _, v in ipairs(values) do
-      if type(v) == "string" then
-        out[#out + 1] = v
-      end
-    end
-    return out
+local function count(val, dflt)
+  if type(val) ~= "number" or val ~= math.floor(val) or val < 0 or val == math.huge then
+    return dflt
   end
-  if values == nil then
-    return out
-  end
-  for part in string.gmatch(tostring(values), "[^,]+") do
-    local v = trim(part)
-    if v ~= "" then
-      out[#out + 1] = v
-    end
-  end
-  return out
+  return math.tointeger(val) or dflt
 end
 
 
-local function count(val, dflt)
-  local n = tonumber(val)
-  if n == nil or n < 0 then
-    return dflt
+-- Each clean setting's default: the table's where the spec holds a type, else the spec's.
+local function clean_defaults()
+  local ok, schema = pcall(require, "schema")
+  if not (ok and type(schema) == "table" and type(schema.OPTION) == "table") then
+    return { keys = DEFAULT_KEYS }
   end
-  return math.floor(n)
+  local out = {}
+  for _, key in ipairs({ "active", "keys", "values", "mask", "hint", "min" }) do
+    local entry = schema.OPTION["clean." .. key]
+    if entry ~= nil and entry.default ~= nil then
+      out[key] = entry.default
+    else
+      local node = schema.OPTSPEC
+      for part in string.gmatch(entry ~= nil and entry.path or "clean." .. key, "[^.]+") do
+        node = type(node) == "table" and node[part] or nil
+      end
+      out[key] = node
+    end
+  end
+  return out
 end
 
 
@@ -135,7 +143,7 @@ local function make_clean_config(cleanopts)
   local opts = type(cleanopts) == "table" and cleanopts or {}
   return {
     active = opts.active ~= false,
-    keys = splitkeys(opts.keys == nil and DEFAULT_KEYS or opts.keys),
+    keys = clean_keys(opts.keys),
     values = {},
     mask = type(opts.mask) == "string" and opts.mask or "[redacted]",
     hint = count(opts.hint, 0),
@@ -145,30 +153,14 @@ end
 
 
 -- A context without a registry (make_error accepts a bare one) still masks
--- by the schema defaults.
+-- by the defaults.
 local function clean_config(ctx)
   if type(ctx) == "table" and type(ctx.cleancfg) == "table"
     and type(ctx.cleancfg.values) == "table"
   then
     return ctx.cleancfg
   end
-
-  local ok, schema = pcall(require, "schema")
-  local spec = nil
-  if ok and type(schema) == "table" and type(schema.OPTSPEC) == "table" then
-    -- Each setting's default at its option's path, wherever the model places it.
-    local option = type(schema.OPTION) == "table" and schema.OPTION or {}
-    spec = {}
-    for _, key in ipairs({ "active", "keys", "mask", "hint", "min" }) do
-      local entry = option["clean." .. key]
-      local node = schema.OPTSPEC
-      for part in string.gmatch(entry ~= nil and entry.path or "clean." .. key, "[^.]+") do
-        node = type(node) == "table" and node[part] or nil
-      end
-      spec[key] = node
-    end
-  end
-  return make_clean_config(spec)
+  return make_clean_config(clean_defaults())
 end
 
 
@@ -497,7 +489,8 @@ end
 ---@param under string?
 ---@param depth integer?
 ---@param seen table?
-local function clean_add_sensitive_util(ctx, val, under, depth, seen)
+---@param parent any
+local function clean_add_sensitive_util(ctx, val, under, depth, seen, parent)
   depth = depth or 0
   seen = seen or {}
   local t = type(val)
@@ -518,8 +511,10 @@ local function clean_add_sensitive_util(ctx, val, under, depth, seen)
     return
   end
   seen[val] = true
+  -- The keys under `feature` name features, not fields: `secrets` is no secret.
+  local named = not (depth == 1 and parent == "feature")
   for k, v in pairs(val) do
-    clean_add_sensitive_util(ctx, v, under or clean_key_util(ctx, k), depth + 1, seen)
+    clean_add_sensitive_util(ctx, v, under or (named and clean_key_util(ctx, k)), depth + 1, seen, k)
   end
 end
 
@@ -551,8 +546,9 @@ return {
   clean = clean_util,
   clean_add = clean_add_util,
   clean_add_sensitive = clean_add_sensitive_util,
+  clean_defaults = clean_defaults,
   clean_key = clean_key_util,
   clean_secret = clean_secret_util,
+  clean_values = clean_values,
   make_clean_config = make_clean_config,
-  splitvalues = splitvalues,
 }

@@ -510,7 +510,7 @@ function TestFeature:init(ctx, options)
   end
 
   -- Optional network behaviour simulation over the mock transport. Enable
-  -- per test via `SDK.test({ net = { latency = ..., failTimes = ... } })`.
+  -- per test via `SDK.test({ net = { latency = ..., fail = { times = ... } } })`.
   -- When `net` is absent the mock behaves exactly as before (no wrapping),
   -- so existing generated tests are unaffected.
   local net = own.net

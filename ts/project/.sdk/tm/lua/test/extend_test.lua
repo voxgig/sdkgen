@@ -45,7 +45,7 @@ end
 local function live_client(extend)
   local calls = 0
   local client = sdk.new(runner.at_path({
-    auth = false,
+    auth = { active = false },
     base = "http://extend.test/api",
     system = {
       fetch = function(_url, _fetchdef)
