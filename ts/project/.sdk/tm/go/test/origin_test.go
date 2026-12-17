@@ -91,7 +91,7 @@ func (w *ooWorld) listener(where string) http.Handler {
 		if signature := headers["x-hmac"]; "api" == where && "" != signature {
 			w.signatures = append(w.signatures, signature)
 		}
-		status, out, text := w.route(where, r.URL.Path, headers)
+		status, out, text := w.route(where, r.URL.Path, r.URL.RequestURI(), headers)
 		w.mu.Unlock()
 		for name, value := range out {
 			rw.Header().Set(name, value)
@@ -101,7 +101,7 @@ func (w *ooWorld) listener(where string) http.Handler {
 	})
 }
 
-func (w *ooWorld) route(where string, path string, headers map[string]string) (int, map[string]string, string) {
+func (w *ooWorld) route(where, path, full string, headers map[string]string) (int, map[string]string, string) {
 	json := map[string]string{"content-type": "application/json"}
 	if "api" == where {
 		switch path {
@@ -109,7 +109,7 @@ func (w *ooWorld) route(where string, path string, headers map[string]string) (i
 			w.tokens++
 			return 200, json, `{"access_token":"` + ooBOUGHT + `"}`
 		case "/guarded":
-			if "Bearer "+ooBOUGHT == headers["authorization"] {
+			if ooHolds(full, headers, ooBOUGHT) {
 				return 200, json, `{"ok":true}`
 			}
 			return 403, json, `{}`
@@ -132,6 +132,15 @@ func (w *ooWorld) route(where string, path string, headers map[string]string) (i
 	}
 	return 200, map[string]string{"content-type": "application/json", "x-cost": "5"},
 		`{"id":"landed","title":"Landed"}`
+}
+
+// Wherever the config places the credential: a header, the query or the cookie.
+func ooHolds(full string, headers map[string]string, value string) bool {
+	held := strings.Contains(full, value)
+	for _, one := range headers {
+		held = held || strings.Contains(one, value)
+	}
+	return held
 }
 
 func (w *ooWorld) reset() {
@@ -382,11 +391,11 @@ func TestOriginBareControl(t *testing.T) {
 	}
 	guarded := []ooArrival{}
 	for _, arrival := range w.at("api") {
-		if "/guarded" == arrival.url {
+		if "/guarded" == strings.Split(arrival.url, "?")[0] {
 			guarded = append(guarded, arrival)
 		}
 	}
-	if 2 != len(guarded) || "Bearer "+ooBOUGHT != guarded[1].headers["authorization"] {
+	if 2 != len(guarded) || !ooHolds(guarded[1].url, guarded[1].headers, ooBOUGHT) {
 		t.Fatalf("the bought token was not sent again: %v", guarded)
 	}
 	for _, arrival := range guarded {
