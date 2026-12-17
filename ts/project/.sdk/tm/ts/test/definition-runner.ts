@@ -4,6 +4,8 @@
 
 import assert from 'node:assert/strict'
 
+import { credential } from './utility/index'
+
 
 type Credential = { in: string, name: string, scheme?: string }
 
@@ -48,8 +50,7 @@ async function runDefinitionPoint(
   const reads = null != point.slot && 'load' === point.op
 
   const client = new SDK(place({
-    apikey: KEY,
-    secret: SECRET,
+    ...credential(KEY, SECRET),
     base: BASE,
     ...(null == point.slot ? {} : { params: slotQuery(point) }),
     feature: { test: { active: false } },
@@ -116,7 +117,7 @@ async function runDefinitionPoint(
     assert(url.searchParams.has(q.wire), 'query parameter not sent: ' + q.wire)
   }
 
-  // From the apikey, with the secret for Basic, placed as the definition's
+  // The scheme's credential, with Basic's password, placed as the definition's
   // security scheme says.
   if (null != point.auth && 0 < point.auth.length) {
     const headers = new Headers(init.headers)

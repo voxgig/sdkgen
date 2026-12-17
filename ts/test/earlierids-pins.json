@@ -135,13 +135,6 @@
     ],
     "reason": "pending: the port of swift to the option table of sdkgen 5"
   },
-  "ts": {
-    "components": [
-      "ReadmeHowto_ts",
-      "utility_ts"
-    ],
-    "reason": "pending: the port of ts to the option table of sdkgen 5"
-  },
   "zig": {
     "components": [
       "ReadmeHowto_zig",

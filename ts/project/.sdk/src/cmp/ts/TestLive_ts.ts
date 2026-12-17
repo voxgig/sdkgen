@@ -35,7 +35,7 @@ import { atPath } from './utility/index'
 loadEnvLocal(__dirname + '/../${props.ctx$.stdrep.SDKREL}/.env.local')
 ${liveStrictNote(liveStrict(model, props.target.name), '//')}
 test('live operation coverage', { skip: process.env.${ENVVAR.live} !== 'TRUE' }, async (t) => {
-  await runLiveScenarios(SDK, ${parsedJson(plan)}, '${ENVVAR.prefix}', { server: { ${server} }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t }, atPath)
+  await runLiveScenarios(SDK, ${parsedJson(plan)}, '${ENVVAR.prefix}', { server: { variable: { ${server} } }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t }, atPath)
 })
 `))
 })
