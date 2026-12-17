@@ -203,8 +203,13 @@ defmodule ProjectName.Feature.Lock do
   end
 
   # held: key => {pid, ref}; waiting: key => queue of {from, ref}; keys: ref => key.
+  # Led by init: an application stopping kills every process its master leads,
+  # and this one would go with the application of the process that started it.
   @impl true
-  def init(nil), do: {:ok, %{held: %{}, waiting: %{}, keys: %{}}}
+  def init(nil) do
+    Process.group_leader(self(), Process.whereis(:init))
+    {:ok, %{held: %{}, waiting: %{}, keys: %{}}}
+  end
 
   @impl true
   def handle_call({:take, key}, {pid, _} = from, state) do

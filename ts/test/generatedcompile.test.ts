@@ -11172,10 +11172,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test concurrent requests count once in each feature's record \(/,
       /\* test concurrent requests on one test-mode client keep every record \(/,
       /\* test concurrent first requests buy one token and are each signed once \(/,
+      /\* test the lock server outlives the application of the process that started it \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: signed ([1-9]\d*) of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
-      exunitPassed('5'),
+      /\block: the server outlived its starter's application$/m,
+      exunitPassed('6'),
     ],
   },
   {

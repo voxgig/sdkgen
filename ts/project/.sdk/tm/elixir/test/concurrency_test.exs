@@ -444,4 +444,32 @@ defmodule ProjectName.ConcurrencyTest do
         assert @signing_rounds == tokens, "#{@signing_rounds} clients bought #{tokens} tokens"
     end
   end
+
+  # An application stops by killing each process its group leader leads, and
+  # the lock server must not be one of them.
+  test "the lock server outlives the application of the process that started it" do
+    leader = spawn(fn -> receive do: (:stop -> :ok) end)
+    parent = self()
+
+    spawn(fn ->
+      Process.group_leader(self(), leader)
+      send(parent, {:started, GenServer.start(ProjectName.Feature.Lock, nil)})
+      receive do: (:stop -> :ok)
+    end)
+
+    server =
+      receive do
+        {:started, {:ok, pid}} -> pid
+      end
+
+    for pid <- Process.list(), {:group_leader, leader} == Process.info(pid, :group_leader) do
+      Process.exit(pid, :kill)
+    end
+
+    alive = Process.alive?(server)
+    IO.puts("lock: the server #{if alive, do: "outlived", else: "died with"} its starter's application")
+    if alive, do: GenServer.stop(server)
+    send(leader, :stop)
+    assert alive
+  end
 end
