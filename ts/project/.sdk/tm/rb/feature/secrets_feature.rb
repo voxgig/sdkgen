@@ -52,6 +52,7 @@ require 'uri'
 require_relative 'base_feature'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/fetcher'
+require_relative '../utility/origin'
 require_relative '../utility/option'
 require_relative '../utility/prepare_headers'
 require_relative 'secrets/voxgig_sekreto'
@@ -299,6 +300,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   # transport wraps whatever transport was current at init.
   def transport(ctx, url, fetchdef, inner)
+    return inner.call(ctx, url, fetchdef) if ProjectNameUtilities.bare?(fetchdef)
+
     # Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     # direct, graphql and the exchange retries all come through here, so
     # resolving HERE is what gives the raw paths - which run no feature

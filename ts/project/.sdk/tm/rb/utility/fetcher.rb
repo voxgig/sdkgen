@@ -8,6 +8,7 @@ require 'zlib'
 require 'timeout'
 require_relative 'transfer'
 require_relative 'option'
+require_relative 'origin'
 
 # A response body as it arrives: each chunk read from the connection when the
 # caller takes it, so nothing is held but the chunk in hand.
@@ -221,13 +222,6 @@ module ProjectNameUtilities
   REDIRECT_MAX = 5
   CREDENTIAL_HEADERS = %w[authorization cookie proxy-authorization].freeze
 
-  # @param url [String]
-  # @return [Array]
-  def self.redirect_origin(url)
-    uri = URI.parse(url)
-    [uri.scheme, uri.host, uri.port]
-  end
-
   # What another origin is not sent: the names every client drops, and
   # whatever the SDK holds as a secret, by its name or by its value.
   # @param ctx [ProjectNameContext]
@@ -258,18 +252,11 @@ module ProjectNameUtilities
     !transfer_of(ctx, fetchdef).nil? || carries_file?(ctx)
   end
 
-  # @param url [String]
-  # @return [Array]
-  def self.origin_of(url)
-    redirect_origin(url)
-  rescue URI::Error, ArgumentError
-    nil
-  end
-
   # Net::HTTP never follows a redirect. A GET or HEAD follows one, unless the
   # fetch definition says "manual", each hop passing the GET-only guard first;
   # past REDIRECT_MAX hops, or where a body would go to another origin, the
-  # 3xx is the answer. Another origin is not sent the request's credentials.
+  # 3xx is the answer. Another origin is not sent the request's credentials
+  # unless both are the API's own.
   # A file transfer, or a request that carries a file, decides each hop for
   # itself, whatever its method and whatever fetch sends it: a supplied
   # fetch is asked not to follow, and one that followed anyway is refused.
@@ -281,7 +268,7 @@ module ProjectNameUtilities
   def self.follow_redirects(ctx, fetch, fullurl, fetchdef)
     governed = governed?(ctx, fetchdef)
     client = ctx.respond_to?(:client) ? ctx.client : nil
-    signer = client.nil? ? nil : client.instance_variable_get(:@_signer)
+    signer = client.nil? || bare?(fetchdef) ? nil : client.instance_variable_get(:@_signer)
     url = fullurl
     fdef = governed ? fetchdef.merge("redirect" => "manual") : fetchdef
     hops = 0
@@ -323,7 +310,9 @@ module ProjectNameUtilities
       method = (fdef["method"] || "GET").to_s.upcase
       toget = status == 303 ? !["GET", "HEAD"].include?(method) :
         method == "POST" && ![307, 308].include?(status)
-      cross = redirect_origin(nxt) != redirect_origin(url)
+      cross = origin_of(nxt) != origin_of(url)
+      # A credential crosses origins only between two of the API's own.
+      leaves = cross && !(api_origin?(ctx, url) && api_origin?(ctx, nxt))
       body = toget ? nil : fdef["body"]
 
       if toget && status != 303 && carries_file?(ctx)
@@ -344,7 +333,7 @@ module ProjectNameUtilities
       end
 
       headers = (fdef["headers"] || {}).reject do |k, v|
-        (toget && k.to_s.downcase.start_with?("content-")) || (cross && credential?(ctx, k, v))
+        (toget && k.to_s.downcase.start_with?("content-")) || (leaves && credential?(ctx, k, v))
       end
       nextdef = fdef.merge("method" => toget ? "GET" : method, "headers" => headers)
       if body.nil?
@@ -357,7 +346,8 @@ module ProjectNameUtilities
       return nil, refused if refused
 
       # A signature covers one request, so a hop is signed afresh while the
-      # chain is on its first origin; once it has left, no hop is signed.
+      # chain is on its first origin; once it has left, no hop is signed, and
+      # a bare request never is.
       left ||= cross
       unless left || signer.nil?
         nextdef, refused = signer.call(ctx, nxt, nextdef)
@@ -585,7 +575,7 @@ module ProjectNameUtilities
       # Use the project's agent (main.kit.http.useragent, browser-shaped by
       # default) unless the caller already set one, and record it with the
       # headers the request sent.
-      unless has_ua
+      unless has_ua || ProjectNameUtilities.bare?(fetchdef)
         request['User-Agent'] = 'PROJECTUSERAGENT'
         fetchdef["headers"]['user-agent'] = request['User-Agent'] if fetchdef["headers"].is_a?(Hash)
       end
@@ -662,6 +652,12 @@ module ProjectNameUtilities
   }
 
   Fetcher = ->(ctx, fullurl, fetchdef) {
+    if ProjectNameUtilities.bare?(fetchdef)
+      changed = ProjectNameUtilities.bare_refusal(ctx, fetchdef)
+      return nil, changed unless changed.nil?
+      fetchdef = fetchdef.merge("headers" => fetchdef["bare"].dup, "credentials" => "omit")
+    end
+
     if ctx.client.mode != "live"
       return nil, ctx.make_error("fetch_mode_block",
         "Request blocked by mode: \"#{ctx.client.mode}\" (URL was: \"#{fullurl}\")")
@@ -703,4 +699,36 @@ module ProjectNameUtilities
     return supplied.call(fullurl, fetchdef) unless follows && ProjectNameUtilities.governed?(ctx, fetchdef)
     ProjectNameUtilities.follow_redirects(ctx, supplied, fullurl, fetchdef)
   }
+
+  # The one way to send a request to another origin: bare, with the headers
+  # given and nothing of the client's. A credential among them is the link's
+  # own, sent as stated and masked from then on.
+  # @param ctx [ProjectNameContext]
+  # @param fullurl [String]
+  # @param spec [Hash]
+  # @return [Array(Hash, nil), Array(nil, Object)]
+  def self.bare_request(ctx, fullurl, spec = {})
+    headers = {}
+    (spec["headers"] || {}).each do |name, value|
+      value = value.to_s
+      headers[name.to_s.downcase] = value
+      stated(ctx, value) if credential?(ctx, name, value)
+    end
+    method = spec["method"].to_s.upcase
+    fetchdef = { "method" => method.empty? ? "GET" : method, "headers" => headers, "credentials" => "omit" }
+    %w[body signal transfer].each { |key| fetchdef[key] = spec[key] unless spec[key].nil? }
+    ctx.utility.fetcher.call(ctx, fullurl, mark_bare(fetchdef))
+  end
+
+  # The whole value, and the token after a scheme word.
+  # @param ctx [ProjectNameContext]
+  # @param value [String]
+  # @return [void]
+  def self.stated(ctx, value)
+    add = ctx.utility.respond_to?(:clean_add) ? ctx.utility.clean_add : nil
+    return unless add.respond_to?(:call)
+    add.call(ctx, value)
+    token = value.strip[/\A[A-Za-z][\w.+-]*\s+(\S+)\z/, 1]
+    add.call(ctx, token) unless token.nil?
+  end
 end
