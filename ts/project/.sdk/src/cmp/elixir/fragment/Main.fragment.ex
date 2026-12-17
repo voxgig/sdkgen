@@ -3,7 +3,7 @@
 # The client is a reference-stable struct map node (mode/features/options
 # plus the root ctx and utility). Functional API: build one with new/1 or
 # test/2, then call entity factories or direct/2. The options a request reads
-# are fixed at construction: `options` and options_map/1 are copies.
+# are fixed at construction: the root context's and options_map/1's are copies.
 
 defmodule ProjectName do
   alias Voxgig.Struct, as: S
@@ -15,7 +15,6 @@ defmodule ProjectName do
     client = S.jm([])
     S.setprop(client, "mode", "live")
     S.setprop(client, "features", [])
-    S.setprop(client, "options", nil)
 
     utility = Utility.new()
     S.setprop(client, "_utility", utility)
@@ -38,12 +37,14 @@ defmodule ProjectName do
 
     S.setprop(client, "_rootctx", rootctx)
 
+    # The validated options, the client's own, whose maps the option table
+    # shares: options_map/1 copies them. A struct map node takes any write,
+    # so nothing stops one here or in the root context's copy.
     opts = Utility.make_options(rootctx)
     S.setprop(client, "_options", opts)
-    S.setprop(client, "options", S.clone(opts))
 
     if O.feature_option(rootctx, "test", "active") == true, do: S.setprop(client, "mode", "test")
-    S.setprop(rootctx, "options", opts)
+    S.setprop(rootctx, "options", S.clone(opts))
 
     # Add features in the resolved order (make_options records an explicit
     # array order, else defaults to test-first). Ordering matters: the `test`

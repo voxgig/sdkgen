@@ -146,9 +146,7 @@ defmodule ProjectName.MakeOptions do
       try do
         S.validate(merged, given_optspec(optspec, merged))
       rescue
-        e in Voxgig.Struct.Error ->
-          reraise %Voxgig.Struct.Error{message: Clean.clean_impl(cleanctx, Exception.message(e))},
-                  __STACKTRACE__
+        e in Voxgig.Struct.Error -> refuse(cleanctx, "options_invalid", Exception.message(e))
       end
 
     opts = if S.ismap(validated), do: validated, else: S.jm([])
