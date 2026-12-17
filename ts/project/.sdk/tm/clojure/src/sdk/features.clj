@@ -908,10 +908,11 @@
                           "headers" (if (vs/ismap (mget snap "headers")) (vs/clone (mget snap "headers")) (vs/jm)))))
         evict! (fn []
                  (let [max (opt fa "max" 256)]
-                   (while (>= (count (:store @fa)) max)
-                     (let [oldest (first (keys (:store @fa)))]
-                       (if (nil? oldest) (swap! fa assoc :store {})
-                           (swap! fa update :store dissoc oldest))))))
+                   (loop []
+                     (when (>= (count (:store @fa)) max)
+                       (when-let [oldest (first (keys (:store @fa)))]
+                         (swap! fa update :store dissoc oldest)
+                         (recur))))))
         invalidate! (fn [url]
                       (let [path (cache-scope url)
                             collection (cache-parent path)]
@@ -1655,15 +1656,17 @@
                         (let [key (core/op-file-key ctx)
                               moved (core/transfer-moved ctx)
                               sink (opt fa "sink")
-                              ;; The sink is handed counters copied under the lock.
+                              ;; The sink is handed counters copied under the lock and cleaned outside it.
                               copied (locking fa
                                        (let [opm (or (mget (mget m "ops") key)
                                                      (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
                                                        (.put ^java.util.Map (mget m "ops") key b) b))]
                                          (bump! (mget m "total") ok dur moved)
                                          (bump! opm ok dur moved)
-                                         (when (fn? sink) (counters ctx m))))]
-                          (when (some? copied) (try (sink copied) (catch Throwable _ nil))))))))]
+                                         (when (fn? sink) (vs/clone m))))]
+                          (when (some? copied)
+                            (let [sent (counters ctx copied)]
+                              (try (sink sent) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
     (swap! fa assoc
            "init" (fn [ctx options]
