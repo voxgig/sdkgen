@@ -3727,9 +3727,29 @@ The files of each target change as follows.
 | `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
 | `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
 
-## Upgrade to 4.78.1
+## Upgrade to 4.79.0
 
-4.78.1 lets the `secrets` feature send its credential where the API's
+The options table of 4.67.0 reaches the `clojure`, `swift`, `lua`, `csharp`,
+`ocaml`, `kotlin`, `elixir`, `scala` and `zig` targets in 4.79.0, as it
+reached `rust`, `c` and `cpp` in 4.77.0, so every bundled SDK target now reads
+its options through it. Construction builds a table of the options, and the
+client reads each option once, from the table, at the path the project's
+model gives it. The parts from
+[Catch a refused option by its new code in the remaining targets](#catch-a-refused-option-by-its-new-code-in-the-remaining-targets)
+to
+[Move an option for every bundled target](#move-an-option-for-every-bundled-target)
+say which words a test of one of these SDKs must change. Code of a project's
+own changes where it calls a helper whose arguments changed, as
+[Call the helpers of the remaining targets by their new arguments](#call-the-helpers-of-the-remaining-targets-by-their-new-arguments)
+lists, or where it switches a `lua` client's credential off after the client
+is built: read
+[Switch a `lua` client's auth off when it is built](#switch-a-lua-clients-auth-off-when-it-is-built).
+
+A `java` client's root context now holds a copy of the options, as the root
+contexts of the other targets do, so a write into it reaches no request: read
+[Expect a write into a `java` root context to reach no request](#expect-a-write-into-a-java-root-context-to-reach-no-request).
+
+4.79.0 also lets the `secrets` feature send its credential where the API's
 scheme carries one: in a header, in the query, or in a cookie. Nothing an
 application calls changes, and under a scheme that carries the credential
 in a header every target sends what it sent before. An API whose scheme
@@ -3767,55 +3787,6 @@ once its check of a bought token passes. A project that keeps an edited
 copy of a secrets feature file in its `.sdk/tm/` takes this release's
 change to it, or its feature keeps writing a header under a query or cookie
 scheme.
-
-### Know which generated files change in 4.78.1
-
-The files of each target change as follows.
-
-| Target | File | What changes |
-| --- | --- | --- |
-| `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
-| `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
-| `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `py` | `<name>_sdk/feature/secrets_feature.py`, `test/feature/secrets/test_secrets.py` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
-| `rb` | `feature/secrets_feature.rb`, `test/feature/secrets/secrets_feature_test.rb` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `php` | `feature/SecretsFeature.php`, `test/feature/secrets/SecretsTest.php` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `java` | `feature/SecretsFeature.java`, `test/feature/secrets/SecretsFeatureTest.java` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `kotlin` | `feature/SecretsFeature.kt`, `test/feature/secrets/SecretsTest.kt` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `csharp` | `feature/SecretsFeature.cs`, `test/feature/secrets/SecretsFeatureTest.cs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `scala` | `feature/SecretsFeature.scala`, `sdktest/feature/secrets/SecretsTestMain.scala` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `c` | `feature/secrets.c`, `tests/feature/secrets/secrets_test.c` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `cpp` | `feature/secrets.hpp`, `test/feature/secrets/secrets_test.cpp` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `rust` | `feature/secrets.rs`, `tests/feature/secrets/main.rs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `zig` | `feature/secrets.zig`, `test/feature/secrets/secrets_test.zig` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `lua` | `feature/secrets_feature.lua`, `test/feature/secrets/secrets_feature_test.lua` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `elixir` | `lib/<name>/feature/secrets.ex`, `test/feature/secrets/secrets_test.exs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-| `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
-
-## Upgrade to 4.79.0
-
-The options table of 4.67.0 reaches the `clojure`, `swift`, `lua`, `csharp`,
-`ocaml`, `kotlin`, `elixir`, `scala` and `zig` targets in 4.79.0, as it
-reached `rust`, `c` and `cpp` in 4.77.0, so every bundled SDK target now reads
-its options through it. Construction builds a table of the options, and the
-client reads each option once, from the table, at the path the project's
-model gives it. The parts from
-[Catch a refused option by its new code in the remaining targets](#catch-a-refused-option-by-its-new-code-in-the-remaining-targets)
-to
-[Move an option for every bundled target](#move-an-option-for-every-bundled-target)
-say which words a test of one of these SDKs must change. Code of a project's
-own changes where it calls a helper whose arguments changed, as
-[Call the helpers of the remaining targets by their new arguments](#call-the-helpers-of-the-remaining-targets-by-their-new-arguments)
-lists, or where it switches a `lua` client's credential off after the client
-is built: read
-[Switch a `lua` client's auth off when it is built](#switch-a-lua-clients-auth-off-when-it-is-built).
-
-A `java` client's root context now holds a copy of the options, as the root
-contexts of the other targets do, so a write into it reaches no request: read
-[Expect a write into a `java` root context to reach no request](#expect-a-write-into-a-java-root-context-to-reach-no-request).
 
 ### Catch a refused option by its new code in the remaining targets
 
@@ -4038,6 +4009,31 @@ The files of each target change as follows.
 | `java` | `core/SdkClient.java` | The root context holds a copy of the options. |
 | `java` | `test/ConstructionTest.java` | A new test: a write into the options reaches no request. |
 | `java` | `test/PrimaryUtilityTest.java` | The feature `init` tests give their context options of its own. |
+
+The `secrets` feature changes these files in each target.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `py` | `<name>_sdk/feature/secrets_feature.py`, `test/feature/secrets/test_secrets.py` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `rb` | `feature/secrets_feature.rb`, `test/feature/secrets/secrets_feature_test.rb` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `php` | `feature/SecretsFeature.php`, `test/feature/secrets/SecretsTest.php` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `java` | `feature/SecretsFeature.java`, `test/feature/secrets/SecretsFeatureTest.java` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `kotlin` | `feature/SecretsFeature.kt`, `test/feature/secrets/SecretsTest.kt` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `csharp` | `feature/SecretsFeature.cs`, `test/feature/secrets/SecretsFeatureTest.cs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `scala` | `feature/SecretsFeature.scala`, `sdktest/feature/secrets/SecretsTestMain.scala` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `c` | `feature/secrets.c`, `tests/feature/secrets/secrets_test.c` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `cpp` | `feature/secrets.hpp`, `test/feature/secrets/secrets_test.cpp` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `rust` | `feature/secrets.rs`, `tests/feature/secrets/main.rs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `zig` | `feature/secrets.zig`, `test/feature/secrets/secrets_test.zig` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `lua` | `feature/secrets_feature.lua`, `test/feature/secrets/secrets_feature_test.lua` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `elixir` | `lib/<name>/feature/secrets.ex`, `test/feature/secrets/secrets_test.exs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
