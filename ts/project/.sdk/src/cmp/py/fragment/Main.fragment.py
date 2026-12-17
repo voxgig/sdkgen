@@ -20,11 +20,10 @@ from projectname_sdk.features import _has_feature, _make_feature
 
 
 class ProjectNameSDK:
-    # The options hold the credential. Slots keep the map the client reads
-    # and the copy `client.options` returns out of `vars(client)` and every
-    # attribute dump; the dict entry keeps the instance open for everything
-    # else.
-    __slots__ = ("_options", "_options_copy", "__dict__")
+    # The options hold the credential. A slot keeps the map the client reads
+    # out of `vars(client)` and every attribute dump; the dict entry keeps the
+    # instance open for everything else.
+    __slots__ = ("_options", "__dict__")
 
     def __init__(self, options=None):
         self.mode = "live"
@@ -33,7 +32,6 @@ class ProjectNameSDK:
         self.binary = ClientBinary(self)
         self.features = []
         self._options = None
-        self._options_copy = None
 
         utility = ProjectNameUtility()
         self._utility = utility
@@ -59,7 +57,6 @@ class ProjectNameSDK:
 
         self._rootctx.options = vs.clone(opts)
         self._rootctx.fix_options()
-        self._options_copy = vs.clone(opts)
 
         # Add features in the resolved order (make_options puts an explicit
         # list order first, else defaults to test-first). Ordering matters: the
@@ -122,16 +119,16 @@ class ProjectNameSDK:
 
     @property
     def options(self):
-        """A copy of the options as construction validated them, read-only.
-        The client reads each one once, at construction, from a map of its
-        own: a write into this one changes no request, so build another client
+        """A copy of the options as construction validated them, made on each
+        read; the property takes no assignment. The client reads each one
+        once, at construction, from a map of its own, so build another client
         for other options."""
-        return self._options_copy
+        return self.options_map()
 
     def __repr__(self):
         return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
-    # What the client reads, not the copy a caller may have written into.
+    # What the client reads, in a copy of the caller's own.
     def options_map(self):
         out = vs.clone(self._options)
         if isinstance(out, dict):
